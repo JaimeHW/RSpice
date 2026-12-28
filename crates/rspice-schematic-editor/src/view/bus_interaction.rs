@@ -1,6 +1,9 @@
 //! Bus-tap geometry and type checks over the active schematic sheet.
 
-use super::{design_view::DesignView, drawing::nearest_bus_hit};
+use super::{
+    design_view::DesignView,
+    drawing::{BusHit, nearest_bus_hit},
+};
 use crate::session::bus::PendingBusTap;
 use rspice_design::schematic::bus::{
     Bus, BusDeclaration, BusSlice, BusTapOrientation, BusTargetKind,
@@ -13,6 +16,9 @@ pub struct BusTapCandidate {
     pub bus_point: Point,
     pub connection_point: Point,
     pub orientation: BusTapOrientation,
+    /// Whether the tap ends on something. A tap of one bit with no wire in
+    /// its path keeps an open end, which a wire is drawn from.
+    pub connected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,13 +26,15 @@ pub enum BusTapCandidateError {
     MissingConfiguration,
     NoSourceBus,
     SourceDeclarationConflict(String),
-    NoScalarWire,
     /// A range found no bus declared by it in its path, only another bus,
     /// a wire or nothing; `tap` is the range as written.
     NoCompatibleBus {
         tap: String,
     },
+    /// The place the tap would end is on a wire and a bus at once.
     MixedScalarBusTarget,
+    /// Another bus runs where the open end of the tap would be.
+    BusInTheWay,
 }
 
 impl BusTapCandidateError {
@@ -39,20 +47,23 @@ impl BusTapCandidateError {
             Self::SourceDeclarationConflict(found) => {
                 format!("The selected source is declared {found}; it does not match the armed bus.")
             }
-            Self::NoScalarWire => {
-                "A scalar tap must terminate on an ordinary wire in the selected direction."
-                    .to_owned()
-            }
             Self::NoCompatibleBus { tap } => {
                 format!("No {tap} bus in this tap's path; to tap a wire, enter one bit.")
             }
             Self::MixedScalarBusTarget => {
-                "Scalar wires and buses cannot share an untyped tap endpoint.".to_owned()
+                "A wire and a bus meet where this tap would end; place it where it meets one of them."
+                    .to_owned()
+            }
+            Self::BusInTheWay => {
+                "Another bus is in the way of this tap; place it further along the bus.".to_owned()
             }
         }
     }
 }
 
+/// Where a tap of `pending` goes for a pointer at `requested`. The pointer
+/// chooses the bus; along it the tap stands on the grid, or in line with a
+/// wire end within `source_hit_radius` of the pointer.
 pub fn resolve_bus_tap_candidate(
     view: &DesignView<'_>,
     pending: Option<&PendingBusTap>,
@@ -91,57 +102,165 @@ pub fn resolve_bus_tap_candidate(
         hit.segment_start,
         hit.segment_end,
     );
-    let target = match pending.slice.target_kind() {
-        BusTargetKind::Wire => resolve_scalar_target(view, hit.bus_id, hit.point, &directions)?,
+    let on_grid = grid_place(&hit, requested, view.document.grid_size);
+    match pending.slice.target_kind() {
+        BusTargetKind::Wire => resolve_scalar_target(
+            view,
+            &hit,
+            requested,
+            on_grid,
+            source_hit_radius,
+            &directions,
+        ),
         BusTargetKind::Bus => {
-            resolve_bus_target(view, hit.bus_id, hit.point, &directions, &pending.slice)?
+            let (connection_point, orientation) =
+                resolve_bus_target(view, hit.bus_id, on_grid, &directions, &pending.slice)?;
+            Ok(BusTapCandidate {
+                bus_id: hit.bus_id,
+                bus_point: on_grid,
+                connection_point,
+                orientation,
+                connected: true,
+            })
         }
-    };
-
-    Ok(BusTapCandidate {
-        bus_id: hit.bus_id,
-        bus_point: hit.point,
-        connection_point: target.0,
-        orientation: target.1,
-    })
+    }
 }
 
+/// The place on the bus under `hit` in line with the grid point nearest to
+/// `requested`. A bus drawn at a slant keeps the exact place.
+fn grid_place(hit: &BusHit, requested: Point, grid: i32) -> Point {
+    let grid = i64::from(grid.max(1));
+    let nearest = |value: i32, a: i32, b: i32| {
+        let value = (i64::from(value) + grid / 2).div_euclid(grid) * grid;
+        value.clamp(a.min(b).into(), a.max(b).into()) as i32
+    };
+    let (start, end) = (hit.segment_start, hit.segment_end);
+    if start.y == end.y {
+        Point::new(nearest(requested.x, start.x, end.x), start.y)
+    } else if start.x == end.x {
+        Point::new(start.x, nearest(requested.y, start.y, end.y))
+    } else {
+        hit.point
+    }
+}
+
+/// The place on the bus under `hit` in line with the wire end nearest to the
+/// bus towards `orientation`, of those within `reach` of `requested`.
+fn wire_end_place(
+    view: &DesignView<'_>,
+    hit: &BusHit,
+    requested: Point,
+    reach: i32,
+    orientation: BusTapOrientation,
+) -> Option<Point> {
+    let (start, end) = (hit.segment_start, hit.segment_end);
+    let within = |value: i32, at: i32, a: i32, b: i32| {
+        (a.min(b)..=a.max(b)).contains(&value)
+            && (i64::from(value) - i64::from(at)).abs() <= i64::from(reach)
+    };
+    view.document
+        .wires
+        .iter()
+        .filter(|wire| view.object_is_visible(wire.id))
+        .flat_map(|wire| [wire.points.first(), wire.points.last()])
+        .flatten()
+        .filter_map(|&point| {
+            let place = if start.y == end.y && within(point.x, requested.x, start.x, end.x) {
+                Point::new(point.x, start.y)
+            } else if start.x == end.x && within(point.y, requested.y, start.y, end.y) {
+                Point::new(start.x, point.y)
+            } else {
+                return None;
+            };
+            let along = (i64::from(place.x) - i64::from(requested.x)).abs()
+                + (i64::from(place.y) - i64::from(requested.y)).abs();
+            let away = (i64::from(place.x) - i64::from(point.x)).abs()
+                + (i64::from(place.y) - i64::from(point.y)).abs();
+            (away > 0 && direction_accepts(place, point, orientation))
+                .then_some((away, along, place))
+        })
+        .min_by_key(|(away, along, _)| (*away, *along))
+        .map(|(_, _, place)| place)
+}
+
+/// A tap of one bit ends on the first wire in its path, and stands one grid
+/// step long with an open end where there is none.
 fn resolve_scalar_target(
     view: &DesignView<'_>,
-    source_bus_id: u64,
-    source: Point,
+    hit: &BusHit,
+    requested: Point,
+    on_grid: Point,
+    reach: i32,
     directions: &[BusTapOrientation],
-) -> Result<(Point, BusTapOrientation), BusTapCandidateError> {
+) -> Result<BusTapCandidate, BusTapCandidateError> {
+    let tap = |bus_point, connection_point, orientation, connected| BusTapCandidate {
+        bus_id: hit.bus_id,
+        bus_point,
+        connection_point,
+        orientation,
+        connected,
+    };
     for &orientation in directions {
-        let mut candidates: Vec<(i64, Point)> = view
-            .document
-            .wires
-            .iter()
-            .filter(|wire| view.object_is_visible(wire.id))
-            .flat_map(|wire| wire.points.windows(2))
-            .filter_map(|segment| {
-                ray_segment_intersection(source, orientation, segment[0], segment[1])
+        // Of the two places, the one with the nearer wire: on the grid, where
+        // both are as near.
+        let in_line = wire_end_place(view, hit, requested, reach, orientation);
+        let nearest = [Some(on_grid), in_line]
+            .into_iter()
+            .flatten()
+            .filter_map(|source| {
+                let (distance, point) = nearest_wire_in_path(view, source, orientation)?;
+                Some((distance, source, point))
             })
-            .collect();
-        candidates.sort_by_key(|candidate| (candidate.0, candidate.1.x, candidate.1.y));
-        if let Some((_, point)) = candidates.into_iter().next() {
-            if view
-                .document
-                .buses
-                .iter()
-                .any(|bus| view.object_is_visible(bus.id) && bus.contains_point(point))
-            {
-                return Err(BusTapCandidateError::MixedScalarBusTarget);
-            }
-            return Ok((point, orientation));
+            .min_by_key(|(distance, ..)| *distance);
+        let Some((_, source, point)) = nearest else {
+            continue;
+        };
+        if view
+            .document
+            .buses
+            .iter()
+            .any(|bus| view.object_is_visible(bus.id) && bus.contains_point(point))
+        {
+            return Err(BusTapCandidateError::MixedScalarBusTarget);
         }
+        return Ok(tap(source, point, orientation, true));
     }
 
-    if ray_hits_other_bus(view, source_bus_id, source, directions) {
-        Err(BusTapCandidateError::MixedScalarBusTarget)
-    } else {
-        Err(BusTapCandidateError::NoScalarWire)
-    }
+    let step = view.document.grid_size.max(1);
+    directions
+        .iter()
+        .find_map(|&orientation| {
+            let end = match orientation {
+                BusTapOrientation::Left => Point::new(on_grid.x.checked_sub(step)?, on_grid.y),
+                BusTapOrientation::Right => Point::new(on_grid.x.checked_add(step)?, on_grid.y),
+                BusTapOrientation::Up => Point::new(on_grid.x, on_grid.y.checked_sub(step)?),
+                BusTapOrientation::Down => Point::new(on_grid.x, on_grid.y.checked_add(step)?),
+                BusTapOrientation::Automatic => return None,
+            };
+            let clear = !view.document.buses.iter().any(|bus| {
+                view.object_is_visible(bus.id)
+                    && bus.points.windows(2).any(|segment| {
+                        ray_segment_intersection(on_grid, orientation, segment[0], segment[1])
+                            .is_some_and(|(distance, _)| distance <= i64::from(step))
+                    })
+            });
+            clear.then(|| tap(on_grid, end, orientation, false))
+        })
+        .ok_or(BusTapCandidateError::BusInTheWay)
+}
+
+fn nearest_wire_in_path(
+    view: &DesignView<'_>,
+    source: Point,
+    orientation: BusTapOrientation,
+) -> Option<(i64, Point)> {
+    view.document
+        .wires
+        .iter()
+        .filter(|wire| view.object_is_visible(wire.id))
+        .flat_map(|wire| wire.points.windows(2))
+        .filter_map(|segment| ray_segment_intersection(source, orientation, segment[0], segment[1]))
+        .min_by_key(|(distance, point)| (*distance, point.x, point.y))
 }
 
 fn resolve_bus_target(
@@ -186,23 +305,6 @@ fn resolve_bus_target(
 
     // A wire in its way takes one bit, which is the advice either way.
     Err(BusTapCandidateError::NoCompatibleBus { tap })
-}
-
-fn ray_hits_other_bus(
-    view: &DesignView<'_>,
-    source_bus_id: u64,
-    source: Point,
-    directions: &[BusTapOrientation],
-) -> bool {
-    directions.iter().any(|&orientation| {
-        view.document.buses.iter().any(|bus| {
-            bus.id != source_bus_id
-                && view.object_is_visible(bus.id)
-                && bus.points.windows(2).any(|segment| {
-                    ray_segment_intersection(source, orientation, segment[0], segment[1]).is_some()
-                })
-        })
-    })
 }
 
 fn candidate_directions(
@@ -486,9 +588,63 @@ mod tests {
             .wires
             .push(Wire::segment(2, Point::new(20, 10), Point::new(30, 10)));
 
+        let candidate =
+            resolve_bus_tap_candidate(&view(&document), Some(&pending), Point::new(20, 1), 2)
+                .unwrap();
+        assert_eq!(candidate.connection_point, Point::new(20, -10));
+        assert!(!candidate.connected);
+    }
+
+    /// At 65 % zoom one screen pixel is one and a half units, so no pixel
+    /// may stand exactly over the wire. Every one near it finds it.
+    #[test]
+    fn a_tap_over_a_wire_end_is_placed_from_any_pixel_near_it() {
+        for x in [20, 25] {
+            let (mut document, pending) = armed_state("DATA[3]");
+            document
+                .wires
+                .push(Wire::segment(2, Point::new(x, 20), Point::new(x, 60)));
+            // A longer wire further down is not the one pointed at.
+            document
+                .wires
+                .push(Wire::segment(3, Point::new(0, 80), Point::new(40, 80)));
+            for pixel in -3..=3 {
+                let at = |offset: f64| (f64::from(pixel) / 0.65 + offset).round() as i32;
+                let pointer = Point::new(at(f64::from(x)), at(0.0));
+                let candidate =
+                    resolve_bus_tap_candidate(&view(&document), Some(&pending), pointer, 10)
+                        .unwrap();
+                assert_eq!(candidate.bus_point, Point::new(x, 0), "{pointer:?}");
+                assert_eq!(candidate.connection_point, Point::new(x, 20), "{pointer:?}");
+                assert!(candidate.connected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_with_no_wire_in_its_path_stands_on_the_grid_with_an_open_end() {
+        let (mut document, pending) = armed_state("DATA[3]");
+        let resolve = |document: &SchematicDocument, pointer| {
+            resolve_bus_tap_candidate(&view(document), Some(&pending), pointer, 10)
+        };
+        let candidate = resolve(&document, Point::new(17, 2)).unwrap();
+        assert_eq!(candidate.bus_point, Point::new(20, 0));
+        assert_eq!(candidate.connection_point, Point::new(20, 10));
+        assert!(!candidate.connected);
+
+        // Another bus one step below turns it up, and one on each side of
+        // this bus leaves no room.
+        let other = |id, y| {
+            let declaration = BusDeclaration::parse("ADDR[7:0]").ok();
+            Bus::segment(id, Point::new(0, y), Point::new(40, y), declaration).unwrap()
+        };
+        document.buses.push(other(4, 10));
+        let candidate = resolve(&document, Point::new(17, 2)).unwrap();
+        assert_eq!(candidate.connection_point, Point::new(20, -10));
+        document.buses.push(other(5, -10));
         assert_eq!(
-            resolve_bus_tap_candidate(&view(&document), Some(&pending), Point::new(20, 1), 2),
-            Err(BusTapCandidateError::NoScalarWire)
+            resolve(&document, Point::new(17, 2)),
+            Err(BusTapCandidateError::BusInTheWay)
         );
     }
 
@@ -553,15 +709,15 @@ mod tests {
     }
 
     #[test]
-    fn diagonal_target_without_an_integer_crossing_is_rejected() {
+    fn a_slanted_wire_met_between_two_lattice_points_is_not_joined() {
         let (mut document, pending) = armed_state("DATA[3]");
         document
             .wires
-            .push(Wire::segment(2, Point::new(0, 10), Point::new(3, 20)));
+            .push(Wire::segment(2, Point::new(0, 15), Point::new(30, 26)));
 
-        assert_eq!(
-            resolve_bus_tap_candidate(&view(&document), Some(&pending), Point::new(1, 1), 2),
-            Err(BusTapCandidateError::NoScalarWire)
-        );
+        let candidate =
+            resolve_bus_tap_candidate(&view(&document), Some(&pending), Point::new(10, 1), 2)
+                .unwrap();
+        assert!(!candidate.connected);
     }
 }

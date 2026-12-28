@@ -48,6 +48,39 @@ fn armed_bus_tap_state(sheets: bool) -> DesignTestHost {
     state
 }
 
+/// A bus is fanned out before its wires are drawn: each tap stands with an
+/// open end, and is reported as not connected until a wire is drawn from it.
+#[test]
+fn a_tap_placed_before_its_wire_is_connected_by_drawing_the_wire() {
+    use rspice_design::connectivity::{ConnectivityDiagnosticKind, extract};
+
+    let mut state = armed_bus_tap_state(false);
+    let wire = state.model.schematic.document().wires[0].id;
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_wire(wire);
+    assert!(state.model.schematic.delete_selection());
+    handle_bus_tap_click(&mut canvas_parts(&mut state), Point::new(18, 1), 10);
+    let end = state.model.schematic.document().bus_taps[0].connection_point;
+    assert_eq!(end, Point::new(20, 10));
+
+    let schematic = &mut state.model.schematic;
+    let open = |schematic: &crate::state::SchematicState| {
+        extract(schematic.document(), |_| None, |_| None)
+            .diagnostics
+            .iter()
+            .filter(|found| found.kind == ConnectivityDiagnosticKind::DanglingBusTap)
+            .count()
+    };
+    assert_eq!(open(schematic), 1);
+    schematic.add_wire(vec![end, Point::new(20, 60)]).unwrap();
+    assert_eq!(open(schematic), 0);
+}
+
 #[test]
 fn bus_tap_batch_revalidates_live_geometry_and_preserves_atomic_undo() {
     for sheets in [false, true] {

@@ -520,7 +520,7 @@ fn handle_bus_tap_click(state: &mut CanvasParts<'_>, requested: Point, hit_radiu
             // One bit taps the next on the following click, so a bus is
             // fanned out one click per bit; a range stays armed as it is.
             let following = pending.following();
-            let message = match &following {
+            let mut message = match &following {
                 Some(next) => format!(
                     "Placed tap {}. The next click taps {}.",
                     pending.slice, next.slice
@@ -531,6 +531,9 @@ fn handle_bus_tap_click(state: &mut CanvasParts<'_>, requested: Point, hit_radiu
                 ),
                 None => format!("Placed tap {}.", pending.slice),
             };
+            if !candidate.connected {
+                message.push_str(" Draw a wire from its open end.");
+            }
             match following {
                 Some(next) => {
                     if let Some(placement) = state
