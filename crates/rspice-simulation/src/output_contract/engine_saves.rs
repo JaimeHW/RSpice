@@ -334,11 +334,7 @@ impl EngineSaveList {
             self.push(format!("@{}[{quantity}]", engine_name(device)));
             return Ok(());
         }
-        let key = output.name.to_ascii_lowercase();
-        if naming.contains(&key) {
-            return Ok(());
-        }
-        naming.push(key);
+        naming.push(output.name.to_ascii_lowercase());
         let expression = rspice_results::calculator::parser::try_parse(
             &output.source_expression,
             rspice_results::spice_value::parse_spice_literal,
@@ -347,13 +343,25 @@ impl EngineSaveList {
         let mut signals = Vec::new();
         waveform_signals(&expression, &mut signals);
         for signal in signals {
-            if let Some(named) = outputs
+            let named = outputs
                 .iter()
-                .find(|other| other.name.eq_ignore_ascii_case(&signal))
-            {
-                self.add_output(named, outputs, naming)?;
-            } else if let Some(signal) = deck_signal(&signal) {
-                self.push(signal);
+                .find(|other| other.name.eq_ignore_ascii_case(&signal));
+            match named {
+                Some(named) if !naming.contains(&signal.to_ascii_lowercase()) => {
+                    self.add_output(named, outputs, naming)?;
+                }
+                // The name of an output that is being read stands for the
+                // circuit's own signal when it is one, as `V(out)` does in
+                // the output named after it. Any other closes a loop of
+                // names, which reads nothing.
+                Some(_)
+                    if !signal.contains('(')
+                        && !signal.eq_ignore_ascii_case(output.source_expression.trim()) => {}
+                _ => {
+                    if let Some(signal) = deck_signal(&signal) {
+                        self.push(signal);
+                    }
+                }
             }
         }
         naming.pop();

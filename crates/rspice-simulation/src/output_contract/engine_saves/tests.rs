@@ -88,6 +88,45 @@ fn an_output_naming_another_saves_what_that_one_reads() {
     assert_eq!(list.signals(), ["V(out)", "V(ref)", "V(b)", "V(a)"]);
 }
 
+/// An output takes the text of its expression for a name until it is given
+/// another, so its name is also the signal it reads.
+#[test]
+fn an_output_named_after_its_expression_saves_its_signals() {
+    let plain = output("V(out)", "V(out)");
+    let ratio = output("V(out)/V(in)", "V(out)/V(in)");
+    let current = output("I(vin)", "I(vin)");
+    let list = selected(std::slice::from_ref(&plain), &[]).expect("a save list");
+    assert_eq!(list.signals(), ["V(out)"]);
+    for outputs in [
+        [plain.clone(), ratio.clone(), current.clone()],
+        [ratio, current, plain],
+    ] {
+        let list = selected(&outputs, &[]).expect("a save list");
+        let mut signals = list.signals().to_vec();
+        signals.sort_unstable();
+        assert_eq!(signals, ["I(vin)", "V(in)", "V(out)"]);
+    }
+    // Two outputs that each take the other's signal for a name.
+    let crossed = [output("V(a)", "V(b)"), output("V(b)", "V(a)")];
+    let list = selected(&crossed, &[]).expect("a save list");
+    assert_eq!(list.signals(), ["V(a)", "V(b)"]);
+}
+
+/// The same under "Save all" with a depth, which stores only what its levels
+/// hold and what the outputs read.
+#[test]
+fn a_depth_keeps_the_signal_an_output_is_named_after() {
+    let mut policy = policy(OutputSelectionMode::SaveAll);
+    policy.levels = Some(0);
+    let list = engine_save_list(&policy, None, &[output("V(x1.n3)", "V(x1.n3)")], &[])
+        .expect("a save list");
+    assert!(
+        list.signals().iter().any(|signal| signal == "V(x1.n3)"),
+        "{}",
+        list.card()
+    );
+}
+
 #[test]
 fn a_fourier_and_an_fft_save_the_signals_they_read_from_the_transient() {
     let fourier = AnalysisSpec::Fourier {
