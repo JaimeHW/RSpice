@@ -27,10 +27,11 @@ use crate::derived::DerivedSeries;
 /// baked out of the raw data flags would keep the span of a trace nobody can
 /// see — and would report a domain for a strip whose last trace was hidden.
 ///
-/// An axis still being read off the frame spans nothing yet, and `derived`
-/// notes it.
+/// An axis still being read off the frame spans nothing yet: `derived` notes
+/// it, and the strip is one still being read.
 pub fn resolve_x_ranges(models: &mut [StripModel], derived: &mut DerivedSeries) {
     for model in models {
+        let misses = derived.misses();
         if model.x_bounds.is_none() {
             model.x_bounds = super::stack::visible_x_bounds(model, derived);
         }
@@ -51,6 +52,7 @@ pub fn resolve_x_ranges(models: &mut [StripModel], derived: &mut DerivedSeries) 
         } else {
             x_range(model, derived)
         };
+        model.reading |= derived.misses() > misses;
         // A running transient's strip spans the run from start to stop while it runs, so the
         // trace grows across a still axis rather than the axis stretching under it.
         model.x_range = match model.live_frame {

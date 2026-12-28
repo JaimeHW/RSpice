@@ -366,6 +366,9 @@ pub struct StripModel {
     /// Carried on the model rather than re-derived at paint time so the
     /// strip and the sheet bar cannot disagree about the same run.
     pub incomplete: Option<&'static str>,
+    /// Whether samples the strip was made without are still being read off
+    /// the frame: it is made again once they have arrived.
+    pub reading: bool,
     pub x_scale: XScale,
     pub x_dimension_key: String,
     pub x_label: String,
@@ -609,6 +612,9 @@ impl StripModel {
         significant_digits: usize,
         quantity_policy: rspice_vocabulary::quantity::QuantityPresentationPolicy,
     ) -> String {
+        if trace.is_unread() {
+            return readout::READOUT_ABSENT.to_owned();
+        }
         match trace.kind {
             // A strip mixing voltages and currents has no single Y unit, so
             // a value is named by the unit its own signal is measured in —

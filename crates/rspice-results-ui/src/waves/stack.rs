@@ -865,6 +865,19 @@ pub const NO_VISIBLE_TRACE: &str = "Nothing plotted — show a trace in the lege
 /// What a strip says when its analysis holds no samples to plot.
 const NO_SAMPLES: &str = "Nothing plotted — the analysis has no samples";
 
+/// Shown by a plot whose samples are still on their way from the results
+/// store.
+const SAMPLES_BEING_READ: &str = "The samples of this plot are still being read";
+
+/// What a plot of `model` says when none of its traces has a value to draw.
+fn no_value_hint(host: &impl StackHost, model: &StripModel) -> &'static str {
+    if model.reading || host.session().derived.measuring_extents() {
+        SAMPLES_BEING_READ
+    } else {
+        NO_VISIBLE_TRACE
+    }
+}
+
 /// The title of a strip whose signals are all off the plot.
 pub const NOTHING_PLOTTED: &str = "Nothing plotted";
 
@@ -880,6 +893,15 @@ fn nothing_plotted(ui: &mut Ui, host: &impl StackHost) {
         NOTHING_PLOTTED,
         host.nothing_plotted_hint(),
     );
+}
+
+/// What stands in the place of a strip that has nothing of `model` to draw.
+fn nothing_to_draw(ui: &mut Ui, host: &impl StackHost, model: &StripModel) {
+    if model.reading {
+        well_hint(ui, SAMPLES_BEING_READ);
+    } else {
+        nothing_plotted(ui, host);
+    }
 }
 
 /// A complex expression is drawn as its magnitude, and says so.
@@ -1566,7 +1588,7 @@ fn show_strip_plot(
     let Some(x_domain) = model.x_range else {
         tag_row(ui);
         if model.signal_columns > 0 || !model.traces.is_empty() || !model.lane_traces.is_empty() {
-            nothing_plotted(ui, host);
+            nothing_to_draw(ui, host, model);
         } else {
             well_hint(ui, NO_SAMPLES);
         }
@@ -1576,7 +1598,7 @@ fn show_strip_plot(
     let wanted_lanes = host.event_lane_height(model).max(0.0);
     if panes.is_empty() && wanted_lanes == 0.0 {
         tag_row(ui);
-        nothing_plotted(ui, host);
+        nothing_to_draw(ui, host, model);
         return;
     }
 
@@ -2146,6 +2168,7 @@ fn show_xy_strip(
             return true;
         }
         let hint = match model.x_range {
+            None if model.reading => SAMPLES_BEING_READ.to_owned(),
             None => NO_SAMPLES.to_owned(),
             Some(_) => format!("This analysis has no {} curves to plot", strip.unit),
         };
@@ -2232,7 +2255,7 @@ fn show_xy_strip(
             );
         });
     } else if ui.available_height() >= WAVE_MIN_PLOT_HEIGHT {
-        well_hint(ui, NO_VISIBLE_TRACE);
+        well_hint(ui, no_value_hint(host, model));
     }
     false
 }
@@ -2555,7 +2578,7 @@ fn show_unit_pane(
         // A pane with nothing plotted is its header alone; the hint is for a
         // pane whose plotted traces hold no finite value to fit.
         if ui.available_height() >= WAVE_MIN_PLOT_HEIGHT {
-            well_hint(ui, NO_VISIBLE_TRACE);
+            well_hint(ui, no_value_hint(host, model));
         }
         return;
     };

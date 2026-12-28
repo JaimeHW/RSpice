@@ -540,6 +540,11 @@ impl DerivedSeries {
         }
     }
 
+    /// Whether stored extents asked for are still to be measured.
+    pub(crate) fn measuring_extents(&self) -> bool {
+        self.measuring.under_way()
+    }
+
     /// Send the stored extents asked for to be measured away from the frame,
     /// unless some already are.
     pub fn measure_asked_extents(&mut self) {
