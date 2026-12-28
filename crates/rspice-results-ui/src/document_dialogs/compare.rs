@@ -134,6 +134,10 @@ pub struct SignalOutcome {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompareOutcome {
     pub baseline: String,
+    /// The stretch of X compared, and how much of each run lies in it.
+    pub coverage: String,
+    /// Whether that is all of both runs.
+    pub covers_both_runs: bool,
     pub rows_compared: usize,
     pub signals: Vec<SignalOutcome>,
 }
@@ -279,6 +283,16 @@ fn outcome_body(ui: &mut Ui, candidate: &str, outcome: &CompareOutcome) {
             .font(theme::mono(tokens::FS_0, FontWeight::Regular))
             .color(t.color.text_dim),
     );
+    ui.add_space(6.0);
+    if outcome.covers_both_runs {
+        ui.label(
+            RichText::new(&outcome.coverage)
+                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                .color(t.color.text_dim),
+        );
+    } else {
+        problem_line(ui, Problem::Warning, &outcome.coverage);
+    }
     ui.add_space(6.0);
     let failed = outcome
         .signals

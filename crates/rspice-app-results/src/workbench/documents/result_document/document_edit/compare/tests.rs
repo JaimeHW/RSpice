@@ -225,21 +225,23 @@ fn a_comparison_of_three_chosen_signals_reads_only_those() {
 /// Two runs of six samples whose V(out) parts by more than 100 mV from 1 ms
 /// to 2 ms and at 5 ms, the first compared with the second.
 fn parted_comparison() -> ResultsTestHost {
-    let mut host = ResultsTestHost::default();
     let time = vec![0.0, 1.0e-3, 2.0e-3, 3.0e-3, 4.0e-3, 5.0e-3];
+    compared_runs([
+        (time.clone(), vec![0.0, 1.0, 1.0, 0.0, 0.0, 2.0]),
+        (time, vec![0.0; 6]),
+    ])
+}
+
+/// Run 1 compared with Run 2, whose V(out) differ, each at its own times.
+fn compared_runs(outputs: [(Vec<f64>, Vec<f64>); 2]) -> ResultsTestHost {
+    let mut host = ResultsTestHost::default();
     let mut runs = Vec::new();
-    for (id, out) in [
-        (1, vec![0.0, 1.0, 1.0, 0.0, 0.0, 2.0]),
-        (2, vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    ] {
+    for (id, (time, out)) in (1..).zip(outputs) {
         let mut run = SimulationRun::new(id);
         run.add_analysis(
             crate::state::AnalysisResult::new(1, crate::state::AnalysisType::Transient, "TRAN")
                 .with_waveforms(vec![crate::state::RetainedTrace::new(
-                    "V(out)",
-                    time.clone(),
-                    out,
-                    "#fff",
+                    "V(out)", time, out, "#fff",
                 )]),
         );
         runs.push(run);
@@ -300,6 +302,43 @@ fn the_report_lists_every_place_the_runs_part() {
     );
     assert!(text.contains("Aligned by X value"), "{text}");
     assert!(text.contains("V(out)  3 of 6"), "{text}");
+}
+
+/// The form and the report say where the runs were compared and how much of
+/// each that is, and the form warns where it is not all of both.
+#[test]
+fn a_comparison_states_how_much_of_each_run_it_read() {
+    let time = vec![0.0, 1.0e-3, 2.0e-3, 3.0e-3, 4.0e-3, 5.0e-3];
+    let line = |time: &[f64], volts: f64| (time.to_vec(), vec![volts; time.len()]);
+    for (baseline, whole, sentence) in [
+        (
+            vec![0.0, 1.5e-3, 3.0e-3],
+            false,
+            "Compared at 5 X values from 0 s to 3 ms, where both runs have data. \
+             That is 4 of 6 samples of Run 1 and all 3 samples of Run 2.",
+        ),
+        (
+            vec![0.0, 2.5e-3, 5.0e-3],
+            true,
+            "Compared at 7 X values from 0 s to 5 ms: every sample of both runs.",
+        ),
+    ] {
+        let mut host = compared_runs([line(&time, 1.0), line(&baseline, 0.0)]);
+        let shown = match host.results_parts().result_document_dialog.clone() {
+            Some(ResultDocumentDialog::Compare(draft)) => draft.outcome.expect("it answered"),
+            _ => panic!("the form stays open on its outcome"),
+        };
+        assert_eq!(shown.coverage, sentence);
+        assert_eq!(shown.covers_both_runs, whole);
+        let io = crate::workbench::documents::result_document::test_fixtures::MockExportWorkflowIo::default();
+        save_report_with_io(&mut host.results_parts(), &io);
+        let files = io.text_files.borrow();
+        assert!(
+            files[0].1.lines().any(|line| line == sentence),
+            "{}",
+            files[0].1
+        );
+    }
 }
 
 /// Next difference moves the stepping cursor to the first sample outside

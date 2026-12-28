@@ -23,8 +23,9 @@ use rspice_results_ui::document_dialogs::compare::{
 use super::super::{AnalysisPresentationKey, SourceWaveformPresentationKey};
 use super::*;
 use crate::product::DatasetId;
-use crate::results::visualization_document::ComparisonAlignmentMethod;
+use crate::results::visualization_document::{ComparisonAlignmentMethod, ComparisonReceipt};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
+use rspice_app_workbench::workbench::docks::navigator::grouped_count;
 
 mod difference;
 mod worker;
@@ -700,6 +701,7 @@ fn finished(
         fmt_si_significant(request.absolute_tolerance, "", digits),
         fmt_si_significant(request.relative_tolerance, "", digits),
     );
+    let coverage = coverage_sentence(&outcome.receipt, (run.id, baseline.id), x);
     Finished {
         candidate_id: run.dataset_id,
         baseline_id: baseline.dataset_id,
@@ -726,11 +728,55 @@ fn finished(
         digits,
         shown: CompareOutcome {
             baseline: run_label(baseline),
+            coverage,
+            covers_both_runs: outcome.receipt.coverage.is_whole(),
             rows_compared: outcome.receipt.rows_compared,
             signals,
         },
         outcome,
     }
+}
+
+/// Where on X two runs were compared and how much of each that is: `Compared
+/// at 2,180 X values from 0 s to 1 ms: every sample of both runs.`
+fn coverage_sentence(
+    receipt: &ComparisonReceipt,
+    (candidate, baseline): (u64, u64),
+    x: impl Fn(f64) -> String,
+) -> String {
+    let coverage = &receipt.coverage;
+    let values = match receipt.rows_compared {
+        1 => format!("one X value, {}", x(coverage.first)),
+        rows => format!(
+            "{} X values from {} to {}",
+            grouped_count(rows),
+            x(coverage.first),
+            x(coverage.last)
+        ),
+    };
+    if coverage.is_whole() {
+        return format!("Compared at {values}: every sample of both runs.");
+    }
+    let held = |run: u64, rows: usize, samples: usize| {
+        if rows == samples {
+            format!("all {} samples of Run {run}", grouped_count(samples))
+        } else {
+            format!(
+                "{} of {} samples of Run {run}",
+                grouped_count(rows),
+                grouped_count(samples)
+            )
+        }
+    };
+    format!(
+        "Compared at {values}, where both runs have data. That is {} and {}.",
+        held(
+            candidate,
+            coverage.candidate_rows,
+            coverage.candidate_samples
+        ),
+        held(baseline, coverage.baseline_rows, coverage.baseline_samples),
+    )
 }
 
 /// The comparison written out as text: what was compared and how, each
@@ -747,7 +793,7 @@ fn report(finished: &Finished) -> String {
     );
     let _ = writeln!(text, "{}", finished.alignment);
     let _ = writeln!(text, "{}", finished.tolerance);
-    let _ = writeln!(text, "Rows compared: {}", finished.shown.rows_compared);
+    let _ = writeln!(text, "{}", finished.shown.coverage);
     let _ = writeln!(text);
     let mut table = vec![[
         "Signal".to_owned(),
