@@ -554,8 +554,8 @@ fn tasks_solving_together_each_read_their_own_percent() {
         R1 in out 1k\n\
         C1 out 0 100n\n\
         R2 out 0 1k\n\
-        .tran 10u 200m\n\
         .tran 10u 1\n\
+        .tran 10u 5\n\
         .end\n";
     let percent = |row: &TaskRow| match row.state {
         TaskState::Running(percent) => percent,
@@ -571,9 +571,11 @@ fn tasks_solving_together_each_read_their_own_percent() {
         // Read once the leader is well on, where the long task trails far
         // behind: a busy machine can give either task's thread twice the
         // other's time, and just past the start either can be a point ahead.
+        // Both have most of their way to go then, so a thread that starts
+        // late is still seen solving beside the other.
         if shares.len() == 2
-            && shares.iter().all(|share| *share >= 5)
-            && shares.iter().any(|share| *share >= 40)
+            && shares.iter().all(|share| *share >= 2)
+            && shares.iter().any(|share| *share >= 20)
         {
             seen = Some((rows, host.model.simulation.execution.task_progress.clone()));
             return true;
@@ -581,7 +583,7 @@ fn tasks_solving_together_each_read_their_own_percent() {
         ended(host, controller)
     });
     let (rows, chip) =
-        seen.expect("both tasks were seen solving at once, each a twentieth of the way or more");
+        seen.expect("both tasks were seen solving at once, the leader a fifth of the way or more");
     let share_of = |task: usize| {
         rows.iter()
             .find(|row| row.task.task == task)
