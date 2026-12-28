@@ -14,7 +14,7 @@
 //! typed, and Go to selects the row nearest an X value.
 
 use crate::{
-    fft::view::columns::{Fitting, fitted, fitted_to},
+    fft::view::columns::{Fitting, fitted, fitted_rows},
     presentation::{table_row_menu, well_hint, with_table_state},
     waves::StripModel,
 };
@@ -35,6 +35,7 @@ use rspice_ui_kit::{
 };
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::borrow::Cow;
+use std::sync::Arc;
 type AnalysisResult = rspice_results::analysis_result::AnalysisResult<RetainedTrace>;
 
 /// What the sample table lists of a strip: one point's samples, at the X that
@@ -216,36 +217,93 @@ fn mna_solution_row_count(
         .min(mna_node_names.len().saturating_add(mna_branch_names.len()))
 }
 
-pub fn operating_point_row_count(analysis: &AnalysisResult) -> usize {
-    let dc_rows = dc_op_row_count(analysis);
-    let device_rows = analysis.device_op.as_ref().map_or(0, |report| {
-        report
-            .entries
-            .iter()
-            .map(|entry| 1 + entry.params.len())
-            .sum()
-    });
-    let payload_rows = match analysis.result_payload.as_ref() {
-        Some(AnalysisResultPayload::OperatingPoint {
-            selected_devices,
-            violation_devices,
-            mna_node_names,
-            mna_branch_names,
-            mna_solution,
-            previous_state,
-            ..
-        }) => {
-            1 + usize::from(previous_state.is_some()) * 4
-                + selected_devices.len()
-                + violation_devices.len()
-                + mna_solution_row_count(dc_rows, mna_node_names, mna_branch_names, mna_solution)
-        }
-        _ => 0,
-    };
-    dc_rows + device_rows + payload_rows
+/// Whether an analysis has an operating point to list, told without counting
+/// its rows.
+pub fn has_operating_point_rows(analysis: &AnalysisResult) -> bool {
+    dc_op_row_count(analysis) > 0
+        || analysis
+            .device_op
+            .as_ref()
+            .is_some_and(|report| !report.entries.is_empty())
+        || matches!(
+            analysis.result_payload,
+            Some(AnalysisResultPayload::OperatingPoint { .. })
+        )
 }
 
-fn operating_point_row_at(analysis: &AnalysisResult, mut index: usize) -> Option<TypedOpRow> {
+/// Where the rows of an operating point's table are, worked out once for a
+/// result: a row is then found without walking the devices before it.
+#[derive(Debug)]
+struct OperatingPointIndex {
+    /// The first row of each device among the devices' rows, and after the
+    /// last device how many rows they have.
+    device_starts: Vec<usize>,
+    /// How many rows the table has.
+    rows: usize,
+}
+
+impl OperatingPointIndex {
+    fn of(analysis: &AnalysisResult) -> Self {
+        let mut device_starts = vec![0];
+        let mut device_rows = 0;
+        for device in analysis.device_op.iter().flat_map(|report| &report.entries) {
+            device_rows += 1 + device.params.len();
+            device_starts.push(device_rows);
+        }
+        let dc_rows = dc_op_row_count(analysis);
+        let payload_rows = match analysis.result_payload.as_ref() {
+            Some(AnalysisResultPayload::OperatingPoint {
+                selected_devices,
+                violation_devices,
+                mna_node_names,
+                mna_branch_names,
+                mna_solution,
+                previous_state,
+                ..
+            }) => {
+                1 + usize::from(previous_state.is_some()) * 4
+                    + selected_devices.len()
+                    + violation_devices.len()
+                    + mna_solution_row_count(
+                        dc_rows,
+                        mna_node_names,
+                        mna_branch_names,
+                        mna_solution,
+                    )
+            }
+            _ => 0,
+        };
+        Self {
+            device_starts,
+            rows: dc_rows + device_rows + payload_rows,
+        }
+    }
+
+    /// The device whose row `row` of the devices' rows is, and which of its
+    /// rows that is: its own first, then one for each of its values.
+    fn device(&self, row: usize) -> (usize, usize) {
+        let device = self.device_starts.partition_point(|&start| start <= row) - 1;
+        (device, row - self.device_starts[device])
+    }
+
+    fn device_rows(&self) -> usize {
+        self.device_starts.last().copied().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many operating-point rows this thread has put in words.
+    static OPERATING_POINT_ROWS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn operating_point_row_at(
+    analysis: &AnalysisResult,
+    rows: &OperatingPointIndex,
+    mut index: usize,
+) -> Option<TypedOpRow> {
+    #[cfg(test)]
+    OPERATING_POINT_ROWS_MADE.set(OPERATING_POINT_ROWS_MADE.get() + 1);
     if let Some(op) = &analysis.dc_op {
         for (source, values) in [
             ("Node", op.node_voltages.as_slice()),
@@ -266,8 +324,10 @@ fn operating_point_row_at(analysis: &AnalysisResult, mut index: usize) -> Option
         }
     }
     if let Some(report) = &analysis.device_op {
-        for device in &report.entries {
-            if index == 0 {
+        if index < rows.device_rows() {
+            let (device, row) = rows.device(index);
+            let device = report.entries.get(device)?;
+            let Some(parameter) = row.checked_sub(1) else {
                 return Some(TypedOpRow {
                     source: device.device_kind.to_owned(),
                     quantity: device.name.clone(),
@@ -275,20 +335,17 @@ fn operating_point_row_at(analysis: &AnalysisResult, mut index: usize) -> Option
                     unit: String::new(),
                     status: "device operating point".to_owned(),
                 });
-            }
-            index -= 1;
-            if index < device.params.len() {
-                let (name, value) = device.params[index];
-                return Some(TypedOpRow {
-                    source: device.name.clone(),
-                    quantity: name.to_owned(),
-                    value: format!("{value:.17e}"),
-                    unit: String::new(),
-                    status: "solved".to_owned(),
-                });
-            }
-            index -= device.params.len();
+            };
+            let (name, value) = *device.params.get(parameter)?;
+            return Some(TypedOpRow {
+                source: device.name.clone(),
+                quantity: name.to_owned(),
+                value: format!("{value:.17e}"),
+                unit: String::new(),
+                status: "solved".to_owned(),
+            });
         }
+        index -= rows.device_rows();
     }
     let AnalysisResultPayload::OperatingPoint {
         temperature_celsius,
@@ -427,17 +484,17 @@ const OPERATING_POINT_HEADS: [(&str, Align); 5] = [
 /// The operating-point table as the sheet reads it, for a printed page:
 /// every row it lists, in its words. `None` where the analysis lists none.
 pub fn printed_operating_point(analysis: &AnalysisResult) -> Option<PrintedTable> {
-    let count = operating_point_row_count(analysis);
-    if count == 0 {
+    let index = OperatingPointIndex::of(analysis);
+    if index.rows == 0 {
         return None;
     }
     let heads = OPERATING_POINT_HEADS
         .iter()
         .map(|(head, _)| (*head).to_owned())
         .collect();
-    let rows = (0..count)
+    let rows = (0..index.rows)
         .map(|row| {
-            operating_point_row_at(analysis, row).map_or_else(
+            operating_point_row_at(analysis, &index, row).map_or_else(
                 || vec!["\u{2014}".to_owned(); 5],
                 |value| {
                     vec![
@@ -470,46 +527,55 @@ pub fn printed_artifact(text: &str, lines: &[(usize, usize)]) -> PrintedTable {
 pub fn show_operating_point_table(
     ui: &mut Ui,
     analysis: &AnalysisResult,
-    row_count: usize,
     result: ResultIdentity,
     quantity_policy: &QuantityPresentationPolicy,
 ) {
-    let rows: Vec<Vec<Cell>> = (0..row_count)
-        .map(|row| {
-            let Some(value) = operating_point_row_at(analysis, row) else {
-                return vec![Cell::absent(); 5];
-            };
-            let exact = match value.value.parse::<f64>() {
-                Ok(number) if number.is_finite() => {
-                    Cell::number(value.value).sort_by(SortKey::Number(number))
-                }
-                _ => Cell::number(value.value),
-            };
-            vec![
-                Cell::number(value.source),
-                Cell::number(value.quantity),
-                exact,
-                Cell::number(value.unit),
-                Cell::number(value.status),
-            ]
-        })
-        .collect();
-    let columns = fitted_to(
+    let revision = result.part("operating-point").value();
+    let index_id = ui.id().with("rspice.results.operating-point-index");
+    let index = match ui.data(|data| data.get_temp::<(u64, Arc<OperatingPointIndex>)>(index_id)) {
+        Some((held, index)) if held == revision => index,
+        _ => {
+            let index = Arc::new(OperatingPointIndex::of(analysis));
+            ui.data_mut(|data| data.insert_temp(index_id, (revision, Arc::clone(&index))));
+            index
+        }
+    };
+    let row_cells = |row: usize| -> Vec<Cell> {
+        let Some(value) = operating_point_row_at(analysis, &index, row) else {
+            return vec![Cell::absent(); OPERATING_POINT_HEADS.len()];
+        };
+        let exact = match value.value.parse::<f64>() {
+            Ok(number) if number.is_finite() => {
+                Cell::number(value.value).sort_by(SortKey::Number(number))
+            }
+            _ => Cell::number(value.value),
+        };
+        vec![
+            Cell::number(value.source),
+            Cell::number(value.quantity),
+            exact,
+            Cell::number(value.unit),
+            Cell::number(value.status),
+        ]
+    };
+    let columns = fitted_rows(
         ui,
+        ("operating-point", revision),
         &OPERATING_POINT_HEADS.map(|(head, align)| (head, align, true)),
-        &rows,
+        index.rows,
+        row_cells,
     );
     let response = with_table_state(ui, "operating-point", |ui, state| {
-        DataTable::new("rspice.results.table.operating-point", &columns, row_count)
+        DataTable::new("rspice.results.table.operating-point", &columns, index.rows)
             .state(state)
             .freeze(1)
-            .revision(result.part("operating-point"))
+            .revision(revision)
             .max_height(ui.available_height())
-            .show(ui, |row| rows[row].clone())
+            .show(ui, row_cells)
     });
     table_row_menu(ui, "operating-point", response.context_menu, |ui, row| {
         if ui.button("Copy exact row").clicked() {
-            if let Some(value) = operating_point_row_at(analysis, row) {
+            if let Some(value) = operating_point_row_at(analysis, &index, row) {
                 ui.ctx()
                     .copy_text(copied_operating_point_row(&value, quantity_policy));
             }
@@ -548,24 +614,14 @@ pub fn show_artifact(
         let number = Cell::number((row + 1).to_string()).sort_by(SortKey::Number((row + 1) as f64));
         vec![number, Cell::number(&exact[start..end])]
     };
-    // The evidence is in mono, so its longest line is its widest: the
-    // column is sized from it and from the lines at either end.
-    let longest = lines
-        .iter()
-        .enumerate()
-        .max_by_key(|(_, (start, end))| end - start)
-        .map(|(row, _)| row);
-    let sizing: Vec<Vec<Cell>> = (0..lines.len().min(SIZING_ROWS))
-        .chain(lines.len().saturating_sub(SIZING_ROWS)..lines.len())
-        .chain(longest)
-        .map(row_cells)
-        .collect();
-    let columns = fitted_to(
+    let revision = result.part(("artifact", title)).value();
+    let columns = fitted_rows(
         ui,
+        ("artifact", revision),
         &[("Line", Align::Right, true), ("Text", Align::Left, true)],
-        &sizing,
+        lines.len(),
+        row_cells,
     );
-    let revision = result.part(("artifact", title));
     let response = with_table_state(ui, "artifact", |ui, state| {
         DataTable::new("rspice.results.table.artifact", &columns, lines.len())
             .state(state)
@@ -1501,14 +1557,90 @@ mod tests {
             power: None,
         });
 
-        assert_eq!(operating_point_row_count(&analysis), 2);
-        let voltage = operating_point_row_at(&analysis, 0).expect("voltage row");
+        let index = OperatingPointIndex::of(&analysis);
+        assert_eq!(index.rows, 2);
+        let voltage = operating_point_row_at(&analysis, &index, 0).expect("voltage row");
         assert_eq!(voltage.quantity, "V(out)");
         assert_eq!(voltage.value, "1.23456789012345602e0");
         assert_eq!(voltage.unit, "V");
-        let current = operating_point_row_at(&analysis, 1).expect("current row");
+        let current = operating_point_row_at(&analysis, &index, 1).expect("current row");
         assert_eq!(current.quantity, "I(V1)");
         assert_eq!(current.value, "-2.50000000000000005e-3");
+    }
+
+    /// An operating point of two thousand transistors, each with a few of its
+    /// values.
+    fn transistors() -> AnalysisResult {
+        let mut analysis = AnalysisResult::new(1, AnalysisType::DcOp, "OP", 0.0);
+        analysis.device_op = Some(rspice_results::engine_evidence::DeviceOpReport {
+            entries: (0..2_000)
+                .map(|device| rspice_results::engine_evidence::DeviceOpEntry {
+                    name: format!("M{device}"),
+                    device_kind: "MOSFET",
+                    region: Some("saturation"),
+                    params: vec![("id", 1.0e-6), ("gm", 2.0e-5), ("vth", 0.4)],
+                    module: None,
+                })
+                .collect(),
+        });
+        analysis
+    }
+
+    /// Each of a device's values is found under its own device, however far
+    /// down the list the device stands.
+    #[test]
+    fn a_devices_values_are_found_under_it() {
+        let analysis = transistors();
+        let index = OperatingPointIndex::of(&analysis);
+        assert_eq!(index.rows, 8_000);
+        let row = |row| {
+            let row = operating_point_row_at(&analysis, &index, row).expect("a row");
+            (row.source, row.quantity)
+        };
+        let named = |source: &str, quantity: &str| (source.to_owned(), quantity.to_owned());
+        assert_eq!(row(0), named("MOSFET", "M0"));
+        assert_eq!(row(4_000), named("MOSFET", "M1000"));
+        assert_eq!(row(4_001), named("M1000", "id"));
+        assert_eq!(row(4_003), named("M1000", "vth"));
+        assert_eq!(row(7_999), named("M1999", "vth"));
+        assert!(operating_point_row_at(&analysis, &index, 8_000).is_none());
+    }
+
+    /// A frame of an operating point's table puts into words only the rows
+    /// in view, however many the circuit has.
+    #[test]
+    fn a_held_operating_point_makes_only_the_rows_in_view() {
+        use rspice_ui_kit::raster::HeadlessContext as _;
+        let analysis = transistors();
+        let result = ResultIdentity::fixture();
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let frame = || {
+            let before = OPERATING_POINT_ROWS_MADE.get();
+            let _ = ctx.run_headless(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_operating_point_table(
+                        ui,
+                        &analysis,
+                        result,
+                        &QuantityPresentationPolicy::default(),
+                    );
+                },
+            );
+            OPERATING_POINT_ROWS_MADE.get() - before
+        };
+        assert!(frame() >= 8_000, "the first frame measures every row");
+        for _ in 0..3 {
+            let made = frame();
+            assert!((1..100).contains(&made), "{made} rows made for a screenful");
+        }
     }
 
     #[test]
@@ -1539,18 +1671,20 @@ mod tests {
                 ),
             },
         );
+        let rows = OperatingPointIndex::of(&analysis);
         assert_eq!(
-            operating_point_row_at(&analysis, 1).unwrap().value,
+            operating_point_row_at(&analysis, &rows, 1).unwrap().value,
             "Previous solution, compatible circuit"
         );
         assert_eq!(
-            operating_point_row_at(&analysis, 4).unwrap().value,
+            operating_point_row_at(&analysis, &rows, 4).unwrap().value,
             rspice_vocabulary::product::ContentDigest::from_bytes([3; 32]).to_string()
         );
-        let count = operating_point_row_count(&analysis);
+        let rows = OperatingPointIndex::of(&analysis);
+        let count = rows.rows;
         for index in 0..count {
             assert!(
-                operating_point_row_at(&analysis, index).is_some(),
+                operating_point_row_at(&analysis, &rows, index).is_some(),
                 "row {index} of {count} is counted but cannot be produced"
             );
         }
@@ -1570,10 +1704,11 @@ mod tests {
         // address them by.
         mna_branch_names.clear();
 
-        let count = operating_point_row_count(&analysis);
+        let rows = OperatingPointIndex::of(&analysis);
+        let count = rows.rows;
         for index in 0..count {
             assert!(
-                operating_point_row_at(&analysis, index).is_some(),
+                operating_point_row_at(&analysis, &rows, index).is_some(),
                 "row {index} of {count} is counted but cannot be produced"
             );
         }

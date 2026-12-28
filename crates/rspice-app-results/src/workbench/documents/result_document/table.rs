@@ -152,7 +152,7 @@ pub(super) fn is_printable(
     }
     if simulation.active_analysis().is_some_and(|analysis| {
         analysis.analysis_type == AnalysisType::DcOp
-            && viewer::operating_point_row_count(&analysis.data) > 0
+            && viewer::has_operating_point_rows(&analysis.data)
     }) {
         return true;
     }
@@ -170,15 +170,14 @@ fn show_operating_point_table(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool
     if analysis.analysis_type != AnalysisType::DcOp {
         return false;
     }
-    let row_count = viewer::operating_point_row_count(&analysis.data);
-    if row_count == 0 {
+    if !viewer::has_operating_point_rows(&analysis.data) {
         return false;
     }
     let quantity_policy = state.model.preferences.quantity_presentation_policy();
     let Some(result) = super::shown_result(state.results_reads()) else {
         return false;
     };
-    viewer::show_operating_point_table(ui, &analysis.data, row_count, result, &quantity_policy);
+    viewer::show_operating_point_table(ui, &analysis.data, result, &quantity_policy);
     true
 }
 
@@ -302,7 +301,7 @@ pub fn inline_actions(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         .active_analysis()
         .is_some_and(|analysis| {
             analysis.analysis_type == AnalysisType::DcOp
-                && viewer::operating_point_row_count(&analysis.data) > 0
+                && viewer::has_operating_point_rows(&analysis.data)
         })
     {
         viewer::operating_point_status(ui);

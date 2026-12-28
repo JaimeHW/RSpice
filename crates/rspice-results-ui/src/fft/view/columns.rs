@@ -3,6 +3,9 @@
 //! stated once in its head, and each column as wide as its widest words, so
 //! no value is ever cut short.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use egui::Ui;
 use rspice_results::number_format::unit_takes_prefix;
 use rspice_ui_kit::theme::{self, FontWeight};
@@ -204,6 +207,106 @@ pub(crate) fn fitted_to(ui: &Ui, heads: &[(&str, Align, bool)], rows: &[Vec<Cell
     )
 }
 
+/// The widest cells of each column of a table, each with whether it is set in
+/// mono: all a column has to hold to be fitted to every one of its rows.
+pub(crate) type WidestCells = Arc<Vec<Vec<(String, bool)>>>;
+
+/// How many of a column's cells are laid out to fit it. They are picked by
+/// the widths of their characters, so more than one is kept in case the text
+/// layout sets a runner-up a hair wider.
+const WIDEST_KEPT: usize = 4;
+
+/// The widest cells of each column of a table of `rows` rows, whose columns
+/// are set in mono or not as `mono` says.
+///
+/// Every row is made for it once, and what it found is kept under `salt`
+/// while `revision` holds, so a frame that shows a table it has shown makes
+/// only the rows in view. `revision` has to change with everything the words
+/// are made from: the result, the reader's digits and units, the order. The
+/// cells are laid out afresh by whoever fits a column to them, so the size
+/// of the text is no part of it.
+pub(crate) fn widest_cells(
+    ui: &Ui,
+    salt: &str,
+    revision: u64,
+    mono: &[bool],
+    rows: usize,
+    row: impl Fn(usize) -> Vec<Cell>,
+) -> WidestCells {
+    let id = ui.id().with(("rspice.results.table-widest", salt));
+    if let Some((held, widest)) = ui.data(|data| data.get_temp::<(u64, WidestCells)>(id))
+        && held == revision
+    {
+        return widest;
+    }
+    let mut glyphs: HashMap<(bool, char), f32> = HashMap::new();
+    let mut width = |text: &str, mono: bool| -> f32 {
+        text.chars()
+            .map(|glyph| {
+                *glyphs.entry((mono, glyph)).or_insert_with(|| {
+                    ui.fonts_mut(|fonts| fonts.glyph_width(&cell_font(mono), glyph))
+                })
+            })
+            .sum()
+    };
+    let mut widest: Vec<Vec<(f32, String)>> = vec![Vec::new(); mono.len()];
+    for index in 0..rows {
+        for ((kept, &mono), cell) in widest.iter_mut().zip(mono).zip(row(index)) {
+            let width = width(&cell.text, mono);
+            let place = kept.partition_point(|(other, _)| *other >= width);
+            if place == WIDEST_KEPT || kept.iter().any(|(_, text)| *text == cell.text) {
+                continue;
+            }
+            kept.insert(place, (width, cell.text));
+            kept.truncate(WIDEST_KEPT);
+        }
+    }
+    let widest: WidestCells = Arc::new(
+        widest
+            .into_iter()
+            .zip(mono)
+            .map(|(kept, &mono)| kept.into_iter().map(|(_, text)| (text, mono)).collect())
+            .collect(),
+    );
+    ui.data_mut(|data| data.insert_temp(id, (revision, Arc::clone(&widest))));
+    widest
+}
+
+/// The columns `heads` name, fitted to every one of a table's `rows` rows,
+/// each made by `row` once while `revision` holds; see [`widest_cells`].
+pub(crate) fn fitted_rows(
+    ui: &Ui,
+    (salt, revision): (&str, u64),
+    heads: &[(&str, Align, bool)],
+    rows: usize,
+    row: impl Fn(usize) -> Vec<Cell>,
+) -> Vec<Column> {
+    let mono: Vec<bool> = heads.iter().map(|(_, _, mono)| *mono).collect();
+    let widest = widest_cells(ui, salt, revision, &mono, rows, row);
+    fitted(
+        ui,
+        heads
+            .iter()
+            .zip(widest.iter())
+            .map(|(&(head, align, _), cells)| Fitting {
+                head: head.to_owned(),
+                tooltip: None,
+                align,
+                cells: cells.clone(),
+            })
+            .collect(),
+    )
+}
+
+/// The face a cell's words are set in: mono for a number.
+fn cell_font(mono: bool) -> egui::FontId {
+    if mono {
+        theme::mono(tokens::FS_0, FontWeight::Regular)
+    } else {
+        theme::sans(tokens::FS_0, FontWeight::Regular)
+    }
+}
+
 /// How wide each of `columns` is fitted: its head with room for a sort mark
 /// or its widest cell, padded as the table pads it.
 pub(crate) fn fitted_widths(ui: &Ui, columns: &[Fitting]) -> Vec<f32> {
@@ -223,16 +326,7 @@ pub(crate) fn fitted_widths(ui: &Ui, columns: &[Fitting]) -> Vec<f32> {
             let widest = column
                 .cells
                 .iter()
-                .map(|(text, number)| {
-                    width(
-                        text,
-                        if *number {
-                            theme::mono(tokens::FS_0, FontWeight::Regular)
-                        } else {
-                            theme::sans(tokens::FS_0, FontWeight::Regular)
-                        },
-                    )
-                })
+                .map(|(text, number)| width(text, cell_font(*number)))
                 .fold(head, f32::max);
             let left = if index == 0 {
                 TABLE_EDGE_INSET
@@ -252,6 +346,50 @@ pub(crate) fn fitted_widths(ui: &Ui, columns: &[Fitting]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_ui_kit::raster::HeadlessContext as _;
+
+    /// A table's rows are made once to find how wide its columns are, and
+    /// again only when they change; the widest is told by its glyphs, not by
+    /// how many there are.
+    #[test]
+    fn a_table_is_measured_once_for_as_long_as_its_rows_hold() {
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let made = std::cell::Cell::new(0);
+        let words = |index: usize| match index {
+            700 => "WWWWWW".to_owned(),
+            900 => "iiiiiiii".to_owned(),
+            _ => format!("n{index}"),
+        };
+        let widest_at = |revision: u64| {
+            let mut found = None;
+            let _ = ctx.run_headless(egui::RawInput::default(), |ui| {
+                found = Some(widest_cells(
+                    ui,
+                    "test",
+                    revision,
+                    &[false],
+                    1_000,
+                    |index| {
+                        made.set(made.get() + 1);
+                        vec![Cell::text(words(index))]
+                    },
+                ));
+            });
+            found.expect("the frame ran")
+        };
+        let widest = widest_at(1);
+        assert_eq!(widest[0][0], ("WWWWWW".to_owned(), false));
+        assert_eq!(widest[0].len(), WIDEST_KEPT);
+        let once = made.get();
+        assert_eq!(once % 1_000, 0);
+        for _ in 0..3 {
+            assert_eq!(widest_at(1), widest);
+        }
+        assert_eq!(made.get(), once, "a held table's rows were made again");
+        widest_at(2);
+        assert!(made.get() > once);
+    }
 
     /// Every row of a column prints at one precision, the fewest decimals
     /// that print each value to the step, in the decade of the largest.
