@@ -166,7 +166,7 @@
     "revision": 1
   },
   "execution_context": {
-    "schema_version": 39,
+    "schema_version": 40,
     "simulation_plan": {
       "reference_pvt": {"temperature_celsius":27.0},
       "run_set": {"revision":1,"sequence":1,"dimensions":[],"composition":{"mode":"cartesian","excluded_points":[]}},
