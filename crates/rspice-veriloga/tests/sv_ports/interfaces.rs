@@ -52,6 +52,27 @@ fn views_bind_at_either_end_but_cannot_be_widened_by_forwarding() {
 }
 
 #[test]
+fn outputs_cannot_drive_modport_inputs_through_an_ordinary_port() {
+    for connection in ["p.data", "p.data[3:0]", "{p.data[3:2],p.result[1:0]}"] {
+        let src = format!(
+            "{CHANNEL}
+            module driver(output wire [3:0] d); assign d=1; endmodule
+            module stage(channel.sink p); driver leaf({connection}); endmodule
+            module top; channel bus(); stage dut(bus); endmodule"
+        );
+        let err = compile(&src).unwrap_err().to_string();
+        assert!(err.contains("modport input `p.data`"), "{err}");
+    }
+    let src = format!(
+        "{CHANNEL}
+        module stage(channel.sink p); always_comb p.result = p.data; endmodule
+        module top; channel bus(); stage a(bus), b(bus); endmodule"
+    );
+    let err = compile(&src).unwrap_err().to_string();
+    assert!(err.contains("conflicting writers of `bus.result`"), "{err}");
+}
+
+#[test]
 fn invalid_views_fail_even_when_the_module_never_uses_the_port() {
     for (formal, actual) in [
         ("channel.sink", "bus.source"),

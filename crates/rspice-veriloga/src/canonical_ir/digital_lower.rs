@@ -890,10 +890,27 @@ fn lower_with_analog_variables(
         .iter()
         .map(|signal| (signal.name.clone(), signal.id))
         .collect();
-    let elaborated_scope: HashMap<&str, DigitalSignalId> = elaborated_names
+    let mut elaborated_scope: HashMap<&str, DigitalSignalId> = elaborated_names
         .iter()
         .map(|(name, id)| (name.as_str(), *id))
         .collect();
+    // Port drivers and bit aliases can name a hierarchical member. Give
+    // each occurrence's private symbol the ID already resolved for its
+    // body. These aliases never allocate storage or appear in waveforms.
+    for symbol in root_references.keys() {
+        if let Some(&id) = module_scope.get(symbol.as_str()) {
+            elaborated_scope.insert(symbol, id);
+        }
+    }
+    for (instance, ids) in digital.instances.iter().zip(&frame_signal_ids) {
+        if !instance.signal_references.is_empty() {
+            for (signal, &id) in instance.signals.iter().zip(ids) {
+                if references::is_reference(&instance.signal_references, &signal.declared.name) {
+                    elaborated_scope.insert(&signal.name, id);
+                }
+            }
+        }
+    }
 
     // Module path delays (IEEE 1364-2005 section 14), each frame's against
     // its own scope and constants.

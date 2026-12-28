@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn ordinary_ports_reach_borrowed_signals_in_later_siblings() {
+    let mut h = fixture(
+        "interface channel;
+            logic [3:0] data, reply;
+            modport rx(input data, output reply);
+        endinterface
+        module copy(input wire [3:0] d, output wire [3:0] q);
+            assign q=d;
+        endmodule
+        module consume(channel.rx p); copy leaf(p.data,p.reply); endmodule
+        module top;
+            consume a(left), b(right);
+            channel left(), right();
+        endmodule",
+    );
+    assert!(!h.plan.signals.iter().any(|s| s.name.contains("$rspice")));
+    h.set("left.data", "1x0z");
+    h.set("right.data", "0101");
+    for _ in 0..4 {
+        for i in 0..h.plan.processes.len() {
+            h.start(i);
+        }
+        h.resolve_drivers();
+    }
+    assert_eq!(h.get("left.reply"), "1x0z");
+    assert_eq!(h.get("right.reply"), "0101");
+}
+
+#[test]
 fn complementary_modports_read_and_write_the_same_member_storage() {
     let mut h = fixture(
         "interface channel #(parameter W=4);

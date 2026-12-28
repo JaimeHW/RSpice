@@ -359,6 +359,7 @@ struct Binding {
 struct Scope {
     connections: super::node_vectors::ConnectionScope,
     signals: HashMap<SmolStr, Binding>,
+    modport_inputs: Option<std::sync::Arc<crate::ast::ModportInputs>>,
     constants: super::DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 }
@@ -367,6 +368,7 @@ impl Scope {
     fn for_root(root: &AnalyzedModule, source: &Module) -> CompileResult<Self> {
         let mut scope = Self {
             connections: super::node_vectors::ConnectionScope::new(source, root),
+            modport_inputs: source.modport_inputs.clone(),
             constants: super::DigitalConstants::from_module(source),
             time_scale: source.time_scale,
             ..Self::default()
@@ -790,6 +792,7 @@ impl DigitalElaborator<'_> {
             child_source.unconnected_drive,
         )?;
         scope.connections = super::node_vectors::ConnectionScope::new(child_source, child);
+        scope.modport_inputs = child_source.modport_inputs.clone();
         scope.constants = super::DigitalConstants::from_module(child_source);
         scope.time_scale = child_source.time_scale;
 
@@ -943,6 +946,12 @@ impl DigitalElaborator<'_> {
             let mut form = connections[index]
                 .map(|expression| connection_form(expression, parent_scope, path, &port.name))
                 .transpose()?;
+            if port.direction != PortDirection::Input
+                && let Some(inputs) = &parent_scope.modport_inputs
+                && let Some(connection) = &form
+            {
+                connection.check_modport_destination(inputs)?;
+            }
             // A discipline boundary inside the design: the port keeps its own
             // signal, as an unconnected port does, and the host links that
             // signal on the continuous net's circuit node.
@@ -1199,6 +1208,17 @@ impl DigitalElaborator<'_> {
                         }
                     }
 
+                    // A borrowed declaration has no storage to collapse into.
+                    // Its ID becomes available only after all siblings exist.
+                    let borrowed = crate::ast::is_reference_symbol(&identifier.name);
+                    if borrowed && (declared.unpacked.is_some() || declared.width == 0) {
+                        return Err(semantic_error(
+                            SemanticErrorKind::UnsupportedFeature(
+                                "only packed signals can connect a hierarchical member directly to a port".into(),
+                            ),
+                            span,
+                        ));
+                    }
                     if declared.unpacked.is_some() {
                         let actual = parent_scope
                             .connections
@@ -1234,6 +1254,7 @@ impl DigitalElaborator<'_> {
                     } else if declared.width != 0
                         && (((timed || (outer.is_variable && sv_parent))
                             && port.direction == PortDirection::Input)
+                            || borrowed
                             || converts
                             || declared.range.unwrap_or(super::VectorBounds::SCALAR) != outer.range
                             || declared.signedness.is_signed() != outer.signed)
@@ -1562,6 +1583,23 @@ impl InoutConnection<'_> {
 }
 
 impl ConnectionForm<'_> {
+    fn check_modport_destination(&self, inputs: &crate::ast::ModportInputs) -> CompileResult<()> {
+        let (symbol, span) = match self {
+            Self::Net(id) => (&id.name, id.span),
+            Self::Select { name, span, .. } => (*name, *span),
+            Self::Concat(parts, _) => {
+                return parts.iter().try_for_each(|part| part.check_modport_destination(inputs));
+            }
+        };
+        if let Some(path) = inputs.get(symbol) {
+            return Err(semantic_error(
+                SemanticErrorKind::InvalidContribution(format!("modport input `{path}` is read-only")),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
     /// The connection as an assignment target in the connecting scope's
     /// elaborated names, refusing a target an output port may not drive.
     fn lvalue(
