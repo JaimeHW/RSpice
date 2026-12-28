@@ -1310,9 +1310,87 @@ pub(super) const FET_INSTANCE_PARAMS: &[&str] = &[
     "NOISELESS",
 ];
 
-/// The instance parameters the native device an element of `letter` builds
-/// reads: the table its build checks the element's line against. Empty for
-/// an element whose build reads its parameters some other way.
+/// The instance parameters a resistor's build reads.
+pub(super) const RESISTOR_INSTANCE_PARAMS: &[&str] = &[
+    "R",
+    "VALUE",
+    "AC",
+    "L",
+    "LENGTH",
+    "W",
+    "WIDTH",
+    "A",
+    "AREA",
+    "NRS",
+    "NRSQ",
+    "NSQ",
+    "SQUARES",
+    "RESISTIVITY",
+    "HEATCAPACITY",
+    "THERMAL_L",
+    "THERMAL_A",
+    "THERMAL_HEATCAPACITY",
+    "M",
+    "MULT",
+    "SCALE",
+    "TC1",
+    "TC2",
+    "TCE",
+    "TEMP",
+    "DTEMP",
+    "NOISY",
+    "NOISE",
+    "NOISETEMP",
+    "NOISELESS",
+];
+/// The instance parameters a capacitor's build reads.
+pub(super) const CAPACITOR_INSTANCE_PARAMS: &[&str] = &[
+    "C",
+    "CAP",
+    "VALUE",
+    "IC",
+    "L",
+    "LENGTH",
+    "W",
+    "WIDTH",
+    "AGE",
+    "D",
+    "M",
+    "MULT",
+    "SCALE",
+    "TC1",
+    "TC2",
+    "TEMP",
+    "DTEMP",
+    "NOISY",
+    "NOISE",
+    "NOISELESS",
+];
+/// The instance parameters an inductor's build reads.
+pub(super) const INDUCTOR_INSTANCE_PARAMS: &[&str] = &[
+    "L",
+    "IND",
+    "VALUE",
+    "IC",
+    "NT",
+    "M",
+    "MULT",
+    "SCALE",
+    "TC1",
+    "TC2",
+    "TEMP",
+    "DTEMP",
+    "NOISY",
+    "NOISE",
+    "NOISELESS",
+];
+/// What LTspice's part lists write beside a resistor, capacitor or inductor:
+/// ratings and a tolerance, which change nothing that is solved.
+const PASSIVE_RATINGS: &[&str] = &["V", "IRMS", "IPK", "PWR", "TOL"];
+
+/// The instance parameters the native semiconductor an element of `letter`
+/// builds reads: the table its build checks the element's line against. Empty
+/// for every other element.
 pub fn native_instance_parameters(letter: char) -> &'static [&'static str] {
     match letter.to_ascii_uppercase() {
         'D' => DIODE_INSTANCE_PARAMS,
@@ -1332,6 +1410,21 @@ pub(super) fn warn_unknown_instance_params(
 ) {
     for (name, _) in instance_params {
         if !known.iter().any(|known| name.eq_ignore_ascii_case(known)) {
+            warn_ignored_instance_param(element_name, name);
+        }
+    }
+}
+
+/// [`warn_unknown_instance_params`] for a resistor, capacitor or inductor,
+/// which may state its ratings.
+pub(super) fn warn_unknown_passive_params(
+    element_name: &str,
+    instance_params: &[(String, f64)],
+    known: &[&str],
+) {
+    for (name, _) in instance_params {
+        let reads = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+        if !reads(known) && !reads(PASSIVE_RATINGS) {
             warn_ignored_instance_param(element_name, name);
         }
     }

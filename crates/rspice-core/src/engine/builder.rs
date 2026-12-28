@@ -8390,6 +8390,11 @@ impl Engine {
                     {
                         continue;
                     }
+                    warn_unknown_passive_params(
+                        &element.name,
+                        instance_params,
+                        RESISTOR_INSTANCE_PARAMS,
+                    );
 
                     if let Some(expression) = value_expr
                         && expression_references_circuit_state(expression)
@@ -8593,6 +8598,11 @@ impl Engine {
                     instance_params,
                     ..
                 } => {
+                    warn_unknown_passive_params(
+                        &element.name,
+                        instance_params,
+                        CAPACITOR_INSTANCE_PARAMS,
+                    );
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
                     if element.holds_initial_condition() && initial_voltage.is_some() {
@@ -8718,6 +8728,11 @@ impl Engine {
                     instance_params,
                     ..
                 } => {
+                    warn_unknown_passive_params(
+                        &element.name,
+                        instance_params,
+                        INDUCTOR_INSTANCE_PARAMS,
+                    );
                     if value.is_nan()
                         && let Some(expression) = value_expr.as_deref()
                     {

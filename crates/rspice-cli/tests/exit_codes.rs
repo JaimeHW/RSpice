@@ -1610,7 +1610,10 @@ fn an_unknown_instance_parameter_is_named_and_the_deck_runs() {
          M1 d g 0 0 nm ww=10u l=1u w=2u nf=1 ad=1p icvds=1\n\
          .model nm nmos level=1 vto=1 kp=20u\n\
          D1 d a dm foo=3 area=2 pj=1u\n\
-         R1 a 0 1k\n\
+         R1 a 0 1k quux=1 tc1=1m pwr=0.25\n\
+         C1 a 0 1n corge=1 ic=0 rser=1 irms=2\n\
+         L1 a b 1u r=5 rser=1 ipk=3\n\
+         R5 b 0 1k\n\
          .model dm d is=1e-14\n\
          Q1 d g e qm bar=1 area=1 dtemp=1\n\
          R2 e 0 1k\n\
@@ -1634,6 +1637,9 @@ fn an_unknown_instance_parameter_is_named_and_the_deck_runs() {
         ("BAR", "Q1"),
         ("BAZ", "J1"),
         ("QUX", "Z1"),
+        ("QUUX", "R1"),
+        ("CORGE", "C1"),
+        ("R", "L1"),
     ] {
         let line = format!("Ignoring unknown instance parameter \"{param}\" of device {device}.");
         assert_eq!(stderr.matches(&line).count(), 1, "{line}: {stderr}");
@@ -1642,7 +1648,7 @@ fn an_unknown_instance_parameter_is_named_and_the_deck_runs() {
         stderr
             .matches("Ignoring unknown instance parameter")
             .count(),
-        5,
+        8,
         "{stderr}"
     );
 
