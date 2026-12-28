@@ -222,6 +222,7 @@ pub fn set_result_quantity_ticked(
         for net in &nets {
             super::set_event_net_plotted(state, artifact.analysis(), net, ticked);
         }
+        super::persistent_document::keep_event_ticks(state, artifact.analysis());
         if ticked && !nets.is_empty() {
             reveal_strip(state, artifact.analysis());
         }

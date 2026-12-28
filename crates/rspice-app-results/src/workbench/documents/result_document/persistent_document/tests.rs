@@ -431,3 +431,64 @@ fn unticking_a_bit_or_bus_survives_redrawing_the_saved_lanes() {
         }
     }
 }
+
+#[test]
+fn browser_ticks_between_saved_pane_frames_survive_projection() {
+    use super::super::browser_plot::{
+        BUS_ROW_PREFIX, EVENT_NET_ROW_PREFIX, result_quantity_ticked, set_result_quantity_ticked,
+    };
+    use rspice_results::result_presentation::{
+        AnalysisPresentationKey, ResultArtifactPresentationKey,
+    };
+    use rspice_results_ui::selection::ResultBrowserSelectionKey;
+
+    let mut host = ResultsTestHost::default();
+    host.model.simulation.start_run().add_analysis(
+        crate::workbench::documents::result_document::test_fixtures::events_analysis(),
+    );
+    host.model.simulation.view.active_analysis_idx = Some(0);
+    let run = host.model.simulation.active_run().unwrap();
+    let analysis = &run.analyses[0];
+    let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    let source = crate::workbench::documents::result_document::create_document::source_reference(
+        run,
+        analysis,
+        digest(0x55),
+    )
+    .unwrap();
+    let document = VisualizationDocument::new("Waves", vec![source]).unwrap();
+    let id = host
+        .model
+        .workspace
+        .content
+        .insert_visualization_document(document)
+        .unwrap();
+    let pane = projection(host.results_reads(), id).unwrap().pages[0].panes[0].clone();
+    let row = |prefix: &str, name: &str| {
+        ResultBrowserSelectionKey::Artifact(ResultArtifactPresentationKey::new(
+            key,
+            format!("{prefix}{name}"),
+        ))
+    };
+    let bus = row(BUS_ROW_PREFIX, "addr[1:0]");
+    let high = row(EVENT_NET_ROW_PREFIX, "D(addr[1])");
+    let low = row(EVENT_NET_ROW_PREFIX, "D(addr[0])");
+    let clk = row(EVENT_NET_ROW_PREFIX, "D(clk)");
+    let mut state = host.results_parts();
+    project_pane_presentation(&mut state, &pane, ResultViewer::Waves).unwrap();
+    set_result_quantity_ticked(&mut state, &clk, true);
+    for (target, on, expected) in [
+        (&bus, true, [true, true, true]),
+        (&low, false, [false, true, false]),
+        (&low, true, [true, true, true]),
+        (&bus, false, [false, false, false]),
+    ] {
+        set_result_quantity_ticked(&mut state, target, on);
+        project_pane_presentation(&mut state, &pane, ResultViewer::Waves).unwrap();
+        assert_eq!(
+            [&bus, &high, &low].map(|row| result_quantity_ticked(&state, row)),
+            expected
+        );
+        assert!(result_quantity_ticked(&state, &clk));
+    }
+}

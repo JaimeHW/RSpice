@@ -1365,36 +1365,7 @@ pub fn capture_pane_presentation(
         edits.extend(cursor_edits);
     }
     // The lanes as drawn this frame, kept as the document's.
-    if let Some(run) = state.model.simulation.active_run()
-        && let Some(analysis) = state.model.simulation.active_analysis()
-        && let Some(names) = lanes::EventNames::of(analysis, None)
-        && let Some(layout) =
-            state
-                .results
-                .session
-                .event_lanes
-                .get(&super::AnalysisPresentationKey::new(
-                    run.dataset_id,
-                    analysis,
-                ))
-    {
-        let analysis_key = super::AnalysisPresentationKey::new(run.dataset_id, analysis);
-        let session = &state.results.session;
-        let plotted: Vec<&str> = names
-            .history_only()
-            .iter()
-            .filter(|name| {
-                session.waveform_visibility(
-                    &super::SourceWaveformPresentationKey::new(analysis_key, (*name).clone()),
-                    false,
-                )
-            })
-            .map(String::as_str)
-            .collect();
-        edits.extend(lanes::lane_edits(
-            document, pane.id, &names, layout, &plotted,
-        ));
-    }
+    edits.extend(pane_lane_edits(state, document, pane.id));
     // The strips as the reader arranged them, kept as the document's.
     if let Some(run) = state.model.simulation.active_run()
         && let Some(analysis) = state.model.simulation.active_analysis()
@@ -1439,6 +1410,71 @@ pub fn capture_pane_presentation(
 /// The title a pane's view and cursors that the document did not keep are
 /// said under, and the site that meets it.
 const PANE_VIEW_NOT_KEPT: &str = "Pane view not kept";
+
+fn pane_lane_edits(
+    state: &ResultsParts<'_>,
+    document: &VisualizationDocument,
+    pane: PaneId,
+) -> Vec<DocumentEdit> {
+    let simulation = &state.model.simulation;
+    let (Some(run), Some(analysis)) = (simulation.active_run(), simulation.active_analysis())
+    else {
+        return Vec::new();
+    };
+    let key = super::AnalysisPresentationKey::new(run.dataset_id, analysis);
+    let session = &state.results.session;
+    let Some(layout) = session.event_lanes.get(&key) else {
+        return Vec::new();
+    };
+    let Some(names) = lanes::EventNames::of(analysis, None) else {
+        return Vec::new();
+    };
+    let plotted: Vec<&str> = names
+        .history_only()
+        .iter()
+        .filter(|name| {
+            session.waveform_visibility(
+                &super::SourceWaveformPresentationKey::new(key, name.as_str()),
+                false,
+            )
+        })
+        .map(String::as_str)
+        .collect();
+    lanes::lane_edits(document, pane, &names, layout, &plotted)
+}
+
+/// A browser gesture happens outside the pane's drawing pass. Keep its
+/// history-only nets together before the next pass projects the saved order
+/// over the session. Ordinary columns already have their own trace edits.
+pub(super) fn keep_event_ticks(state: &mut ResultsParts<'_>, key: super::AnalysisPresentationKey) {
+    let Some(context) = state
+        .results
+        .session
+        .persistent_pane_context
+        .filter(|context| context.analysis == key)
+    else {
+        return;
+    };
+    let Some(document) = state
+        .model
+        .workspace
+        .content
+        .visualization_document(context.document_id)
+    else {
+        return;
+    };
+    let revision = document.revision();
+    let edits = pane_lane_edits(state, document, context.pane_id);
+    if !edits.is_empty()
+        && let Err(error) = super::view_edits::apply(state, context.document_id, revision, edits)
+    {
+        state.report_failure_with_cause(
+            PANE_VIEW_NOT_KEPT,
+            "The document could not keep the selected event lanes.",
+            &error.to_string(),
+        );
+    }
+}
 
 /// The edit that makes the pane keep the X scale the reader chose for its
 /// strip, when it differs from the one it keeps.
