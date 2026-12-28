@@ -1524,7 +1524,7 @@ fn drawn_signals<'a>(
             .traces()
             .iter()
             .filter(|trace| trace.pane_id == pane.id && trace.visible)
-            .map(trace_signal)
+            .map(crate::results::visualization_document::Trace::signal)
             .collect(),
     )
 }
@@ -1898,11 +1898,6 @@ fn bound_panes(
         .collect()
 }
 
-/// The signal a trace reads, by the name its run gives it.
-fn trace_signal(trace: &crate::results::visualization_document::Trace) -> &str {
-    trace.source_signal().unwrap_or(&trace.label)
-}
-
 /// The retained run `dataset`, borrowed where it is kept.
 pub(super) fn retained_run(
     model: &rspice_app_state::workbench::app_state::model::Model,
@@ -2247,7 +2242,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
             if trace.pane_id != pane_id {
                 continue;
             }
-            let signal = trace_signal(trace);
+            let signal = trace.signal();
             markers.push(MarkerAt {
                 index,
                 pane_id,
@@ -2319,8 +2314,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         .filter_map(|(index, key, pane_id, annotation, trace)| {
             let trace: Vec<_> = trace.iter().collect();
             super::notes::document_note((view, pane_id, key), &annotation, &trace, |trace| {
-                let stands =
-                    super::waves::source_waveform_anchor_in(state, index, trace_signal(trace));
+                let stands = super::waves::source_waveform_anchor_in(state, index, trace.signal());
                 unplaced |= stands.is_none();
                 stands
             })
@@ -2450,7 +2444,7 @@ fn project_traces(
     // Each signal the pane draws, and whether every trace of it is shown.
     let mut drawn = HashMap::<&str, bool>::new();
     for trace in &traces {
-        *drawn.entry(trace_signal(trace)).or_insert(true) &= trace.visible;
+        *drawn.entry(trace.signal()).or_insert(true) &= trace.visible;
     }
     let entry = |waveform: &crate::state::RetainedTrace| {
         let plotted = drawn.get(waveform.name.as_str()).copied().unwrap_or(false);
@@ -2498,7 +2492,7 @@ fn project_traces(
         key,
         traces
             .iter()
-            .filter_map(|trace| Some((trace_signal(trace).to_owned(), trace.color?))),
+            .filter_map(|trace| Some((trace.signal().to_owned(), trace.color?))),
     );
     results.project_waveform_looks(
         key,
@@ -2942,7 +2936,7 @@ fn capture_edits(
                     .iter()
                     .filter(|trace| trace.pane_id == pane_id)
                 {
-                    *drawn.entry(trace_signal(trace)).or_insert(true) &= trace.visible;
+                    *drawn.entry(trace.signal()).or_insert(true) &= trace.visible;
                 }
                 for (column, waveform) in analysis.waveforms.iter().enumerate() {
                     let wanted = session.waveform_visibility(

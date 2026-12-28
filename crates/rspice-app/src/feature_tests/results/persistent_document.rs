@@ -13,6 +13,9 @@ use rspice_app_results::workbench::documents::result_document::persistent_docume
 use rspice_app_results::workbench::documents::result_document::test_fixtures::{
     completed_prepared_run, digest,
 };
+use rspice_app_results::workbench::documents::result_document::{
+    rename_trace, toggle_visibility, waveform_plotted,
+};
 use rspice_app_state::product::{
     AnalysisInstanceId, ObjectRevision, ResultDocumentId, SimulationPlanId,
 };
@@ -26,6 +29,7 @@ use rspice_app_state::state::SimulationRunLifecycle;
 use rspice_app_state::state::{
     AnalysisResult, AnalysisResultProvenance, AnalysisType, SimulationRun,
 };
+use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// A document that follows a test, and what a second run of that test is
@@ -650,6 +654,43 @@ fn projecting_a_pane_draws_its_retained_marker() {
         app.state.results.results.session.document_markers[0].pane_id,
         pane.id
     );
+}
+
+/// A saved page draws its curve and the marker on it under the name the
+/// reader gave the curve. Hidden, the curve takes its marker off the page,
+/// which is drawn all the same, and the signal's tick brings both back.
+#[test]
+fn a_renamed_and_hidden_trace_leaves_its_page_drawn_and_comes_back_with_its_marker() {
+    let (mut app, document_id) = persistent_transient_fixture();
+    projected_pane(&mut app.state, document_id);
+    let (analysis, anchor) = active_analysis_anchor(&mut app.state);
+    rspice_app_results::workbench::documents::result_document::place_marker(
+        &mut app.state.results_parts(),
+        placement(analysis, &anchor, "V(out)", 0.5),
+    )
+    .expect("the document keeps the marker");
+    rename_trace(&mut app.state.results_parts(), analysis, "V(out)", "Output")
+        .expect("the document keeps the name");
+    let signal = SourceWaveformPresentationKey::new(analysis, "V(out)");
+    let drawn = |app: &mut RSpiceApp| {
+        projected_pane(&mut app.state, document_id);
+        let results = &app.state.results.results;
+        let plotted = waveform_plotted(&app.state.model, results, &signal, "V(out)", true);
+        assert_eq!(plotted, results.session.waveform_visibility(&signal, true));
+        let markers = &results.session.document_markers;
+        let named: Vec<String> = markers.iter().map(|m| m.trace_name.clone()).collect();
+        (plotted, named)
+    };
+    let tick = |app: &mut RSpiceApp| {
+        toggle_visibility(&mut app.state.results_parts(), 0, 0);
+    };
+    let shown = (true, vec!["Output".to_owned()]);
+    assert_eq!(drawn(&mut app), shown);
+    tick(&mut app);
+    assert_eq!(drawn(&mut app), (false, Vec::new()));
+    tick(&mut app);
+    assert_eq!(drawn(&mut app), shown);
+    assert_eq!(retained_markers(&app, document_id).len(), 1);
 }
 
 /// A click inside a persistent pane is retained by the document.

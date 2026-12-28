@@ -161,11 +161,6 @@ impl EventNames {
     }
 }
 
-/// The column a document trace was provisioned from.
-fn column(trace: &Trace) -> &str {
-    trace.source_signal().unwrap_or(&trace.label)
-}
-
 /// The layout the document records for `pane`, keeping the session's
 /// selection, which is the reader's and not the document's. A pane that
 /// records no lanes yet takes the session's whole: a view saved from the
@@ -186,7 +181,7 @@ pub(in crate::workbench::documents::result_document) fn projected_layout(
         .traces()
         .iter()
         .filter(|trace| trace.pane_id == pane)
-        .map(|trace| (trace.id, column(trace)))
+        .map(|trace| (trace.id, trace.signal()))
         .collect();
     let mut layout = EventLaneLayout {
         selected: session
@@ -302,14 +297,14 @@ pub(in crate::workbench::documents::result_document) fn lane_edits(
     // The first trace of each column, and each trace by its identity.
     let mut by_column: HashMap<&str, &Trace> = HashMap::with_capacity(traces.len());
     for &trace in &traces {
-        by_column.entry(column(trace)).or_insert(trace);
+        by_column.entry(trace.signal()).or_insert(trace);
     }
     let by_id: HashMap<TraceId, &Trace> = traces.iter().map(|trace| (trace.id, *trace)).collect();
     let trace_of = |column_name: &str| by_column.get(column_name).copied();
     let on_plot: HashSet<&str> = plotted.iter().copied().collect();
     let mut logic: HashSet<TraceId> = HashSet::new();
     for trace in traces.iter().filter(|trace| trace.visible) {
-        if let Some(kind) = names.lane_kind(column(trace)) {
+        if let Some(kind) = names.lane_kind(trace.signal()) {
             mark(&mut edits, &mut logic, trace, kind);
         }
     }

@@ -1838,6 +1838,12 @@ impl Trace {
         })
     }
 
+    /// The signal the trace reads, by the name its run gives it: the vector
+    /// it was provisioned from, or what it is called where it names none.
+    pub fn signal(&self) -> &str {
+        self.source_signal().unwrap_or(&self.label)
+    }
+
     /// The analysis the trace was provisioned from, when its exact predicates
     /// name one.
     pub fn source_analysis(&self) -> Option<AnalysisInstanceId> {
@@ -2827,7 +2833,7 @@ impl VisualizationDocument {
             };
             let present = last.present.iter().filter_map(|trace_id| {
                 self.trace(*trace_id)
-                    .map(|trace| (trace.pane_id, journal::signal_of(trace)))
+                    .map(|trace| (trace.pane_id, trace.signal()))
             });
             let gone = last
                 .gone
@@ -2869,7 +2875,7 @@ impl VisualizationDocument {
             .iter()
             .filter_map(|trace_id| self.trace(*trace_id))
         {
-            let signal = journal::signal_of(trace);
+            let signal = trace.signal();
             if self.traces.held_for(trace.pane_id, signal) == 1 {
                 changed.push((trace.pane_id, signal, vec![trace]));
             } else {

@@ -882,7 +882,7 @@ pub fn waveform_plotted(
         let mut traces = document
             .traces()
             .iter()
-            .filter(|trace| trace.pane_id == context.pane_id && trace.label == name)
+            .filter(|trace| trace.pane_id == context.pane_id && trace.signal() == name)
             .peekable();
         if traces.peek().is_some() {
             return traces.all(|trace| trace.visible);
@@ -940,7 +940,7 @@ pub(crate) fn toggle_source_visibility(
                 let traces = document
                     .traces()
                     .iter()
-                    .filter(|trace| trace.pane_id == context.pane_id && trace.label == name)
+                    .filter(|trace| trace.pane_id == context.pane_id && trace.signal() == name)
                     .map(|trace| (trace.id, trace.visible))
                     .collect::<Vec<_>>();
                 (document.revision(), traces)

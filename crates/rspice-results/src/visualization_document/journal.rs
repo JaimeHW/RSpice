@@ -93,8 +93,8 @@ impl VisualizationDocument {
                 Some(before) if draws_alike(before, now) => {}
                 Some(before) => {
                     present.push(now.id);
-                    if before.pane_id != now.pane_id || signal_of(before) != signal_of(now) {
-                        gone.push((before.pane_id, signal_of(before).to_owned()));
+                    if before.pane_id != now.pane_id || before.signal() != now.signal() {
+                        gone.push((before.pane_id, before.signal().to_owned()));
                     }
                 }
                 None => present.push(now.id),
@@ -102,7 +102,7 @@ impl VisualizationDocument {
         }
         for identity in self.traces.taken_out() {
             if let Some(before) = self.traces.before(identity) {
-                gone.push((before.pane_id, signal_of(before).to_owned()));
+                gone.push((before.pane_id, before.signal().to_owned()));
             }
         }
         self.changes = Changes {
@@ -261,21 +261,15 @@ pub(super) struct SignalIndex {
     traces: HashMap<(PaneId, u64), Vec<u64>>,
 }
 
-/// The signal a trace reads: the vector it was provisioned from, or what
-/// it is called when it names none.
-pub(super) fn signal_of(trace: &Trace) -> &str {
-    trace.source_signal().unwrap_or(&trace.label)
-}
-
 impl ListIndex<Trace> for SignalIndex {
     type Key = (PaneId, u64);
 
     fn key(&self, trace: &Trace) -> (PaneId, u64) {
-        (trace.pane_id, self.hashing.hash_one(signal_of(trace)))
+        (trace.pane_id, self.hashing.hash_one(trace.signal()))
     }
 
     fn same_key(&self, one: &Trace, other: &Trace) -> bool {
-        one.pane_id == other.pane_id && signal_of(one) == signal_of(other)
+        one.pane_id == other.pane_id && one.signal() == other.signal()
     }
 
     fn insert(&mut self, key: (PaneId, u64), identity: u64) {
@@ -810,7 +804,7 @@ impl EntityList<Trace, SignalIndex> {
                 continue;
             };
             let trace = &self.items[index];
-            if trace.pane_id != pane_id || signal_of(trace) != signal {
+            if trace.pane_id != pane_id || trace.signal() != signal {
                 continue;
             }
             held = true;
@@ -831,7 +825,7 @@ impl EntityList<Trace, SignalIndex> {
                 continue;
             };
             let trace = &self.items[index];
-            if trace.pane_id == pane_id && signal_of(trace) == signal {
+            if trace.pane_id == pane_id && trace.signal() == signal {
                 drawn = Some(drawn.unwrap_or(true) && trace.visible);
             }
         }
@@ -858,7 +852,7 @@ impl EntityList<Trace, SignalIndex> {
             .flatten()
             .filter_map(|identity| self.position(*identity))
             .map(|index| &self.items[index])
-            .filter(|trace| trace.pane_id == pane_id && signal_of(trace) == signal)
+            .filter(|trace| trace.pane_id == pane_id && trace.signal() == signal)
             .collect();
         // The list ascends by identity.
         found.sort_unstable_by_key(|trace| trace.id);
@@ -876,7 +870,7 @@ impl EntityList<Trace, SignalIndex> {
             .filter_map(|identity| self.position(*identity))
             .filter(|index| {
                 let trace = &self.items[*index];
-                trace.pane_id == pane_id && signal_of(trace) == signal
+                trace.pane_id == pane_id && trace.signal() == signal
             })
             .collect();
         found.sort_unstable();

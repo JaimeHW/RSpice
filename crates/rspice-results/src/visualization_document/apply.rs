@@ -1662,7 +1662,7 @@ impl VisualizationDocument {
                     // analysis it now stands in; a run says whether it has
                     // the signal when the trace is drawn. Predicates that
                     // name the signal in a run already are kept.
-                    let signal = trace.source_signal().unwrap_or(&trace.label);
+                    let signal = trace.signal();
                     let component = trace_component(trace);
                     if matches!(names, SignalNames::Run(_))
                         && super::run_source::are_run_signal_predicates(

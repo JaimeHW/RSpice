@@ -248,7 +248,7 @@ fn repoint_analyses(
                         .is_none_or(|analysis| analysis == previous_analysis)
             })
             .all(|trace| {
-                let signal = trace.source_signal().unwrap_or(&trace.label);
+                let signal = trace.signal();
                 candidate
                     .waveforms
                     .iter()

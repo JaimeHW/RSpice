@@ -12,10 +12,7 @@ use crate::results::visualization_document::{DocumentEdit, EntityRef, Trace, Tra
 /// What `trace` gives its signal beyond its colour, by the signal's name: its
 /// style, and the name the reader gave it when they gave one.
 pub(super) fn look_of(trace: &Trace) -> (String, WaveformLook) {
-    (
-        trace.source_signal().unwrap_or(&trace.label).to_owned(),
-        trace_look(trace),
-    )
+    (trace.signal().to_owned(), trace_look(trace))
 }
 
 /// How `trace` is drawn: its style, and the name it is given when that is
@@ -85,10 +82,7 @@ fn held_traces_in(
     let held: Vec<Trace> = document
         .traces()
         .iter()
-        .filter(|trace| {
-            trace.pane_id == context.pane_id
-                && trace.source_signal().unwrap_or(&trace.label) == signal
-        })
+        .filter(|trace| trace.pane_id == context.pane_id && trace.signal() == signal)
         .cloned()
         .collect();
     if held.is_empty() {

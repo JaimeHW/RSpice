@@ -806,7 +806,7 @@ pub fn project_pane_presentation(
             let listed = pane
                 .traces
                 .iter()
-                .find(|trace| trace.label == waveform.name)
+                .find(|trace| trace.signal() == waveform.name)
                 .is_some_and(|trace| trace.visible);
             (waveform.name.clone(), waveform.visible, listed)
         })
@@ -844,12 +844,9 @@ pub fn project_pane_presentation(
         .project_waveform_visibility(analysis_key, visibility);
     state.results.project_waveform_colors(
         analysis_key,
-        pane.traces.iter().filter_map(|trace| {
-            Some((
-                trace.source_signal().unwrap_or(&trace.label).to_owned(),
-                trace.color?,
-            ))
-        }),
+        pane.traces
+            .iter()
+            .filter_map(|trace| Some((trace.signal().to_owned(), trace.color?))),
     );
     state.results.project_waveform_looks(
         analysis_key,
@@ -992,30 +989,19 @@ pub fn project_pane_presentation(
     // quick-marker list or its id allocator.
     let mut markers = Vec::with_capacity(pane.markers.len());
     for marker in &pane.markers {
+        // A marker whose trace is hidden or gone has nothing to sit on, and
+        // is drawn again with it.
         let trace = pane
             .traces
             .iter()
-            .find(|trace| trace.id == marker.trace_id)
-            .ok_or_else(|| {
-                format!(
-                    "Marker {} references an unavailable trace.",
-                    marker.id.get()
-                )
-            })?;
-        let TypedValue::Real(x) = &marker.coordinate else {
-            return Err(format!(
-                "Marker {} has a non-real plot coordinate.",
-                marker.id.get()
-            ));
+            .find(|trace| trace.id == marker.trace_id && trace.visible);
+        let (Some(trace), TypedValue::Real(x)) = (trace, &marker.coordinate) else {
+            continue;
         };
-        let (analysis, anchor) = super::waves::source_waveform_anchor(state, &trace.label)
-            .ok_or_else(|| {
-                format!(
-                    "Marker {} cannot resolve retained signal '{}'.",
-                    marker.id.get(),
-                    trace.label
-                )
-            })?;
+        let Some((analysis, anchor)) = super::waves::source_waveform_anchor(state, trace.signal())
+        else {
+            continue;
+        };
         markers.push(super::DocumentMarker {
             document_id: pane.document_id,
             pane_id: pane.id,
@@ -1038,7 +1024,7 @@ pub fn project_pane_presentation(
                 (pane.document_id, pane.id, analysis_key),
                 annotation,
                 &traces,
-                |trace| super::waves::source_waveform_anchor(state, &trace.label),
+                |trace| super::waves::source_waveform_anchor(state, trace.signal()),
             )
         })
         .collect();
