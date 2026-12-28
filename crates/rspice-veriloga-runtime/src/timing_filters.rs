@@ -314,7 +314,20 @@ impl TransitionFilter {
             0.0
         };
         if input_changed {
-            let start_time = dated.unwrap_or(time) + delay;
+            let mut start_time = state.time + delay;
+            // A positive delay can round onto the current clock tick. A
+            // finite ramp starts at the old output, but a jump must wait
+            // until the next representable instant.
+            if delay > 0.0 && start_time == state.time {
+                let ramp = if input > state.output {
+                    rise_time
+                } else {
+                    fall_time
+                };
+                if ramp == 0.0 {
+                    start_time = state.time.next_up();
+                }
+            }
             if !start_time.is_finite() {
                 return Err("transition delay produces a non-finite event time".into());
             }
@@ -325,7 +338,7 @@ impl TransitionFilter {
                 fall_time,
             };
             state.input = input;
-            if delay == 0.0 {
+            if start_time == state.time {
                 if !state.pending.is_empty() {
                     Arc::make_mut(&mut state.pending).clear();
                 }
@@ -415,12 +428,24 @@ impl TransitionFilter {
         let Some(active) = state.active else {
             return state.output;
         };
+        // At an interruption the stored output is the exact incoming
+        // value. Reconstructing it from a rounded effective origin can
+        // introduce a jump, including on a retry at the same time.
+        if time == state.time {
+            return state.output;
+        }
         if time >= active.end_time {
             return active.destination;
         }
         let duration = active.end_time - active.origin_time;
         let fraction = (time - active.origin_time) / duration;
-        active.origin_value + fraction * (active.destination - active.origin_value)
+        let span = active.destination - active.origin_value;
+        if span.is_finite() {
+            active.origin_value + fraction * span
+        } else {
+            let half = 0.5 * active.origin_value;
+            2.0 * fraction.mul_add(0.5 * active.destination - half, half)
+        }
     }
 
     fn advance_to(state: &mut TransitionState, time: f64) -> Result<(), String> {
@@ -429,6 +454,7 @@ impl TransitionFilter {
                 break;
             }
             state.output = Self::output_at(state, event.start_time);
+            state.time = event.start_time;
             if state
                 .active
                 .is_some_and(|active| event.start_time >= active.end_time)
@@ -499,12 +525,30 @@ impl TransitionFilter {
             }
             _ => output,
         };
-        let slope = (event.destination - reference) / transition_time;
-        if !slope.is_finite() || slope == 0.0 {
-            return Err("transition interruption produced an invalid slope".into());
+        let (origin_time, mut end_time) = if reference == output {
+            // An uninterrupted ramp already supplies both endpoints.
+            (event.start_time, event.start_time + transition_time)
+        } else {
+            // The interrupted value lies between reference and target.
+            // Both time fractions are bounded even when the slope would
+            // overflow. Scale opposite extreme endpoints before subtracting.
+            let mut from = reference;
+            let mut at = output;
+            let mut to = event.destination;
+            if !(to - from).is_finite() {
+                from *= 0.5;
+                at *= 0.5;
+                to *= 0.5;
+            }
+            let span = to - from;
+            (
+                event.start_time - crate::arithmetic::product_div(transition_time, at - from, span),
+                event.start_time + crate::arithmetic::product_div(transition_time, to - at, span),
+            )
+        };
+        if end_time == event.start_time {
+            end_time = event.start_time.next_up();
         }
-        let origin_time = event.start_time + (reference - output) / slope;
-        let end_time = event.start_time + (event.destination - output) / slope;
         if !origin_time.is_finite() || !end_time.is_finite() || end_time <= event.start_time {
             return Err("transition interruption produced an invalid corner time".into());
         }
@@ -1490,6 +1534,70 @@ mod tests {
             assert_eq!(trial.output, f64::min((time - 1.0) * 0.5, 2.0));
             assert_eq!(trial.input_coefficient, gain, "time {time}");
         }
+    }
+
+    #[test]
+    fn a_delay_or_ramp_shorter_than_a_clock_tick_survives_restart() {
+        let tiny = 1e-17;
+        let next = 1.0_f64.next_up();
+        // A delayed jump cannot act at its input timestamp. A finite
+        // ramp starts at the old value and can end at the next instant.
+        for (delay, ramp) in [(tiny, 0.), (0., tiny), (tiny, tiny)] {
+            let mut filter = seeded_transition(0.);
+            assert_eq!(filter.eval(1., 1., delay, ramp, ramp), Ok(0.));
+            filter.validate_commit(1.).unwrap();
+            filter.commit();
+            assert_eq!(filter.next_event_time(1.), Some(next));
+            let saved = filter.checkpoint();
+            TransitionFilter::validate_checkpoint(&saved).unwrap();
+            let mut restored = TransitionFilter::default();
+            restored.restore_checkpoint(&saved);
+            for device in [&mut filter, &mut restored] {
+                assert_eq!(device.eval(1., next, delay, ramp, ramp), Ok(1.));
+                device.validate_commit(next).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_rounded_delay_starts_a_finite_ramp_without_an_early_jump() {
+        let mut filter = seeded_transition(0.);
+        assert_eq!(filter.eval(1., 1., 1e-17, 1., 1.), Ok(0.));
+        filter.validate_commit(1.).unwrap();
+        filter.commit();
+        assert_eq!(filter.next_event_time(1.), Some(2.));
+        assert_eq!(filter.eval(1., 1.25, 1e-17, 1., 1.), Ok(0.25));
+    }
+
+    #[test]
+    fn transition_uses_bounded_fractions_when_the_slope_overflows() {
+        let mut filter = seeded_transition(-f64::MAX);
+        assert_eq!(filter.eval(f64::MAX, 1., 0., 1., 1.), Ok(-f64::MAX));
+        filter.commit();
+        assert_eq!(filter.eval(f64::MAX, 1.5, 0., 1., 1.), Ok(0.));
+        assert_eq!(filter.eval(-f64::MAX, 1.5, 0., 1., 1.), Ok(0.));
+        filter.commit();
+        assert_eq!(filter.next_event_time(1.5), Some(2.));
+        assert_eq!(
+            filter.eval(-f64::MAX, 1.75, 0., 1., 1.),
+            Ok(-0.5 * f64::MAX)
+        );
+    }
+
+    #[test]
+    fn an_interrupted_ramp_keeps_its_value_at_a_rounded_corner() {
+        let mut filter = seeded_transition(0.);
+        filter.eval(1., 0.75, 0., 1., 1.).unwrap();
+        filter.commit();
+        filter.eval(2., 0.875, 0.125, 1e-17, 1e-17).unwrap();
+        filter.commit();
+        assert_eq!(filter.eval(2., 1., 0.125, 1e-17, 1e-17), Ok(0.25));
+        filter.commit();
+        assert_eq!(filter.eval(2., 1., 0.125, 1e-17, 1e-17), Ok(0.25));
+        assert_eq!(
+            filter.eval(2., 1.0_f64.next_up(), 0.125, 1e-17, 1e-17),
+            Ok(2.)
+        );
     }
 
     #[test]
