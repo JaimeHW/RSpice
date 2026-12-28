@@ -29,8 +29,8 @@ use super::mapping::{
 };
 use super::qspice::DEVICE_TYPE;
 use super::{
-    ForeignAttribute, ForeignFlagKind, ForeignLabelShape, ForeignLettering, ForeignPin,
-    ForeignPoint, ForeignPortDirection, ForeignSchematic, ForeignShape, ForeignStyle,
+    ForeignAttribute, ForeignFlagKind, ForeignLabelShape, ForeignLettering, ForeignOrientation,
+    ForeignPin, ForeignPoint, ForeignPortDirection, ForeignSchematic, ForeignShape, ForeignStyle,
     ForeignSymbol, ForeignSymbolDefinition, ForeignTextKind, ForeignTool, ForeignWindow,
 };
 use crate::schematic::bus::{Bus, BusDeclaration};
@@ -1725,12 +1725,15 @@ impl<'a> Builder<'a> {
         for (pin, source) in document.pins.iter_mut().zip(definition.ordered_pins()) {
             self.draw_source_pin(pin, source);
         }
-        document.body.extend(self.symbol_texts(&definition.texts));
+        let turn = symbol.orientation;
+        document
+            .body
+            .extend(self.symbol_texts(&definition.texts, turn));
         // The part's terminals keep RSpice's names for them; the names KiCad
         // letters at its pins are texts of the drawing.
         let names = definition.pins.iter().filter(|pin| pin.lead.is_some());
         let names = names.filter_map(pin_name).collect::<Vec<_>>();
-        document.body.extend(self.symbol_texts(&names));
+        document.body.extend(self.symbol_texts(&names, turn));
         document.texts_turn = self.drawing.tool == ForeignTool::Kicad;
         component.set_source_symbol(document);
         true
@@ -2083,8 +2086,12 @@ impl<'a> Builder<'a> {
                 self.draw_source_pin(pin, source);
             }
         }
-        document.body.extend(self.symbol_texts(&definition.texts));
-        document.body.extend(self.symbol_texts(&own_names));
+        // The placements of a symbol share it, whichever way they are turned.
+        let turn = ForeignOrientation::default();
+        document
+            .body
+            .extend(self.symbol_texts(&definition.texts, turn));
+        document.body.extend(self.symbol_texts(&own_names, turn));
         // An LTspice pin names itself as RSpice letters a pin on the edge
         // its justification puts it on. A pin RSpice reads onto another
         // edge, one inside the box around a slanted or stepped body, keeps

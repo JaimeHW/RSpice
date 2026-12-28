@@ -1442,7 +1442,7 @@ fn pin_names_outside_the_body_and_numbers_stand_where_kicad_letters_them() {
         [
             ("1", Point::new(4, -25), 7.0, true),
             ("2", Point::new(-25, 4), 7.0, false),
-            ("3", Point::new(25, -4), 7.0, false),
+            ("3", Point::new(25, -5), 7.0, false),
             ("4", Point::new(4, 25), 7.0, true),
             ("A", Point::new(-25, -5), 7.0, false),
             ("K", Point::new(-3, 25), 4.0, true),

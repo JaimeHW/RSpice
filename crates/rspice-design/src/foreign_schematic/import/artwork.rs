@@ -9,7 +9,10 @@ use rspice_design_model::symbol_geometry::{
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 use super::Builder;
-use crate::foreign_schematic::{ForeignPin, ForeignStyle, ForeignText, ForeignTool};
+use crate::foreign_schematic::kicad::drawing::symbol_text_middle;
+use crate::foreign_schematic::{
+    ForeignOrientation, ForeignPin, ForeignStyle, ForeignText, ForeignTool,
+};
 use crate::schematic::label_layout::{CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, TextEdge};
 use crate::symbol::{SymbolPin, SymbolShape};
 
@@ -74,9 +77,14 @@ impl Builder<'_> {
     }
 
     /// The texts a symbol letters as artwork, each standing where and as the
-    /// drawing letters it: a run of RSpice's text sizes nearest the drawing's
-    /// height, centred down on its point as RSpice stands a run.
-    pub(super) fn symbol_texts(&self, texts: &[ForeignText]) -> Vec<SymbolShape> {
+    /// drawing letters it with the symbol turned `turn`: a run of RSpice's text
+    /// sizes nearest the drawing's height, centred down on its point as RSpice
+    /// stands a run.
+    pub(super) fn symbol_texts(
+        &self,
+        texts: &[ForeignText],
+        turn: ForeignOrientation,
+    ) -> Vec<SymbolShape> {
         texts
             .iter()
             .filter(|text| !text.text.trim().is_empty())
@@ -110,7 +118,9 @@ impl Builder<'_> {
                 }
                 .round() as i32;
                 let at = self.scale(text.position);
-                let anchor = if lettering.upward {
+                let anchor = if self.drawing.tool == ForeignTool::Kicad {
+                    self.scale(symbol_text_middle(text, turn))
+                } else if lettering.upward {
                     Point::new(at.x + shift, at.y)
                 } else {
                     Point::new(at.x, at.y + shift)

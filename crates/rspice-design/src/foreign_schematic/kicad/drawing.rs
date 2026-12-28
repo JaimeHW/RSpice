@@ -553,6 +553,37 @@ fn kicad_text_point(
     }
 }
 
+/// The middle of the box RSpice letters `text` of a symbol in, in the symbol's
+/// frame, so its line lands where KiCad draws it with the symbol turned
+/// `turn`: the edge it stands on its point by is the one the sheet shows.
+pub fn symbol_text_middle(text: &ForeignText, turn: ForeignOrientation) -> ForeignPoint {
+    let down = if text.lettering.upward {
+        ForeignPoint::new(1, 0)
+    } else {
+        ForeignPoint::new(0, 1)
+    };
+    let placed = turn.apply(down);
+    let over = placed.x + placed.y < 0;
+    let edge = text.lettering.justification.1;
+    let edge = if over { flip(edge) } else { edge };
+    let level = ForeignLettering {
+        upward: false,
+        justification: (TextEdge::Start, edge),
+        ..text.lettering
+    };
+    let line = kicad_text_point(ForeignPoint::default(), &level, 1, KicadText::FieldOrBox).y;
+    let units_per_world = f64::from(ForeignTool::Kicad.units_per_grid()) / 10.0;
+    let em = f64::from(IMPORTED_TEXT_WORLD) * f64::from(level.size_percent) / 100.0;
+    let half = (em * f64::from(LINE_BOX_EM) / 2.0 * units_per_world).round() as i32;
+    let middle = match edge {
+        TextEdge::Start => line + half,
+        TextEdge::Center => line,
+        TextEdge::End => line - half,
+    };
+    let middle = if over { -middle } else { middle };
+    (text.position).offset(ForeignPoint::new(down.x * middle, down.y * middle))
+}
+
 fn flip(edge: TextEdge) -> TextEdge {
     match edge {
         TextEdge::Start => TextEdge::End,
@@ -1029,21 +1060,28 @@ fn pin_numbers<'a>(pins: impl Iterator<Item = &'a Pin>, library: &LibSymbol) -> 
             let height = pin.number_size.unwrap_or(STANDARD_TEXT);
             let lead = lead(pin);
             let across = lead.y == 0;
-            let outside = names_outside && !pin.name.trim().is_empty();
-            let reach = (PIN_TEXT_GAP + height / 2) * if outside { 1 } else { -1 };
+            let below = names_outside && !pin.name.trim().is_empty();
+            let gap = if below { PIN_TEXT_GAP } else { -PIN_TEXT_GAP };
             let middle = ForeignPoint::new(pin.at.x + lead.x / 2, pin.at.y + lead.y / 2);
             ForeignText {
                 position: if across {
-                    ForeignPoint::new(middle.x, middle.y + reach)
+                    ForeignPoint::new(middle.x, middle.y + gap)
                 } else {
-                    ForeignPoint::new(middle.x + reach, middle.y)
+                    ForeignPoint::new(middle.x + gap, middle.y)
                 },
                 kind: ForeignTextKind::Comment,
                 text: pin.number.clone(),
                 line: 0,
                 lettering: ForeignLettering {
                     size_percent: size_percent(height),
-                    justification: (TextEdge::Center, TextEdge::Center),
+                    justification: (
+                        TextEdge::Center,
+                        if below {
+                            TextEdge::Start
+                        } else {
+                            TextEdge::End
+                        },
+                    ),
                     by_first_line: false,
                     upward: !across,
                 },
