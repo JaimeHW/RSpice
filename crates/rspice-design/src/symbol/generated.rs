@@ -142,10 +142,12 @@ pub fn generated_interface_document(
     electrical: impl Fn(&PortSpec) -> Option<SymbolElectricalType>,
 ) -> SymbolDocument {
     let mut document = SymbolDocument::from_generated(generate_interface_symbol(ports, pins));
-    for port in ports {
-        if let Some(electrical) = electrical(port)
-            && let Some(pin) = document.pin_mut(&port.name)
-        {
+    // Generation groups the artwork by edge but preserves terminal order.
+    // Avoid looking up every pin by name again on large digital modules.
+    debug_assert_eq!(document.pins.len(), ports.len());
+    for (pin, port) in document.pins.iter_mut().zip(ports) {
+        debug_assert_eq!(pin.name, port.name);
+        if let Some(electrical) = electrical(port) {
             pin.electrical_type = Some(electrical);
         }
     }
@@ -259,6 +261,41 @@ mod tests {
             Some(port("inp", PortDirection::InOut))
         );
         assert_eq!(parse_port_entry(":out"), Err(PortEntryError::MissingName));
+    }
+
+    #[test]
+    fn wide_interfaces_keep_order_types_and_balanced_rows_on_both_edges() {
+        for rows in [1, 3, 8, 32, 128] {
+            let ports = (0..rows)
+                .flat_map(|index| {
+                    [
+                        port(
+                            &format!("received_payload_{index}[31:0]"),
+                            PortDirection::Out,
+                        ),
+                        port(&format!("request_channel_{index}[31:0]"), PortDirection::In),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            let document = generated_symbol_document(&ports, |port| {
+                (port.direction == PortDirection::In).then_some(SymbolElectricalType::Logic)
+            });
+            let (min, max) = document.body_bounds();
+            assert_eq!(document.pins.len(), ports.len());
+            for (index, (pin, port)) in document.pins.iter().zip(ports).enumerate() {
+                let at = pin.position.expect("placed pin");
+                assert_eq!(pin.name, port.name);
+                assert_eq!(at.y, (index / 2) as i32 * 20 - (rows - 1) * 10);
+                assert!(at.y >= min.y + 10 && at.y <= max.y - 10);
+                if port.direction == PortDirection::In {
+                    assert_eq!(at.x, min.x - 10);
+                    assert_eq!(pin.electrical_type, Some(SymbolElectricalType::Logic));
+                } else {
+                    assert_eq!(at.x, max.x + 10);
+                    assert_eq!(pin.electrical_type, Some(SymbolElectricalType::Analog));
+                }
+            }
+        }
     }
 
     #[test]
