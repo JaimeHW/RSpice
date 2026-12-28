@@ -152,6 +152,7 @@ impl ProjectModelDefinition {
             return Err("Model description contains a NUL character".to_owned());
         }
 
+        let typed = self.typed_source().is_some();
         let mut canonical_names = BTreeSet::new();
         for (name, value) in &self.numeric_parameters {
             validate_parameter_name(name)?;
@@ -175,12 +176,16 @@ impl ProjectModelDefinition {
                     "Model parameter '{name}' is declared more than once (parameter names are case-insensitive)"
                 ));
             }
-            if value.is_empty()
-                || value.chars().any(|character| {
-                    character.is_whitespace()
-                        || character.is_control()
-                        || matches!(character, '(' | ')' | '=')
-                })
+            // A card kept as it is typed writes its values itself, as any the
+            // library reads. One written from its parameters has no quotes or
+            // braces of its own to hold more than a word.
+            if !typed
+                && (value.is_empty()
+                    || value.chars().any(|character| {
+                        character.is_whitespace()
+                            || character.is_control()
+                            || matches!(character, '(' | ')' | '=')
+                    }))
             {
                 return Err(format!(
                     "String model parameter '{name}' must be one non-empty SPICE token without whitespace, parentheses, or '='"
@@ -381,6 +386,34 @@ mod tests {
                 .contains("more than once")
         );
     }
+    #[test]
+    fn a_card_kept_as_typed_holds_every_value_the_library_reads() {
+        let text = ".model n1 NMOS(vto={bf0*(1 + tol)} u0='0.7 + dvt' mfg=\"\" tag=\" two words\")";
+        let mut definition = ProjectModelDefinition {
+            name: "n1".to_owned(),
+            spice_type: "NMOS".to_owned(),
+            description: String::new(),
+            numeric_parameters: BTreeMap::new(),
+            string_parameters: [
+                ("vto", "{bf0*(1 + tol)}"),
+                ("u0", "0.7 + dvt"),
+                ("mfg", ""),
+                ("tag", " two words"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into(),
+            source_text: Some(text.to_owned()),
+        };
+        definition.reconcile_metadata(None).expect("metadata");
+        assert_eq!(
+            definition.canonical_source().expect("typed source"),
+            format!("{text}\n")
+        );
+        // Written from its parameters, the card has no quotes for them.
+        definition.source_text = None;
+        assert!(definition.canonical_source().is_err());
+    }
+
     #[test]
     fn a_typed_card_is_written_as_typed_and_one_that_reads_otherwise_is_rendered() {
         let mut definition = ProjectModelDefinition {

@@ -956,9 +956,6 @@ fn validate_parameter_value(
             ),
         );
     }
-    if let ParameterValue::String(value) = value {
-        validate_display_text(path, value, false)?;
-    }
     Ok(())
 }
 
