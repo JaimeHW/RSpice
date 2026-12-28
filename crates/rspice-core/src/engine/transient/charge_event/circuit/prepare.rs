@@ -331,22 +331,64 @@ impl<'a> PreparedEventCircuit<'a> {
             && Self::has_linear_equations(circuit)
     }
 
+    /// With each storage coordinate held, a block disconnected from every
+    /// stepping drive has zero response to that excitation. Keep its original
+    /// LTE correction. In particular, holding a capacitor across an unrelated
+    /// voltage source can leave its branch row empty in the restricted solve.
+    #[cfg(feature = "veriloga")]
+    pub(in crate::engine::transient) fn isolate_driven_rows(
+        matrix: &StaticMatrix,
+        held: &mut [bool],
+        drive: &[bool],
+        abort: &dyn AbortSignal,
+    ) -> Result<()> {
+        let mut sets = NodeSets::new(held.len());
+        for (i, (row, col, value)) in matrix.stored_entries().enumerate() {
+            if i % 2048 == 0 {
+                check_abort(abort)?;
+            }
+            if value != 0.0 && !held[row] && !held[col] {
+                sets.join(row, col);
+            }
+        }
+        let mut active = vec![false; held.len()];
+        let mut root = |row| {
+            sets.root(row)
+                .ok_or_else(|| error("drive outside the solver rows"))
+        };
+        for (row, &source) in drive.iter().enumerate() {
+            if source && !held[row] {
+                active[root(row)?] = true;
+            }
+        }
+        for (row, fixed) in held.iter_mut().enumerate() {
+            *fixed |= !active[root(row)?];
+        }
+        Ok(())
+    }
+
     /// A resistive solve can have two finite solutions at a source jump
     /// even though the integrator has no charge or flux to transfer.
     pub(in crate::engine::transient) fn has_linear_equations(circuit: &crate::CircuitData) -> bool {
         PeriodicDeviceFamily::MixedSignalHost.instance_count(circuit) == 0
-            && Self::linear_except_mixed(circuit)
+            && circuit.diodes.is_empty()
+            && Self::linear_except_mixed_and_diodes(circuit)
     }
 
-    /// A mixed caller must separately establish its hosts' linearity.
-    pub(in crate::engine::transient) fn linear_except_mixed(circuit: &crate::CircuitData) -> bool {
+    /// The mixed caller separately checks host drives and diode storage.
+    pub(in crate::engine::transient) fn linear_except_mixed_and_diodes(
+        circuit: &crate::CircuitData,
+    ) -> bool {
         use PeriodicDeviceFamily::{
             Capacitor, Cccs, Ccvs, CoupledInductorPair, CurrentSource, Inductor, InductorCoupling,
             Resistor, ResistorBranch, Vccs, Vcvs, VoltageSource,
         };
         PeriodicDeviceFamily::ALL.into_iter().all(|family| {
             family.instance_count(circuit) == 0
-                || matches!(family, PeriodicDeviceFamily::MixedSignalHost)
+                || matches!(
+                    family,
+                    PeriodicDeviceFamily::MixedSignalHost | PeriodicDeviceFamily::Diode
+                )
                 || matches!(
                     family,
                     Resistor

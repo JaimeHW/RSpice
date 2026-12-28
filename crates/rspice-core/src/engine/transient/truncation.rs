@@ -3530,7 +3530,7 @@ impl Engine {
         let size = candidate.len();
         let limits = &self.config.resource_limits;
         if !circuit.has_mixed_signal_hosts()
-            || !charge_event::circuit::PreparedEventCircuit::linear_except_mixed(circuit)
+            || !charge_event::circuit::PreparedEventCircuit::linear_except_mixed_and_diodes(circuit)
             || size > limits.max_matrix_unknowns
             || size.saturating_mul(64) > limits.max_result_values
         {
@@ -3553,11 +3553,12 @@ impl Engine {
         // independent continuous RHS change. A voltage source has its own row.
         let sources = &circuit.current_sources;
         if !drive.iter().any(|&changed| changed)
-            || sources
-                .node_pos
-                .iter()
-                .chain(&sources.node_neg)
-                .any(|&node| node > 0 && drive[node - 1])
+            || sources.source_specs.iter().enumerate().any(|(i, spec)| {
+                spec.as_ref().is_some_and(|s| !s.is_constant_in_transient())
+                    && [sources.node_pos[i], sources.node_neg[i]]
+                        .into_iter()
+                        .any(|node| node > 0 && drive[node - 1])
+            })
         {
             return Ok(None);
         }
@@ -3571,6 +3572,47 @@ impl Engine {
         }
         for &branch in &circuit.inductors.branch_indices {
             held[circuit.num_nodes() + branch - 1] = true;
+        }
+
+        // A junction with charge also owns its terminal difference. A
+        // series-resistance junction may have a separate internal node.
+        for diode in &circuit.diodes.devices {
+            if diode.rs != 0.0 {
+                return Ok(None);
+            }
+            if diode.has_charge_storage() {
+                for node in [diode.node_anode, diode.node_cathode] {
+                    if node > 0 {
+                        held[node - 1] = true;
+                    }
+                }
+            }
+        }
+        let stateless = !held.iter().any(|&h| h);
+        charge_event::circuit::PreparedEventCircuit::isolate_driven_rows(
+            matrix, &mut held, &drive, abort,
+        )?;
+        if !circuit.diodes.is_empty() {
+            let constant = stateless
+                && sources
+                    .source_specs
+                    .iter()
+                    .chain(&circuit.voltage_sources.source_specs)
+                    .flatten()
+                    .all(|source| source.is_constant_in_transient());
+            for diode in &circuit.diodes.devices {
+                for node in [diode.node_anode, diode.node_cathode] {
+                    if node > 0 && !held[node - 1] {
+                        // With no storage or changing sources, the converged
+                        // point is exactly the new DC solution. Supply the
+                        // complete finite displacement on each nonlinear row.
+                        if !constant {
+                            return Ok(None);
+                        }
+                        drive[node - 1] = true;
+                    }
+                }
+            }
         }
 
         // The probe uses the existing sparse pattern. Budget its separate

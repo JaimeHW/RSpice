@@ -6531,7 +6531,13 @@ endmodule"#,
     let load = "X2 inj xyce_current\nRi inj 0 1k\n\
         R1 p tap 500\nR2 tap held 500\nC1 held 0 1n\n\
         R3 p rl 1k\nL1 rl 0 1m\nVr r 0 PWL(0 0 1u 0 2u 1)\nR4 r slow 1k\nC2 slow 0 1n\n";
-    for devices in ["", load] {
+    let augmented = format!(
+        "{load}\
+        D1 held 0 dn\n.model dn d(Is=1e-20 n=2 Cjo=1f)\n\
+        Vfixed fixed 0 0\nCfixed fixed 0 1p\nIdc inj 0 0\n"
+    );
+    let static_diode = "R1 p d 1k\nD1 d 0 dn\n.model dn d(Is=1e-12)\n";
+    for devices in ["", load, static_diode, &augmented] {
         let deck = format!(
             "* digital voltage step\n.va \"{}\"\n.va \"{}\"\nX1 p xyce_step\n{devices}\
              .options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n",
@@ -6564,7 +6570,10 @@ endmodule"#,
         let p = waveform("p");
         let edge = result.time.iter().position(|&t| t == saved.time).unwrap();
         assert_eq!((p[edge], p[edge + 1]), (0.0, 1.0));
-        if !devices.is_empty() {
+        if devices == static_diode {
+            let d = waveform("d");
+            assert!((0.45..0.65).contains(&d[edge + 1]));
+        } else if !devices.is_empty() {
             let held = waveform("held");
             let tap = waveform("tap");
             let rl = waveform("rl");
