@@ -167,6 +167,14 @@ impl<'a> InstanceGraph<'a> {
         graph
     }
 
+    /// Every instance the walk followed: the cellviews that place it and that
+    /// it places, and its reference.
+    pub(super) fn placements(&self) -> impl Iterator<Item = (usize, usize, &str)> {
+        self.edges
+            .iter()
+            .map(|edge| (edge.parent, edge.child, edge.instance.as_str()))
+    }
+
     /// Add every instance of one cellview, descending into each master the
     /// first time it is reached.
     ///

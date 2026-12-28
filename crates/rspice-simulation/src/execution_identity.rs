@@ -1140,7 +1140,7 @@ fn drc_violation_type_tag(violation_type: DrcViolationType) -> u8 {
         DrcViolationType::AmbiguousCrossing => 30,
         DrcViolationType::ShortedPart => 31,
         DrcViolationType::UndrivenNet => 32,
-        DrcViolationType::SupplyTiedToGround => 34,
+        DrcViolationType::SplitGlobalNet => 34,
         DrcViolationType::UnusedCellView => 35,
         DrcViolationType::SymbolModelFamily => 39,
         DrcViolationType::SymbolOverlappingPin => 40,

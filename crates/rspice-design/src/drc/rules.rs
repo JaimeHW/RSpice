@@ -364,18 +364,18 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: true,
             },
-            Self::SupplyTiedToGround => &DrcRule {
-                code: "DRC-SUPPLY-TIED-TO-GROUND",
-                title: "Global tied to ground",
-                explanation: "A global net is tied to a ground symbol in one cellview, while the \
-                    rest of the design writes the global as a node of its own. The deck makes \
-                    that cellview's net node 0 and keeps the global apart, so the tie the drawing \
-                    shows is not in the circuit that runs. Remove the tie, or give the net a name \
-                    of its own.",
+            Self::SplitGlobalNet => &DrcRule {
+                code: "DRC-SPLIT-GLOBAL-NET",
+                title: "Global net in two parts",
+                explanation: "A global net is wired to ground, or to a pin of the cell, in one \
+                    cellview, while the rest of the design uses the global apart from that net. \
+                    The deck writes one name for a net, so the two would be separate nodes \
+                    although the drawing connects them, and the deck is not built. Take the \
+                    connection away, or use one name for both nets.",
                 default_severity: DrcSeverity::Error,
-                floor: ANY,
+                floor: ENGINE_REFUSES,
                 max_severity: DrcSeverity::Critical,
-                waivable: true,
+                waivable: false,
             },
             Self::RecursiveInstantiation => &DrcRule {
                 code: "DRC-RECURSIVE-INSTANTIATION",
@@ -675,7 +675,7 @@ mod tests {
             DrcViolationType::ShortedPart => "DRC-SHORTED-PART",
             DrcViolationType::TiedInterfacePin => "DRC-TIED-INTERFACE-PIN",
             DrcViolationType::UndrivenNet => "DRC-UNDRIVEN-NET",
-            DrcViolationType::SupplyTiedToGround => "DRC-SUPPLY-TIED-TO-GROUND",
+            DrcViolationType::SplitGlobalNet => "DRC-SPLIT-GLOBAL-NET",
             DrcViolationType::RecursiveInstantiation => "DRC-RECURSIVE-INSTANTIATION",
             DrcViolationType::UnusedCellView => "DRC-UNUSED-CELLVIEW",
             DrcViolationType::DuplicateName => "DRC-DUPLICATE-NAME",

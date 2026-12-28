@@ -573,7 +573,7 @@ pub(super) struct MasterEmission {
     /// Each master cell view's nets, once however many bodies it emitted.
     pub(super) geometry: Vec<MasterNetGeometry>,
     /// The nodes each master shares with the rest of the deck.
-    pub(super) view_nodes: Vec<super::shared_nodes::ViewNodes>,
+    pub(super) view_nodes: Vec<super::shared_nodes::WrittenView>,
 }
 
 /// The walk that decides master identity.

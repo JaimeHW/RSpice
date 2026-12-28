@@ -153,10 +153,9 @@ pub enum DrcViolationType {
     JoinedNetNames,
     /// A node that joins declared inputs and nothing that drives them.
     UndrivenNet,
-    /// A global net tied to ground in one cellview — a ground symbol on the
-    /// net its label names — while the rest of the design writes it as a node
-    /// of its own.
-    SupplyTiedToGround,
+    /// A global is wired to ground or to a pin of the cell in one cellview,
+    /// while the rest of the design uses it apart from that net.
+    SplitGlobalNet,
 
     //-------------------------------------------------------------------------
     // Hierarchy Issues
@@ -259,7 +258,7 @@ impl DrcViolationType {
         Self::TiedInterfacePin,
         Self::JoinedNetNames,
         Self::UndrivenNet,
-        Self::SupplyTiedToGround,
+        Self::SplitGlobalNet,
         Self::RecursiveInstantiation,
         Self::UnusedCellView,
         Self::DuplicateName,
@@ -305,7 +304,7 @@ impl DrcViolationType {
             | Self::ShortedPart
             | Self::TiedInterfacePin
             | Self::UndrivenNet
-            | Self::SupplyTiedToGround => DrcRuleCategory::Electrical,
+            | Self::SplitGlobalNet => DrcRuleCategory::Electrical,
             Self::RecursiveInstantiation | Self::UnusedCellView => DrcRuleCategory::Hierarchy,
             Self::DuplicateName
             | Self::EmptyName
@@ -393,7 +392,7 @@ impl DrcViolationType {
             Self::AmbiguousCrossing => "Label, pin or bus tap on an unmarked wire crossing",
             Self::ShortedOutputs => "Multiple logic outputs connected to the same net",
             Self::UndrivenNet => "Net joins declared inputs and nothing drives it",
-            Self::SupplyTiedToGround => "Global net is tied to ground in only one cellview",
+            Self::SplitGlobalNet => "Global net is wired to another net in only one cellview",
             Self::RecursiveInstantiation => "Cellview reaches itself through its instances",
             Self::UnusedCellView => "Cellview is not reached from the simulation root",
             Self::MissingGround => "Circuit has no ground reference (node 0)",
@@ -451,8 +450,8 @@ impl DrcViolationType {
             Self::UndrivenNet => {
                 "Connect a driver to the net, or declare one of its pins an output"
             }
-            Self::SupplyTiedToGround => {
-                "Remove the tie to ground, or give this net a name of its own"
+            Self::SplitGlobalNet => {
+                "Take the connection away, or make the two nets one in the whole design"
             }
             Self::RecursiveInstantiation => {
                 "Remove the instance that reaches its own cellview, or bind it to another view"

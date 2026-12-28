@@ -1535,11 +1535,12 @@ impl<'a> NetlistGenerator<'a> {
         }
 
         if let Some(master) = placed_master {
-            self.placed_masters.push(super::shared_nodes::PlacedMaster {
-                instance: instance_name.to_owned(),
-                master,
-                nodes: node_names.to_vec(),
-            });
+            self.placed_masters
+                .push(rspice_design::connectivity::shared_nodes::PlacedMaster {
+                    instance: instance_name.to_owned(),
+                    master,
+                    nodes: node_names.to_vec(),
+                });
         }
         let nodes = node_names.join(" ");
         // The instance's multiplicity ends its line, templated or not: on an

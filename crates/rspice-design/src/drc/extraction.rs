@@ -13,6 +13,7 @@ use super::source_loops::{self, GROUND_KEY};
 use super::types::{
     DrcLocation, DrcRelated, DrcRelation, DrcResult, DrcSeverity, DrcViolation, DrcViolationType,
 };
+use crate::connectivity::shared_nodes::{PlacedMaster, ViewNodes, split_globals};
 use crate::connectivity::{ConnectivityDiagnosticKind, ExtractedConnectivity};
 use crate::hierarchy::{ConfigurationExecutionBinding, HierarchySource};
 use crate::properties::PropertyCatalog;
@@ -348,7 +349,7 @@ pub const HIERARCHY_RULES: [DrcViolationType; 4] = [
     DrcViolationType::SourceToSource,
     DrcViolationType::ShortedOutputs,
     DrcViolationType::FloatingNode,
-    DrcViolationType::SupplyTiedToGround,
+    DrcViolationType::SplitGlobalNet,
 ];
 
 /// Check one cellview's drawing against the [`LIVE_RULES`] alone.
@@ -508,7 +509,7 @@ fn check_subject(
     let mut reports = Vec::with_capacity(graph.views.len());
     let mut drives = GlobalDrives::default();
     let mut touches = GlobalTouches::default();
-    let mut ties = GroundTies::default();
+    let mut shared = SharedNodes::of(&graph);
     let mut design_reaches_ground = false;
     let mut subject_inputs = None;
     for (index, view) in graph.views.iter().enumerate() {
@@ -558,14 +559,7 @@ fn check_subject(
             touches.collect(index, &components);
         }
         if reach == CheckReach::Hierarchy && config.check_missing_ground {
-            ties.collect(
-                index,
-                view.document,
-                &connectivity,
-                &components,
-                hierarchy,
-                &globals,
-            );
+            shared.collect(index, view.document, &connectivity, &components, hierarchy);
         }
         if index == SUBJECT {
             subject_inputs = Some((components, connectivity));
@@ -575,13 +569,26 @@ fn check_subject(
         return DrcResult::new();
     }
 
+    let split = shared.split(&graph);
+    // A name on a net that a split global is on is said by that finding.
+    let said = |view: usize, finding: &DrcViolation| {
+        finding.violation_type == DrcViolationType::JoinedNetNames
+            && split
+                .iter()
+                .any(|(at, whole)| *at == view && whole.location == finding.location)
+    };
+
     let mut result = DrcResult::new();
     let mut next_id = 0;
 
     // The subject's own findings are stated as they always were: they are in
     // the drawing the caller named, and wrapping them in an empty path would
     // say they are somewhere else.
-    for finding in reports[SUBJECT].violations() {
+    for finding in reports[SUBJECT]
+        .violations()
+        .iter()
+        .filter(|finding| !said(SUBJECT, finding))
+    {
         result.add_violation(restated(finding, next_id, None, None));
         next_id += 1;
     }
@@ -628,7 +635,11 @@ fn check_subject(
                 .expect("a reached cellview is named by the binding that reached it");
             let (paths, note) = statement(&occurrences[index]);
             for path in paths {
-                for finding in reports[index].violations() {
+                for finding in reports[index]
+                    .violations()
+                    .iter()
+                    .filter(|finding| !said(index, finding))
+                {
                     result.add_violation(restated(
                         finding,
                         next_id,
@@ -648,12 +659,12 @@ fn check_subject(
             next_id += 1;
         }
         // A global touched once has its one terminal in exactly one
-        // occurrence, and the finding is stated there; a tie to ground is
-        // stated where it is drawn.
+        // occurrence, and the finding is stated there; a global wired to
+        // another net is stated where it is drawn.
         for (view, mut finding) in touches
             .floating(&occurrences, config.min_connections)
             .into_iter()
-            .chain(ties.parted())
+            .chain(split.iter().cloned())
         {
             if let Some(severity) = config.severity_overrides.get(&finding.violation_type) {
                 finding.severity = *severity;
@@ -1726,29 +1737,31 @@ impl GlobalTouches {
     }
 }
 
-/// Globals a cellview ties to ground, and the globals the walk reaches as
-/// nodes of their own, gathered across the walk.
+/// The nodes each walked cellview shares with the others, gathered across the
+/// walk, and where each draws a global on a net of another name.
 ///
-/// A ground symbol names its net `0` over every label on it, and so does a
-/// ground label that named the net before the global's label did, so a global
-/// label that shares a net with either is node 0 in that cellview, while every
-/// other cellview that names the global writes it as the global's own node.
-/// The deck shorts nothing: the tie the drawing shows is not in it, and the
-/// rail and that cellview's node 0 stay apart. Within one cellview the two
-/// cannot part, because each label of the name joins the one net; a source on
-/// it then stands across node 0, which the source rule states. And a global no
-/// other cellview reaches is only another name for node 0 where it is tied.
-#[derive(Default)]
-struct GroundTies {
-    /// By folded node name: the first cellview that ties the global to node
-    /// 0, the label there that ties it, the global as the deck names it, and
-    /// the ground marks on the label's net there that make it node 0.
-    tied: BTreeMap<String, (usize, String, String, Vec<DrcLocation>)>,
-    /// Folded names of the globals a terminal stands on as a node of its own.
-    reached: HashSet<String>,
+/// The deck is refused where such a global would be more than one node; the
+/// question and its answer are the netlister's own, in
+/// [`crate::connectivity::shared_nodes`].
+struct SharedNodes {
+    views: Vec<ViewNodes>,
+    /// By cellview and instance: each of its pins and the net it is on.
+    pins: HashMap<(usize, String), Vec<(String, String)>>,
+    /// By cellview and folded global: the label that writes the global there,
+    /// and the ground marks on its net where that is node 0.
+    drawn: HashMap<(usize, String), (String, Vec<DrcLocation>)>,
 }
 
-impl GroundTies {
+impl SharedNodes {
+    fn of(graph: &InstanceGraph<'_>) -> Self {
+        let views = graph.views.iter().map(|_| ViewNodes::default());
+        Self {
+            views: views.collect(),
+            pins: HashMap::new(),
+            drawn: HashMap::new(),
+        }
+    }
+
     fn collect(
         &mut self,
         view: usize,
@@ -1756,76 +1769,108 @@ impl GroundTies {
         connectivity: &ExtractedConnectivity,
         components: &[ComponentInfo],
         hierarchy: &HierarchySource<'_>,
-        globals: &HashSet<String>,
     ) {
-        let reached = components
+        let master = (view != SUBJECT).then(|| view.to_string());
+        let ports = schematic.interface_ports().into_iter();
+        let formals = ports.map(|port| port.name).collect();
+        self.views[view] = ViewNodes::of(connectivity, master, formals);
+        let instances = schematic
+            .components
             .iter()
-            .flat_map(|component| &component.pins)
-            .filter(|pin| pin.on_global)
-            .map(|pin| pin.net_name.to_ascii_lowercase());
-        self.reached.extend(reached);
+            .filter(|component| component.kind == ComponentType::CellInstance)
+            .map(|component| component.id)
+            .collect::<HashSet<_>>();
+        for instance in components
+            .iter()
+            .filter(|component| instances.contains(&component.id))
+        {
+            let pins = instance
+                .pins
+                .iter()
+                .map(|pin| (pin.name.clone(), pin.net_name.clone()));
+            self.pins
+                .insert((view, instance.name.clone()), pins.collect());
+        }
 
+        let renamed = connectivity
+            .renamed_globals()
+            .map(|(global, _)| global.to_ascii_lowercase())
+            .collect::<HashSet<_>>();
+        if renamed.is_empty() {
+            return;
+        }
         let mut labels = schematic.net_labels.iter().collect::<Vec<_>>();
         labels.sort_by_key(|label| label.id);
         for label in labels {
-            // A ground-named global on a ground net is the ground it says.
-            if label.is_ground() {
-                continue;
-            }
             let declaration = label.global_declaration();
-            let Some(global) = hierarchy.canonical_global_label(
+            let global = hierarchy.canonical_global_label(
                 declaration.as_deref().unwrap_or_else(|| label.name.trim()),
-            ) else {
-                continue;
-            };
-            let key = global.to_ascii_lowercase();
-            if !globals.contains(&key)
-                || crate::schematic::ground_names::is_ground_reference(&global)
-            {
+            );
+            let key = global.unwrap_or_default().to_ascii_lowercase();
+            if !renamed.contains(&key) {
                 continue;
             }
-            let Some(net) = connectivity.net_at(label.pos).filter(|net| {
-                crate::schematic::ground_names::is_ground_reference(&net.spice_name())
-            }) else {
+            let Some(net) = connectivity.net_at(label.pos) else {
                 continue;
             };
-            self.tied.entry(key).or_insert_with(|| {
-                (
-                    view,
-                    label.name.clone(),
-                    global,
-                    ground_marks(schematic, connectivity, components, net.id),
-                )
+            self.drawn.entry((view, key)).or_insert_with(|| {
+                let grounded = net.spice_name() == "0";
+                let marks = grounded
+                    .then(|| ground_marks(schematic, connectivity, components, net.id))
+                    .unwrap_or_default();
+                (label.name.clone(), marks)
             });
         }
     }
 
-    /// Each global tied to ground in one cellview and reached as its own node
-    /// in another, at the cellview that ties it first.
-    fn parted(&self) -> Vec<(usize, DrcViolation)> {
-        self.tied
-            .iter()
-            .filter(|(key, _)| self.reached.contains(*key))
-            .map(|(_, (view, label, global, ties))| {
-                (
-                    *view,
-                    DrcViolation::new(
-                        0,
-                        DrcViolationType::SupplyTiedToGround,
-                        format!(
-                            "Global net '{global}' is tied to ground here: the deck writes this \
-                             net as node 0, apart from '{global}' in the rest of the design"
-                        ),
-                        DrcLocation::NetLabel {
-                            name: label.clone(),
-                        },
-                    )
-                    .with_related(
-                        ties.iter()
-                            .map(|tie| DrcRelated::new(tie.clone(), DrcRelation::GroundTie))
-                            .collect(),
-                    ),
+    /// Each global that would be more than one node of the deck, at the first
+    /// cellview that wires it to a net of another name.
+    fn split(mut self, graph: &InstanceGraph<'_>) -> Vec<(usize, DrcViolation)> {
+        for (parent, child, instance) in graph.placements() {
+            let pins = self.pins.get(&(parent, instance.to_owned()));
+            let nodes = self.views[child]
+                .formals
+                .iter()
+                .map(|formal| {
+                    pins.into_iter()
+                        .flatten()
+                        .find(|(pin, _)| pin.eq_ignore_ascii_case(formal))
+                        .map_or_else(String::new, |(_, net)| net.clone())
+                })
+                .collect();
+            self.views[parent].placements.push(PlacedMaster {
+                instance: instance.to_owned(),
+                master: child.to_string(),
+                nodes,
+            });
+        }
+        let place = |view: usize| {
+            graph.views[view].reference.as_ref().map_or_else(
+                || "the top drawing".to_owned(),
+                |view| format!("{}/{}", view.library, view.cell),
+            )
+        };
+        split_globals(&self.views)
+            .into_iter()
+            .map(|split| {
+                let key = (split.view, split.global.to_ascii_lowercase());
+                let (name, marks) = self
+                    .drawn
+                    .remove(&key)
+                    .unwrap_or_else(|| (split.global.clone(), Vec::new()));
+                let violation = DrcViolation::new(
+                    0,
+                    DrcViolationType::SplitGlobalNet,
+                    split.fault(place),
+                    DrcLocation::NetLabel { name },
                 )
+                .with_related(
+                    marks
+                        .into_iter()
+                        .map(|mark| DrcRelated::new(mark, DrcRelation::GroundTie))
+                        .collect(),
+                );
+                (split.view, violation)
             })
             .collect()
     }

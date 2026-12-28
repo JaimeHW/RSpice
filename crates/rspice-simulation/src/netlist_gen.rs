@@ -388,9 +388,9 @@ pub struct NetlistGenerator<'a> {
     /// Each emitted master's net geometry, published by the definition pass.
     master_geometry: Vec<MasterNetGeometry>,
     /// The placements this cell view writes of cells the deck defines.
-    placed_masters: Vec<shared_nodes::PlacedMaster>,
+    placed_masters: Vec<rspice_design::connectivity::shared_nodes::PlacedMaster>,
     /// The nodes each emitted master shares with the rest of the deck.
-    view_nodes: Vec<shared_nodes::ViewNodes>,
+    view_nodes: Vec<shared_nodes::WrittenView>,
     /// The parts' parameters a run sweeps, which the deck writes as deck
     /// parameters; `None` writes every part as drawn.
     part_sweeps: Option<&'a PartSweepRoutes>,

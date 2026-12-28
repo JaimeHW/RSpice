@@ -213,8 +213,8 @@ fn supplied_beside(cell: &str) -> SchematicDocument {
     top
 }
 
-const VDD_TIED: &str = "Global net 'VDD!' is tied to ground here: the deck writes this net as \
-                        node 0, apart from 'VDD!' in the rest of the design";
+const VDD_TIED: &str = "'VDD!' is wired to ground in work/tie, but the top drawing uses 'VDD!' \
+                        too and would not be connected to ground";
 
 /// A ground symbol names its net `0` over every label on it, so a cell that
 /// ties `VDD!` to one writes that net as node 0 while the top writes `VDD!` as
@@ -225,7 +225,7 @@ fn a_supply_global_tied_to_ground_in_one_cellview_is_an_error() {
     let views = buffers([("tie", tied_to_ground("VDD!"))]);
     let result = checked(&supplied_beside("tie"), &views);
 
-    let tied = of_type(&result, DrcViolationType::SupplyTiedToGround);
+    let tied = of_type(&result, DrcViolationType::SplitGlobalNet);
     assert_eq!(tied.len(), 1, "{:?}", result.violations());
     assert_eq!(tied[0].severity, DrcSeverity::Error);
     assert_eq!(tied[0].message, VDD_TIED);
@@ -268,7 +268,7 @@ fn a_ground_label_ties_a_global_in_either_order() {
         let views = buffers([("tie", named_twice(first, second))]);
         let result = checked(&supplied_beside("tie"), &views);
         assert_eq!(
-            messages(&result, DrcViolationType::SupplyTiedToGround),
+            messages(&result, DrcViolationType::SplitGlobalNet),
             [VDD_TIED],
             "{first} then {second}"
         );
@@ -284,7 +284,7 @@ fn a_global_tied_to_ground_is_a_finding_only_where_the_design_parts_it() {
     let tied = |top: &SchematicDocument, views: &HashMap<String, SchematicDocument>| {
         let result = checked(top, views);
         (
-            of_type(&result, DrcViolationType::SupplyTiedToGround).len(),
+            of_type(&result, DrcViolationType::SplitGlobalNet).len(),
             of_type(&result, DrcViolationType::SourceToSource).len(),
         )
     };
@@ -363,5 +363,39 @@ fn a_net_name_the_deck_cannot_carry_is_an_error_at_its_label() {
             let name = "A 1".to_owned();
             assert_eq!(finding.location, DrcLocation::NetLabel { name });
         }
+    }
+}
+
+/// A cell that draws a global on the net of its own pin writes that net by
+/// the pin's name, and the global of the top drawing is another node unless
+/// the pin is connected to it.
+#[test]
+fn a_global_on_a_pin_of_a_cell_is_an_error_where_the_pin_goes_elsewhere() {
+    let resistor = part(1, ComponentType::Resistor, "R2");
+    let port = Component::new(2, ComponentType::Port, Point::new(0, 200)).with_name_value("P", "A");
+    let mut cell = labelled(vec![(resistor, vec![("+", "VDD!"), ("-", "x")])]);
+    let pin = terminal_positions_with_hierarchy(&port, None)[0].1;
+    cell.net_labels.push(NetLabel::new(30, pin, "VDD!"));
+    cell.components.push(port);
+    let views = buffers([("amp", cell)]);
+    let libraries = LibraryCatalog::default();
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+
+    for (net, split) in [("other", 1), ("VDD!", 0)] {
+        let mut top = supplied_beside("amp");
+        let instance = top.components.last_mut().expect("the instance");
+        let binding = instance.library_cell.as_mut().expect("its cell");
+        binding.bind_interface(&views["work/amp/schematic"].interface_ports());
+        let pins = terminal_positions_with_hierarchy(instance, Some(&hierarchy));
+        top.net_labels.push(NetLabel::new(900, pins[0].1, net));
+
+        let result = checked(&top, &views);
+        let found = messages(&result, DrcViolationType::SplitGlobalNet);
+        assert_eq!(found.len(), split, "{net}: {found:?}");
+        let expected = "'VDD!' is wired to 'A' in work/amp, but the top drawing uses 'VDD!' too";
+        assert!(
+            found.iter().all(|said| said.starts_with(expected)),
+            "{found:?}"
+        );
     }
 }

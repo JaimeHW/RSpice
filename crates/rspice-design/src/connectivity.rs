@@ -31,6 +31,7 @@ pub mod bus;
 pub(crate) mod contact;
 mod names;
 mod net;
+pub mod shared_nodes;
 pub mod summary;
 #[cfg(test)]
 mod tests;
