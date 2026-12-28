@@ -1,6 +1,7 @@
 //! Pole-zero analysis over the engine bridge.
 
 use rspice_core::abort_signal::AbortSignal;
+use rspice_core::engine::NodeResolver;
 
 use super::{EngineBridge, ensure_not_aborted};
 use crate::error::SimulationError;
@@ -19,40 +20,17 @@ impl EngineBridge {
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
         let engine = self.engine_for_netlist(netlist);
-        let dc = engine
-            .run_dc_op_with_abort(netlist, abort)
-            .map_err(|e| self.translate_error(e))?;
-        ensure_not_aborted(abort)?;
-        let node_names = &dc.node_names;
-
-        let input_idx =
-            resolve_node_or_ground(&config.input_node, node_names).ok_or_else(|| {
-                SimulationError::InvalidConfig(format!(
-                    "Invalid input node '{}' for pole-zero analysis",
-                    config.input_node
-                ))
-            })?;
-        let input_ref_idx =
-            resolve_node_or_ground(&config.input_ref, node_names).ok_or_else(|| {
-                SimulationError::InvalidConfig(format!(
-                    "Invalid input reference '{}' for pole-zero analysis",
-                    config.input_ref
-                ))
-            })?;
-        let output_idx =
-            resolve_node_or_ground(&config.output_node, node_names).ok_or_else(|| {
-                SimulationError::InvalidConfig(format!(
-                    "Invalid output node '{}' for pole-zero analysis",
-                    config.output_node
-                ))
-            })?;
-        let output_ref_idx =
-            resolve_node_or_ground(&config.output_ref, node_names).ok_or_else(|| {
-                SimulationError::InvalidConfig(format!(
-                    "Invalid output reference '{}' for pole-zero analysis",
-                    config.output_ref
-                ))
-            })?;
+        let resolver = NodeResolver::build_with_abort(&engine, netlist, abort)
+            .map_err(|error| self.translate_error(error))?;
+        let node = |name: &str, role: &str| {
+            resolver
+                .resolve(name, role)
+                .map_err(|error| self.translate_error(error))
+        };
+        let input_idx = node(&config.input_node, "The pole-zero input")?;
+        let input_ref_idx = node(&config.input_ref, "The pole-zero input's reference")?;
+        let output_idx = node(&config.output_node, "The pole-zero output")?;
+        let output_ref_idx = node(&config.output_ref, "The pole-zero output's reference")?;
 
         let (input_pos, input_neg, input_sign) =
             canonicalize_port(input_idx, input_ref_idx, "input")?;
@@ -165,28 +143,6 @@ fn retained_root_evidence(
     }
 }
 
-fn resolve_node_or_ground(name: &str, node_names: &[String]) -> Option<usize> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if matches!(
-        trimmed.to_ascii_lowercase().as_str(),
-        "0" | "gnd" | "ground"
-    ) {
-        return Some(0);
-    }
-    if let Ok(idx) = trimmed.parse::<usize>()
-        && idx < node_names.len()
-    {
-        return Some(idx);
-    }
-    let upper = trimmed.to_ascii_uppercase();
-    node_names
-        .iter()
-        .position(|n| n.to_ascii_uppercase() == upper)
-}
-
 fn canonicalize_port(
     pos: usize,
     neg: usize,
@@ -235,13 +191,8 @@ C1 out 0 1n
         }
     }
 
-    /// Pins the ordering, not the leading guard: node resolution happens after
-    /// the abort-aware operating point, so a cancelled run reports `Aborted`
-    /// rather than the configuration error it would also have hit. Verified to
-    /// discriminate by moving resolution above the DC op -- it then fails with
-    /// `InvalidConfig`. Deleting the `ensure_not_aborted` at the top of `run_pz`
-    /// does *not* fail this test, because the core's own abort already
-    /// surfaces through `translate_error`.
+    /// The abort is heard before a node's name is looked up, so a cancelled
+    /// run reports `Aborted` rather than the name it would also have refused.
     #[test]
     fn a_cancelled_run_is_not_reported_as_a_configuration_error() {
         let netlist = rspice_core::Netlist::parse(DECK).expect("deck parses");
@@ -251,6 +202,35 @@ C1 out 0 1n
         let result = EngineBridge::new().run_pz(&netlist, &invalid, &ImmediateAbort);
 
         assert!(matches!(result, Err(SimulationError::Aborted)));
+    }
+
+    /// The node the deck calls `3` is its second: `R1` and `C1` give it the
+    /// pole at 1/(1k * 1n) alone, so a zero cancels the slower pole of the
+    /// circuit, which the deck's last node has.
+    #[test]
+    fn a_number_names_the_port_the_deck_calls_by_it() {
+        let netlist = rspice_core::Netlist::parse(
+            "numbered ports\nV1 1 0 1\nR1 1 3 1k\nC1 3 0 1n\nE1 4 0 3 0 1\n\
+             R2 4 2 10k\nC2 2 0 1n\n.end\n",
+        )
+        .expect("deck parses");
+        let ports = PoleZeroConfig {
+            input_node: "1".to_string(),
+            output_node: "3".to_string(),
+            ..config()
+        };
+        let result = EngineBridge::new()
+            .run_pz(&netlist, &ports, &rspice_core::abort_signal::NoAbort)
+            .expect("runs");
+        let SimulationResult::PoleZero { poles, zeros, .. } = result else {
+            panic!("a pole-zero result");
+        };
+        let mut own = poles
+            .iter()
+            .filter(|pole| zeros.iter().all(|zero| (zero.0 - pole.0).abs() > 1.0));
+        let pole = own.next().expect("a pole of the node's own");
+        assert!((pole.0 + 1e6).abs() < 1.0, "{poles:?} {zeros:?}");
+        assert!(own.next().is_none(), "{poles:?} {zeros:?}");
     }
 
     #[test]
@@ -281,18 +261,6 @@ C1 out 0 1n
             canonicalize_port(0, 0, "output"),
             Err(SimulationError::InvalidConfig(_))
         ));
-    }
-
-    #[test]
-    fn nodes_resolve_by_name_index_and_ground_alias() {
-        let names = vec!["0".to_string(), "in".to_string(), "out".to_string()];
-
-        assert_eq!(resolve_node_or_ground("OUT", &names), Some(2));
-        assert_eq!(resolve_node_or_ground("1", &names), Some(1));
-        assert_eq!(resolve_node_or_ground("gnd", &names), Some(0));
-        assert_eq!(resolve_node_or_ground("ground", &names), Some(0));
-        assert_eq!(resolve_node_or_ground("", &names), None);
-        assert_eq!(resolve_node_or_ground("missing", &names), None);
     }
 
     #[test]

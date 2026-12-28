@@ -44,7 +44,6 @@ mod engine_services;
 pub mod execution;
 #[cfg(target_arch = "wasm32")]
 mod js_error;
-mod output_spec;
 #[cfg(not(target_arch = "wasm32"))]
 mod partial_transient;
 pub mod point_family;

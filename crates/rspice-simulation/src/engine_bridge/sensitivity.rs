@@ -15,10 +15,10 @@
 use rspice_core::Value;
 use rspice_core::abort_signal::AbortSignal;
 use rspice_core::analysis::sensitivity::{AcSensitivityOutput, SensitivityValue};
+use rspice_core::engine::{Engine, NodeResolver};
 
 use super::{EngineBridge, ensure_not_aborted};
 use crate::error::SimulationError;
-use crate::output_spec::{OutputSpec, parse_output_spec, validate_sensitivity_output_spec};
 use crate::results::SimulationResult;
 use rspice_results::sensitivity::SensitivityBasisEvidence;
 use rspice_results::sensitivity::SensitivityStudyEvidence;
@@ -42,34 +42,8 @@ impl EngineBridge {
         let frequencies = self.sensitivity_frequencies(config, abort)?;
         ensure_not_aborted(abort)?;
 
-        let dc_result = engine
-            .run_dc_op_with_abort(netlist, abort)
-            .map_err(|e| self.translate_error(e))?;
+        let probe = self.sensitivity_output(&engine, netlist, &config.output_var, abort)?;
         ensure_not_aborted(abort)?;
-        let circuit = engine
-            .build_circuit_with_abort(netlist, abort)
-            .map_err(|e| self.translate_error(e))?;
-        ensure_not_aborted(abort)?;
-        let output_spec = parse_output_spec(&config.output_var, &dc_result.node_names, &circuit);
-        ensure_not_aborted(abort)?;
-        let output_spec = output_spec.ok_or_else(|| {
-            SimulationError::InvalidConfig(format!(
-                "Sensitivity output '{}' could not be resolved to a node or branch",
-                config.output_var
-            ))
-        })?;
-        validate_sensitivity_output_spec(&output_spec).map_err(SimulationError::InvalidConfig)?;
-        ensure_not_aborted(abort)?;
-
-        let probe = match &output_spec {
-            OutputSpec::Voltage(voltage) => AcSensitivityOutput::Voltage {
-                positive: voltage.pos,
-                negative: voltage.neg,
-            },
-            OutputSpec::BranchCurrent { branch_name, .. } => {
-                AcSensitivityOutput::BranchCurrent(branch_name.clone())
-            }
-        };
         // The canonical filter is one space-separated line; the card grammar
         // splits it on whitespace and so does this.
         let filters: Vec<String> = config
@@ -122,6 +96,41 @@ impl EngineBridge {
 
         ensure_not_aborted(abort)?;
         Self::sensitivity_result(evidence)
+    }
+
+    /// What `text` asks the study for: `I(part)`, `V(node)`,
+    /// `V(node,reference)` or a node's name on its own. A number is a node's
+    /// name like any other.
+    fn sensitivity_output(
+        &self,
+        engine: &Engine,
+        netlist: &rspice_core::Netlist,
+        text: &str,
+        abort: &dyn AbortSignal,
+    ) -> Result<AcSensitivityOutput, SimulationError> {
+        let text = text.trim();
+        if let Some(part) = argument_of("I(", text) {
+            return Ok(AcSensitivityOutput::BranchCurrent(part.to_owned()));
+        }
+        let nodes = argument_of("V(", text).unwrap_or(text);
+        let (output, reference) = match nodes.split_once(',') {
+            Some((output, reference)) => (output, Some(reference)),
+            None => (nodes, None),
+        };
+        let resolver = NodeResolver::build_with_abort(engine, netlist, abort)
+            .map_err(|error| self.translate_error(error))?;
+        let positive = resolver
+            .resolve(output, "The sensitivity output")
+            .map_err(|error| self.translate_error(error))?;
+        let negative = resolver
+            .resolve_reference(reference, "The sensitivity output's reference")
+            .map_err(|error| self.translate_error(error))?;
+        if positive == 0 && negative.is_none() {
+            return Err(SimulationError::InvalidConfig(
+                "Sensitivity output node cannot be ground".to_owned(),
+            ));
+        }
+        Ok(AcSensitivityOutput::Voltage { positive, negative })
     }
 
     /// The study an AC sensitivity run answered, under the configured
@@ -212,6 +221,14 @@ impl EngineBridge {
             error => SimulationError::InvalidConfig(error.to_string()),
         })
     }
+}
+
+/// The argument of `text` where it is a call of `function`, which is written
+/// with its opening parenthesis.
+fn argument_of<'a>(function: &str, text: &'a str) -> Option<&'a str> {
+    text.get(..function.len())?
+        .eq_ignore_ascii_case(function)
+        .then_some(text.strip_suffix(')')?.get(function.len()..)?.trim())
 }
 
 #[cfg(test)]
@@ -340,6 +357,36 @@ mod tests {
                 "{source}: {:?}",
                 evidence.rows
             );
+        }
+    }
+
+    /// The deck's third node in reading order is the one it calls `2`, at
+    /// 1/3 V; the one it calls `3` is at 2/3 V. A name no node has is refused.
+    #[test]
+    fn a_number_names_the_node_the_deck_calls_by_it() {
+        let deck = "Numbered nodes\n.param drive=1\nV1 1 0 DC {drive}\n\
+                    R1 1 3 1k\nR2 3 2 1k\nR3 2 0 1k\n.end\n";
+        for (output, expected) in [
+            ("V(3)", 2.0 / 3.0),
+            ("2", 1.0 / 3.0),
+            ("V(3,2)", 1.0 / 3.0),
+            ("V(\u{394},2)", f64::NAN),
+        ] {
+            if expected.is_nan() {
+                let netlist = rspice_core::Netlist::parse(deck).unwrap();
+                let config = SensitivityConfig {
+                    output_var: output.to_owned(),
+                    ..SensitivityConfig::default()
+                };
+                let refusal = EngineBridge::new()
+                    .run_sensitivity(&netlist, &config, &NoAbort)
+                    .unwrap_err()
+                    .to_string();
+                assert!(refusal.contains("names node '\u{394}'"), "{refusal}");
+                continue;
+            }
+            let slope = value(&study(deck, output, false), "PARAM:DRIVE", 0);
+            assert!((slope - expected).abs() < 1e-9, "{output}: {slope}");
         }
     }
 
