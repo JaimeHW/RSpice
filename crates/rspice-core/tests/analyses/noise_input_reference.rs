@@ -193,6 +193,102 @@ fn explicit_ac_output_referral_keeps_full_differential_ac_response() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn referral_survives_subnormal_and_rounded_zero_output_power() {
+    let engine = Engine::default();
+    // Two series resistors ahead of a noiseless buffer have the same
+    // input noise at every nonzero gain, even if the output PSD rounds away.
+    let expected = 4. * 1.380649e-23 * 300.15 * 1e3;
+    for gain in [1e-153, 1e-154, 1e-200] {
+        let deck = Netlist::parse(&format!(
+            "attenuator\nVIN in 0 0 AC 1\nR1 in m 500\nR2 m a 500\nE1 out 0 a 0 {gain}\n.end\n"
+        ))
+        .unwrap();
+        let frequencies = [1., 2.];
+        let detailed = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "VIN",
+                &frequencies,
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let spectra = engine
+            .run_noise_spectra_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "VIN",
+                &frequencies,
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let totals = engine
+            .run_noise_totals_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "VIN",
+                &frequencies,
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        for points in [&detailed, &spectra, &totals.points] {
+            for point in points {
+                relative(point.input_gain_magnitude, gain);
+                assert!(point.input_referral_available());
+                assert!(point.output_noise_density < f64::MIN_POSITIVE);
+                relative(point.input_referred_density, expected);
+            }
+        }
+        assert_eq!(detailed[0].contributions.len(), 2);
+        for source in &detailed[0].contributions {
+            relative(source.input_contribution, expected / 2.);
+        }
+        relative(totals.spice_band_totals.1, expected.sqrt());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn buffered_rc_stopband_preserves_the_input_johnson_noise() {
+    use std::fmt::Write;
+    let mut deck = String::from("filter\nVIN in 0 0 AC 1\nR1 in x0 1k\n");
+    for i in 0..20 {
+        let j = i + 1;
+        writeln!(
+            deck,
+            "E{i} y{i} 0 x{i} 0 1\nRf{i} y{i} x{j} 1k noiseless\nC{i} x{j} 0 1u"
+        )
+        .unwrap();
+    }
+    deck.push_str(".end\n");
+    let frequency = 1e11 / std::f64::consts::TAU;
+    let points = Engine::default()
+        .run_noise_named_with_input_source_and_abort(
+            &Netlist::parse(&deck).unwrap(),
+            "x20",
+            None,
+            "VIN",
+            &[frequency],
+            300.15,
+            &NoAbort,
+        )
+        .unwrap();
+    relative(points[0].input_gain_magnitude, 1e-160);
+    assert_eq!(points[0].output_noise_density, 0.);
+    relative(
+        points[0].input_referred_density,
+        4. * 1.380649e-23 * 300.15 * 1e3,
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() {
     let deck = Netlist::parse(
         "varying gain\nIIN 0 in DC 1m AC 2\nR1 in out 1k\nR2 out 0 2k\nC1 out 0 1u\nC2 in 0 10n\n.end\n"

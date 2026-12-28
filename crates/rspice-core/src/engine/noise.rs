@@ -81,6 +81,51 @@ struct NoiseGain {
     divisor: Value,
 }
 
+impl NoiseGain {
+    const UNIT: Self = Self {
+        magnitude: 1.,
+        divisor: 1.,
+    };
+
+    // Recover an input from the unrounded amplitude only where dividing
+    // the binary64 output could magnify its subnormal rounding error.
+    fn needs_unrounded_output(self, output: Value) -> bool {
+        output < Value::MIN_POSITIVE
+            && self.divisor < 1.
+            && (self.divisor > 0. || self.magnitude > 0.)
+    }
+
+    fn referral_amplitude(self) -> Value {
+        if self.divisor >= Value::MIN_POSITIVE {
+            self.divisor.sqrt()
+        } else {
+            self.magnitude
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NoiseDensity {
+    output: Value,
+    input: Value,
+}
+
+impl NoiseDensity {
+    fn contribution(
+        self,
+        identity: NoiseSourceIdentity,
+        noise_type: crate::analysis::noise::NoiseSourceType,
+    ) -> NoiseContribution {
+        NoiseContribution {
+            identity,
+            noise_type,
+            output_contribution: self.output,
+            input_contribution: self.input,
+            percentage: 0.,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::engine) enum NoiseOutputPort<'a> {
     NodeIds {
@@ -544,9 +589,10 @@ impl Engine {
         label: impl std::fmt::Display,
         amplitude: Option<BinaryScaledComplex>,
         frequency: Value,
-    ) -> Result<Value, SimulationError> {
+        gain: NoiseGain,
+    ) -> Result<NoiseDensity, SimulationError> {
         let Some(amplitude) = amplitude else {
-            return Ok(0.0);
+            return Ok(NoiseDensity::default());
         };
         let magnitude = amplitude.value.norm();
         let coefficient = magnitude * magnitude;
@@ -563,7 +609,23 @@ impl Engine {
                     "Noise source '{label}' output-density exponent overflowed at {frequency} Hz"
                 ))
             })?;
-        Self::compose_positive(label, mantissa, output_exponent, frequency)
+        let output = Self::compose_positive(&label, mantissa, output_exponent, frequency)?;
+        let input = if gain.needs_unrounded_output(output) {
+            // Divide the significands and subtract the exponents before
+            // rounding. Either the output or the squared gain may be zero
+            // in binary64 even though the referred density is normal.
+            let (divisor, shift) = Self::decompose_positive(gain.referral_amplitude());
+            let (ratio, adjustment) = Self::decompose_positive(mantissa / (divisor * divisor));
+            Self::compose_positive(
+                format_args!("input-referred {label}"),
+                ratio,
+                output_exponent + adjustment - 2 * shift,
+                frequency,
+            )?
+        } else {
+            Self::referred_noise_density(label, output, gain, frequency)?
+        };
+        Ok(NoiseDensity { output, input })
     }
 
     fn transferred_noise_density(
@@ -571,7 +633,8 @@ impl Engine {
         psd: Value,
         transfer: Complex64,
         frequency: Value,
-    ) -> Result<Value, SimulationError> {
+        gain: NoiseGain,
+    ) -> Result<NoiseDensity, SimulationError> {
         if !psd.is_finite() || psd < 0.0 || !transfer.re.is_finite() || !transfer.im.is_finite() {
             return Err(SimulationError::Circuit(format!(
                 "Noise source '{label}' has invalid transfer arithmetic at {frequency} Hz"
@@ -581,6 +644,7 @@ impl Engine {
             label,
             Self::scaled_noise_amplitude(transfer, psd, 0.0),
             frequency,
+            gain,
         )
     }
 
@@ -590,7 +654,8 @@ impl Engine {
         second_gain: Complex64,
         densities: crate::analysis::noise::CorrelatedNoiseDensities,
         frequency: Value,
-    ) -> Result<Value, SimulationError> {
+        gain: NoiseGain,
+    ) -> Result<NoiseDensity, SimulationError> {
         if !first_gain.re.is_finite()
             || !first_gain.im.is_finite()
             || !second_gain.re.is_finite()
@@ -612,7 +677,37 @@ impl Engine {
             label,
             Self::add_scaled_noise_amplitudes(first, second),
             frequency,
+            gain,
         )
+    }
+
+    /// Lines and N-ports expose independent complex factors. Revisit them
+    /// only when squaring the amplitudes lost useful input precision.
+    fn factored_noise_density(
+        label: &NoiseSourceIdentity,
+        amplitudes: impl Iterator<Item = Complex64> + Clone,
+        frequency: Value,
+        gain: NoiseGain,
+    ) -> Result<NoiseDensity, SimulationError> {
+        let output: Value = amplitudes.clone().map(|a| a.norm_sqr()).sum();
+        if !output.is_finite() {
+            return Err(SimulationError::Circuit(format!(
+                "Thermal noise of '{label}' overflowed at {frequency} Hz"
+            )));
+        }
+        let input = if gain.needs_unrounded_output(output) {
+            let divisor = gain.referral_amplitude();
+            let input: Value = amplitudes.map(|a| (a / divisor).norm_sqr()).sum();
+            if !input.is_finite() {
+                return Err(SimulationError::Circuit(format!(
+                    "Input-referred noise for '{label}' overflowed at {frequency} Hz"
+                )));
+            }
+            input
+        } else {
+            Self::referred_noise_density(label, output, gain, frequency)?
+        };
+        Ok(NoiseDensity { output, input })
     }
 
     fn noise_gain(
@@ -4017,10 +4112,7 @@ impl Engine {
                     gain_squared_floor,
                 )?
             } else {
-                NoiseGain {
-                    magnitude: 1.0,
-                    divisor: 1.0,
-                }
+                NoiseGain::UNIT
             };
 
             for &index in &private_bjts {
@@ -4032,6 +4124,37 @@ impl Engine {
                 )?;
                 transfer_solution.extend_from_slice(&recovered);
             }
+
+            // Ordinarily refer the compensated output total once. If an
+            // individual output loses precision, start summing the referred
+            // powers at that point, including everything already seen.
+            let mut input_sum = None;
+            let mut add = |density: NoiseDensity| -> Result<(), SimulationError> {
+                if input_sum.is_none()
+                    && density.input > 0.
+                    && input_gain.needs_unrounded_output(density.output)
+                {
+                    let prior = Self::referred_noise_density(
+                        input_source.unwrap_or("<unknown>"),
+                        total_noise_v2_hz + total_noise_compensation,
+                        input_gain,
+                        freq,
+                    )?;
+                    input_sum = Some((prior, 0.));
+                }
+                if let Some((sum, compensation)) = &mut input_sum {
+                    crate::numerics::compensated_add(sum, compensation, density.input);
+                }
+                if density.output > 0. {
+                    Self::add_noise_density(
+                        &mut total_noise_v2_hz,
+                        &mut total_noise_compensation,
+                        density.output,
+                        freq,
+                    )?;
+                }
+                Ok(())
+            };
 
             debug_assert_eq!(point_noise_sources.len(), point_noise_temperatures.len());
             for (source, &absolute_temperature) in
@@ -4049,33 +4172,23 @@ impl Engine {
                     freq,
                     source_temperature,
                 )?;
-                let output_v2 = if si > 0.0 {
+                let density = if si > 0.0 {
                     let transfer = Self::elementary_noise_transfer(transfer_solution, source);
-                    Self::transferred_noise_density(&source.identity, si, transfer, freq)?
-                } else {
-                    0.0
-                };
-                if output_v2 > 0.0 {
-                    Self::add_noise_density(
-                        &mut total_noise_v2_hz,
-                        &mut total_noise_compensation,
-                        output_v2,
+                    Self::transferred_noise_density(
+                        &source.identity,
+                        si,
+                        transfer,
                         freq,
-                    )?;
+                        input_gain,
+                    )?
+                } else {
+                    NoiseDensity::default()
+                };
+                add(density)?;
+                if !spectra_only {
+                    contributions
+                        .push(density.contribution(source.identity.clone(), source.noise_type));
                 }
-                if spectra_only {
-                    // Preserve the per-source overflow diagnostic even when
-                    // no attribution survives this point.
-                    Self::referred_noise_density(&source.identity, output_v2, input_gain, freq)?;
-                    continue;
-                }
-                contributions.push(NoiseContribution {
-                    identity: source.identity.clone(),
-                    noise_type: source.noise_type,
-                    output_contribution: output_v2,
-                    input_contribution: 0.0,
-                    percentage: 0.0,
-                });
             }
 
             for (identity, source) in &line_sources {
@@ -4083,36 +4196,22 @@ impl Engine {
                     return Err(SimulationError::Aborted);
                 }
                 let [a, b] = source.rows.map(|row| transfer_solution[row]);
-                let output_v2 = source
-                    .factors(freq, temperature)
-                    .map_err(|error| {
-                        SimulationError::Circuit(format!("{identity} at {freq} Hz: {error}"))
-                    })?
-                    .into_iter()
-                    .map(|[u, v]| (a * u + b * v).norm_sqr())
-                    .sum::<Value>();
-                if !output_v2.is_finite() {
-                    return Err(SimulationError::Circuit(format!(
-                        "Thermal noise of line '{identity}' overflowed at {freq} Hz"
-                    )));
-                }
-                Self::add_noise_density(
-                    &mut total_noise_v2_hz,
-                    &mut total_noise_compensation,
-                    output_v2,
+                let factors = source.factors(freq, temperature).map_err(|error| {
+                    SimulationError::Circuit(format!("{identity} at {freq} Hz: {error}"))
+                })?;
+                let density = Self::factored_noise_density(
+                    identity,
+                    factors.iter().map(|[u, v]| a * u + b * v),
                     freq,
+                    input_gain,
                 )?;
-                if spectra_only {
-                    Self::referred_noise_density(identity, output_v2, input_gain, freq)?;
-                    continue;
+                add(density)?;
+                if !spectra_only {
+                    contributions.push(density.contribution(
+                        identity.clone(),
+                        crate::analysis::noise::NoiseSourceType::Thermal,
+                    ));
                 }
-                contributions.push(NoiseContribution {
-                    identity: identity.clone(),
-                    noise_type: crate::analysis::noise::NoiseSourceType::Thermal,
-                    output_contribution: output_v2,
-                    input_contribution: 0.0,
-                    percentage: 0.0,
-                });
             }
 
             // N-ports: noise sources on their branch rows, correlated
@@ -4138,37 +4237,24 @@ impl Engine {
                             .unwrap_or_default()
                     })
                     .collect();
-                let output_v2: Value = factors
-                    .iter()
-                    .map(|factor| {
-                        transfer
-                            .iter()
-                            .zip(factor)
-                            .map(|(t, l)| t * l)
-                            .sum::<Complex64>()
-                            .norm_sqr()
-                    })
-                    .sum();
-                if output_v2 > 0.0 {
-                    Self::add_noise_density(
-                        &mut total_noise_v2_hz,
-                        &mut total_noise_compensation,
-                        output_v2,
-                        freq,
-                    )?;
-                }
                 let identity = NoiseSourceIdentity::device(port.name.clone());
-                if spectra_only {
-                    Self::referred_noise_density(&identity, output_v2, input_gain, freq)?;
-                    continue;
+                let density = Self::factored_noise_density(
+                    &identity,
+                    factors
+                        .iter()
+                        .map(|factor| transfer.iter().zip(factor).map(|(t, l)| t * l).sum()),
+                    freq,
+                    input_gain,
+                )?;
+                add(density)?;
+                if !spectra_only {
+                    contributions.push(
+                        density.contribution(
+                            identity,
+                            crate::analysis::noise::NoiseSourceType::Thermal,
+                        ),
+                    );
                 }
-                contributions.push(NoiseContribution {
-                    identity,
-                    noise_type: crate::analysis::noise::NoiseSourceType::Thermal,
-                    output_contribution: output_v2,
-                    input_contribution: 0.0,
-                    percentage: 0.0,
-                });
             }
 
             #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
@@ -4185,40 +4271,24 @@ impl Engine {
                     process,
                     freq,
                 )?;
-                let output_v2 = if density > 0.0 {
+                let power = if density > 0.0 {
                     Self::transferred_noise_density(
                         format_args!("{device}:{}", process.mechanism),
                         density,
                         transfer,
                         freq,
+                        input_gain,
                     )?
                 } else {
-                    0.0
+                    NoiseDensity::default()
                 };
-                if output_v2 > 0.0 {
-                    Self::add_noise_density(
-                        &mut total_noise_v2_hz,
-                        &mut total_noise_compensation,
-                        output_v2,
-                        freq,
-                    )?;
+                add(power)?;
+                if !spectra_only {
+                    contributions.push(power.contribution(
+                        NoiseSourceIdentity::mechanism(device, &process.mechanism),
+                        Self::collected_process_noise_type(process),
+                    ));
                 }
-                if spectra_only {
-                    Self::referred_noise_density(
-                        format_args!("{device}:{}", process.mechanism),
-                        output_v2,
-                        input_gain,
-                        freq,
-                    )?;
-                    continue;
-                }
-                contributions.push(NoiseContribution {
-                    identity: NoiseSourceIdentity::mechanism(device, &process.mechanism),
-                    noise_type: Self::collected_process_noise_type(process),
-                    output_contribution: output_v2,
-                    input_contribution: 0.0,
-                    percentage: 0.0,
-                });
             }
 
             for source in point_correlated_noise_sources {
@@ -4242,36 +4312,18 @@ impl Engine {
                     source.second.node_neg,
                 );
 
-                let output_v2 = Self::correlated_transferred_noise_density(
+                let density = Self::correlated_transferred_noise_density(
                     &source.identity,
                     first_gain,
                     second_gain,
                     densities,
                     freq,
+                    input_gain,
                 )?;
-                if output_v2 > 0.0 {
-                    Self::add_noise_density(
-                        &mut total_noise_v2_hz,
-                        &mut total_noise_compensation,
-                        output_v2,
-                        freq,
-                    )?;
-                    if spectra_only {
-                        Self::referred_noise_density(
-                            &source.identity,
-                            output_v2,
-                            input_gain,
-                            freq,
-                        )?;
-                        continue;
-                    }
-                    contributions.push(NoiseContribution {
-                        identity: source.identity.clone(),
-                        noise_type: source.noise_type,
-                        output_contribution: output_v2,
-                        input_contribution: 0.0,
-                        percentage: 0.0,
-                    });
+                add(density)?;
+                if !spectra_only && (density.output > 0. || density.input > 0.) {
+                    contributions
+                        .push(density.contribution(source.identity.clone(), source.noise_type));
                 }
             }
 
@@ -4294,19 +4346,17 @@ impl Engine {
                 } else {
                     0.0
                 };
-                contrib.input_contribution = if has_input_source {
-                    Self::referred_noise_density(
-                        &contrib.identity,
-                        contrib.output_contribution,
-                        input_gain,
-                        freq,
-                    )?
-                } else {
-                    contrib.output_contribution
-                };
             }
 
-            let input_referred_density = if has_input_source {
+            let input_referred_density = if let Some((sum, compensation)) = input_sum {
+                let input = sum + compensation;
+                if !input.is_finite() {
+                    return Err(SimulationError::Circuit(format!(
+                        "Total input-referred noise density overflowed at {freq} Hz"
+                    )));
+                }
+                input
+            } else if has_input_source {
                 Self::referred_noise_density(
                     input_source.unwrap_or("<unknown>"),
                     total_noise_v2_hz,
@@ -5101,42 +5151,47 @@ mod tests {
             1.0e-300,
             crate::Complex64::new(1.0e200, 0.0),
             1.0e3,
+            super::NoiseGain::UNIT,
         )
         .expect("small PSD times large transfer remains representable");
-        assert!((large_transfer / 1.0e100 - 1.0).abs() < 2.0e-15);
+        assert!((large_transfer.output / 1.0e100 - 1.0).abs() < 2.0e-15);
 
         let large_psd = Engine::transferred_noise_density(
             "large-psd",
             1.0e300,
             crate::Complex64::new(1.0e-200, 0.0),
             1.0e3,
+            super::NoiseGain::UNIT,
         )
         .expect("large PSD times small transfer remains representable");
-        assert!((large_psd / 1.0e-100 - 1.0).abs() < 2.0e-15);
+        assert!((large_psd.output / 1.0e-100 - 1.0).abs() < 2.0e-15);
 
         let subnormal = Engine::transferred_noise_density(
             "subnormal",
             2.0_f64.powi(-1000),
             crate::Complex64::new(2.0_f64.powi(-30), 0.0),
             1.0e3,
+            super::NoiseGain::UNIT,
         )
         .expect("an output PSD below the normal range is a subnormal");
-        assert_eq!(subnormal.to_bits(), 1 << 14);
+        assert_eq!(subnormal.output.to_bits(), 1 << 14);
 
         let underflow = Engine::transferred_noise_density(
             "underflow",
             f64::from_bits(1),
             crate::Complex64::new(f64::from_bits(1), 0.0),
             1.0e3,
+            super::NoiseGain::UNIT,
         )
         .expect("an output PSD below the least subnormal is a negligible contribution");
-        assert_eq!(underflow.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(underflow.output.to_bits(), 0.0_f64.to_bits());
 
         let overflow = Engine::transferred_noise_density(
             "overflow",
             f64::MAX,
             crate::Complex64::new(f64::MAX, 0.0),
             1.0e3,
+            super::NoiseGain::UNIT,
         )
         .expect_err("a nonrepresentable output PSD must fail closed");
         assert!(overflow.to_string().contains("overflowed"));
@@ -5188,9 +5243,11 @@ mod tests {
                 phase_rad: 0.0,
             },
             1.0e3,
+            super::NoiseGain::UNIT,
         )
         .expect("opposed fully correlated amplitudes cancel before materialization");
-        assert_eq!(density, 0.0);
+        assert_eq!(density.output, 0.0);
+        assert_eq!(density.input, 0.0);
     }
 
     #[test]

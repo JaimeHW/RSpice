@@ -2383,7 +2383,15 @@ impl SpiceNoiseBand {
                     let step_output =
                         step.integral(density, ln(density), ln(previous.output_contribution));
                     self.output += step_output;
-                    if point.input_gain_squared >= Value::MIN_POSITIVE {
+                    if density < Value::MIN_POSITIVE
+                        && previous.output_contribution <= 1e-38
+                        && source.input_contribution > 0.
+                    {
+                        // Both endpoint logs hit N_MINLOG, so this step is
+                        // flat. Use the upper point's unrounded referral
+                        // before multiplying by the bandwidth.
+                        self.input += source.input_contribution * step.del_freq;
+                    } else if point.input_gain_squared >= Value::MIN_POSITIVE {
                         self.input += step_output / point.input_gain_squared;
                     } else if point.input_gain_magnitude > 0.0 {
                         self.input +=
