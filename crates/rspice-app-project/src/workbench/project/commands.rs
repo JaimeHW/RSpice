@@ -315,7 +315,17 @@ impl ProjectCommand {
                 SAVE_PROJECT,
             ),
             Self::SaveAs => ("Save as…", "File", writes, global, SAVE_PROJECT_AS),
-            Self::SaveCopy => ("Save a copy…", "File", writes, global, NONE),
+            Self::SaveCopy => (
+                if cfg!(target_arch = "wasm32") {
+                    "Download a copy"
+                } else {
+                    "Save a copy…"
+                },
+                "File",
+                writes,
+                global,
+                NONE,
+            ),
             Self::PackWithResults => ("Pack with results…", "File", writes, global, NONE),
             Self::CloseProject => ("Close project…", "File", writes, global, CLOSE_PROJECT),
             Self::NewCell => ("New cell…", "File", open, global, NEW_CELL),

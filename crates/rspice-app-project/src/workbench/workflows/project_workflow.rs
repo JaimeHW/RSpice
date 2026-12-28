@@ -730,17 +730,10 @@ pub fn save_project_copy_in_browser(parts: SaveParts<'_>) -> bool {
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-const fn browser_save_picker_is_safe(
-    project_copy: bool,
-    source_handle_id: Option<u64>,
-    picker_supported: bool,
-) -> bool {
-    // A save picker is allowed to create or truncate the selected entry before
-    // returning its handle. Consequently, `isSameEntry` is only a diagnostic
-    // after selection; it cannot protect the active canonical file from a
-    // project-copy picker. Use the copy-only download path whenever a live
-    // canonical source handle exists.
-    picker_supported && (!project_copy || source_handle_id.is_none())
+const fn use_browser_save_picker(project_copy: bool, picker_supported: bool) -> bool {
+    // Keep an explicit download route even for browsers which expose a picker
+    // but cannot complete it. A copy must never risk truncating a bound file.
+    !project_copy && picker_supported
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -785,9 +778,8 @@ fn start_browser_project_save(
         model, platform, ..
     } = parts.lifecycle;
 
-    let save_surface_supported = browser_save_picker_is_safe(
+    let save_surface_supported = use_browser_save_picker(
         project_copy,
-        prepared.source_handle_id,
         if kind == BrowserSaveKind::Save {
             crate::workbench::lifecycle::project_lifecycle::browser_canonical_save_supported()
         } else {
@@ -827,8 +819,9 @@ fn start_browser_project_save(
                         model.record(
                             LogSeverity::Info,
                             LogSource::Studio,
-                            "Downloaded a copy of the project; the open project is unchanged.",
+                            "Requested a project download. The open project is unchanged.",
                         );
+                        parts.workbench.prompt(format!("Download requested for {}. Check your browser’s downloads.", prepared.suggested_name));
                     }
                     BrowserSaveKind::SaveAs => model.report_warning(
                         "Downloaded instead",
@@ -839,9 +832,8 @@ fn start_browser_project_save(
                         ),
                     ),
                     BrowserSaveKind::Save => model.report_warning(
-                        "Saved as a download instead",
-                        "The project was downloaded as a copy, not saved; it still has unsaved \
-                         changes.",
+                        "Download requested",
+                        "Check your browser’s downloads for a copy. The project still has unsaved changes.",
                     ),
                 }
                 return SaveRequestOutcome::CopyOnly;
@@ -1151,10 +1143,10 @@ pub fn poll_browser_project_save(mut parts: SaveParts<'_>) -> Option<SaveContinu
                 parts.lifecycle.platform,
                 transaction,
             );
-            parts
-                .lifecycle
-                .model
-                .report_failure("Project save failed", error.to_string());
+            parts.lifecycle.model.report_failure(
+                "Project save failed",
+                format!("{error}. Use File > Download a copy to keep a local copy."),
+            );
             if !project_copy {
                 continuation = Some(SaveContinuationEvent::Failed(
                     transaction,

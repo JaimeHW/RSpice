@@ -1552,7 +1552,6 @@ pub struct BrowserPreparedSave {
     workspace_session: crate::state::workspace::WorkspaceSession,
     pub suggested_name: String,
     pub handle_id: Option<u64>,
-    pub source_handle_id: Option<u64>,
     /// The project's first save in this browser, of the project itself: a
     /// file the reader picks for it names a default-named project.
     pub first_save: bool,
@@ -1652,8 +1651,7 @@ pub fn prepare_browser_save(
         // A project already saved keeps the name it was saved under, which a
         // reload does not carry into the default save name.
         let suggested_name = binding.map_or(suggested_name, |binding| binding.display_name.clone());
-        // Save as and a copy go to a file the reader picks; a browser without
-        // the picker downloads them instead.
+        // Save as uses a picker when supported. Copies always download.
         let save = staged.bind(binding, || {
             if kind != BrowserSaveKind::Save || persistence::browser_external_canonical_supported()
             {
@@ -1670,7 +1668,6 @@ pub fn prepare_browser_save(
             suggested_name,
             handle_id,
             first_save: !project_copy && source_handle_id.is_none(),
-            source_handle_id,
             named_from: None,
         })
     })();

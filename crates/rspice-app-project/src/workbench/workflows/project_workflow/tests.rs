@@ -69,11 +69,11 @@ fn browser_canonical_origin_is_distinct_from_copy_import_semantics() {
 }
 
 #[test]
-fn browser_project_copy_never_opens_a_save_picker_over_a_canonical_handle() {
-    assert!(browser_save_picker_is_safe(true, None, true));
-    assert!(!browser_save_picker_is_safe(true, Some(7), true));
-    assert!(!browser_save_picker_is_safe(true, Some(7), false));
-    assert!(browser_save_picker_is_safe(false, Some(7), true));
+fn browser_copy_always_downloads_even_when_the_host_advertises_a_picker() {
+    for supported in [true, false] {
+        assert!(!use_browser_save_picker(true, supported));
+        assert_eq!(use_browser_save_picker(false, supported), supported);
+    }
 }
 
 #[test]
