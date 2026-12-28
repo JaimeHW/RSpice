@@ -557,14 +557,16 @@ fn abort_trigger_discards_worker_aborted_result_without_failed_analysis() {
     assert_eq!(run.lifecycle, SimulationRunLifecycle::Aborted);
 }
 
+/// Stop pressed when the one task of a run has finished keeps its result: the
+/// run had nothing left to stop, so it completes.
 #[test]
-fn abort_trigger_discards_unpolled_success_result() {
+fn a_stop_keeps_the_result_that_had_finished() {
     let mut state = RunTestHost::default();
     let mut controller = SimulationController::new();
-    let export_io = MockExportWorkflowIo::default();
     state.model.simulation.start_run();
     state.model.simulation.execution.status = "Running".to_string();
     controller.current_spec = Some(AnalysisSpec::dc_op());
+    controller.current_provenance = Some(synthetic_result_provenance());
     controller.current_analysis_idx = 1;
     controller.total_analyses = 1;
     controller.runner = super::test_execution::start_manual_deck(
@@ -573,21 +575,16 @@ fn abort_trigger_discards_unpolled_success_result() {
     super::test_execution::wait_until_finished_unpolled(&controller.runner);
     bind_and_request_test_abort(&mut state, &mut controller);
 
-    controller.update(&mut state, &export_io);
+    super::subset_run_tests::settle(&mut controller, &mut state);
 
-    assert_eq!(state.model.simulation.execution.status, "Aborted");
     let run = state
         .model
         .simulation
         .active_run()
         .expect("active run remains");
-    assert!(
-        run.analyses.is_empty(),
-        "success result that arrived before abort poll must not be recorded: {:?}",
-        run.analyses
-    );
-    assert!(!run.success);
-    assert_eq!(run.lifecycle, SimulationRunLifecycle::Aborted);
+    assert_eq!(run.analyses.len(), 1);
+    assert!(run.success);
+    assert_eq!(run.lifecycle, SimulationRunLifecycle::Completed);
 }
 
 #[test]
