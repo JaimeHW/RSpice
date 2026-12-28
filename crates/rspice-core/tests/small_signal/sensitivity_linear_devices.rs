@@ -102,6 +102,31 @@ fn ac_differential_nominal_keeps_source_drive_and_branch_drop() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn ac_replay_keeps_the_differential_probe_for_nominal_and_trials() {
+    // The diode behind a buffer requires a fresh bias at every trial.
+    // The observation arm still carries −6e−19 A per ampere of drive.
+    let diode = "I1 a b 0 AC {amp}\nE1 x 0 c d 1\nD1 x 0 die\n.model die D(is=1e-14)";
+    for (source, field, vector, slope) in [
+        ("V1 x 0 0 AC 2\nG1 a b x 0 1", "G1:GM", "G1", -1.2e-18),
+        (diode, "I1_AC_MAG", "I1_AC_MAG", -6e-19),
+        (diode, "PARAM:AMP", "PARAM:AMP", -6e-19),
+    ] {
+        let body = format!(
+            "Bridge\n.param amp=2\n{source}\nR1 a b 1\nR2 a c 1e18\nR3 b d 1e18\n\
+             R4 c d 1\nR5 a 0 1e18\nR6 c 0 1e18\n"
+        );
+        let SensitivityCardResult::Ac(ac) = run(&body, "V(c,d)", field, " AC LIN 2 1 4") else {
+            unreachable!()
+        };
+        for i in 0..2 {
+            close(ac.output_values[i], (-1.2e-18).into());
+            close(ac.get(vector).unwrap().absolute[i], slope.into());
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn ac_differential_adjoint_retry_charges_one_sweep_for_active_loading() {
     // At the port G1 looks weak, but E1 makes it a 1e10 S load.
     // Restoring the branch feedthrough would subtract nearly equal terms.

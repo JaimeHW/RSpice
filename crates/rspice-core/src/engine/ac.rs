@@ -592,6 +592,36 @@ struct AcKept {
     unlisted_labels: Arc<[bool]>,
 }
 
+/// The public point and its underlying equations, still available before
+/// the frequency workspace is reused. A probe can read a small voltage
+/// drop that is lost on rounding the two public node voltages.
+pub(super) struct SolvedAcPoint<'a> {
+    pub(super) result: AcResult,
+    circuit: &'a CircuitData,
+    matrix: &'a ComplexMatrix,
+    solution: &'a [Complex64],
+    rhs: &'a [Complex64],
+    kept: Option<&'a AcKept>,
+}
+
+impl SolvedAcPoint<'_> {
+    /// Map validated public node numbers back to the corresponding
+    /// equation rows, including when a device hides private unknowns.
+    pub(super) fn voltage(&self, nodes: [usize; 2]) -> Complex64 {
+        let nodes = nodes.map(|node| match (self.kept, node.checked_sub(1)) {
+            (Some(kept), Some(row)) => kept.nodes[row] + 1,
+            _ => node,
+        });
+        super::transfer::OutputProjection::default().read(
+            self.matrix,
+            self.circuit,
+            nodes,
+            self.solution,
+            self.rhs,
+        )
+    }
+}
+
 /// The columns an AC sweep can list, before a save list chooses among them.
 struct AcColumns {
     /// Each net's name and its row in the solution.
@@ -3404,6 +3434,25 @@ impl Engine {
         keep_saves: bool,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<AcResult>, SimulationError> {
+        self.run_ac_observing(
+            netlist,
+            frequencies,
+            operating_point,
+            keep_saves,
+            abort,
+            |point| Ok(point.result),
+        )
+    }
+
+    pub(super) fn run_ac_observing<T: Send>(
+        &self,
+        netlist: &Netlist,
+        frequencies: &[Value],
+        operating_point: Option<&mut Vec<(String, Value)>>,
+        keep_saves: bool,
+        abort: &dyn AbortSignal,
+        observe: impl Fn(SolvedAcPoint<'_>) -> Result<T, SimulationError> + Sync,
+    ) -> Result<Vec<T>, SimulationError> {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -3515,7 +3564,7 @@ impl Engine {
                              ac_matrix: &mut ComplexMatrix,
                              freq: Value,
                              final_step: bool|
-         -> Result<AcResult, SimulationError> {
+         -> Result<T, SimulationError> {
             linearization.prepare_frequency(circuit, ac_matrix, freq, final_step, abort)?;
             let omega = 2.0 * PI * freq;
             #[cfg(feature = "veriloga")]
@@ -3549,7 +3598,7 @@ impl Engine {
             }
             currents.extend(branch_rows.iter().map(|&row| solution[row]));
 
-            Ok(match &kept {
+            let result = match &kept {
                 None => AcResult {
                     frequency: freq,
                     node_names: node_names.clone(),
@@ -3559,6 +3608,14 @@ impl Engine {
                     unlisted_labels: unlisted_labels.clone(),
                 },
                 Some(kept) => kept.point(freq, &solution, &currents),
+            };
+            observe(SolvedAcPoint {
+                result,
+                circuit,
+                matrix: ac_matrix,
+                solution: &solution,
+                rhs: stimulus.as_deref().unwrap_or(excitation.rhs()),
+                kept: kept.as_ref(),
             })
         };
 
@@ -3614,7 +3671,7 @@ impl Engine {
                 let solve_chunk = |worker_circuit: &mut CircuitData,
                                    chunk_start: usize,
                                    chunk: &[Value]|
-                 -> Result<Vec<AcResult>, SimulationError> {
+                 -> Result<Vec<T>, SimulationError> {
                     let _log_scope = crate::log_scope::enter(log_scope.clone());
                     // The run's Stop reaches a Verilog-A loop on this thread too.
                     super::with_loop_abort(abort, || {
@@ -3748,13 +3805,13 @@ pub(super) fn validate_ac_frequencies(frequencies: &[Value]) -> Result<(), Simul
 /// value put a full CircuitData inside each closure, exhausting the Windows
 /// worker stack in nested debug joins when a waiting thread stole work.
 #[cfg(feature = "parallel")]
-fn split_frequency_chunks<F>(
+fn split_frequency_chunks<T: Send, F>(
     circuit: &mut CircuitData,
     chunks: &[(usize, &[Value])],
     solve_chunk: &F,
-) -> Result<Vec<Vec<AcResult>>, SimulationError>
+) -> Result<Vec<Vec<T>>, SimulationError>
 where
-    F: Fn(&mut CircuitData, usize, &[Value]) -> Result<Vec<AcResult>, SimulationError> + Sync,
+    F: Fn(&mut CircuitData, usize, &[Value]) -> Result<Vec<T>, SimulationError> + Sync,
 {
     match chunks {
         [] => Ok(Vec::new()),
@@ -3837,7 +3894,7 @@ mod tests {
                     deepest.fetch_max(root.abs_diff(leaf), Ordering::Relaxed);
                     assert!(worker.analog_touched_nodes.is_none());
                     worker.analog_touched_nodes = Some(vec![true]);
-                    Ok(Vec::new())
+                    Ok(Vec::<AcResult>::new())
                 })
                 .unwrap();
             assert_eq!(solved.len(), chunks.len());
@@ -3847,7 +3904,7 @@ mod tests {
                 if i == 31 {
                     Err(SimulationError::Aborted)
                 } else {
-                    Ok(Vec::new())
+                    Ok(Vec::<AcResult>::new())
                 }
             });
             assert!(matches!(cancelled, Err(SimulationError::Aborted)));

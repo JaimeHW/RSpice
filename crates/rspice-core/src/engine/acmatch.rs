@@ -165,21 +165,13 @@ impl Engine {
         frequencies: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Complex64>, SimulationError> {
-        let results = self.run_ac_with_abort(netlist, frequencies, abort)?;
-        if let AcSensitivityOutput::BranchCurrent(element) = output
-            && !results.first().is_some_and(|point| {
-                point
-                    .branch_names
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(element))
-            })
-        {
-            return Err(SimulationError::Circuit(format!(
+        self.ac_probe_sweep(netlist, output, frequencies, abort, |_| {
+            SimulationError::Circuit(format!(
                 "{CARD} output {label} names no element that carries an AC branch current in \
                  this design"
-            )));
-        }
-        Self::ac_sensitivity_outputs(&results, output, frequencies, abort)
+            ))
+        })
+        .map(|(_, values)| values)
     }
 }
 

@@ -300,6 +300,26 @@ fn differential_pair(vcm: Value) -> Netlist {
 }
 
 #[test]
+fn ac_match_keeps_spread_across_a_weakly_loaded_differential_port() {
+    let netlist = deck(
+        &mismatch(&[("dr", "0.01")]),
+        ".param dr=0\nI1 a b 0 AC 2\nR1 a b 1\nR2 a c 1e18\nR3 b d 1e18\n\
+         R4 c d {1+dr}\nR5 a 0 1e18\nR6 c 0 1e18\n.ACMATCH LIN 1 1 1 OUT=V(c,d)",
+    );
+    let [AnalysisCommand::AcMatch(card)] = netlist.analyses.as_slice() else {
+        unreachable!()
+    };
+    let result = engine()
+        .run_ac_match_with_abort(&netlist, card, &NoAbort)
+        .unwrap();
+    // H(r) = -2 r / (1 + r + 5e18/3). A 1% displacement of the
+    // one-ohm arm changes the drop by 1% to the precision shown.
+    let point = result.points[0];
+    assert!(relative(point.nominal.re, -1.2e-18) < 1e-9);
+    assert!(relative(point.sigma_deviation, 1.2e-20) < 1e-9);
+}
+
+#[test]
 fn a_differential_pairs_common_mode_mismatch_is_the_slope_of_its_dc_offset() {
     // The common-mode gain to V(d1,d2) is zero for a matched pair: the
     // response exists only through mismatch, which is what an AC mismatch

@@ -1194,10 +1194,9 @@ impl Engine {
                     let value = Self::dc_sensitivity_output_value(&result, output)?;
                     Ok(vec![Complex64::new(value, 0.0)])
                 }
-                Some(frequencies) => {
-                    let results = self.run_ac_with_abort(&perturbed, frequencies, abort)?;
-                    Self::ac_sensitivity_outputs(&results, output, frequencies, abort)
-                }
+                Some(frequencies) => self
+                    .ac_sensitivity_sweep(&perturbed, output, frequencies, abort)
+                    .map(|(_, values)| values),
             }
         };
         let nominal = evaluate(value)?;
@@ -2939,68 +2938,80 @@ impl Engine {
         Self::relative_sensitivity_step(target.nominal_value, absolute_floor)
     }
 
-    fn ac_sensitivity_output_value(
-        result: &crate::analysis::AcResult,
+    fn ac_sensitivity_sweep(
+        &self,
+        netlist: &Netlist,
         output: &AcSensitivityOutput,
-    ) -> Result<Complex64, SimulationError> {
-        let voltage = |node: usize| -> Result<Complex64, SimulationError> {
-            if node == 0 {
-                return Ok(Complex64::new(0.0, 0.0));
-            }
-            result.voltages.get(node - 1).copied().ok_or_else(|| {
-                SimulationError::Circuit(format!(
-                    "Sensitivity output node {node} is outside circuit node range 0..={}",
-                    result.voltages.len()
-                ))
-            })
-        };
-        match output {
-            AcSensitivityOutput::Voltage { positive, negative } => {
-                Ok(voltage(*positive)? - voltage(negative.unwrap_or(0))?)
-            }
-            AcSensitivityOutput::BranchCurrent(element) => result
-                .branch_names
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(element))
-                .and_then(|index| result.currents.get(index).copied())
-                .ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        "Sensitivity branch-current output I({element}) is unavailable; the element must own an AC MNA branch"
-                    ))
-                }),
-        }
+        frequencies: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<(String, Vec<Complex64>), SimulationError> {
+        self.ac_probe_sweep(netlist, output, frequencies, abort, |element| {
+            SimulationError::Circuit(format!(
+                "Sensitivity branch-current output I({element}) is unavailable; the element must own an AC MNA branch"
+            ))
+        })
     }
 
-    pub(in crate::engine) fn ac_sensitivity_outputs(
-        results: &[crate::analysis::AcResult],
+    /// Read each voltage probe before discarding its branch equations.
+    /// A current probe uses the public lead projection, just as in AC.
+    pub(super) fn ac_probe_sweep(
+        &self,
+        netlist: &Netlist,
         output: &AcSensitivityOutput,
-        expected_frequencies: &[Value],
+        frequencies: &[Value],
         abort: &dyn AbortSignal,
-    ) -> Result<Vec<Complex64>, SimulationError> {
-        if results.len() != expected_frequencies.len() {
+        missing_current: impl Fn(&str) -> SimulationError + Sync,
+    ) -> Result<(String, Vec<Complex64>), SimulationError> {
+        let results = self.run_ac_observing(netlist, frequencies, None, false, abort, |point| {
+            let value = match output {
+                AcSensitivityOutput::Voltage { positive, negative } => {
+                    let nodes = [*positive, negative.unwrap_or(0)];
+                    for node in nodes {
+                        Self::validate_sensitivity_node(
+                            "output",
+                            node,
+                            point.result.voltages.len(),
+                        )?;
+                    }
+                    point.voltage(nodes)
+                }
+                AcSensitivityOutput::BranchCurrent(element) => point
+                    .result
+                    .branch_names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(element))
+                    .and_then(|index| point.result.currents.get(index).copied())
+                    .ok_or_else(|| missing_current(element))?,
+            };
+            Ok((point.result.frequency, point.result.node_names, value))
+        })?;
+        if results.len() != frequencies.len() {
             return Err(SimulationError::Circuit(format!(
                 "AC sensitivity produced {} samples for a {}-point frequency grid",
                 results.len(),
-                expected_frequencies.len()
+                frequencies.len()
             )));
         }
-        results
-            .iter()
-            .zip(expected_frequencies)
-            .map(|(result, expected)| {
+        let name = Self::sensitivity_output_name(output, |node| {
+            results.first()?.1.get(node - 1).map(String::as_str)
+        })?;
+        let values = results
+            .into_iter()
+            .zip(frequencies)
+            .map(|((frequency, _, value), expected)| {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
                 let tolerance = expected.abs().max(1.0) * 1.0e-12;
-                if (result.frequency - expected).abs() > tolerance {
+                if (frequency - expected).abs() > tolerance {
                     return Err(SimulationError::Circuit(format!(
-                        "AC sensitivity frequency mismatch: expected {expected}, got {}",
-                        result.frequency
+                        "AC sensitivity frequency mismatch: expected {expected}, got {frequency}"
                     )));
                 }
-                Self::ac_sensitivity_output_value(result, output)
+                Ok(value)
             })
-            .collect()
+            .collect::<Result<_, _>>()?;
+        Ok((name, values))
     }
 
     fn complete_ac_sensitivity_trace(
@@ -3652,11 +3663,7 @@ impl Engine {
             )? {
             (batch.output, batch.nominal, batch.derivatives)
         } else {
-            let results = self.run_ac_with_abort(&flat, frequencies, abort)?;
-            let nominal = Self::ac_sensitivity_outputs(&results, &output, frequencies, abort)?;
-            let name = Self::sensitivity_output_name(&output, |node| {
-                results[0].node_names.get(node - 1).map(String::as_str)
-            })?;
+            let (name, nominal) = self.ac_sensitivity_sweep(&flat, &output, frequencies, abort)?;
             (name, nominal, HashMap::new())
         };
         let mut sensitivities = Vec::with_capacity(targets.len());
@@ -3694,8 +3701,8 @@ impl Engine {
                         |candidate| {
                             let mut perturbed = flat.clone();
                             Self::apply_ac_sensitivity_target(&mut perturbed, &target, candidate)?;
-                            let result = self.run_ac_with_abort(&perturbed, frequencies, abort)?;
-                            Self::ac_sensitivity_outputs(&result, &output, frequencies, abort)
+                            self.ac_sensitivity_sweep(&perturbed, &output, frequencies, abort)
+                                .map(|(_, values)| values)
                         },
                     )?
                 };
