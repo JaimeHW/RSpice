@@ -53,6 +53,7 @@ use crate::xspice::{
     CmError, EvaluationPhase, InputDataFileParameter, PortConnection, XspiceCheckpointSupport,
     XspiceInstance, data_file,
 };
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 /// Digital stimulus replayed from a VCD file.
@@ -68,9 +69,10 @@ const REAL_PORT: &str = "real_out";
 
 // The replay table. A `#` cannot begin a deck parameter name, so no card can
 // set or shadow these.
-/// Per element, where its changes start in the flat arrays; one more entry
-/// than there are elements.
+/// Consecutive timeline boundaries. When several elements share a timeline,
+/// the first entry is SHARED and each element has an explicit [start, end) pair.
 const OFFSETS_KEY: &str = "#d_vcd offsets";
+const SHARED: i64 = -1;
 /// Each change's event time, as the bits of its `f64`.
 const TIMES_KEY: &str = "#d_vcd times";
 /// Each change's value: an event code on `out`, the bits of an `f64` on
@@ -294,8 +296,14 @@ fn check_shifted_order(
     Ok(())
 }
 
-/// The table the instance replays: one timeline per connected element, `out`
-/// first and then `real_out`.
+struct Timelines {
+    unique: Vec<Timeline>,
+    /// Timeline index per connected element, `out` first and then `real_out`.
+    ports: Vec<usize>,
+}
+
+/// The file's value budget counts a change once per identifier. Keep just
+/// one copy here even when multiple output ports select the same data.
 fn build_timelines(
     document: &VcdDocument,
     requests: &[&str],
@@ -303,8 +311,10 @@ fn build_timelines(
     offset: Value,
     digital: usize,
     real: usize,
-) -> CmResult<Vec<Timeline>> {
+) -> CmResult<Timelines> {
     let mut timelines: Vec<Timeline> = Vec::new();
+    let mut ports = Vec::new();
+    let mut first_bit = HashMap::new();
     let mut shifted = Vec::new();
     let mut check_order = false;
     let time_scale = document.timescale;
@@ -321,11 +331,8 @@ fn build_timelines(
     };
     for request in requests {
         let signal = find_signal(document, request, path)?;
-        if offset != 0.0 {
-            shifted.push((*request, signal));
-        }
-        let next = timelines.len();
-        match signal.kind {
+        let next = ports.len();
+        let width = match signal.kind {
             VcdSignalKind::Logic => {
                 let width = signal.width as usize;
                 if let Some(stated) = split_range(request).1.and_then(range_width)
@@ -360,21 +367,7 @@ fn build_timelines(
                         ),
                     ));
                 }
-                let before_first = i64::from(DigitalValue::unknown().event_code());
-                let mut bits: Vec<Timeline> = (0..width).map(|_| Timeline::default()).collect();
-                for change in &signal.changes {
-                    let time = time_at(change.tick, request)?;
-                    let VcdValue::Logic(values) = &change.value else {
-                        return Err(CmError::Internal(format!(
-                            "'{request}' is a logic variable with a real change"
-                        )));
-                    };
-                    for (bit, value) in bits.iter_mut().zip(values) {
-                        let code = i64::from(digital_value(*value).event_code());
-                        bit.push(time, code, Some(before_first));
-                    }
-                }
-                timelines.extend(bits);
+                width
             }
             VcdSignalKind::Real => {
                 if split_range(request).1.is_some() {
@@ -399,6 +392,44 @@ fn build_timelines(
                         format!("'{request}' has no {REAL_PORT} port left to drive"),
                     ));
                 }
+                1
+            }
+        };
+        // Validate every selection above, including another name for an
+        // existing signal or a different stated range on that signal.
+        let first = if requests.len() == 1 {
+            0
+        } else {
+            *first_bit
+                .entry(signal.identifier.as_str())
+                .or_insert(timelines.len())
+        };
+        ports.extend(first..first + width);
+        if first < timelines.len() {
+            continue;
+        }
+        if offset != 0.0 {
+            shifted.push((*request, signal));
+        }
+        match signal.kind {
+            VcdSignalKind::Logic => {
+                let before_first = i64::from(DigitalValue::unknown().event_code());
+                let mut bits: Vec<Timeline> = (0..width).map(|_| Timeline::default()).collect();
+                for change in &signal.changes {
+                    let time = time_at(change.tick, request)?;
+                    let VcdValue::Logic(values) = &change.value else {
+                        return Err(CmError::Internal(format!(
+                            "'{request}' is a logic variable with a real change"
+                        )));
+                    };
+                    for (bit, value) in bits.iter_mut().zip(values) {
+                        let code = i64::from(digital_value(*value).event_code());
+                        bit.push(time, code, Some(before_first));
+                    }
+                }
+                timelines.extend(bits);
+            }
+            VcdSignalKind::Real => {
                 let mut timeline = Timeline::default();
                 for change in &signal.changes {
                     let time = time_at(change.tick, request)?;
@@ -413,20 +444,23 @@ fn build_timelines(
             }
         }
     }
-    if timelines.len() != digital + real {
+    if ports.len() != digital + real {
         return Err(invalid(
             SIGNALS_PARAM,
             format!(
                 "the signals drive {} ports, but the instance connects {digital} on \
                  {DIGITAL_PORT} and {real} on {REAL_PORT}",
-                timelines.len()
+                ports.len()
             ),
         ));
     }
     if check_order {
         check_shifted_order(time_scale, offset, &shifted)?;
     }
-    Ok(timelines)
+    Ok(Timelines {
+        unique: timelines,
+        ports,
+    })
 }
 
 fn digest_words(digest: &blake3::Hash) -> Vec<i64> {
@@ -474,14 +508,24 @@ fn load(ctx: &mut CmContext, scalar_pair: bool) -> CmResult<()> {
     let real = ctx.port_width(REAL_PORT);
     let timelines = build_timelines(&document, &requests, &path, offset, digital, real)?;
 
-    let mut offsets = Vec::with_capacity(timelines.len() + 1);
+    let mut offsets = Vec::with_capacity(timelines.unique.len() + 1);
     let mut times = Vec::new();
     let mut values = Vec::new();
     offsets.push(0);
-    for timeline in timelines {
+    for timeline in timelines.unique {
         times.extend(timeline.times.iter().map(|time| time.to_bits() as i64));
         values.extend(timeline.values);
         offsets.push(times.len() as i64);
+    }
+    if timelines.ports.len() + 1 > offsets.len() {
+        offsets = std::iter::once(SHARED)
+            .chain(
+                timelines
+                    .ports
+                    .iter()
+                    .flat_map(|&index| [offsets[index], offsets[index + 1]]),
+            )
+            .collect();
     }
     ctx.set_integer_vector_param(OFFSETS_KEY, offsets);
     ctx.set_integer_vector_param(TIMES_KEY, times);
@@ -655,8 +699,12 @@ impl CodeModel for DigitalVcdSource {
         let mut breakpoints = Vec::new();
         {
             let (offsets, times, values) = Self::table(ctx)?;
-            for element in 0..offsets.len().saturating_sub(1) {
-                let (start, end) = (offsets[element] as usize, offsets[element + 1] as usize);
+            let (bounds, stride) = match offsets {
+                [SHARED, pairs @ ..] => (pairs, 2),
+                _ => (offsets, 1),
+            };
+            for (element, pair) in bounds.windows(2).step_by(stride).enumerate() {
+                let (start, end) = (pair[0] as usize, pair[1] as usize);
                 let (times, values) = (&times[start..end], &values[start..end]);
                 let driven = ctx.int_state(2 * element);
                 let queued = ctx.int_state(2 * element + 1);
@@ -878,6 +926,73 @@ mod tests {
     }
 
     #[test]
+    fn aliases_share_changes_but_each_port_drives_its_own_events() {
+        let path = "d_vcd_aliases_share_changes.vcd";
+        data_file::register_data_file(
+            path,
+            "$timescale 1ns $end\n$var wire 2 ! a [1:0] $end\n\
+             $var wire 2 ! b [-2:-1] $end\n$var wire 1 # clk $end\n\
+             $var real 64 % v $end\n$var real 64 % copy $end\n\
+             $enddefinitions $end\n#0\nb10 !\n1#\nr2.5 %\n#5\nb01 !\nr0.5 %\n",
+        )
+        .unwrap();
+        let mut ctx = CmContext::new();
+        ctx.set_string_param(FILE_PARAM, path);
+        ctx.set_port_width(DIGITAL_PORT, 7);
+        ctx.set_port_width(REAL_PORT, 2);
+        let mut limits = ctx.resource_limits();
+        limits.max_result_values = 7;
+        ctx.set_resource_limits(limits);
+        for names in [
+            "a[1:0] clk b[-2:-1] a v copy",
+            "b[-2:-1] clk a[1:0] b copy v",
+        ] {
+            ctx.set_string_param(SIGNALS_PARAM, names);
+            DigitalVcdSource.init(&mut ctx).unwrap();
+            let (_, times, values) = DigitalVcdSource::table(&ctx).unwrap();
+            assert_eq!((times.len(), values.len()), (7, 7));
+            DigitalVcdSource.evaluate(&mut ctx).unwrap();
+            let digital = ctx.take_pending_events();
+            let real = ctx.take_pending_real_events();
+            let one = DigitalValue::one();
+            let zero = DigitalValue::zero();
+            for (port, initial) in [one, zero, one, one, zero, one, zero]
+                .into_iter()
+                .enumerate()
+            {
+                let events: Vec<_> = digital
+                    .iter()
+                    .filter(|event| event.start_index == port)
+                    .map(|event| (event.delay, event.values[0]))
+                    .collect();
+                if port == 2 {
+                    assert_eq!(events, [(0.0, one)]);
+                } else {
+                    let next = if initial == one { zero } else { one };
+                    assert_eq!(events, [(0.0, initial), (5e-9, next)]);
+                }
+            }
+            for port in 0..2 {
+                let events: Vec<_> = real
+                    .iter()
+                    .filter(|event| event.start_index == port)
+                    .map(|event| (event.delay, event.values[0]))
+                    .collect();
+                assert_eq!(events, [(0.0, 2.5), (5e-9, 0.5)]);
+            }
+            DigitalVcdSource.evaluate(&mut ctx).unwrap();
+            assert!(ctx.take_pending_events().is_empty());
+            assert!(ctx.take_pending_real_events().is_empty());
+        }
+        for names in ["a b[0] clk a v copy", "b[0] a clk a v copy"] {
+            ctx.set_string_param(SIGNALS_PARAM, names);
+            let error = DigitalVcdSource.init(&mut ctx).unwrap_err().to_string();
+            assert!(error.contains("'b[0]' is 1 bits wide"), "{error}");
+        }
+        data_file::unregister_data_file(path).unwrap();
+    }
+
+    #[test]
     fn offsets_keep_same_tick_writes_but_refuse_merged_ticks() {
         let document = parse_vcd_bytes_with_limits(
             b"$timescale 1fs $end\n$var wire 1 ! clk $end\n$var real 64 % v $end\n\
@@ -895,7 +1010,7 @@ mod tests {
                 requests.len() - 1,
             )
         };
-        let valid = bind(&["clk", "v"], 1.0).unwrap();
+        let valid = bind(&["clk", "v"], 1.0).unwrap().unique;
         assert_eq!(valid[0].times, [1.0, 1.0 + 2e-15]);
         assert_eq!(
             valid[0].values[0],
