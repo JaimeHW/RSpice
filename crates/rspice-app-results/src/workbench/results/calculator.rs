@@ -104,13 +104,14 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
                 .show(ui, |ui| {
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(panel.against(simulation)).color(t.color.text_dim),
+                            egui::RichText::new(panel.against(simulation, cursors))
+                                .color(t.color.text_dim),
                         )
                         .wrap(),
                     );
                 });
             ui.add_space(6.0);
-            if !panel.member_table(ui, simulation) {
+            if !panel.member_table(ui, simulation, cursors) {
                 panel.history_list(ui, height - 48.0);
             }
         });
@@ -145,7 +146,10 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
     );
     let cursors = state.results.session.cursors;
     panel.evaluate(&state.model.simulation, cursors);
-    if let Some(Err(error)) = panel.outcome.as_ref() {
+    let refused = panel
+        .evaluation(&state.model.simulation, cursors)
+        .and_then(|found| found.outcome.as_ref().err());
+    if let Some(error) = refused {
         let error = format!("Expression was not plotted: {error}");
         state.workbench.prompt_warning(error);
         return;

@@ -3,6 +3,8 @@
 //! catalogue and its search, a catalogued measurement's argument form, the
 //! value per member of a family, and the history with the kept expressions.
 
+use std::sync::Arc;
+
 use egui::Ui;
 use rspice_ui_kit::arranged::Noted as _;
 
@@ -13,7 +15,9 @@ use crate::state::SimulationState;
 use crate::ui::plot::{CursorPair, fmt_si_significant};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::workbench::app_state::session::calculator::{CalculatorPanel, FunctionForm, PlotInto};
+use crate::workbench::app_state::session::calculator::{
+    CalcResult, CalculatorPanel, Evaluation, FunctionForm, PlotInto, ShownResult,
+};
 use crate::workbench::documents::result_document::document_edit::measurement::{
     analog_signals, output_check,
 };
@@ -115,20 +119,28 @@ enum Line<'a> {
     Row(Entry),
 }
 
-/// The unit a member's value is read in: a timing or step-response
-/// measurement reads along x, the rest in the signal's own unit, which the
-/// table leaves to the expression.
-fn result_unit(expression: &str, simulation: &SimulationState) -> &'static str {
-    let along_x = split_call(expression).is_some_and(|(spec, _)| {
-        matches!(
-            spec.group,
-            MeasureGroup::Timing | MeasureGroup::StepResponse
-        )
-    });
-    let over_time = simulation
-        .active_analysis()
-        .is_some_and(|analysis| analysis.waveform_coordinate_unit() == Some("s"));
-    if along_x && over_time { "s" } else { "" }
+impl Evaluation {
+    /// The result in words: one value, or a family's spread; or what is
+    /// wrong.
+    fn words(&self, digits: usize) -> Result<String, String> {
+        let result = self.outcome.as_ref().map_err(Clone::clone)?;
+        let Some(members) = &self.members else {
+            return Ok(result.readout.clone());
+        };
+        let values = members
+            .rows
+            .iter()
+            .filter_map(|(_, value)| value.as_ref().ok().copied());
+        let low = values.clone().fold(f64::INFINITY, f64::min);
+        let high = values.fold(f64::NEG_INFINITY, f64::max);
+        Ok(format!(
+            "{} {} \u{b7} {} to {}",
+            members.rows.len(),
+            members.noun,
+            fmt_si_significant(low, &self.unit, digits),
+            fmt_si_significant(high, &self.unit, digits)
+        ))
+    }
 }
 
 impl CalculatorPanel {
@@ -150,19 +162,15 @@ impl CalculatorPanel {
         let t = Tokens::get(ui.ctx());
         let c = &t.color;
         let id = Self::expression_id();
-        let result = self.result_words(simulation);
-        let (text, color, font) = match (&self.outcome, &result) {
-            (Some(Err(error)), _) => (
-                error.clone(),
-                c.err,
-                theme::sans(tokens::FS_1, FontWeight::Regular),
-            ),
-            (_, Some(words)) => (
-                words.clone(),
+        let evaluation = self.evaluation(simulation, cursors);
+        let (text, color, font) = match evaluation.map(|found| found.words(self.digits())) {
+            Some(Err(error)) => (error, c.err, theme::sans(tokens::FS_1, FontWeight::Regular)),
+            Some(Ok(words)) => (
+                words,
                 c.text,
                 theme::mono(tokens::FS_1, FontWeight::Regular),
             ),
-            _ => (
+            None => (
                 String::new(),
                 c.text,
                 theme::sans(tokens::FS_1, FontWeight::Regular),
@@ -199,14 +207,16 @@ impl CalculatorPanel {
             let response = output.response.response;
             if response.changed() {
                 self.history_at = None;
-                self.error_at = None;
             }
             self.handle_history_keys(ui, &response);
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                 self.evaluate(simulation, cursors);
             }
             // A syntax error is marked under the character it stands at.
-            if let Some(at) = self.error_at {
+            let error_at = self
+                .evaluation(simulation, cursors)
+                .and_then(|found| found.error_at);
+            if let Some(at) = error_at {
                 let at = at.min(self.expression.chars().count());
                 let mark = output
                     .galley
@@ -228,34 +238,8 @@ impl CalculatorPanel {
         });
     }
 
-    /// The result in words: one value, or a family's spread.
-    fn result_words(&self, simulation: &SimulationState) -> Option<String> {
-        let digits = self.digits();
-        if let Some(members) = &self.members {
-            let unit = result_unit(&self.expression, simulation);
-            let values: Vec<f64> = members
-                .rows
-                .iter()
-                .filter_map(|(_, value)| value.as_ref().ok().copied())
-                .collect();
-            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            return Some(format!(
-                "{} {} \u{b7} {} to {}",
-                members.rows.len(),
-                members.noun,
-                fmt_si_significant(low, unit, digits),
-                fmt_si_significant(high, unit, digits)
-            ));
-        }
-        match &self.outcome {
-            Some(Ok(result)) => Some(result.readout.clone()),
-            _ => None,
-        }
-    }
-
     /// The run the expression is read against, in plain words.
-    pub(super) fn against(&self, simulation: &SimulationState) -> String {
+    pub(super) fn against(&self, simulation: &SimulationState, cursors: CursorPair) -> String {
         let Some(run) = simulation.active_run() else {
             return "Run a simulation to evaluate against its signals".to_owned();
         };
@@ -264,9 +248,12 @@ impl CalculatorPanel {
             .map_or_else(String::new, |analysis| {
                 format!(" \u{b7} {}", analysis.label)
             });
-        let family = self.members.as_ref().map_or_else(String::new, |members| {
-            format!(", once per {}", members.noun.trim_end_matches('s'))
-        });
+        let family = self
+            .evaluation(simulation, cursors)
+            .and_then(|found| found.members.as_ref())
+            .map_or_else(String::new, |members| {
+                format!(", once per {}", members.noun.trim_end_matches('s'))
+            });
         format!("Evaluates against run {}{analysis}{family}", run.id)
     }
 
@@ -348,7 +335,7 @@ impl CalculatorPanel {
             }
             if Button::new("Clear")
                 .compact()
-                .enabled(!empty || self.outcome.is_some())
+                .enabled(!self.is_clear())
                 .show(ui)
                 .clicked()
             {
@@ -362,10 +349,10 @@ impl CalculatorPanel {
             crate::ui::widgets::menu_popup(&copy)
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
-                    let value = match &self.outcome {
-                        Some(Ok(result)) => result.exact_text(),
-                        _ => None,
-                    };
+                    let value = self
+                        .evaluation(simulation, cursors)
+                        .and_then(|found| found.outcome.as_ref().ok())
+                        .and_then(CalcResult::exact_text);
                     if ui
                         .add_enabled(value.is_some(), egui::Button::new("Copy value"))
                         .clicked()
@@ -486,7 +473,11 @@ impl CalculatorPanel {
             .filter(|(held, _)| held.name == spec.name)
             .map(|(_, fields)| fields)
             .unwrap_or_default();
-        self.form = Some(FunctionForm { spec, arguments });
+        self.form = Some(FunctionForm {
+            spec,
+            arguments,
+            offers: None,
+        });
     }
 
     /// The open argument form: a typed row per argument with its default and
@@ -503,7 +494,16 @@ impl CalculatorPanel {
             arguments: std::mem::take(&mut form.arguments),
             ..Default::default()
         };
-        let preview = preview(simulation);
+        // The signals are listed once for the result shown, not per frame.
+        let shown = ShownResult::of(simulation);
+        let preview = match &form.offers {
+            Some((of, offers)) if *of == shown => Arc::clone(offers),
+            _ => {
+                let offers = Arc::new(preview(simulation));
+                form.offers = Some((shown, Arc::clone(&offers)));
+                offers
+            }
+        };
         let t = Tokens::get(ui.ctx());
         let mut insert = false;
         let mut close = false;
@@ -587,13 +587,21 @@ impl CalculatorPanel {
 
     /// The value on every member of the family, in a table, the family's
     /// spread in one line over it. Returns whether there was one.
-    pub(super) fn member_table(&mut self, ui: &mut Ui, simulation: &SimulationState) -> bool {
+    pub(super) fn member_table(
+        &self,
+        ui: &mut Ui,
+        simulation: &SimulationState,
+        cursors: CursorPair,
+    ) -> bool {
         let digits = self.digits();
-        let Some(members) = &self.members else {
+        let Some(found) = self.evaluation(simulation, cursors) else {
+            return false;
+        };
+        let Some(members) = &found.members else {
             return false;
         };
         let t = Tokens::get(ui.ctx());
-        let unit = result_unit(&self.expression, simulation);
+        let unit = found.unit.as_str();
         let values: Vec<f64> = members
             .rows
             .iter()
@@ -708,7 +716,6 @@ impl CalculatorPanel {
             && let Some((expression, _)) = lines.get(index)
         {
             self.expression = expression.clone();
-            self.error_at = None;
         }
     }
 
@@ -762,8 +769,6 @@ impl CalculatorPanel {
             )));
         state.store(ctx, id);
         ctx.memory_mut(|memory| memory.request_focus(id));
-        self.outcome = None;
-        self.error_at = None;
     }
 }
 

@@ -42,6 +42,7 @@ pub struct MeasurementDraft {
 
 /// What the host resolved a family pane's draft to: the measurement is
 /// evaluated once per member and its distribution kept.
+#[derive(Debug)]
 pub struct FamilyPreview {
     /// What the family is and how many members it has.
     pub family: String,
@@ -54,6 +55,7 @@ pub struct FamilyPreview {
 }
 
 /// What the host resolved the draft to on this frame.
+#[derive(Debug)]
 pub struct MeasurementPreview {
     /// The pane the measurement is kept on, or the result a quick view shows.
     pub pane: String,

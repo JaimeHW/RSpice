@@ -1,16 +1,23 @@
 //! Waveform calculator session state.
 //!
-//! The expression, its recall history, and the last evaluation outcome.
+//! The expression, its recall history, and what the last evaluation found.
 //! `AppState` owns this so the calculator keeps its place while the user
 //! works elsewhere; the floating tool that renders it lives at
 //! `workbench::results::calculator`, which reaches down here for the
 //! model and hangs its egui half off this type as a second inherent impl.
 
+use std::sync::Arc;
+
+use rspice_results_ui::document_dialogs::measurement::MeasurementPreview;
+
+use crate::analysis::calculator::ast::{CalculatorConstant, CalculatorExpr};
 use crate::analysis::calculator::{
     CalcValue, ComplexValue, RealValue, SimulationContext, evaluator, parser,
 };
+use crate::product::DatasetId;
 use crate::state::SimulationState;
 use crate::ui::plot::{CursorPair, fmt_si_significant};
+use crate::workbench::documents::result_document::waves::measurement_unit;
 
 /// A successful evaluation: the rounded readout, and the exact number behind
 /// it.
@@ -44,19 +51,63 @@ impl CalcResult {
         })
     }
 
-    fn complex(value: num_complex::Complex64, samples: Option<usize>, digits: usize) -> Self {
+    /// `value` with its readout, in `unit`.
+    fn read(value: CalcValue, unit: &str, digits: usize) -> Self {
+        match value {
+            CalcValue::Real(RealValue::Scalar(value)) => Self {
+                readout: format!("= {}", fmt_si_significant(value, unit, digits)),
+                exact: value,
+                exact_imaginary: None,
+                exact_is_last_sample: false,
+            },
+            CalcValue::Real(RealValue::Waveform(x, y)) => {
+                let last = y.last().copied().unwrap_or(f64::NAN);
+                Self {
+                    readout: format!(
+                        "= waveform · {} pts · last {}",
+                        x.len(),
+                        if last.is_finite() {
+                            fmt_si_significant(last, unit, digits)
+                        } else {
+                            "unavailable".to_owned()
+                        }
+                    ),
+                    exact: last,
+                    exact_imaginary: None,
+                    exact_is_last_sample: true,
+                }
+            }
+            CalcValue::Complex(ComplexValue::Scalar(value)) => {
+                Self::complex(value, None, unit, digits)
+            }
+            CalcValue::Complex(ComplexValue::Waveform(x, y)) => {
+                let last = y
+                    .last()
+                    .copied()
+                    .unwrap_or(num_complex::Complex64::new(f64::NAN, f64::NAN));
+                Self::complex(last, Some(x.len()), unit, digits)
+            }
+        }
+    }
+
+    fn complex(
+        value: num_complex::Complex64,
+        samples: Option<usize>,
+        unit: &str,
+        digits: usize,
+    ) -> Self {
         let number = if !value.re.is_finite() || !value.im.is_finite() {
             "unavailable".to_owned()
         } else {
             format!(
-                "{} {} {}j",
-                fmt_si_significant(value.re, "", digits),
+                "{} {} j{}",
+                fmt_si_significant(value.re, unit, digits),
                 if value.im.is_sign_negative() {
                     "−"
                 } else {
                     "+"
                 },
-                fmt_si_significant(value.im.abs(), "", digits)
+                fmt_si_significant(value.im.abs(), unit, digits)
             )
         };
         Self {
@@ -71,6 +122,71 @@ impl CalcResult {
     }
 }
 
+/// What an evaluation found. It says so of the expression and the data it
+/// read alone: beside any other it is not shown.
+#[derive(Debug, Clone)]
+pub(in crate::workbench) struct Evaluation {
+    of: ReadFrom,
+    pub(in crate::workbench) outcome: Result<CalcResult, String>,
+    /// The unit the values read in, empty where none can be stated.
+    pub(in crate::workbench) unit: String,
+    /// Where in the expression a syntax error stands, by character.
+    pub(in crate::workbench) error_at: Option<usize>,
+    /// One value per member of the family the expression was evaluated
+    /// over, when the analysis belongs to one.
+    pub(in crate::workbench) members: Option<MemberResults>,
+}
+
+/// The expression an evaluation read, and over what.
+#[derive(Debug, Clone, PartialEq)]
+struct ReadFrom {
+    expression: String,
+    shown: ShownResult,
+    /// Where the cursors stood, for an expression that names one.
+    cursors: Option<CursorPair>,
+}
+
+/// The result on the page, which the calculator reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::workbench) struct ShownResult {
+    run: Option<DatasetId>,
+    analysis: Option<usize>,
+    data_version: u64,
+}
+
+impl ShownResult {
+    pub(in crate::workbench) fn of(simulation: &SimulationState) -> Self {
+        Self {
+            run: simulation.active_run().map(|run| run.dataset_id),
+            analysis: simulation.view.active_analysis_idx,
+            data_version: simulation.view.data_version,
+        }
+    }
+}
+
+impl ReadFrom {
+    fn holds(&self, expression: &str, simulation: &SimulationState, cursors: CursorPair) -> bool {
+        self.expression == expression
+            && self.shown == ShownResult::of(simulation)
+            && self.cursors.is_none_or(|read| read == cursors)
+    }
+}
+
+/// Whether `expr` reads where a cursor stands.
+fn names_a_cursor(expr: &CalculatorExpr) -> bool {
+    match expr {
+        CalculatorExpr::Constant(constant) => matches!(constant, CalculatorConstant::Cursor(_)),
+        CalculatorExpr::BinaryOp { left, right, .. } => {
+            names_a_cursor(left) || names_a_cursor(right)
+        }
+        CalculatorExpr::UnaryOp { operand, .. } => names_a_cursor(operand),
+        CalculatorExpr::FunctionCall { args, .. } => args.iter().any(names_a_cursor),
+        CalculatorExpr::Number(_)
+        | CalculatorExpr::WaveformRef { .. }
+        | CalculatorExpr::Keyword(_) => false,
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct CalculatorPanel {
     /// Current expression text.
@@ -81,8 +197,8 @@ pub struct CalculatorPanel {
     pub(in crate::workbench) history_at: Option<usize>,
     /// Live text stashed while cycling history.
     pub(in crate::workbench) stash: String,
-    /// Last evaluation outcome.
-    pub(in crate::workbench) outcome: Option<Result<CalcResult, String>>,
+    /// What the last evaluation found, read through [`Self::evaluation`].
+    last: Option<Evaluation>,
     /// Signal list filter.
     pub(in crate::workbench) signal_filter: String,
     /// The function search's words.
@@ -90,11 +206,6 @@ pub struct CalculatorPanel {
     /// The catalogued measurement whose argument form is open, and its
     /// fields as typed.
     pub(in crate::workbench) form: Option<FunctionForm>,
-    /// Where in the expression a syntax error stands, by character.
-    pub(in crate::workbench) error_at: Option<usize>,
-    /// One value per member of the family the expression was evaluated
-    /// over, when the analysis belongs to one.
-    pub(in crate::workbench) members: Option<MemberResults>,
     /// Expressions kept under a name, the first kept first.
     pub(in crate::workbench) kept: Vec<(String, String)>,
     /// Where a waveform result is plotted.
@@ -109,6 +220,8 @@ pub struct CalculatorPanel {
 pub(in crate::workbench) struct FunctionForm {
     pub(in crate::workbench) spec: &'static crate::analysis::calculator::catalogue::MeasureSpec,
     pub(in crate::workbench) arguments: Vec<String>,
+    /// What the fields offer to pick from, and the result it was read from.
+    pub(in crate::workbench) offers: Option<(ShownResult, Arc<MeasurementPreview>)>,
 }
 
 /// What the expression gave on each member of a family.
@@ -157,6 +270,19 @@ impl CalculatorPanel {
         })
     }
 
+    /// What the expression in the field was found to be over the results
+    /// shown and the cursors as they stand; `None` until it is evaluated on
+    /// them.
+    pub(in crate::workbench) fn evaluation(
+        &self,
+        simulation: &SimulationState,
+        cursors: CursorPair,
+    ) -> Option<&Evaluation> {
+        self.last
+            .as_ref()
+            .filter(|found| found.of.holds(&self.expression, simulation, cursors))
+    }
+
     /// Evaluate the current expression against the live waveform set.
     ///
     /// A syntax error is an error, never a number. The parser used to
@@ -164,63 +290,45 @@ impl CalculatorPanel {
     /// cleanly, printed `= 0.0000` in the success colour, and joined the
     /// recall history — a wrong answer indistinguishable from a right one.
     pub fn evaluate(&mut self, simulation: &SimulationState, cursors: CursorPair) {
-        let digits = self.digits();
+        self.last = None;
         let text = self.expression.trim();
-        self.error_at = None;
-        self.members = None;
         if text.is_empty() {
-            self.outcome = None;
             return;
         }
-        let expr = match parser::try_parse(text) {
-            Ok(expr) => expr,
+        let mut found = Evaluation {
+            of: ReadFrom {
+                expression: self.expression.clone(),
+                shown: ShownResult::of(simulation),
+                cursors: None,
+            },
+            outcome: Err(String::new()),
+            unit: String::new(),
+            error_at: None,
+            members: None,
+        };
+        match parser::try_parse(text) {
+            Ok(expr) => {
+                found.of.cursors = names_a_cursor(&expr).then_some(cursors);
+                found.members = family_values(simulation, &expr);
+                if let Some(analysis) = simulation.active_analysis() {
+                    let x_unit = analysis.waveform_coordinate_unit().unwrap_or("");
+                    found.unit = measurement_unit(text, analysis, x_unit).unwrap_or_default();
+                }
+                let ctx = SimulationContext::new(simulation).with_cursors(cursors.a, cursors.b);
+                found.outcome = evaluator::evaluate(&expr, &ctx)
+                    .map(|value| CalcResult::read(value, &found.unit, self.digits()))
+                    .map_err(|error| error.to_string());
+            }
             Err(error) => {
                 // Where the error stands, in the expression as typed.
                 let lead = self.expression.len() - self.expression.trim_start().len();
-                self.error_at = Some(self.expression[..lead].chars().count() + error.position());
-                self.outcome = Some(Err(format!("syntax error: {error}")));
-                return;
+                found.error_at = Some(self.expression[..lead].chars().count() + error.position());
+                found.outcome = Err(format!("syntax error: {error}"));
             }
-        };
-        self.members = family_values(simulation, &expr);
-        let ctx = SimulationContext::new(simulation).with_cursors(cursors.a, cursors.b);
-        self.outcome = Some(match evaluator::evaluate(&expr, &ctx) {
-            Ok(CalcValue::Real(RealValue::Scalar(value))) => Ok(CalcResult {
-                readout: format!("= {}", fmt_si_significant(value, "", digits)),
-                exact: value,
-                exact_imaginary: None,
-                exact_is_last_sample: false,
-            }),
-            Ok(CalcValue::Real(RealValue::Waveform(x, y))) => {
-                let last = y.last().copied().unwrap_or(f64::NAN);
-                Ok(CalcResult {
-                    readout: format!(
-                        "= waveform · {} pts · last {}",
-                        x.len(),
-                        if last.is_finite() {
-                            fmt_si_significant(last, "", digits)
-                        } else {
-                            "unavailable".to_owned()
-                        }
-                    ),
-                    exact: last,
-                    exact_imaginary: None,
-                    exact_is_last_sample: true,
-                })
-            }
-            Ok(CalcValue::Complex(ComplexValue::Scalar(value))) => {
-                Ok(CalcResult::complex(value, None, digits))
-            }
-            Ok(CalcValue::Complex(ComplexValue::Waveform(x, y))) => {
-                let last = y
-                    .last()
-                    .copied()
-                    .unwrap_or(num_complex::Complex64::new(f64::NAN, f64::NAN));
-                Ok(CalcResult::complex(last, Some(x.len()), digits))
-            }
-            Err(error) => Err(error.to_string()),
-        });
-        if matches!(self.outcome, Some(Ok(_))) {
+        }
+        let read = found.outcome.is_ok();
+        self.last = Some(found);
+        if read {
             let owned = text.to_owned();
             self.history.retain(|h| h != &owned);
             self.history.insert(0, owned);
@@ -228,23 +336,23 @@ impl CalculatorPanel {
         }
     }
 
-    /// Clear the editor and outcome.
+    /// Clear the editor and what was found.
     pub fn clear(&mut self) {
         self.expression.clear();
-        self.outcome = None;
+        self.last = None;
         self.history_at = None;
-        self.error_at = None;
-        self.members = None;
+    }
+
+    /// Whether anything stands to be cleared.
+    pub(in crate::workbench) fn is_clear(&self) -> bool {
+        self.expression.trim().is_empty() && self.last.is_none()
     }
 }
 
 /// `expr` evaluated once on every member of the family the active analysis
 /// belongs to; `None` for a lone analysis, or an expression no member reduces
 /// to a number.
-fn family_values(
-    simulation: &SimulationState,
-    expr: &crate::analysis::calculator::ast::CalculatorExpr,
-) -> Option<MemberResults> {
+fn family_values(simulation: &SimulationState, expr: &CalculatorExpr) -> Option<MemberResults> {
     use rspice_results::family_measurements;
     let run = simulation.active_run()?;
     let analysis = simulation.active_analysis()?;
@@ -297,24 +405,35 @@ fn family_values(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::RetainedTrace;
+    use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
+
+    /// What the field holds, evaluated.
+    fn evaluated(
+        panel: &mut CalculatorPanel,
+        simulation: &SimulationState,
+        cursors: CursorPair,
+    ) -> Result<CalcResult, String> {
+        panel.evaluate(simulation, cursors);
+        panel
+            .evaluation(simulation, cursors)
+            .expect("evaluation reports something")
+            .outcome
+            .clone()
+    }
 
     #[test]
     fn complex_copy_round_trips_both_components_and_invalid_samples_are_not_copyable() {
         let simulation = simulation_with_a_ramp();
         let mut panel = CalculatorPanel::new();
         panel.expression = "complex(1/3,-1/7)".to_owned();
-        panel.evaluate(&simulation, CursorPair::default());
-        let original = panel.outcome.as_ref().unwrap().as_ref().unwrap().clone();
+        let original = evaluated(&mut panel, &simulation, CursorPair::default()).unwrap();
         panel.expression = original.exact_text().unwrap();
-        panel.evaluate(&simulation, CursorPair::default());
-        let copied = panel.outcome.as_ref().unwrap().as_ref().unwrap();
+        let copied = evaluated(&mut panel, &simulation, CursorPair::default()).unwrap();
         assert_eq!(copied.exact, original.exact);
         assert_eq!(copied.exact_imaginary, original.exact_imaginary);
         for text in ["1/(V(out)-2)", "complex(1,1)/(V(out)-2)"] {
             panel.expression = text.to_owned();
-            panel.evaluate(&simulation, CursorPair::default());
-            let result = panel.outcome.as_ref().unwrap().as_ref().unwrap();
+            let result = evaluated(&mut panel, &simulation, CursorPair::default()).unwrap();
             assert!(result.readout.ends_with("unavailable"));
             assert!(result.exact_text().is_none());
         }
@@ -342,12 +461,59 @@ mod tests {
             a: Some(0.5),
             b: Some(1.75),
         };
-        panel.evaluate(&simulation, cursors);
-        let result = panel.outcome.clone().expect("evaluated").expect("read");
+        let result = evaluated(&mut panel, &simulation, cursors).expect("read");
         assert_eq!(result.exact, 1.25);
-        panel.evaluate(&simulation, CursorPair::default());
-        let error = panel.outcome.clone().expect("evaluated").unwrap_err();
+        let error = evaluated(&mut panel, &simulation, CursorPair::default()).unwrap_err();
         assert!(error.contains("cursor B is not placed"), "{error}");
+    }
+
+    /// A value is read beside the expression, the run and the cursors it was
+    /// worked out from, and beside nothing else.
+    #[test]
+    fn a_value_is_shown_for_what_it_was_computed_from_alone() {
+        let run = |id, last| {
+            let mut run = SimulationRun::new(id);
+            run.add_analysis(
+                AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+                    RetainedTrace::new("V(out)", vec![0.0, 2.0], vec![0.0, last], "#00aaff"),
+                    RetainedTrace::new("I(R1)", vec![0.0, 2.0], vec![0.5, 0.5], "#ffaa00"),
+                ]),
+            );
+            run
+        };
+        let mut simulation = SimulationState::default();
+        simulation.retained.runs = vec![run(1, 4.0), run(2, 6.0)].into();
+        assert!(simulation.select_run(0));
+        let none = CursorPair::default();
+        let placed = CursorPair {
+            a: Some(1.0),
+            b: None,
+        };
+        let mut panel = CalculatorPanel::new();
+        // 4 V at the end times 0.5 A.
+        panel.expression = "yval(V(out)*I(R1), 2)".to_owned();
+        let read = evaluated(&mut panel, &simulation, none).expect("read");
+        assert_eq!(read.exact, 2.0);
+        assert!(read.readout.ends_with(" W"), "{}", read.readout);
+        // Nothing in it reads a cursor, so moving one leaves the value.
+        assert!(panel.evaluation(&simulation, placed).is_some());
+        panel.expression = "yval(V(out), 2)".to_owned();
+        assert!(panel.evaluation(&simulation, none).is_none(), "edited");
+        panel.expression = "yval(V(out)*I(R1), 2)".to_owned();
+        assert!(panel.evaluation(&simulation, none).is_some(), "as it was");
+        assert!(simulation.select_run(1));
+        assert!(panel.evaluation(&simulation, none).is_none(), "another run");
+
+        panel.expression = "yval(V(out), xA)".to_owned();
+        let read = evaluated(&mut panel, &simulation, placed).expect("read");
+        assert_eq!(read.exact, 3.0);
+        assert!(read.readout.ends_with(" V"), "{}", read.readout);
+        assert!(panel.evaluation(&simulation, none).is_none(), "cursor gone");
+
+        panel.expression = "cross(V(out), 3, 1)".to_owned();
+        let read = evaluated(&mut panel, &simulation, none).expect("read");
+        assert_eq!(read.exact, 1.0);
+        assert!(read.readout.ends_with(" s"), "{}", read.readout);
     }
 
     #[test]
@@ -356,18 +522,12 @@ mod tests {
         for text in ["V(out) +", "avg(V(out)", "1 2", "V()", "*3"] {
             let mut panel = CalculatorPanel::new();
             panel.expression = text.to_owned();
-            panel.evaluate(&simulation, CursorPair::default());
-
-            let outcome = panel
-                .outcome
-                .as_ref()
-                .expect("evaluation reports something");
-            let message = match outcome {
+            let message = match evaluated(&mut panel, &simulation, CursorPair::default()) {
                 Ok(value) => panic!(
                     "{text:?} produced a result instead of an error: {}",
                     value.readout
                 ),
-                Err(message) => message.clone(),
+                Err(message) => message,
             };
             assert!(
                 !message.contains('='),
@@ -386,12 +546,7 @@ mod tests {
         let mut panel = CalculatorPanel::new();
         panel.digits = Some(6);
         panel.expression = "1/3".to_owned();
-        panel.evaluate(&simulation, CursorPair::default());
-
-        let result = match panel.outcome.as_ref().expect("evaluated") {
-            Ok(value) => value.clone(),
-            Err(error) => panic!("1/3 failed: {error}"),
-        };
+        let result = evaluated(&mut panel, &simulation, CursorPair::default()).expect("1/3");
         assert_eq!(result.readout, "= 0.333333", "six significant digits");
         assert!(
             (result.exact - 1.0 / 3.0).abs() < 1e-15,
@@ -406,13 +561,7 @@ mod tests {
         // A scalar result copies the result itself.
         let mut panel = CalculatorPanel::new();
         panel.expression = "1/3".to_owned();
-        panel.evaluate(&simulation, CursorPair::default());
-        let result = panel
-            .outcome
-            .as_ref()
-            .expect("evaluated")
-            .clone()
-            .expect("1/3");
+        let result = evaluated(&mut panel, &simulation, CursorPair::default()).expect("1/3");
         assert!(!result.exact_is_last_sample);
         assert_eq!(result.exact, 1.0 / 3.0);
         assert_eq!(
@@ -433,13 +582,7 @@ mod tests {
         // A series result copies its last sample, and says so.
         let mut panel = CalculatorPanel::new();
         panel.expression = "V(out) / 3".to_owned();
-        panel.evaluate(&simulation, CursorPair::default());
-        let result = panel
-            .outcome
-            .as_ref()
-            .expect("evaluated")
-            .clone()
-            .expect("V(out) / 3");
+        let result = evaluated(&mut panel, &simulation, CursorPair::default()).expect("V(out) / 3");
         assert!(result.exact_is_last_sample);
         assert_eq!(
             result.exact,
