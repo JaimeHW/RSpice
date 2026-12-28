@@ -8,7 +8,8 @@ pub(crate) use bounds::export_samples;
 pub use bounds::{ExportMember, WaveformExportError};
 pub(crate) use bounds::{RowReader, check_export_shape, checked_coordinate, window, windows};
 pub use delimited::{
-    DelimitedExportError, DelimitedTable, check_delimited_waveforms, write_delimited_waveforms,
+    DelimitedExportError, DelimitedTable, check_delimited_waveforms, network_rows,
+    write_delimited_waveforms,
 };
 
 #[cfg(test)]

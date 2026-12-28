@@ -586,3 +586,47 @@ fn a_stored_run_larger_than_memory_exports_as_a_rawfile() {
         exported.as_secs_f64()
     );
 }
+
+/// The event list of a run goes to its file on a job, a row at a time, and says how much of it
+/// is written: what the list holds, not what a store reads.
+#[test]
+fn an_event_list_is_written_on_a_job() {
+    const EVENTS: usize = 40_000;
+    let scratch = Scratch::new("events");
+    let points = (0..EVENTS)
+        .map(|index| crate::state::DigitalEventPointEvidence {
+            time_s: index as f64 * 1.0e-9,
+            value_code: (index % 2) as u8,
+        })
+        .collect::<Vec<_>>();
+    let mut analysis = AnalysisResult::new(1, AnalysisType::Transient, "TRAN");
+    analysis.result_payload = Some(crate::state::AnalysisResultPayload::TransientEvents {
+        voltage_impulses: None,
+        current_impulses: None,
+        digital_traces: vec![crate::state::DigitalEventTraceEvidence {
+            node_name: "clk".to_owned(),
+            points: points.into(),
+        }],
+        real_traces: Vec::new(),
+        digital_buses: Vec::new(),
+        hdl_sources: Vec::new(),
+    });
+    assert_eq!(
+        super::super::report::event_rows(&analysis),
+        Some(EVENTS as u64 + 1)
+    );
+    let whole = super::report_file(&analysis).expect("the list is a report");
+    let mut state = state_with_typed_result(analysis);
+    state.results.results.session.viewer = crate::workbench::ResultViewer::Events;
+    let path = scratch.0.join("events.csv");
+    let export = action_export_dataset_with_io(
+        &mut state.results_parts(),
+        &FileExportIo(path.clone()),
+        &DatasetExportChoice::default(),
+    )
+    .unwrap_or_else(|| panic!("the export starts: {}", last_log_message(&state)));
+    finish(&mut state, export, Duration::from_secs(60));
+    let written = std::fs::read_to_string(&path).expect("the list is written");
+    assert_eq!(written.lines().count(), EVENTS + 1);
+    assert_eq!(written, whole.contents);
+}

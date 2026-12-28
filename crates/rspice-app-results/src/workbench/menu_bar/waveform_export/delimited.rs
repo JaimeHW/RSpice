@@ -105,13 +105,18 @@ pub(super) fn export_delimited_as_read(
             return None;
         }
     };
-    Some(start_export_job(label, destination, samples, move |out| {
-        let waveforms = chosen
-            .iter()
-            .map(|&index| &analysis.waveforms[index])
-            .collect::<Vec<_>>();
-        write_delimited_waveforms(&analysis, &waveforms, delimiter, out)
-            .map(|table| format!("{} signals, {} points", table.signals, table.points))
-            .map_err(|error| error.to_string())
-    }))
+    Some(start_export_job(
+        label,
+        destination,
+        samples.into(),
+        move |out| {
+            let waveforms = chosen
+                .iter()
+                .map(|&index| &analysis.waveforms[index])
+                .collect::<Vec<_>>();
+            write_delimited_waveforms(&analysis, &waveforms, delimiter, out)
+                .map(|table| format!("{} signals, {} points", table.signals, table.points))
+                .map_err(|error| error.to_string())
+        },
+    ))
 }

@@ -10,7 +10,7 @@ use egui::Ui;
 use rspice_results_ui::noise_contrib as view;
 
 mod csv;
-pub(crate) use csv::export_csv;
+pub(crate) use csv::{export_csv, is_listed};
 
 fn selected_evidence(
     simulation: &SimulationState,
@@ -150,7 +150,7 @@ mod tests {
                     ..Default::default()
                 }),
         );
-        let export = export_csv(&run, &[0]).unwrap();
+        let export = export_csv(&run.analyses).unwrap();
         let lines: Vec<Vec<&str>> = export
             .contents
             .lines()

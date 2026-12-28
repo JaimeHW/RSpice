@@ -285,7 +285,7 @@ fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
     DatasetExportForm {
         format: 0,
         read_from,
-        owns_table: super::prepare_displayed_table(state, &single).is_some(),
+        owns_table: !matches!(super::shown_table(state, &single), Ok(None)),
         family,
         analysis: if analyses.len() > 1 { None } else { active },
         analyses,

@@ -1,5 +1,7 @@
 //! CSV tables over validated retained analysis evidence.
 
+use super::StackDelimiter;
+use super::sink::{ResultTableError, TableSink};
 use crate::table::escape_csv_field as csv_text;
 mod ac_mismatch;
 mod hbxf;
@@ -91,11 +93,67 @@ pub enum TypedCsvSummary {
 pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWaveform>>(
     analysis: &rspice_results::analysis_result::AnalysisResult<W>,
 ) -> Option<EncodedTypedCsv> {
-    let payload = analysis.result_payload.as_ref()?;
-    if !analysis.success || analysis.validate_retained_evidence().is_err() {
-        return None;
-    }
+    let mut contents = Vec::new();
+    let summary =
+        write_typed_result_table(analysis, StackDelimiter::Comma, &mut contents).ok()??;
+    Some(EncodedTypedCsv {
+        contents: String::from_utf8(contents).ok()?,
+        summary,
+    })
+}
 
+/// Write the report or the event list a completed, valid analysis retains to `out`, its cells
+/// separated by `delimiter`. An event list goes out as its events are read, whatever its length.
+/// `Ok(None)`, with nothing written, for invalid evidence and families using other export paths.
+pub fn write_typed_result_table<W: AsRef<rspice_results::waveform::RetainedWaveform>>(
+    analysis: &rspice_results::analysis_result::AnalysisResult<W>,
+    delimiter: StackDelimiter,
+    out: &mut dyn std::io::Write,
+) -> Result<Option<TypedCsvSummary>, ResultTableError> {
+    use rspice_results::analysis_payload::AnalysisResultPayload;
+
+    let Some(payload) = analysis.result_payload.as_ref() else {
+        return Ok(None);
+    };
+    if !analysis.success || analysis.validate_retained_evidence().is_err() {
+        return Ok(None);
+    }
+    let mut table = TableSink::new(out, delimiter);
+    let summary = if let AnalysisResultPayload::TransientEvents {
+        digital_traces,
+        real_traces,
+        current_impulses,
+        voltage_impulses,
+        ..
+    } = payload
+    {
+        if current_impulses.is_some() || voltage_impulses.is_some() {
+            impulse_event_table(
+                digital_traces,
+                real_traces,
+                current_impulses.as_ref(),
+                voltage_impulses.as_ref(),
+                &mut table,
+            )?
+        } else {
+            event_table(digital_traces, real_traces, &mut table)?
+        }
+    } else {
+        let Some(report) = report_csv(payload) else {
+            return Ok(None);
+        };
+        table.rows(&report.contents)?;
+        report.summary
+    };
+    table.finish()?;
+    Ok(Some(summary))
+}
+
+/// The whole table of a report. `None` for families using other export paths, an event list
+/// among them.
+fn report_csv(
+    payload: &rspice_results::analysis_payload::AnalysisResultPayload,
+) -> Option<EncodedTypedCsv> {
     use rspice_results::analysis_payload::AnalysisResultPayload;
     use rspice_results::sensitivity::SensitivityResultMode;
     match payload {
@@ -637,97 +695,92 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
         // Its samples export as waveforms, against the swept values.
         AnalysisResultPayload::SweptVariable { .. } => None,
         AnalysisResultPayload::AcMismatch { evidence } => Some(ac_mismatch::prepare(evidence)),
-        AnalysisResultPayload::TransientEvents {
-            digital_traces,
-            real_traces,
-            current_impulses,
-            voltage_impulses,
-            ..
-        } => {
-            if current_impulses.is_some() || voltage_impulses.is_some() {
-                return Some(impulse_event_csv(
-                    digital_traces,
-                    real_traces,
-                    current_impulses.as_ref(),
-                    voltage_impulses.as_ref(),
-                ));
-            }
-            let mut contents = String::from("node,domain,time_s,value_code,value\n");
-            for trace in digital_traces {
-                for point in &trace.points {
-                    contents.push_str(&format!(
-                        "{},digital,{:.17e},{},\n",
-                        csv_text(&trace.node_name),
-                        point.time_s,
-                        point.value_code,
-                    ));
-                }
-            }
-            for trace in real_traces {
-                for point in &trace.points {
-                    contents.push_str(&format!(
-                        "{},real,{:.17e},,{:.17e}\n",
-                        csv_text(&trace.node_name),
-                        point.time_s,
-                        point.value,
-                    ));
-                }
-            }
-            let events: usize = digital_traces
-                .iter()
-                .map(|trace| trace.points.len())
-                .chain(real_traces.iter().map(|trace| trace.points.len()))
-                .sum();
-            Some(EncodedTypedCsv {
-                contents,
-                summary: TypedCsvSummary::Events {
-                    node_count: digital_traces.len() + real_traces.len(),
-                    event_count: events,
-                },
-            })
-        }
+        // Written as its events are read.
+        AnalysisResultPayload::TransientEvents { .. } => None,
     }
 }
 
-fn impulse_event_csv(
+fn event_table(
+    digital: &[rspice_results::events::DigitalEventTraceEvidence],
+    real: &[rspice_results::events::RealEventTraceEvidence],
+    table: &mut TableSink<'_>,
+) -> Result<TypedCsvSummary, ResultTableError> {
+    table.rows("node,domain,time_s,value_code,value\n")?;
+    let mut events = 0;
+    for trace in digital {
+        let node = csv_text(&trace.node_name);
+        for point in points_of(&trace.points)? {
+            table.rows(&format!(
+                "{node},digital,{:.17e},{},\n",
+                point.time_s, point.value_code,
+            ))?;
+            events += 1;
+        }
+    }
+    for trace in real {
+        let node = csv_text(&trace.node_name);
+        for point in points_of(&trace.points)? {
+            table.rows(&format!(
+                "{node},real,{:.17e},,{:.17e}\n",
+                point.time_s, point.value,
+            ))?;
+            events += 1;
+        }
+    }
+    Ok(TypedCsvSummary::Events {
+        node_count: digital.len() + real.len(),
+        event_count: events,
+    })
+}
+
+/// The events of one node, or why its results store did not give them.
+fn points_of<P: rspice_results::events::points::EventPoint>(
+    points: &rspice_results::events::points::EventPoints<P>,
+) -> Result<&Vec<P>, ResultTableError> {
+    points
+        .try_points()
+        .map_err(|failure| ResultTableError::Unreadable(failure.to_string()))
+}
+
+fn impulse_event_table(
     digital: &[rspice_results::events::DigitalEventTraceEvidence],
     real: &[rspice_results::events::RealEventTraceEvidence],
     current: Option<&rspice_results::current_impulses::CurrentImpulseHistoryEvidence>,
     voltage: Option<&rspice_results::voltage_impulses::VoltageImpulseHistoryEvidence>,
-) -> EncodedTypedCsv {
-    let mut contents = String::from(
+    table: &mut TableSink<'_>,
+) -> Result<TypedCsvSummary, ResultTableError> {
+    table.rows(
         "node,domain,time_s,value_code,value,record,owner_kind,parameter,charge_coulombs,start_time_s,stop_time_s,coverage_complete,delivery_complete,volt_seconds,derivative_order,derivative_coefficient_si\n",
-    );
+    )?;
     let mut append = |fields: [String; 16]| {
-        contents.push_str(
-            &fields
-                .iter()
-                .map(|field| csv_text(field))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-        contents.push('\n');
+        let mut row = fields
+            .iter()
+            .map(|field| csv_text(field))
+            .collect::<Vec<_>>()
+            .join(",");
+        row.push('\n');
+        table.rows(&row)
     };
     for trace in digital {
-        for point in &trace.points {
+        for point in points_of(&trace.points)? {
             let mut row = std::array::from_fn(|_| String::new());
             row[0] = trace.node_name.clone();
             row[1] = "digital".into();
             row[2] = format!("{:.17e}", point.time_s);
             row[3] = point.value_code.to_string();
             row[5] = "event".into();
-            append(row);
+            append(row)?;
         }
     }
     for trace in real {
-        for point in &trace.points {
+        for point in points_of(&trace.points)? {
             let mut row = std::array::from_fn(|_| String::new());
             row[0] = trace.node_name.clone();
             row[1] = "real".into();
             row[2] = format!("{:.17e}", point.time_s);
             row[4] = format!("{:.17e}", point.value);
             row[5] = "event".into();
-            append(row);
+            append(row)?;
         }
     }
     let mut impulses = 0usize;
@@ -740,7 +793,7 @@ fn impulse_event_csv(
         section[9] = format!("{:.17e}", history.start_time_s);
         section[10] = format!("{:.17e}", history.stop_time_s);
         section[12] = history.delivery_complete.to_string();
-        append(section.clone());
+        append(section.clone())?;
         for trace in &history.traces {
             let mut row = section.clone();
             row[5] = "coverage".into();
@@ -759,12 +812,12 @@ fn impulse_event_csv(
                 }
             }
             row[11] = trace.complete.to_string();
-            append(row.clone());
+            append(row.clone())?;
             for point in &trace.points {
                 row[5] = "event".into();
                 row[2] = format!("{:.17e}", point.time);
                 row[8] = format!("{:.17e}", point.charge_coulombs);
-                append(row.clone());
+                append(row.clone())?;
                 impulses += 1;
             }
             for point in &trace.derivatives {
@@ -773,7 +826,7 @@ fn impulse_event_csv(
                 row[8].clear();
                 row[14] = point.order.to_string();
                 row[15] = format!("{:.17e}", point.coefficient);
-                append(row.clone());
+                append(row.clone())?;
                 impulses += 1;
             }
         }
@@ -785,19 +838,19 @@ fn impulse_event_csv(
         section[9] = format!("{:.17e}", history.start_time_s);
         section[10] = format!("{:.17e}", history.stop_time_s);
         section[12] = history.delivery_complete.to_string();
-        append(section.clone());
+        append(section.clone())?;
         for trace in &history.traces {
             let mut row = section.clone();
             row[0] = trace.node_name.clone();
             row[5] = "coverage".into();
             row[6] = "node".into();
             row[11] = trace.complete.to_string();
-            append(row.clone());
+            append(row.clone())?;
             for point in &trace.points {
                 row[5] = "event".into();
                 row[2] = format!("{:.17e}", point.time);
                 row[13] = format!("{:.17e}", point.volt_seconds);
-                append(row.clone());
+                append(row.clone())?;
                 impulses += 1;
             }
             for point in &trace.derivatives {
@@ -806,20 +859,17 @@ fn impulse_event_csv(
                 row[13].clear();
                 row[14] = point.order.to_string();
                 row[15] = format!("{:.17e}", point.coefficient);
-                append(row.clone());
+                append(row.clone())?;
                 impulses += 1;
             }
         }
     }
-    EncodedTypedCsv {
-        contents,
-        summary: TypedCsvSummary::ImpulseEvents {
-            node_count: digital.len() + real.len(),
-            current_history_count: current.map_or(0, |history| history.traces.len()),
-            voltage_history_count: voltage.map_or(0, |history| history.traces.len()),
-            impulse_count: impulses,
-        },
-    }
+    Ok(TypedCsvSummary::ImpulseEvents {
+        node_count: digital.len() + real.len(),
+        current_history_count: current.map_or(0, |history| history.traces.len()),
+        voltage_history_count: voltage.map_or(0, |history| history.traces.len()),
+        impulse_count: impulses,
+    })
 }
 
 fn periodic_csv_header() -> String {
@@ -1019,5 +1069,51 @@ mod tests {
         };
         values.insert("invalid".to_owned(), f64::NAN);
         assert!(encode_typed_result_csv(&analysis).is_none());
+    }
+
+    #[test]
+    fn an_event_list_written_in_parts_is_the_whole_list_in_either_form() {
+        use rspice_results::events::{DigitalEventPointEvidence, DigitalEventTraceEvidence};
+        // A quoted name, and enough events to go out in several parts.
+        let mut analysis: AnalysisResult = AnalysisResult::new(1, AnalysisType::Transient, "", 0.0);
+        analysis.result_payload = Some(AnalysisResultPayload::TransientEvents {
+            digital_traces: vec![DigitalEventTraceEvidence {
+                node_name: "bus,0".to_owned(),
+                points: (0..5_000)
+                    .map(|index| DigitalEventPointEvidence {
+                        time_s: f64::from(index),
+                        value_code: 1,
+                    })
+                    .collect(),
+            }],
+            real_traces: Vec::new(),
+            digital_buses: Vec::new(),
+            current_impulses: None,
+            voltage_impulses: None,
+            hdl_sources: Vec::new(),
+        });
+        let written = |delimiter| {
+            let mut out = Vec::new();
+            let summary = write_typed_result_table(&analysis, delimiter, &mut out)
+                .expect("memory takes every write")
+                .expect("an event list");
+            assert_eq!(
+                summary,
+                TypedCsvSummary::Events {
+                    node_count: 1,
+                    event_count: 5_000
+                }
+            );
+            String::from_utf8(out).unwrap()
+        };
+        let mut comma = "node,domain,time_s,value_code,value\n".to_owned();
+        let mut tab = "node\tdomain\ttime_s\tvalue_code\tvalue\n".to_owned();
+        for index in 0..5_000 {
+            let time = format!("{:.17e}", f64::from(index));
+            comma.push_str(&format!("\"bus,0\",digital,{time},1,\n"));
+            tab.push_str(&format!("bus,0\tdigital\t{time}\t1\t\n"));
+        }
+        assert_eq!(written(StackDelimiter::Comma), comma);
+        assert_eq!(written(StackDelimiter::Tab), tab);
     }
 }

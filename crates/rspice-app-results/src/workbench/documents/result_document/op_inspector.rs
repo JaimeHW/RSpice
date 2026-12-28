@@ -73,8 +73,21 @@ fn selected_op_evidence(state: ResultsReads<'_>) -> Option<OpEvidence> {
         facts,
     })
 }
+
+/// Whether `analysis` keeps an operating point [`export_csv`] writes.
+pub(crate) fn is_exportable(analysis: &crate::state::AnalysisResult) -> bool {
+    analysis.success
+        && analysis.analysis_type == AnalysisType::DcOp
+        && (analysis.dc_op.is_some()
+            || analysis.device_op.is_some()
+            || matches!(
+                analysis.result_payload,
+                Some(AnalysisResultPayload::OperatingPoint { .. })
+            ))
+}
+
 pub(crate) fn export_csv(analysis: &crate::state::AnalysisResult) -> Option<super::ResultSheetCsv> {
-    if !analysis.success || analysis.analysis_type != AnalysisType::DcOp {
+    if !is_exportable(analysis) {
         return None;
     }
     let (detail, facts) = match analysis.result_payload.as_ref() {
@@ -110,9 +123,6 @@ pub(crate) fn export_csv(analysis: &crate::state::AnalysisResult) -> Option<supe
     };
     let dc = analysis.dc_op.as_ref();
     let devices = analysis.device_op.as_ref();
-    if dc.is_none() && devices.is_none() && facts.is_none() {
-        return None;
-    }
 
     let mut csv = rspice_formats::result_csv::OperatingPointReportCsv::new();
     if let Some(facts) = facts.as_ref() {
@@ -133,7 +143,6 @@ pub(crate) fn export_csv(analysis: &crate::state::AnalysisResult) -> Option<supe
     let rows = csv.row_count();
 
     Some(super::ResultSheetCsv {
-        default_name: "rspice-operating-point.csv",
         detail: format!("{rows} operating-point rows"),
         contents: csv.into_string(),
     })

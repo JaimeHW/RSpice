@@ -11,17 +11,16 @@ mod numpy;
 mod pwl;
 pub(crate) use pwl::{stimulus_name, stimulus_table, takes_pwl_form};
 mod raw;
-mod typed_csv;
+mod report;
+mod sheet_table;
 mod vcd;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::workbench::EngineeringExportFormat;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
-use rspice_formats::table::sectioned_csv_to_tsv;
 use rspice_formats::waveform_io::result::project_waveforms as prepare_single_analysis_dataset;
-use rspice_results_ui::eye_diagram::EyeTimebaseProvenance;
-use typed_csv::prepare_typed_result_csv;
+use sheet_table::{CapturedTable, shown_table, signals_refusal};
 
 pub use format_picker::{
     DatasetExportChoice, DatasetExportForm, EXPORT_BUSY_REFUSAL, ExportedSignals,
@@ -323,6 +322,9 @@ pub(crate) fn dataset_export_refusal(
     if holds_one_analysis(format) && displayed.analysis_indices.len() > 1 {
         return Err(ONE_ANALYSIS_REFUSAL.to_owned());
     }
+    if let Some(refusal) = signals_refusal(state, &displayed, format) {
+        return Err(refusal);
+    }
     let signals = choice.signals;
     let drop_members = |members: Vec<members::Member<'_>>| drop(members);
     match format {
@@ -333,7 +335,7 @@ pub(crate) fn dataset_export_refusal(
             } else {
                 rspice_formats::native_bundle::NativeBundleKind::Dataset
             };
-            if prepare_displayed_table(state, &displayed).is_some() {
+            if !matches!(shown_table(state, &displayed), Ok(None)) {
                 return Err(NATIVE_BUNDLE_TABLE_REFUSAL.to_owned());
             }
             if let Some(refusal) = native_domain_refusal(state, &displayed, kind) {
@@ -393,10 +395,11 @@ fn table_refusal(
     format: TabularExportFormat,
     signals: ExportedSignals,
 ) -> Result<(), String> {
-    if let Some(table) = prepare_displayed_table(state, displayed) {
-        let (_, touchstone_refusal) = table?;
+    if let Some(table) = shown_table(state, displayed)? {
         return match format {
-            TabularExportFormat::TouchstoneWhereCompatible => Err(touchstone_refusal.to_owned()),
+            TabularExportFormat::TouchstoneWhereCompatible => {
+                Err(table.touchstone_refusal().to_owned())
+            }
             TabularExportFormat::Csv | TabularExportFormat::Tsv => Ok(()),
         };
     }
@@ -494,13 +497,17 @@ pub fn action_export_dataset_with_io(
         // A native bundle carries the exact retained waveform analysis. It
         // must not quietly substitute that source for a derived or tabular
         // sheet that the reader is currently looking at.
-        let owns_non_waveform_view =
-            prepare_displayed_table(state.results_reads(), &displayed).is_some();
-        if owns_non_waveform_view {
+        if !matches!(shown_table(state.results_reads(), &displayed), Ok(None)) {
             state.prompt_warning(NATIVE_BUNDLE_TABLE_REFUSAL);
             return None;
         }
         return export_native_result_bundle(state, io, &displayed, kind, signals);
+    }
+    // The formats of signals say what they cannot write of a sheet that shows something else,
+    // rather than write the signals it was worked out from.
+    if let Some(refusal) = signals_refusal(state.results_reads(), &displayed, export_format) {
+        state.prompt_warning(refusal);
+        return None;
     }
     // Binary payloads of the retained analysis, each publishing its own bytes
     // and returning here. A dump is the transient's event schedule, which no
@@ -577,17 +584,18 @@ pub fn action_export_dataset_with_io(
     // reading a retained vector, so routing on the payload alone handed back
     // the transient samples the spectrum was computed from and called it the
     // result.
-    if let Some(table) = prepare_displayed_table(state.results_reads(), &displayed) {
-        match table {
-            Ok((prepared, touchstone_refusal)) => {
-                export_prepared_table(state, io, export_format, &prepared, touchstone_refusal);
-            }
-            // The view owns this export and cannot produce it. Falling through
-            // to the waveform router below is how an operating-point export
-            // came back holding a transient's event history.
-            Err(reason) => state.prompt_warning(reason),
+    match shown_table(state.results_reads(), &displayed) {
+        Ok(Some(table)) => {
+            return sheet_table::export_table(state, io, &displayed, table, export_format);
         }
-        return None;
+        // The sheet owns this export and cannot produce it. Falling through
+        // to the waveform router below is how an operating-point export
+        // came back holding a transient's event history.
+        Err(reason) => {
+            state.prompt_warning(reason);
+            return None;
+        }
+        Ok(None) => {}
     }
     // A view of several analyses is one long-form table of them, every member of a family
     // stating its parameter values, written as its samples are read.
@@ -646,12 +654,6 @@ pub fn action_export_dataset_with_io(
     None
 }
 
-struct PreparedTypedResultCsv {
-    default_name: &'static str,
-    contents: String,
-    detail: String,
-}
-
 /// The values the displayed sheet shows, as the clipboard takes them: what
 /// its TSV data export writes, with the plotted signals. The network matrix
 /// copies the one matrix on screen, as its frequency sample shows it.
@@ -665,8 +667,11 @@ pub(crate) fn active_sheet_values(state: ResultsReads<'_>) -> Result<String, Str
         return crate::workbench::documents::result_document::network_matrix_exact_values(state)
             .ok_or_else(|| "The network matrix has no complete sample to copy yet".to_owned());
     }
-    if let Some(table) = prepare_displayed_table(state, &displayed) {
-        return sectioned_csv_to_tsv(&table?.0.contents).map_err(|error| error.to_string());
+    if let Some(table) = shown_table(state, &displayed)? {
+        let mut text = Vec::new();
+        CapturedTable::of(state, &displayed, table)?
+            .write(rspice_formats::result_csv::StackDelimiter::Tab, &mut text)?;
+        return String::from_utf8(text).map_err(|error| error.to_string());
     }
     if displayed.analysis_indices.len() > 1 {
         let members = members::exported_members(state, &displayed, ExportedSignals::Plotted)?;
@@ -684,338 +689,6 @@ pub(crate) fn active_sheet_values(state: ResultsReads<'_>) -> Result<String, Str
     crate::io::WaveformWriter::new(crate::io::WaveformFormat::Tsv)
         .write_text(&dataset)
         .map_err(|error| error.to_string())
-}
-
-/// The one table the displayed view publishes, and the sentence Touchstone
-/// refuses that table with.
-///
-/// `None` means no view owns the export and the waveform payload below
-/// answers for it. `Some(Err)` means a view owns it and cannot produce it,
-/// which is a refusal rather than a reason to keep looking down the list.
-///
-/// A view of several analyses owns no sheet table: its long-form stack is
-/// written as its samples are read, by [`export_displayed_stack`].
-fn prepare_displayed_table(
-    state: ResultsReads<'_>,
-    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
-) -> Option<Result<(PreparedTypedResultCsv, &'static str), String>> {
-    if let Some(derived) = prepare_active_derived_view_csv(state, displayed) {
-        return Some(derived.map(|derived| (derived, DERIVED_VIEWER_TOUCHSTONE_REFUSAL)));
-    }
-    if let Some(sheet) = prepare_active_sheet_csv(state, displayed) {
-        return Some(sheet.map(|sheet| (sheet, RESULTS_SHEET_TOUCHSTONE_REFUSAL)));
-    }
-    if displayed.analysis_indices.len() > 1 {
-        return None;
-    }
-    if let Some(typed) = displayed
-        .primary_analysis(state)
-        .and_then(prepare_typed_result_csv)
-    {
-        return Some(Ok((typed, TYPED_RESULT_TOUCHSTONE_REFUSAL)));
-    }
-    None
-}
-
-/// Publish one prepared table, or say why Touchstone cannot carry this one.
-fn export_prepared_table(
-    state: &mut ResultsParts<'_>,
-    io: &(impl ExportWorkflowIo + ?Sized),
-    format: TabularExportFormat,
-    prepared: &PreparedTypedResultCsv,
-    touchstone_refusal: &'static str,
-) {
-    match format {
-        TabularExportFormat::Csv => export_typed_result_csv(state, io, prepared),
-        TabularExportFormat::Tsv => export_typed_result_tsv(state, io, prepared),
-        TabularExportFormat::TouchstoneWhereCompatible => {
-            state.report_failure(TOUCHSTONE_FAILED, touchstone_refusal);
-        }
-    }
-}
-
-/// The export a Results sheet owns, if this viewer has one.
-///
-/// `None` means the viewer has no sheet export and the payload router below
-/// it should answer. `Some(Err)` means the sheet owns the export and cannot
-/// produce it: the reader is told why rather than handed whatever the router
-/// finds attached to the same analysis.
-fn prepare_active_sheet_csv(
-    state: ResultsReads<'_>,
-    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
-) -> Option<Result<PreparedTypedResultCsv, String>> {
-    use crate::workbench::ResultViewer;
-    use crate::workbench::documents::result_document;
-
-    if displayed.viewer == ResultViewer::NoiseContrib
-        && displayed.analyses(state).any(|analysis| {
-            matches!(
-                analysis.result_payload,
-                Some(crate::state::AnalysisResultPayload::Qpnoise { .. })
-            )
-        })
-    {
-        return Some(noise_stack::prepare(
-            displayed.run(state)?,
-            &displayed.analysis_indices,
-        ));
-    }
-    let sheet = match displayed.viewer {
-        // The operating point is the one sheet whose refusal has to be
-        // stated. Its export needs a successful DC solve, and the payload
-        // router underneath it answers for an `OperatingPoint` payload with
-        // the execution *contract* rather than the solved point, and for a
-        // transient carrying `dc_op` with that transient's event history —
-        // both under a menu item the reader pressed on the OP sheet.
-        ResultViewer::Op => {
-            let Some(analysis) = displayed.primary_analysis(state) else {
-                // Nothing is bound to the sheet. A failed solve keeps the
-                // payload router's answer, which names the run and carries
-                // the engine's own reason. A *successful* result that simply
-                // is not an operating point is the case the sheet has to
-                // speak for: the router underneath would report on waveform
-                // samples, which is not what the reader pressed.
-                let selected = state.model.simulation.active_analysis()?;
-                if !selected.success || selected.analysis_type == crate::state::AnalysisType::DcOp {
-                    return None;
-                }
-                return Some(Err(format!(
-                    "The operating point cannot be exported: analysis '{}' is a {} result, not \
-                     a DC operating point.",
-                    selected.label,
-                    selected.analysis_type.short_label()
-                )));
-            };
-            if !analysis.success {
-                return Some(Err(format!(
-                    "The operating point cannot be exported: analysis '{}' did not complete \
-                     successfully.{}",
-                    analysis.label,
-                    analysis
-                        .error_message
-                        .as_deref()
-                        .map_or_else(String::new, |error| format!(" {error}"))
-                )));
-            }
-            let Some(sheet) = result_document::export_operating_point_csv(analysis) else {
-                // Two refusals, because the export refuses for two reasons and
-                // only one of them is about missing evidence. A transient that
-                // retained its bias solution has a node DC solution; it is
-                // simply not an operating-point result, and saying otherwise
-                // sent the reader looking for evidence that was already there.
-                return Some(Err(
-                    if analysis.analysis_type != crate::state::AnalysisType::DcOp {
-                        format!(
-                            "The operating point cannot be exported: analysis '{}' is a {} \
-                             result, not a DC operating point.",
-                            analysis.label,
-                            analysis.analysis_type.short_label()
-                        )
-                    } else {
-                        format!(
-                            "The operating point cannot be exported: analysis '{}' retains no \
-                             node DC solution and no device operating-point report.",
-                            analysis.label
-                        )
-                    },
-                ));
-            };
-            Some(sheet)
-        }
-        ResultViewer::Optimization => {
-            result_document::export_optimization_csv(displayed.primary_analysis(state)?)
-        }
-        ResultViewer::NoiseContrib => result_document::export_noise_contribution_csv(
-            displayed.run(state)?,
-            &displayed.analysis_indices,
-        ),
-        _ => None,
-    }?;
-    Some(Ok(PreparedTypedResultCsv {
-        default_name: sheet.default_name,
-        contents: sheet.contents,
-        detail: sheet.detail,
-    }))
-}
-
-/// The exact numbers behind a sheet that derives its own curve.
-///
-/// The spectrum, the folded eye and the binned distribution exist only in the
-/// viewer: nothing retains them, so the payload-driven export below cannot
-/// see them and wrote out the source samples instead. A reader who exports
-/// from the FFT sheet wants the spectrum, and every value here is the one
-/// that was drawn — full `f64`, never the displayed rounding.
-///
-/// Sheets that plot a retained vector are deliberately absent. Their export
-/// already is what they show.
-fn prepare_active_derived_view_csv(
-    state: ResultsReads<'_>,
-    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
-) -> Option<Result<PreparedTypedResultCsv, String>> {
-    match displayed.viewer {
-        crate::workbench::ResultViewer::Fft => Some(fft_spectrum_csv(state, displayed)),
-        crate::workbench::ResultViewer::Hist => Some(histogram_bins_csv(state).ok_or_else(|| {
-            "Distribution export is unavailable because the active derived histogram is incomplete"
-                .to_owned()
-        })),
-        crate::workbench::ResultViewer::Eye => Some(eye_measurements_csv(state).ok_or_else(|| {
-            "Eye export is unavailable because the active derived eye diagram is incomplete"
-                .to_owned()
-        })),
-        _ => None,
-    }
-}
-
-fn fft_spectrum_csv(
-    state: ResultsReads<'_>,
-    displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
-) -> Result<PreparedTypedResultCsv, String> {
-    let displayed_analysis = displayed.primary_analysis(state).ok_or_else(|| {
-        "FFT spectrum export is unavailable because the displayed analysis identity is no longer retained"
-            .to_owned()
-    })?;
-    let expected_authority = crate::state::SpecializedViewerCacheProvenance::for_analysis(
-        displayed.dataset_id,
-        displayed_analysis,
-    );
-    if state.analysis.cache_authority.fft != Some(expected_authority) {
-        return Err(
-            "FFT spectrum export is unavailable because the derived spectrum does not belong to the displayed result"
-                .to_owned(),
-        );
-    }
-    let fft = &state.analysis.fft_state;
-    if !fft.has_data() {
-        return Err(fft.last_error.as_ref().map_or_else(
-            || {
-                "FFT spectrum export is unavailable because the derived analysis is incomplete"
-                    .to_owned()
-            },
-            |error| format!("FFT spectrum export is unavailable — {error}"),
-        ));
-    }
-    let data = fft.data.as_ref().ok_or_else(|| {
-        "FFT spectrum export is unavailable because the transformed curve is missing".to_owned()
-    })?;
-    if data.points.is_empty() {
-        return Err("FFT spectrum export is unavailable because it has no points".to_owned());
-    }
-    let source = fft
-        .source_cache
-        .as_ref()
-        .map_or(data.name.as_str(), |cache| cache.name.as_str());
-    let contents = rspice_formats::result_csv::encode_spectrum_csv(source, data);
-    Ok(PreparedTypedResultCsv {
-        default_name: "rspice-spectrum.csv",
-        detail: format!("{} spectrum points", data.points.len()),
-        contents,
-    })
-}
-
-fn histogram_bins_csv(state: ResultsReads<'_>) -> Option<PreparedTypedResultCsv> {
-    let histogram = crate::workbench::documents::result_document::active_histogram(state)?;
-    let display = crate::workbench::documents::result_document::active_histogram_display(state)?;
-    if histogram.bins.is_empty() {
-        return None;
-    }
-    let contents = rspice_formats::result_csv::encode_histogram_csv(&histogram, &display);
-    Some(PreparedTypedResultCsv {
-        default_name: "rspice-distribution.csv",
-        detail: format!("{} distribution ({})", histogram.name, display.mode.label()),
-        contents,
-    })
-}
-
-fn eye_measurements_csv(state: ResultsReads<'_>) -> Option<PreparedTypedResultCsv> {
-    let eye = &state.analysis.eye_diagram_state;
-    if eye.data.traces.is_empty() {
-        return None;
-    }
-    let m = &eye.measurements;
-    // An exported eye measurement is quoted against a bit period, and where
-    // that period came from is part of the measurement: a rate the reader
-    // stated and one recovered from six edges are different claims.
-    let unit_interval_source = match eye.timebase_provenance() {
-        Some(EyeTimebaseProvenance::Auto {
-            edge_count,
-            low_confidence,
-            ..
-        }) => {
-            let confidence = if *low_confidence {
-                " (low confidence)"
-            } else {
-                ""
-            };
-            format!("auto from {edge_count} edges{confidence}")
-        }
-        Some(EyeTimebaseProvenance::Explicit { .. }) => "explicit".to_owned(),
-        Some(EyeTimebaseProvenance::Triggered { edge_count, .. }) => {
-            format!("clock signal, {edge_count} edges")
-        }
-        Some(
-            EyeTimebaseProvenance::AutoRejected(_)
-            | EyeTimebaseProvenance::ClockRejected(_)
-            | EyeTimebaseProvenance::Unreadable(_),
-        )
-        | None => "unknown".to_owned(),
-    };
-    let signal = crate::workbench::documents::result_document::folded_eye_signal(state);
-    let contents = rspice_formats::result_csv::encode_eye_measurements_csv(
-        (&signal.name, &signal.unit),
-        eye.data.traces.len(),
-        eye.data.ui_count,
-        &unit_interval_source,
-        m,
-        eye.settings().opening_ber,
-    );
-    Some(PreparedTypedResultCsv {
-        default_name: "rspice-eye.csv",
-        detail: format!("{} eye acquisitions", eye.data.traces.len()),
-        contents,
-    })
-}
-
-fn export_typed_result_csv(
-    state: &mut ResultsParts<'_>,
-    io: &(impl ExportWorkflowIo + ?Sized),
-    prepared: &PreparedTypedResultCsv,
-) {
-    publish_result_text(
-        state,
-        io,
-        "CSV",
-        "csv",
-        prepared.default_name,
-        &prepared.contents,
-        &prepared.detail,
-    );
-}
-
-fn export_typed_result_tsv(
-    state: &mut ResultsParts<'_>,
-    io: &(impl ExportWorkflowIo + ?Sized),
-    prepared: &PreparedTypedResultCsv,
-) {
-    let contents = match sectioned_csv_to_tsv(&prepared.contents) {
-        Ok(contents) => contents,
-        Err(error) => {
-            state.report_failure("TSV export failed", error.to_string());
-            return;
-        }
-    };
-    let stem = prepared
-        .default_name
-        .strip_suffix(".csv")
-        .unwrap_or(prepared.default_name);
-    publish_result_text(
-        state,
-        io,
-        "TSV",
-        "tsv",
-        &format!("{stem}.tsv"),
-        &contents,
-        &prepared.detail,
-    );
 }
 
 /// Ask for a destination, write the text there, and tell the reader what they
@@ -1386,35 +1059,41 @@ fn touchstone_ports(member: &members::Member<'_>) -> Result<usize, String> {
         };
         return Err(reason.to_owned());
     };
-    touchstone_text(member.0, &member.1, true)?;
+    // One row of each signal answers for the rest: the names, the units and the references are
+    // the same down the file, and a value the file cannot hold stops the export that meets it.
+    let rows = rspice_formats::waveform_io::result::network_rows(&member.1)
+        .map_err(|error| touchstone_reason(&error))?;
+    touchstone_text(member.0, &rows.iter().collect::<Vec<_>>(), true)?;
     Ok(ports)
+}
+
+/// Why a Touchstone file cannot hold a result: a reason that already names Touchstone alone, any
+/// other as what did not fit.
+fn touchstone_reason(error: &dyn std::fmt::Display) -> String {
+    let error = error.to_string();
+    if error.starts_with("Touchstone") {
+        error
+    } else {
+        format!("The active result does not fit a Touchstone file: {error}")
+    }
 }
 
 /// The Touchstone text of `waveforms`: version 2 when `version_two` or when the network does not
 /// fit version 1, version 1 otherwise.
-fn touchstone_text(
+fn touchstone_text<W: AsRef<rspice_results::waveform::RetainedWaveform>>(
     analysis: &rspice_results::analysis_result::AnalysisResult<crate::state::RetainedTrace>,
-    waveforms: &[&crate::state::RetainedTrace],
+    waveforms: &[&W],
     version_two: bool,
 ) -> Result<TouchstoneText, String> {
-    // A reason that already names Touchstone is said alone; any other says what did not fit.
-    let incompatible = |error: &dyn std::fmt::Display| {
-        let error = error.to_string();
-        if error.starts_with("Touchstone") {
-            error
-        } else {
-            format!("The active result does not fit a Touchstone file: {error}")
-        }
-    };
     let mut dataset = prepare_single_analysis_dataset(analysis, waveforms, true)
-        .map_err(|error| incompatible(&error))?;
+        .map_err(|error| touchstone_reason(&error))?;
     let write = |dataset: &crate::io::WaveformDataset| {
         crate::io::WaveformWriter::new(crate::io::WaveformFormat::Touchstone).write_text(dataset)
     };
     dataset
         .metadata
         .insert("touchstone_version".to_owned(), "2".to_owned());
-    let mut contents = write(&dataset).map_err(|error| incompatible(&error))?;
+    let mut contents = write(&dataset).map_err(|error| touchstone_reason(&error))?;
     if !version_two {
         dataset
             .metadata

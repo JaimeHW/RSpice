@@ -62,7 +62,6 @@ pub mod working_view;
 
 /// Lossless CSV projection of the exact evidence rendered by a Results sheet.
 pub(crate) struct ResultSheetCsv {
-    pub(crate) default_name: &'static str,
     pub(crate) contents: String,
     pub(crate) detail: String,
 }
@@ -72,10 +71,16 @@ pub(crate) struct ResultSheetCsv {
 pub(crate) use events::EventOrderCache;
 pub(crate) use eye::folded_signal as folded_eye_signal;
 pub(crate) use network_matrix::exact_values as network_matrix_exact_values;
-pub(crate) use noise_contrib::export_csv as export_noise_contribution_csv;
-pub(crate) use op_inspector::export_csv as export_operating_point_csv;
+pub(crate) use noise_contrib::{
+    export_csv as export_noise_contribution_csv, is_listed as noise_report_lists,
+};
+pub(crate) use op_inspector::{
+    export_csv as export_operating_point_csv, is_exportable as operating_point_is_exportable,
+};
 pub use optimization::apply_best_to_design;
-pub(crate) use optimization::export_csv as export_optimization_csv;
+pub(crate) use optimization::{
+    export_csv as export_optimization_csv, is_exportable as optimization_is_exportable,
+};
 pub(crate) use plot_page::plots_nothing;
 pub use plot_page::{plot_page_status, show_on_plot_page, show_plot_page};
 pub(crate) use sheet_reader::OffscreenResults;

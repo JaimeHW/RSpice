@@ -1,25 +1,26 @@
-//! Noise report selection, filename and publication detail.
+//! Noise report selection and publication detail.
 use super::super::ResultSheetCsv;
-use crate::state::SimulationRun;
+use crate::state::AnalysisResult;
 use rspice_formats::result_csv::NoiseReportCsv;
 
-pub(crate) fn export_csv(
-    run: &SimulationRun,
-    analysis_indices: &[usize],
-) -> Option<ResultSheetCsv> {
+/// Whether the report lists the samples of the signal `name`: its summary states a noise figure.
+pub(crate) fn is_listed(name: &str) -> bool {
+    name != "Noise figure (SSB)"
+}
+
+/// The report of `analyses`, with the spectra marked visible.
+pub(crate) fn export_csv(analyses: &[AnalysisResult]) -> Option<ResultSheetCsv> {
     let mut csv = NoiseReportCsv::new();
-    for &index in analysis_indices {
-        let analysis = run.analyses.get(index)?;
+    for analysis in analyses {
         let waveforms = analysis
             .waveforms
             .iter()
-            .filter(|waveform| waveform.visible && waveform.name != "Noise figure (SSB)")
+            .filter(|waveform| waveform.visible && is_listed(&waveform.name))
             .map(AsRef::as_ref);
         csv.append_analysis(analysis, waveforms);
     }
     let rows = csv.row_count();
     (rows != 0).then(|| ResultSheetCsv {
-        default_name: "rspice-noise-contributions.csv",
         detail: format!("{rows} noise spectrum and contribution rows"),
         contents: csv.into_string(),
     })
@@ -38,7 +39,7 @@ mod tests {
             (Some(NoiseInputQuantity::Current), 28, "A²/Hz"),
             (None, 29, ""),
         ] {
-            let mut run = SimulationRun::new(1);
+            let mut run = crate::state::SimulationRun::new(1);
             let mut wave = crate::state::RetainedTrace::new(
                 "inoise",
                 vec![1e3, 1e4],
@@ -58,7 +59,7 @@ mod tests {
                         ..Default::default()
                     }),
             );
-            let export = export_csv(&run, &[0]).unwrap();
+            let export = export_csv(&run.analyses).unwrap();
             let rows: Vec<Vec<_>> = export
                 .contents
                 .lines()

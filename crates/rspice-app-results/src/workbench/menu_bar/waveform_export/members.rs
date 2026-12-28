@@ -7,7 +7,7 @@
 
 use std::io::Write;
 
-use super::job::{ResultExportJob, start_export_job};
+use super::job::{ExportWork, ResultExportJob, start_export_job};
 use super::{
     ALL_TRACES_HIDDEN_MESSAGE, ExportedSignals, NO_ACTIVE_ANALYSIS_MESSAGE, NO_SAMPLES_MESSAGE,
     exported_waveforms, note_result_export_success,
@@ -138,7 +138,7 @@ pub(super) fn publish_export(
     state: &mut ResultsParts<'_>,
     io: &(impl ExportWorkflowIo + ?Sized),
     file: ExportFile,
-    samples: u64,
+    work: impl Into<ExportWork>,
     write: impl FnOnce(&mut dyn Write) -> Result<String, String> + Send + 'static,
 ) -> Option<ResultExportJob> {
     let destination = choose_destination(
@@ -150,7 +150,7 @@ pub(super) fn publish_export(
             crate::io::file_exchange::ensure_file_extension(path, file.extension);
         },
     )?;
-    write_export(state, io, &file, destination, samples, write)
+    write_export(state, io, &file, destination, work, write)
 }
 
 /// Ask where `file` goes, offering `extensions`, with `settle` giving the chosen path the name
@@ -187,12 +187,17 @@ pub(super) fn write_export(
     io: &(impl ExportWorkflowIo + ?Sized),
     file: &ExportFile,
     destination: ObservedExportDestination,
-    samples: u64,
+    work: impl Into<ExportWork>,
     write: impl FnOnce(&mut dyn Write) -> Result<String, String> + Send + 'static,
 ) -> Option<ResultExportJob> {
     let failed = format!("{} export failed", file.label);
     if io.writes_as_it_reads() {
-        return Some(start_export_job(file.label, destination, samples, write));
+        return Some(start_export_job(
+            file.label,
+            destination,
+            work.into(),
+            write,
+        ));
     }
     let mut written = Vec::new();
     let published = write(&mut written).and_then(|detail| {

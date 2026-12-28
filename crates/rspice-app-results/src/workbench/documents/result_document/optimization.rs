@@ -88,10 +88,14 @@ pub(crate) fn export_csv(analysis: &AnalysisResult) -> Option<super::ResultSheet
     frame_work::note(DatasetWalk::OptimizationView);
     let encoded = rspice_formats::result_csv::encode_optimization_csv(analysis)?;
     Some(super::ResultSheetCsv {
-        default_name: "rspice-optimization.csv",
         detail: format!("{} optimization iterations", encoded.iteration_count),
         contents: encoded.contents,
     })
+}
+
+/// Whether `analysis` keeps the history [`export_csv`] writes.
+pub(crate) fn is_exportable(analysis: &AnalysisResult) -> bool {
+    locate_optimization(analysis, analysis.validate_retained_evidence().is_ok()).is_some()
 }
 
 pub(super) fn active_metadata_is_valid(state: ResultsReads<'_>) -> bool {

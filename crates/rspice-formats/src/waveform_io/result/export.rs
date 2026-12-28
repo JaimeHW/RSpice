@@ -201,16 +201,21 @@ pub fn project_waveforms<A: AsRef<RetainedWaveform>, W: AsRef<RetainedWaveform>>
     Ok(prepared)
 }
 
+/// The first element of the port matrix `waveforms` hold, whose coordinate is the network's.
+pub(crate) fn network_waveform<'a>(
+    mut waveforms: impl Iterator<Item = &'a RetainedWaveform>,
+) -> Option<&'a RetainedWaveform> {
+    waveforms.find(|waveform| {
+        waveform.complex.as_ref().is_some_and(|complex| {
+            complex.source_name.starts_with('S') && complex.source_name != "Sopt"
+        })
+    })
+}
+
 fn prepare_touchstone_waveform_dataset(
     waveforms: &[&RetainedWaveform],
 ) -> Result<WaveformDataset, WaveformProjectionError> {
-    let network = waveforms
-        .iter()
-        .find(|waveform| {
-            waveform.complex.as_ref().is_some_and(|complex| {
-                complex.source_name.starts_with('S') && complex.source_name != "Sopt"
-            })
-        })
+    let network = network_waveform(waveforms.iter().copied())
         .ok_or(WaveformProjectionError::MissingNetwork)?;
     let mut dataset = WaveformDataset::new("S-Parameter");
     let mut axis = WaveformSignal::new("frequency", SignalType::Frequency);

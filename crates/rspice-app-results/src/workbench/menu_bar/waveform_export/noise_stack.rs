@@ -1,44 +1,34 @@
 //! Export every displayed noise analysis without dropping typed measurements.
 
-use super::{PreparedTypedResultCsv, prepare_typed_result_csv};
-use crate::state::{AnalysisResultPayload, SimulationRun};
+use crate::state::{AnalysisResult, AnalysisResultPayload};
+use crate::workbench::documents::result_document::{ResultSheetCsv, export_noise_contribution_csv};
+use rspice_formats::result_csv::encode_typed_result_csv;
 use rspice_formats::table::CsvTableMerger;
 
-pub(super) fn prepare(
-    run: &SimulationRun,
-    indices: &[usize],
-) -> Result<PreparedTypedResultCsv, String> {
+pub(super) fn prepare(analyses: &[AnalysisResult]) -> Result<ResultSheetCsv, String> {
     let mut merger = CsvTableMerger::new();
-    for &index in indices {
-        let analysis = run
-            .analyses
-            .get(index)
-            .ok_or("Noise analysis is no longer retained")?;
+    for analysis in analyses {
         analysis.validate_retained_evidence()?;
         let contents = if matches!(
             analysis.result_payload,
             Some(AnalysisResultPayload::Qpnoise { .. })
         ) {
-            prepare_typed_result_csv(analysis)
+            encode_typed_result_csv(&analysis.data)
                 .ok_or("QPNOISE results cannot be exported")?
                 .contents
         } else {
-            crate::workbench::documents::result_document::export_noise_contribution_csv(
-                run,
-                &[index],
-            )
-            .ok_or("Noise spectrum cannot be exported")?
-            .contents
+            export_noise_contribution_csv(std::slice::from_ref(analysis))
+                .ok_or("Noise spectrum cannot be exported")?
+                .contents
         };
         merger
             .push(analysis.id.to_string(), &analysis.label, &contents)
             .map_err(|error| error.to_string())?;
     }
     let (contents, count) = merger.finish().map_err(|error| error.to_string())?;
-    Ok(PreparedTypedResultCsv {
-        default_name: "rspice-noise-results.csv",
+    Ok(ResultSheetCsv {
         contents,
-        detail: format!("{count} noise rows across {} analyses", indices.len()),
+        detail: format!("{count} noise rows across {} analyses", analyses.len()),
     })
 }
 
@@ -72,10 +62,18 @@ mod tests {
         state.results.results.session.viewer = crate::workbench::ResultViewer::NoiseContrib;
         let displayed = crate::workbench::documents::result_document::view_context::resolve_displayed_result_view(state.results_reads()).unwrap();
         assert_eq!(displayed.analysis_indices.len(), 2);
-        let (export, _) = super::super::prepare_displayed_table(state.results_reads(), &displayed)
+        let table = super::super::shown_table(state.results_reads(), &displayed)
             .unwrap()
             .unwrap();
-        let mut reader = csv::Reader::from_reader(export.contents.as_bytes());
+        let mut export = Vec::new();
+        super::super::CapturedTable::of(state.results_reads(), &displayed, table)
+            .unwrap()
+            .write(
+                rspice_formats::result_csv::StackDelimiter::Comma,
+                &mut export,
+            )
+            .unwrap();
+        let mut reader = csv::Reader::from_reader(export.as_slice());
         let headers = reader.headers().unwrap().clone();
         let column = |name| headers.iter().position(|c| c == name).unwrap();
         let rows = reader.records().map(Result::unwrap).collect::<Vec<_>>();

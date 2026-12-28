@@ -8,7 +8,9 @@
 use std::io::Write;
 use std::ops::Range;
 
-use super::export::{WaveformProjectionError, project_waveforms, validate_shared_x_axis};
+use super::export::{
+    WaveformProjectionError, network_waveform, project_waveforms, validate_shared_x_axis,
+};
 use crate::waveform_io::{WaveformDataset, WaveformWriteError, WaveformWriter};
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::waveform::{BLOCK_SAMPLES, RetainedWaveform, SharingKey, WaveformValues};
@@ -122,28 +124,86 @@ fn check_shape<W: AsRef<RetainedWaveform>>(
         return Ok(0);
     };
     validate_shared_x_axis(waveforms, &reference.x).map_err(DelimitedExportError::Projection)?;
-    for waveform in waveforms.iter().map(|waveform| (*waveform).as_ref()) {
-        let rows = waveform.x.len();
-        let parts = match &waveform.complex {
-            Some(complex) => vec![
-                (format!("Re({})", complex.source_name), &complex.real),
-                (format!("Im({})", complex.source_name), &complex.imag),
-            ],
-            None => vec![(waveform.name.clone(), &waveform.y)],
-        };
-        for (signal, values) in parts {
-            if values.len() != rows {
-                return Err(DelimitedExportError::Projection(
-                    WaveformProjectionError::SampleCount {
-                        signal,
-                        x: rows,
-                        y: values.len(),
-                    },
-                ));
-            }
-        }
+    for waveform in waveforms {
+        check_components((*waveform).as_ref()).map_err(DelimitedExportError::Projection)?;
     }
     Ok(reference.x.len())
+}
+
+/// Every component of `waveform` is as long as its coordinate.
+fn check_components(waveform: &RetainedWaveform) -> Result<(), WaveformProjectionError> {
+    let rows = waveform.x.len();
+    let parts = match &waveform.complex {
+        Some(complex) => vec![
+            (format!("Re({})", complex.source_name), &complex.real),
+            (format!("Im({})", complex.source_name), &complex.imag),
+        ],
+        None => vec![(waveform.name.clone(), &waveform.y)],
+    };
+    match parts.into_iter().find(|(_, values)| values.len() != rows) {
+        Some((signal, values)) => Err(WaveformProjectionError::SampleCount {
+            signal,
+            x: rows,
+            y: values.len(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// One row of each of a network's `waveforms`: the last of those on the network's own
+/// frequencies, the first of any other, such as noise measured on a grid of its own. What a
+/// Touchstone file is refused for by its signals' names, units and references it is refused for
+/// by these as well, and no stored column is read whole to ask.
+pub fn network_rows<W: AsRef<RetainedWaveform>>(
+    waveforms: &[&W],
+) -> Result<Vec<RetainedWaveform>, WaveformProjectionError> {
+    let network = network_waveform(waveforms.iter().map(|waveform| (*waveform).as_ref()));
+    waveforms
+        .iter()
+        .map(|waveform| {
+            let waveform = (*waveform).as_ref();
+            check_components(waveform)?;
+            let rows = match waveform.x.len() {
+                0 => 0..0,
+                rows if network.is_none_or(|network| network.x == waveform.x) => rows - 1..rows,
+                _ => 0..1,
+            };
+            cut_waveform(waveform, &mut |signal, values| cut(signal, values, &rows))
+        })
+        .collect()
+}
+
+/// The samples `rows` of `values`, read a block at a time.
+fn cut(
+    signal: &str,
+    values: &WaveformValues,
+    rows: &Range<usize>,
+) -> Result<WaveformValues, WaveformProjectionError> {
+    let end = rows.end.min(values.len());
+    let mut samples = Vec::with_capacity(end.saturating_sub(rows.start));
+    for block in values.blocks(rows.start.min(end)..end) {
+        let block = block.map_err(|failure| WaveformProjectionError::Unreadable {
+            signal: signal.to_owned(),
+            reason: failure.to_string(),
+        })?;
+        samples.extend_from_slice(&block);
+    }
+    Ok(WaveformValues::from(samples))
+}
+
+/// `waveform` with each of its columns as `part` cuts it.
+fn cut_waveform(
+    waveform: &RetainedWaveform,
+    part: &mut impl FnMut(&str, &WaveformValues) -> Result<WaveformValues, WaveformProjectionError>,
+) -> Result<RetainedWaveform, WaveformProjectionError> {
+    let mut row = waveform.clone();
+    row.x = part(&waveform.name, &waveform.x)?;
+    row.y = part(&waveform.name, &waveform.y)?;
+    if let (Some(cut), Some(whole)) = (row.complex.as_mut(), waveform.complex.as_ref()) {
+        cut.real = part(&whole.source_name, &whole.real)?;
+        cut.imag = part(&whole.source_name, &whole.imag)?;
+    }
+    Ok(row)
 }
 
 /// The projection of rows `rows` of the traces: each trace's columns cut to those rows, a
@@ -153,41 +213,21 @@ fn chunk_dataset<A: AsRef<RetainedWaveform>, W: AsRef<RetainedWaveform>>(
     waveforms: &[&W],
     rows: Range<usize>,
 ) -> Result<WaveformDataset, DelimitedExportError> {
-    let mut cut: Vec<(SharingKey, WaveformValues)> = Vec::new();
+    let mut shared: Vec<(SharingKey, WaveformValues)> = Vec::new();
     let mut part = |signal: &str, values: &WaveformValues| {
         let key = values.sharing_key();
-        if let Some((_, part)) = cut.iter().find(|(shared, _)| *shared == key) {
+        if let Some((_, part)) = shared.iter().find(|(shared, _)| *shared == key) {
             return Ok(part.clone());
         }
-        let end = rows.end.min(values.len());
-        let mut samples = Vec::with_capacity(end.saturating_sub(rows.start));
-        for block in values.blocks(rows.start.min(end)..end) {
-            let block = block.map_err(|failure| {
-                DelimitedExportError::Projection(WaveformProjectionError::Unreadable {
-                    signal: signal.to_owned(),
-                    reason: failure.to_string(),
-                })
-            })?;
-            samples.extend_from_slice(&block);
-        }
-        let part = WaveformValues::from(samples);
-        cut.push((key, part.clone()));
+        let part = cut(signal, values, &rows)?;
+        shared.push((key, part.clone()));
         Ok(part)
     };
     let chunk = waveforms
         .iter()
-        .map(|waveform| {
-            let waveform = (*waveform).as_ref();
-            let mut chunk = waveform.clone();
-            chunk.x = part(&waveform.name, &waveform.x)?;
-            chunk.y = part(&waveform.name, &waveform.y)?;
-            if let (Some(cut), Some(whole)) = (chunk.complex.as_mut(), waveform.complex.as_ref()) {
-                cut.real = part(&whole.source_name, &whole.real)?;
-                cut.imag = part(&whole.source_name, &whole.imag)?;
-            }
-            Ok(chunk)
-        })
-        .collect::<Result<Vec<_>, DelimitedExportError>>()?;
+        .map(|waveform| cut_waveform((*waveform).as_ref(), &mut part))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(DelimitedExportError::Projection)?;
     let chunk = chunk.iter().collect::<Vec<_>>();
     project_waveforms(analysis, &chunk, false).map_err(DelimitedExportError::Projection)
 }

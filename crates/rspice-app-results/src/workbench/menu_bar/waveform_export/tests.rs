@@ -14,6 +14,7 @@ mod binary_formats;
 mod family;
 mod periodic_noise;
 mod pwl;
+mod shown_sheet;
 mod spice_raw;
 mod streamed;
 mod typed_csv;
@@ -111,6 +112,40 @@ fn refusal(state: &ResultsTestHost) -> String {
         .prompt_text()
         .expect("the refusal is stated")
         .to_owned()
+}
+
+/// The table of an analysis' report, and what the export says of it.
+struct ReportFile {
+    default_name: &'static str,
+    contents: String,
+    detail: String,
+}
+
+fn report_file(analysis: &AnalysisResult) -> Option<ReportFile> {
+    let encoded = rspice_formats::result_csv::encode_typed_result_csv(&analysis.data)?;
+    Some(ReportFile {
+        default_name: report::report_name(analysis.result_payload.as_ref()?)?,
+        contents: encoded.contents,
+        detail: report::report_detail(encoded.summary),
+    })
+}
+
+/// The table the shown sheet exports, as CSV.
+fn sheet_csv(state: &ResultsTestHost) -> String {
+    let reads = state.results_reads();
+    let displayed =
+        crate::workbench::documents::result_document::view_context::resolve_displayed_result_view(
+            reads,
+        )
+        .expect("the view resolves");
+    let table = shown_table(reads, &displayed)
+        .expect("the sheet makes its table")
+        .expect("the sheet has a table");
+    let mut csv = Vec::new();
+    CapturedTable::of(reads, &displayed, table)
+        .and_then(|table| table.write(rspice_formats::result_csv::StackDelimiter::Comma, &mut csv))
+        .expect("the table is written");
+    String::from_utf8(csv).expect("a table is text")
 }
 
 fn state_with_typed_result(analysis: AnalysisResult) -> ResultsTestHost {
@@ -371,25 +406,13 @@ fn csv_export_from_a_derived_sheet_publishes_what_that_sheet_draws() {
     drop(files);
     for mode in rspice_results::histogram::HistogramDisplayMode::ALL {
         state.results.analysis.histogram_state.mode = mode;
-        let export = histogram_bins_csv(state.results_reads()).unwrap();
-        assert!(
-            export
-                .contents
-                .contains(&format!("display_mode,{},", mode.label()))
-        );
+        let export = sheet_csv(&state);
+        assert!(export.contains(&format!("display_mode,{},", mode.label())));
         if mode == rspice_results::histogram::HistogramDisplayMode::Cdf {
-            assert!(
-                export
-                    .contents
-                    .contains("observation,cumulative_probability")
-            );
-            assert!(
-                export
-                    .contents
-                    .contains("3.00000000000000000e0,1.00000000000000000e0")
-            );
+            assert!(export.contains("observation,cumulative_probability"));
+            assert!(export.contains("3.00000000000000000e0,1.00000000000000000e0"));
         } else {
-            assert!(export.contents.contains("bin_center,display_ordinate"));
+            assert!(export.contains("bin_center,display_ordinate"));
         }
     }
 }
@@ -641,7 +664,7 @@ fn current_impulse_csv_retains_exact_charge_owner_and_zero_event_coverage() {
                 current_impulses: Some(history),
                 hdl_sources: Vec::new(),
             });
-    let csv = prepare_typed_result_csv(&analysis).unwrap();
+    let csv = report_file(&analysis).unwrap();
     let rows: Vec<Vec<_>> = csv
         .contents
         .lines()
@@ -828,7 +851,7 @@ fn typed_csv_exports_every_pss_multiplier_and_its_certificate() {
         .with_waveforms(vec![waveform("display-only", vec![0.0], vec![1.0])])
         .with_result_payload(payload);
 
-    let csv = prepare_typed_result_csv(&analysis).unwrap();
+    let csv = report_file(&analysis).unwrap();
 
     assert_eq!(csv.default_name, "pss-floquet-evidence.csv");
     assert_eq!(
@@ -1022,7 +1045,7 @@ fn dc_export_uses_the_retained_swept_quantity_and_every_nested_curve() {
         ),
     );
     for (analysis, source, unit, count) in [(nested, "V1", "V", 12), (current, "IBIAS", "A", 1)] {
-        assert!(prepare_typed_result_csv(&analysis).is_none());
+        assert!(report_file(&analysis).is_none());
         let traces = analysis.waveforms.iter().collect::<Vec<_>>();
         let exported = prepare_single_analysis_dataset(&analysis, &traces, false).unwrap();
         let axis = exported.x_signal.as_ref().unwrap();
@@ -1686,8 +1709,10 @@ fn a_touchstone_export_a_view_refuses_fails_the_export() {
             trivial_multiplier_index: None,
             stability_verdict: FloquetStabilityVerdictEvidence::Stable,
         });
+    let mut state = state_with_typed_result(pss);
+    state.results.results.session.viewer = crate::workbench::ResultViewer::Floquet;
     refused(
-        state_with_typed_result(pss),
+        state,
         "The active result is a table of values, not an S-parameter matrix; select CSV export.",
     );
 
@@ -2369,7 +2394,7 @@ fn a_dc_mismatch_result_exports_one_exact_row_per_contributor() {
             evidence: std::sync::Arc::new(evidence),
         },
     );
-    let csv = prepare_typed_result_csv(&analysis).expect("a DC mismatch result exports a table");
+    let csv = report_file(&analysis).expect("a DC mismatch result exports a table");
     assert_eq!(csv.default_name, "dc-mismatch.csv");
     assert_eq!(csv.detail, "2 of 6 DC mismatch contributors");
 
@@ -2414,7 +2439,7 @@ fn a_dc_mismatch_result_exports_one_exact_row_per_contributor() {
             evidence: std::sync::Arc::new(differential),
         },
     );
-    let csv = prepare_typed_result_csv(&analysis).expect("a differential probe exports too");
+    let csv = report_file(&analysis).expect("a differential probe exports too");
     assert!(csv.contents.contains("\"V(OUT,IN)\""), "{}", csv.contents);
 }
 
@@ -2432,8 +2457,7 @@ fn an_ac_mismatch_result_exports_every_contributor_at_every_frequency() {
             evidence: std::sync::Arc::new(evidence),
         },
     );
-    let export =
-        prepare_typed_result_csv(&analysis).expect("an AC mismatch result exports a table");
+    let export = report_file(&analysis).expect("an AC mismatch result exports a table");
     assert_eq!(export.default_name, "ac-mismatch.csv");
     assert_eq!(
         export.detail,

@@ -9,6 +9,7 @@ mod noise_report;
 mod operating_point_report;
 mod optimization;
 mod selection;
+mod sink;
 mod typed;
 pub use analysis_stack::{
     AnalysisStackCsvError, AnalysisStackFacts, StackAnalysis, StackDelimiter, check_analysis_stack,
@@ -22,7 +23,10 @@ pub use optimization::{EncodedOptimizationCsv, encode_optimization_csv};
 pub use selection::{
     encode_artifact_text, encode_exact_sample, encode_selection_text, encode_signal_tsv,
 };
-pub use typed::{EncodedTypedCsv, TypedCsvSummary, encode_typed_result_csv};
+pub use sink::{ResultTableError, write_table_text};
+pub use typed::{
+    EncodedTypedCsv, TypedCsvSummary, encode_typed_result_csv, write_typed_result_table,
+};
 
 use crate::table::escape_csv_field as csv_text;
 use rspice_core::analysis::signal_integrity::{BerEstimate, EyeMeasurements};
