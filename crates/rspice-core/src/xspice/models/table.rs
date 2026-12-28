@@ -1629,6 +1629,21 @@ fn table3d_eno_derivatives_with_scratch(
     })
 }
 
+impl AxisEval {
+    // The precomputed weight may lose a small distance from either knot.
+    // An exact knot has a zero ENO offset and needs no recovery.
+    fn extreme_weight(self) -> bool {
+        self.eno_offset != 0.0
+            && !(Value::EPSILON.sqrt()..=1.0 - Value::EPSILON.sqrt()).contains(&self.t)
+    }
+
+    fn interpolator(self, axis: &TableAxis, input: Value) -> impl Fn(Value, Value) -> Value + Copy {
+        let low = axis.values[self.lower];
+        let high = axis.values[self.upper];
+        crate::numerics::segment_interpolator(low, high, input.clamp(low, high))
+    }
+}
+
 fn evaluate_table2d_data(
     table: &Table2DData,
     order: usize,
@@ -1662,11 +1677,20 @@ fn evaluate_table2d_data_with_scratch(
 
     let one_minus_tx = 1.0 - tx;
     let one_minus_ty = 1.0 - ty;
-    let value = one_minus_tx * one_minus_ty * v00
+    let mut value = one_minus_tx * one_minus_ty * v00
         + tx * one_minus_ty * v10
         + one_minus_tx * ty * v01
         + tx * ty * v11;
 
+    if !value.is_finite()
+        || value.abs() < Value::EPSILON.sqrt() * (v00.abs() + v10.abs() + v01.abs() + v11.abs())
+        || x_axis.extreme_weight()
+        || y_axis.extreme_weight()
+    {
+        let ix = x_axis.interpolator(&table.x, x);
+        let iy = y_axis.interpolator(&table.y, y);
+        value = iy(ix(v00, v10), ix(v01, v11));
+    }
     let derivatives = table2d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, scratch)?;
     let dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
     let dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
@@ -1714,14 +1738,29 @@ fn evaluate_table3d_data_with_scratch(
     }
 
     let mut value = 0.0;
+    let mut magnitude = 0.0;
     for zi in 0..2 {
         for yi in 0..2 {
             for xi in 0..2 {
-                value += wx[xi] * wy[yi] * wz[zi] * corners[zi][yi][xi];
+                let term = wx[xi] * wy[yi] * wz[zi] * corners[zi][yi][xi];
+                value += term;
+                magnitude += term.abs();
             }
         }
     }
 
+    if !value.is_finite()
+        || value.abs() < Value::EPSILON.sqrt() * magnitude
+        || x_axis.extreme_weight()
+        || y_axis.extreme_weight()
+        || z_axis.extreme_weight()
+    {
+        let ix = x_axis.interpolator(&table.x, x);
+        let iy = y_axis.interpolator(&table.y, y);
+        let iz = z_axis.interpolator(&table.z, z);
+        let layer = |[[a, b], [c, d]]: [[Value; 2]; 2]| iy(ix(a, b), ix(c, d));
+        value = iz(layer(corners[0]), layer(corners[1]));
+    }
     let derivatives =
         table3d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, z_axis, scratch)?;
 
@@ -2414,6 +2453,46 @@ mod tests {
             21,
             "large non-local axis jumps should land on the binary-search bracket"
         );
+    }
+
+    #[test]
+    fn table_values_keep_narrow_intervals_and_small_residuals() {
+        for (a, b, low, high, x, expected) in [
+            (0., 1e-310, 0., 1e-310, 5e-311, 5e-311),
+            (-1e308, 1e308, 0., 1., 0., 0.5),
+            (0., 1e308, 0., 1e308, 1e-300, 1e-300),
+            (-1., 1., -1., 1., 1e-18, 1e-18),
+            (
+                0.,
+                3.,
+                1e30,
+                1.,
+                3f64.next_down(),
+                1. + (3. - 3f64.next_down()) / 3. * 1e30,
+            ),
+        ] {
+            let table = Table2DData {
+                x: TableAxis::new(vec![a, b]),
+                y: TableAxis::new(vec![0., 1.]),
+                values: vec![low, high, low, high],
+            };
+            assert_eq!(
+                evaluate_table2d_data(&table, 2, x, 0.5).unwrap().value,
+                expected
+            );
+            let volume = Table3DData {
+                x: table.x,
+                y: table.y.clone(),
+                z: table.y,
+                values: table.values.repeat(2),
+            };
+            assert_eq!(
+                evaluate_table3d_data(&volume, 2, x, 0.5, 0.75)
+                    .unwrap()
+                    .value,
+                expected
+            );
+        }
     }
 
     #[test]
