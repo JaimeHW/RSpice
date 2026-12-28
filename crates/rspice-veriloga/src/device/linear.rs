@@ -184,17 +184,12 @@ impl ProductTrace {
         terminals: Vec<(usize, Factor, f64)>,
         entries: &mut [f64],
     ) -> Option<DirectProducts> {
-        // A sum of independently scaled direct charges needs only one
-        // dot product per entry. Avoid probing each ddt against every
-        // other ddt. Leave ordinary filters on their compiled route.
-        if !self.lost
-            && !cuts
-                .iter()
-                .all(|(cut, _)| matches!(cut, Cut::Derivative(_)))
-        {
+        // Independent terms with the same transfer need only one dot
+        // product per entry. A nested path still requires the full tape.
+        if !self.lost && !cuts.iter().all(|(cut, _)| cut.same_transfer(cuts[0].0)) {
             return None;
         }
-        let mut charges = (!self.lost).then(|| vec![0.; entries.len()]);
+        let mut flat = (!self.lost).then(|| vec![0.; entries.len()]);
         let mut direct = Vec::new();
         let mut pairs = Vec::new();
         let mut paths = Vec::new();
@@ -231,7 +226,7 @@ impl ProductTrace {
                         if gain.is_zero() {
                             continue;
                         }
-                        if charges.is_some() {
+                        if flat.is_some() {
                             let source = self.stages[stage];
                             let weight = segment.multiply_binary64(sign);
                             if source.previous.is_some()
@@ -270,7 +265,7 @@ impl ProductTrace {
                         .binary64();
             }
             direct.clear();
-            if let Some(charges) = &mut charges
+            if let Some(weights) = &mut flat
                 && !pairs.is_empty()
             {
                 let value =
@@ -280,12 +275,12 @@ impl ProductTrace {
                     // A sweep may still resolve the coefficient at frequency.
                     return None;
                 }
-                charges[entry] = value;
+                weights[entry] = value;
                 pairs.clear();
             }
         }
-        if let Some(charges) = charges {
-            return Some(DirectProducts::Charges(charges));
+        if let Some(weights) = flat {
+            return Some(DirectProducts::Flat(weights));
         }
         (!paths.is_empty()).then_some(DirectProducts::Cascades(paths))
     }

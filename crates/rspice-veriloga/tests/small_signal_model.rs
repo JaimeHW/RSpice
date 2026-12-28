@@ -761,6 +761,13 @@ fn products_outside_the_probe_range_reach_nested_operators() {
 fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
     let j = Complex64::i();
     for (body, want, charge) in [
+        (
+            "I(p,q)<+laplace_nd(V(p,q),'{1},'{1,1})*a*b;",
+            (1. - j) * 0.5,
+            0.,
+        ),
+        ("I(p,q)<+absdelay(V(p,q),0.5)*a*b;", (-0.5 * j).exp(), 0.),
+        ("I(p,q)<+idt(V(p,q),0)*a*b;", -j, 0.),
         ("I(p,q)<+ddt(V(p,q))*a*a*a*b*b*b;", j, 1.),
         ("I(p,q)<+ddt(V(p,q))*b*b*b*a*a*a;", j, 1.),
         ("I(p,q)<+ddt(V(p,q)*a*a*a)*b*b*b;", j, 1.),

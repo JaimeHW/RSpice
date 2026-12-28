@@ -174,7 +174,7 @@ impl Cut {
 
     /// Whether two cuts apply the same transfer at every frequency, so one
     /// seeded run can measure both together.
-    fn same_transfer(self, other: Self) -> bool {
+    pub(crate) fn same_transfer(self, other: Self) -> bool {
         match (self, other) {
             (Self::Operand, Self::Operand) => true,
             (Self::Product(a), Self::Product(b)) => a == b,
@@ -1247,13 +1247,13 @@ pub(crate) struct Run {
     /// mask a dynamic one even at the largest finite probe.
     pub(crate) probe_origin: ProbeOrigin,
     /// Some when the model has a separate physical seed for stacked gains.
-    /// Holds proven direct charge sums or products needing extra range.
+    /// Holds proven direct terms or products needing extra range.
     pub(crate) scalable_inputs: Option<DirectProducts>,
 }
 
 pub(crate) enum DirectProducts {
     Inputs(Vec<DirectInput>),
-    Charges(Vec<f64>),
+    Flat(Vec<f64>),
     /// An unbranched path can leave the probe range between or after
     /// transfers, even when its total DC scale is one.
     Cascades(Vec<DirectCascade>),
@@ -1336,17 +1336,18 @@ impl SmallSignalDynamics {
     // never compounds, even for deeply nested operators.
     const WIDE: f64 = f64::from_bits((1023 + 1016) << 52);
 
-    /// A bank of independent charges needs both a range check on the
+    /// Reuse proven direct coefficients for a shared transfer. Otherwise,
+    /// a bank of independent charges needs both a range check on the
     /// physical slopes and a measurement of the output weights. Do both
     /// in one replay when all the slopes have the same sign. Require every
     /// input to scale exactly. Any lost bits, overflow or cancellation
     /// sends the row through the independent measurements below.
-    fn checked_charges<'a>(
+    fn flat_coefficients<'a>(
         base: &'a Run,
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
     ) -> Result<Option<std::borrow::Cow<'a, [f64]>>, VmError> {
-        if let Some(DirectProducts::Charges(charges)) = &base.scalable_inputs {
-            return Ok(Some(std::borrow::Cow::Borrowed(charges)));
+        if let Some(DirectProducts::Flat(weights)) = &base.scalable_inputs {
+            return Ok(Some(std::borrow::Cow::Borrowed(weights)));
         }
         if !base.tape.parallel_charges
             || !matches!(base.probe_origin, ProbeOrigin::Zero)
@@ -1390,7 +1391,7 @@ impl SmallSignalDynamics {
         {
             return Ok(Vec::new());
         }
-        if let Some(charges) = Self::checked_charges(base, &mut run)? {
+        if let Some(charges) = Self::flat_coefficients(base, &mut run)? {
             return Ok(Self::deltas(None, &charges, 1.).collect());
         }
         let mut inputs = Self::recover_inputs(base, &mut run)?;
@@ -1527,13 +1528,13 @@ impl SmallSignalDynamics {
         if cuts.is_empty() {
             return Ok(Self(Dynamics::Static));
         }
-        if let Some(charges) = Self::checked_charges(base, &mut run)? {
+        if let Some(weights) = Self::flat_coefficients(base, &mut run)? {
             return Ok(Self(Dynamics::Flat {
                 classes: vec![FlatClass {
                     transfer: transfer(cuts[0].0)?,
-                    reached: true,
+                    reached: cuts.iter().any(|&(_, x)| x != 0.),
                 }],
-                entries: Self::deltas(None, &charges, 1.)
+                entries: Self::deltas(None, &weights, 1.)
                     .map(|(entry, value)| (entry, 0, value))
                     .collect(),
             }));
@@ -1659,7 +1660,7 @@ impl SmallSignalDynamics {
         };
         let products = match products {
             DirectProducts::Inputs(products) => products,
-            DirectProducts::Charges(_) => return Ok(Vec::new()),
+            DirectProducts::Flat(_) => return Ok(Vec::new()),
             DirectProducts::Cascades(paths) => {
                 let mut inputs = Vec::new();
                 for path in paths {
