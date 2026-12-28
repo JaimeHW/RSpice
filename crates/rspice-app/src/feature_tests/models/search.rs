@@ -12,22 +12,24 @@ use rspice_app_workbench::ui::widgets::table::{Sort, SortDirection};
 use rspice_app_workbench::workbench::app::dialogs::choose_model::{
     ChooseModelState, render_choose_model,
 };
+use rspice_model_library::shipped::device_record;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 /// Two files of bipolar transistors: the first read holds names close to the
-/// second's 2N3904, and a 140 V part beside the 40 V ones.
+/// second's 2N9904, and a 140 V part beside the 40 V ones. No maker sells a
+/// 2N9904, so the library will never have one beside it.
 const FILES: [(&str, &str); 2] = [
     (
         "first.lib",
-        ".model MMBT2N3904 NPN(Is=1f Bf=100 Vceo=40 Icrating=200m)\n\
-         .model 2N3904A NPN(Is=1f Bf=100 Vceo=60 Icrating=200m)\n\
+        ".model MMBT2N9904 NPN(Is=1f Bf=100 Vceo=40 Icrating=200m)\n\
+         .model 2N9904A NPN(Is=1f Bf=100 Vceo=60 Icrating=200m)\n\
          .model BC140 NPN(Is=1f Bf=100 Vceo=140 Icrating=1)\n",
     ),
     (
         "second.lib",
-        ".model 2N3904 NPN(Is=1f Bf=100 Vceo=40 Icrating=200m)\n\
+        ".model 2N9904 NPN(Is=1f Bf=100 Vceo=40 Icrating=200m)\n\
          .model 2N5089 NPN(Is=1f Bf=400 Vceo=25 Icrating=50m)\n\
-         .model 2N3906 PNP(Is=1f Bf=100 Vceo=40 Icrating=200m)\n",
+         .model 2N9906 PNP(Is=1f Bf=100 Vceo=40 Icrating=200m)\n",
     ),
 ];
 
@@ -43,7 +45,8 @@ fn app() -> RSpiceApp {
     app
 }
 
-/// The parts a drawn table lists, from the top.
+/// The parts a drawn table lists, from the top, but for the named devices of
+/// the library, which grow in number.
 fn listed(shown: &[Control]) -> Vec<String> {
     let mut rows = shown
         .iter()
@@ -54,7 +57,10 @@ fn listed(shown: &[Control]) -> Vec<String> {
         })
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| left.0.total_cmp(&right.0));
-    rows.into_iter().map(|(_, name)| name).collect()
+    rows.into_iter()
+        .map(|(_, name)| name)
+        .filter(|name| device_record(name).is_none())
+        .collect()
 }
 
 /// What the Models page lists for `typed`.
@@ -77,7 +83,7 @@ fn in_the_shelf(typed: &str) -> Vec<String> {
     shelf_hits(&app.state.model, typed, &[])
         .into_iter()
         .map(|hit| hit.label)
-        .filter(|label| of_a_file(&index, label))
+        .filter(|label| of_a_file(&index, label) && device_record(label).is_none())
         .collect()
 }
 
@@ -131,10 +137,10 @@ fn in_choose_model(typed: &str) -> Vec<String> {
 #[test]
 fn a_search_lists_the_same_parts_in_the_same_order_everywhere() {
     for (typed, expected) in [
-        ("npn 40V", &["MMBT2N3904", "2N3904"][..]),
-        ("npn 40 V", &["MMBT2N3904", "2N3904"]),
-        ("2N3904", &["2N3904", "2N3904A", "MMBT2N3904"]),
-        ("npn 200mA", &["2N3904A", "MMBT2N3904", "2N3904"]),
+        ("npn 40V", &["MMBT2N9904", "2N9904"][..]),
+        ("npn 40 V", &["MMBT2N9904", "2N9904"]),
+        ("2N9904", &["2N9904", "2N9904A", "MMBT2N9904"]),
+        ("npn 200mA", &["2N9904A", "MMBT2N9904", "2N9904"]),
     ] {
         assert_eq!(on_the_page(typed), expected, "the page for {typed:?}");
         assert_eq!(in_the_shelf(typed), expected, "the shelf for {typed:?}");
@@ -157,7 +163,7 @@ fn a_sorted_column_comes_before_the_rank() {
     replay.app.state.workbench.activate(Workspace::Models);
     replay.app.state.models.workspace.class = Some(DeviceClass::Bipolar);
     let shown = replay.frames(Vec::new());
-    assert_eq!(listed(&shown)[..3], ["2N3904A", "BC140", "MMBT2N3904"]);
+    assert_eq!(listed(&shown)[..3], ["2N9904A", "BC140", "MMBT2N9904"]);
     let heads = |shown: &[Control]| {
         shown
             .iter()
@@ -183,7 +189,7 @@ fn a_sorted_column_comes_before_the_rank() {
     );
     assert_eq!(
         listed(&shown),
-        ["BC140", "2N3904A", "MMBT2N3904", "2N3904", "2N5089", "NPN"],
+        ["BC140", "2N9904A", "MMBT2N9904", "2N9904", "2N5089", "NPN"],
         "from 140 V down, and the bare device states none"
     );
 }
@@ -203,7 +209,7 @@ fn a_part_the_filter_leaves_out_leaves_the_hand() {
         .model
         .parts_index()
         .in_scope(&first)
-        .find(|(_, part)| part.name == "2N3904A")
+        .find(|(_, part)| part.name == "2N9904A")
         .map(|(_, part)| part.key.clone());
     replay.app.state.models.workspace.selected = key.clone();
     replay.frames(Vec::new());
@@ -211,11 +217,11 @@ fn a_part_the_filter_leaves_out_leaves_the_hand() {
 
     replay.app.state.models.workspace.filter = "npn 40V".to_owned();
     let shown = replay.frames(Vec::new());
-    assert_eq!(listed(&shown), ["MMBT2N3904", "2N3904"]);
+    assert_eq!(listed(&shown), ["MMBT2N9904", "2N9904"]);
     let held = replay.app.state.models.workspace.selected.clone();
     let index = replay.app.state.model.parts_index();
     let held = held
         .and_then(|key| index.part(&key))
         .map(|part| part.name.clone());
-    assert_eq!(held.as_deref(), Some("MMBT2N3904"));
+    assert_eq!(held.as_deref(), Some("MMBT2N9904"));
 }
