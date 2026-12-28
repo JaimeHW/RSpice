@@ -595,3 +595,16 @@ fn a_rows_right_end_says_running_then_queued_then_problems_then_its_last_run() {
     assert_eq!(driver.says("running"), "Error: running, 1 problem");
     assert_eq!(driver.says("waiting"), "Error: waiting, 1 problem");
 }
+
+/// What a check found belongs to the project it read: a test of the next
+/// project opens without it, though it has the same identity and revision.
+#[test]
+fn another_project_opens_without_the_marks_of_the_last_one() {
+    let mut driver = Driver::new();
+    let test = driver.open_id();
+    driver.check_finds_one(test);
+    driver.report = None;
+    assert_eq!(driver.says("ota_ac"), "Error: ota_ac, 1 problem");
+    driver.harness.state.on_project_changed();
+    assert_eq!(driver.says("ota_ac"), "ota_ac");
+}

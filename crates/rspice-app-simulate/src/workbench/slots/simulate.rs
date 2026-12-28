@@ -115,7 +115,8 @@ pub struct SimulateState {
 
 impl SimulateState {
     /// The open project is being replaced or closed: what its fields still
-    /// hold typed, or refused, and the cells open for entry were its tests'.
+    /// hold typed, or refused, the cells open for entry and what a check
+    /// found in each test were its tests'.
     /// The next project may have a test of the same identity, a copy of this
     /// one for example, and must not show them.
     pub fn on_project_changed(&mut self) {
@@ -123,6 +124,7 @@ impl SimulateState {
         self.focus_field = None;
         self.refused_name = None;
         self.refused_wave_file = None;
+        self.tests_list = Default::default();
         self.connect_rules = Default::default();
         self.run_set = Default::default();
         self.variables = Default::default();
