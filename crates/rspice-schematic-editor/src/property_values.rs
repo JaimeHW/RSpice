@@ -21,8 +21,8 @@ use rspice_ui_kit::widgets::{
 };
 use rspice_vocabulary::property::{DisplayMode, PropertyDefinition, PropertyType, PropertyValue};
 use rspice_vocabulary::quantity::{
-    ESeries, QuantityInputKind, QuantityPresentationPolicy, TimeFrequencyInput, UiNumberLocale,
-    format_engineering_value,
+    ESeries, EngineeringPrecision, QuantityInputKind, QuantityPresentationPolicy,
+    TimeFrequencyInput, UiNumberLocale, format_engineering_display_with, format_engineering_value,
 };
 
 /// Step a focused value field's text to the next standard value of `series`:
@@ -139,6 +139,29 @@ pub fn numeric_source_text(value: &PropertyValue) -> String {
         PropertyValue::Expression(expression) => expression.clone(),
         _ => value.display_string(),
     }
+}
+
+/// What the formula in `definition`'s field comes to, as the line under the
+/// field states it: `= 15.915 k\u{3a9}`.
+pub fn formula_result_text(definition: &PropertyDefinition, value: f64) -> String {
+    let unit = definition.unit.as_deref().unwrap_or_default();
+    let prefixed = !unit.starts_with('%')
+        && !matches!(
+            property_quantity_kind(definition),
+            QuantityInputKind::Temperature
+                | QuantityInputKind::TemperatureDelta
+                | QuantityInputKind::Angle
+        );
+    if !prefixed {
+        let rounded = (value * 1e3).round() / 1e3;
+        return format!("= {rounded} {unit}");
+    }
+    let text = format_engineering_display_with(value, EngineeringPrecision::UpTo(3));
+    if unit.is_empty() {
+        return format!("= {text}");
+    }
+    let digits = text.trim_end_matches(char::is_alphabetic);
+    format!("= {digits} {}{unit}", &text[digits.len()..])
 }
 
 /// Typed edits, retained numeric text and focus identity from one field.

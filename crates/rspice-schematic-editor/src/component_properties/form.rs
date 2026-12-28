@@ -12,7 +12,7 @@ use rspice_vocabulary::property::{
 use rspice_vocabulary::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 
 use super::ComponentPropertyDraft;
-use crate::property_values::render_value_editor;
+use crate::property_values::{formula_result_text, render_value_editor};
 
 /// A Browse interaction that the host handles before the field's hint is painted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1124,8 +1124,8 @@ fn field_block_height(
 }
 
 /// The micro-copy under one field: its validation error when it has one, and
-/// otherwise what the engine will do with the value it currently holds and
-/// what the host knows of it.
+/// otherwise what its formula comes to, what the engine will do with the value
+/// it currently holds and what the host knows of it.
 ///
 /// The schema description is not among them. It states what the field is for,
 /// which does not change and which the label already carries, and a permanent
@@ -1142,10 +1142,18 @@ fn field_hint(
     if let Some(error) = draft.validation_errors.get(&definition.name) {
         return error.clone();
     }
-    advisories
-        .iter()
-        .filter(|finding| finding.field == definition.name)
-        .map(|finding| finding.message.as_str())
+    let result = draft
+        .formula_result(&definition.name)
+        .map(|value| formula_result_text(definition, value));
+    result
+        .as_deref()
+        .into_iter()
+        .chain(
+            advisories
+                .iter()
+                .filter(|finding| finding.field == definition.name)
+                .map(|finding| finding.message.as_str()),
+        )
         .chain(
             draft
                 .field_notes

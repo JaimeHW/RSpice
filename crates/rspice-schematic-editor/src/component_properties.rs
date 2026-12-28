@@ -32,6 +32,7 @@ use crate::property_values::{editor_source_text, numeric_source_text};
 use crate::pwl_editor::PwlEditorState;
 use rspice_design::properties::component::property_value_to_string;
 use rspice_design::properties::field_edit::FieldEdit;
+use rspice_design::properties::value::formula_result;
 use rspice_design::schematic::electronic_load;
 
 /// Editable values and lossless text for one component property sheet.
@@ -65,6 +66,8 @@ pub struct ComponentPropertyDraft {
     /// invalid input survives repaint and remains isolated until valid.
     numeric_text_drafts: HashMap<String, String>,
     original_numeric_text_drafts: HashMap<String, String>,
+    /// What each field that holds a formula of constants comes to.
+    formula_results: HashMap<String, f64>,
     /// Whether `present_numeric_drafts` has already run for this open.
     numeric_drafts_presented: bool,
     numeric_draft_errors: HashMap<String, String>,
@@ -197,6 +200,7 @@ impl ComponentPropertyDraft {
         self.modified.clear();
         self.validation_errors.clear();
         self.numeric_text_drafts.clear();
+        self.formula_results.clear();
         self.original_numeric_text_drafts.clear();
         self.numeric_draft_errors.clear();
         self.global_error = None;
@@ -252,9 +256,19 @@ impl ComponentPropertyDraft {
             self.original_numeric_text_drafts
                 .insert(def.name.clone(), text.clone());
             if !self.modified.contains(&def.name) {
-                self.numeric_text_drafts.insert(def.name.clone(), text);
+                self.hold_text(&def.name, text);
             }
         }
+    }
+
+    /// Hold `text` in the field `name`, with what it comes to where it is a
+    /// formula of constants.
+    fn hold_text(&mut self, name: &str, text: String) {
+        match formula_result(&text) {
+            Some(value) => self.formula_results.insert(name.to_owned(), value),
+            None => self.formula_results.remove(name),
+        };
+        self.numeric_text_drafts.insert(name.to_owned(), text);
     }
 
     /// Set a property value.
@@ -366,7 +380,7 @@ impl ComponentPropertyDraft {
                 other => other.display_string(),
             };
             self.numeric_draft_errors.remove(name);
-            self.numeric_text_drafts.insert(name.clone(), text);
+            self.hold_text(name, text);
             self.set_value(name, value.clone());
         }
     }
@@ -374,6 +388,12 @@ impl ComponentPropertyDraft {
     /// Return retained source text for a numeric or expression editor.
     pub fn numeric_text_draft(&self, name: &str) -> Option<&str> {
         self.numeric_text_drafts.get(name).map(String::as_str)
+    }
+
+    /// What the formula in the field `name` comes to, where it names no
+    /// parameter.
+    pub fn formula_result(&self, name: &str) -> Option<f64> {
+        self.formula_results.get(name).copied()
     }
 
     /// Publish the latest source text and parse status from one numeric or
@@ -389,8 +409,8 @@ impl ComponentPropertyDraft {
             .numeric_text_drafts
             .get(name)
             .is_none_or(|current| current != &text);
-        self.numeric_text_drafts.insert(name.to_owned(), text);
         if source_changed {
+            self.hold_text(name, text);
             self.settle_load_refusals();
         }
 
@@ -483,7 +503,7 @@ impl ComponentPropertyDraft {
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| numeric_source_text(value));
-                self.numeric_text_drafts.insert(name.clone(), text);
+                self.hold_text(name, text);
             }
             self.set_value(name, value.clone());
         }
@@ -682,13 +702,14 @@ impl ComponentPropertyDraft {
             })
             .collect::<Vec<_>>();
         for (name, text) in presented {
-            self.numeric_text_drafts.insert(name.clone(), text.clone());
+            self.hold_text(&name, text.clone());
             self.original_numeric_text_drafts.insert(name, text);
         }
     }
 
     fn initialize_numeric_text_drafts(&mut self, sheet: &PropertySheet) {
         self.numeric_text_drafts.clear();
+        self.formula_results.clear();
         self.original_numeric_text_drafts.clear();
         self.numeric_draft_errors.clear();
         for def in sheet.iter().filter(|def| {
@@ -704,8 +725,7 @@ impl ComponentPropertyDraft {
                 .get(&def.name)
                 .map(numeric_source_text)
                 .unwrap_or_default();
-            self.numeric_text_drafts
-                .insert(def.name.clone(), text.clone());
+            self.hold_text(&def.name, text.clone());
             self.original_numeric_text_drafts
                 .insert(def.name.clone(), text);
         }
@@ -834,6 +854,21 @@ mod tests {
         state.set_value("gain", numeric(2.0));
         state.set_value("offset", numeric(3.0));
         state
+    }
+
+    #[test]
+    fn a_formula_of_constants_states_what_it_comes_to() {
+        let mut draft = clean_draft(&constrained_sheet());
+        let mut result = |text: &str| {
+            draft.update_numeric_text_draft("gain", text.to_owned(), None);
+            draft.formula_result("gain")
+        };
+        for (formula, value) in [("{3*2}", 6.0), ("2*4.7k", 9400.0), ("(1+2)", 3.0)] {
+            assert_eq!(result(formula), Some(value), "{formula}");
+        }
+        for text in ["4.7k", "-1", "{10k}", "{2*rload}", "2*", ""] {
+            assert_eq!(result(text), None, "{text}");
+        }
     }
 
     #[test]

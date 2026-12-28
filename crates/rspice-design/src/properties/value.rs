@@ -118,6 +118,23 @@ fn read_formula(
     })
 }
 
+/// What the formula `text` comes to, in braces or not, where it names no
+/// parameter. A number is no formula.
+pub fn formula_result(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix('{')
+        .and_then(|inner| inner.strip_suffix('}'))
+        .unwrap_or(text);
+    let formula = parse_expression(text.trim()).ok()?;
+    if is_literal(&formula) {
+        return None;
+    }
+    evaluate(&formula, &ParamContext::new())
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
 /// The number `text` comes to without a parameter: a number or a formula of
 /// constants, in braces or not.
 pub fn constant_value(text: &str) -> Option<f64> {
