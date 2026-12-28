@@ -13,8 +13,11 @@
 //!
 //! The answer is refined on the same factors with residuals kept to four
 //! doubles (Carson and Higham 2018), until each unknown stands to its last
-//! digit. That also shows a system the pivots alone would pass: where one of
-//! them is all rounding, the corrections do not shrink.
+//! digit. The answer itself is kept to three: nodes that a link of 1e27 S ties
+//! differ by less than a pair of doubles shows of their voltages, and the link
+//! would turn that rounding into microamperes. The refinement also shows a
+//! system the pivots alone would pass: where one of them is all rounding, the
+//! corrections do not shrink.
 
 use crate::klu::{CANCELLED_PIVOT_RATIO, FillOrdering, KluSolver, btf_fill_order, fill_order};
 use crate::{SolverError, Value};
@@ -134,7 +137,7 @@ impl Wide {
     }
 }
 
-/// A sum of products kept to four doubles.
+/// A sum kept to four doubles, the largest first.
 #[derive(Clone, Copy, Debug, Default)]
 struct LongSum([Value; 4]);
 
@@ -147,13 +150,16 @@ impl LongSum {
         self.0[3] += term;
     }
 
-    /// Subtract `a * x` without rounding a product.
+    /// Subtract `a` times the first three doubles of `x` without rounding a
+    /// product.
     #[inline(always)]
-    fn subtract_product<const FMA: bool>(&mut self, a: Wide, x: Wide) {
-        for (a, x) in [(a.hi, x.hi), (a.hi, x.lo), (a.lo, x.hi), (a.lo, x.lo)] {
-            let (product, error) = two_product::<FMA>(-a, x);
-            self.add(product);
-            self.add(error);
+    fn subtract_product<const FMA: bool>(&mut self, a: Wide, x: &Self) {
+        for &x in &x.0[..3] {
+            for a in [a.hi, a.lo] {
+                let (product, error) = two_product::<FMA>(-a, x);
+                self.add(product);
+                self.add(error);
+            }
         }
     }
 
@@ -219,7 +225,7 @@ pub(crate) struct ExtendedLu {
     /// Zero between any two columns and any two solves.
     work: Vec<Wide>,
     by_step: Vec<Wide>,
-    answer: Vec<Wide>,
+    answer: Vec<LongSum>,
     correction: Vec<Wide>,
     residual: Vec<Wide>,
     sums: Vec<LongSum>,
@@ -257,9 +263,10 @@ impl ExtendedLu {
     /// factors of the last call serve while the sums have not changed.
     ///
     /// `values_lo` is empty for sums known only as rounded. Every unknown of
-    /// the answer stands to its last digit. A system that leaves one open in
-    /// twice the working precision is singular; `solution` then keeps what it
-    /// held.
+    /// the answer stands to its last digit, or as far as exact sums settle it:
+    /// a current of picoamperes through ties of 1e23 S does not to the last. A
+    /// system that leaves an unknown open in twice the working precision is
+    /// singular; `solution` then keeps what it held.
     pub(crate) fn solve(
         &mut self,
         sums: (&[Value], &[Value]),
@@ -311,45 +318,73 @@ impl ExtendedLu {
             lo: 0.0,
         }));
         self.answer.clear();
-        self.answer.resize(rhs.len(), Wide::ZERO);
+        self.answer.resize(rhs.len(), LongSum::default());
+        let exact = !values_lo.is_empty();
+        let mut moved_before = Value::INFINITY;
         for _ in 0..MAX_PASSES {
             self.substitute::<FMA>(side);
             let mut largest: Value = 0.0;
-            for (value, &correction) in self.answer.iter_mut().zip(&self.correction) {
-                *value = value.plus(correction);
-                largest = largest.max(value.hi.abs());
-                if !(value.hi / scale).is_finite() {
+            for (value, correction) in self.answer.iter_mut().zip(&self.correction) {
+                value.add(correction.hi);
+                value.add(correction.lo);
+                largest = largest.max(value.0[0].abs());
+                if !(value.0[0] / scale).is_finite() {
                     return Err(SolverError::Overflow);
                 }
             }
             // An unknown that is zero but for rounding is corrected by as
             // much as it reads, at a size nothing beside it tells from zero.
             let least = Value::EPSILON * Value::EPSILON * largest;
-            let stands = |value: &Wide, moved: &Wide| {
-                moved.hi.abs() <= 0.5 * Value::EPSILON * value.hi.abs()
+            let stands = |value: &LongSum, moved: &Wide| {
+                moved.hi.abs() <= 0.5 * Value::EPSILON * value.0[0].abs()
             };
             let mut unknowns = self.answer.iter().zip(&self.correction);
             if unknowns.all(|(value, moved)| stands(value, moved) || moved.hi.abs() <= least) {
                 for (value, moved) in self.answer.iter_mut().zip(&self.correction) {
-                    if !stands(value, moved) && value.hi.abs() <= least {
-                        *value = Wide::ZERO;
+                    if !stands(value, moved) && value.0[0].abs() <= least {
+                        *value = LongSum::default();
                     }
                 }
-                for (solution, value) in solution.iter_mut().zip(&self.answer) {
-                    *solution = value.hi / scale;
-                }
+                self.publish(scale, solution);
                 return Ok(());
             }
+            let moved = self.equilibrated_size(side, |factors, index| factors.correction[index].hi);
             self.find_residual::<FMA>((values, values_lo), rhs, scale, side);
+            // The pivots of exact sums have been held against their rounding,
+            // so a pass that gains nothing more has reached it.
+            if exact && moved > 0.5 * moved_before && self.residual_is_rounding(rhs, scale, side) {
+                self.publish(scale, solution);
+                return Ok(());
+            }
+            moved_before = moved;
         }
         Err(SolverError::SingularMatrix)
     }
 
-    /// Whether rounding the matrix's entries could move the last answer by
-    /// more than its size, both measured on the equilibrated system. A net
-    /// that nothing holds gives such a system, and an answer of 1e15 V.
-    pub(crate) fn is_open_to_rounding(&mut self, side: Side) -> bool {
-        // The size of each equation's terms, and one more than their number.
+    fn publish(&self, scale: Value, solution: &mut [Value]) {
+        for (solution, value) in solution.iter_mut().zip(&self.answer) {
+            *solution = value.rounded().hi / scale;
+        }
+    }
+
+    /// The largest of a value of each unknown, measured on the equilibrated
+    /// system.
+    fn equilibrated_size(&self, side: Side, value: impl Fn(&Self, usize) -> Value) -> Value {
+        let scale = match side {
+            Side::Normal => &self.col_scale,
+            Side::Transpose => &self.row_scale,
+        };
+        scale
+            .iter()
+            .enumerate()
+            .fold(0.0, |m: Value, (index, scale)| {
+                m.max((value(self, index) / scale).abs())
+            })
+    }
+
+    /// Put the size of each equation's terms at the answer into `sums`, and
+    /// one more than their number beside it.
+    fn size_equations(&mut self, side: Side) {
         self.sums.clear();
         self.sums
             .resize(self.order.len(), LongSum([0.0, 1.0, 0.0, 0.0]));
@@ -357,10 +392,27 @@ impl ExtendedLu {
             for index in span[0]..span[1] {
                 let (equation, unknown) = side.of(self.rows[index] as usize, column);
                 let [size, count, ..] = &mut self.sums[equation].0;
-                *size += (self.factored[index] * self.answer[unknown].hi).abs();
+                *size += (self.factored[index] * self.answer[unknown].0[0]).abs();
                 *count += 1.0;
             }
         }
+    }
+
+    /// Whether the residual at hand is no more than a change of the sums
+    /// within the square of the rounding unit makes of it.
+    fn residual_is_rounding(&mut self, rhs: &[Value], scale: Value, side: Side) -> bool {
+        self.size_equations(side);
+        let mut equations = self.residual.iter().zip(rhs).zip(&self.sums);
+        equations.all(|((residual, rhs), LongSum([size, ..]))| {
+            residual.hi.abs() <= Value::EPSILON * Value::EPSILON * (size + (rhs * scale).abs())
+        })
+    }
+
+    /// Whether rounding the matrix's entries could move the last answer by
+    /// more than its size, both measured on the equilibrated system. A net
+    /// that nothing holds gives such a system, and an answer of 1e15 V.
+    pub(crate) fn is_open_to_rounding(&mut self, side: Side) -> bool {
+        self.size_equations(side);
         for (residual, LongSum([size, count, ..])) in self.residual.iter_mut().zip(&self.sums) {
             *residual = Wide {
                 hi: count * Value::EPSILON * size,
@@ -368,14 +420,8 @@ impl ExtendedLu {
             };
         }
         self.substitute::<false>(side);
-        let scale = match side {
-            Side::Normal => &self.col_scale,
-            Side::Transpose => &self.row_scale,
-        };
-        let largest = |values: &[Wide]| {
-            (values.iter().zip(scale)).fold(0.0, |m: Value, (x, scale)| m.max((x.hi / scale).abs()))
-        };
-        largest(&self.correction) > largest(&self.answer)
+        self.equilibrated_size(side, |factors, index| factors.correction[index].hi)
+            > self.equilibrated_size(side, |factors, index| factors.answer[index].0[0])
     }
 
     /// `rhs - A x` for the answer at hand, the products and their sum kept to
@@ -397,7 +443,7 @@ impl ExtendedLu {
             for index in span[0]..span[1] {
                 let (equation, unknown) = side.of(self.rows[index] as usize, column);
                 self.sums[equation]
-                    .subtract_product::<FMA>(Wide::of_sum(sums, index), self.answer[unknown]);
+                    .subtract_product::<FMA>(Wide::of_sum(sums, index), &self.answer[unknown]);
             }
         }
         for (residual, sum) in self.residual.iter_mut().zip(&self.sums) {

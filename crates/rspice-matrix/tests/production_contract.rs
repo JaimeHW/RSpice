@@ -611,6 +611,53 @@ fn extended_solves_answer_from_the_exact_sums_or_not_at_all() {
     );
 }
 
+/// 1 V feeds three nodes through 1 ohm. Ties of up to 1e27 S hold them together
+/// and each leaks to ground, so what the ties make of the last digit of an
+/// answer is a million times what the source supplies.
+#[test]
+fn extended_solves_keep_tied_nodes_at_their_supply() {
+    let mut pattern: Vec<_> = (0..4)
+        .flat_map(|row| (0..4).map(move |column| (row, column, 0.0)))
+        .collect();
+    pattern.extend([(0, 4, 0.0), (4, 0, 0.0)]);
+    let mut matrix =
+        StaticMatrix::from_triplets_with_options(5, 5, &pattern, SolverOptions::default()).unwrap();
+    matrix.extend_unsettled_solves();
+    for tie in [2.09e22, 1e23, 3e24, 1e26, 6.17554408530661e26] {
+        for leak in [0.0, 1e-15, 1e-12] {
+            matrix.clear_values();
+            for (a, b, conductance) in [(0, 1, 1.0), (1, 2, tie), (1, 3, tie), (2, 3, 2.31e-6)] {
+                matrix.add(a, a, conductance);
+                matrix.add(b, b, conductance);
+                matrix.add(a, b, -conductance);
+                matrix.add(b, a, -conductance);
+            }
+            for node in 0..4 {
+                matrix.add(node, node, leak);
+            }
+            matrix.add(0, 4, 1.0);
+            matrix.add(4, 0, 1.0);
+            let answer = matrix
+                .solve_extended(&[0.0, 0.0, 0.0, 0.0, 1.0])
+                .unwrap_or_else(|error| panic!("{tie:e} S over {leak:e} S: {error}"));
+            // The leaks of the three nodes draw their current through 1 ohm.
+            // Beside a tie, the sum of a node keeps 1 S and its leak to the
+            // last digit of 1 S.
+            let drop = 3.0 * leak / (1.0 + 3.0 * leak);
+            for voltage in &answer[1..4] {
+                assert!(
+                    (voltage - (1.0 - drop)).abs() <= 2.0 * Value::EPSILON,
+                    "{tie:e} S over {leak:e} S: {answer:?}"
+                );
+            }
+            assert!(
+                (answer[4] + leak + drop).abs() <= 2.0 * Value::EPSILON,
+                "{tie:e} S over {leak:e} S: {answer:?}"
+            );
+        }
+    }
+}
+
 /// Nodes that nothing ties to the rest stay singular in extended precision.
 #[test]
 fn extended_solves_leave_a_floating_cluster_singular() {
