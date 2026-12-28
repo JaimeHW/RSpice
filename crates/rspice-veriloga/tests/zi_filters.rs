@@ -593,7 +593,9 @@ fn a_step_crossing_many_sample_edges_fails_closed() {
 
 #[test]
 fn rejected_sample_candidate_rolls_back_exactly() {
-    let (mut device, artifact) = compile_observable_device("Z1", IIR);
+    // A tick at one second is above the transient integration floor.
+    let edge = 1.0_f64;
+    let (mut device, artifact) = compile_observable_device("Z1", &IIR.replace("1.0e-6", "1.0"));
     device.try_begin_analysis(2).unwrap();
     device.set_time(0.0);
     stamp_once(&mut device, &[1.0]);
@@ -602,22 +604,35 @@ fn rejected_sample_candidate_rolls_back_exactly() {
     device.try_advance_state().unwrap();
 
     // Propose the next edge with a large input, then reject it.
-    device.set_time(1.0e-6);
-    device.set_timestep(1.0e-6);
+    device.set_time(edge);
+    device.set_timestep(edge);
     stamp_once(&mut device, &[10.0]);
     observe(&mut device, &artifact);
     assert!((device.variable("y").unwrap() - 2.6875).abs() < 1.0e-15);
 
     // Accept an earlier retry. It must preserve only the t=0 history.
-    device.set_time(0.5e-6);
-    device.set_timestep(0.5e-6);
+    device.set_time(0.5 * edge);
+    device.set_timestep(0.5 * edge);
     stamp_once(&mut device, &[4.0]);
     observe(&mut device, &artifact);
     assert!((device.variable("y").unwrap() - 0.25).abs() < 1.0e-15);
     device.try_advance_state().unwrap();
 
-    device.set_time(1.0e-6);
-    stamp_once(&mut device, &[1.0]);
+    // Even the last representable point before the edge must leave
+    // the clock armed for the next input.
+    let before = edge.next_down();
+    device.set_time(before);
+    device.set_timestep(before - 0.5 * edge);
+    assert_eq!(jacobian_sum(&mut device, &[42.0]), 0.0);
+    assert_eq!(
+        device.try_transient_bound_step().unwrap(),
+        Some(edge - before)
+    );
+    device.try_advance_state().unwrap();
+
+    device.set_time(edge);
+    device.set_timestep(edge - before);
+    assert_eq!(jacobian_sum(&mut device, &[1.0]), 0.25e-3);
     observe(&mut device, &artifact);
     assert!((device.variable("y").unwrap() - 0.4375).abs() < 1.0e-15);
 }

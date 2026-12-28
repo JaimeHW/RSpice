@@ -97,7 +97,9 @@ pub fn validate_zi_runtime_operand_budget(
 #[cfg_attr(any(feature = "serde", test), derive(Serialize, Deserialize))]
 enum Candidate {
     Failed,
-    Hold,
+    Hold {
+        time: f64,
+    },
     Sample {
         time: f64,
         input: f64,
@@ -314,7 +316,7 @@ impl ZiFilter {
 
         if matches!(
             self.candidate,
-            Some(Candidate::Hold | Candidate::Sample { .. })
+            Some(Candidate::Hold { .. } | Candidate::Sample { .. })
         ) && !self.transient_seen
         {
             return Err(ZiFilterError::InvalidState(
@@ -606,8 +608,7 @@ impl ZiFilter {
     }
 
     /// Whether the latest evaluation produced a candidate sample.
-    #[cfg(test)]
-    pub fn sampling_now(&self) -> bool {
+    fn sampling_now(&self) -> bool {
         matches!(self.candidate, Some(Candidate::Sample { .. }))
     }
 
@@ -619,7 +620,7 @@ impl ZiFilter {
         self.transient_active
             || matches!(
                 self.candidate,
-                Some(Candidate::Hold | Candidate::Sample { .. })
+                Some(Candidate::Hold { .. } | Candidate::Sample { .. })
             )
     }
 
@@ -687,7 +688,7 @@ impl ZiFilter {
         time: f64,
         transition: f64,
     ) -> Result<f64, ZiFilterError> {
-        match self.classify_time_readonly(time)? {
+        match self.classify_time(time)? {
             SamplePosition::At if transition == 0.0 => self.sample_output(input),
             _ => self.visible_output(time),
         }
@@ -733,7 +734,7 @@ impl ZiFilter {
         match self.classify_time(time)? {
             SamplePosition::Before => {
                 let output = self.visible_output(time)?;
-                self.candidate = Some(Candidate::Hold);
+                self.candidate = Some(Candidate::Hold { time });
                 self.transient_seen = true;
                 Ok(output)
             }
@@ -778,7 +779,7 @@ impl ZiFilter {
                 "static observation precedes accepted Zi time".into(),
             ));
         }
-        let position = self.classify_time_readonly(time)?;
+        let position = self.classify_time(time)?;
         let output = match &self.candidate {
             Some(Candidate::Failed) => {
                 return Err(ZiFilterError::InvalidEvaluation(
@@ -803,7 +804,7 @@ impl ZiFilter {
                     *visible_start
                 }
             }
-            Some(Candidate::Hold) | None => {
+            Some(Candidate::Hold { .. }) | None => {
                 if matches!(position, SamplePosition::At) {
                     return Err(ZiFilterError::InvalidEvaluation(format!(
                         "static observation requires a settled Zi sample at time {time}"
@@ -846,7 +847,7 @@ impl ZiFilter {
         if !transient {
             return coefficient_dc_action(&self.num, &self.den, operand_derivative, "DC Jacobian");
         }
-        match self.classify_time_readonly(time)? {
+        match self.classify_time(time)? {
             SamplePosition::Before => Ok(0.0),
             SamplePosition::At => {
                 if transition == 0.0 {
@@ -945,41 +946,28 @@ impl ZiFilter {
             }
         }
 
-        let due = self.next_sample_time()?;
-        match compare_sample_time(time, due, self.period) {
-            SampleComparison::Before => {}
-            SampleComparison::At => {
-                let next_sample_index = self.next_sample_index.checked_add(1).ok_or_else(|| {
-                    ZiFilterError::InvalidEvaluation(
-                        "sample index exhausted the representable u64 range".into(),
-                    )
-                })?;
-                let next = sample_time(next_sample_index, self.period, self.first_transition)?;
-                if next <= due {
-                    return Err(ZiFilterError::InvalidEvaluation(format!(
-                        "sample period {} cannot advance representably beyond time {due}",
-                        self.period
-                    )));
-                }
-                match &self.candidate {
-                    Some(Candidate::Sample {
-                        time: candidate_time,
-                        ..
-                    }) => {
-                        if candidate_time.to_bits() != time.to_bits() {
-                            return Err(ZiFilterError::InvalidEvaluation(format!(
-                                "sample candidate belongs to time {candidate_time}, not accepted time {time}"
-                            )));
-                        }
-                    }
-                    _ => {
-                        return Err(ZiFilterError::InvalidEvaluation(format!(
-                            "accepted sample edge {due} was not evaluated by active zi state in the final device pass"
-                        )));
-                    }
-                }
-            }
-            SampleComparison::After => return Err(self.missed_sample_error(time, due)),
+        // Only the final evaluation at the accepted instant can advance
+        // this clock. A hold also owns a time, even though it has no sample.
+        let Some(
+            Candidate::Hold { time: evaluated }
+            | Candidate::Sample {
+                time: evaluated, ..
+            },
+        ) = self.candidate
+        else {
+            return Err(ZiFilterError::InvalidEvaluation(
+                "zi state was not evaluated in the final device pass".into(),
+            ));
+        };
+        if evaluated.to_bits() != time.to_bits() {
+            return Err(ZiFilterError::InvalidEvaluation(format!(
+                "zi candidate belongs to time {evaluated}, not accepted time {time}"
+            )));
+        }
+        // Evaluation already classified this exact time against the current
+        // clock. Only a sample needs to check the following edge.
+        if self.sampling_now() {
+            self.sample_time_after_next()?;
         }
         Ok(())
     }
@@ -987,33 +975,15 @@ impl ZiFilter {
     /// Second phase of a commit previously accepted by
     /// [`Self::validate_commit`]. No validation or allocation occurs here.
     pub fn apply_validated_commit(&mut self, time: f64) {
-        let latest_pass_executed = matches!(
-            self.candidate,
-            Some(Candidate::Hold | Candidate::Sample { .. })
-        );
-        if !self.transient_active && !latest_pass_executed {
-            // `validate_commit` has already distinguished a dormant slot from
-            // a failed or skipped active operator. Dormant slots retain their
-            // initial schedule and acquire no accepted time.
-            self.candidate = None;
-            return;
-        }
-        if latest_pass_executed {
-            self.transient_active = true;
-        }
-        let due = self
-            .next_sample_time()
-            .expect("validated Zi next sample remains representable");
-        if compare_sample_time(time, due, self.period) == SampleComparison::At {
-            if let Some(Candidate::Sample {
+        match self.candidate.take() {
+            Some(Candidate::Sample {
                 input,
                 output,
                 transition,
                 ramp_end_time,
                 visible_start,
                 ..
-            }) = self.candidate.take()
-            {
+            }) => {
                 if !self.x_hist.is_empty() {
                     self.x_hist.rotate_right(1);
                     self.x_hist[0] = input;
@@ -1030,11 +1000,14 @@ impl ZiFilter {
                 } else {
                     visible_start
                 };
+                self.next_sample_index += 1;
             }
-            self.next_sample_index += 1;
+            Some(Candidate::Hold { .. }) => {}
+            // A dormant slot has no clock in this analysis.
+            None | Some(Candidate::Failed) => return,
         }
+        self.transient_active = true;
         self.accepted_time = Some(time);
-        self.candidate = None;
     }
 
     fn validate_runtime(&self, input: f64, time: f64) -> Result<(), ZiFilterError> {
@@ -1052,16 +1025,7 @@ impl ZiFilter {
         Ok(())
     }
 
-    fn classify_time(&mut self, time: f64) -> Result<SamplePosition, ZiFilterError> {
-        let due = self.next_sample_time()?;
-        match compare_sample_time(time, due, self.period) {
-            SampleComparison::Before => Ok(SamplePosition::Before),
-            SampleComparison::At => Ok(SamplePosition::At),
-            SampleComparison::After => Err(self.missed_sample_error(time, due)),
-        }
-    }
-
-    fn classify_time_readonly(&self, time: f64) -> Result<SamplePosition, ZiFilterError> {
+    fn classify_time(&self, time: f64) -> Result<SamplePosition, ZiFilterError> {
         let due = self.next_sample_time()?;
         match compare_sample_time(time, due, self.period) {
             SampleComparison::Before => Ok(SamplePosition::Before),
@@ -1100,19 +1064,17 @@ impl ZiFilter {
     }
 
     fn next_ramp_corner_after(&self, time: f64) -> Option<f64> {
-        let candidate_end = match &self.candidate {
+        // At a new sample the candidate replaces the old ramp, even for
+        // an instantaneous change. A rejected trial cannot replace it early.
+        let end = match self.candidate {
             Some(Candidate::Sample {
-                transition,
+                time: sample,
                 ramp_end_time,
                 ..
-            }) if *transition > 0.0 => Some(*ramp_end_time),
-            _ => None,
+            }) if sample == time => ramp_end_time,
+            _ => self.ramp_end_time,
         };
-        [candidate_end, Some(self.ramp_end_time)]
-            .into_iter()
-            .flatten()
-            .filter(|corner| corner.is_finite() && *corner > time)
-            .reduce(f64::min)
+        (end > time).then_some(end)
     }
 
     fn sample_output(&self, input: f64) -> Result<f64, ZiFilterError> {
@@ -1179,12 +1141,12 @@ enum SampleComparison {
 }
 
 fn compare_sample_time(time: f64, due: f64, period: f64) -> SampleComparison {
-    let tolerance = time_tolerance(time, due, period);
-    let delta = time - due;
-    if delta.abs() <= tolerance {
-        SampleComparison::At
-    } else if delta < 0.0 {
+    // An earlier solver point can carry the *previous* digital value.
+    // Allow rounding on landing, but never consume a future sample.
+    if time < due {
         SampleComparison::Before
+    } else if time == due || time - due <= time_tolerance(time, due, period) {
+        SampleComparison::At
     } else {
         SampleComparison::After
     }
@@ -1433,7 +1395,7 @@ mod tests {
     fn serde_round_trip_preserves_accepted_state_and_discards_candidate() {
         let mut filter = accepted_ramping_filter();
         filter.eval_with_transition(9.0, 0.25, true, 0.5).unwrap();
-        assert!(matches!(filter.candidate, Some(Candidate::Hold)));
+        assert!(matches!(filter.candidate, Some(Candidate::Hold { .. })));
         filter
             .eval_with_transition(f64::NAN, 0.25, true, 0.5)
             .expect_err("failed speculative evaluation marks the candidate failed");
@@ -1886,6 +1848,50 @@ mod tests {
             .expect_err("accepted transient time must be strictly monotone");
         assert!(error.to_string().contains("moved backwards"));
         assert_eq!(filter.accepted_time, Some(0.5));
+    }
+
+    #[test]
+    fn an_earlier_point_cannot_consume_the_input_at_a_sample_edge() {
+        let mut filter = ZiFilter::new_with_timing(vec![1.], vec![1.], 1., 1.).unwrap();
+        let before = 1f64.next_down();
+        assert_eq!(filter.next_event_time(before).unwrap(), 1.);
+        assert_eq!(filter.eval(42., before, true).unwrap(), 0.);
+        assert_eq!(filter.eval_derivative(1., before, true, 0.).unwrap(), 0.);
+        filter.commit(before).unwrap();
+        assert_eq!(filter.eval(3., 1., true).unwrap(), 3.);
+        assert_eq!(filter.eval_derivative(1., 1., true, 0.).unwrap(), 1.);
+        filter.commit(1.).unwrap();
+        assert_eq!(filter.eval(7., 2f64.next_up(), true).unwrap(), 7.);
+    }
+
+    #[test]
+    fn neither_a_hold_nor_a_sample_can_be_committed_at_a_different_time() {
+        let mut filter = ZiFilter::new(vec![1.], vec![1.], 1.).unwrap();
+        filter.eval(3., 0., true).unwrap();
+        filter.commit(0.).unwrap();
+        let accepted = filter.checkpoint();
+        for trial in [0.25, 1.] {
+            filter.eval(9., trial, true).unwrap();
+            assert!(filter.commit(0.75).is_err());
+            assert_eq!(filter.checkpoint(), accepted);
+        }
+        assert_eq!(filter.eval(4., 0.75, true).unwrap(), 3.);
+        filter.commit(0.75).unwrap();
+    }
+
+    #[test]
+    fn interrupted_ramp_lookahead_matches_the_accepted_corner() {
+        for (transition, next) in [(0., 2.), (0.0625, 1.0625), (0.25, 1.25), (2., 2.)] {
+            let mut filter = ZiFilter::new(vec![1.], vec![1.], 1.).unwrap();
+            filter.eval_with_transition(4., 0., true, 1.125).unwrap();
+            filter.commit(0.).unwrap();
+            filter
+                .eval_with_transition(2., 1., true, transition)
+                .unwrap();
+            assert_eq!(filter.next_event_time(1.).unwrap(), next);
+            filter.commit(1.).unwrap();
+            assert_eq!(filter.next_event_time(1.).unwrap(), next);
+        }
     }
 
     #[test]
