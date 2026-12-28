@@ -86,6 +86,8 @@ fn reject_bad_query_arguments_and_verilog_mode() {
         "$isunknown(0.5)",
         "$onehot()",
         "$bits($onehot0(1.5))",
+        "$bits({1'b1, $itor(1)})",
+        "$bits({1'b1, {2{$sin(0)}}})",
     ] {
         let source = format!("module m; reg q; initial q={expr}; endmodule");
         assert!(

@@ -5192,6 +5192,14 @@ fn a_concatenation_takes_sized_operands_that_are_not_real() {
             "module m; parameter real a = 1.0; parameter real b = {a, 2.0}; endmodule",
             "The real value",
         ),
+        (
+            "module m; reg r; initial r = {1'b1, $itor(1)}; endmodule",
+            "concatenation requires integral operands",
+        ),
+        (
+            "module m; reg r; initial r = {{0{$sin(0)}}, 1'b1}; endmodule",
+            "concatenation requires integral operands",
+        ),
     ] {
         let error = VerilogACompiler::new(CompilerOptions::default())
             .compile_canonical_ir(source)

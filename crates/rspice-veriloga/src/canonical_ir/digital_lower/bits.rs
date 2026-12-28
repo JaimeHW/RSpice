@@ -132,6 +132,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
     crate::ast::visit_expression_while(operand, &mut |value| {
         valid &= match value {
             Expression::Identifier(id) => known(&id.name),
+            Expression::ArrayLiteral(literal) => shapes.group_width(&literal.elements).is_some(),
             Expression::ArrayAccess(access) => {
                 known(&access.array) && !shapes.get(&access.index).real
             }

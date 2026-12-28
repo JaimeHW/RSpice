@@ -131,7 +131,7 @@ impl Shapes {
             .unwrap_or(1)
     }
 
-    fn group_width(&self, elements: &[ArrayLiteralElement]) -> Option<u32> {
+    pub(super) fn group_width(&self, elements: &[ArrayLiteralElement]) -> Option<u32> {
         elements.iter().try_fold(0u32, |sum, element| {
             sum.checked_add(self.elements[&(element as *const _)]?)
                 .filter(|width| *width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH)
@@ -146,7 +146,12 @@ impl Shapes {
             .collect();
         while let Some((element, ready)) = pending.pop() {
             let width = match element {
-                ArrayLiteralElement::Value(value) => Some(self.get(value).width),
+                ArrayLiteralElement::Value(value) => {
+                    // Real expressions have no concatenation width. Zero is
+                    // reserved for a valid, explicitly empty replication.
+                    let shape = self.get(value);
+                    (!shape.real).then_some(shape.width)
+                }
                 ArrayLiteralElement::Replication(value) => {
                     if !ready {
                         self.prepare_constant(lowerer, &value.count);
@@ -724,18 +729,14 @@ pub(super) fn lower_prepared(
             Work::Element(block, element) => {
                 match element {
                     ArrayLiteralElement::Value(value) => {
-                        if shapes.get(value).width == 0 {
+                        if shapes.get(value).width == 0
+                            && let Expression::ArrayLiteral(literal) = value
+                            && let [ArrayLiteralElement::Replication(replication)] =
+                                literal.elements.as_slice()
+                        {
                             // The parser represents {0{...}} as an expression
                             // inside its surrounding concatenation. It has no
                             // result bits, but its operands still execute.
-                            let Expression::ArrayLiteral(literal) = value else {
-                                unreachable!()
-                            };
-                            let [ArrayLiteralElement::Replication(replication)] =
-                                literal.elements.as_slice()
-                            else {
-                                unreachable!()
-                            };
                             pending.push(Work::Elements(block, &replication.elements, 0));
                         } else {
                             pending.push(Work::Expression(
@@ -1034,8 +1035,8 @@ pub(super) fn lower_prepared(
                     .group_width(&value.elements)
                     .is_none_or(|width| width == 0)
                 {
-                    lowerer.error(
-                        "a concatenation requires a positive bounded width and non-negative constant replication counts",
+                    lowerer.invalid(
+                        "a concatenation requires integral operands, a positive bounded width and non-negative constant replication counts",
                         value.span);
                     values.push(lowerer.unknown(1));
                 } else {
