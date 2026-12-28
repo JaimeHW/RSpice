@@ -18,7 +18,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::docks::StimulusBrowserState;
 use crate::workbench::localization::MessageCatalog;
 use crate::workbench::state::{
-    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, tone_slot, write_field,
+    NAME_FIELD, StimulusEditorState, WorkbenchSession, point_slot, read_field, tone_slot,
+    write_field,
 };
 
 /// The one answer that deletes a stimulus sources follow, saying what it
@@ -768,15 +769,17 @@ fn write_typed(
     wb: &mut WorkbenchSession,
     (field, value): (&str, &str),
 ) -> Result<(), String> {
+    let held = model.workspace.content.stimulus_library.get(stimulus);
+    // A field left as it was found. What it shows can be a rounded reading,
+    // which is not to be written over the number it was read from.
+    if held.is_some_and(|held| read_field(held, field) == value) {
+        return Ok(());
+    }
     if field == NAME_FIELD {
         return rename(stimulus, selection, model, wb, value);
     }
-    let refused = model
-        .workspace
-        .content
-        .stimulus_library
-        .get(stimulus)
-        .and_then(|held| crate::workbench::state::typed_text_problem(held, field, value));
+    let refused =
+        held.and_then(|held| crate::workbench::state::typed_text_problem(held, field, value));
     if let Some(reason) = refused {
         return Err(reason);
     }

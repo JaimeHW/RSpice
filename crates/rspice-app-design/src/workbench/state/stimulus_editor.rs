@@ -460,6 +460,8 @@ impl StimulusEditorState {
             .field
             .as_ref()
             .filter(|edit| edit.stimulus == record.id())
+            // A field with nothing typed in it previews what is held.
+            .filter(|edit| edit.text != read_field(record, &edit.field))
         {
             write_field(&mut live, &edit.field, &edit.text);
         }

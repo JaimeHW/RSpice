@@ -381,3 +381,43 @@ fn a_tap_on_delete_commits_the_cell_first_and_overwrites_no_other_point() {
         "point 2 went, and point 3 kept its level"
     );
 }
+
+/// The frequency and the duty cycle of a pulse of 3 us are shown rounded, as
+/// 333.333k and 33.333. Visiting them, and every other field, writes nothing:
+/// the preview, the period and the width stay, and there is nothing to undo.
+#[test]
+fn fields_that_are_only_visited_change_nothing() {
+    use rspice_app_design::workbench::state::stimulus_editor::write_field;
+
+    let mut replay = library_on("bridge_cal_step");
+    let id = stimulus(&replay, "bridge_cal_step").expect("the pulse");
+    let library = &mut replay.app.state.model.workspace.content.stimulus_library;
+    let pulse = library.get_mut(id).expect("the pulse");
+    for (field, value) in [("per", "3u"), ("pw", "1u")] {
+        write_field(pulse, field, value);
+    }
+    let held = pulse.clone();
+    let controls = replay.frames(Vec::new());
+    let frequency = controls
+        .iter()
+        .find(|control| control.role == Role::TextInput && control.label.starts_with("Frequency"))
+        .unwrap_or_else(|| panic!("no frequency field: {controls:?}"))
+        .label
+        .clone();
+    replay.click(&frequency, Role::TextInput);
+    let state = &replay.app.state;
+    assert!(
+        state.design.stimulus_editor.pending_field().is_some(),
+        "the field has the keyboard"
+    );
+    assert_eq!(state.design.stimulus_editor.live_record(&held), held);
+    for _ in 0..24 {
+        replay.key(Key::Tab, Modifiers::NONE);
+    }
+    let state = &replay.app.state;
+    assert_eq!(
+        state.model.workspace.content.stimulus_library.get(id),
+        Some(&held)
+    );
+    assert!(state.model.project_undo_sequence().is_none());
+}
