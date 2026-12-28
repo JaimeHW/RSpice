@@ -15,6 +15,7 @@
 //! frame, and the off-frame drawing is compiled there but never called.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+mod outline;
 mod raster;
 #[cfg(test)]
 mod tests;
@@ -22,7 +23,7 @@ mod tests;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::emath::GuiRounding as _;
 use egui::epaint::TessellationOptions;
@@ -36,7 +37,8 @@ use super::render::{
 };
 use super::sample::SweepShape;
 use super::scale::XScale;
-use super::spec::{DrawMode, OwnedCurves, PlotSpec, StoredSamples, Trace};
+use super::spec::{DrawMode, MarkerShape, OwnedCurves, PlotSpec, StoredSamples, Trace};
+use outline::Outline;
 
 /// What a frame can afford to draw itself: points stroked, a sample reduced
 /// counting a sixteenth of one. About what a frame maps and strokes in a
@@ -148,6 +150,14 @@ impl Carry {
         pos2(
             point.x.mul_add(self.scale.x, self.offset.x),
             point.y.mul_add(self.scale.y, self.offset.y),
+        )
+    }
+
+    /// Where a point of the carried picture lies in the picture as drawn.
+    fn undo(self, point: Pos2) -> Pos2 {
+        pos2(
+            (point.x - self.offset.x) / self.scale.x,
+            (point.y - self.offset.y) / self.scale.y,
         )
     }
 
@@ -314,19 +324,23 @@ pub(super) struct Built {
 
 enum Drawing {
     Shapes(Vec<Shape>),
-    /// The device pixels of `rect`, ready for the renderer.
+    /// The device pixels of `rect`, ready for the renderer, and where the
+    /// curves run in them, which the renderer's copy no longer tells.
     Image {
         rect: Rect,
         image: egui::ColorImage,
+        outline: Outline,
     },
 }
 
 impl Drawing {
-    /// `canvas` as the renderer takes it.
-    fn of(canvas: &raster::Canvas) -> Self {
+    /// `canvas` as the renderer takes it, drawn in `geometry`.
+    fn of(canvas: &raster::Canvas, geometry: &Geometry) -> Self {
+        let (rect, image) = (canvas.rect(), canvas.image());
         Self::Image {
-            rect: canvas.rect(),
-            image: canvas.image(),
+            outline: Outline::of_image(geometry.area(), rect, &image),
+            rect,
+            image,
         }
     }
 }
@@ -338,6 +352,9 @@ struct Picture {
     unread: Option<Arc<str>>,
     geometry: Geometry,
     content: Content,
+    /// Where its curves run, read off its shapes the first time a tag has to
+    /// keep clear of them.
+    outline: OnceLock<Arc<Outline>>,
 }
 
 impl Picture {
@@ -346,7 +363,47 @@ impl Picture {
         Painted {
             updating: false,
             unread: self.unread.clone(),
+            curves: None,
         }
+    }
+
+    /// Where its curves run on a plot drawn in `geometry`.
+    fn drawn_curves(&self, geometry: &Geometry) -> Option<DrawnCurves> {
+        let carry = if self.geometry == *geometry {
+            None
+        } else {
+            Some(self.geometry.carry(geometry)?)
+        };
+        let outline = self.outline.get_or_init(|| {
+            Arc::new(match &self.content {
+                Content::Shapes(shapes) => Outline::of_shapes(self.geometry.area(), shapes),
+                // Pixels come with their outline.
+                Content::Pixels { .. } => Outline::of_shapes(self.geometry.area(), &[]),
+            })
+        });
+        Some(DrawnCurves {
+            outline: Arc::clone(outline),
+            carry,
+        })
+    }
+}
+
+/// Where the curves a plot shows run: its picture's outline, and how the
+/// picture is carried while a new one is drawn.
+#[derive(Debug, Clone)]
+pub(super) struct DrawnCurves {
+    outline: Arc<Outline>,
+    carry: Option<Carry>,
+}
+
+impl DrawnCurves {
+    /// Whether a curve passes under `rect`. Asked in the picture's own
+    /// coordinates, so a tag that moves with a carried picture meets the same
+    /// curves all the way.
+    pub fn pass_under(&self, rect: Rect) -> bool {
+        self.outline.meets(self.carry.map_or(rect, |carry| {
+            Rect::from_two_pos(carry.undo(rect.min), carry.undo(rect.max))
+        }))
     }
 }
 
@@ -380,9 +437,15 @@ impl Drop for Pending {
 struct Pictures {
     shown: Option<Picture>,
     pending: Option<Pending>,
+    /// The corner each marker's tag was last set on.
+    tags: TagCorners,
     /// The frame that last drew the plot.
     drawn: u64,
 }
+
+/// The corner of its point each marker's tag stands on, by the marker's
+/// identity.
+pub(super) type TagCorners = Vec<(u64, usize)>;
 
 impl Pictures {
     /// Ask for the picture `key` off the frame: the one pending is called
@@ -429,6 +492,25 @@ fn store(ctx: &egui::Context) -> Store {
     })
 }
 
+/// The corners the tags of the plot `id` were last set on.
+pub(super) fn tag_corners(ctx: &egui::Context, id: egui::Id) -> TagCorners {
+    store(ctx)
+        .lock()
+        .ok()
+        .and_then(|plots| plots.get(&id).map(|pictures| pictures.tags.clone()))
+        .unwrap_or_default()
+}
+
+/// Keep the corners the tags of the plot `id` are set on, for as long as the
+/// plot is drawn.
+pub(super) fn keep_tag_corners(ctx: &egui::Context, id: egui::Id, corners: TagCorners) {
+    if let Ok(mut plots) = store(ctx).lock() {
+        let pictures = plots.entry(id).or_default();
+        pictures.drawn = ctx.cumulative_frame_nr();
+        pictures.tags = corners;
+    }
+}
+
 /// Whether a plot drawn in `ctx` has a picture being drawn off the frame
 /// that no frame has yet taken.
 #[cfg(any(test, feature = "test-support"))]
@@ -445,6 +527,8 @@ pub(super) struct Painted {
     pub updating: bool,
     /// Why a curve could not be read, where one could not and is missing.
     pub unread: Option<Arc<str>>,
+    /// Where the curves run, for the tags of a plot that has any.
+    pub curves: Option<DrawnCurves>,
 }
 
 /// Draw `spec`'s curves into `painter`, from the picture the plot keeps when
@@ -462,22 +546,41 @@ pub(super) fn draw(
     geometry: Geometry,
     color_safe: bool,
 ) -> Painted {
+    let tagged = spec
+        .markers
+        .iter()
+        .any(|marker| marker.shape != MarkerShape::LimitLine);
+    // Curves with no identity: drawn for this frame alone.
+    let drawn_afresh = |built: Built| {
+        let mut painted = Painted {
+            unread: built.unread.map(Into::into),
+            ..Painted::default()
+        };
+        if let Drawing::Shapes(shapes) = built.drawing {
+            painted.curves = tagged.then(|| DrawnCurves {
+                outline: Arc::new(Outline::of_shapes(geometry.area(), &shapes)),
+                carry: None,
+            });
+            painter.extend(shapes);
+        }
+        painted
+    };
     let Some(curves) = &spec.curves else {
         let looks = looks_of(&spec.traces, color_safe, &geometry);
         // A curve with no identity cannot be known unchanged, so a plot of one
         // is drawn afresh each frame.
         if !identified(&spec.traces) {
-            let built = build_on_frame(&spec.traces, &looks, &[], cache, &geometry, None);
-            if let Drawing::Shapes(shapes) = built.drawing {
-                painter.extend(shapes);
-            }
-            return Painted {
-                updating: false,
-                unread: built.unread.map(Into::into),
-            };
+            return drawn_afresh(build_on_frame(
+                &spec.traces,
+                &looks,
+                &[],
+                cache,
+                &geometry,
+                None,
+            ));
         }
         let key = picture_key(&spec.traces, &looks, &geometry, cache.identity());
-        return show_picture((ctx, id, key), cache, painter, geometry, || {
+        return show_picture((ctx, id, key), cache, painter, (geometry, tagged), || {
             Some(Wanted::Made(Listing::Listed(&spec.traces), looks))
         });
     };
@@ -494,7 +597,7 @@ pub(super) fn draw(
             && curves.count.saturating_mul(2 * geometry.columns) > FRAME_WORK
     });
     let mut unidentified = None;
-    let drawing = show_picture((ctx, id, key), cache, painter, geometry, || {
+    let drawing = show_picture((ctx, id, key), cache, painter, (geometry, tagged), || {
         if let Some(make) = off_frame {
             return Some(Wanted::OffFrame(Arc::clone(make), color_safe));
         }
@@ -507,14 +610,7 @@ pub(super) fn draw(
         None
     });
     if let Some((made, looks)) = unidentified {
-        let built = build_on_frame(&made, &looks, &[], cache, &geometry, None);
-        if let Drawing::Shapes(shapes) = built.drawing {
-            painter.extend(shapes);
-        }
-        return Painted {
-            updating: false,
-            unread: built.unread.map(Into::into),
-        };
+        return drawn_afresh(build_on_frame(&made, &looks, &[], cache, &geometry, None));
     }
     drawing
 }
@@ -569,17 +665,20 @@ enum Wanted<'s, 'a: 's> {
 /// Paint the picture `key` of the plot `id`: the one shown when it is that
 /// picture, else the one shown meanwhile while it is drawn from `curves`,
 /// which are asked for only then. `curves` answers `None` for curves that
-/// cannot be drawn as a picture.
+/// cannot be drawn as a picture. A `tagged` plot is told where the curves of
+/// the picture painted run.
 fn show_picture<'s, 'a: 's>(
     (ctx, id, key): (&egui::Context, egui::Id, u64),
     cache: &mut DecimationCache,
     painter: &egui::Painter,
-    geometry: Geometry,
+    (geometry, tagged): (Geometry, bool),
     curves: impl FnOnce() -> Option<Wanted<'s, 'a>>,
 ) -> Painted {
-    let updating = || Painted {
+    let curves_of = |shown: &Picture| tagged.then(|| shown.drawn_curves(&geometry)).flatten();
+    let updating = |shown: Option<&Picture>| Painted {
         updating: true,
         unread: None,
+        curves: shown.and_then(curves_of),
     };
     let store = store(ctx);
     let Ok(mut plots) = store.lock() else {
@@ -598,7 +697,10 @@ fn show_picture<'s, 'a: 's>(
         && shown.complete
     {
         paint(shown, painter, &geometry);
-        return shown.painted();
+        return Painted {
+            curves: curves_of(shown),
+            ..shown.painted()
+        };
     }
     if pictures
         .pending
@@ -608,7 +710,7 @@ fn show_picture<'s, 'a: 's>(
         if let Some(shown) = &pictures.shown {
             paint(shown, painter, &geometry);
         }
-        return updating();
+        return updating(pictures.shown.as_ref());
     }
     let (listing, looks) = match curves() {
         None => return Painted::default(),
@@ -627,7 +729,7 @@ fn show_picture<'s, 'a: 's>(
                 keep_budget: cache.capacity(),
             };
             ask_off_frame((ctx, key), pictures, job, painter);
-            return updating();
+            return updating(pictures.shown.as_ref());
         }
     };
     let traces = listing.traces();
@@ -679,7 +781,10 @@ fn show_picture<'s, 'a: 's>(
         );
         let picture = take(ctx, key, geometry, built, cache);
         paint(&picture, painter, &geometry);
-        let painted = picture.painted();
+        let painted = Painted {
+            curves: curves_of(&picture),
+            ..picture.painted()
+        };
         pictures.shown = Some(picture);
         return painted;
     }
@@ -704,7 +809,7 @@ fn show_picture<'s, 'a: 's>(
         keep_budget: cache.capacity(),
     };
     ask_off_frame((ctx, key), pictures, job, painter);
-    updating()
+    updating(pictures.shown.as_ref())
 }
 
 /// Ask for the picture `key` to be drawn off the frame by `job`, and paint
@@ -938,7 +1043,7 @@ fn build_on_frame(
             for shape in &shapes {
                 canvas.paint(shape);
             }
-            Drawing::of(&canvas)
+            Drawing::of(&canvas, geometry)
         }
         _ => Drawing::Shapes(shapes),
     };
@@ -963,12 +1068,19 @@ fn take(
 ) -> Picture {
     cache.keep_all(built.kept);
     cache.stroked(built.curves);
-    let content = match built.drawing {
-        Drawing::Shapes(shapes) => Content::Shapes(shapes),
-        Drawing::Image { rect, image } => Content::Pixels {
+    let (content, outline) = match built.drawing {
+        Drawing::Shapes(shapes) => (Content::Shapes(shapes), OnceLock::new()),
+        Drawing::Image {
             rect,
-            texture: ctx.load_texture("plot curves", image, egui::TextureOptions::NEAREST),
-        },
+            image,
+            outline,
+        } => (
+            Content::Pixels {
+                rect,
+                texture: ctx.load_texture("plot curves", image, egui::TextureOptions::NEAREST),
+            },
+            OnceLock::from(Arc::new(outline)),
+        ),
     };
     Picture {
         key,
@@ -976,6 +1088,7 @@ fn take(
         unread: built.unread.map(Into::into),
         geometry,
         content,
+        outline,
     }
 }
 
@@ -1088,7 +1201,7 @@ fn build_off_frame(mut job: Job, cancel: &AtomicBool) -> Option<Built> {
     Some(Built {
         drawing: match built.drawing {
             Drawn::Shapes(shapes) => Drawing::Shapes(shapes),
-            Drawn::Pixels(canvas) => Drawing::of(&canvas),
+            Drawn::Pixels(canvas) => Drawing::of(&canvas, &job.geometry),
         },
         complete: built.complete,
         unread: built.unread,

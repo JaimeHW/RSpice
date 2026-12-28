@@ -517,3 +517,207 @@ fn a_picture_of_more_curves_than_a_frame_strokes_is_made_off_it() {
     );
     assert_eq!(made.get(), 0, "no frame made a curve");
 }
+
+/// Where a frame set the words `label` of a marker's tag.
+fn words_at(shapes: &[egui::epaint::ClippedShape], label: &str) -> Option<Pos2> {
+    let mut at = None;
+    for clipped in shapes {
+        visit(&clipped.shape, &mut |shape| {
+            if let Shape::Text(text) = shape
+                && text.galley.text() == label
+            {
+                at = Some(text.pos);
+            }
+        });
+    }
+    at
+}
+
+/// A plot over 0..10 by -1.5..1.5 with one marker, and what a frame of it
+/// painted.
+fn tagged_frame<'a>(
+    ctx: &egui::Context,
+    cache: &mut DecimationCache,
+    marker: (f64, f64),
+    curves: impl FnOnce(&mut PlotSpec<'a>),
+) -> Vec<egui::epaint::ClippedShape> {
+    cache.ensure_version(1);
+    let mut spec = PlotSpec::new(
+        Axis::linear(0.0, 10.0, "s"),
+        XScale::Linear,
+        Axis::linear(-1.5, 1.5, "V"),
+    );
+    spec.markers
+        .push(crate::plot::Marker::point(marker.0, marker.1, COLOR, "M1"));
+    curves(&mut spec);
+    ctx.run_headless(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 400.0))),
+            ..Default::default()
+        },
+        |ui| {
+            super::super::render::show(ui, &spec, cache, None, None);
+        },
+    )
+    .shapes
+}
+
+/// A marker's tag keeps clear of a stored curve without a frame that shows
+/// the picture it holds making a curve or reading a sample.
+#[test]
+fn a_held_frame_sets_a_tag_without_reading_a_sample() {
+    struct Counted {
+        values: Vec<f64>,
+        reads: AtomicUsize,
+    }
+    impl rspice_results::waveform::ColumnSource for Counted {
+        fn name(&self) -> &str {
+            "V(out)"
+        }
+        fn store(&self) -> String {
+            "run.rsr".to_owned()
+        }
+        fn rows(&self) -> u64 {
+            self.values.len() as u64
+        }
+        fn read(&self, first: u64, out: &mut [f64]) -> Result<(), String> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            out.copy_from_slice(&self.values[first as usize..][..out.len()]);
+            Ok(())
+        }
+    }
+    let (mut x, y) = sine(50_000);
+    x.reverse();
+    let shape = SweepShape::of(&x);
+    let sources = [x, y].map(|values| {
+        Arc::new(Counted {
+            values,
+            reads: AtomicUsize::new(0),
+        })
+    });
+    let stored = sources.each_ref().map(|source| {
+        WaveformValues::stored(
+            Arc::clone(source) as Arc<dyn rspice_results::waveform::ColumnSource>,
+            rspice_results::waveform::StoredWindow {
+                first: 0,
+                rows: 50_000,
+                lead: rspice_results::waveform::WindowLead::None,
+            },
+        )
+        .expect("the window fits the column")
+    });
+    let made = std::cell::Cell::new(0);
+    let (ctx, mut cache) = (context(), DecimationCache::default());
+    let mut one_frame = || {
+        let shapes = tagged_frame(&ctx, &mut cache, (5.0, 0.0), |spec| {
+            spec.curves = Some(Curves {
+                key: 7,
+                count: 1,
+                make: Box::new(|| {
+                    made.set(made.get() + 1);
+                    vec![
+                        Trace::stored(&stored[0], &stored[1], COLOR)
+                            .cache_key(rspice_results::result_presentation::ResultPart::fixture(1))
+                            .shape(&shape),
+                    ]
+                }),
+                off_frame: None,
+            });
+        });
+        assert!(words_at(&shapes, "M1").is_some(), "the marker is tagged");
+        shapes
+    };
+    let started = std::time::Instant::now();
+    while says_updating(&one_frame()) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the picture never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let read = || {
+        sources
+            .iter()
+            .map(|source| source.reads.load(Ordering::Relaxed))
+            .sum::<usize>()
+    };
+    let before = (made.get(), read());
+    assert!(before.1 > 0, "the picture was read from the store");
+    for _ in 0..3 {
+        one_frame();
+    }
+    assert_eq!((made.get(), read()), before);
+}
+
+/// A tag moves off a curve that runs through it, and then stays where it
+/// went until a curve runs through that place too.
+#[test]
+fn a_tag_keeps_its_place_while_it_is_clear() {
+    let level = |y: f64| ([0.0, 10.0], [y, y]);
+    let (ctx, mut cache) = (context(), DecimationCache::default());
+    let mut words = |key: u64, (x, y): ([f64; 2], [f64; 2])| {
+        let shapes = tagged_frame(&ctx, &mut cache, (5.0, 0.0), |spec| {
+            spec.traces.push(
+                Trace::new(x.to_vec().leak(), y.to_vec().leak(), COLOR).cache_key(
+                    rspice_results::result_presentation::ResultPart::fixture(key),
+                ),
+            );
+        });
+        words_at(&shapes, "M1").expect("the marker is tagged")
+    };
+    let usual = words(1, level(-1.0));
+    // The tag stands about a tenth of the plot over its point.
+    let moved = words(2, level(0.12));
+    assert_ne!(moved, usual, "a curve ran through the tag");
+    assert_eq!(words(1, level(-1.0)), moved, "its place is still clear");
+    assert_eq!(words(3, level(1.2)), moved);
+    let below = words(4, level(-0.12));
+    assert_ne!(below, moved, "a curve ran through the tag's new place");
+}
+
+/// While a held picture is carried by a pan or a zoom, a place on it meets
+/// the curves it met before.
+#[test]
+fn a_carried_picture_keeps_what_passes_under_a_place() {
+    let held = Geometry {
+        plot_rect: Rect::from_min_size(pos2(50.0, 20.0), egui::vec2(600.0, 300.0)),
+        pixels_per_point: 1.0,
+        x: (0.0, 10.0, XScale::Linear),
+        y: (0.0, 5.0, XScale::Linear),
+        columns: 1024,
+        rows: 512,
+        background: Color32::BLACK,
+    };
+    let asked = Geometry {
+        x: (1.3, 8.1, XScale::Linear),
+        y: (0.4, 5.9, XScale::Linear),
+        ..held
+    };
+    let line = Shape::line_segment(
+        [pos2(50.0, 320.0), pos2(650.0, 20.0)],
+        Stroke::new(1.0, COLOR),
+    );
+    let outline = Arc::new(Outline::of_shapes(held.area(), &[line]));
+    let carry = held.carry(&asked).expect("both views are linear");
+    let (still, carried) = (
+        DrawnCurves {
+            outline: Arc::clone(&outline),
+            carry: None,
+        },
+        DrawnCurves {
+            outline,
+            carry: Some(carry),
+        },
+    );
+    let mut met = 0;
+    for step in 0_u8..40 {
+        let place = Rect::from_min_size(
+            pos2(51.0 + 13.0 * f32::from(step), 150.5),
+            egui::vec2(60.0, 16.0),
+        );
+        let moved = Rect::from_two_pos(carry.apply(place.min), carry.apply(place.max));
+        assert_eq!(still.pass_under(place), carried.pass_under(moved));
+        met += usize::from(still.pass_under(place));
+    }
+    assert!((1..40).contains(&met), "{met} places met the line");
+}

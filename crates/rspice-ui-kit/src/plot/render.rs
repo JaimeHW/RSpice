@@ -1,5 +1,7 @@
 //! The plot painter — turns a [`PlotSpec`] into egui shapes.
 
+use std::hash::{Hash as _, Hasher as _};
+
 use egui::{
     Align2, Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, pos2,
     vec2,
@@ -1761,17 +1763,14 @@ pub fn show(
     // What a tag keeps clear of beside the curves: the limit labels, and
     // every tag already placed.
     let mut obstacles = limit_labels;
-    // The curves a plot makes only for a new picture, made here once, and
-    // only when a tag has to keep clear of them.
-    let made = std::cell::OnceCell::new();
-    let curves = || {
-        made.get_or_init(|| {
-            spec.curves
-                .as_ref()
-                .map_or_else(Vec::new, |curves| (curves.make)())
-        })
-        .as_slice()
+    // A tag keeps the corner it stood on while that corner is clear, so it
+    // does not jump back and forth as the view moves.
+    let stood_on = if spec.markers.is_empty() {
+        Vec::new()
+    } else {
+        super::picture::tag_corners(ui.ctx(), out.response.id)
     };
+    let mut stands_on = super::picture::TagCorners::new();
     for marker in &spec.markers {
         // A marker states where something is. Off the window there is no
         // "where" to draw, and a dot pinned to the frame would claim a
@@ -1880,25 +1879,46 @@ pub fn show(
         if !limit_line {
             let (right, left) = (px + 9.0, px - tag_w - 9.0);
             let lift = tag_h + 4.0;
-            let clear =
-                |rect: Rect| !tag_collides(rect, (spec, curves()), plot_rect, &mx, &my, &obstacles);
-            if !clear(tag_rect)
-                && let Some(rect) = [0.0, lift, 2.0 * lift]
-                    .into_iter()
-                    .flat_map(|farther| {
-                        // A span's tag stays level with its bar, either side,
-                        // before it moves up or down along it.
-                        let (above, below) = if span.is_some() {
-                            (py - tag_h * 0.5 - farther, py - tag_h * 0.5 + farther)
-                        } else {
-                            (py - tag_h - 7.0 - farther, py + 9.0 + farther)
-                        };
-                        [(right, above), (left, above), (right, below), (left, below)]
-                    })
-                    .map(|(x, y)| place(x, y))
-                    .find(|rect| clear(*rect))
-            {
-                tag_rect = rect;
+            // The usual place first, then the four corners at each distance.
+            let usual = tag_rect;
+            let corner = |index: usize| {
+                let Some(index) = index.checked_sub(1) else {
+                    return usual;
+                };
+                let farther = (index / 4) as f32 * lift;
+                // A span's tag stays level with its bar, either side, before
+                // it moves up or down along it.
+                let (above, below) = if span.is_some() {
+                    (py - tag_h * 0.5 - farther, py - tag_h * 0.5 + farther)
+                } else {
+                    (py - tag_h - 7.0 - farther, py + 9.0 + farther)
+                };
+                place(
+                    if index.is_multiple_of(2) { right } else { left },
+                    if index % 4 < 2 { above } else { below },
+                )
+            };
+            let identity = {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (marker.x.to_bits(), marker.y.to_bits(), span.is_some()).hash(&mut hasher);
+                hasher.finish()
+            };
+            let kept = stood_on
+                .iter()
+                .find(|(marker, _)| *marker == identity)
+                .map(|&(_, corner)| corner);
+            let clear = |index: &usize| {
+                !tag_collides(
+                    corner(*index),
+                    spec,
+                    painted.curves.as_ref(),
+                    (&mx, &my),
+                    &obstacles,
+                )
+            };
+            if let Some(index) = kept.into_iter().chain(0..=TAG_CORNERS).find(clear) {
+                tag_rect = corner(index);
+                stands_on.push((identity, index));
             }
         }
         obstacles.push(tag_rect);
@@ -1915,6 +1935,9 @@ pub fn show(
             galley,
             marker.color,
         );
+    }
+    if stands_on != stood_on {
+        super::picture::keep_tag_corners(ui.ctx(), out.response.id, stands_on);
     }
 
     // ---- A/B cursors: a line and a lettered flag where a cursor stands in
@@ -2917,20 +2940,21 @@ fn handle_navigation(
     }
 }
 
-/// Whether a marker tag at `rect` covers a trace, a limit line, a dashed
-/// reference line or one of the limit labels at `labels`. A curve that
-/// rises in X is read only where it passes under the tag; a locus, which
-/// revisits X, is read whole. A dense trace is read at a stride, which is
-/// fine enough for a tag.
+/// The places a marker's tag tries beside its usual one: the four corners of
+/// its point, at three distances.
+const TAG_CORNERS: usize = 12;
+
+/// Whether a marker tag at `rect` covers a curve, a limit line, a dashed
+/// reference line or one of the limit labels at `labels`. The curves are the
+/// ones the plot has drawn, so no sample is read for a tag however long the
+/// curves are.
 fn tag_collides(
     rect: Rect,
-    (spec, curves): (&PlotSpec, &[Trace<'_>]),
-    plot_rect: Rect,
-    mx: &dyn Fn(f64) -> f32,
-    my: &dyn Fn(f64) -> f32,
+    spec: &PlotSpec,
+    curves: Option<&super::picture::DrawnCurves>,
+    (mx, my): (&dyn Fn(f64) -> f32, &dyn Fn(f64) -> f32),
     labels: &[Rect],
 ) -> bool {
-    const MOST_SEGMENTS: usize = 2048;
     let near = rect.expand(2.0);
     if labels.iter().any(|label| label.intersects(near)) {
         return true;
@@ -2938,112 +2962,13 @@ fn tag_collides(
     let crosses_level =
         |y: f64| y >= spec.y.min && y <= spec.y.max && near.y_range().contains(my(y));
     let (x_low, x_high) = (spec.x.min.min(spec.x.max), spec.x.min.max(spec.x.max));
-    if spec.limit_lines.iter().any(|line| crosses_level(line.y))
+    spec.limit_lines.iter().any(|line| crosses_level(line.y))
         || spec.ref_lines.iter().any(|line| crosses_level(line.y))
         || spec
             .x_ref_lines
             .iter()
             .any(|&x| x >= x_low && x <= x_high && near.x_range().contains(mx(x)))
-    {
-        return true;
-    }
-    let data_x = |screen: f32| {
-        let at = f64::from((screen - plot_rect.left()) / plot_rect.width());
-        spec.x_scale.denormalize(at, spec.x.min, spec.x.max)
-    };
-    let (from, to) = (data_x(near.left()), data_x(near.right()));
-    // The samples read, first to last at a stride: every one of a short
-    // run, at most `MOST_SEGMENTS` of a long one, and always the last.
-    let read = |first: usize, last: usize| -> Vec<usize> {
-        let stride = ((last - first) / MOST_SEGMENTS).max(1);
-        let mut indices: Vec<usize> = (first..last).step_by(stride).collect();
-        if indices.last() != Some(&(last - 1)) {
-            indices.push(last - 1);
-        }
-        indices
-    };
-    let meets = |points: &mut dyn Iterator<Item = (f64, f64)>| {
-        let mut previous: Option<Pos2> = None;
-        for (x, y) in points {
-            if !(x.is_finite() && y.is_finite()) {
-                previous = None;
-                continue;
-            }
-            let point = pos2(mx(x), my(y));
-            if let Some(start) = previous
-                && segment_meets_rect(start, point, near)
-            {
-                return true;
-            }
-            previous = Some(point);
-        }
-        false
-    };
-    spec.traces.iter().chain(curves).any(|trace| {
-        // A curve a results store keeps is read from the store, only the
-        // rows under the tag when its axis rises.
-        if let Some(stored) = trace.stored {
-            let n = stored.x.len().min(stored.y.len());
-            let (first, last) = if trace.parametric || !stored.x.is_ascending_axis() {
-                (0, n)
-            } else {
-                (
-                    stored.x.partition_point(|v| v < from).saturating_sub(1),
-                    (stored.x.partition_point(|v| v <= to) + 1).min(n),
-                )
-            };
-            if n < 2 || last <= first + 1 {
-                return false;
-            }
-            let indices = read(first, last);
-            let (x, y) = (stored.x.gather(&indices), stored.y.gather(&indices));
-            return meets(&mut x.into_iter().zip(y));
-        }
-        let (x, y) = (trace.x, trace.y);
-        let n = x.len().min(y.len());
-        if n < 2 {
-            return false;
-        }
-        let rises = matches!(
-            x[0].partial_cmp(&x[n - 1]),
-            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-        );
-        let (first, last) = if trace.parametric || !rises {
-            (0, n)
-        } else {
-            (
-                x[..n].partition_point(|v| *v < from).saturating_sub(1),
-                (x[..n].partition_point(|v| *v <= to) + 1).min(n),
-            )
-        };
-        if last <= first + 1 {
-            return false;
-        }
-        meets(&mut read(first, last).into_iter().map(|i| (x[i], y[i])))
-    })
-}
-
-/// Whether the segment from `a` to `b` passes through `rect`.
-fn segment_meets_rect(a: Pos2, b: Pos2, rect: Rect) -> bool {
-    let (left, right) = (a.x.min(b.x), a.x.max(b.x));
-    if right < rect.left() || left > rect.right() {
-        return false;
-    }
-    // The segment's height over the part of it inside the rect's columns.
-    let at = |x: f32| {
-        if (b.x - a.x).abs() < f32::EPSILON {
-            a.y
-        } else {
-            a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)
-        }
-    };
-    let (x0, x1) = (left.max(rect.left()), right.min(rect.right()));
-    let (y0, y1) = if (b.x - a.x).abs() < f32::EPSILON {
-        (a.y.min(b.y), a.y.max(b.y))
-    } else {
-        (at(x0).min(at(x1)), at(x0).max(at(x1)))
-    };
-    y1 >= rect.top() && y0 <= rect.bottom()
+        || curves.is_some_and(|curves| curves.pass_under(near))
 }
 
 /// The floating hover readout: elevated box, mono rows, k dim / v bright.
