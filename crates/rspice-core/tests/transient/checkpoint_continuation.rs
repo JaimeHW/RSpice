@@ -525,3 +525,42 @@ fn a_checkpoint_at_a_source_corner_allows_only_one_ulp_of_roundoff() {
     );
     assert!(!sink.x().is_empty() && sink.x().iter().all(|&time| time <= stop));
 }
+
+#[test]
+fn resume_requires_the_same_shunt_charge_and_solver_controls() {
+    let deck =
+        Netlist::parse("shunt charge\nV1 in 0 PWL(0 0 1n 1 4u 1)\nR1 in out 1k\n.end\n").unwrap();
+    let base = rspice_core::SimulationConfig {
+        cshunt: Some(1e-9),
+        ..Default::default()
+    };
+    let (_, end) = Engine::new(base.clone())
+        .run_tran_checkpointed_with_abort(&deck, 1e-6, 1e-8, &NoAbort)
+        .unwrap();
+    let image = end.into_checkpoint().unwrap();
+    let resume = |config| {
+        Engine::new(config).run_tran_resume_with_abort(&deck, &image, 2e-6, 1e-8, &NoAbort)
+    };
+    resume(base.clone()).unwrap();
+    let changes: [fn(&mut rspice_core::SimulationConfig); 6] = [
+        |c| c.cshunt = Some(1e-8),
+        |c| c.cshunt = None,
+        |c| c.transient_max_iterations += 1,
+        |c| c.min_timestep *= 2.0,
+        |c| c.matrix_pivot_tolerance *= 0.5,
+        |c| c.bypass_config.enabled = true,
+    ];
+    for change in changes {
+        let mut config = base.clone();
+        change(&mut config);
+        let error = resume(config)
+            .err()
+            .expect("mismatched state must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("resolved simulation configuration"),
+            "{error}"
+        );
+    }
+}

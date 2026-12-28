@@ -1172,7 +1172,8 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     // v136 preserves order on target-only Newton recovery.
     // v137 separates historical T sampling from the integration policy.
     // v138 integrates excess phase as a network of two states.
-    hasher.update(b"rspice-transient-resolved-config-v138\0");
+    // v139 binds shunt charge and numerical controls omitted by earlier images.
+    hasher.update(b"rspice-transient-resolved-config-v139\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
     hash_field(&mut hasher, "gp_constants", config.gp_constants);
     hash_field(
@@ -1224,6 +1225,50 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
         config.device_voltage_limiting,
     );
     hash_field(&mut hasher, "rshunt", config.rshunt.map(f64::to_bits));
+    hash_field(&mut hasher, "cshunt", config.cshunt.map(f64::to_bits));
+    // The resumed segment can supply its own output grid and horizon.
+    // The solver and the numerical settings driving its steps must match.
+    hash_field(&mut hasher, "matrix_solver", config.matrix_solver);
+    hash_field(
+        &mut hasher,
+        "matrix_pivot_tolerance",
+        config.matrix_pivot_tolerance.to_bits(),
+    );
+    hash_field(
+        &mut hasher,
+        "matrix_absolute_pivot_tolerance",
+        config.matrix_absolute_pivot_tolerance.to_bits(),
+    );
+    hash_field(&mut hasher, "tolerance", config.tolerance.to_bits());
+    hash_field(
+        &mut hasher,
+        "transient_max_iterations",
+        config.transient_max_iterations,
+    );
+    hash_field(
+        &mut hasher,
+        "transient_enforce_device_convergence",
+        config.transient_enforce_device_convergence,
+    );
+    hash_field(&mut hasher, "min_timestep", config.min_timestep.to_bits());
+    hash_field(&mut hasher, "max_timestep", config.max_timestep.to_bits());
+    hash_field(
+        &mut hasher,
+        "transient_initial_timestep",
+        config.transient_initial_timestep.map(f64::to_bits),
+    );
+    if config.bypass_config.enabled {
+        hash_field(
+            &mut hasher,
+            "bypass_reltol",
+            config.bypass_config.reltol.to_bits(),
+        );
+        hash_field(
+            &mut hasher,
+            "bypass_abstol",
+            config.bypass_config.abstol.to_bits(),
+        );
+    }
     hash_field(
         &mut hasher,
         "transient_trtol",
