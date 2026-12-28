@@ -39,7 +39,7 @@ impl ReadoutPolicy {
     /// Results ▸ Cursor interpolation: the rule the waveform panes read by.
     #[must_use]
     pub fn cursor_sample(self, x: &[f64], y: &[f64], xq: f64) -> f64 {
-        rspice_ui_kit::plot::sample::sample_at_with(
+        rspice_ui_kit::plot::sample::reading_at(
             x,
             y,
             xq,

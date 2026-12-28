@@ -599,7 +599,7 @@ impl Stored {
             rows.insert(0, lead);
         }
         let (x, y): (Vec<f64>, Vec<f64>) = rows.into_iter().unzip();
-        Some(crate::sampling::sample_at_with(&x, &y, at, interpolation))
+        Some(crate::sampling::reading_at(&x, &y, at, interpolation))
     }
 }
 
@@ -1062,7 +1062,7 @@ impl WaveformValues {
         })
     }
 
-    /// The value at `at` by `interpolation`, as [`crate::sampling::sample_at_with`] reads it
+    /// The value at `at` by `interpolation`, as [`crate::sampling::reading_at`] reads it
     /// from the whole series, from the few rows around `at` alone, `x` being their run's axis
     /// over the same rows. `None` when these samples are not such a window. A window that cannot
     /// be read reads NaN.

@@ -548,7 +548,9 @@ impl StripModel {
     /// What `trace` of this strip reads at `x` by `interpolation`: the point
     /// of its drawn line there. The line runs straight between samples on
     /// screen, so on a log X axis a reading between two samples is linear in
-    /// the logarithm of X, as the line is, and not in X.
+    /// the logarithm of X, as the line is, and not in X. The legend, the
+    /// trace list, the tables, the markers and the hover readout all read
+    /// here, so one curve has one value at one place.
     pub fn trace_value(
         &self,
         trace: &StripTrace,
@@ -1478,7 +1480,11 @@ fn log_x_reading(trace: &StripTrace, x: f64) -> Option<f64> {
         return None;
     }
     let t = (x / x0).ln() / (x1 / x0).ln();
-    Some(y0 + t * (y1 - y0))
+    let level = y0.abs().max(y1.abs());
+    Some(rspice_results::sampling::clear_of_rounding(
+        y0 + t * (y1 - y0),
+        level,
+    ))
 }
 
 /// `trace`'s value at `x` by `interpolation`, as a cursor reads it. A trace whose samples a

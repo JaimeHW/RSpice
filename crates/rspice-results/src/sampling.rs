@@ -237,6 +237,44 @@ fn close_run(
     true
 }
 
+/// The part of a quantity below which nothing is left but the arithmetic
+/// that worked it out: well above the rounding of a double, and far below any
+/// difference a simulation resolves.
+pub const ROUNDING: f64 = 1.0e-12;
+
+/// `value`, or 0 where it is no more than the rounding of a quantity as large
+/// as `level`: the average of a sine over whole cycles is 0, not attovolts.
+#[must_use]
+pub fn clear_of_rounding(value: f64, level: f64) -> f64 {
+    if level.is_finite() && value.abs() < level.abs() * ROUNDING {
+        0.0
+    } else {
+        value
+    }
+}
+
+/// `value`, what the monotone series `(x, y)` reads at `xq`, cleared of the
+/// rounding of the two samples `xq` lies between. The zero crossing of a 1 V
+/// sine reads 0 V, not the 122.5 aV its arithmetic comes to; a sleep current
+/// of 500 nA reads 500 nA however large the peaks elsewhere in the record.
+fn clear_of_neighbours(x: &[f64], y: &[f64], xq: f64, value: f64) -> f64 {
+    let n = x.len().min(y.len());
+    if n < 2 {
+        return value;
+    }
+    let view = LogicalView::new(x, y, x[n - 1] < x[0]);
+    let after = view.below(xq).clamp(1, n - 1);
+    let level = view.y(after - 1).abs().max(view.y(after).abs());
+    clear_of_rounding(value, level)
+}
+
+/// What a cursor at `xq` reads off a monotone series: [`sample_at_with`],
+/// cleared of the rounding of the samples around it.
+#[must_use]
+pub fn reading_at(x: &[f64], y: &[f64], xq: f64, interpolation: SampleInterpolation) -> f64 {
+    clear_of_neighbours(x, y, xq, sample_at_with(x, y, xq, interpolation))
+}
+
 /// One branch's answer at a queried X.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BranchSample {
@@ -283,14 +321,14 @@ pub fn sample_branches_into(
         out.push(BranchSample {
             run: index,
             orientation: run.orientation,
-            value: sample_at_with(&x[run.start..end], &y[run.start..end], xq, interpolation),
+            value: reading_at(&x[run.start..end], &y[run.start..end], xq, interpolation),
         });
     }
 }
 
 /// One value for `xq`, whatever the shape.
 ///
-/// A monotone sweep answers exactly as [`sample_at_with`] does, endpoint
+/// A monotone sweep answers exactly as [`reading_at`] does, endpoint
 /// clamping included, except at an instant where it jumps: there it reads
 /// the value after the jump ([`value_after_jump`]). A multi-branch series
 /// answers with its first covering branch, which is presentation-lossy by
@@ -306,7 +344,7 @@ pub fn sample_at_with_shape(
 ) -> f64 {
     match shape.class {
         SweepClass::Empty | SweepClass::Ascending | SweepClass::Descending => {
-            value_after_jump(x, y, xq).unwrap_or_else(|| sample_at_with(x, y, xq, interpolation))
+            value_after_jump(x, y, xq).unwrap_or_else(|| reading_at(x, y, xq, interpolation))
         }
         SweepClass::NonSweep => nearest_sample(x, y, xq),
         SweepClass::MultiBranch => {
@@ -325,7 +363,7 @@ pub fn sample_at_with_shape(
                 if xq >= lo && xq <= hi {
                     let (x, y) = (&x[run.start..end], &y[run.start..end]);
                     return value_after_jump(x, y, xq)
-                        .unwrap_or_else(|| sample_at_with(x, y, xq, interpolation));
+                        .unwrap_or_else(|| reading_at(x, y, xq, interpolation));
                 }
             }
             nearest_sample(x, y, xq)

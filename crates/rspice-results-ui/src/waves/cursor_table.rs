@@ -17,8 +17,8 @@
 use super::cursor_values::{marker_x, slope_text, x_delta, x_reciprocal};
 use super::dock::{MarkerActions, MarkerMove, ReadoutInput, marker_color, visible_markers};
 use super::readout::{
-    READOUT_ABSENT, ReadingLayout, TableRow, reading_resolution, readout_branch_note,
-    readout_traces, settled, trace_table_rows,
+    READOUT_ABSENT, ReadingLayout, TableRow, flat_resolution, reading_difference,
+    readout_branch_note, readout_traces, trace_table_rows,
 };
 use super::{StripModel, StripTrace, anchor_key};
 use crate::session::{HorizontalCursors, MarkerSelector, ReadingColumnId, ResultViewerState};
@@ -423,7 +423,7 @@ fn point_row(
     let models = source.models;
     let digits = usize::from(source.presentation.displayed_significant_digits().get());
     let interpolation = super::cursor_interpolation(source.presentation.cursor_interpolation());
-    // Each point's model, trace, settled reading and the trace's resolution.
+    // Each point's model, trace, reading and the trace's resolution.
     let points: Vec<Option<(&StripModel, &StripTrace, f64, f64)>> = columns
         .iter()
         .zip(layout.positions)
@@ -444,8 +444,8 @@ fn point_row(
                 |_| {},
             )
             .range()
-            .map_or(0.0, |extent| reading_resolution(extent, digits));
-            let value = settled(model.trace_value(trace, x, interpolation), resolution);
+            .map_or(0.0, |extent| flat_resolution(extent, digits));
+            let value = model.trace_value(trace, x, interpolation);
             Some((model, trace, value, resolution))
         })
         .collect();
@@ -470,7 +470,7 @@ fn point_row(
                 Some((
                     from.0,
                     from.1,
-                    settled(to.2 - from.2, resolution),
+                    reading_difference(from.2, to.2, resolution),
                     resolution,
                 ))
             }

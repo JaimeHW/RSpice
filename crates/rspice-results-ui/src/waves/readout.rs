@@ -11,7 +11,7 @@ use egui::Ui;
 use rspice_results::waveform::{SharedWaveformValues, WaveformValues};
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::sample::{
-    SweepClass, SweepShape, XOrientation, nearest_sample, sample_branches_into,
+    SweepClass, SweepShape, XOrientation, clear_of_rounding, nearest_sample, sample_branches_into,
 };
 use rspice_ui_kit::plot::{CursorPair, SampleInterpolation, XScale};
 use rspice_ui_kit::widgets::table::{
@@ -386,17 +386,15 @@ impl Measurements {
             return absent();
         };
         let digits = wording.significant_digits;
-        // A reading finer than the trace resolves reads 0, as its cursor
-        // readings do: a sine's average over whole cycles is 0, not the
-        // floating point's attovolts. Its period is read from its X, and is
-        // not settled.
-        let resolution = measured
+        // A sine's average over whole cycles is 0, not the attovolts its
+        // arithmetic leaves. A period is read from X, and stands as it is.
+        let level = measured
             .extent
-            .map_or(0.0, |extent| reading_resolution(extent, digits));
+            .map_or(0.0, |(low, high)| low.abs().max(high.abs()));
         let fmt = |value| {
             model.format_trace_value(
                 trace,
-                settled(value, resolution),
+                clear_of_rounding(value, level),
                 digits,
                 wording.quantity_policy,
             )
@@ -854,27 +852,32 @@ pub struct TableRow {
     pub cells: Vec<String>,
 }
 
-/// The finest reading a trace reaching from `low` to `high` states at
-/// `significant_digits`: its span times the printed significance. A flat
-/// trace is resolved against its level instead, so that the rounding noise
-/// between two equal readings of it is not a difference.
+/// What a difference between two readings of a trace reaching from `low` to
+/// `high` must exceed to be one, at `significant_digits`. A trace flat to the
+/// digits printed is resolved against its level, so that the noise between
+/// two equal readings of it is not a difference; one that moves states every
+/// difference.
 #[must_use]
-pub fn reading_resolution((low, high): (f64, f64), significant_digits: usize) -> f64 {
+pub fn flat_resolution((low, high): (f64, f64), significant_digits: usize) -> f64 {
     let significance = 10f64.powi(-i32::try_from(significant_digits).unwrap_or(i32::MAX));
     let level = low.abs().max(high.abs());
-    let scale = (high - low).abs().max(level * significance);
-    if scale.is_finite() {
-        scale * significance
+    if level.is_finite() && (high - low).abs() <= level * significance {
+        level * significance * significance
     } else {
         0.0
     }
 }
 
-/// `value`, or 0 when it is finer than `resolution`: what is left of a zero
-/// crossing, or of two equal readings, after the floating point.
+/// How far `to` lies from `from`, or 0 where that is less than `resolution`
+/// ([`flat_resolution`]) or no more than the rounding of the two.
 #[must_use]
-pub fn settled(value: f64, resolution: f64) -> f64 {
-    if value.abs() < resolution { 0.0 } else { value }
+pub fn reading_difference(from: f64, to: f64, resolution: f64) -> f64 {
+    let difference = clear_of_rounding(to - from, from.abs().max(to.abs()));
+    if difference.abs() < resolution {
+        0.0
+    } else {
+        difference
+    }
 }
 
 /// The suffix that says which run a row's numbers came from.
@@ -903,8 +906,8 @@ fn run_ordinal(model: &StripModel, trace: &StripTrace) -> usize {
 }
 
 /// Every row a trace puts on a cursor table laid out as `layout`: one, or
-/// one per branch of a sweep that turns around. Each reading, difference
-/// and slope is settled against the trace's resolution over `extent`.
+/// one per branch of a sweep that turns around. Each difference and slope is
+/// of what the trace resolves over `extent`.
 pub fn trace_table_rows(
     model: &StripModel,
     trace: &StripTrace,
@@ -917,7 +920,7 @@ pub fn trace_table_rows(
     display_name: DisplayName<'_>,
 ) -> Vec<TableRow> {
     let significant_digits = usize::from(presentation.displayed_significant_digits().get());
-    let resolution = extent.map_or(0.0, |extent| reading_resolution(extent, significant_digits));
+    let resolution = extent.map_or(0.0, |extent| flat_resolution(extent, significant_digits));
     let interpolation = cursor_interpolation(presentation.cursor_interpolation());
     let shape = trace.shape.as_ref();
     let branches = shape.branch_count();
@@ -999,23 +1002,19 @@ pub fn trace_table_rows(
             let values: Vec<Option<f64>> = layout
                 .positions
                 .iter()
-                .map(|cursor| {
-                    cursor
-                        .and_then(|x| sample(x, branch))
-                        .map(|value| settled(value, resolution))
-                })
+                .map(|cursor| cursor.and_then(|x| sample(x, branch)))
                 .collect();
             let mut cells: Vec<String> = values
                 .iter()
                 .map(|value| value.map_or_else(absent, &format))
                 .collect();
             let base = values.get(layout.base).copied().flatten();
-            // A slope is taken from the settled difference, so two equal
+            // A slope is taken from the difference stated, so two equal
             // readings have none rather than one in fV/s.
             let mut first_difference = None;
             for (order, &column) in layout.deltas.iter().enumerate() {
                 let difference = match (base, values.get(column).copied().flatten()) {
-                    (Some(base), Some(value)) => Some(settled(value - base, resolution)),
+                    (Some(base), Some(value)) => Some(reading_difference(base, value, resolution)),
                     _ => None,
                 };
                 if order == 0 {

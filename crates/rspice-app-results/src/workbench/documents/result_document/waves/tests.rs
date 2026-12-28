@@ -282,11 +282,13 @@ fn a_readout_and_a_table_cell_spell_a_value_alike() {
     );
 }
 
-/// A reading finer than its trace resolves reads 0: a 1 V sine at its
-/// zero crossing read "122.4647 aV", and two equal 354 µA readings a
-/// difference of "1.246832 aA" with a slope in fA/s.
+/// A reading is what the simulator returned, cleared of the arithmetic
+/// only: a 1 V sine reads 0 V at its zero crossing, not "122.4647 aV", and
+/// two equal 354 µA readings differ by nothing, while a supply that peaks at
+/// 10 mA reads its 500 nA sleep current, and what that changes by, at a
+/// cursor, in the legend and as a measurement.
 #[test]
-fn a_reading_finer_than_its_trace_resolves_reads_zero() {
+fn a_reading_is_cleared_of_the_arithmetic_and_of_nothing_a_run_states() {
     use rspice_app_state::workbench::preferences::ScalarPreference;
     let mut state = ResultsTestHost::default();
     let time: Vec<f64> = (0..=8).map(|index| f64::from(index) * 0.125e-3).collect();
@@ -300,10 +302,15 @@ fn a_reading_finer_than_its_trace_resolves_reads_zero() {
         .enumerate()
         .map(|(index, _)| 354.0e-6 + if index % 2 == 0 { 0.0 } else { 1.25e-18 })
         .collect();
+    // Peaks of 10 mA, then asleep at half a microampere.
+    let asleep = vec![
+        10.0e-3, 9.0e-3, 10.0e-3, 500.0e-9, 500.0e-9, 510.0e-9, 510.0e-9, 520.0e-9, 520.0e-9,
+    ];
     state.model.simulation.start_run().add_analysis(
         AnalysisResult::new(1, AnalysisType::Transient, "Tran").with_waveforms(vec![
             RetainedTrace::new("V(out)", time.clone(), sine, "#fff"),
-            RetainedTrace::new("I(VDD)", time, current, "#fff"),
+            RetainedTrace::new("I(VDD)", time.clone(), current, "#fff"),
+            RetainedTrace::new("I(VBAT)", time, asleep, "#fff"),
         ]),
     );
     state
@@ -336,25 +343,38 @@ fn a_reading_finer_than_its_trace_resolves_reads_zero() {
         &rspice_results_ui::waves::as_returned,
         &extent,
     );
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].a, "0 V", "the zero crossing reads zero");
     assert_eq!(rows[1].a, "354.0 µA");
     assert_eq!(rows[1].b, "354.0 µA");
     assert_eq!(rows[1].delta, "0 A", "equal readings differ by nothing");
     assert_eq!(rows[1].slope, "0 A/s", "and have no slope");
 
-    // Without the trace's extent the floating point shows through.
-    let raw = readout_rows(
-        &models[0],
-        CursorPair {
-            a: Some(0.5e-3),
-            b: Some(0.625e-3),
-        },
-        presentation.readout(),
+    assert_eq!(rows[2].a, "500.0 nA");
+    assert_eq!(rows[2].b, "510.0 nA");
+    assert_eq!(rows[2].delta, "10.00 nA");
+    assert_eq!(rows[2].slope, "80.00 µA/s");
+
+    let linear = rspice_ui_kit::plot::SampleInterpolation::Linear;
+    let model = &models[0];
+    let legend = |trace: usize| {
+        let trace = &model.traces[trace];
+        let value = model.trace_value(trace, 0.5e-3, linear);
+        model.format_trace_value(trace, value, 4, quantity_policy)
+    };
+    assert_eq!(legend(0), rows[0].a);
+    assert_eq!(legend(2), rows[2].a);
+
+    let measured = readout::measurement_values(
+        &mut state.results.results.session.derived,
+        model,
+        None,
+        4,
         quantity_policy,
         &rspice_results_ui::waves::as_returned,
     );
-    assert_ne!(raw[0].a, "0 V");
+    let least = measured.iter().find(|row| row.label == "I(VBAT) min");
+    assert_eq!(least.expect("its least value").value, "500.0 nA");
 }
 
 #[test]
