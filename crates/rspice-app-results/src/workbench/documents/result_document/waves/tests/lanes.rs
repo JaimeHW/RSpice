@@ -213,6 +213,38 @@ pub(super) fn cursor_lines(lines: &[Vertical], color: egui::Color32) -> Vec<Vert
     found
 }
 
+#[test]
+fn overflowing_digital_rows_leave_the_cursor_flag_in_view() {
+    let mut state = host(sar_run(), &[]);
+    let key = strip(&mut state)[0].analysis_key;
+    for name in ["SAMP", "EOC"].iter().chain(&BITS) {
+        set_event_net_plotted(&mut state.results_parts(), key, &format!("D({name})"), true);
+    }
+    place_cursors(&mut state, Some(0.6e-6), None);
+    let size = egui::vec2(680., 160.);
+    let ctx = theme_context();
+    let mut paint = || {
+        ctx.run_headless(rspice_ui_kit::raster::display_input(size, 1.0), |ui| {
+            well(ui);
+            show(ui, &mut state.results_parts());
+        })
+    };
+    let _ = paint();
+    let output = paint();
+    let color = Tokens::get(&ctx).color.canvas_cursor_a;
+    let lane = cursor_lines(&verticals(&output.shapes), color)[0];
+    assert!(
+        lane.bottom - lane.top > size.y,
+        "the digital rows must overflow"
+    );
+    let visible = output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Rect(r)
+            if r.fill == color && r.rect.x_range().contains(lane.x)
+                && r.rect.bottom() <= size.y && r.rect.top() > size.y - 60.)
+    });
+    assert!(visible, "the time box stays above the overview track");
+}
+
 /// With no analog pane below the lanes, their cursor lines must reach the
 /// time boxes directly. Check the painted rows across the shared edge.
 #[test]

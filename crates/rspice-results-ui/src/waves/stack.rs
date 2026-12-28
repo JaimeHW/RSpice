@@ -283,7 +283,7 @@ fn gutter_columns(ui: &Ui, host: &impl StackHost, model: &StripModel) -> (f32, f
         .layout_no_wrap(
             "0".to_owned(),
             rspice_ui_kit::theme::mono(
-                rspice_ui_kit::tokens::FS_MICRO,
+                rspice_ui_kit::tokens::FS_1,
                 rspice_ui_kit::theme::FontWeight::Regular,
             ),
             egui::Color32::WHITE,
@@ -1068,7 +1068,14 @@ pub fn show(
                 // Its logic lanes and event markers stand above its strips
                 // and take their height first.
                 let strips = model.unit_panes().len() as f32;
-                let lanes = host.event_lane_height(model) + host.event_marker_height(model);
+                // A digital-only strip already scrolls its own rows. Giving the
+                // outer scroll area their full height scrolls its ruler away.
+                let lanes = host.event_marker_height(model)
+                    + if strips > 0.0 {
+                        host.event_lane_height(model)
+                    } else {
+                        0.0
+                    };
                 BLOCK_MIN_HEIGHT.max(strips.mul_add(STRIP_MIN_HEIGHT, STRIP_BLOCK_CHROME + lanes))
             };
             share.max(needed)

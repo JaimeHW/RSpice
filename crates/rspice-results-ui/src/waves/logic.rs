@@ -359,7 +359,8 @@ fn paint_gutter(
 /// does not move the time axis.
 pub fn name_column_fit(ui: &Ui, specs: &[super::lanes::LaneSpec]) -> f32 {
     use super::lanes::LaneSpec;
-    let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
+    // Reserve the larger row font so switching height cannot truncate a name.
+    let font = theme::mono(tokens::FS_1, FontWeight::Regular);
     let width = |name: &str| {
         ui.painter()
             .layout_no_wrap(name.to_owned(), font.clone(), Color32::WHITE)
