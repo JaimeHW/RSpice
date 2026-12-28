@@ -1066,8 +1066,29 @@ fn paint_table(
         .show(ui, |row| rows[row].clone());
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
 
-    // A reading's X opens for entry; Enter moves it there.
-    if let Some((0, column)) = response.edit
+    // Enter, or a click elsewhere, moves a reading to the X typed for it.
+    if let Some((open, outcome)) = response.take_closed(&mut draft)
+        && outcome != EditOutcome::Cancel
+        && open.text.trim() != open.seed.trim()
+        && let Some(reading) = table.columns.get(open.column)
+    {
+        let unit = &source.models[reading.model].x_unit;
+        match parse_typed_x(&open.text, unit) {
+            Some(x) => move_column(state, source, reading, x, requests),
+            // An entry that does not read stays open to be put right.
+            None => {
+                draft = Some(XDraft {
+                    focus: true,
+                    ..open
+                });
+            }
+        }
+    }
+    // A reading's X opens for entry, unless one that does not read is still
+    // open.
+    let unread = response.edited.is_some() && draft.is_some();
+    if !unread
+        && let Some((0, column)) = response.edit
         && let Some(reading) = column
             .checked_sub(LEAD_COLUMNS)
             .and_then(|column| table.columns.get(column))
@@ -1081,28 +1102,6 @@ fn paint_table(
             seed,
             focus: true,
         });
-    }
-    match response.edited {
-        Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit | EditOutcome::Left) => {
-            if let Some(open) = draft.take()
-                && open.text.trim() != open.seed.trim()
-                && let Some(reading) = table.columns.get(open.column)
-            {
-                let unit = &source.models[reading.model].x_unit;
-                match parse_typed_x(&open.text, unit) {
-                    Some(x) => move_column(state, source, reading, x, requests),
-                    // An entry that does not read stays open to be put right.
-                    None => {
-                        draft = Some(XDraft {
-                            focus: true,
-                            ..open
-                        });
-                    }
-                }
-            }
-        }
-        None => {}
     }
     ui.data_mut(|data| match draft {
         Some(draft) => {

@@ -425,6 +425,49 @@ fn a_clicked_cell_shows_no_box_and_the_arrows_ring_the_cursor_in_grey() {
     );
 }
 
+/// A tap on another cell closes the open one and names the next. The page
+/// takes the closed one with what was typed in it before it opens the next.
+#[test]
+fn a_tap_on_another_cell_hands_over_the_closed_one_before_the_next_opens() {
+    let ctx = context();
+    let columns = named_columns();
+    let mut state = TableState::default();
+    let mut open = Some((1, String::from("typed")));
+    let mut focus = true;
+    let mut draw = |open: &mut Option<(usize, String)>, events| {
+        let focus = std::mem::take(&mut focus);
+        frame(&ctx, WIDTH, events, |ui| {
+            DataTable::new("tap", &columns, 4)
+                .state(&mut state)
+                .editing(open.as_mut().map(|(row, text)| CellEditor {
+                    row: *row,
+                    column: 1,
+                    text,
+                    focus,
+                }))
+                .show(ui, editable_row)
+        })
+    };
+    let _ = draw(&mut open, Vec::new());
+    let (_, geometry, _) = draw(&mut open, Vec::new());
+    let value = cell(&geometry, 1);
+    let row_three = geometry.one("table.line.3").expect("row 3");
+    let at = Pos2::new(value.center().x, row_three.center().y);
+    let mut answered = Vec::new();
+    for events in [click(at), Vec::new(), Vec::new()] {
+        let (response, _, _) = draw(&mut open, events);
+        if let Some((closed, outcome)) = response.take_closed(&mut open) {
+            answered.push(format!("{} {outcome:?}", closed.1));
+        }
+        if let Some((row, _)) = response.edit {
+            answered.push(format!("row {row}"));
+            open = Some((row, String::new()));
+        }
+    }
+    assert_eq!(answered, ["typed Left", "row 3"]);
+    assert_eq!(open, Some((3, String::new())), "the next cell stays open");
+}
+
 #[test]
 fn a_cell_closed_by_a_click_elsewhere_reports_it_was_left_and_enter_commits() {
     let ctx = context();

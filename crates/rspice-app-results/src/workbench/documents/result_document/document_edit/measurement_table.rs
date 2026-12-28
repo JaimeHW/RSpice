@@ -840,7 +840,47 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
     let layer = ui.layer_id();
     let mut asked = None;
     let mut typed = None;
-    if let Some((row, column)) = response.edit
+    if let Some((open, outcome)) = response.take_closed(&mut draft)
+        && outcome != EditOutcome::Cancel
+        && let Some(row) = page.rows.get(open.row)
+        && let (Some(id), Some((expression, _))) = (row.kept, &row.definition)
+    {
+        let text = open.text.trim().to_owned();
+        let unchanged = match open.column {
+            NAME => text == row.name,
+            EXPRESSION => text == *expression,
+            _ => true,
+        };
+        match typed_refusal(page, open.row, open.column, &text) {
+            _ if unchanged => {}
+            // Words refused before the view is asked stay in their cell with
+            // why beside it; a cell left for another place keeps them too,
+            // without taking the keyboard back.
+            Some(why) => {
+                draft = Some(CellDraft {
+                    focus: matches!(outcome, EditOutcome::Commit),
+                    refused: Some((open.text.clone(), why)),
+                    ..open
+                });
+            }
+            None => {
+                asked = match open.column {
+                    NAME => Some(Asked::Rename(id, text)),
+                    _ => Some(Asked::Expression(id, text)),
+                };
+                // Words the view refuses after Enter stay in their cell; a
+                // cell left for another place is not taken back.
+                if matches!(outcome, EditOutcome::Commit) {
+                    typed = Some(open);
+                }
+            }
+        }
+    }
+    // Words refused just now keep their cell: the next one does not open
+    // over them.
+    let refused_now = response.edited.is_some() && draft.is_some();
+    if !refused_now
+        && let Some((row, column)) = response.edit
         && let Some(held) = page.rows.get(row)
         && let Some((expression, _)) = &held.definition
     {
@@ -870,48 +910,6 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
             }
             _ => {}
         }
-    }
-    match response.edited {
-        Some(EditOutcome::Cancel) => draft = None,
-        Some(outcome @ (EditOutcome::Commit | EditOutcome::Left)) => {
-            if let Some(open) = draft.take()
-                && let Some(row) = page.rows.get(open.row)
-                && let (Some(id), Some((expression, _))) = (row.kept, &row.definition)
-            {
-                let text = open.text.trim().to_owned();
-                let unchanged = match open.column {
-                    NAME => text == row.name,
-                    EXPRESSION => text == *expression,
-                    _ => true,
-                };
-                match typed_refusal(page, open.row, open.column, &text) {
-                    _ if unchanged => {}
-                    // Words refused before the view is asked stay in their
-                    // cell with why beside it; a cell left for another place
-                    // keeps them too, without taking the keyboard back.
-                    Some(why) => {
-                        draft = Some(CellDraft {
-                            focus: matches!(outcome, EditOutcome::Commit),
-                            refused: Some((open.text.clone(), why)),
-                            ..open
-                        });
-                    }
-                    None => {
-                        asked = match open.column {
-                            NAME => Some(Asked::Rename(id, text)),
-                            _ => Some(Asked::Expression(id, text)),
-                        };
-                        // Words the view refuses after Enter stay in their
-                        // cell; a cell left for another place is not taken
-                        // back.
-                        if matches!(outcome, EditOutcome::Commit) {
-                            typed = Some(open);
-                        }
-                    }
-                }
-            }
-        }
-        None => {}
     }
     ui.data_mut(|data| match draft.clone() {
         Some(draft) => {

@@ -598,11 +598,13 @@ fn newer_model_fact(part: &PartRow) -> Option<String> {
 /// engine's default has its name in the secondary text and a faint dash
 /// for its value. Meanings and units stand a step back, defaults fainter.
 /// A subcircuit's parameters are its names and the values it gives them.
+/// The value open for entry comes with its default, which shows faint while
+/// nothing is typed.
 pub(super) fn parameter_table(
     ui: &mut Ui,
     rows: &[card::ParameterRow],
     state: &mut crate::ui::widgets::table::TableState,
-    editor: Option<crate::ui::widgets::table::CellEditor<'_>>,
+    editor: Option<(crate::ui::widgets::table::CellEditor<'_>, Option<&str>)>,
     subcircuit: bool,
 ) -> crate::ui::widgets::table::TableResponse {
     let columns = parameter_columns(subcircuit);
@@ -622,12 +624,14 @@ pub(super) fn parameter_table(
         .iter()
         .map(|row| RowKey::Text(row.name.clone()))
         .collect::<Vec<_>>();
+    let (editor, hint) = editor.unzip();
     DataTable::new("workbench.models.parameters", &columns, rows.len())
         .state(state)
         .keys(&keys)
         .groups(&groups)
         .standard_rows()
         .editing(editor)
+        .editing_hint(hint.flatten().unwrap_or_default())
         .max_height(ui.available_height())
         .show(ui, |index| {
             rows.get(index)

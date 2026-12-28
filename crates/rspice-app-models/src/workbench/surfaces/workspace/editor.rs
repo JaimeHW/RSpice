@@ -79,14 +79,26 @@ pub struct ModelEdit {
     pub(super) datasheet: DatasheetView,
     pub undo: Vec<Step>,
     pub redo: Vec<Step>,
-    /// The value being typed into the parameter table: its row and text.
-    pub editing: Option<(usize, String, bool)>,
+    /// The value being typed into the parameter table.
+    pub(super) editing: Option<OpenValue>,
     pub table: TableState,
     /// The tab the left column has open.
     tab: EditTab,
     /// How wide the Parameters table stands whole, and the revision of the
     /// text it was measured from.
     parameters_wanted: Option<(u64, f32)>,
+}
+
+/// A parameter's value open for entry. The parameter is held by its name: a
+/// value written on the card moves its row up among the ones that are set.
+#[derive(Debug, Clone)]
+pub(super) struct OpenValue {
+    parameter: String,
+    /// The value as the card wrote it when it was opened, empty where the
+    /// card leaves it out.
+    written: String,
+    typed: String,
+    focus: bool,
 }
 
 /// The model as it stood at one step of its editing.
@@ -980,45 +992,54 @@ fn text_page(
 /// The Parameters tab: the model's parameters in their table to the
 /// column's foot, a value typed into it written into the text.
 fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], subcircuit: bool) {
-    let editor = match edit.editing.as_mut() {
-        Some((row, typed, focus)) if !edit.read_only => {
-            let opened = CellEditor {
-                row: *row,
+    let named = |name: &str| rows.iter().position(|row| row.name == name);
+    let editor = edit
+        .editing
+        .as_mut()
+        .filter(|_| !edit.read_only)
+        .and_then(|open| {
+            Some(CellEditor {
+                row: named(&open.parameter)?,
                 column: 1,
-                text: typed,
-                focus: *focus,
-            };
-            *focus = false;
-            Some(opened)
+                text: &mut open.typed,
+                focus: std::mem::take(&mut open.focus),
+            })
+        });
+    let hint = editor
+        .as_ref()
+        .and_then(|open| rows[open.row].default.as_deref());
+    let response = super::detail::parameter_table(
+        ui,
+        rows,
+        &mut edit.table,
+        editor.map(|editor| (editor, hint)),
+        subcircuit,
+    );
+    if let Some((open, outcome)) = response.take_closed(&mut edit.editing)
+        && outcome != EditOutcome::Cancel
+        && open.typed.trim() != open.written.trim()
+        && let Some(row) = named(&open.parameter)
+    {
+        let text = edit.text.to_string();
+        let changed = set_parameter(&text, &rows[row], open.typed.trim());
+        if changed != text {
+            edit.replace_text(changed);
         }
-        _ => None,
-    };
-    let response = super::detail::parameter_table(ui, rows, &mut edit.table, editor, subcircuit);
+    }
     if let Some((row, 1)) = response.edit
         && !edit.read_only
         && let Some(parameter) = rows.get(row)
     {
-        let typed = parameter
-            .value
-            .clone()
-            .or_else(|| parameter.default.clone())
-            .unwrap_or_default();
-        edit.editing = Some((row, typed, true));
-    }
-    match response.edited {
-        Some(EditOutcome::Commit | EditOutcome::Left) => {
-            if let Some((row, typed, _)) = edit.editing.take()
-                && let Some(parameter) = rows.get(row)
-            {
-                let text = edit.text.to_string();
-                let changed = set_parameter(&text, parameter, typed.trim());
-                if changed != text {
-                    edit.replace_text(changed);
-                }
-            }
-        }
-        Some(EditOutcome::Cancel) => edit.editing = None,
-        None => {}
+        let written = parameter
+            .written
+            .as_ref()
+            .map_or_else(String::new, |written| written.text.clone());
+        edit.editing = Some(OpenValue {
+            parameter: parameter.name.clone(),
+            typed: written.clone(),
+            written,
+            focus: true,
+        });
     }
     if edit.editing.is_some() {
         keep_escape(ui);

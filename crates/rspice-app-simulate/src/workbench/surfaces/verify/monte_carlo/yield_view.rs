@@ -377,6 +377,18 @@ pub(in super::super) fn yield_view(
     if response.selection_changed || response.clicked.is_some() {
         asked.chosen = chosen_row(session).map(|index| rows[index]);
     }
+    asked.committed = response
+        .take_closed(&mut draft)
+        .filter(|(open, outcome)| {
+            *outcome != EditOutcome::Cancel && open.text.trim() != open.seed.trim()
+        })
+        .and_then(|(open, _)| {
+            let row = sheet
+                .rows
+                .iter()
+                .find(|row| row.measurement == open.output)?;
+            Some((open, row.comparison.clone(), row.unit.clone()))
+        });
     if let Some((index, _)) = response.edit {
         let row = &sheet.rows[rows[index].row];
         let seed = limit_text(row);
@@ -386,22 +398,6 @@ pub(in super::super) fn yield_view(
             seed,
             focus: true,
         });
-    }
-    match response.edited {
-        Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit | EditOutcome::Left) => {
-            asked.committed = draft
-                .take()
-                .filter(|open| open.text.trim() != open.seed.trim())
-                .and_then(|open| {
-                    let row = sheet
-                        .rows
-                        .iter()
-                        .find(|row| row.measurement == open.output)?;
-                    Some((open, row.comparison.clone(), row.unit.clone()))
-                });
-        }
-        None => {}
     }
     session.yield_limit_draft = draft;
     asked.selected = chosen_row(session).map(|index| rows[index]);

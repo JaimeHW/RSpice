@@ -1248,6 +1248,17 @@ pub struct ContextRequest {
     pub position: egui::Pos2,
 }
 
+impl TableResponse {
+    /// The cell that closed this frame, taken out of `open`, and how. A click
+    /// on another cell closes the one open for entry and opens the other in
+    /// one frame, so the closed cell is answered with this first, and only
+    /// then is the cell [`Self::edit`] names put in `open`.
+    pub fn take_closed<T>(&self, open: &mut Option<T>) -> Option<(T, EditOutcome)> {
+        let outcome = self.edited?;
+        Some((open.take()?, outcome))
+    }
+}
+
 /// What a table reported back this frame.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TableResponse {
