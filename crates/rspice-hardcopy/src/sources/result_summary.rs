@@ -1,883 +1,357 @@
-//! Exact hardcopy tables resolved from validated retained analysis evidence.
+//! Where the words of a sheet's printed tables fall: their title, then each
+//! table under its own title and header row, running on to as many pages as
+//! its rows need, with the header row repeated at the top of every page it
+//! runs on to. Nothing is left off and nothing is set over its neighbour.
 
-use super::*;
+use super::set_width;
+use super::{PLOT_HEIGHT_UM, PLOT_WIDTH_UM};
+use crate::sources::SemanticTable;
+use rspice_fonts::Role;
+use rspice_results::number_format::leaves_prefix_slot_blank;
+use serde::{Deserialize, Serialize};
 
-pub(crate) mod layout;
-use rspice_results::{
-    analysis_payload::AnalysisResultPayload, analysis_result::AnalysisResult,
-    family_metadata::AnalysisResultFamilyMetadata, waveform::RetainedWaveform,
-};
+/// A page of tables is the landscape page a plot prints on: it prints on the
+/// same paper, so it is laid out to fill it.
+pub(crate) const SUMMARY_PAGE_WIDTH_UM: u64 = PLOT_WIDTH_UM.unsigned_abs();
+pub(crate) const SUMMARY_PAGE_HEIGHT_UM: u64 = PLOT_HEIGHT_UM.unsigned_abs();
+pub(crate) const SUMMARY_MARGIN_UM: u64 = 12_000;
+const FOOT_UM: u64 = 8_000;
+pub(crate) const SUMMARY_TITLE_UM: u64 = 4_500;
+pub(crate) const TABLE_TITLE_UM: u64 = 3_200;
+const TABLE_TITLE_LEAD_UM: u64 = 5_000;
+/// From a table to the title of the next, which stands nearer its own.
+const TABLE_GAP_UM: u64 = 9_000;
+const HEADER_UM: u64 = 2_300;
+const CELL_UM: u64 = 2_100;
+const ROW_UM: u64 = 4_500;
+const PAD_UM: u64 = 800;
 
-/// Resolve report tables without consulting application or viewer state.
-pub fn semantic_result_summary<W: AsRef<RetainedWaveform>>(
-    viewer: ResultViewer,
-    analysis: &AnalysisResult<W>,
-) -> Result<SemanticResultSummary, HardcopySourceError> {
-    analysis
-        .validate_retained_evidence()
-        .map_err(HardcopySourceError::InvalidVisualizationSource)?;
-    let mut tables = Vec::new();
-    match viewer {
-        ResultViewer::Op => {
-            if let Some(operating_point) = &analysis.dc_op {
-                for (title, values) in [
-                    ("Node voltages", &operating_point.node_voltages),
-                    ("Branch currents", &operating_point.branch_currents),
-                    ("Device power", &operating_point.power_dissipation),
-                ] {
-                    if !values.is_empty() {
-                        tables.push(SemanticTable {
-                            title: title.to_owned(),
-                            columns: vec![
-                                "Quantity".to_owned(),
-                                "Value".to_owned(),
-                                "Unit".to_owned(),
-                            ],
-                            rows: values
-                                .iter()
-                                .map(|value| {
-                                    vec![
-                                        value.name.clone(),
-                                        exact_number(value.value),
-                                        value.unit.clone(),
-                                    ]
-                                })
-                                .collect(),
-                        });
-                    }
-                }
-            }
-            if let Some(report) = analysis.device_op.as_ref()
-                && !report.is_empty()
-            {
-                let mut rows = Vec::new();
-                for entry in &report.entries {
-                    if entry.params.is_empty() {
-                        rows.push(vec![
-                            entry.name.clone(),
-                            entry.device_kind.to_owned(),
-                            entry.region.unwrap_or_default().to_owned(),
-                            String::new(),
-                            String::new(),
-                            String::new(),
-                        ]);
-                    } else {
-                        rows.extend(entry.params.iter().map(|(name, value)| {
-                            vec![
-                                entry.name.clone(),
-                                entry.device_kind.to_owned(),
-                                entry.region.unwrap_or_default().to_owned(),
-                                (*name).to_owned(),
-                                exact_number(*value),
-                                rspice_results::operating_point::report::device_param_unit(
-                                    entry.device_kind,
-                                    name,
-                                )
-                                .to_owned(),
-                            ]
-                        }));
-                    }
-                }
-                tables.push(SemanticTable {
-                    title: "Device operating point".to_owned(),
-                    columns: vec![
-                        "Device".to_owned(),
-                        "Family".to_owned(),
-                        "Region".to_owned(),
-                        "Quantity".to_owned(),
-                        "Value".to_owned(),
-                        "Unit".to_owned(),
-                    ],
-                    rows,
-                });
-            }
-            if tables.is_empty()
-                && !matches!(
-                    analysis.result_payload.as_ref(),
-                    Some(AnalysisResultPayload::OperatingPoint { .. })
-                )
-            {
-                return Err(HardcopySourceError::MissingViewerEvidence(
-                    "operating point",
-                ));
-            }
+/// One cell of a laid row: its box across the page and its words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaidCell {
+    pub x: u64,
+    pub width: u64,
+    pub text: String,
+    /// Set against the right of its box, as the sheet sets a quantity.
+    pub right: bool,
+    /// Room kept blank after the words, as the sheet keeps a blank prefix
+    /// slot, so `1.000 V` ends its digits where `707.1 mV` does.
+    pub slot: u64,
+}
+
+/// One thing a page of tables shows, at its height down the page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum LaidSummary {
+    Title {
+        y: u64,
+        text: String,
+    },
+    TableTitle {
+        y: u64,
+        text: String,
+    },
+    Row {
+        y: u64,
+        height: u64,
+        /// The size its words set at: a table wider than the page sets
+        /// smaller rather than run its words into each other.
+        size: u64,
+        pad: u64,
+        header: bool,
+        cells: Vec<LaidCell>,
+    },
+}
+
+/// What each page shows of `tables`, laid out under `title` on as many pages
+/// as they take.
+pub(super) fn lay_out_tables(title: &str, tables: &[SemanticTable]) -> Vec<Vec<LaidSummary>> {
+    let mut flow = Flow {
+        y: SUMMARY_MARGIN_UM,
+        pages: vec![vec![LaidSummary::Title {
+            y: SUMMARY_MARGIN_UM,
+            text: title.to_owned(),
+        }]],
+    };
+    flow.y += 9_000;
+    for table in tables {
+        flow.table(table);
+    }
+    flow.pages
+}
+
+struct Flow {
+    /// Down the current page, the last of `pages`.
+    y: u64,
+    pages: Vec<Vec<LaidSummary>>,
+}
+
+impl Flow {
+    /// Set `item`, which takes `height`, on the current page.
+    fn set(&mut self, item: LaidSummary, height: u64) {
+        if let Some(page) = self.pages.last_mut() {
+            page.push(item);
         }
-        ResultViewer::NoiseContrib => {
-            let summary = analysis.noise_summary.as_ref().ok_or(
-                HardcopySourceError::MissingViewerEvidence("noise contributor summary"),
-            )?;
-            tables.push(SemanticTable {
-                title: format!(
-                    "Noise contributors · {} Hz to {} Hz",
-                    exact_number(summary.band.0),
-                    exact_number(summary.band.1)
-                ),
-                columns: vec![
-                    "Device".to_owned(),
-                    "Mechanism".to_owned(),
-                    format!("Power ({})", summary.power_unit()),
-                    "Share (%)".to_owned(),
-                ],
-                rows: summary
+        self.y += height;
+    }
+
+    /// Whether `height` more fits above the foot of this page.
+    fn fits(&self, height: u64) -> bool {
+        self.y + height <= SUMMARY_PAGE_HEIGHT_UM - FOOT_UM
+    }
+
+    fn next_page(&mut self) {
+        self.pages.push(Vec::new());
+        self.y = SUMMARY_MARGIN_UM;
+    }
+
+    fn table(&mut self, table: &SemanticTable) {
+        let columns = table.columns.len().max(1);
+        let available = SUMMARY_PAGE_WIDTH_UM - 2 * SUMMARY_MARGIN_UM;
+        let right = (0..columns)
+            .map(|column| reads_as_quantity(table, column))
+            .collect::<Vec<_>>();
+        // One prefix glyph's room after a reading that prints no prefix in a
+        // quantity column, as the sheet keeps it.
+        let slot = |column: usize, text: &str, size: u64| {
+            if right[column] && leaves_prefix_slot_blank(text) {
+                set_width(Role::Mono, "m", size)
+            } else {
+                0
+            }
+        };
+        let natural = (0..columns)
+            .map(|column| {
+                let header = table.columns.get(column).map_or(0, |heading| {
+                    set_width(Role::SansSemibold, heading, HEADER_UM)
+                });
+                let cells = table
                     .rows
                     .iter()
-                    .map(|row| {
-                        vec![
-                            row.device.clone(),
-                            row.mechanism.clone(),
-                            exact_number(row.power),
-                            exact_number(row.share_pct),
-                        ]
-                    })
-                    .collect(),
-            });
-            tables.push(SemanticTable {
-                title: "Integrated totals".to_owned(),
-                columns: vec!["Quantity".to_owned(), "Value".to_owned()],
-                rows: vec![
-                    vec![
-                        "Output referred (V rms)".to_owned(),
-                        summary
-                            .total_rms
-                            .map_or_else(|| "not retained".to_owned(), exact_number),
-                    ],
-                    vec![
-                        format!("Input referred ({})", summary.input_rms_unit()),
-                        summary
-                            .input_rms
-                            .map_or_else(|| "not retained".to_owned(), exact_number),
-                    ],
-                ],
-            });
-        }
-        // The sheet serves two families, so the print does too — and the
-        // refusal names the one that is actually missing rather than blaming
-        // the sensitivity payload for a DC mismatch result's absence.
-        ResultViewer::Contribution => match &analysis.result_payload {
-            Some(AnalysisResultPayload::Sensitivity { output, rows, .. }) => {
-                tables.push(SemanticTable {
-                    title: format!("Sensitivity of {output}"),
-                    columns: vec![
-                        "Parameter".to_owned(),
-                        "Raw".to_owned(),
-                        "Normalized".to_owned(),
-                    ],
-                    rows: rows
-                        .iter()
-                        .map(|row| {
-                            vec![
-                                row.parameter.clone(),
-                                sensitivity_number(row.raw),
-                                sensitivity_number(row.normalized),
-                            ]
-                        })
-                        .collect(),
-                });
-            }
-            // Long form, frequency then variable: a printed table of a swept
-            // study is read down the band for one variable and across it for
-            // one frequency, and only one of those orders can be the rows'.
-            // A DC study carries neither column, so it prints neither.
-            Some(AnalysisResultPayload::SensitivityStudy { evidence }) => {
-                let swept = evidence.frequency_at(0).is_some();
-                let mut columns = vec!["Parameter".to_owned()];
-                if swept {
-                    columns.push("Frequency".to_owned());
-                }
-                columns.push("Raw".to_owned());
-                columns.push("Normalized".to_owned());
-                if swept {
-                    columns.push("Phase".to_owned());
-                }
-                let mut printed = Vec::with_capacity(evidence.rows.len() * evidence.point_count());
-                for point in 0..evidence.point_count() {
-                    for row in &evidence.rows {
-                        let mut cells = vec![row.parameter.clone()];
-                        if let Some(frequency) = evidence.frequency_at(point) {
-                            cells.push(exact_number(frequency));
-                        }
-                        cells.push(sensitivity_number(row.raw[point]));
-                        cells.push(sensitivity_number(row.normalized[point]));
-                        if let Some(phase) = row.phase.get(point) {
-                            cells.push(sensitivity_number(*phase));
-                        }
-                        printed.push(cells);
-                    }
-                }
-                tables.push(SemanticTable {
-                    title: format!("Sensitivity of {}", evidence.output),
-                    columns,
-                    rows: printed,
-                });
-            }
-            Some(AnalysisResultPayload::DcMismatch { evidence }) => {
-                // The spread first, then the ranked list: a contributor table
-                // read without the total it divides says nothing.
-                tables.push(SemanticTable {
-                    title: format!("DC mismatch of {}", evidence.output),
-                    columns: vec!["Quantity".to_owned(), "Value".to_owned()],
-                    rows: vec![
-                        vec!["Nominal".to_owned(), exact_number(evidence.nominal_value)],
-                        vec!["Sigma total".to_owned(), exact_number(evidence.sigma_total)],
-                        vec![
-                            "Sigma mismatch".to_owned(),
-                            exact_number(evidence.sigma_mismatch),
-                        ],
-                        vec![
-                            "Sigma process".to_owned(),
-                            exact_number(evidence.sigma_process),
-                        ],
-                        vec![
-                            format!("{} sigma", evidence.sigma_multiplier),
-                            exact_number(evidence.quoted_sigma()),
-                        ],
-                        vec![
-                            "Retained".to_owned(),
-                            format!(
-                                "{} of {} evaluated",
-                                evidence.retained_contributors(),
-                                evidence.evaluated_contributors
-                            ),
-                        ],
-                    ],
-                });
-                let cumulative = evidence.cumulative_shares();
-                tables.push(SemanticTable {
-                    title: "Contributors".to_owned(),
-                    columns: vec![
-                        "Rank".to_owned(),
-                        "Instance".to_owned(),
-                        "Parameter".to_owned(),
-                        "Scope".to_owned(),
-                        "Contribution".to_owned(),
-                        "Share".to_owned(),
-                        "Cumulative".to_owned(),
-                    ],
-                    rows: evidence
-                        .contributors
-                        .iter()
-                        .zip(&cumulative)
-                        .enumerate()
-                        .map(|(rank, (row, running))| {
-                            vec![
-                                (rank + 1).to_string(),
-                                row.instance.clone(),
-                                row.parameter.clone(),
-                                row.scope.tag().to_owned(),
-                                exact_number(row.contribution),
-                                exact_number(row.share),
-                                exact_number(*running),
-                            ]
-                        })
-                        .collect(),
-                });
-            }
-            _ => {
-                return Err(HardcopySourceError::MissingViewerEvidence(
-                    "sensitivity or DC mismatch",
-                ));
-            }
-        },
-        ResultViewer::TransferFunction => {
-            let Some(AnalysisResultPayload::TransferFunction {
-                input_source,
-                output_expression,
-                input_quantity,
-                output_quantity,
-                normalization,
-                gain,
-                input_resistance,
-                output_resistance,
-                ..
-            }) = &analysis.result_payload
-            else {
-                return Err(HardcopySourceError::MissingViewerEvidence(
-                    "transfer function",
-                ));
-            };
-            tables.push(SemanticTable {
-                title: format!("{output_expression} / {input_source}"),
-                columns: vec!["Quantity".to_owned(), "Value".to_owned()],
-                rows: vec![
-                    vec![
-                        "Gain".to_owned(),
-                        format_optional_scalar(
-                            *gain,
-                            transfer_gain_unit(*normalization, *input_quantity, *output_quantity),
-                        ),
-                    ],
-                    vec![
-                        "Input resistance".to_owned(),
-                        format_optional_scalar(*input_resistance, "\u{3a9}"),
-                    ],
-                    vec![
-                        "Output resistance".to_owned(),
-                        format_optional_scalar(*output_resistance, "\u{3a9}"),
-                    ],
-                ],
-            });
-        }
-        // A printed page has no plane to pin a mode on: the Floquet sheet
-        // prints the spectrum its table lists.
-        ResultViewer::Floquet => {
-            let Some(payload) = analysis.result_payload.as_ref() else {
-                return Err(HardcopySourceError::MissingViewerEvidence(
-                    "typed periodic result",
-                ));
-            };
-            tables.extend(periodic_result_tables(payload).ok_or(
-                HardcopySourceError::MissingViewerEvidence("typed periodic result"),
-            )?);
-        }
-        ResultViewer::PoleZero => {
-            let Some(AnalysisResultPayload::PoleZero {
-                poles,
-                zeros,
-                pole_evidence,
-                zero_evidence,
-                gain,
-            }) = &analysis.result_payload
-            else {
-                return Err(HardcopySourceError::MissingViewerEvidence("pole-zero"));
-            };
-            let mut rows = Vec::with_capacity(poles.len() + zeros.len());
-            rows.extend(poles.iter().enumerate().map(|(index, value)| {
-                vec![
-                    format!("P{}", index + 1),
-                    exact_number(value.real),
-                    exact_number(value.imaginary),
-                ]
-            }));
-            rows.extend(zeros.iter().enumerate().map(|(index, value)| {
-                vec![
-                    format!("Z{}", index + 1),
-                    exact_number(value.real),
-                    exact_number(value.imaginary),
-                ]
-            }));
-            let gain = gain
-                .map(exact_number)
-                .unwrap_or_else(|| "unavailable".to_owned());
-            tables.push(SemanticTable {
-                title: format!("Pole-zero roots · gain {gain}"),
-                columns: vec!["Root".to_owned(), "Real".to_owned(), "Imaginary".to_owned()],
-                rows,
-            });
-            tables.push(SemanticTable {
-                title: "Root-set qualification evidence".to_owned(),
-                columns: vec![
-                    "Set".to_owned(),
-                    "Status".to_owned(),
-                    "Order".to_owned(),
-                    "Infinite".to_owned(),
-                    "Max backward error".to_owned(),
-                    "Qualification tolerance".to_owned(),
-                ],
-                rows: [("Poles", pole_evidence), ("Zeros", zero_evidence)]
-                    .into_iter()
-                    .map(|(name, evidence)| {
-                        let certificate = evidence.certificate();
-                        vec![
-                            name.to_owned(),
-                            evidence.label().to_owned(),
-                            certificate
-                                .map(|certificate| certificate.problem_order.to_string())
-                                .unwrap_or_else(|| "—".to_owned()),
-                            certificate
-                                .map(|certificate| certificate.infinite_count.to_string())
-                                .unwrap_or_else(|| "—".to_owned()),
-                            certificate
-                                .map(|certificate| exact_number(certificate.max_backward_error))
-                                .unwrap_or_else(|| "—".to_owned()),
-                            certificate
-                                .map(|certificate| {
-                                    exact_number(certificate.qualification_tolerance)
-                                })
-                                .unwrap_or_else(|| "—".to_owned()),
-                        ]
-                    })
-                    .collect(),
-            });
-        }
-        ResultViewer::Events => {
-            let Some(AnalysisResultPayload::TransientEvents {
-                digital_traces,
-                real_traces,
-                ..
-            }) = &analysis.result_payload
-            else {
-                return Err(HardcopySourceError::MissingViewerEvidence("event history"));
-            };
-            let mut rows = Vec::new();
-            for trace in digital_traces {
-                rows.extend(trace.points.iter().map(|point| {
-                    vec![
-                        exact_number(point.time_s),
-                        trace.node_name.clone(),
-                        "digital".to_owned(),
-                        point.value_code.to_string(),
-                    ]
-                }));
-            }
-            for trace in real_traces {
-                rows.extend(trace.points.iter().map(|point| {
-                    vec![
-                        exact_number(point.time_s),
-                        trace.node_name.clone(),
-                        "real".to_owned(),
-                        exact_number(point.value),
-                    ]
-                }));
-            }
-            // One merged schedule in time order, which is how the sheet reads
-            // it: a per-node listing would hide the ordering between nodes.
-            rows.sort_by(|left, right| left[0].cmp(&right[0]).then_with(|| left[1].cmp(&right[1])));
-            tables.push(SemanticTable {
-                title: format!(
-                    "Committed event history · {} nodes",
-                    digital_traces.len() + real_traces.len()
-                ),
-                columns: vec![
-                    "Time (s)".to_owned(),
-                    "Node".to_owned(),
-                    "Domain".to_owned(),
-                    "Value".to_owned(),
-                ],
-                rows,
-            });
-        }
-        ResultViewer::Optimization => {
-            let Some(AnalysisResultFamilyMetadata::Optimization {
-                best_cost,
-                best_variables,
-                best_objectives,
-                best_constraints,
-                converged,
-                ..
-            }) = &analysis.family_metadata
-            else {
-                return Err(HardcopySourceError::MissingViewerEvidence("optimization"));
-            };
-            let mut rows = vec![vec![
-                "Outcome".to_owned(),
-                if *converged {
-                    "converged".to_owned()
-                } else {
-                    "stopped without converging".to_owned()
-                },
-            ]];
-            rows.push(vec!["Best cost".to_owned(), exact_number(*best_cost)]);
-            rows.extend(
-                best_variables
-                    .iter()
-                    .map(|(name, value)| vec![name.clone(), exact_number(*value)]),
-            );
-            for (index, observation) in best_objectives.iter().enumerate() {
-                let term = &observation.objective;
-                rows.push(vec![
-                    format!(
-                        "Objective {}: {} ({:?})",
-                        index + 1,
-                        term.measurement,
-                        term.goal
-                    ),
-                    exact_number(observation.value),
-                ]);
-                rows.push(vec![
-                    format!("Objective {} configuration", index + 1),
-                    format!(
-                        "unit {}; target {}; scale {}; weight {}",
-                        if term.unit.is_empty() {
-                            "native"
-                        } else {
-                            &term.unit
-                        },
-                        term.target.map(exact_number).unwrap_or_else(|| "—".into()),
-                        exact_number(term.scale),
-                        exact_number(term.weight)
-                    ),
-                ]);
-                rows.push(vec![
-                    format!("Objective {} cost", index + 1),
-                    exact_number(observation.contribution),
-                ]);
-            }
-            for (index, observation) in best_constraints.iter().enumerate() {
-                let term = &observation.constraint;
-                rows.push(vec![format!("Constraint {}: {}", index + 1, term.measurement), format!("unit {}; {}; value {}; lower {}; upper {}; tolerance {}; scale {}; normalized violation {}",
-                    if term.unit.is_empty() { "native" } else { &term.unit },
-                    if observation.violation == 0.0 { "satisfied" } else { "violated" }, exact_number(observation.value),
-                    term.lower.map(exact_number).unwrap_or_else(|| "unbounded".into()), term.upper.map(exact_number).unwrap_or_else(|| "unbounded".into()),
-                    exact_number(term.tolerance), exact_number(term.scale), exact_number(observation.violation))]);
-            }
-            tables.push(SemanticTable {
-                title: "Optimizer outcome and best candidate".to_owned(),
-                columns: vec!["Quantity".to_owned(), "Value".to_owned()],
-                rows,
-            });
-        }
-        // Both statistical sheets print the population itself rather than a
-        // re-derivation of it: the correlation, the quartiles and the yield
-        // the reader saw are functions of these rows, and a printed page that
-        // carries the rows can be checked, while one that carries only the
-        // summary can only be believed.
-        ResultViewer::Scatter | ResultViewer::BoxViolin => {
-            let Some(AnalysisResultFamilyMetadata::MonteCarlo {
-                seed,
-                runs_requested,
-                runs_completed,
-                failures,
-                variables,
-                member_measurements,
-                ..
-            }) = &analysis.family_metadata
-            else {
-                return Err(HardcopySourceError::MissingViewerEvidence(
-                    "Monte Carlo population",
-                ));
-            };
-            tables.push(SemanticTable {
-                title: "Monte Carlo execution".to_owned(),
-                columns: vec!["Quantity".to_owned(), "Value".to_owned()],
-                rows: vec![
-                    vec!["Seed".to_owned(), format!("0x{seed:X}")],
-                    vec!["Trials requested".to_owned(), runs_requested.to_string()],
-                    vec!["Trials completed".to_owned(), runs_completed.to_string()],
-                    vec!["Trials that failed".to_owned(), failures.to_string()],
-                ],
-            });
-            if !member_measurements.is_empty() {
-                let mut names: Vec<String> = Vec::new();
-                for member in member_measurements {
-                    for evidence in &member.measurements {
-                        if !names
-                            .iter()
-                            .any(|name| name.eq_ignore_ascii_case(&evidence.name))
-                        {
-                            names.push(evidence.name.clone());
-                        }
-                    }
-                }
-                let mut columns = vec!["Trial".to_owned()];
-                columns.extend(names.iter().cloned());
-                tables.push(SemanticTable {
-                    title: "Retained trial measurements".to_owned(),
-                    columns,
-                    rows: member_measurements
-                        .iter()
-                        .map(|member| {
-                            let mut row = vec![member.member.label()];
-                            row.extend(names.iter().map(|name| {
-                                member
-                                    .evidence_for(name)
-                                    .map_or_else(String::new, |evidence| {
-                                        evidence.value.map_or_else(
-                                            || {
-                                                evidence
-                                                    .error
-                                                    .clone()
-                                                    .unwrap_or_else(|| "not measured".to_owned())
-                                            },
-                                            exact_number,
-                                        )
-                                    })
-                            }));
-                            row
-                        })
-                        .collect(),
-                });
-            }
-            if !variables.is_empty() {
-                let mut columns = vec!["Sample".to_owned()];
-                columns.extend(variables.iter().map(|variable| variable.name.clone()));
-                let depth = variables
-                    .iter()
-                    .map(|variable| variable.samples.len())
+                    .filter_map(|row| row.get(column))
+                    .map(|cell| set_width(Role::Mono, cell, CELL_UM) + slot(column, cell, CELL_UM))
                     .max()
                     .unwrap_or(0);
-                tables.push(SemanticTable {
-                    title: "Sampled variables".to_owned(),
-                    columns,
-                    rows: (0..depth)
-                        .map(|index| {
-                            let mut row = vec![index.to_string()];
-                            row.extend(variables.iter().map(|variable| {
-                                variable
-                                    .samples
-                                    .get(index)
-                                    .copied()
-                                    .map_or_else(String::new, exact_number)
-                            }));
-                            row
-                        })
-                        .collect(),
-                });
-            }
-        }
-        viewer => {
-            return Err(HardcopySourceError::UnsupportedVisualizationViewer(
-                viewer.label().to_owned(),
-            ));
-        }
-    }
-    Ok(SemanticResultSummary {
-        viewer,
-        title: analysis.label.clone(),
-        tables,
-        payload: analysis.result_payload.clone(),
-    })
-}
-
-fn periodic_result_tables(payload: &AnalysisResultPayload) -> Option<Vec<SemanticTable>> {
-    match payload {
-        AnalysisResultPayload::PssFloquet {
-            period_s,
-            fundamental_frequency_hz,
-            iterations,
-            residual_norm,
-            multipliers,
-            floquet_evidence,
-            orbit_kind,
-            trivial_multiplier_index,
-            stability_verdict,
-        } => {
-            let mut metadata = vec![
-                periodic_metadata_row("Period", exact_number(*period_s), "s"),
-                periodic_metadata_row(
-                    "Fundamental frequency",
-                    exact_number(*fundamental_frequency_hz),
-                    "Hz",
-                ),
-                periodic_metadata_row("Iterations", iterations.to_string(), "count"),
-                periodic_metadata_row("Residual norm", exact_number(*residual_norm), ""),
-                periodic_metadata_row(
-                    "Authenticated complete multiplier count",
-                    authenticated_floquet_count(multipliers.len(), floquet_evidence),
-                    "count",
-                ),
-                periodic_metadata_row(
-                    "Floquet evidence",
-                    floquet_evidence_label(floquet_evidence).to_owned(),
-                    "",
-                ),
-                periodic_metadata_row(
-                    "Orbit policy",
-                    floquet_orbit_label(*orbit_kind).to_owned(),
-                    "",
-                ),
-                periodic_metadata_row(
-                    "Trivial multiplier index",
-                    trivial_multiplier_index
-                        .map_or_else(|| "none".to_owned(), |index| index.to_string()),
-                    "zero-based",
-                ),
-                periodic_metadata_row(
-                    "Stability verdict",
-                    floquet_verdict_label(*stability_verdict).to_owned(),
-                    "",
-                ),
-            ];
-            append_floquet_certificate_rows(&mut metadata, floquet_evidence);
-            Some(vec![
-                SemanticTable {
-                    title: "PSS Floquet evidence and global metrics".to_owned(),
-                    columns: vec!["Field".to_owned(), "Value".to_owned(), "Unit".to_owned()],
-                    rows: metadata,
-                },
-                SemanticTable {
-                    title: floquet_spectrum_table_title(
-                        "PSS",
-                        multipliers.len(),
-                        floquet_evidence,
-                        "multipliers",
-                    ),
-                    columns: vec![
-                        "Mode (zero-based)".to_owned(),
-                        "Multiplier real".to_owned(),
-                        "Multiplier imaginary".to_owned(),
-                    ],
-                    rows: multipliers
-                        .iter()
-                        .enumerate()
-                        .map(|(index, multiplier)| {
-                            vec![
-                                index.to_string(),
-                                exact_number(multiplier.multiplier.real),
-                                exact_number(multiplier.multiplier.imaginary),
-                            ]
-                        })
-                        .collect(),
-                },
-            ])
-        }
-        AnalysisResultPayload::DcSweep { .. } | AnalysisResultPayload::OperatingPoint { .. } | AnalysisResultPayload::PoleZero { .. } | AnalysisResultPayload::Sensitivity { .. } | AnalysisResultPayload::SensitivityStudy { .. } | AnalysisResultPayload::DcMismatch { .. } | AnalysisResultPayload::ScalarMeasurements { .. } | AnalysisResultPayload::TransferFunction { .. } | AnalysisResultPayload::TransientEvents { .. }
-        // A recorded spectrum exports through the ordinary complex waveform
-        // path; its payload states the transform, not a table of its own.
-        | AnalysisResultPayload::FftSpectrum { .. } | AnalysisResultPayload::Qpac { .. } | AnalysisResultPayload::Qpxf { .. } | AnalysisResultPayload::Qpnoise { .. }
-            | AnalysisResultPayload::Qpss { .. } | AnalysisResultPayload::Stb { .. }
-        // A sweep over a variable exports through its waveforms; its payload
-        // states their axis, not a table of its own.
-        | AnalysisResultPayload::SweptVariable { .. }
-        // Every-source transfers export through their projected series and
-        // their typed CSV.
-        | AnalysisResultPayload::Hbxf { .. }
-        // An AC mismatch study is not a periodic analysis.
-        | AnalysisResultPayload::AcMismatch { .. } => None,
-    }
-}
-
-fn periodic_metadata_row(field: &str, value: String, unit: &str) -> Vec<String> {
-    vec![field.to_owned(), value, unit.to_owned()]
-}
-
-fn authenticated_floquet_count(
-    count: usize,
-    evidence: &rspice_results::floquet::FloquetSpectrumEvidence,
-) -> String {
-    if matches!(
-        evidence,
-        rspice_results::floquet::FloquetSpectrumEvidence::Qualified { .. }
-            | rspice_results::floquet::FloquetSpectrumEvidence::NoDynamicModes
-    ) {
-        count.to_string()
-    } else {
-        "not authenticated".to_owned()
-    }
-}
-
-fn floquet_spectrum_table_title(
-    analysis: &str,
-    count: usize,
-    evidence: &rspice_results::floquet::FloquetSpectrumEvidence,
-    noun: &str,
-) -> String {
-    if matches!(
-        evidence,
-        rspice_results::floquet::FloquetSpectrumEvidence::Qualified { .. }
-            | rspice_results::floquet::FloquetSpectrumEvidence::NoDynamicModes
-    ) {
-        format!("Complete {analysis} Floquet spectrum · {count} {noun}")
-    } else {
-        format!("Retained {analysis} Floquet data · {count} {noun} · completeness unavailable")
-    }
-}
-
-fn append_floquet_certificate_rows(
-    rows: &mut Vec<Vec<String>>,
-    evidence: &rspice_results::floquet::FloquetSpectrumEvidence,
-) {
-    if let Some(certificate) = evidence.certificate() {
-        rows.extend([
-            periodic_metadata_row(
-                "Certificate problem order",
-                certificate.problem_order.to_string(),
-                "count",
-            ),
-            periodic_metadata_row(
-                "Certificate maximum backward error",
-                exact_number(certificate.max_backward_error),
-                "",
-            ),
-            periodic_metadata_row(
-                "Certificate qualification tolerance",
-                exact_number(certificate.qualification_tolerance),
-                "",
-            ),
-        ]);
-    }
-}
-
-const fn floquet_evidence_label(
-    evidence: &rspice_results::floquet::FloquetSpectrumEvidence,
-) -> &'static str {
-    match evidence {
-        rspice_results::floquet::FloquetSpectrumEvidence::NotComputed => "not computed",
-        rspice_results::floquet::FloquetSpectrumEvidence::NoDynamicModes => "no dynamic modes",
-        rspice_results::floquet::FloquetSpectrumEvidence::Qualified { .. } => "strictly qualified",
-    }
-}
-
-const fn floquet_orbit_label(
-    orbit: rspice_results::floquet::FloquetOrbitKindEvidence,
-) -> &'static str {
-    match orbit {
-        rspice_results::floquet::FloquetOrbitKindEvidence::Driven => "driven",
-        rspice_results::floquet::FloquetOrbitKindEvidence::Autonomous => "autonomous",
-    }
-}
-
-const fn floquet_verdict_label(
-    verdict: rspice_results::floquet::FloquetStabilityVerdictEvidence,
-) -> &'static str {
-    match verdict {
-        rspice_results::floquet::FloquetStabilityVerdictEvidence::Stable => "stable",
-        rspice_results::floquet::FloquetStabilityVerdictEvidence::Unstable => "unstable",
-        rspice_results::floquet::FloquetStabilityVerdictEvidence::Marginal => "marginal",
-        rspice_results::floquet::FloquetStabilityVerdictEvidence::Indeterminate => "indeterminate",
-    }
-}
-
-fn sensitivity_number(value: rspice_results::sensitivity::SensitivityValue<f64>) -> String {
-    match value {
-        rspice_results::sensitivity::SensitivityValue::Available(value) => exact_number(value),
-        rspice_results::sensitivity::SensitivityValue::Unavailable { unavailable } => {
-            format!("Unavailable ({})", unavailable.as_str())
-        }
-    }
-}
-
-fn exact_number(value: f64) -> String {
-    format!("{value:.17e}")
-}
-
-/// The unit a transfer function's gain reads in, as the sheet states it: a
-/// gain relative to its nominal is a bare number.
-fn transfer_gain_unit(
-    normalization: rspice_results::transfer_function::TransferFunctionNormalizationEvidence,
-    input: rspice_results::transfer_function::TransferFunctionQuantityEvidence,
-    output: rspice_results::transfer_function::TransferFunctionQuantityEvidence,
-) -> &'static str {
-    use rspice_results::transfer_function::TransferFunctionNormalizationEvidence as Normalization;
-    use rspice_results::transfer_function::TransferFunctionQuantityEvidence::{Current, Voltage};
-    if normalization == Normalization::RelativeToNominal {
-        return "1";
-    }
-    match (input, output) {
-        (Voltage, Voltage) => "V/V",
-        (Voltage, Current) => "A/V",
-        (Current, Voltage) => "V/A",
-        (Current, Current) => "A/A",
-    }
-}
-
-/// A transfer function's scalar as the sheet spells it: four significant
-/// digits with its unit, a ratio of like quantities without a prefix, and an
-/// unbounded one as +∞ or −∞.
-fn format_optional_scalar(
-    scalar: Option<rspice_results::transfer_function::TransferFunctionScalarEvidence>,
-    unit: &str,
-) -> String {
-    use rspice_results::number_format::fmt_si_significant;
-    use rspice_results::transfer_function::TransferFunctionScalarEvidence as Scalar;
-    let with_unit = |number: String| {
-        if unit == "1" {
-            number
+                header.max(cells) + 2 * PAD_UM
+            })
+            .collect::<Vec<_>>();
+        let wanted = natural.iter().sum::<u64>();
+        // The columns run the page's width, as the sheet's run its pane's;
+        // a table wider than the page sets smaller, every column alike.
+        let (scale, widths) = if wanted > available {
+            let scale = available as f64 / wanted as f64;
+            let widths = natural
+                .iter()
+                .map(|width| (*width as f64 * scale).floor() as u64)
+                .collect::<Vec<_>>();
+            (scale, widths)
         } else {
-            format!("{number} {unit}")
+            let spare = (available - wanted) / columns as u64;
+            (1.0, natural.iter().map(|width| width + spare).collect())
+        };
+        let scaled = |value: u64| ((value as f64 * scale).round() as u64).max(1);
+        let (row, header_size, cell_size, pad) = (
+            scaled(ROW_UM),
+            scaled(HEADER_UM),
+            scaled(CELL_UM),
+            scaled(PAD_UM),
+        );
+        // A header names its column; only a value keeps a prefix slot.
+        let lay = |texts: &[String], header: bool| {
+            let mut x = SUMMARY_MARGIN_UM;
+            widths
+                .iter()
+                .enumerate()
+                .map(|(column, width)| {
+                    let text = texts.get(column).cloned().unwrap_or_default();
+                    let cell = LaidCell {
+                        x,
+                        width: *width,
+                        slot: if header {
+                            0
+                        } else {
+                            slot(column, &text, cell_size)
+                        },
+                        text,
+                        right: right[column],
+                    };
+                    x += width;
+                    cell
+                })
+                .collect::<Vec<_>>()
+        };
+        let header = lay(&table.columns, true);
+        // A table's title, its header and its first row stand together.
+        let title = if table.title.is_empty() {
+            0
+        } else {
+            TABLE_TITLE_LEAD_UM
+        };
+        if !self.fits(title + 2 * row) && self.y > SUMMARY_MARGIN_UM {
+            self.next_page();
         }
-    };
-    scalar.map_or_else(
-        || "not requested".to_owned(),
-        |value| match value {
-            Scalar::Finite(value) => match unit {
-                "1" | "V/V" | "A/A" => with_unit(fmt_si_significant(value, "", 4)),
-                _ => fmt_si_significant(value, unit, 4),
-            },
-            Scalar::PositiveInfinity => with_unit("+\u{221e}".to_owned()),
-            Scalar::NegativeInfinity => with_unit("\u{2212}\u{221e}".to_owned()),
-        },
-    )
+        if title > 0 {
+            let words = LaidSummary::TableTitle {
+                y: self.y,
+                text: table.title.clone(),
+            };
+            self.set(words, title);
+        }
+        let header_row = |at: u64| LaidSummary::Row {
+            y: at,
+            height: row,
+            size: header_size,
+            pad,
+            header: true,
+            cells: header.clone(),
+        };
+        self.set(header_row(self.y), row);
+        for cells in &table.rows {
+            if !self.fits(row) {
+                self.next_page();
+                self.set(header_row(self.y), row);
+            }
+            let line = LaidSummary::Row {
+                y: self.y,
+                height: row,
+                size: cell_size,
+                pad,
+                header: false,
+                cells: lay(cells, false),
+            };
+            self.set(line, row);
+        }
+        self.y += TABLE_GAP_UM;
+    }
+}
+
+/// Whether a column reads as quantities, which the sheet sets against the
+/// right of their cells: every value it holds a number, a sign or infinity
+/// first, past the cursor flag a sample row may carry.
+fn reads_as_quantity(table: &SemanticTable, column: usize) -> bool {
+    let mut values = table
+        .rows
+        .iter()
+        .filter_map(|row| row.get(column))
+        .map(|cell| {
+            let cell = cell.trim();
+            ["A/B ", "A ", "B "]
+                .iter()
+                .find_map(|flag| cell.strip_prefix(flag))
+                .unwrap_or(cell)
+                .trim_start()
+        })
+        .filter(|cell| !cell.is_empty() && *cell != "\u{2014}")
+        .peekable();
+    values.peek().is_some()
+        && values.all(|cell| {
+            cell.starts_with(|first: char| {
+                first.is_ascii_digit() || matches!(first, '\u{2212}' | '-' | '+' | '.' | '\u{221e}')
+            })
+        })
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn samples(rows: usize) -> SemanticTable {
+        SemanticTable {
+            title: String::new(),
+            columns: vec!["Row".to_owned(), "time".to_owned(), "V(out)".to_owned()],
+            rows: (0..rows)
+                .map(|row| {
+                    vec![
+                        row.to_string(),
+                        format!("{row} ms"),
+                        "\u{2212}1.000 V".to_owned(),
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    /// A long table runs on to further pages with its header row at the top
+    /// of each, and leaves none of its rows off.
+    #[test]
+    fn a_long_table_runs_on_with_its_header_on_every_page() {
+        let pages = lay_out_tables("Samples", &[samples(200)]);
+        assert!(pages.len() > 1, "{} pages", pages.len());
+        let count = |page: &[LaidSummary], wanted: bool| {
+            page.iter()
+                .filter(|item| matches!(item, LaidSummary::Row { header, .. } if *header == wanted))
+                .count()
+        };
+        assert_eq!(
+            pages.iter().map(|page| count(page, false)).sum::<usize>(),
+            200
+        );
+        assert!(pages.iter().all(|page| count(page, true) == 1));
+        // Every row stands above the foot of its page.
+        for item in pages.iter().flatten() {
+            if let LaidSummary::Row { y, height, .. } = item {
+                assert!(y + height <= SUMMARY_PAGE_HEIGHT_UM - FOOT_UM);
+            }
+        }
+    }
+
+    /// Numbers stand against the right of their cells, as on the sheet; a
+    /// column of names stands left.
+    #[test]
+    fn a_column_of_quantities_is_set_right() {
+        let table = SemanticTable {
+            title: String::new(),
+            columns: vec!["Out / In".to_owned(), "P1".to_owned()],
+            rows: vec![
+                vec![
+                    "P1 \u{b7} 50 \u{3a9}".to_owned(),
+                    "0.5000 \u{2220} \u{2212}90.00\u{b0}".to_owned(),
+                ],
+                vec![
+                    "P2 \u{b7} 50 \u{3a9}".to_owned(),
+                    "A  \u{2212}0.25".to_owned(),
+                ],
+            ],
+        };
+        assert!(!reads_as_quantity(&table, 0));
+        assert!(reads_as_quantity(&table, 1));
+    }
+
+    /// A reading that prints no prefix ends its digits where a prefixed one
+    /// does, as on the sheet: `1.000 V` keeps a prefix's room after it.
+    #[test]
+    fn a_reading_without_a_prefix_keeps_its_slot() {
+        let mut table = samples(0);
+        table.rows = vec![
+            vec!["0".to_owned(), "1.000 ns".to_owned(), "1.000 V".to_owned()],
+            vec!["1".to_owned(), "2.000 ns".to_owned(), "707.1 mV".to_owned()],
+        ];
+        let rows = lay_out_tables("Samples", &[table])
+            .into_iter()
+            .flatten()
+            .filter_map(|item| match item {
+                LaidSummary::Row {
+                    header,
+                    size,
+                    cells,
+                    ..
+                } => Some((header, size, cells)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [(true, _, head), (false, size, volt), (false, _, millivolt)] = &rows[..] else {
+            panic!("{rows:?}");
+        };
+        assert!(head.iter().all(|cell| cell.slot == 0), "{head:?}");
+        let digits_end = |cell: &LaidCell| {
+            let unit = cell.text.rsplit_once(' ').unwrap().1;
+            cell.x + cell.width - cell.slot - set_width(Role::Mono, &format!(" {unit}"), *size)
+        };
+        assert!(volt[2].slot > 0);
+        assert_eq!(millivolt[2].slot, 0);
+        // Each width is rounded up to the micrometre on its own.
+        let (volt, millivolt) = (digits_end(&volt[2]), digits_end(&millivolt[2]));
+        assert!(volt.abs_diff(millivolt) <= 1, "{volt} {millivolt}");
+    }
+}

@@ -125,6 +125,27 @@ fn sensitivity_plan(state: &mut ResultsParts<'_>) -> Option<Arc<SensitivityPlan>
     state.results.plans.sensitivity = Some(Arc::clone(&built));
     Some(built)
 }
+/// The sheet's tables in its words, for a printed page: the ranking of what
+/// the shown analysis holds, of the rows the bar's filter keeps.
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    let session = &state.results.session.study;
+    if let ActiveSensitivity::Ready(view) = active_sensitivity(state) {
+        let plan = viewer::SensitivityPlan::new(view.rows, &session.filter);
+        return viewer::printed(&view, &plan, state.shown_digits());
+    }
+    if let viewer::study::ActiveStudy::Ready(view) = study::active_study(state) {
+        let index = session.read_index(view.evidence);
+        let plan = viewer::study::StudyPlan::new(view.evidence, index, &session.filter);
+        return viewer::study::printed(&view, &plan, state.shown_digits());
+    }
+    if let viewer::mismatch::ActiveMismatch::Ready(view) = mismatch::active_mismatch(state) {
+        let plan = viewer::mismatch::MismatchPlan::new(view.evidence, &session.filter);
+        return viewer::mismatch::printed(&view, &plan);
+    }
+    Vec::new()
+}
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if study::serves_active_analysis(state.results_reads()) {
         study::show(ui, state);

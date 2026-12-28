@@ -8,7 +8,9 @@ use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::quick_result_ava
 use rspice_app_results::workbench::documents::result_document::ResultViewer;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
-use rspice_hardcopy::sources::{HardcopySemanticDocument, ResolvedHardcopyDocument, SemanticTable};
+use rspice_hardcopy::sources::{
+    HardcopySemanticDocument, LaidSummary, ResolvedHardcopyDocument, SemanticTable,
+};
 use rspice_hardcopy_contract::HardcopyScope;
 
 /// The active run printed as File > Print takes it from the Results
@@ -60,6 +62,82 @@ fn sheet_tables(state: &AppState) -> Vec<SemanticTable> {
         .collect()
 }
 
+/// The tables a printed document states, read back off its pages: one that
+/// runs on to further pages is one table, its header row on every page.
+pub(in crate::feature_tests) fn printed_tables(
+    document: &HardcopySemanticDocument,
+) -> Vec<SemanticTable> {
+    let mut tables = Vec::new();
+    read_tables(document, &mut tables);
+    tables
+}
+
+fn read_tables(document: &HardcopySemanticDocument, tables: &mut Vec<SemanticTable>) {
+    let page = match document {
+        HardcopySemanticDocument::Aggregate(pages) => {
+            for child in &pages.children {
+                read_tables(&child.document, tables);
+            }
+            return;
+        }
+        HardcopySemanticDocument::ResultSummary(page) => page,
+        _ => return,
+    };
+    for item in &page.items {
+        match item {
+            LaidSummary::Title { .. } => {}
+            LaidSummary::TableTitle { text, .. } => tables.push(SemanticTable {
+                title: text.clone(),
+                columns: Vec::new(),
+                rows: Vec::new(),
+            }),
+            LaidSummary::Row { header, cells, .. } => {
+                let words: Vec<String> = cells.iter().map(|cell| cell.text.clone()).collect();
+                let table = tables.last_mut().expect("a table stands under its title");
+                if !header {
+                    table.rows.push(words);
+                } else if table.columns.is_empty() {
+                    table.columns = words;
+                } else {
+                    assert_eq!(table.columns, words, "a page repeats another header");
+                }
+            }
+        }
+    }
+}
+
+/// The sheets that show tables, alone or beside a plot, print those tables
+/// in their own words, and Print is offered for each.
+#[test]
+fn every_sheet_with_a_table_prints_the_table_it_shows() {
+    for viewer in [
+        ResultViewer::Op,
+        ResultViewer::Contribution,
+        ResultViewer::TransferFunction,
+        ResultViewer::PoleZero,
+        ResultViewer::Floquet,
+        ResultViewer::Optimization,
+        ResultViewer::Scatter,
+        ResultViewer::BoxViolin,
+        ResultViewer::Sweep,
+        ResultViewer::NoiseContrib,
+    ] {
+        let mut app = app_showing(viewer);
+        app.state.results.results.session.viewer = viewer;
+        draw_sheet_and_tessellate(&mut app, viewer);
+        assert!(offered(&app.state), "{viewer:?} is not offered");
+        let shown = sheet_tables(&app.state);
+        assert!(!shown.is_empty(), "{viewer:?} states no table");
+        let resolved = printed(&app.state);
+        let tables = printed_tables(resolved.semantic_document());
+        assert_eq!(tables, shown, "{viewer:?}");
+        assert!(
+            tables.iter().all(|table| !table.rows.is_empty()),
+            "{viewer:?}: {tables:?}"
+        );
+    }
+}
+
 /// The Table sheet prints the samples it shows, every one of them in its
 /// words, and Print is offered only once the sheet shows them.
 #[test]
@@ -73,13 +151,10 @@ fn a_printed_table_is_the_table_the_sheet_shows() {
     draw_sheet_and_tessellate(&mut app, ResultViewer::Table);
     assert!(offered(&app.state));
     let resolved = printed(&app.state);
-    let HardcopySemanticDocument::ResultSummary(summary) = resolved.semantic_document() else {
-        panic!("a table prints as a table")
-    };
-    let shown = sheet_tables(&app.state);
-    assert_eq!(summary.tables, shown);
+    let tables = printed_tables(resolved.semantic_document());
+    assert_eq!(tables, sheet_tables(&app.state));
     // Every sample of the run, not the rows a page has room for.
-    assert_eq!(summary.tables[0].rows.len(), 64);
+    assert_eq!(tables[0].rows.len(), 64);
 }
 
 /// The Network Matrix sheet prints the matrix it shows at its frequency,
@@ -91,13 +166,11 @@ fn a_printed_network_matrix_is_the_matrix_the_sheet_shows() {
     draw_sheet_and_tessellate(&mut app, ResultViewer::NetworkMatrix);
     assert!(offered(&app.state));
     let resolved = printed(&app.state);
-    let HardcopySemanticDocument::ResultSummary(summary) = resolved.semantic_document() else {
-        panic!("a matrix prints as a table")
+    let tables = printed_tables(resolved.semantic_document());
+    assert_eq!(tables, sheet_tables(&app.state));
+    let [table] = &tables[..] else {
+        panic!("a matrix prints as one table: {tables:?}")
     };
-    let shown = sheet_tables(&app.state);
-    assert_eq!(summary.tables, shown);
-    assert_eq!(summary.tables.len(), 1);
-    let table = &summary.tables[0];
     assert!(table.title.contains(" at "), "{}", table.title);
     assert_eq!(table.columns.len(), table.rows.len() + 1);
     assert!(

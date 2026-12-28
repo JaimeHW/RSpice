@@ -1,9 +1,9 @@
-//! Run-level publications over retained analysis evidence and frozen specifications.
+//! The pages of a results sheet, one by one and joined.
 
-use super::result_view::{drawn_bounds, strip_plots, with_fact_row};
+use super::result_view::{page_bounds, strip_plots, table_pages, with_fact_row};
 use super::*;
 use rspice_results::{drawn_strip::DrawnStrip, run::SimulationRun};
-use rspice_vocabulary::product::{ObjectRevision, ProjectId};
+use rspice_vocabulary::product::{DatasetId, ObjectRevision, ProjectId, RunId};
 use uuid::Uuid;
 
 fn require_terminal_run<A>(run: &SimulationRun<A>) -> Result<(), HardcopySourceError> {
@@ -16,16 +16,16 @@ fn require_terminal_run<A>(run: &SimulationRun<A>) -> Result<(), HardcopySourceE
     Ok(())
 }
 
-/// A page of a strip: what is on it and, where the strip runs over several, its place among them.
+/// A page of a strip: what is on it and, where the strip takes several, its place among them.
 struct StripPage<'a> {
     strip: &'a DrawnStrip,
-    plot: SemanticPlot,
+    page: HardcopySemanticDocument,
     place: Option<(usize, usize)>,
 }
 
 /// Resolve the strips a sheet of curves draws, each on a page of its own as the sheet draws it: a
 /// family of any size is one strip. One with more lanes and panes than a page can show legibly
-/// runs over as many as it takes.
+/// runs over as many as it takes, and the tables the sheet shows beside it follow it.
 pub fn resolve_results_strips<A>(
     source_key: String,
     project_id: ProjectId,
@@ -58,18 +58,35 @@ pub fn resolve_results_strips<A>(
     {
         return resolve_strip_page(source_key, project_id, scope, run, viewer, page);
     }
+    let pages = pages
+        .into_iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let source_key = format!("{source_key}:strip:{index}");
+            let scope = HardcopyScope::ActivePlotDocument;
+            resolve_strip_page(source_key, project_id, scope, run, viewer, page)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    join_pages(
+        results_strips_identity(&source_key, project_id, run, viewer, strips)?,
+        (run.dataset_id, run.run_id, viewer),
+        scope,
+        pages,
+    )
+}
+
+/// The `pages` of one sheet as one document, each printing on a sheet of its own.
+pub(super) fn join_pages(
+    identity: HardcopySourceIdentity,
+    (dataset, run, viewer): (DatasetId, RunId, ResultViewer),
+    scope: HardcopyScope,
+    pages: Vec<ResolvedHardcopyDocument>,
+) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
+    let count = pages.len();
     let mut children = Vec::with_capacity(count);
     let mut next_y_um = 0_i64;
     let mut maximum_width_um = 0_i64;
-    for (index, page) in pages.into_iter().enumerate() {
-        let resolved = resolve_strip_page(
-            format!("{source_key}:strip:{index}"),
-            project_id,
-            HardcopyScope::ActivePlotDocument,
-            run,
-            viewer,
-            page,
-        )?;
+    for (index, resolved) in pages.into_iter().enumerate() {
         let bounds = resolved.bounds();
         let span = |low: i64, high: i64| {
             high.checked_sub(low)
@@ -94,8 +111,8 @@ pub fn resolve_results_strips<A>(
     let source_set_digest = canonical_digest(
         b"rspice-hardcopy-results-strip-set-v1",
         &(
-            run.dataset_id,
-            presentation.viewer(),
+            dataset,
+            viewer,
             children
                 .iter()
                 .map(|child| child.content_digest)
@@ -108,10 +125,10 @@ pub fn resolve_results_strips<A>(
     });
     let content_digest = canonical_digest(
         b"rspice-hardcopy-results-strips-v1",
-        &(run.dataset_id, run.run_id, &semantic_document),
+        &(dataset, run, &semantic_document),
     )?;
     resolve_semantic_source(
-        results_strips_identity(&source_key, project_id, run, presentation.viewer(), strips)?,
+        identity,
         content_digest,
         HardcopyDocumentKind::PlotOrWorksheet,
         scope,
@@ -123,24 +140,35 @@ pub fn resolve_results_strips<A>(
     )
 }
 
-/// The pages of `strip`, the figures of its card under the first.
+/// The pages of `strip`, the figures of its card under the first and the sheet's tables after
+/// them.
 fn pages_of<'a>(
     strip: &'a DrawnStrip,
     presentation: &ResultsQuickViewPresentation,
 ) -> Result<Vec<StripPage<'a>>, HardcopySourceError> {
+    let (viewer, sheet) = (presentation.viewer(), &presentation.sheet);
     let overlay = RetainedQuickViewOverlay::of_strip(strip)?;
-    let plots = strip_plots(presentation.viewer(), strip, &overlay)?;
-    let count = plots.len();
-    let pages = plots
+    let mut plots = strip_plots(viewer, strip, &overlay)?.into_iter();
+    let first = plots
+        .next()
+        .map(|plot| with_fact_row(plot, sheet.figures_of(strip.analysis_id)));
+    let pages: Vec<HardcopySemanticDocument> = first
+        .into_iter()
+        .chain(plots)
+        .map(HardcopySemanticDocument::Plot)
+        .chain(table_pages(
+            viewer,
+            (strip.analysis_id, &strip.title),
+            sheet,
+        ))
+        .collect();
+    let count = pages.len();
+    let pages = pages
         .into_iter()
         .enumerate()
-        .map(|(index, plot)| StripPage {
+        .map(|(index, page)| StripPage {
             strip,
-            plot: if index == 0 {
-                with_fact_row(plot, presentation.sheet.figures_of(strip.analysis_id))
-            } else {
-                plot
-            },
+            page,
             place: (count > 1).then_some((index + 1, count)),
         });
     Ok(pages.collect())
@@ -154,18 +182,11 @@ fn resolve_strip_page<A>(
     viewer: ResultViewer,
     page: StripPage<'_>,
 ) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
-    let StripPage { strip, plot, place } = page;
-    let bounds = drawn_bounds(&plot)?;
-    let semantic_document = HardcopySemanticDocument::Plot(plot);
+    let StripPage { strip, page, place } = page;
+    let bounds = page_bounds(&page)?;
     let content_digest = canonical_digest(
         b"rspice-hardcopy-results-strip-v1",
-        &(
-            run.dataset_id,
-            run.run_id,
-            strip.analysis_id,
-            viewer,
-            &semantic_document,
-        ),
+        &(run.dataset_id, run.run_id, strip.analysis_id, viewer, &page),
     )?;
     let strips = std::slice::from_ref(strip);
     resolve_semantic_source(
@@ -173,7 +194,7 @@ fn resolve_strip_page<A>(
         content_digest,
         HardcopyDocumentKind::PlotOrWorksheet,
         scope,
-        semantic_document,
+        page,
         bounds,
     )
 }

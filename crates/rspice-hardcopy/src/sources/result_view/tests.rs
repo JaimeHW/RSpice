@@ -473,16 +473,26 @@ fn a_printed_polar_asks_the_reader_service_for_a_stored_locus() {
     assert_eq!(plot.traces[0].source_samples, printed);
 }
 
+/// The words on pages of tables, in the order they are set.
+fn words_on(pages: &[HardcopySemanticDocument]) -> Vec<&str> {
+    let items = pages.iter().flat_map(|page| match page {
+        HardcopySemanticDocument::ResultSummary(page) => page.items.as_slice(),
+        _ => &[],
+    });
+    items
+        .flat_map(|item| match item {
+            LaidSummary::Title { text, .. } | LaidSummary::TableTitle { text, .. } => {
+                vec![text.as_str()]
+            }
+            LaidSummary::Row { cells, .. } => cells.iter().map(|cell| cell.text.as_str()).collect(),
+        })
+        .collect()
+}
+
 /// A table sheet prints the tables it showed under the analysis's name,
 /// and never tables read off another analysis.
 #[test]
 fn a_table_sheet_prints_the_tables_it_showed() {
-    let run = completed(
-        AnalysisResult::new(2, AnalysisType::Transient, "TRAN", 0.0).with_waveforms(vec![
-            RetainedWaveform::new("V(out)", vec![0.0, 1.0], vec![0.0, 1.0]),
-        ]),
-    );
-    let source = RetainedQuickViewSource::try_new(&run, 2, |_| true).unwrap();
     let table = SemanticTable {
         title: "2 rows".to_owned(),
         columns: vec!["Row".to_owned(), "V(out)".to_owned()],
@@ -496,15 +506,82 @@ fn a_table_sheet_prints_the_tables_it_showed() {
         tables: vec![table.clone()],
         figures: Vec::new(),
     };
-    let summary = sheet_summary(ResultViewer::Table, source.analysis, &shown(Some(2))).unwrap();
-    assert_eq!(summary.title, "TRAN");
-    assert_eq!(summary.tables, std::slice::from_ref(&table));
+    let pages = table_pages(ResultViewer::Table, (2, "TRAN"), &shown(Some(2)));
+    assert_eq!(pages.len(), 1);
+    assert_eq!(
+        words_on(&pages),
+        [
+            "TRAN", "2 rows", "Row", "V(out)", "0", "0.000 V", "1", "1.000 V"
+        ]
+    );
     for elsewhere in [shown(Some(3)), QuickSheetReading::default()] {
-        assert!(matches!(
-            sheet_summary(ResultViewer::Table, source.analysis, &elsewhere),
-            Err(HardcopySourceError::MissingViewerEvidence(_))
-        ));
+        assert!(table_pages(ResultViewer::Table, (2, "TRAN"), &elsewhere).is_empty());
     }
+}
+
+/// The tables a sheet shows beside its plot print after it, each page on a
+/// sheet of its own that says which of them it is.
+#[test]
+fn the_tables_beside_a_plot_print_after_it() {
+    let run = completed(AnalysisResult::new(5, AnalysisType::Noise, "NOISE", 0.0));
+    let strip = DrawnStrip {
+        analysis_id: 5,
+        title: "Noise".to_owned(),
+        ..strip_of(vec![axis(
+            "V",
+            vec![curve("onoise", [1, 2, 3], &[0.0, 1.0], &[1.0, 2.0])],
+        )])
+    };
+    let presentation: ResultsQuickViewPresentation = serde_json::from_str(
+        r#"{
+        "viewer": "NoiseContrib",
+        "histogram_selected": 0, "histogram_bin_count": 20,
+        "histogram_custom_range": false, "histogram_custom_min": 0.0,
+        "histogram_custom_max": 1.0, "histogram_mode": "count"
+    }"#,
+    )
+    .unwrap();
+    let presentation = presentation
+        .with_sheet_reading(QuickSheetReading {
+            analysis_id: Some(5),
+            tables: vec![SemanticTable {
+                title: "Contributors".to_owned(),
+                columns: vec!["Device".to_owned(), "Share (%)".to_owned()],
+                rows: vec![vec!["R1".to_owned(), "97.5".to_owned()]],
+            }],
+            figures: Vec::new(),
+        })
+        .unwrap();
+    let resolved = crate::sources::resolve_results_strips(
+        "noise".to_owned(),
+        ProjectId::new(),
+        HardcopyScope::ActivePlotDocument,
+        &run,
+        &presentation,
+        &[strip],
+    )
+    .unwrap();
+    let HardcopySemanticDocument::Aggregate(pages) = resolved.semantic_document() else {
+        panic!("the plot and its table are two pages")
+    };
+    let [plot, table] = pages.children.as_slice() else {
+        panic!("{} pages", pages.children.len())
+    };
+    assert!(matches!(*plot.document, HardcopySemanticDocument::Plot(_)));
+    assert!(
+        plot.display_name.ends_with("(1 of 2)"),
+        "{}",
+        plot.display_name
+    );
+    assert!(
+        table.display_name.ends_with("(2 of 2)"),
+        "{}",
+        table.display_name
+    );
+    assert_eq!(
+        words_on(std::slice::from_ref(&*table.document)),
+        ["Noise", "Contributors", "Device", "Share (%)", "R1", "97.5"]
+    );
 }
 
 /// A table too long for one page prints as the print dialog plans it: a

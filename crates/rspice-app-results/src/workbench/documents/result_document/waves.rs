@@ -45,7 +45,7 @@ mod viewport;
 
 pub use super::document_edit::measurement_table::{measurements_count, measurements_page};
 pub(crate) use calculated::{CalculatedCurve, expression_outline, plotted_expressions};
-pub(crate) use drawn::drawn_strips;
+pub(crate) use drawn::{drawn_strips, paper};
 #[cfg(test)]
 use expression_evaluation::evaluate_expression;
 use expression_evaluation::{ExpressionWork, Places, evaluate_expression_reading};

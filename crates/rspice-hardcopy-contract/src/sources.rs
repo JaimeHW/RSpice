@@ -540,10 +540,12 @@ pub enum HardcopySourceError {
     InvalidRetainedWaveform(String),
     #[error("retained traces collide on stable identity {0}")]
     DuplicateStableTraceIdentity(u64),
-    #[error("viewer `{0}` has no implemented semantic hardcopy adapter")]
-    UnsupportedVisualizationViewer(String),
     #[error("the retained analysis contains no {0} evidence required by the active viewer")]
     MissingViewerEvidence(&'static str),
+    #[error(
+        "The sheet lists nothing to print. Clear its search, or show an analysis it has rows for."
+    )]
+    EmptySheet,
     #[error("active visualization pane cannot be published: {0}")]
     InvalidVisualizationSource(String),
     #[error("result pane has an invalid or degenerate numeric axis range")]

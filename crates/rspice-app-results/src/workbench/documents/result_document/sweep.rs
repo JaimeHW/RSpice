@@ -5,6 +5,7 @@
 use super::{AnalysisPresentationKey, ResultIdentity, ResultViewer, ResultsReads, SheetContext};
 use crate::state::{RunHistoryRevision, SimulationState};
 use egui::Ui;
+use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::sweep_table::{self, OutputKind, SweepTable};
 use rspice_results_ui::sweep as view;
 use rspice_results_ui::table::SheetPrint;
@@ -195,6 +196,47 @@ pub(super) fn drawn(context: &mut SheetContext<'_>) -> Option<(SweepTable, Vec<O
         &context.results.session.sweep,
     );
     Some((plan.table.clone(), values))
+}
+
+/// What `read` takes from the points the sheet shows and the analysis they
+/// were read off, `None` where the shown analysis is no sweep.
+fn of_the_points<T>(
+    state: ResultsReads<'_>,
+    read: impl FnOnce(u64, &view::SweepPoints<'_>) -> T,
+) -> Option<T> {
+    let simulation = &state.model.simulation;
+    let run = simulation.active_run()?;
+    let index = shown_index(simulation)?;
+    let table = sweep_table::sweep_table(&run.analyses, index)?;
+    let sheet = &*state.results.session.sweep;
+    let values = drawn_values(simulation, &table, sheet);
+    let points = view::SweepPoints {
+        table: &table,
+        values: &values,
+        state: sheet,
+        significant_digits: state.shown_digits(),
+    };
+    Some(read(run.analyses[index].id, &points))
+}
+
+/// The points' table in its words, for a printed page.
+pub(super) fn printed(state: ResultsReads<'_>) -> SheetPrint {
+    of_the_points(state, |analysis, points| {
+        let table = ("Points".to_owned(), view::printed(points));
+        SheetPrint::tables(Some(analysis), vec![table])
+    })
+    .unwrap_or_default()
+}
+
+/// The sheet's plot for a printed page, in the inks a light ground takes;
+/// `None` where it draws none.
+pub(super) fn drawn_strip(state: ResultsReads<'_>) -> Option<DrawnStrip> {
+    let window = state.results.session.plot_view(ResultViewer::Sweep, 0);
+    let paper = super::waves::paper();
+    of_the_points(state, |analysis, points| {
+        view::drawn_strip(points, window, analysis, &paper.color.traces)
+    })
+    .flatten()
 }
 
 pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {

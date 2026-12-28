@@ -84,6 +84,19 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
+/// The sheet's tables in its words, for a printed page.
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    active_data(state).map_or_else(Vec::new, |data| {
+        view::printed(
+            &data,
+            &state.model.preferences.quantity_presentation_policy(),
+            state.shown_digits(),
+        )
+    })
+}
+
 /// The spans of σ and of jω in rad/s the plane last drew, on either plane:
 /// on the logarithmic one, the signed |s| its edges stand at.
 pub(super) fn drawn_span(state: ResultsReads<'_>) -> Option<((f64, f64), (f64, f64))> {

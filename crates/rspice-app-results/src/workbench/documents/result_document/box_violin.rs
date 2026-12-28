@@ -27,6 +27,24 @@ pub(super) fn domain_bar(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
     drawn
 }
 
+/// The sheet's tables in its words, for a printed page.
+pub(super) fn printed(
+    state: super::ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    population::shown(
+        &state.model.simulation,
+        &state.model.workspace,
+        state.results,
+    )
+    .map_or_else(Vec::new, |plan| {
+        view::printed(
+            &plan,
+            &state.results.session.box_violin,
+            state.shown_digits(),
+        )
+    })
+}
+
 /// Draw the distribution; the measurement whose specification the reader
 /// followed a requirement line to, if they did.
 pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) -> Option<String> {

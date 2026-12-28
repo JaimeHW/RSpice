@@ -644,7 +644,8 @@ pub fn prepare_retained_hardcopy_resolution(
         if source_key == result_key {
             require_active_result_document(reads, run.dataset_id)?;
             let viewer = displayed.viewer;
-            let (prepared_run, strips) = if viewer_uses_wave_stack(viewer) {
+            let curves = viewer_uses_wave_stack(viewer);
+            let strips = if curves || viewer == ResultViewer::Sweep {
                 // The strips are of the run shown, which has to be the open document's.
                 let shown = reads.model.simulation.active_run();
                 if shown.is_none_or(|shown| shown.dataset_id != run.dataset_id) {
@@ -657,15 +658,17 @@ pub fn prepare_retained_hardcopy_resolution(
                     .results
                     .drawn_strips(reads.model, reads.workbench)
                     .map_err(HardcopySourceError::InvalidVisualizationSource)?;
-                if strips.is_empty() {
+                if curves && strips.is_empty() {
                     return Err(HardcopySourceError::InvalidVisualizationSource(
                         "no signal is plotted".to_owned(),
                     ));
                 }
-                let mut prepared_run = run.clone();
-                prepared_run.analyses = Vec::new();
-                (prepared_run, strips)
+                strips
             } else {
+                Vec::new()
+            };
+            let mut prepared_run = run.clone();
+            prepared_run.analyses = if strips.is_empty() {
                 let analysis_index = displayed.primary_analysis_index.ok_or_else(|| {
                     HardcopySourceError::UnretainedResult(format!(
                         "no saved analysis has results for {}",
@@ -677,9 +680,9 @@ pub fn prepare_retained_hardcopy_resolution(
                         "active analysis index {analysis_index} is not retained"
                     ))
                 })?;
-                let mut prepared_run = run.clone();
-                prepared_run.analyses = vec![analysis.clone()];
-                (prepared_run, Vec::new())
+                vec![analysis.clone()]
+            } else {
+                Vec::new()
             };
             return PreparedRetainedHardcopyResolution::try_capture(
                 RetainedHardcopySourceInput::Results {

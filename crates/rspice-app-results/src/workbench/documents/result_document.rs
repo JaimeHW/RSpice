@@ -900,17 +900,39 @@ impl ResultsReads<'_> {
             })
     }
 
+    /// The significant digits the sheets state their values at.
+    fn shown_digits(self) -> usize {
+        usize::from(
+            self.presentation_policy()
+                .displayed_significant_digits()
+                .get(),
+        )
+    }
+
     /// What the sheet shown prints beyond what its page reads for itself:
-    /// a table sheet's tables in its words, or the figures its card shows.
+    /// a sheet's tables in its words, or the figures its card shows.
     pub fn sheet_print(self) -> rspice_results_ui::table::SheetPrint {
-        match self.results.session.viewer {
-            ResultViewer::Table => table::printed(self),
-            ResultViewer::NetworkMatrix => network_matrix::printed(self),
-            ResultViewer::Bode => bode::printed_figures(self),
-            ResultViewer::Nyquist => nyquist::printed_figures(self),
-            ResultViewer::Fft => fft::printed_figures(self),
-            _ => rspice_results_ui::table::SheetPrint::default(),
-        }
+        use rspice_results_ui::table::SheetPrint;
+        let tables = match self.results.session.viewer {
+            ResultViewer::Table => return table::printed(self),
+            ResultViewer::NetworkMatrix => return network_matrix::printed(self),
+            ResultViewer::Bode => return bode::printed_figures(self),
+            ResultViewer::Nyquist => return nyquist::printed_figures(self),
+            ResultViewer::Fft => return fft::printed_figures(self),
+            ResultViewer::Floquet => return floquet::printed(self),
+            ResultViewer::NoiseContrib => return noise_contrib::printed(self),
+            ResultViewer::Sweep => return sweep::printed(self),
+            ResultViewer::Op => op_inspector::printed(self),
+            ResultViewer::Contribution => sensitivity::printed(self),
+            ResultViewer::TransferFunction => transfer_function::printed(self),
+            ResultViewer::PoleZero => pz::printed(self),
+            ResultViewer::Optimization => optimization::printed(self),
+            ResultViewer::Scatter => scatter::printed(self),
+            ResultViewer::BoxViolin => box_violin::printed(self),
+            _ => return SheetPrint::default(),
+        };
+        let analysis = self.model.simulation.active_analysis();
+        SheetPrint::tables(analysis.map(|analysis| analysis.id), tables)
     }
 }
 

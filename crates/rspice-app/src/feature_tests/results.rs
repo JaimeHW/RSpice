@@ -32,7 +32,7 @@ mod retained_memo;
 mod run_facts;
 mod runs;
 mod saved_documents;
-mod sheet_print;
+pub(super) mod sheet_print;
 mod shown_analysis;
 #[cfg(not(target_arch = "wasm32"))]
 mod shown_run;

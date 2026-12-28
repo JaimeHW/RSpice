@@ -6,6 +6,8 @@
 //! under the same presentation always resolves the same page.
 
 use super::quick_plot::{StripOrdinate, quick_plot_in};
+use super::result_documents::join_pages;
+use super::result_summary::{SUMMARY_PAGE_HEIGHT_UM, SUMMARY_PAGE_WIDTH_UM, lay_out_tables};
 use super::*;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
 use rspice_results::fft::settings::{SpectrumScale, SpectrumSettings};
@@ -104,7 +106,7 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
     }
     let viewer = presentation.viewer;
     let figures = presentation.sheet.figures_of(active.analysis.id);
-    let semantic_document = match viewer {
+    let page = match viewer {
         // A sheet of curves is printed strip by strip, as it draws them.
         ResultViewer::Waves
         | ResultViewer::DcSweep
@@ -145,15 +147,10 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         // magnitudes its axis rules, where a page has no reader to rotate the
         // ruling for.
         ResultViewer::Polar => HardcopySemanticDocument::Plot(quick_polar_plot(active)?),
-        // A table sheet prints the tables it shows, in its own words.
-        ResultViewer::Table | ResultViewer::NetworkMatrix => {
-            HardcopySemanticDocument::ResultSummary(Box::new(sheet_summary(
-                viewer,
-                active.analysis,
-                &presentation.sheet,
-            )?))
-        }
-        ResultViewer::Op
+        // A sheet of tables prints the tables it shows, in its own words.
+        ResultViewer::Table
+        | ResultViewer::NetworkMatrix
+        | ResultViewer::Op
         | ResultViewer::Contribution
         | ResultViewer::TransferFunction
         | ResultViewer::Optimization
@@ -162,11 +159,39 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         | ResultViewer::Scatter
         | ResultViewer::BoxViolin
         | ResultViewer::PoleZero
-        | ResultViewer::Floquet => HardcopySemanticDocument::ResultSummary(Box::new(
-            semantic_result_summary(viewer, active.analysis)?,
-        )),
+        | ResultViewer::Floquet => {
+            let shown = (active.analysis.id, active.analysis.label.as_str());
+            let pages = table_pages(viewer, shown, &presentation.sheet);
+            return resolve_table_pages((source_key, project_id, scope), active, viewer, pages);
+        }
     };
-    let digest = canonical_digest(
+    let bounds = page_bounds(&page)?;
+    let digest = quick_view_digest(active, viewer, &page)?;
+    let identity = quick_view_identity(
+        &source_key,
+        project_id,
+        viewer,
+        active.dataset_id,
+        active.run_id,
+        active.analysis,
+        active.run_label,
+    )?;
+    resolve_semantic_source(
+        identity,
+        digest,
+        HardcopyDocumentKind::PlotOrWorksheet,
+        scope,
+        page,
+        bounds,
+    )
+}
+
+fn quick_view_digest<W: AsRef<RetainedWaveform>>(
+    active: &RetainedQuickViewSource<'_, W>,
+    viewer: ResultViewer,
+    page: &HardcopySemanticDocument,
+) -> Result<ContentDigest, HardcopySourceError> {
+    canonical_digest(
         b"rspice-hardcopy-results-quick-view-v2",
         &(
             active.dataset_id,
@@ -177,9 +202,40 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
                 .result_data_ref()
                 .digest(ResultDigestEncoding::CURRENT),
             viewer,
-            &semantic_document,
+            page,
         ),
-    )?;
+    )
+}
+
+/// The pages of the tables a sheet showed of the analysis of this number, in
+/// its words under `title`; none where it showed none of that analysis.
+pub(super) fn table_pages(
+    viewer: ResultViewer,
+    (analysis, title): (u64, &str),
+    sheet: &QuickSheetReading,
+) -> Vec<HardcopySemanticDocument> {
+    if sheet.tables.is_empty() || sheet.analysis_id.is_some_and(|id| id != analysis) {
+        return Vec::new();
+    }
+    lay_out_tables(title, &sheet.tables)
+        .into_iter()
+        .map(|items| {
+            HardcopySemanticDocument::ResultSummary(Box::new(SemanticResultSummary {
+                viewer,
+                items,
+            }))
+        })
+        .collect()
+}
+
+/// The pages of a sheet of tables: one as itself, several joined, each on a
+/// sheet of its own.
+fn resolve_table_pages<W: AsRef<RetainedWaveform>>(
+    (source_key, project_id, scope): (String, ProjectId, HardcopyScope),
+    active: &RetainedQuickViewSource<'_, W>,
+    viewer: ResultViewer,
+    mut pages: Vec<HardcopySemanticDocument>,
+) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
     let identity = quick_view_identity(
         &source_key,
         project_id,
@@ -189,54 +245,61 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         active.analysis,
         active.run_label,
     )?;
-    let bounds = match &semantic_document {
-        HardcopySemanticDocument::Plot(plot) => drawn_bounds(plot)?,
-        // A summary takes as many pages as its tables run on to.
-        HardcopySemanticDocument::ResultSummary(summary) => {
-            use super::result_summary_layout::{SUMMARY_PAGE_WIDTH_UM, lay_out_summary};
-            let height = lay_out_summary(summary).height();
-            SemanticBounds::try_new(
-                SemanticPoint::new(0, 0),
-                SemanticPoint::new(
-                    i64::try_from(SUMMARY_PAGE_WIDTH_UM)
-                        .map_err(|_| HardcopySourceError::CoordinateOverflow)?,
-                    i64::try_from(height).map_err(|_| HardcopySourceError::CoordinateOverflow)?,
-                ),
-            )?
-        }
-        _ => SemanticBounds::try_new(
-            SemanticPoint::new(0, 0),
-            SemanticPoint::new(LETTER_PAGE_WIDTH_UM, LETTER_PAGE_HEIGHT_UM),
-        )?,
+    let resolved = |identity, scope, digest, page| {
+        let bounds = page_bounds(&page)?;
+        let kind = HardcopyDocumentKind::PlotOrWorksheet;
+        resolve_semantic_source(identity, digest, kind, scope, page, bounds)
     };
-    resolve_semantic_source(
+    let count = pages.len();
+    if count <= 1 {
+        let page = pages.pop().ok_or(HardcopySourceError::EmptySheet)?;
+        let digest = quick_view_digest(active, viewer, &page)?;
+        return resolved(identity, scope, digest, page);
+    }
+    let pages = pages
+        .into_iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let source_key = format!("{source_key}:page:{index}");
+            let document_id = Uuid::new_v5(&project_id.as_uuid(), source_key.as_bytes());
+            let identity = HardcopySourceIdentity::try_new(
+                source_key,
+                HardcopyDocumentId::try_from_uuid(document_id)
+                    .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))?,
+                ObjectRevision::INITIAL,
+                format!("{} ({} of {count})", identity.display_name, index + 1),
+            )?;
+            // The run's own samples are in the digest of the whole.
+            let digest = canonical_digest(
+                b"rspice-hardcopy-results-table-page-v1",
+                &(active.dataset_id, active.analysis.id, index, &page),
+            )?;
+            resolved(identity, HardcopyScope::ActivePlotDocument, digest, page)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    join_pages(
         identity,
-        digest,
-        HardcopyDocumentKind::PlotOrWorksheet,
+        (active.dataset_id, active.run_id, viewer),
         scope,
-        semantic_document,
-        bounds,
+        pages,
     )
 }
 
-/// A table sheet's page: the tables it showed of `analysis`, in its words,
-/// under the analysis's name.
-fn sheet_summary<W: AsRef<RetainedWaveform>>(
-    viewer: ResultViewer,
-    analysis: &AnalysisResult<W>,
-    sheet: &QuickSheetReading,
-) -> Result<SemanticResultSummary, HardcopySourceError> {
-    if sheet.tables.is_empty() || sheet.analysis_id.is_some_and(|id| id != analysis.id) {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "the sheet's table",
-        ));
+/// How much of its page a page of a results sheet takes: a plot what it
+/// draws, a page of tables all of it.
+pub(super) fn page_bounds(
+    page: &HardcopySemanticDocument,
+) -> Result<SemanticBounds, HardcopySourceError> {
+    match page {
+        HardcopySemanticDocument::Plot(plot) => drawn_bounds(plot),
+        _ => SemanticBounds::try_new(
+            SemanticPoint::new(0, 0),
+            SemanticPoint::new(
+                SUMMARY_PAGE_WIDTH_UM.cast_signed(),
+                SUMMARY_PAGE_HEIGHT_UM.cast_signed(),
+            ),
+        ),
     }
-    Ok(SemanticResultSummary {
-        viewer,
-        title: analysis.label.clone(),
-        tables: sheet.tables.clone(),
-        payload: None,
-    })
 }
 
 /// How far under a plot's lowest frame the line of its card's figures

@@ -9,6 +9,7 @@ use crate::workbench::documents::result_document::{ResultViewer, ResultsParts, R
 use egui::Ui;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results_ui::noise_contrib as view;
+use rspice_results_ui::table::SheetPrint;
 
 mod csv;
 pub(crate) use csv::{export_csv, is_listed};
@@ -53,6 +54,18 @@ fn keep_pinned(state: &mut ResultsParts<'_>, pinned: Vec<PinnedContributor>) {
         ResultViewer::NoiseContrib,
         (!pinned.is_empty()).then_some(SheetSettingValue::NoiseContributors { pinned }),
     );
+}
+
+/// What the sheet states beside its spectrum in its words, for a printed
+/// page: the noise over the band and the totals.
+pub(super) fn printed(state: ResultsReads<'_>) -> SheetPrint {
+    let index = bode::selected_noise_analysis_index(state);
+    let run = state.model.simulation.active_run();
+    let analysis = index.and_then(|index| run?.analyses.get(index));
+    let digits = state.shown_digits();
+    let spectrum = bode::build_noise_model(state)
+        .map(|model| rspice_results_ui::bode::inspector::printed_noise_spectrum(&model, digits));
+    SheetPrint::tables(analysis.map(|analysis| analysis.id), spectrum)
 }
 
 /// Bind the contributor inspector to the same qualified analysis as the

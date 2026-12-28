@@ -875,10 +875,11 @@ fn validate_prepared_result_history(
         validate_drawn_strip(strip)?;
     }
     let analysis_count = runs.first().map_or(0, |run| run.analyses.len());
-    // A sheet of curves is what its strips draw; every other sheet is of one analysis.
+    // A sheet of curves is what its strips draw; one that hands over none is of one analysis.
     let curves = rspice_results::result_presentation::viewer_uses_wave_stack(presentation.viewer());
-    let has_exact_shape =
-        runs.len() == 1 && analysis_count == usize::from(!curves) && strips.is_empty() != curves;
+    let has_exact_shape = runs.len() == 1
+        && analysis_count == usize::from(strips.is_empty())
+        && !(curves && strips.is_empty());
     if !has_exact_shape {
         return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
             "prepared result history has an analysis count incompatible with its Results viewer"

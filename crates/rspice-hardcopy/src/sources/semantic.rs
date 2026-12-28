@@ -36,7 +36,6 @@ use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, ContentExtent, HardcopyContentSection,
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, Length, PrintMappingTable,
 };
-use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision};
 // The visualization document's own axis vocabulary, so the printed page and
 // the authored pane describe a logarithmic axis the same way.
@@ -490,16 +489,13 @@ pub struct SemanticTable {
     pub rows: Vec<Vec<String>>,
 }
 
-/// Typed non-curve retained result. Exact native payload remains attached for
-/// viewer-specific diagrams, while normalized tables give every publication
-/// backend a common semantic surface.
+/// One page of the tables a results sheet shows, in the words it shows them
+/// in. Tables that run on are a page to a child of an aggregate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticResultSummary {
     pub viewer: ResultViewer,
-    pub title: String,
-    pub tables: Vec<SemanticTable>,
-    pub payload: Option<AnalysisResultPayload>,
+    pub items: Vec<super::LaidSummary>,
 }
 
 /// An authenticated child of an ordered aggregate. Child coordinates remain
@@ -751,19 +747,6 @@ impl ResolvedHardcopyDocument {
         &self,
         setup: rspice_hardcopy_contract::SchematicHardcopySetup,
     ) -> Result<Vec<HardcopyContentSection>, HardcopySourceError> {
-        // A summary that runs on to further pages prints each on a sheet of
-        // its own.
-        if let HardcopySemanticDocument::ResultSummary(_) = &self.semantic_document {
-            use super::result_summary_layout::{SUMMARY_PAGE_HEIGHT_UM, SUMMARY_PAGE_WIDTH_UM};
-            if self.content_extent.height().micrometres() <= SUMMARY_PAGE_HEIGHT_UM {
-                return Ok(Vec::new());
-            }
-            return self.page_sections(
-                SUMMARY_PAGE_WIDTH_UM,
-                SUMMARY_PAGE_HEIGHT_UM,
-                b"rspice-hardcopy-summary-page-v1",
-            );
-        }
         let HardcopySemanticDocument::Aggregate(aggregate) = &self.semantic_document else {
             return Ok(Vec::new());
         };
@@ -783,40 +766,6 @@ impl ResolvedHardcopyDocument {
                     child.page_break_before,
                 )
                 .map(|section| section.named(child.display_name.as_str()))
-                .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))
-            })
-            .collect()
-    }
-
-    /// Each page `width` by `height` of a paged source as a section of its
-    /// own, so every page prints on a sheet of its own, whatever the paper
-    /// and scale.
-    fn page_sections(
-        &self,
-        width: u64,
-        height: u64,
-        domain: &[u8],
-    ) -> Result<Vec<HardcopyContentSection>, HardcopySourceError> {
-        let gap = super::PAGE_GAP_UM.unsigned_abs();
-        let pitch = height + gap;
-        let pages = (self.content_extent.height().micrometres() + gap) / pitch;
-        (0..pages)
-            .map(|index| {
-                let ordinal =
-                    u32::try_from(index).map_err(|_| HardcopySourceError::CoordinateOverflow)?;
-                let digest = canonical_digest(domain, &(self.authority.content_digest(), index))?;
-                HardcopyContentSection::try_new(
-                    ordinal,
-                    digest,
-                    Length::ZERO,
-                    Length::from_micrometres(index * pitch),
-                    ContentExtent::try_new(
-                        Length::from_micrometres(width),
-                        Length::from_micrometres(height),
-                    )
-                    .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))?,
-                    index != 0,
-                )
                 .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))
             })
             .collect()

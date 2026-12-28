@@ -42,8 +42,8 @@ pub use quick_plot::{
     quick_plot_from_series, stable_page_id, stable_quick_trace_id,
 };
 pub use result_documents::{resolve_results_strips, results_strips_identity};
-pub(crate) use result_summary::layout as result_summary_layout;
-pub use result_summary::semantic_result_summary;
+pub use result_summary::{LaidCell, LaidSummary};
+pub(crate) use result_summary::{SUMMARY_MARGIN_UM, SUMMARY_TITLE_UM, TABLE_TITLE_UM};
 pub use result_view::{
     QuickHistogramSettings, QuickSheetReading, QuickSmithSettings, QuickSpectrum,
     ResultsQuickViewPresentation, RetainedQuickViewSource, resolve_results_quick_view_parts,
@@ -91,10 +91,6 @@ pub const SCHEMATIC_SHEET_ORIGIN_Y_UNITS: i64 = -40;
 /// set.
 pub const PLOT_WIDTH_UM: i64 = 254_000;
 pub const PLOT_HEIGHT_UM: i64 = 176_200;
-/// A US Letter page, the natural extent of a result view that sets no page
-/// of its own.
-pub const LETTER_PAGE_WIDTH_UM: i64 = 215_900;
-pub const LETTER_PAGE_HEIGHT_UM: i64 = 279_400;
 /// The gap between the pages a paged or aggregated source stacks.
 pub const PAGE_GAP_UM: i64 = 5_000;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

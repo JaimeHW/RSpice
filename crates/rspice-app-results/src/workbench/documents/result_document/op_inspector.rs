@@ -287,34 +287,77 @@ fn op_plan(state: &mut ResultsParts<'_>, analysis: AnalysisPresentationKey) -> O
     {
         return Some(Arc::clone(plan));
     }
-    let analysis_result = state.model.simulation.active_analysis()?;
-    let detail = retained_detail(analysis_result);
-    frame_work::note(DatasetWalk::OpPlan);
-    let mut display = viewer::OpPlan::new(
-        key.controls(),
-        analysis_result.dc_op.as_ref(),
-        analysis_result.device_op.as_ref(),
-        detail.as_ref(),
-    );
-    if let Some(compare) = key.compare
-        && let Some(active) = state.model.simulation.active_run()
-        && let Some((_, baseline)) = baseline_point(
-            &state.model.simulation,
-            active,
-            analysis_result,
-            compare.baseline,
-        )
-    {
-        display = display.with_baseline(
-            viewer::OpBaseline::new(baseline.dc_op.as_ref(), baseline.device_op.as_ref()),
-            compare.delta,
-            analysis_result.dc_op.as_ref(),
-            analysis_result.device_op.as_ref(),
-        );
-    }
+    let display = display_plan(state.results_reads(), key.controls(), key.compare)?;
     let built = Arc::new(OpPlan { key, display });
     state.results.plans.op = Some(Arc::clone(&built));
     Some(built)
+}
+
+/// The rows of the shown analysis under `controls`, read against the point
+/// `compare` names.
+fn display_plan(
+    state: ResultsReads<'_>,
+    controls: viewer::OpControls<'_>,
+    compare: Option<viewer::OpCompare>,
+) -> Option<viewer::OpPlan> {
+    let simulation = &state.model.simulation;
+    let analysis = simulation.active_analysis()?;
+    let detail = retained_detail(analysis);
+    frame_work::note(DatasetWalk::OpPlan);
+    let display = viewer::OpPlan::new(
+        controls,
+        analysis.dc_op.as_ref(),
+        analysis.device_op.as_ref(),
+        detail.as_ref(),
+    );
+    let baseline = compare.and_then(|compare| {
+        let run = simulation.active_run()?;
+        let (_, point) = baseline_point(simulation, run, analysis, compare.baseline)?;
+        Some((point, compare.delta))
+    });
+    Some(match baseline {
+        Some((point, delta)) => display.with_baseline(
+            viewer::OpBaseline::new(point.dc_op.as_ref(), point.device_op.as_ref()),
+            delta,
+            analysis.dc_op.as_ref(),
+            analysis.device_op.as_ref(),
+        ),
+        None => display,
+    })
+}
+
+/// The sheet's tables in its words, for a printed page, in the order and
+/// under the filter and the comparison the reader set. A folded section is
+/// printed: a page has nothing to unfold it with.
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    if selected_op_evidence(state).is_none_or(|evidence| !evidence.success) {
+        return Vec::new();
+    }
+    let session = &state.results.session;
+    let unfolded = BTreeSet::new();
+    let controls = viewer::OpControls {
+        filter: &session.op_filter,
+        sort: &session.op_sort,
+        collapsed: &unfolded,
+        significant_digits: state.shown_digits(),
+    };
+    let Some(plan) = display_plan(state, controls, session.op_compare) else {
+        return Vec::new();
+    };
+    let analysis = state.model.simulation.active_analysis();
+    plan.printed(
+        analysis.and_then(|analysis| analysis.dc_op.as_ref()),
+        analysis.and_then(|analysis| analysis.device_op.as_ref()),
+        &OpMapping {
+            state,
+            notations: Some(bus_notations(
+                &state.model.workspace,
+                &state.model.schematic,
+            )),
+        },
+    )
 }
 /// Whether `analysis` is an operating point another can be read against: a
 /// solved one that kept its values.

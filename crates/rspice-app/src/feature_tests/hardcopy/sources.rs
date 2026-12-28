@@ -5,6 +5,7 @@ mod app_resolution;
 mod quick_view;
 
 use crate::feature_tests::hardcopy::{resolve_retained_hardcopy_source, source_reads};
+use crate::feature_tests::results::sheet_print::printed_tables;
 use crate::workbench::AppState;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::RetainedHardcopySourceAvailability;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::active_app_hardcopy_source_available;
@@ -494,7 +495,7 @@ fn nyquist_and_smith_require_active_retained_complex_samples() {
 }
 
 #[test]
-fn device_only_operating_point_hardcopy_preserves_the_device_table() {
+fn an_operating_point_of_devices_alone_prints_what_each_reports() {
     let analysis = AnalysisResult::new(1, AnalysisType::DcOp, "OP").with_device_op(
         rspice_core::circuit::DeviceOpReport {
             entries: vec![rspice_core::circuit::DeviceOpEntry {
@@ -508,20 +509,16 @@ fn device_only_operating_point_hardcopy_preserves_the_device_table() {
     );
     let state = quick_view_state(analysis, ResultViewer::Op);
     let resolved = resolve_quick_view(&state).expect("device-only OP resolves");
-    let HardcopySemanticDocument::ResultSummary(summary) = resolved.semantic_document() else {
-        panic!("expected operating-point summary")
+    let tables = printed_tables(resolved.semantic_document());
+    // Each column names its unit, so a cell states the number and its prefix.
+    let devices = &tables[0];
+    let reading = |unit: &str| {
+        let column = devices.columns.iter().position(|head| head.ends_with(unit));
+        column.map(|column| devices.rows[0][column].as_str())
     };
-    let table = summary
-        .tables
-        .iter()
-        .find(|table| table.title == "Device operating point")
-        .expect("device table is retained");
-    assert_eq!(table.rows.len(), 2);
-    assert_eq!(&table.rows[0][..4], ["M1", "MOSFET", "saturation", "gm"]);
-    assert_eq!(table.rows[0][5], "S");
-    assert_eq!(table.rows[0][4].parse::<f64>().unwrap(), 1.25e-3);
-    assert_eq!(table.rows[1][3], "vds");
-    assert_eq!(table.rows[1][5], "V");
+    assert_eq!(devices.rows[0][..2], ["M1", "saturation"]);
+    assert_eq!(reading("(V)"), Some("800.0 m"));
+    assert_eq!(reading("(S)"), Some("1.250 m"));
 }
 
 #[test]

@@ -4,11 +4,22 @@ use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results_ui::waves::drawn::{
     DrawnWith, drawn_against_a_signal, drawn_strip, sheet_strips,
 };
+use rspice_ui_kit::tokens::Tokens;
 use rspice_ui_kit::{EngineeringCanvasTheme, Mode, Theme};
 
 use super::*;
 use crate::state::bus_notations;
-use crate::workbench::documents::result_document::ResultsReads;
+use crate::workbench::documents::result_document::{ResultViewer, ResultsReads, sweep};
+
+/// The inks of a page: those of a light canvas.
+pub(crate) fn paper() -> Tokens {
+    Theme {
+        mode: Mode::Light,
+        canvas_theme: EngineeringCanvasTheme::Light,
+        ..Theme::default()
+    }
+    .tokens()
+}
 
 /// The strips of the sheet shown, top to bottom, in the inks a light ground takes. The samples
 /// are named and none is read. An analysis that failed is left off, as it is not offered.
@@ -20,13 +31,11 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
     let Some(run) = simulation.active_run() else {
         return Ok(Vec::new());
     };
-    let policy = state.presentation_policy();
-    let paper = Theme {
-        mode: Mode::Light,
-        canvas_theme: EngineeringCanvasTheme::Light,
-        ..Theme::default()
+    if state.results.session.viewer == ResultViewer::Sweep {
+        return Ok(sweep::drawn_strip(state).into_iter().collect());
     }
-    .tokens();
+    let policy = state.presentation_policy();
+    let paper = paper();
     let mut results = state.results.clone();
     results.models.invalidate();
     let complex_display = policy.complex_number_display();

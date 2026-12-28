@@ -63,13 +63,34 @@ pub(super) fn analysis_is_renderable(analysis: &AnalysisResult) -> bool {
 /// The analysis the sheet reads: the one shown when it holds a spectrum,
 /// else the run's first that does.
 pub(super) fn data(state: ResultsReads<'_>) -> Option<view::FloquetData> {
+    data_with_analysis(state).map(|(_, data)| data)
+}
+
+/// [`data`], with the analysis it was read from.
+fn data_with_analysis(state: ResultsReads<'_>) -> Option<(&AnalysisResult, view::FloquetData)> {
     let run = state.model.simulation.active_run()?;
+    let read = |analysis| data_of(analysis).map(|data| (analysis, data));
     state
         .model
         .simulation
         .active_analysis()
-        .and_then(data_of)
-        .or_else(|| run.analyses.iter().find_map(data_of))
+        .and_then(read)
+        .or_else(|| run.analyses.iter().find_map(read))
+}
+
+/// The sheet's tables in its words, for a printed page.
+pub(super) fn printed(state: ResultsReads<'_>) -> rspice_results_ui::table::SheetPrint {
+    use rspice_results_ui::table::SheetPrint;
+    data_with_analysis(state).map_or_else(SheetPrint::default, |(analysis, data)| {
+        SheetPrint::tables(
+            Some(analysis.id),
+            view::printed(
+                &data,
+                &state.model.preferences.quantity_presentation_policy(),
+                state.shown_digits(),
+            ),
+        )
+    })
 }
 
 pub(super) fn availability(state: ResultsReads<'_>) -> ViewerAvailability {

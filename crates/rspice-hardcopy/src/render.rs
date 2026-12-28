@@ -576,9 +576,8 @@ struct AggregateSection {
     page_break_before: bool,
     primitive_start: usize,
     primitive_end: usize,
-    /// The part of the scene's legend that names what the section draws. None where every page
-    /// of one document prints the whole of it.
-    legend: Option<(usize, usize)>,
+    /// The part of the scene's legend that names what the section draws.
+    legend: (usize, usize),
 }
 
 /// Fully validated source scene. Coordinates are in the same one-to-one
@@ -828,21 +827,7 @@ fn scene_with_overlays(
             compiler.symbol_document(symbol, None, Default::default())?
         }
         HardcopySemanticDocument::Plot(plot) => compiler.plot(plot)?,
-        HardcopySemanticDocument::ResultSummary(summary) => {
-            // A summary that runs on prints each page on a sheet of its own,
-            // as the plan declares it; one page is no section.
-            let pages = source
-                .hardcopy_sections_for_setup(schematic_output)
-                .map_err(|error| HardcopyRenderError::SourceConversion(error.to_string()))?;
-            compiler.result_summary(
-                summary,
-                (!pages.is_empty()).then(|| PageSections {
-                    source_key: source.source_key(),
-                    display_name: source.authority().display_name(),
-                    pages: &pages,
-                }),
-            )?;
-        }
+        HardcopySemanticDocument::ResultSummary(summary) => compiler.result_summary(summary)?,
         HardcopySemanticDocument::Aggregate(aggregate) => compiler.aggregate(aggregate)?,
     }
     let primitives = if let Some(sheet_bounds) = clipped_sheet_bounds {
@@ -859,13 +844,6 @@ fn scene_with_overlays(
     };
     scene.validate()?;
     Ok(scene)
-}
-
-/// The plan's sections a summary's pages are drawn into, one to a page.
-pub(crate) struct PageSections<'a> {
-    source_key: &'a str,
-    display_name: &'a str,
-    pages: &'a [rspice_hardcopy_contract::HardcopyContentSection],
 }
 
 fn scene_from_clipped_aggregate(
@@ -907,9 +885,7 @@ fn scene_from_clipped_aggregate(
                 compiler.symbol_document(symbol, None, Default::default())?
             }
             HardcopySemanticDocument::Plot(plot) => compiler.plot(plot)?,
-            HardcopySemanticDocument::ResultSummary(summary) => {
-                compiler.result_summary(summary, None)?
-            }
+            HardcopySemanticDocument::ResultSummary(summary) => compiler.result_summary(summary)?,
             HardcopySemanticDocument::Aggregate(_) => {
                 return Err(conversion_error("nested aggregate hardcopy source"));
             }
@@ -957,7 +933,7 @@ fn scene_from_clipped_aggregate(
             page_break_before: child.page_break_before,
             primitive_start,
             primitive_end,
-            legend: Some((legend_start, legend.len())),
+            legend: (legend_start, legend.len()),
         });
     }
     let scene = HardcopyScene {

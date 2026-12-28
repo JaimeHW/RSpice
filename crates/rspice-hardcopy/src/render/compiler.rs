@@ -110,7 +110,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 self.symbol_document(symbol, None, SchematicParameterLabelVisibility::default())
             }
             HardcopySemanticDocument::Plot(plot) => self.plot(plot),
-            HardcopySemanticDocument::ResultSummary(summary) => self.result_summary(summary, None),
+            HardcopySemanticDocument::ResultSummary(summary) => self.result_summary(summary),
             HardcopySemanticDocument::Aggregate(_) => Err(conversion_error(
                 "nested semantic aggregates are not supported",
             )),
@@ -211,7 +211,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 page_break_before: child.page_break_before,
                 primitive_start,
                 primitive_end,
-                legend: Some((legend_start, self.legend.len())),
+                legend: (legend_start, self.legend.len()),
             });
             self.primitives.extend(compiler.primitives);
         }
@@ -1576,48 +1576,33 @@ impl<'a> SemanticSceneCompiler<'a> {
     pub(super) fn result_summary(
         &mut self,
         summary: &SemanticResultSummary,
-        sections: Option<PageSections<'_>>,
     ) -> Result<(), HardcopyRenderError> {
-        use crate::sources::result_summary_layout::{
-            LaidSummary, SUMMARY_MARGIN_UM, SUMMARY_TITLE_UM, TABLE_TITLE_UM, lay_out_summary,
-        };
+        use crate::sources::{LaidSummary, SUMMARY_MARGIN_UM, SUMMARY_TITLE_UM, TABLE_TITLE_UM};
         let stable_id = format!(
             "layer:result-summary:{}",
             summary.viewer.label().to_ascii_lowercase()
         );
         // A table has no traces, so its page carries no key.
         let stroke = self.mapped_stroke(PrintObjectKind::Layer, &stable_id, StrokeStyle::default());
+        let corner = self.coordinate_offset;
         let at = |x: u64, y: u64| {
-            ScenePoint::new(Length::from_micrometres(x), Length::from_micrometres(y))
+            ScenePoint::new(
+                Length::from_micrometres(corner.x.micrometres() + x),
+                Length::from_micrometres(corner.y.micrometres() + y),
+            )
         };
-        let layout = lay_out_summary(summary);
-        if sections
-            .as_ref()
-            .is_some_and(|sections| sections.pages.len() as u64 != layout.pages)
-        {
-            return Err(HardcopyRenderError::AggregatePaginationMismatch);
-        }
-        // The pages are drawn in turn, so each page's primitives are the
-        // section the plan prints on its sheet.
-        let mut page = 0;
-        let mut primitive_start = self.primitives.len();
-        for item in layout.items {
-            while page < item.page() {
-                self.close_page_section(sections.as_ref(), page, primitive_start);
-                page += 1;
-                primitive_start = self.primitives.len();
-            }
+        for item in &summary.items {
             match item {
                 LaidSummary::Title { y, text } => self.add_text(
-                    at(SUMMARY_MARGIN_UM, y),
-                    &text,
+                    at(SUMMARY_MARGIN_UM, *y),
+                    text,
                     SceneFont::SansSemibold,
                     SUMMARY_TITLE_UM,
                     stroke.color,
                 )?,
                 LaidSummary::TableTitle { y, text } => self.add_text(
-                    at(SUMMARY_MARGIN_UM, y),
-                    &text,
+                    at(SUMMARY_MARGIN_UM, *y),
+                    text,
                     SceneFont::SansSemibold,
                     TABLE_TITLE_UM,
                     stroke.color,
@@ -1630,19 +1615,20 @@ impl<'a> SemanticSceneCompiler<'a> {
                     header,
                     cells,
                 } => {
-                    let font = if header {
+                    let font = if *header {
                         SceneFont::SansSemibold
                     } else {
                         SceneFont::Monospace
                     };
                     let baseline = y + height * 2 / 3;
                     for cell in cells {
+                        let place = at(cell.x, *y);
                         self.primitives.push(ScenePrimitive::Rect {
                             rect: SceneRect::try_new(
-                                Length::from_micrometres(cell.x),
-                                Length::from_micrometres(y),
+                                place.x,
+                                place.y,
                                 Length::from_micrometres(cell.width),
-                                Length::from_micrometres(height),
+                                Length::from_micrometres(*height),
                             )?,
                             stroke: Some(stroke),
                             fill: None,
@@ -1659,7 +1645,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                             at(x, baseline),
                             &cell.text,
                             font,
-                            size,
+                            *size,
                             stroke.color,
                             (anchor, SceneTextRotation::Upright),
                         )?;
@@ -1667,39 +1653,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 }
             }
         }
-        while page < layout.pages {
-            self.close_page_section(sections.as_ref(), page, primitive_start);
-            page += 1;
-            primitive_start = self.primitives.len();
-        }
         Ok(())
-    }
-
-    /// Close `page`, whose primitives run from `primitive_start` to the end,
-    /// as the plan's section for it.
-    fn close_page_section(
-        &mut self,
-        sections: Option<&PageSections<'_>>,
-        page: u64,
-        primitive_start: usize,
-    ) {
-        let Some(sections) = sections else {
-            return;
-        };
-        let section = &sections.pages[page as usize];
-        let (x, y) = section.origin();
-        self.aggregate_sections.push(AggregateSection {
-            ordinal: section.ordinal(),
-            source_key: sections.source_key.to_owned(),
-            display_name: sections.display_name.to_owned(),
-            content_digest: section.content_digest(),
-            origin: ScenePoint::new(x, y),
-            extent: section.extent(),
-            page_break_before: section.page_break_before(),
-            primitive_start,
-            primitive_end: self.primitives.len(),
-            legend: None,
-        });
     }
 }
 

@@ -627,13 +627,14 @@ fn strip_axes(
         };
         // The unit stands on the top value while that one is at the top, and
         // else at the head of the values alone, where the sheet writes it.
-        if let Some(top) = horizontals
-            .iter_mut()
-            .filter(|tick| !tick.label.is_empty())
-            .min_by_key(|tick| tick.start.y_um)
+        if !unit.is_empty()
+            && let Some(top) = horizontals
+                .iter_mut()
+                .filter(|tick| !tick.label.is_empty())
+                .min_by_key(|tick| tick.start.y_um)
         {
             let under = rect.place(top.start).y_um - rect.top;
-            if !unit.is_empty() && under >= Y_UNIT_ROOM_UM {
+            if under >= Y_UNIT_ROOM_UM {
                 captions.push(SemanticPlotCaption {
                     text: unit.to_owned(),
                     position: SemanticPoint::new(PLOT_INSET_UM - Y_VALUE_GAP_UM, rect.top),
@@ -683,7 +684,9 @@ fn further_ordinate(
         })
         .collect::<Vec<_>>();
     if let Some(top) = values.iter_mut().min_by_key(|tick| tick.start.y_um) {
-        top.label = rspice_results::number_format::tick_with_unit(&top.label, &axis.unit);
+        if !axis.unit.is_empty() {
+            top.label = rspice_results::number_format::tick_with_unit(&top.label, &axis.unit);
+        }
         if let Some(anchor) = anchor {
             top.label = format!("{} {anchor}", top.label);
         }

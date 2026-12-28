@@ -55,7 +55,7 @@ fn sheets(format: OutputFormat, sheets: u32, lines: u64) -> (HardcopyPlan, Hardc
         }));
         scene.aggregate_sections.push(AggregateSection {
             ordinal: sheet,
-            legend: None,
+            legend: (0, 0),
             source_key: format!("sheet-{sheet}"),
             display_name: format!("Sheet {sheet}"),
             content_digest: digest(0x10),

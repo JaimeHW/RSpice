@@ -86,7 +86,7 @@ pub(in crate::render) fn page_legend<'a>(
     scene: &'a HardcopyScene,
     page: &PreviewPage,
 ) -> Result<&'a [LegendEntry], HardcopyRenderError> {
-    match page_section(scene, page)?.and_then(|section| section.legend) {
+    match page_section(scene, page)?.map(|section| section.legend) {
         Some((start, end)) => scene
             .legend
             .get(start..end)

@@ -98,6 +98,19 @@ pub(crate) fn is_exportable(analysis: &AnalysisResult) -> bool {
     locate_optimization(analysis, analysis.validate_retained_evidence().is_ok()).is_some()
 }
 
+/// The sheet's tables in its words, for a printed page.
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    let plan = optimization_plan(state);
+    active_optimization(&state.model.simulation, plan.as_deref())
+        .and_then(|(_, view)| {
+            let units = variable_units(state.model, view.variables.iter().map(|(name, _)| *name));
+            presentation::printed(&view, &units, state.shown_digits())
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn active_metadata_is_valid(state: ResultsReads<'_>) -> bool {
     active_optimization(&state.model.simulation, optimization_plan(state).as_deref()).is_some()
 }

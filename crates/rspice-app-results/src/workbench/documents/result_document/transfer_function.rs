@@ -71,6 +71,21 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     view::show(ui, active_transfer_function(state), digits);
 }
 
+/// The sheet's table in its words, for a printed page.
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    active_transfer_function(state)
+        .map(|data| {
+            (
+                "Transfer function".to_owned(),
+                view::printed(&data, state.shown_digits()),
+            )
+        })
+        .into_iter()
+        .collect()
+}
+
 /// How the active transfer function was measured.
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     view::right_panel(ui, active_transfer_function(state.results_reads()));
