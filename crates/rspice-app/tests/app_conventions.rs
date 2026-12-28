@@ -1199,6 +1199,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/documents/netlist_document.rs", "cross_probe"),
             ("workbench/documents/netlist_document.rs", "fixtures"),
             ("workbench/documents/netlist_document.rs", "language"),
+            ("workbench/documents/source_editing.rs", "disk_changes"),
             ("workbench/surfaces/netlist.rs", "fixtures"),
             ("workbench/surfaces/netlist.rs", "generation"),
             ("workbench/surfaces/netlist.rs", "source_menu"),
@@ -1804,6 +1805,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "localization"),
             ("lib.rs", "navigation"),
             ("lib.rs", "navigator_tree"),
+            ("lib.rs", "open_field"),
             ("lib.rs", "pane_focus"),
             ("lib.rs", "parts_table"),
             ("lib.rs", "problems_view"),
@@ -3101,10 +3103,8 @@ const UNPUBLISHED_PAINTED_ROWS: &[&str] = &[
     "rspice-app-project/src/workbench/surfaces/project/landing.rs::compact_section_header",
     "rspice-results-ui/src/waves/expression_editor.rs::show",
     "rspice-schematic-editor/src/property_values.rs::render_value_editor",
-    "rspice-ui-kit/src/panels.rs::card_with_body_margin",
     "rspice-ui-kit/src/widgets/canvas_entry.rs::paint_status",
     "rspice-ui-kit/src/widgets/command_form.rs::list_entry",
-    "rspice-ui-kit/src/widgets/dialog.rs::mark",
     "rspice-ui-kit/src/widgets/form.rs::kv_row",
 ];
 
