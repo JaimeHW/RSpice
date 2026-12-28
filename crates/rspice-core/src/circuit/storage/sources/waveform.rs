@@ -857,41 +857,7 @@ impl VoltageSources {
             } => {
                 let (td1, tau1, td2, tau2) =
                     Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
-                if side != SourceTimeSide::Published {
-                    return Self::exp_limit::<DERIVATIVE>(
-                        [*v1, *v2],
-                        [td1, tau1, td2, tau2],
-                        time,
-                        side,
-                    );
-                }
-                if DERIVATIVE {
-                    // A zero time constant is an ideal step (LTspice's omitted
-                    // TAU1 and TAU2, an authored zero under Xyce): flat on
-                    // both sides of its edge.
-                    let slope = |delay: Value, tau: Value| {
-                        if tau == 0.0 {
-                            0.0
-                        } else {
-                            (v2 - v1) * (-(time - delay) / tau).exp() / tau
-                        }
-                    };
-                    return if time < td1 {
-                        0.0
-                    } else if time < td2 {
-                        slope(td1, tau1)
-                    } else {
-                        slope(td1, tau1) - slope(td2, tau2)
-                    };
-                }
-                if time <= td1 {
-                    *v1
-                } else if time <= td2 {
-                    v1 + (v2 - v1) * (1.0 - (-(time - td1) / tau1).exp())
-                } else {
-                    v1 + (v2 - v1) * (1.0 - (-(time - td1) / tau1).exp())
-                        - (v2 - v1) * (1.0 - (-(time - td2) / tau2).exp())
-                }
+                Self::exp_limit::<DERIVATIVE>([*v1, *v2], [td1, tau1, td2, tau2], time, side)
             }
             SourceSpec::ExpTrain(train) => {
                 let (value, slope) = train.value_and_slope(time, side == SourceTimeSide::LeftLimit);

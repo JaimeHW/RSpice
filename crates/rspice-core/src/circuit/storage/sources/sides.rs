@@ -374,42 +374,38 @@ impl VoltageSources {
     ) -> Value {
         let [low, high] = levels;
         let [td1, tau1, td2, tau2] = timing;
+        // Published EXP values take the incoming limit at an ideal step.
+        // Published regular derivatives start at the outgoing edge.
+        let side = if side == SourceTimeSide::Published && !DERIVATIVE {
+            SourceTimeSide::LeftLimit
+        } else {
+            side
+        };
         if before(time, td1, side) {
             return if DERIVATIVE { 0.0 } else { low };
         }
+        let (weight, numerator, divisor) =
+            if before(time, td2, side) || (!DERIVATIVE && time == td2 && tau2 != 0.0) {
+                if tau1 == 0.0 {
+                    return if DERIVATIVE { 0.0 } else { high };
+                }
+                let exponent = -(time - td1) / tau1;
+                if !DERIVATIVE && exponent < -0.5 {
+                    return interpolate(high, low, exponent.exp());
+                }
+                (-exponent.exp_m1(), exponent.exp(), tau1)
+            } else {
+                crate::netlist::ExpTrain::exp_tail([time - td1, tau1, time - td2, tau2], td2 - td1)
+            };
         if DERIVATIVE {
             use rspice_veriloga_runtime::arithmetic::ScaledValue as S;
-            let regular = |delay: Value, tau: Value| {
-                if before(time, delay, side) || tau == 0.0 {
-                    return Ok(S::new(0.0));
-                }
-                let decay = S::new((-(time - delay) / tau).exp());
-                S::sum_products_div(
-                    [[S::new(high), decay], [S::new(-low), decay]].into_iter(),
-                    S::new(tau),
-                )
-            };
-            return regular(td1, tau1)
-                .and_then(|rise| {
-                    regular(td2, tau2).and_then(|fall| {
-                        S::sum_products_div(
-                            [[rise, S::new(1.0)], [fall.negated(), S::new(1.0)]].into_iter(),
-                            S::new(1.0),
-                        )
-                    })
-                })
-                .map_or(Value::NAN, |value| value.binary64());
+            let scale = S::new(numerator);
+            return S::sum_products_div(
+                [[S::new(high), scale], [S::new(-low), scale]].into_iter(),
+                S::new(divisor),
+            )
+            .map_or(Value::NAN, |value| value.binary64());
         }
-        let response = |delay: Value, tau: Value| {
-            if before(time, delay, side) {
-                0.0
-            } else if tau == 0.0 {
-                1.0
-            } else {
-                -(-(time - delay) / tau).exp_m1()
-            }
-        };
-        let weight = response(td1, tau1) - response(td2, tau2);
         interpolate(low, high, weight)
     }
 }

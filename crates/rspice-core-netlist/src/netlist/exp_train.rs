@@ -302,14 +302,75 @@ impl ExpTrain {
         } else {
             (time - start + shift).max(0.0)
         };
-        let mut value = -(-s / self.tau1).exp_m1();
-        let mut slope = (-s / self.tau1).exp() / self.tau1;
         if time > fall || (!left && time == fall) {
-            let decay = -(s - self.td2).max(0.0) / self.tau2;
-            value += decay.exp_m1();
-            slope -= decay.exp() / self.tau2;
+            let (weight, slope, tau) =
+                Self::exp_tail([s, self.tau1, (s - self.td2).max(0.0), self.tau2], self.td2);
+            return (weight, slope / tau);
         }
-        (value, slope)
+        let decay = -s / self.tau1;
+        (-decay.exp_m1(), decay.exp() / self.tau1)
+    }
+
+    /// Unit response after both EXP onsets. Leave the derivative as a
+    /// numerator and divisor so a caller can scale by the source amplitude
+    /// before dividing by an arbitrarily small time constant.
+    #[doc(hidden)]
+    #[inline]
+    pub fn exp_tail(
+        [rise_age, tau1, fall_age, tau2]: [Value; 4],
+        onset_gap: Value,
+    ) -> (Value, Value, Value) {
+        if tau1 == 0.0 && tau2 == 0.0 {
+            return (0.0, 0.0, 1.0);
+        }
+        if tau1 == 0.0 {
+            let fall = (-fall_age / tau2).exp();
+            return (fall, -fall, tau2);
+        }
+        if tau2 == 0.0 {
+            let rise = (-rise_age / tau1).exp();
+            return (-rise, rise, tau1);
+        }
+        let a = -rise_age / tau1;
+        let b = -fall_age / tau2;
+        // The two step responses can both round to one. Subtract the
+        // decays instead, preserving a small onset gap even when the ages
+        // themselves round to the same number.
+        if tau1 == tau2 {
+            let delta = -onset_gap / tau1;
+            let weight = if delta > 0.0 {
+                a.exp() * (-delta).exp_m1()
+            } else {
+                -b.exp() * delta.exp_m1()
+            };
+            return (weight, -weight, tau1);
+        }
+        let rise = a.exp();
+        let fall = b.exp();
+        let close = (tau2 - tau1).abs() <= 0.25 * tau1 && a.is_finite() && b.is_finite();
+        let delta = if close {
+            (-onset_gap - ((tau2 - tau1) / tau2) * fall_age) / tau1
+        } else {
+            a - b
+        };
+        let weight = if delta.abs() > 0.5 || !delta.is_finite() {
+            fall - rise
+        } else if delta > 0.0 {
+            rise * (-delta).exp_m1()
+        } else {
+            -fall * delta.exp_m1()
+        };
+        if fall == 0.0 {
+            (weight, rise, tau1)
+        } else if rise == 0.0 {
+            (weight, -fall, tau2)
+        } else if close {
+            (weight, ((tau2 - tau1) / tau2) * fall - weight, tau1)
+        } else if tau1.abs() <= tau2.abs() {
+            (weight, rise - fall * (tau1 / tau2), tau1)
+        } else {
+            (weight, rise * (tau2 / tau1) - fall, tau2)
+        }
     }
 
     fn grid(&self, transpose: bool) -> PulseGrid {
@@ -474,10 +535,20 @@ impl ExpTrain {
         }
         let (mut shape, mut slope) = (0.0, 0.0);
         self.visit_ltspice_pulses(time, |start| {
-            let (rise, rise_slope, rise_settled) =
-                onset(time - (self.td1 + start), self.tau1, left);
-            let (fall, fall_slope, fall_settled) =
-                onset(time - (self.td2 + start), self.tau2, left);
+            let x = time - (self.td1 + start);
+            let y = time - (self.td2 + start);
+            if x.min(y) > 0.0 || (!left && x.min(y) == 0.0) {
+                let (weight, numerator, divisor) = Self::exp_tail(
+                    [x, self.tau1.max(0.0), y, self.tau2.max(0.0)],
+                    self.td2 - self.td1,
+                );
+                shape += weight;
+                slope += numerator / divisor;
+                return x > SETTLED_TIME_CONSTANTS * self.tau1
+                    && y > SETTLED_TIME_CONSTANTS * self.tau2;
+            }
+            let (rise, rise_slope, rise_settled) = onset(x, self.tau1, left);
+            let (fall, fall_slope, fall_settled) = onset(y, self.tau2, left);
             shape += rise - fall;
             slope += rise_slope - fall_slope;
             rise_settled && fall_settled
@@ -817,6 +888,24 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn exp_train_tails_survive_when_both_steps_round_to_one() {
+        let residual = (-39.0_f64).exp() - (-40.0_f64).exp();
+        for dialect in [ExpTrainDialect::Qspice, ExpTrainDialect::Ltspice] {
+            let train = ExpTrain::new(
+                dialect,
+                [0.0, 1e18],
+                [0.0, 1.0, 1.0, 1.0, 100.0],
+                None,
+                None,
+            )
+            .unwrap();
+            let (v, s) = train.value_and_slope(40.0, false);
+            assert!((v - 1e18 * residual).abs() < 1e-13);
+            assert_eq!(s, -v);
+        }
     }
 
     #[test]

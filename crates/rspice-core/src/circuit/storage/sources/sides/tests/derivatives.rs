@@ -195,6 +195,49 @@ fn physical_source_slopes_use_scaled_differences_and_exact_large_clocks() {
 }
 
 #[test]
+fn exp_values_and_slopes_preserve_small_starts_and_close_tails() {
+    let scale = 1e18;
+    let residue = scale * ((-39.0_f64).exp() - (-40.0_f64).exp());
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Xyce,
+        SpiceDialect::Ngspice,
+    ] {
+        for (td1, td2, time, value, slope) in [
+            (0.0, 1.0, 1e-18, 1.0, scale),
+            (0.0, 1.0, 40.0, residue, -residue),
+            (1.0, 2.0, 41.0, residue, -residue),
+            (2.0, 1.0, 41.0, -residue, residue),
+            (0.0, 1e-18, 1.0, (-1.0_f64).exp(), -(-1.0_f64).exp()),
+        ] {
+            let pair = sources(
+                SourceSpec::Exp {
+                    v1: 0.0,
+                    v2: scale,
+                    td1,
+                    tau1: 1.0,
+                    td2,
+                    tau2: 1.0,
+                },
+                dialect,
+            );
+            for side in [
+                SourceTimeSide::Published,
+                SourceTimeSide::LeftLimit,
+                SourceTimeSide::RightLimit,
+            ] {
+                let actual = pair.0.transient_value_at_on_side(0, time, side);
+                assert!(
+                    (actual - value).abs() < 1e-13,
+                    "{dialect:?} {time} {side:?}: {actual} vs {value}"
+                );
+            }
+            check_slopes(&pair, time, [slope; 2]);
+        }
+    }
+}
+
+#[test]
 fn physical_source_slopes_separate_exp_impulses_from_regular_tails() {
     let pair = sources(
         SourceSpec::Exp {
