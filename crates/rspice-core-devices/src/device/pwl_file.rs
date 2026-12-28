@@ -335,6 +335,26 @@ impl PwlWaveform {
         if upper == 0 || upper == self.times.len() {
             return 0.0;
         }
+        self.scaled_segment_slope(upper)
+    }
+
+    fn segment_slope(&self, upper: usize) -> Value {
+        let dv = self.values[upper] - self.values[upper - 1];
+        if dv == 0.0 || self.value_scale == 0.0 {
+            return 0.0;
+        }
+        let dt = self.times[upper] - self.times[upper - 1];
+        let slope = dv / dt;
+        let scaled = slope * self.value_scale;
+        if slope.is_normal() && scaled.is_normal() {
+            return scaled / self.time_scale;
+        }
+        // Raw differences and slopes may overflow or underflow before
+        // time and value scaling bring the physical slope back in range.
+        self.scaled_segment_slope(upper)
+    }
+
+    fn scaled_segment_slope(&self, upper: usize) -> Value {
         use rspice_veriloga_runtime::arithmetic::ScaledValue as S;
         S::sum_products_div(
             [
@@ -446,13 +466,7 @@ impl PwlWaveform {
             if upper == 0 || upper >= self.times.len() {
                 return 0.0;
             }
-            let dt = self.times[upper] - self.times[upper - 1];
-            return if !dt.is_finite() || dt == 0.0 {
-                0.0
-            } else {
-                ((self.values[upper] - self.values[upper - 1]) / dt) * self.value_scale
-                    / self.time_scale
-            };
+            return self.segment_slope(upper);
         }
         self.scaled_raw_value(t)
     }
@@ -478,15 +492,7 @@ impl PwlWaveform {
                 let v0 = self.values[idx - 1];
                 let v1 = self.values[idx];
 
-                let dt = t1 - t0;
-                if !dt.is_finite() || dt == 0.0 {
-                    return v0 * self.value_scale + self.value_offset;
-                }
-                let frac = (t - t0) / dt;
-                if !frac.is_finite() {
-                    return v0 * self.value_scale + self.value_offset;
-                }
-                let v = v0 + frac * (v1 - v0);
+                let v = crate::numerics::interpolate_segment((t0, v0), (t1, v1), t);
                 v * self.value_scale + self.value_offset
             }
         }
@@ -536,17 +542,7 @@ impl PwlWaveform {
     /// relative precision, not a duration below which a ramp becomes a hold.
     #[doc(hidden)]
     pub fn has_finite_segment_slopes(&self) -> bool {
-        self.times
-            .windows(2)
-            .zip(self.values.windows(2))
-            .all(|(times, values)| {
-                let dt = times[1] - times[0];
-                values[0] == values[1]
-                    || self.value_scale == 0.0
-                    || (dt > 0.0
-                        && (((values[1] - values[0]) / dt) * self.value_scale / self.time_scale)
-                            .is_finite())
-            })
+        (1..self.times.len()).all(|upper| self.segment_slope(upper).is_finite())
     }
 
     /// Check if waveform is empty
@@ -926,6 +922,28 @@ pub fn registered_table(path: &str) -> Option<RegisteredTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pwl_file_segment_values_and_slopes_survive_extreme_scaling() {
+        let identity = PwlWaveform::new(vec![(-1e308, -1e308), (1e308, 1e308)]).unwrap();
+        assert_eq!(identity.value_at(1.0), 1.0);
+        assert_eq!(identity.right_derivative_at_repeating(1.0, None), 1.0);
+        assert!(identity.has_finite_segment_slopes());
+
+        for (dt, dv) in [(1e-308, 1e308), (1e308, 1e-308)] {
+            let ramp = PwlWaveform::new(vec![(0.0, 0.0), (dt, dv)])
+                .unwrap()
+                .with_scaling(dv, dt, 0.0, 0.0);
+            assert!(ramp.has_finite_segment_slopes());
+            assert_eq!(ramp.right_derivative_at_repeating(0.5, None), 1.0);
+            assert_eq!(
+                ramp.derivative_limit_at_repeating(0.5, None, true, 0.0),
+                1.0
+            );
+        }
+        let vertical = PwlWaveform::new(vec![(0.0, -1e308), (1.0, 1e308)]).unwrap();
+        assert!(!vertical.has_finite_segment_slopes());
+    }
 
     #[test]
     fn pwl_time_scaling_preserves_ramps_and_outgoing_slopes() {
