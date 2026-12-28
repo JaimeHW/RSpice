@@ -8,13 +8,6 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RowAlignmentPolicy {
-    RequireIdentical,
-    ExactIntersection,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NumericTolerance {
     pub absolute: f64,
@@ -86,10 +79,7 @@ impl ErrorTally {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComparisonPolicy {
-    pub row_alignment: RowAlignmentPolicy,
     pub tolerance: NumericTolerance,
-    pub require_identical_units: bool,
-    #[serde(default)]
     pub execution: ComparisonExecutionContract,
 }
 
@@ -241,15 +231,6 @@ pub enum ComparisonExtrapolationPolicy {
 pub enum ComparisonPrecisionPolicy {
     #[default]
     SourceF64NoRounding,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ComparisonRequest {
-    pub baseline: DatasetBinding,
-    pub candidate: DatasetBinding,
-    #[serde(deserialize_with = "deserialize_comparison_signal_keys")]
-    pub signal_keys: Vec<String>,
-    pub policy: ComparisonPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

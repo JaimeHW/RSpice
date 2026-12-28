@@ -67,24 +67,6 @@ fn unavailable_source_samples_are_typed_versioned_and_never_certified_as_zeroes(
         restored.content_digest().unwrap(),
         document.content_digest().unwrap()
     );
-    let request = ComparisonRequest {
-        baseline,
-        candidate,
-        signal_keys: vec!["v(out)".into()],
-        policy: ComparisonPolicy {
-            row_alignment: RowAlignmentPolicy::RequireIdentical,
-            tolerance: NumericTolerance::new(0.0, 0.0).unwrap(),
-            require_identical_units: true,
-            execution: ComparisonExecutionContract::default(),
-        },
-    };
-    assert!(
-        restored
-            .compare(&request)
-            .unwrap_err()
-            .to_string()
-            .contains("unavailable")
-    );
     source.rows[1].values[0] = TypedValue::Missing(ValueType::Real);
     assert!(source.validate().is_err());
     assert!(
@@ -1745,65 +1727,14 @@ fn full_presentation_graph_validates_and_cascade_creates_tombstones() {
 }
 
 #[test]
-fn comparison_policy_produces_auditable_pass_and_fail_receipts() {
-    let baseline = binding(3);
-    let candidate = binding(4);
-    let document = VisualizationDocument::new(
-        "Comparison",
-        vec![dataset(baseline, 0.0), dataset(candidate, 0.01)],
-    )
-    .unwrap();
-    let request = |absolute| ComparisonRequest {
-        baseline,
-        candidate,
-        signal_keys: vec!["v(out)".to_owned()],
+fn a_comparison_receipt_that_contradicts_itself_is_refused() {
+    let malformed = ComparisonReceipt {
+        baseline: binding(31),
+        candidate: binding(32),
         policy: ComparisonPolicy {
-            row_alignment: RowAlignmentPolicy::RequireIdentical,
-            tolerance: NumericTolerance::new(absolute, 0.0).unwrap(),
-            require_identical_units: true,
+            tolerance: NumericTolerance::new(0.0, 0.0).unwrap(),
             execution: ComparisonExecutionContract::default(),
         },
-    };
-    assert_eq!(
-        document.compare(&request(0.02)).unwrap().disposition,
-        ComparisonDisposition::Passed
-    );
-    let failed = document.compare(&request(0.001)).unwrap();
-    assert_eq!(failed.disposition, ComparisonDisposition::Failed);
-    assert_eq!(failed.rows_compared, 3);
-    assert_eq!(failed.signals[0].failed_rows, 3);
-}
-
-#[test]
-fn comparison_rejects_mismatched_bindings_and_inconsistent_receipts() {
-    let baseline = binding(31);
-    let candidate = binding(32);
-    let baseline_data = dataset(baseline, 0.0);
-    let candidate_data = dataset(candidate, 0.0);
-    let policy = ComparisonPolicy {
-        row_alignment: RowAlignmentPolicy::RequireIdentical,
-        tolerance: NumericTolerance::new(0.0, 0.0).unwrap(),
-        require_identical_units: true,
-        execution: ComparisonExecutionContract::default(),
-    };
-    let request = ComparisonRequest {
-        baseline: binding(33),
-        candidate,
-        signal_keys: vec!["v(out)".to_owned()],
-        policy: policy.clone(),
-    };
-    assert!(matches!(
-        compare_source_datasets(&baseline_data, &candidate_data, &request),
-        Err(VisualizationError::InvalidValue {
-            field: "comparison.binding",
-            ..
-        })
-    ));
-
-    let malformed = ComparisonReceipt {
-        baseline,
-        candidate,
-        policy: policy.clone(),
         rows_compared: 3,
         signals: vec![SignalComparison {
             signal_key: "v(out)".to_owned(),
@@ -1815,65 +1746,6 @@ fn comparison_rejects_mismatched_bindings_and_inconsistent_receipts() {
         disposition: ComparisonDisposition::Failed,
     };
     assert!(malformed.validate_structure().is_err());
-}
-
-#[test]
-fn comparison_rejects_overlong_signal_keys_before_result_work() {
-    let baseline = binding(35);
-    let candidate = binding(36);
-    let baseline_data = dataset(baseline, 0.0);
-    let candidate_data = dataset(candidate, 0.0);
-    let policy = ComparisonPolicy {
-        row_alignment: RowAlignmentPolicy::RequireIdentical,
-        tolerance: NumericTolerance::new(0.0, 0.0).unwrap(),
-        require_identical_units: true,
-        execution: ComparisonExecutionContract::default(),
-    };
-    let overlong = ComparisonRequest {
-        baseline,
-        candidate,
-        signal_keys: vec!["s".repeat(MAX_VISUALIZATION_KEY_BYTES + 1)],
-        policy,
-    };
-    assert!(matches!(
-        compare_source_datasets(&baseline_data, &candidate_data, &overlong),
-        Err(VisualizationError::InvalidValue {
-            field: "comparison.signal-key",
-            ..
-        })
-    ));
-}
-
-#[test]
-fn comparison_exact_intersection_never_synthesizes_rows() {
-    let baseline = binding(5);
-    let candidate = binding(6);
-    let candidate_data = SourceDataset::new(
-        candidate,
-        dataset(candidate, 0.0).columns().to_vec(),
-        vec![SourceRow::new(vec![
-            TypedValue::Real(1.0),
-            TypedValue::Real(1.0),
-        ])],
-    )
-    .unwrap();
-    let document =
-        VisualizationDocument::new("Intersection", vec![dataset(baseline, 0.0), candidate_data])
-            .unwrap();
-    let receipt = document
-        .compare(&ComparisonRequest {
-            baseline,
-            candidate,
-            signal_keys: vec!["v(out)".to_owned()],
-            policy: ComparisonPolicy {
-                row_alignment: RowAlignmentPolicy::ExactIntersection,
-                tolerance: NumericTolerance::new(0.0, 0.0).unwrap(),
-                require_identical_units: true,
-                execution: ComparisonExecutionContract::default(),
-            },
-        })
-        .unwrap();
-    assert_eq!(receipt.rows_compared, 1);
 }
 
 #[test]

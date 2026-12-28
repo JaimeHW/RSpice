@@ -251,18 +251,6 @@ where
     Option::<BoundedString<64>>::deserialize(deserializer).map(|value| value.map(|value| value.0))
 }
 
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct BoundedKey(#[serde(deserialize_with = "deserialize_key_string")] String);
-
-fn deserialize_comparison_signal_keys<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Vec::<BoundedKey>::deserialize(deserializer)
-        .map(|keys| keys.into_iter().map(|key| key.0).collect())
-}
-
 #[derive(Default)]
 struct Sha256Writer(Sha256);
 
@@ -2430,20 +2418,6 @@ pub enum VisualizationError {
     },
     #[error("link group members are invalid for {0:?}")]
     InvalidLinkMembers(LinkKind),
-    #[error("comparison requires at least one signal")]
-    EmptyComparison,
-    #[error("comparison rows are not identical")]
-    ComparisonRowsDiffer,
-    #[error("comparison has no exact rows in common")]
-    NoComparableRows,
-    #[error("comparison signal {0} is not a real-valued signal")]
-    NonNumericComparison(String),
-    #[error("comparison signal {signal} has incompatible units {baseline:?} and {candidate:?}")]
-    UnitMismatch {
-        signal: String,
-        baseline: Option<String>,
-        candidate: Option<String>,
-    },
     #[error("visualization document serialization failed: {0}")]
     Serialization(String),
     #[error(transparent)]
@@ -3304,19 +3278,6 @@ impl VisualizationDocument {
             )?;
         }
         Ok(())
-    }
-
-    pub fn compare(
-        &self,
-        request: &ComparisonRequest,
-    ) -> Result<ComparisonReceipt, VisualizationError> {
-        if request.signal_keys.is_empty() {
-            return Err(VisualizationError::EmptyComparison);
-        }
-        request.policy.tolerance.validate()?;
-        let baseline = self.dataset_for_binding(request.baseline)?;
-        let candidate = self.dataset_for_binding(request.candidate)?;
-        compare_source_datasets(baseline, candidate, request)
     }
 
     fn dataset_for_binding(

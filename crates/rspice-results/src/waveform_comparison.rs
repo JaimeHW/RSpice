@@ -18,7 +18,7 @@ use crate::visualization_document::{
     ComparisonAlignmentMethod, ComparisonDisposition, ComparisonExecutionContract,
     ComparisonExtrapolationPolicy, ComparisonInterpolationPolicy, ComparisonPolicy,
     ComparisonPrecisionPolicy, ComparisonReceipt, ComparisonResamplingPolicy, ErrorTally,
-    NumericTolerance, RowAlignmentPolicy,
+    NumericTolerance,
 };
 use crate::waveform::{RetainedWaveform, WaveformValues};
 use rspice_vocabulary::product::DatasetBinding;
@@ -999,9 +999,7 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
         baseline: baseline.binding,
         candidate: candidate.binding,
         policy: ComparisonPolicy {
-            row_alignment: RowAlignmentPolicy::RequireIdentical,
             tolerance,
-            require_identical_units: true,
             execution: alignment.execution,
         },
         rows_compared: rows,
