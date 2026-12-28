@@ -1,5 +1,5 @@
 //! Random edit sequences on a cell view whose two sheets are drawn alike,
-//! checked after every edit against five invariants:
+//! checked after every edit against six invariants:
 //!
 //! - **Sheet isolation.** An edit on one sheet leaves the other sheet's
 //!   objects of every kind -- parts, wires, dots, buses, taps, labels,
@@ -17,6 +17,10 @@
 //!   nothing else and leaves both histories as they were.
 //! - **No wire doubles back.** No wire reverses onto itself at a vertex or
 //!   holds a zero-length segment.
+//! - **A move keeps the nets.** Moving, dragging or turning parts with their
+//!   connections leaves every net that joins two pins or more whole and apart
+//!   from every other such net. A pin nothing was connected to may land on
+//!   one, and a loose part set into a wire stands in series in it.
 //!
 //! The default run checks [`DEFAULT_SEQUENCES`] seeded sequences. The full
 //! eight thousand are ignored by default and run with
@@ -113,6 +117,9 @@ pub(super) enum Step {
     Transform(Vec<Pick>, Turn),
     /// Drop a resistor whose `+` pin lands on the point, turned so.
     Place(Point, Rotation),
+    /// Drop an amplifier, two of whose pins stand on one side, with its
+    /// first pin on the point, turned so.
+    PlaceAmplifier(Point, Rotation),
     /// A junction-tool click.
     Junction(Point),
     /// Copy the selection.
@@ -165,6 +172,9 @@ impl Step {
                 format!("Transform({}, Turn::{turn:?})", picks(selection))
             }
             Self::Place(pin, rotation) => format!("Place({}, Rotation::{rotation:?})", point(pin)),
+            Self::PlaceAmplifier(pin, rotation) => {
+                format!("PlaceAmplifier({}, Rotation::{rotation:?})", point(pin))
+            }
             Self::Junction(at) => format!("Junction({})", point(at)),
             Self::Copy(selection) => format!("Copy({})", picks(selection)),
             Self::Paste(at) => format!("Paste({})", point(at)),
@@ -462,7 +472,7 @@ fn crossings(wires: &[Wire]) -> Vec<Point> {
 /// The next edit for the bench as it stands.
 fn generate(bench: &Bench, rng: &mut Rng) -> Step {
     let sheet = ActiveSheet::read(bench);
-    let roll = rng.below(118);
+    let roll = rng.below(124);
     let step = match roll {
         0..=19 => {
             let start = sheet.target(rng);
@@ -563,6 +573,12 @@ fn generate(bench: &Bench, rng: &mut Rng) -> Step {
             let member = u32::try_from(rng.below(4)).unwrap_or(0);
             (to != from).then_some(Step::Tap(bus, from, to, member))
         }),
+        112..=117 => {
+            let at = sheet.target(rng);
+            let rotation =
+                [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270][rng.below(4)];
+            Some(Step::PlaceAmplifier(at, rotation))
+        }
         // A dot copied alone pastes only onto a crossing of the sheet it
         // lands on, so it is aimed at where wires meet on either sheet.
         _ => rng.pick(&sheet.dots).map(|dot| {
@@ -625,10 +641,9 @@ fn sheet_name(sheet: usize, kind: &str, name: u32) -> String {
     format!("S{}{kind}{name}", sheet + 1)
 }
 
-/// Where a resistor turned to `rotation` stands for its `+` pin to be at
-/// `pin`.
-fn resistor_for_pin(pin: Point, rotation: Rotation) -> Point {
-    let mut probe = Component::new(0, ComponentType::Resistor, Point::origin());
+/// Where a part turned to `rotation` stands for its first pin to be at `pin`.
+fn part_for_pin(kind: ComponentType, pin: Point, rotation: Rotation) -> Point {
+    let mut probe = Component::new(0, kind, Point::origin());
     probe.rotation = rotation;
     let offset = probe.terminal_positions()[0].1;
     p(pin.x - offset.x, pin.y - offset.y)
@@ -681,11 +696,12 @@ fn apply(bench: &mut Bench, step: &Step) {
             }
         }
         Step::Place(pin, rotation) => {
-            bench.place(
-                ComponentType::Resistor,
-                resistor_for_pin(*pin, *rotation),
-                *rotation,
-            );
+            let kind = ComponentType::Resistor;
+            bench.place(kind, part_for_pin(kind, *pin, *rotation), *rotation);
+        }
+        Step::PlaceAmplifier(pin, rotation) => {
+            let kind = ComponentType::OpAmp;
+            bench.place(kind, part_for_pin(kind, *pin, *rotation), *rotation);
         }
         Step::Junction(at) => bench.click_junction(*at),
         Step::Copy(picks) => {
@@ -1046,6 +1062,87 @@ fn check_dots(projected: &SchematicDocument) -> Result<(), String> {
     Ok(())
 }
 
+/// The parts `step` moves or turns with their connections kept; `None` for
+/// any other edit, and for one that also places a label, a bus or a tap.
+fn parts_carried(step: &Step) -> Option<BTreeSet<u64>> {
+    let picks = match step {
+        Step::Drag(part, _) => return Some(BTreeSet::from([*part])),
+        Step::Move(picks, _, false) | Step::Transform(picks, _) => picks,
+        _ => return None,
+    };
+    let mut parts = BTreeSet::new();
+    for pick in picks {
+        match pick {
+            Pick::Part(id) => {
+                parts.insert(*id);
+            }
+            Pick::Wire(_) => {}
+            Pick::Bus(_) | Pick::Tap(_) | Pick::Label(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// Every net that joined two pins or more before `step` is still one net
+/// after it, and no two of them are. A part turned in place may trade nets
+/// between its own pins, so those are told apart by their part alone.
+fn check_nets_kept(before: &Sheet, after: &Sheet, step: &Step) -> Result<(), String> {
+    let Some(carried) = parts_carried(step) else {
+        return Ok(());
+    };
+    let turned = matches!(step, Step::Transform(..));
+    let pins = |sheet: &Sheet| {
+        let nets = sheet.nets.iter().map(|net| {
+            net.iter()
+                .filter_map(|member| match member {
+                    Member::Pin(part, _) if turned && carried.contains(part) => {
+                        Some((*part, String::new()))
+                    }
+                    Member::Pin(part, pin) => Some((*part, pin.clone())),
+                    Member::Wire(_) => None,
+                })
+                .collect::<BTreeSet<_>>()
+        });
+        nets.filter(|net| !net.is_empty()).collect::<Vec<_>>()
+    };
+    let (stood, now) = (pins(before), pins(after));
+    let joins = |net: &&BTreeSet<(u64, String)>| net.len() > 1;
+    let loose = stood
+        .iter()
+        .filter(|net| net.len() == 1)
+        .flatten()
+        .filter(|(part, _)| carried.contains(part))
+        .collect::<BTreeSet<_>>();
+    let fixed = |net: &BTreeSet<(u64, String)>| {
+        let fixed = net.iter().filter(|(_, pin)| !pin.is_empty());
+        fixed.cloned().collect::<BTreeSet<_>>()
+    };
+    for net in stood.iter().filter(joins).map(fixed) {
+        let pieces = now
+            .iter()
+            .filter(|piece| !piece.is_disjoint(&net))
+            .collect::<Vec<_>>();
+        let in_series = pieces
+            .iter()
+            .any(|piece| piece.iter().any(|pin| loose.contains(pin)));
+        if pieces.len() > 1 && !in_series {
+            return Err(format!("nets: a move parted {net:?} into {pieces:?}"));
+        }
+    }
+    for net in &now {
+        let net = fixed(net);
+        let from = stood
+            .iter()
+            .filter(joins)
+            .filter(|stood| !fixed(stood).is_disjoint(&net))
+            .collect::<Vec<_>>();
+        if from.len() > 1 {
+            return Err(format!("nets: a move joined {from:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// Why a sequence failed: the step and what broke.
 #[derive(Debug, Clone)]
 struct Failure {
@@ -1172,6 +1269,11 @@ fn step_and_check(
             ));
         }
     }
+    check_nets_kept(
+        &before.sheets[before.active],
+        &after.sheets[before.active],
+        step,
+    )?;
     // What undo or redo of an edit leaves: the world on one side of it,
     // shown on the sheet it was made on.
     let shown = |world: &World, sheet: usize| World {
