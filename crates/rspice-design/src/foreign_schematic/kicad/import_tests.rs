@@ -1261,3 +1261,27 @@ fn a_mirrored_connector_stands_on_the_side_kicad_draws_it() {
         assert_eq!(pin("Pin_2"), sheet_point(tip, 104.14));
     }
 }
+
+/// A child sheet that nothing is wired to has no pins to stand by: each
+/// stands where KiCad draws it.
+#[test]
+fn child_sheets_without_pins_stand_where_kicad_draws_them() {
+    let bare = |name: &str, at: (f64, f64)| {
+        let sheet = sheet(name, &format!("{name}.kicad_sch"), at, (25.4, 15.24));
+        let (box_and_name, _) = sheet.split_once("(pin").expect("a sheet has pins");
+        format!("{box_and_name})")
+    };
+    let text = schematic(&[bare("one", (50.8, 50.8)), bare("two", (101.6, 76.2))]);
+    let drawing = parse_kicad_sch(&text).expect("the schematic reads");
+    let imported = import_foreign_schematic(&drawing, "imported", &Blocks);
+    let parts = imported.document.components.iter();
+    assert_eq!(
+        parts
+            .map(|part| (part.name.as_str(), part.pos))
+            .collect::<Vec<_>>(),
+        [
+            ("one", sheet_point(50.8, 50.8)),
+            ("two", sheet_point(101.6, 76.2))
+        ]
+    );
+}

@@ -2313,13 +2313,16 @@ impl<'a> Builder<'a> {
     /// terminal points in pin order. The cheapest placement whose leads all
     /// run clear of every other pin, wire and lead wins, so a lead joins
     /// nothing but its own pin; when none runs clear, the cheapest placement
-    /// keeps its plain leads.
+    /// keeps its plain leads. A part without pins stays where it stands.
     fn place_fitted(
         &mut self,
         component: &mut Component,
         pins: &[Point],
         offsets: impl Fn(&Component) -> Vec<Point>,
     ) -> Vec<Point> {
+        if pins.is_empty() {
+            return Vec::new();
+        }
         let candidates = placements(component, pins, &offsets);
         // Leads bent at most once first; a lead that must cross another's
         // path jogs around it only when no placement avoids that.
