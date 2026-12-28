@@ -5,21 +5,23 @@ use rspice_core::abort_signal::CountingAbort;
 use rspice_core::engine::DcSweepRange;
 use rspice_core::notice::{EngineNotice, NoticeCollector};
 use rspice_core::{Engine, Netlist, NoAbort};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static MODEL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn write_model(name: &str, source: &str) -> PathBuf {
+    write_source(name, "va", source)
+}
+
+fn write_source(name: &str, extension: &str, source: &str) -> PathBuf {
     let sequence = MODEL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let mut path = std::env::temp_dir();
     path.push(format!(
-        "rspice_dc_lifecycle_{name}_{}_{sequence}.va",
+        "rspice_dc_lifecycle_{name}_{}_{sequence}.{extension}",
         std::process::id()
     ));
-    let mut file = std::fs::File::create(&path).expect("create model file");
-    file.write_all(source.as_bytes()).expect("write model");
+    std::fs::write(&path, source).expect("write model");
     path
 }
 
@@ -2644,10 +2646,7 @@ X1 a 0 junction
 }
 
 fn write_hdl(name: &str, source: &str) -> PathBuf {
-    let path = write_model(name, source);
-    let verilog = path.with_extension("v");
-    std::fs::rename(&path, &verilog).expect("name the Verilog source");
-    verilog
+    write_source(name, "v", source)
 }
 
 fn tran_waveform(result: &rspice_core::engine::TransientResult, name: &str) -> Vec<f64> {
