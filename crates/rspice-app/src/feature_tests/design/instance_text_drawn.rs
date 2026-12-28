@@ -82,18 +82,16 @@ fn shift_drag_previews_a_net_name_then_moves_only_the_text_in_one_step() {
         pressed,
         modifiers: Modifiers::SHIFT,
     };
-    let _ = fixture.frame_with_modifiers(
-        vec![Event::PointerMoved(from), shifted(from, true)],
+    fixture.frame(
+        vec![
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            Event::PointerMoved(from),
+            shifted(from, true),
+        ],
         true,
-        Modifiers::SHIFT,
     );
-    let _ = fixture.frame_with_modifiers(
-        vec![Event::PointerMoved(from + vec2(10.0, 0.0))],
-        true,
-        Modifiers::SHIFT,
-    );
-    let preview =
-        fixture.frame_with_modifiers(vec![Event::PointerMoved(to)], true, Modifiers::SHIFT);
+    fixture.frame(vec![Event::PointerMoved(from + vec2(10.0, 0.0))], true);
+    let preview = fixture.frame_output(vec![Event::PointerMoved(to)], true);
     assert_eq!(
         fixture.app.state.design.interaction.drag.drag_type,
         DragType::MoveNetName(id)
@@ -103,7 +101,7 @@ fn shift_drag_previews_a_net_name_then_moves_only_the_text_in_one_step() {
         None
     );
     assert!(painted(&preview, "SCLK").unwrap().center().distance(to) < 2.0);
-    let _ = fixture.frame_with_modifiers(vec![shifted(to, false)], true, Modifiers::SHIFT);
+    fixture.frame(vec![shifted(to, false)], true);
     let sheet = &mut fixture.app.state.model.schematic;
     let label = &sheet.document().net_labels[0];
     assert_eq!(label.pos, anchor);

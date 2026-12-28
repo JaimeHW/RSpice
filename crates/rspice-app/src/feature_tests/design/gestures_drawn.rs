@@ -1118,15 +1118,6 @@ impl Fixture {
         events: Vec<egui::Event>,
         focused: bool,
     ) -> egui::FullOutput {
-        self.frame_with_modifiers(events, focused, egui::Modifiers::NONE)
-    }
-
-    pub(crate) fn frame_with_modifiers(
-        &mut self,
-        events: Vec<egui::Event>,
-        focused: bool,
-        modifiers: egui::Modifiers,
-    ) -> egui::FullOutput {
         self.time += 0.02;
         let Self {
             ctx,
@@ -1142,7 +1133,6 @@ impl Fixture {
                 )),
                 events,
                 focused,
-                modifiers,
                 time: Some(*time),
                 ..Default::default()
             },
