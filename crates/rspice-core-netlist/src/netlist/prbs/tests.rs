@@ -276,6 +276,42 @@ fn long_prbs_ramps_sum_whole_periods_and_preserve_small_slopes() {
 }
 
 #[test]
+fn prbs_advanced_by_large_bit_counts_keeps_adjacent_clocks_distinct() {
+    for period in [1.0, 1e-9] {
+        let at = 1_u64 << 63;
+        let make = |delay| {
+            Prbs::new(
+                [0.0, 1.0],
+                timing(delay, period, period / 4.0, period / 8.0),
+                &[2, 5],
+                3,
+                Jitter::default(),
+            )
+            .unwrap()
+        };
+        let advanced = make(-(at as Value) * period);
+        for offset in -8_i64..=8 {
+            assert_eq!(
+                advanced.edge_time(at.checked_add_signed(offset).unwrap()),
+                offset as Value * period
+            );
+        }
+        let reference = make(0.0);
+        for i in 0_u32..=31 {
+            let clock = Value::from(i) * period;
+            assert_eq!(advanced.latest_edge(clock, false), at + u64::from(i));
+            assert_eq!(advanced.latest_edge(clock, true), at + u64::from(i) - 1);
+            assert_eq!(
+                advanced.bit(at + u64::from(i)),
+                reference.bit(at % 31 + u64::from(i))
+            );
+        }
+        let beyond = make(-2.0_f64.powi(64) * period);
+        assert_eq!(beyond.edge_time(u64::MAX), -period);
+    }
+}
+
+#[test]
 fn short_overlap_does_not_search_a_large_register_for_its_period() {
     let prbs = Prbs::new(
         [0.0, 1.0],

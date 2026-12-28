@@ -188,14 +188,29 @@ impl Prbs {
     /// When edge `index` (between bits `index - 1` and `index`, `index >= 1`)
     /// would start with no jitter.
     #[must_use]
+    #[inline]
     pub fn ideal_edge_time(&self, index: u64) -> Value {
-        self.timing
-            .bit_period
-            .mul_add(index as Value, self.timing.delay)
+        let period = self.timing.bit_period;
+        let at = index as Value;
+        let time = period.mul_add(at, self.timing.delay);
+        if index <= 1 << 53 {
+            time
+        } else {
+            Self::project_late_bit(period, time, index, at)
+        }
+    }
+
+    // A large advance can leave adjacent bits near time zero. Recover
+    // the ticks the binary64 cast lost, even if it rounded up to 2^64.
+    #[cold]
+    fn project_late_bit(period: Value, time: Value, index: u64, at: Value) -> Value {
+        let ticks = (i128::from(index) - at as i128) as Value;
+        period.mul_add(ticks, time)
     }
 
     /// When edge `index` starts, its jitter included.
     #[must_use]
+    #[inline]
     pub fn edge_time(&self, index: u64) -> Value {
         let ideal = self.ideal_edge_time(index);
         if self.ideal {
@@ -206,6 +221,7 @@ impl Prbs {
 
     /// The last edge reached at `time` (`0` before the first), where `left`
     /// leaves out an edge at exactly `time`.
+    #[inline]
     fn latest_edge(&self, time: Value, left: bool) -> u64 {
         self.latest_corner(time, left, 0.0)
     }
