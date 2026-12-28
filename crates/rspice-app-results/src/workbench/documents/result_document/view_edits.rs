@@ -379,7 +379,7 @@ pub(crate) fn shown_view_can_step(state: ResultsReads<'_>, direction: Step) -> b
 }
 
 /// Take one undo or redo step in Results, the shown view's or a saved
-/// document's, saying on the status bar why when it cannot.
+/// document's, saying in a notice why when it cannot.
 pub(crate) fn step_shown_view(state: &mut ResultsParts<'_>, direction: Step) {
     // Ticks waiting for the next frame are the reader's latest change.
     super::working_view::keep_waiting(state);

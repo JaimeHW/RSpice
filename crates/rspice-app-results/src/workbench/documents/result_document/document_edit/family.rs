@@ -83,7 +83,7 @@ pub fn open_family(state: &mut ResultsParts<'_>) {
         Ok(draft) => {
             *state.result_document_dialog = Some(ResultDocumentDialog::Family(draft));
         }
-        Err(refusal) => state.prompt(refusal),
+        Err(refusal) => state.prompt_warning(refusal),
     }
 }
 

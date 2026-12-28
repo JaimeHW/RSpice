@@ -519,9 +519,9 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         rspice_results::visualization_document::MeasurementWindow::WholeRecord
     };
     // Enter or a double click on a row of a strip no view keeps reaches
-    // here though its Keep is greyed: the status line says why.
+    // here though its Keep is greyed: a notice says why.
     if state.results.session.pane_for(kept.analysis).is_none() {
-        state.prompt(rspice_results_ui::waves::dock::UNKEPT_READING_REFUSAL);
+        state.prompt_warning(rspice_results_ui::waves::dock::UNKEPT_READING_REFUSAL);
         return;
     }
     match super::super::document_edit::measurement::keep(

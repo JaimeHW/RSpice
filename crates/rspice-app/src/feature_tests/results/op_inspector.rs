@@ -6,10 +6,9 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 use crate::workbench::AppState;
 use rspice_app_results::workbench::documents::result_document::op_inspector::apply_action;
 
-/// A locate that cannot be made is a refused gesture: the status bar
-/// says why, and nothing is toasted.
+/// A locate that cannot be made is a refused gesture: a notice says why.
 #[test]
-fn a_device_that_cannot_be_located_is_answered_on_the_status_bar() {
+fn a_device_that_cannot_be_located_is_answered_in_a_notice() {
     let mut state = AppState::default();
     apply_action(&mut state.results_parts(), OpAction::LocateDevice(u64::MAX));
     state.drain_notices(&egui::Context::default());
@@ -17,13 +16,13 @@ fn a_device_that_cannot_be_located_is_answered_on_the_status_bar() {
         state.prompt_text(),
         Some("This device no longer matches a part on the schematic.")
     );
-    assert!(state.workbench.toasts.queued().is_empty());
+    assert_eq!(state.workbench.toasts.queued().len(), 1);
 }
 
-/// A double-click the schematic cannot answer gets its reason on the same
-/// line, and leaves the workspace where it was.
+/// A double-click the schematic cannot answer gets its reason the same way,
+/// and leaves the workspace where it was.
 #[test]
-fn a_refused_cross_probe_is_answered_on_the_status_bar() {
+fn a_refused_cross_probe_is_answered_in_a_notice() {
     let mut state = AppState::default();
     let workspace = state.workbench.workspace;
     apply_action(
@@ -36,7 +35,7 @@ fn a_refused_cross_probe_is_answered_on_the_status_bar() {
         Some("This retained node has no schematic mapping.")
     );
     assert_eq!(state.workbench.workspace, workspace);
-    assert!(state.workbench.toasts.queued().is_empty());
+    assert_eq!(state.workbench.toasts.queued().len(), 1);
 }
 
 /// Locating a device placed on a sheet that is not in front brings that

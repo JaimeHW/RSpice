@@ -107,7 +107,7 @@ fn ask_for_mask_file(ctx: &egui::Context, state: &mut ResultsParts<'_>, asked: M
         }
     };
     if let Err(refusal) = started {
-        state.prompt(refusal);
+        state.prompt_warning(refusal);
     }
 }
 

@@ -316,7 +316,7 @@ pub(super) fn forget_refusal(ui: &Ui, id: egui::Id) {
 }
 
 /// The run operations on a run row's menu, above the details and the log.
-/// What happened, or why it could not, goes to the status bar.
+/// What happened goes to the status bar, and why it could not to a notice.
 pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     let Ok(row) = run(state, dataset) else {
         return;
@@ -352,12 +352,12 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     ));
     let overlaid = state.model.simulation.is_dataset_overlaid(dataset);
     let release = pinned.then(|| release_refusal(state, row)).flatten();
-    let mut said: Option<String> = None;
+    let mut said: Option<Result<String, String>> = None;
 
     if item(ui, "Show", in_view.then_some("Results shows this run.")) {
         said = crate::workbench::chrome::document_bar::results::show_run(state, dataset)
             .err()
-            .map(|error| format!("Could not show {name}: {error}"));
+            .map(|error| Err(format!("Could not show {name}: {error}")));
         ui.close();
     }
     let overlay_label = if overlaid {
@@ -367,11 +367,11 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     };
     if item(ui, overlay_label, shown.then_some("This is the run shown.")) {
         let enabled = state.model.simulation.toggle_dataset_overlay(dataset);
-        said = Some(if enabled {
+        said = Some(Ok(if enabled {
             format!("Overlaying {name} on the run shown.")
         } else {
             format!("Removed {name} from the run shown.")
-        });
+        }));
         ui.close();
     }
     ui.separator();
@@ -385,7 +385,7 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     ) {
         match rename_run(state, dataset, &draft) {
             Ok(()) => {
-                said = Some(format!("Renamed {name} to {}.", draft.trim()));
+                said = Some(Ok(format!("Renamed {name} to {}.", draft.trim())));
                 ui.close();
             }
             Err(error) => refuse_field(ui, field, draft, error),
@@ -401,22 +401,24 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     ) {
         match write_run_note(state, dataset, &draft) {
             Ok(()) => {
-                said = Some(if draft.trim().is_empty() {
+                said = Some(Ok(if draft.trim().is_empty() {
                     format!("Removed the note on {name}.")
                 } else {
                     format!("Noted {name}.")
-                });
+                }));
                 ui.close();
             }
             Err(error) => refuse_field(ui, field, draft, error),
         }
     }
     if item(ui, if pinned { "Unpin" } else { "Pin" }, release) {
-        said = Some(match set_run_pinned(state, dataset, !pinned) {
-            Ok(()) if pinned => format!("Unpinned {name}: retention may discard it."),
-            Ok(()) => format!("Pinned {name}: retention never discards it."),
-            Err(error) => error,
-        });
+        said = Some(set_run_pinned(state, dataset, !pinned).map(|()| {
+            if pinned {
+                format!("Unpinned {name}: retention may discard it.")
+            } else {
+                format!("Pinned {name}: retention never discards it.")
+            }
+        }));
         ui.close();
     }
     if kept_trials && item(ui, "Export kept trials\u{2026}", None) {
@@ -467,7 +469,7 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
     ui.separator();
     let refusal = delete_refusal(state, dataset);
     if item(ui, "Delete run", refusal.as_deref()) {
-        said = Some(delete_run(state, dataset).unwrap_or_else(|error| error));
+        said = Some(delete_run(state, dataset));
         ui.close();
     }
     let held = state.model.simulation.retained.deleted_runs.len();
@@ -478,10 +480,10 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
             restore_refusal(&state.model.simulation),
         )
     {
-        said = Some(restore_deleted_runs(state).unwrap_or_else(|error| error));
+        said = Some(restore_deleted_runs(state));
         ui.close();
     }
-    if let Some(text) = said {
-        state.workbench.prompt(text);
+    if let Some(outcome) = said {
+        let _ = state.workbench.report(outcome);
     }
 }

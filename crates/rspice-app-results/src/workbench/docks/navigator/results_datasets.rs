@@ -247,7 +247,7 @@ fn run_row(
         if let Err(error) = show_run(state, dataset) {
             state
                 .workbench
-                .prompt(format!("Could not show {label}: {error}"));
+                .prompt_warning(format!("Could not show {label}: {error}"));
         }
         state.results.session.selected_trace = None;
         state.results.session.selected_result_artifact = None;
@@ -316,7 +316,7 @@ fn run_row(
     if responses.pin.is_some_and(|response| response.clicked())
         && let Err(reason) = super::results_runs::set_run_pinned(state, run.dataset_id, !pinned)
     {
-        state.workbench.prompt(reason);
+        state.workbench.prompt_warning(reason);
     }
     if responses.overlay.is_some_and(|response| response.clicked()) {
         let enabled = state

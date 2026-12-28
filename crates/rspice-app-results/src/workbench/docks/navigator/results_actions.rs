@@ -435,7 +435,7 @@ pub(super) fn result_artifact_context_menu(
                 &state.model.simulation.retained.runs,
             ) {
                 Ok(value) => ui.ctx().copy_text(value),
-                Err(error) => state.workbench.prompt(error),
+                Err(error) => state.workbench.prompt_warning(error),
             }
             ui.close();
         }
@@ -478,7 +478,7 @@ pub(super) fn result_artifact_context_menu(
 /// Why `viewer` would not open on `artifact`'s analysis, as the viewer's
 /// command answers it, when the artifact belongs to the run shown; `None`
 /// when it would. For another run the command answers once the row has
-/// shown its run, and says why on the status line if it cannot open.
+/// shown its run, and says why in a notice if it cannot open.
 pub(super) fn viewer_refusal(
     state: &ResultsParts<'_>,
     artifact: &ResultArtifact,
@@ -633,7 +633,7 @@ pub(super) fn result_signal_context_menu(
                 state.model.preferences.quantity_presentation_policy(),
             ) {
                 Ok(value) => ui.ctx().copy_text(value),
-                Err(error) => state.workbench.prompt(error),
+                Err(error) => state.workbench.prompt_warning(error),
             }
             ui.close();
         }
@@ -656,7 +656,7 @@ pub(super) fn result_signal_context_menu(
         if copy_samples.clicked() {
             match exact_result_signal_tsv(&key, &state.model.simulation.retained.runs) {
                 Ok(tsv) => ui.ctx().copy_text(tsv),
-                Err(error) => state.workbench.prompt(error),
+                Err(error) => state.workbench.prompt_warning(error),
             }
             ui.close();
         }
@@ -844,7 +844,7 @@ fn taken_from_signal_rows(
                         for name in &others {
                             if ui.button(name).clicked() {
                                 if let Err(error) = plot_against(state, key, name) {
-                                    state.workbench.prompt(error);
+                                    state.workbench.prompt_warning(error);
                                 }
                                 ui.close();
                             }

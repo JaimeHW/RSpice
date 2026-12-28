@@ -63,7 +63,7 @@ fn view_reads_the_shown_run(app: &RSpiceApp) -> bool {
 }
 
 /// Run the plan, as Run on the toolbar does, and frame until the run has
-/// ended and the view has followed it or the status line says why not.
+/// ended and the view has followed it or a notice says why not.
 fn run(user: &mut User) {
     let before = user.app.state.model.simulation.retained.runs.len();
     user.app.execute_command_key(SimulateCommand::Run.key());

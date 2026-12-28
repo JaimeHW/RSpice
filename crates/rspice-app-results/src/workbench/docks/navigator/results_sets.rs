@@ -412,8 +412,8 @@ fn signal_set_submenu(
         apply.on_hover_text("Plot exactly this set in the active run")
     };
     if apply.clicked() {
-        let message = apply_signal_set(state, index).unwrap_or_else(|error| error);
-        state.workbench.prompt(message);
+        let applied = apply_signal_set(state, index);
+        let _ = state.workbench.report(applied);
         ui.close();
         return;
     }
@@ -423,8 +423,8 @@ fn signal_set_submenu(
     );
     if add.clicked() {
         let ordered = ticked.ordered(state);
-        let message = add_to_signal_set(state, index, ordered).unwrap_or_else(|error| error);
-        state.workbench.prompt(message);
+        let added = add_to_signal_set(state, index, ordered);
+        let _ = state.workbench.report(added);
         ui.close();
         return;
     }
@@ -477,9 +477,8 @@ pub(super) fn add_to_set_menu(
             .collect::<Vec<_>>();
         for (index, name) in sets.iter().enumerate() {
             if ui.button(name).clicked() {
-                let message = add_to_signal_set(state, index, std::slice::from_ref(key))
-                    .unwrap_or_else(|error| error);
-                state.workbench.prompt(message);
+                let added = add_to_signal_set(state, index, std::slice::from_ref(key));
+                let _ = state.workbench.report(added);
                 ui.close();
             }
         }
@@ -503,9 +502,8 @@ pub(super) fn add_to_set_menu(
                 name = format!("{base} {suffix}");
                 suffix += 1;
             }
-            let message = save_signal_set(state, &name, std::slice::from_ref(key))
-                .unwrap_or_else(|error| error);
-            state.workbench.prompt(message);
+            let saved = save_signal_set(state, &name, std::slice::from_ref(key));
+            let _ = state.workbench.report(saved);
             ui.close();
         }
     });

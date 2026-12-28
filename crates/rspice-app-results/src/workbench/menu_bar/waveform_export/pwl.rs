@@ -365,7 +365,7 @@ pub(super) fn export_pwl(
     let (label, waveform) = match pwl_source(state.results_reads(), displayed, trace) {
         Ok((analysis, waveform)) => (analysis.label.clone(), waveform.clone()),
         Err(message) => {
-            state.prompt(message);
+            state.prompt_warning(message);
             return None;
         }
     };

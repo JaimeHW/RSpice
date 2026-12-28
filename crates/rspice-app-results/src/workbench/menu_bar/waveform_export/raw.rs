@@ -110,7 +110,7 @@ pub(super) fn export_raw(
     let members = match raw_members(reads, displayed, signals) {
         Ok(members) => members,
         Err(refusal) => {
-            state.prompt(refusal);
+            state.prompt_warning(refusal);
             return None;
         }
     };

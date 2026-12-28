@@ -473,7 +473,7 @@ pub(in crate::workbench) fn open_rename(state: &mut ResultsParts<'_>) {
 
 /// Give the saved document shown the name `draft` holds, a step Undo takes
 /// back. The form closes once the name lands; refused, it stays open and
-/// the status bar says why.
+/// a notice says why.
 pub(in crate::workbench) fn commit_rename(
     state: &mut ResultsParts<'_>,
     draft: &rspice_results_ui::document_dialogs::rename::RenameDraft,

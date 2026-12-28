@@ -174,7 +174,8 @@ pub(crate) fn follow_notification_action(
         NotificationAction::OpenRunInResults { run_sequence } => {
             let selected = model.simulation.select_run_by_sequence(run_sequence);
             if !selected {
-                workbench.prompt(RetainedSimulationState::retired_run_message(run_sequence));
+                workbench
+                    .prompt_warning(RetainedSimulationState::retired_run_message(run_sequence));
             }
             selected
         }
@@ -183,7 +184,8 @@ pub(crate) fn follow_notification_action(
         // it names.
         NotificationAction::ShowPlot { run_sequence } => {
             if !model.simulation.select_run_by_sequence(run_sequence) {
-                workbench.prompt(RetainedSimulationState::retired_run_message(run_sequence));
+                workbench
+                    .prompt_warning(RetainedSimulationState::retired_run_message(run_sequence));
                 return false;
             }
             if workbench.plots_in_dock() {
@@ -244,7 +246,7 @@ pub fn open_run_log(model: &Model, workbench: &mut WorkbenchSession, run_sequenc
         .run_by_sequence(run_sequence)
         .is_none()
     {
-        workbench.prompt(RetainedSimulationState::retired_run_message(run_sequence));
+        workbench.prompt_warning(RetainedSimulationState::retired_run_message(run_sequence));
         return;
     }
     workbench
@@ -270,7 +272,7 @@ pub fn show_run_line(
         .run_by_sequence(run_sequence)
         .map(|run| run.log.lines().get(line).map(|line| line.severity))
     else {
-        workbench.prompt(format!(
+        workbench.prompt_warning(format!(
             "Run {run_sequence} is no longer in this session, so its log could not be opened."
         ));
         return;

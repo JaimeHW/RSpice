@@ -304,7 +304,7 @@ pub struct ParsedResultDataset {
 
 pub(crate) fn import_result_dataset(state: &mut ResultsParts<'_>) -> bool {
     if let Some(reason) = result_import_block_reason(state.model, state.platform) {
-        state.prompt(reason);
+        state.prompt_warning(reason);
         return false;
     }
 

@@ -105,11 +105,11 @@ fn last_log_message(state: &ResultsTestHost) -> String {
         .clone()
 }
 
-/// A refused export answers on the status bar.
+/// A refused export answers in a notice.
 fn refusal(state: &ResultsTestHost) -> String {
     state
         .prompt_text()
-        .expect("the refusal answers on the status bar")
+        .expect("the refusal is stated")
         .to_owned()
 }
 

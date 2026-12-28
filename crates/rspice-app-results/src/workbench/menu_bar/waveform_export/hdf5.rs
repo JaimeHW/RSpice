@@ -67,7 +67,7 @@ pub(super) fn export_hdf5(
     let members = match hdf5_members(state.results_reads(), displayed, signals) {
         Ok(members) => members,
         Err(refusal) => {
-            state.prompt(refusal);
+            state.prompt_warning(refusal);
             return None;
         }
     };

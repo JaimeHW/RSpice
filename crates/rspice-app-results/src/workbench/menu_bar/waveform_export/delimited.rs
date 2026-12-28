@@ -42,22 +42,22 @@ pub(super) fn export_delimited_as_read(
             .run(reads)
             .and_then(failed_run_refusal)
             .unwrap_or_else(|| NO_SAMPLES_MESSAGE.to_owned());
-        state.prompt(refusal);
+        state.prompt_warning(refusal);
         return None;
     }
     let Some(analysis) = displayed.primary_analysis(reads) else {
-        state.prompt(NO_ACTIVE_ANALYSIS_MESSAGE);
+        state.prompt_warning(NO_ACTIVE_ANALYSIS_MESSAGE);
         return None;
     };
     let waveforms = exported_waveforms(reads, displayed.dataset_id, analysis, signals);
     if waveforms.is_empty() && !analysis.waveforms.is_empty() {
-        state.prompt(ALL_TRACES_HIDDEN_MESSAGE);
+        state.prompt_warning(ALL_TRACES_HIDDEN_MESSAGE);
         return None;
     }
     match check_delimited_waveforms(analysis, &waveforms) {
         Ok(()) => {}
         Err(DelimitedExportError::Projection(error)) => {
-            state.prompt(error.to_string());
+            state.prompt_warning(error.to_string());
             return None;
         }
         Err(error) => {

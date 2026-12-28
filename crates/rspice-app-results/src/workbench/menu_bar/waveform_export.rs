@@ -171,7 +171,7 @@ pub fn action_export_result_selection_with_io(
     keys: &[rspice_results_ui::selection::ResultBrowserSelectionKey],
 ) {
     if keys.is_empty() {
-        state.prompt("Select quantities in the Data browser to export.");
+        state.prompt_warning("Select quantities in the Data browser to export.");
         return;
     }
     let contents =
@@ -181,7 +181,7 @@ pub fn action_export_result_selection_with_io(
         ) {
             Ok(contents) => contents,
             Err(message) => {
-                state.prompt(message);
+                state.prompt_warning(message);
                 return;
             }
         };
@@ -435,7 +435,7 @@ pub fn action_export_dataset_with_io(
     let displayed = match chosen_view(state.results_reads(), choice) {
         Ok(displayed) => displayed,
         Err(message) => {
-            state.prompt(message);
+            state.prompt_warning(message);
             return None;
         }
     };
@@ -471,7 +471,7 @@ pub fn action_export_dataset_with_io(
         EngineeringExportFormat::SpicePwl => ResultExportFormat::SpicePwl,
     };
     if let Err(error) = result_export_format_availability_by_id(contract_format.canonical_id()) {
-        state.prompt(error);
+        state.prompt_warning(error);
         return None;
     }
     // A dump, one array and one PWL source each hold one analysis: the member the form chose.
@@ -479,7 +479,7 @@ pub fn action_export_dataset_with_io(
     // plot, group, structure or dataset. Enforce that before any route selects the primary
     // analysis and discards other strips.
     if holds_one_analysis(export_format) && displayed.analysis_indices.len() > 1 {
-        state.prompt(ONE_ANALYSIS_REFUSAL);
+        state.prompt_warning(ONE_ANALYSIS_REFUSAL);
         return None;
     }
     if let Some(kind) = match export_format {
@@ -497,7 +497,7 @@ pub fn action_export_dataset_with_io(
         let owns_non_waveform_view =
             prepare_displayed_table(state.results_reads(), &displayed).is_some();
         if owns_non_waveform_view {
-            state.prompt(NATIVE_BUNDLE_TABLE_REFUSAL);
+            state.prompt_warning(NATIVE_BUNDLE_TABLE_REFUSAL);
             return None;
         }
         return export_native_result_bundle(state, io, &displayed, kind, signals);
@@ -585,7 +585,7 @@ pub fn action_export_dataset_with_io(
             // The view owns this export and cannot produce it. Falling through
             // to the waveform router below is how an operating-point export
             // came back holding a transient's event history.
-            Err(reason) => state.prompt(reason),
+            Err(reason) => state.prompt_warning(reason),
         }
         return None;
     }
@@ -631,7 +631,7 @@ pub fn action_export_dataset_with_io(
     let prepared = match prepare_waveform_dataset(state.results_reads(), &displayed, signals) {
         Ok(prepared) => prepared,
         Err(message) => {
-            state.prompt(message);
+            state.prompt_warning(message);
             return None;
         }
     };
@@ -1100,13 +1100,13 @@ fn export_native_result_bundle(
     use rspice_formats::native_bundle::result::{check_native_bundle, write_native_bundle};
 
     if let Some(refusal) = native_domain_refusal(state.results_reads(), displayed, kind) {
-        state.prompt(refusal);
+        state.prompt_warning(refusal);
         return None;
     }
     let members = match members::exported_members(state.results_reads(), displayed, signals) {
         Ok(members) => members,
         Err(message) => {
-            state.prompt(message);
+            state.prompt_warning(message);
             return None;
         }
     };
@@ -1276,7 +1276,7 @@ fn export_touchstone(
     let member = match displayed_member(state.results_reads(), displayed, signals) {
         Ok(member) => member,
         Err(message) => {
-            state.prompt(message);
+            state.prompt_warning(message);
             return None;
         }
     };
@@ -1605,7 +1605,7 @@ fn export_displayed_stack(
     let members = match stack_members(state.results_reads(), displayed, signals) {
         Ok(members) => members,
         Err(refusal) => {
-            state.prompt(refusal);
+            state.prompt_warning(refusal);
             return None;
         }
     };

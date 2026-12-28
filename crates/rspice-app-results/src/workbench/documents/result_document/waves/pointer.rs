@@ -30,20 +30,20 @@ pub(crate) struct RaisedRefusal {
     pub(crate) place: RefusalPlace,
 }
 
-/// Say `reason` beside the pointer over the plot, and on the status line as
-/// before.
+/// Say `reason` beside the pointer over the plot, or in a notice when the
+/// pointer is elsewhere.
 pub(crate) fn refuse_at_pointer(state: &mut ResultsParts<'_>, reason: impl Into<String>) {
     raise(state, reason.into(), RefusalPlace::Pointer);
 }
 
-/// Say `reason` beside the stepping cursor on its strip, and on the status
-/// line as before.
+/// Say `reason` beside the stepping cursor on its strip, or in a notice when
+/// the strip is not in view.
 pub(crate) fn refuse_at_cursor(state: &mut ResultsParts<'_>, reason: impl Into<String>) {
     raise(state, reason.into(), RefusalPlace::SteppingCursor);
 }
 
 fn raise(state: &mut ResultsParts<'_>, reason: String, place: RefusalPlace) {
-    state.prompt(reason.clone());
+    state.workbench.prompt_at_pointer(reason.clone());
     state.results.pointer_refusal = Some(RaisedRefusal { reason, place });
 }
 

@@ -91,7 +91,7 @@ pub(super) fn contributor_locate_refusal(
 pub(super) fn show_on_schematic(state: &mut ResultsParts<'_>, device: &str) {
     use crate::workbench::commands::schematic_cross_probe::show_noise_contributor_on_schematic;
     if let Err(reason) = show_noise_contributor_on_schematic(state, device) {
-        state.workbench.prompt(reason);
+        state.workbench.prompt_warning(reason);
     }
 }
 

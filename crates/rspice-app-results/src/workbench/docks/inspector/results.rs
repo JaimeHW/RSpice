@@ -345,7 +345,7 @@ fn selected_result_trace(
             if response.clicked()
                 && let Err(message) = cross_probe_trace_to_design(state, &signal)
             {
-                state.prompt(message);
+                state.prompt_warning(message);
             }
         }
     });

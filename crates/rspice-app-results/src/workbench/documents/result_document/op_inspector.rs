@@ -202,10 +202,10 @@ pub fn apply_action(state: &mut ResultsParts<'_>, action: OpAction) {
                         .workbench
                         .activate(crate::workbench::state::Workspace::Design);
                 }
-                Err(error) => state.prompt(error.message(&signal)),
+                Err(error) => state.prompt_warning(error.message(&signal)),
             }
         }
-        OpAction::Refused(reason) => state.prompt(reason),
+        OpAction::Refused(reason) => state.prompt_warning(reason),
         OpAction::LocateDevice(component_id) => {
             let Some(component) = state
                 .model
@@ -215,7 +215,7 @@ pub fn apply_action(state: &mut ResultsParts<'_>, action: OpAction) {
                 .iter()
                 .find(|component| component.id == component_id)
             else {
-                state.prompt("This device no longer matches a part on the schematic.");
+                state.prompt_warning("This device no longer matches a part on the schematic.");
                 return;
             };
             let position = component.pos;

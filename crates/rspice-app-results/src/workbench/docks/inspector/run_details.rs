@@ -142,7 +142,7 @@ pub struct RunDetailsRoutes {
 
 /// Follow the inventory's route the reader took: the analysis shown on
 /// Results, or the signal shown on the schematic, as the data browser shows
-/// them. The status line says why when neither can be.
+/// them. A notice says why when neither can be.
 pub fn follow_inventory_route(state: &mut ResultsParts<'_>, routes: &RunDetailsRoutes) {
     use crate::workbench::commands::schematic_cross_probe::show_signal_on_schematic;
     use crate::workbench::docks::navigator::results_actions::select_result_analysis;
@@ -165,13 +165,13 @@ pub fn follow_inventory_route(state: &mut ResultsParts<'_>, routes: &RunDetailsR
             state.workbench.activate(from);
             state
                 .workbench
-                .prompt("That analysis is no longer retained, so it cannot be shown.");
+                .prompt_warning("That analysis is no longer retained, so it cannot be shown.");
         }
     }
     if let Some(signal) = &routes.show_signal
         && let Err(reason) = show_signal_on_schematic(state, signal)
     {
-        state.workbench.prompt(reason);
+        state.workbench.prompt_warning(reason);
     }
 }
 

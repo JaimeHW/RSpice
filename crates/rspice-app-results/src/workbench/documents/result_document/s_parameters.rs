@@ -160,7 +160,7 @@ fn toggle(state: &mut ResultsParts<'_>, key: AnalysisPresentationKey, expression
         .toggle_expression_visibility_by_key(&state.model.simulation, &identity)
     {
         Ok(()) => state.model.workspace.content.visualization_documents_dirty = true,
-        Err(error) => state.workbench.prompt(error),
+        Err(error) => state.workbench.prompt_warning(error),
     }
 }
 

@@ -612,7 +612,7 @@ fn set_found_signal_plotted(
     }
     let Some((analysis, waveform, counterpart, name, default)) = active_counterpart(state, key)
     else {
-        state.workbench.prompt(NO_COUNTERPART);
+        state.workbench.prompt_warning(NO_COUNTERPART);
         return;
     };
     if !overlaid {

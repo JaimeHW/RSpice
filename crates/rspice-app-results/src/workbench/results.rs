@@ -363,7 +363,7 @@ fn render_dataset_export(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
     ) {
         if cx.state.dataset_export_job.is_some() {
             results_parts(cx)
-                .prompt(crate::workbench::menu_bar::waveform_export::EXPORT_BUSY_REFUSAL);
+                .prompt_warning(crate::workbench::menu_bar::waveform_export::EXPORT_BUSY_REFUSAL);
             return;
         }
         let io = cx.handles.export_io;
@@ -524,7 +524,7 @@ fn copy_cursor_readout(cx: &mut Cx<'_, ResultsFeature>) {
     }
 }
 
-/// Move the stepping cursor, saying on the status bar why when it cannot.
+/// Move the stepping cursor, saying in a notice why when it cannot.
 fn jump(cx: &mut Cx<'_, ResultsFeature>, to: CursorJump) {
     let mut parts = results_parts(cx);
     if let Err(refusal) = jump_cursor(&mut parts, &rspice_ui_kit::tokens::Tokens::default(), to) {
@@ -536,7 +536,7 @@ fn jump(cx: &mut Cx<'_, ResultsFeature>, to: CursorJump) {
 }
 
 /// Move the stepping cursor to the next or previous place the compared runs
-/// part, saying why at the cursor, and on the status bar, when it cannot.
+/// part, saying why at the cursor, or in a notice, when it cannot.
 fn step_difference(cx: &mut Cx<'_, ResultsFeature>, direction: Direction) {
     let mut parts = results_parts(cx);
     if let Err(refusal) =
@@ -1038,10 +1038,10 @@ impl CommandSet for ResultsCommand {
             Self::SwitchSteppingCursor => cx.state.results.session.switch_stepping_cursor(),
             Self::SaveViewAsDocument => {
                 let mut parts = results_parts(cx);
-                let said =
+                let outcome =
                     crate::workbench::chrome::document_bar::results::save_shown_view(&mut parts)
-                        .unwrap_or_else(|error| format!("Could not save the view: {error}"));
-                parts.prompt(said);
+                        .map_err(|error| format!("Could not save the view: {error}"));
+                let _ = parts.workbench.report(outcome);
             }
             Self::SendTraceToCalculator => {
                 if let Some((name, _)) = selected_trace(&cx.state.results, &cx.model.simulation) {
@@ -1088,28 +1088,29 @@ impl CommandSet for ResultsCommand {
             }
             Self::DuplicateDocument => {
                 let mut parts = results_parts(cx);
-                let said =
+                let outcome =
                     crate::workbench::chrome::document_bar::results::duplicate_shown_document(
                         &mut parts,
                     )
-                    .unwrap_or_else(|error| format!("Could not duplicate the document: {error}"));
-                parts.prompt(said);
+                    .map_err(|error| format!("Could not duplicate the document: {error}"));
+                let _ = parts.workbench.report(outcome);
             }
             Self::DeleteDocument => {
                 let mut parts = results_parts(cx);
-                let said = crate::workbench::chrome::document_bar::results::delete_shown_document(
-                    &mut parts,
-                )
-                .unwrap_or_else(|error| format!("Could not delete the document: {error}"));
-                parts.prompt(said);
+                let outcome =
+                    crate::workbench::chrome::document_bar::results::delete_shown_document(
+                        &mut parts,
+                    )
+                    .map_err(|error| format!("Could not delete the document: {error}"));
+                let _ = parts.workbench.report(outcome);
             }
             Self::RestoreDeletedRuns => {
                 let mut parts = results_parts(cx);
-                let said = crate::workbench::docks::navigator::results_runs::restore_deleted_runs(
-                    &mut parts,
-                )
-                .unwrap_or_else(|error| error);
-                parts.prompt(said);
+                let outcome =
+                    crate::workbench::docks::navigator::results_runs::restore_deleted_runs(
+                        &mut parts,
+                    );
+                let _ = parts.workbench.report(outcome);
             }
             Self::NewerRun | Self::OlderRun => {
                 let mut parts = results_parts(cx);
@@ -1117,7 +1118,7 @@ impl CommandSet for ResultsCommand {
                     &mut parts,
                     self == Self::NewerRun,
                 ) {
-                    parts.prompt(format!("Could not step to another run: {error}."));
+                    parts.prompt_warning(format!("Could not step to another run: {error}."));
                 }
             }
             Self::MarkerAtCursor => place_marker_at_cursor(&mut results_parts(cx)),
@@ -1153,7 +1154,7 @@ impl CommandSet for ResultsCommand {
                         });
                         cx.execute(ids::SIMULATION_ANALYSES);
                     }
-                    Err(reason) => cx.wb.prompt(format!(
+                    Err(reason) => cx.wb.prompt_warning(format!(
                         "Could not open the test that made this run: {reason}."
                     )),
                 }
@@ -1169,13 +1170,13 @@ impl CommandSet for ResultsCommand {
                 }),
                 Err(reason) => cx
                     .wb
-                    .prompt(format!("Could not open the task deck: {reason}.")),
+                    .prompt_warning(format!("Could not open the task deck: {reason}.")),
             },
             Self::RevealProducerLog => match producer_log_hop(cx.state.reads(cx.model, cx.wb)) {
                 Ok(run_sequence) => open_run_log(cx.model, cx.wb, run_sequence),
                 Err(reason) => cx
                     .wb
-                    .prompt(format!("Could not open the run log: {reason}.")),
+                    .prompt_warning(format!("Could not open the run log: {reason}.")),
             },
         }
     }

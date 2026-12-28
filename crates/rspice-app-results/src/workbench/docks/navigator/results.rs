@@ -754,7 +754,7 @@ pub(in crate::workbench) fn results(
                         Ok(()) => {
                             state.model.workspace.content.visualization_documents_dirty = true;
                         }
-                        Err(error) => state.workbench.prompt(error),
+                        Err(error) => state.workbench.prompt_warning(error),
                     }
                 }
             }

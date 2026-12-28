@@ -158,14 +158,14 @@ pub(crate) use waves::{
 };
 
 /// Place a point marker on the trace at cursor A, opening its dialog, as the
-/// instrument bar's marker control does; says why on the status bar when
+/// instrument bar's marker control does; says why in a notice when
 /// there is no trace under the cursor.
 pub(crate) fn place_marker_at_cursor(state: &mut ResultsParts<'_>) {
     let t = Tokens::default();
     if waves::marker_at_cursor_a_available(state, &t) {
         waves::drop_marker_at_cursor_a(state, &t);
     } else {
-        state.prompt("There is no visible trace under cursor A to mark.");
+        state.prompt_warning("There is no visible trace under cursor A to mark.");
     }
 }
 pub use waves::{
@@ -986,6 +986,12 @@ impl ResultsParts<'_> {
         self.workbench.prompt(text);
     }
 
+    /// Say that what the gesture asked for was refused, and why: raised as
+    /// a warning notice, not put on the status bar.
+    pub(crate) fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.workbench.prompt_warning(text);
+    }
+
     /// Record an event in the Console, as
     /// [`AppState::record`](crate::workbench::AppState::record) does.
     pub(crate) fn record(
@@ -1307,7 +1313,7 @@ pub fn place_marker(
     match try_place_marker(state, placement) {
         Ok(selector) => Some(selector),
         Err(MarkerRefusal::Refused(reason)) => {
-            state.prompt(reason);
+            state.prompt_warning(reason);
             None
         }
         Err(MarkerRefusal::Failed) => None,
@@ -3160,7 +3166,7 @@ pub(super) fn apply_document_actions(
         if actions.archive
             && let Err(error) = persistent_document::sources::archive_document(state, document)
         {
-            state.workbench.prompt(error);
+            state.workbench.prompt_warning(error);
         }
     }
 }

@@ -277,7 +277,7 @@ fn each_reason_a_run_cannot_name_its_test_is_stated_exactly() {
         CommandAvailability::Disabled("the test that made this run was deleted")
     );
 
-    // A refused hop must not move anything: the status bar carries the reason.
+    // A refused hop must not move anything: a notice carries the reason.
     let mut refused = deleted;
     refused.state.workbench.activate(Workspace::Results);
     refused.execute_command_key(ResultsCommand::OpenProducingPlan.key());

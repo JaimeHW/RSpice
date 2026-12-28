@@ -82,7 +82,9 @@ pub fn edit_note(state: &mut ResultsParts<'_>, edit: NoteEdit) {
         NoteEdit::Add { analysis, .. } => match state.results.session.pane_for(*analysis) {
             Some(context) => (context.document_id, context.pane_id),
             None => {
-                state.prompt("No view keeps this strip, so the note was not added.".to_owned());
+                state.prompt_warning(
+                    "No view keeps this strip, so the note was not added.".to_owned(),
+                );
                 return;
             }
         },

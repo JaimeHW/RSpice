@@ -59,7 +59,7 @@ pub(super) fn export_vcd(
     let analysis = match dumped_analysis(state.results_reads(), displayed) {
         Ok(analysis) => analysis.clone(),
         Err(refusal) => {
-            state.prompt(refusal);
+            state.prompt_warning(refusal);
             return None;
         }
     };

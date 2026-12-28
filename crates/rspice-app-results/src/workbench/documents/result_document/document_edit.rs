@@ -123,7 +123,7 @@ fn reading_analysis(state: ResultsReads<'_>) -> Result<(&SimulationRun, &Analysi
 
 fn report(state: &mut ResultsParts<'_>, result: Result<(), String>) {
     if let Err(error) = result {
-        state.prompt(error);
+        state.prompt_warning(error);
     }
 }
 
@@ -237,7 +237,7 @@ pub fn show(ctx: &Context, state: &mut ResultsParts<'_>) -> Option<DialogRequest
 /// Commit the open form's draft. The form closes when its edit lands, or
 /// moves on to what it shows next. A refused rename, a comparison that
 /// cannot start or properties not kept leave the form open saying why;
-/// any other form's refusal is said on the status bar.
+/// any other form's refusal is said in a notice.
 pub fn commit_open_dialog(state: &mut ResultsParts<'_>) {
     state.results.dialog_failure = None;
     let says_why = matches!(
@@ -265,7 +265,7 @@ pub fn commit_open_dialog(state: &mut ResultsParts<'_>) {
     match result {
         Ok(next) => *state.result_document_dialog = next,
         Err(error) if says_why => state.results.dialog_failure = Some(error),
-        Err(error) => state.prompt(error),
+        Err(error) => state.prompt_warning(error),
     }
 }
 

@@ -130,7 +130,7 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
     let Some(analysis_index) = state.model.simulation.view.active_analysis_idx else {
         state
             .workbench
-            .prompt("Pick an analysis in the data browser to plot an expression.");
+            .prompt_warning("Pick an analysis in the data browser to plot an expression.");
         return;
     };
     let Some(run) = state.model.simulation.active_run() else {
@@ -147,7 +147,7 @@ pub fn plot_expression(panel: &mut CalculatorPanel, state: &mut ResultsParts<'_>
     panel.evaluate(&state.model.simulation, cursors);
     if let Some(Err(error)) = panel.outcome.as_ref() {
         let error = format!("Expression was not plotted: {error}");
-        state.workbench.prompt(error);
+        state.workbench.prompt_warning(error);
         return;
     }
     let added = crate::workbench::documents::result_document::keep_plotted_expression(
