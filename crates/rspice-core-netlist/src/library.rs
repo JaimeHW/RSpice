@@ -2,6 +2,7 @@
 //! read section by section, and the defaults each device family's models
 //! start from.
 
+mod card_text;
 mod encrypted;
 mod extent;
 mod importable;
@@ -11,6 +12,9 @@ mod model_defaults;
 mod parser;
 
 pub use crate::builtin_lib::{GenericDeviceFamily, LIBRARY_VERSION};
+pub use card_text::{
+    DefinitionProblem, WrittenDefinition, WrittenParameter, card_value, written_definition,
+};
 pub use encrypted::{EncryptedDefinition, EncryptionScheme, encrypted_definitions};
 pub use extent::{DefinitionLines, card_lines, definition_lines};
 pub use importable::importable_source_text;

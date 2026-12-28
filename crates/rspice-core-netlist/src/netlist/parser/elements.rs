@@ -12034,31 +12034,27 @@ fn is_subckt_optional_marker(field: &str, expression_dialect: ExpressionDialect)
 /// port as written. A pair may be written `PORT=NODE`, `PORT = NODE`,
 /// `PORT= NODE` or `PORT =NODE`. The deck parser and the library catalog
 /// both read a header's optional ports through this.
-pub(crate) fn read_subckt_optional_ports(
-    fields: &[String],
+pub(crate) fn read_subckt_optional_ports<Field: AsRef<str>>(
+    fields: &[Field],
     idx: &mut usize,
     expression_dialect: ExpressionDialect,
     optional_ports: &mut Vec<(String, String)>,
 ) -> Result<(), String> {
-    while let Some(field) = fields.get(*idx) {
+    while let Some(field) = fields.get(*idx).map(AsRef::as_ref) {
         if is_subckt_params_marker(field, expression_dialect) {
             break;
         }
         let next = fields
             .get(*idx + 1)
-            .map(String::as_str)
+            .map(AsRef::as_ref)
             .filter(|next| !is_subckt_params_marker(next, expression_dialect));
         let (port, default, used) = match field.split_once('=') {
             Some((port, "")) => (port, next.unwrap_or(""), 2),
             Some((port, default)) => (port, default, 1),
             None => match next {
-                Some("=") => (
-                    field.as_str(),
-                    fields.get(*idx + 2).map_or("", String::as_str),
-                    3,
-                ),
-                Some(next) if next.starts_with('=') => (field.as_str(), &next[1..], 2),
-                _ => (field.as_str(), "", 1),
+                Some("=") => (field, fields.get(*idx + 2).map_or("", AsRef::as_ref), 3),
+                Some(next) if next.starts_with('=') => (field, &next[1..], 2),
+                _ => (field, "", 1),
             },
         };
         let (port, default) = (port.trim(), default.trim());

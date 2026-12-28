@@ -29,12 +29,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::card_text::{self, directive_rest};
 use super::encrypted::{EncryptedDefinition, excise_encrypted};
 use super::manager::ModelType;
 use crate::abort_signal::{AbortReader, AbortSignal, NoAbort};
 use crate::netlist::IncludeProcessor;
 use crate::netlist::include::ExpandedSourceItem;
-use crate::netlist::lexer::parse_spice_value_complete;
 use crate::resource::{
     ResourceKind, ResourceLimitError, ResourceLimits, ResourceReadError, read_bytes_limited,
 };
@@ -239,16 +239,16 @@ impl ParsedSubcircuit {
         // The parameters of a subcircuit defined inside are its own.
         let mut depth = 0_usize;
         for card in body {
-            if LibParser::directive_rest(card, ".subckt").is_some() {
+            if directive_rest(card, ".subckt").is_some() {
                 depth += 1;
-            } else if LibParser::directive_rest(card, ".ends").is_some() {
+            } else if directive_rest(card, ".ends").is_some() {
                 depth = depth.saturating_sub(1);
             }
-            let Some(rest) = LibParser::directive_rest(card, ".param").filter(|_| depth < 2) else {
+            let Some(rest) = directive_rest(card, ".param").filter(|_| depth < 2) else {
                 continue;
             };
             for (key, value) in LibParser::param_assignments(rest) {
-                if let Ok(number) = LibParser::parse_spice_number(&value) {
+                if let Some(number) = card_text::card_value(&value) {
                     self.parameter_defaults.entry(key.clone()).or_insert(value);
                     self.parameters.entry(key).or_insert(number);
                 }
@@ -960,7 +960,7 @@ fn join_continuations(lines: impl IntoIterator<Item = SourceLine>) -> Vec<Card> 
         let trimmed = if text.trim_start().starts_with('*') {
             text.trim()
         } else {
-            crate::netlist::strip_semicolon_comment(&text).trim()
+            card_text::code_of(&text)
         };
         if trimmed.is_empty() {
             continue;
@@ -984,7 +984,7 @@ fn join_continuations(lines: impl IntoIterator<Item = SourceLine>) -> Vec<Card> 
                 text: String::new(),
             });
             card.text.push(' ');
-            card.text.push_str(trimmed.trim_start_matches('+').trim());
+            card.text.push_str(card_text::continuation(trimmed));
         } else {
             cards.extend(current.take());
             cards.append(&mut comments_after_current);
@@ -1125,7 +1125,7 @@ impl CardReader {
             }
 
             // Handle .subckt start
-            if LibParser::directive_rest(line, ".subckt").is_some() {
+            if directive_rest(line, ".subckt").is_some() {
                 if let Some(open) = open_subcircuit.as_mut() {
                     open.content.push(line.to_string());
                     open.depth += 1;
@@ -1166,7 +1166,7 @@ impl CardReader {
             }
 
             // Handle .ends
-            if LibParser::directive_rest(line, ".ends").is_some() {
+            if directive_rest(line, ".ends").is_some() {
                 if let Some(open) = open_subcircuit.as_mut() {
                     open.content.push(line.to_string());
                     open.depth -= 1;
@@ -1206,7 +1206,7 @@ impl CardReader {
 
             // Handle .model. Match the complete directive token so a vendor
             // extension such as `.modelcheck` is not mistaken for a model.
-            if LibParser::directive_rest(line, ".model").is_some() {
+            if directive_rest(line, ".model").is_some() {
                 match LibParser::parse_model_line(line) {
                     Ok(mut model) => {
                         model.description = if last_comment.is_empty() {
@@ -1286,119 +1286,26 @@ impl CardReader {
 impl LibParser {
     /// Parse .subckt start line
     fn parse_subckt_start(line: &str, line_number: usize) -> Result<ParsedSubcircuit, String> {
-        // Format: .SUBCKT name pin1 pin2 ... [param1=val1 ...]
-        let rest = Self::directive_rest(line, ".subckt")
-            .ok_or_else(|| "Expected a .subckt directive".to_owned())?;
-        let header = super::parser::split_library_subcircuit_header(rest)
-            .map_err(|message| format!(".subckt {message}"))?;
-        let name = header.name;
-        if header.parenthesized_ports.is_none() && header.tail.is_empty() {
-            return Err(format!(".subckt '{name}' is missing its formal-port list"));
+        let card = card_text::subcircuit_card(line);
+        if let Some(problem) = card.problems.into_iter().next() {
+            return Err(problem.message);
         }
-
-        let mut fields = vec![name.to_owned()];
-        let parenthesized_port_count = if let Some(formals) = header.parenthesized_ports {
-            let formal_fields = Self::tokenize_subcircuit_header(formals);
-            let count = formal_fields.len();
-            fields.extend(formal_fields);
-            fields.extend(Self::tokenize_subcircuit_header(header.tail));
-            Some(count)
-        } else {
-            fields.extend(Self::tokenize_subcircuit_header(header.tail));
-            None
-        };
-        let name = fields[0].to_string();
-
-        let mut pins = Vec::new();
-        let mut params = HashMap::new();
-        let mut parameter_defaults = HashMap::new();
-        let mut index = 1;
-        if let Some(port_count) = parenthesized_port_count {
-            for field in fields.iter().skip(1).take(port_count) {
-                if super::parser::is_subcircuit_params_marker(field)
-                    || super::parser::is_subcircuit_optional_marker(field)
-                    || field.contains(['=', '(', ')'])
-                {
-                    return Err(format!(
-                        ".subckt '{name}' parenthesized formal-port list may contain only ports"
-                    ));
-                }
-                pins.push(field.to_string());
-            }
-            index += port_count;
-        } else {
-            while index < fields.len() {
-                let field = fields[index].as_str();
-                if super::parser::is_subcircuit_params_marker(field)
-                    || super::parser::is_subcircuit_optional_marker(field)
-                    || field.contains('=')
-                    || matches!(fields.get(index + 1).map(String::as_str), Some("="))
-                {
-                    break;
-                }
-                if field.contains(['(', ')']) {
-                    return Err(format!(
-                        ".subckt '{name}' parentheses around formal ports must form one balanced outer pair"
-                    ));
-                }
-                pins.push(field.to_string());
-                index += 1;
-            }
-        }
-
-        let mut optional_pins = Vec::new();
-        while index < fields.len() {
-            let field = fields[index].as_str();
-            if super::parser::is_subcircuit_params_marker(field) {
-                index += 1;
+        let mut subckt = ParsedSubcircuit::new(
+            card.name,
+            card.pins.into_iter().map(str::to_owned).collect(),
+        );
+        subckt.optional_pins = card.optional_pins;
+        for parameter in card.parameters {
+            if parameter.text.is_empty() {
                 continue;
             }
-            if super::parser::is_subcircuit_optional_marker(field) {
-                index += 1;
-                // The deck parser's reading, so a catalog part's optional
-                // pins are the ones a deck instantiating it binds.
-                crate::netlist::read_subckt_optional_ports(
-                    &fields,
-                    &mut index,
-                    crate::config::ExpressionDialect::Ngspice,
-                    &mut optional_pins,
-                )
-                .map_err(|message| format!(".subckt '{name}': {message}"))?;
-                continue;
+            if let Some(value) = parameter.number {
+                subckt.parameters.insert(parameter.name.to_owned(), value);
             }
-
-            let assignment = if let Some((key, value)) = field.split_once('=') {
-                if value.is_empty() && index + 1 < fields.len() {
-                    index += 1;
-                    Some((key, fields[index].as_str()))
-                } else {
-                    Some((key, value))
-                }
-            } else if index + 2 < fields.len() && fields[index + 1] == "=" {
-                let value = fields[index + 2].as_str();
-                index += 2;
-                Some((field, value))
-            } else {
-                None
-            };
-
-            if let Some((key, value)) = assignment {
-                let key = key.trim();
-                let value = value.trim();
-                if !key.is_empty() && !value.is_empty() {
-                    parameter_defaults.insert(key.to_string(), value.to_string());
-                    if let Ok(value) = Self::parse_spice_number(value) {
-                        params.insert(key.to_string(), value);
-                    }
-                }
-            }
-            index += 1;
+            subckt
+                .parameter_defaults
+                .insert(parameter.name.to_owned(), parameter.text.to_owned());
         }
-
-        let mut subckt = ParsedSubcircuit::new(name, pins);
-        subckt.optional_pins = optional_pins;
-        subckt.parameters = params;
-        subckt.parameter_defaults = parameter_defaults;
         subckt.source_line = Some(line_number);
         Ok(subckt)
     }
@@ -1407,97 +1314,19 @@ impl LibParser {
     /// directive, `a=1 b = {a*2}`, each name with its value as written. A
     /// pair with no name is left out.
     fn param_assignments(rest: &str) -> Vec<(String, String)> {
-        let fields = Self::tokenize_subcircuit_header(rest);
+        let fields = card_text::header_fields(rest);
         let mut pairs = Vec::new();
         let mut index = 0;
         while index < fields.len() {
-            let (key, value) = match fields[index].split_once('=') {
-                Some((key, "")) => {
-                    index += 1;
-                    (key, fields.get(index).map(String::as_str).unwrap_or(""))
-                }
-                Some((key, value)) => (key, value),
-                None if fields.get(index + 1).is_some_and(|field| field == "=") => {
-                    index += 2;
-                    (
-                        fields[index - 2].as_str(),
-                        fields.get(index).map(String::as_str).unwrap_or(""),
-                    )
-                }
-                None => {
-                    index += 1;
-                    continue;
-                }
-            };
-            index += 1;
-            let (key, value) = (key.trim(), value.trim());
-            if !key.is_empty() {
+            if let Some((key, value)) = card_text::assignment(&fields, &mut index)
+                && !key.is_empty()
+            {
                 pairs.push((key.to_owned(), value.to_owned()));
             }
         }
         pairs
     }
 
-    /// Split one folded `.SUBCKT` header while keeping quoted, braced, and
-    /// parenthesized parameter expressions intact.
-    fn tokenize_subcircuit_header(header: &str) -> Vec<String> {
-        let mut fields = Vec::new();
-        let mut current = String::new();
-        let mut quote = None;
-        let mut brace_depth = 0usize;
-        let mut paren_depth = 0usize;
-
-        for character in header.chars() {
-            // A quote runs to the next of its kind, as the deck lexer reads
-            // it; a backslash inside one is text.
-            if let Some(delimiter) = quote {
-                current.push(character);
-                if character == delimiter {
-                    quote = None;
-                }
-                continue;
-            }
-            match character {
-                '\'' | '"' => {
-                    quote = Some(character);
-                    current.push(character);
-                }
-                '{' => {
-                    brace_depth += 1;
-                    current.push(character);
-                }
-                '}' => {
-                    brace_depth = brace_depth.saturating_sub(1);
-                    current.push(character);
-                }
-                '(' => {
-                    paren_depth += 1;
-                    current.push(character);
-                }
-                ')' => {
-                    paren_depth = paren_depth.saturating_sub(1);
-                    current.push(character);
-                }
-                character
-                    if (character.is_whitespace() || character == ',')
-                        && brace_depth == 0
-                        && paren_depth == 0 =>
-                {
-                    if !current.is_empty() {
-                        fields.push(std::mem::take(&mut current));
-                    }
-                }
-                _ => current.push(character),
-            }
-        }
-        if !current.is_empty() {
-            fields.push(current);
-        }
-        fields
-    }
-
-    /// Return the text following one complete, case-insensitive directive
-    /// token. Prefix lookalikes are intentionally not accepted.
     /// The name a `.model` or `.subckt` card declares, read without parsing
     /// the rest of the card, so a card that fails to parse is still reported
     /// by name.
@@ -1510,82 +1339,28 @@ impl LibParser {
             .to_owned()
     }
 
-    fn directive_rest<'a>(line: &'a str, directive: &str) -> Option<&'a str> {
-        let line = line.trim();
-        let token_end = line.find(char::is_whitespace).unwrap_or(line.len());
-        line[..token_end]
-            .eq_ignore_ascii_case(directive)
-            .then(|| line[token_end..].trim())
-    }
-
     /// Parse .model line with full parameter extraction.
     fn parse_model_line(line: &str) -> Result<ParsedModel, String> {
-        // Format: .MODEL name type (param1=val1 param2=val2 ...)
-        // or:     .MODEL name type param1=val1 param2=val2 ...
-        let rest = Self::directive_rest(line, ".model")
-            .ok_or_else(|| "Expected a .model directive".to_owned())?;
-        let name_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let name = rest[..name_end].trim();
-        if name.is_empty() {
-            return Err(".model declaration is missing its model name".to_owned());
+        let card = card_text::model_card(line);
+        if let Some(problem) = card.problems.into_iter().next() {
+            return Err(problem.message);
         }
-
-        let after_name = rest[name_end..].trim_start();
-        if after_name.is_empty() {
-            return Err(format!(".model '{name}' is missing its device model type"));
-        }
-        let type_end = after_name
-            .find(|character: char| character.is_whitespace() || character == '(')
-            .unwrap_or(after_name.len());
-        let type_str = &after_name[..type_end];
-        if type_str.is_empty() {
-            return Err(format!(".model '{name}' is missing its device model type"));
-        }
-        if type_str.chars().any(|character| {
-            character.is_control() || matches!(character, '=' | ',' | ')' | '{' | '}')
-        }) {
-            return Err(format!(
-                ".model '{name}' has an invalid device model type '{type_str}'"
-            ));
-        }
-        let parameter_text = after_name[type_end..].trim();
-
-        let model_type = ModelType::from_spice_type(type_str);
-        let mut model = ParsedModel::new(name.to_owned(), model_type);
-        model.spice_type = type_str.to_ascii_uppercase();
-
-        if !parameter_text.is_empty() {
-            let parameter_text = if parameter_text.starts_with('(') {
-                Self::strip_model_parameter_parentheses(parameter_text)?
-            } else {
-                parameter_text
-            };
-            Self::parse_model_parameters(parameter_text, &mut model)?;
-        }
-
-        // Extract level and version. A type that names no device family is a
-        // Verilog-A module's, and LEVEL there is a parameter of the module:
-        // IHP SG13G2's PSP 103 cards set `level = 103.60`.
-        let names_a_module = model.model_type == ModelType::Other;
-        if model.string_params.contains_key("level") && !names_a_module {
-            return Err(format!(
-                ".model '{}' LEVEL must be a non-negative integer",
-                model.name
-            ));
-        }
-        model.level = match model.get_param("level") {
-            Some(level) if level >= 0.0 && level.fract() == 0.0 && level <= f64::from(u32::MAX) => {
-                Some(level as u32)
+        let mut model = ParsedModel::new(card.name, ModelType::from_spice_type(card.spice_type));
+        model.spice_type = card.spice_type.to_ascii_uppercase();
+        for parameter in card.parameters {
+            let key = parameter.name.to_ascii_lowercase();
+            match parameter.number {
+                Some(value) => {
+                    model.parameters.insert(key, value);
+                }
+                None => {
+                    model
+                        .string_params
+                        .insert(key, Self::parse_model_string_value(parameter.text));
+                }
             }
-            Some(_) if names_a_module => None,
-            Some(_) => {
-                return Err(format!(
-                    ".model '{}' LEVEL must be a non-negative integer in the u32 range",
-                    model.name
-                ));
-            }
-            None => None,
-        };
+        }
+        model.level = card.level;
         model.version = model.get_param("version");
 
         // Extract binning parameters (PDK geometry-based model selection)
@@ -1596,207 +1371,6 @@ impl LibParser {
         model.wmax = model.get_param("wmax");
 
         Ok(model)
-    }
-
-    /// Remove one complete pair of outer parameter-list parentheses.
-    fn strip_model_parameter_parentheses(parameters: &str) -> Result<&str, String> {
-        debug_assert!(parameters.starts_with('('));
-        let mut quote = None;
-        let mut paren_depth = 0usize;
-        let mut brace_depth = 0usize;
-
-        for (index, character) in parameters.char_indices() {
-            if let Some(delimiter) = quote {
-                if character == delimiter {
-                    quote = None;
-                }
-                continue;
-            }
-            match character {
-                '\'' | '"' => quote = Some(character),
-                '{' => brace_depth += 1,
-                '}' if brace_depth == 0 => {
-                    return Err("Unexpected '}' in .model parameter list".to_owned());
-                }
-                '}' => brace_depth -= 1,
-                '(' if brace_depth == 0 => paren_depth += 1,
-                ')' if brace_depth == 0 => {
-                    if paren_depth == 0 {
-                        return Err("Unexpected ')' in .model parameter list".to_owned());
-                    }
-                    paren_depth -= 1;
-                    if paren_depth == 0 {
-                        if !parameters[index + character.len_utf8()..].trim().is_empty() {
-                            return Err(
-                                "Unexpected content after the closing .model parameter list"
-                                    .to_owned(),
-                            );
-                        }
-                        return Ok(&parameters[1..index]);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if quote.is_some() {
-            Err("Unterminated quoted value in .model parameter list".to_owned())
-        } else if brace_depth != 0 {
-            Err("Unterminated braced value in .model parameter list".to_owned())
-        } else {
-            Err("Unterminated parenthesized .model parameter list".to_owned())
-        }
-    }
-
-    /// Parse model assignments without losing quoted strings, braced
-    /// expressions, nested function calls, or whitespace around `=`.
-    fn parse_model_parameters(params_str: &str, model: &mut ParsedModel) -> Result<(), String> {
-        let bytes = params_str.as_bytes();
-        let mut index = 0usize;
-        let mut declared = HashSet::new();
-
-        while index < bytes.len() {
-            while index < bytes.len()
-                && (bytes[index].is_ascii_whitespace() || bytes[index] == b',')
-            {
-                index += 1;
-            }
-            if index == bytes.len() {
-                break;
-            }
-
-            let key_start = index;
-            while index < bytes.len()
-                && !bytes[index].is_ascii_whitespace()
-                && !matches!(bytes[index], b'=' | b',')
-            {
-                index += 1;
-            }
-            let key = &params_str[key_start..index];
-            if key.is_empty()
-                || !key.chars().enumerate().all(|(position, character)| {
-                    (position > 0 && character.is_ascii_digit())
-                        || character.is_ascii_alphabetic()
-                        || matches!(character, '_' | '.' | '$')
-                })
-            {
-                return Err(format!("Invalid .model parameter name '{key}'"));
-            }
-            let key_end = index;
-            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            if index == bytes.len() || bytes[index] != b'=' {
-                // A card may also write `NAME VALUE` (`BF 20`) or a bare
-                // flag (`VDMOS(... pchan)`). A run's parser reads a number
-                // after the name as its value and a lone name as 1, so the
-                // library reads them the same way.
-                let token_end = params_str[index..]
-                    .find(|character: char| character.is_ascii_whitespace() || character == ',')
-                    .map_or(params_str.len(), |offset| index + offset);
-                let (value, next) = match Self::parse_spice_number(&params_str[index..token_end]) {
-                    Ok(value) => (value, token_end),
-                    Err(()) => (1.0, key_end),
-                };
-                let key = Self::declare_model_parameter(&mut declared, key)?;
-                model.parameters.insert(key, value);
-                index = next;
-                continue;
-            }
-            index += 1;
-            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            if index == bytes.len() || bytes[index] == b',' {
-                return Err(format!(".model parameter '{key}' has an empty value"));
-            }
-
-            let value_start = index;
-            let mut quote = None;
-            let mut brace_depth = 0usize;
-            let mut paren_depth = 0usize;
-            while index < bytes.len() {
-                let character = bytes[index];
-                if let Some(delimiter) = quote {
-                    if character == delimiter {
-                        quote = None;
-                    }
-                    index += 1;
-                    continue;
-                }
-                match character {
-                    b'\'' | b'"' => quote = Some(character),
-                    b'{' => brace_depth += 1,
-                    b'}' if brace_depth == 0 => {
-                        return Err(format!(
-                            "Unexpected '}}' in value for .model parameter '{key}'"
-                        ));
-                    }
-                    b'}' => brace_depth -= 1,
-                    b'(' => paren_depth += 1,
-                    b')' if paren_depth == 0 => {
-                        return Err(format!(
-                            "Unexpected ')' in value for .model parameter '{key}'"
-                        ));
-                    }
-                    b')' => paren_depth -= 1,
-                    b',' if brace_depth == 0 && paren_depth == 0 => break,
-                    character
-                        if character.is_ascii_whitespace()
-                            && brace_depth == 0
-                            && paren_depth == 0 =>
-                    {
-                        break;
-                    }
-                    _ => {}
-                }
-                index += 1;
-            }
-            if quote.is_some() {
-                return Err(format!(
-                    "Unterminated quoted value for .model parameter '{key}'"
-                ));
-            }
-            if brace_depth != 0 {
-                return Err(format!(
-                    "Unterminated braced value for .model parameter '{key}'"
-                ));
-            }
-            if paren_depth != 0 {
-                return Err(format!(
-                    "Unterminated parenthesized value for .model parameter '{key}'"
-                ));
-            }
-
-            let value = params_str[value_start..index].trim();
-            if value.is_empty() {
-                return Err(format!(".model parameter '{key}' has an empty value"));
-            }
-            let key = Self::declare_model_parameter(&mut declared, key)?;
-            if let Ok(value) = Self::parse_spice_number(value) {
-                model.parameters.insert(key, value);
-            } else {
-                model
-                    .string_params
-                    .insert(key, Self::parse_model_string_value(value));
-            }
-        }
-        Ok(())
-    }
-
-    /// A parameter's name in lower case, refused when the card already set
-    /// it. `LEVEL` may repeat, and the last one wins.
-    fn declare_model_parameter(
-        declared: &mut HashSet<String>,
-        key: &str,
-    ) -> Result<String, String> {
-        let key = key.to_ascii_lowercase();
-        if key != "level" && !declared.insert(key.clone()) {
-            return Err(format!(
-                ".model parameter '{key}' is declared more than once (parameter names are case-insensitive)"
-            ));
-        }
-        Ok(key)
     }
 
     /// One string-valued `.model` parameter: a quoted one without its quotes
@@ -1814,28 +1388,6 @@ impl LibParser {
             })
             .unwrap_or(value)
             .to_owned()
-    }
-
-    /// Parse one `.lib` numeric value with the deck's own number grammar.
-    ///
-    /// A `.lib` body is ordinary SPICE: ngspice splices the referenced
-    /// section into the deck (`expand_section_references` in `inpcom.c`) and
-    /// evaluates its cards with the same `INPevaluate` as every other line,
-    /// so there is no library number dialect to honour and this boundary must
-    /// not invent one. It defers to the netlist lexer's parser and adds only
-    /// the two rules its callers need on top:
-    ///
-    /// * The token must be consumed whole. Here a value that is not a number
-    ///   is a *string* parameter, and the deck rule of ignoring trailing
-    ///   letters after a valid suffix would read a model name such as
-    ///   `2N2222` as `2e-9` rather than leaving it a string.
-    /// * The result must be finite, so an overflowing literal stays a string
-    ///   instead of becoming an infinite model parameter.
-    fn parse_spice_number(s: &str) -> Result<f64, ()> {
-        match parse_spice_value_complete(s) {
-            Ok(value) if value.is_finite() => Ok(value),
-            _ => Err(()),
-        }
     }
 
     /// Build the final parse result
@@ -2052,18 +1604,18 @@ pub fn parameter_names(path: &Path, content: &str) -> Vec<String> {
     let mut depth = 0usize;
     for card in cards {
         let line = card.text.trim();
-        if LibParser::directive_rest(line, ".subckt").is_some() {
+        if directive_rest(line, ".subckt").is_some() {
             depth += 1;
             continue;
         }
-        if LibParser::directive_rest(line, ".ends").is_some() {
+        if directive_rest(line, ".ends").is_some() {
             depth = depth.saturating_sub(1);
             continue;
         }
         if depth > 0 {
             continue;
         }
-        let Some(rest) = LibParser::directive_rest(line, ".param") else {
+        let Some(rest) = directive_rest(line, ".param") else {
             continue;
         };
         for (name, _) in LibParser::param_assignments(rest) {
