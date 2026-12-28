@@ -402,6 +402,31 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
 }
 
 #[test]
+fn exp_train_schedules_budget_only_active_cycles() {
+    let width = 2.0_f64.powi(-39);
+    let tau = width / 4.;
+    let period = width * 2.;
+    let mut config = SimulationConfig::default();
+    config.resource_limits.max_result_values = 9;
+    let engine = Engine::new(config);
+    let clocks = |delay: f64, count: &str, stop: f64| {
+        let netlist = Netlist::parse(&format!(
+            "advanced EXP\nV1 v 0 EXP(0 1 {delay:e} {tau:e} {width:e} {tau:e} {period:e} {count})\n\
+             R1 v 0 1k\n.tran 0 {stop:e}\n.end"
+        ))
+        .unwrap();
+        engine.transient_source_event_times_with_abort(&netlist, stop, tau, &[], &NoAbort)
+    };
+    let stop = 8.5 * width;
+    assert!(clocks(-3600., "2000000000", stop).unwrap().is_empty());
+    let ordinary = clocks(-128. * width, "", stop).unwrap();
+    assert_eq!(ordinary.len(), 9);
+    assert_eq!(clocks(-3600., "", stop).unwrap(), ordinary);
+    let error = clocks(0., "", 1e10).unwrap_err();
+    assert!(error.to_string().contains("result_values"), "{error}");
+}
+
+#[test]
 fn pat_schedules_only_the_cycles_that_touch_the_window() {
     let sample = 2.0_f64.powi(-39);
     let edge = sample / 4.;

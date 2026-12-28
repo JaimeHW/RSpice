@@ -942,7 +942,13 @@ impl Engine {
                 }
             }
             SourceSpec::ExpTrain(train) => {
-                for (visited, time) in train.edges_until(tstop).enumerate() {
+                let from = breakpoints.minimum_clock();
+                Self::check_periodic_source_schedule(
+                    train.complete_cycles_between(from, tstop),
+                    2,
+                    max_points,
+                )?;
+                for (visited, time) in train.edges_between(from, tstop).enumerate() {
                     Self::add_source_clock_if_in_range(breakpoints, time, tstop);
                     if visited % 1024 == 0 {
                         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;

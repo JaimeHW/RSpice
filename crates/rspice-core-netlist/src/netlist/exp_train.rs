@@ -143,6 +143,13 @@ impl ExpTrain {
     /// Value and slope at `time`; `left` asks for the limit from the left.
     #[doc(hidden)]
     pub fn value_and_slope(&self, time: Value, left: bool) -> (Value, Value) {
+        if let Some(active) = self.advanced_playback(time) {
+            return active.playback_value_and_slope(time, left);
+        }
+        self.playback_value_and_slope(time, left)
+    }
+
+    fn playback_value_and_slope(&self, time: Value, left: bool) -> (Value, Value) {
         let (shape, slope) = match self.dialect {
             ExpTrainDialect::Qspice => self.qspice_shape(time, left),
             ExpTrainDialect::Ltspice => self.ltspice_shape(time, left),
@@ -155,6 +162,67 @@ impl ExpTrain {
         let pulse = if index >= 1 { self.pulse_shift } else { 0.0 };
         let burst = if train >= 1 { self.burst_shift } else { 0.0 };
         pulse + burst
+    }
+
+    // Reduce only whole cycles before t=0. Keep two earlier cycles for
+    // QSPICE's first-pulse distinction and incoming limit, and every
+    // unsettled tail in LTspice's additive waveform.
+    fn advanced_playback(&self, from: Value) -> Option<Self> {
+        let spacing = self.burst.unwrap_or(self.period);
+        let additive = self.dialect == ExpTrainDialect::Ltspice;
+        let last = if additive {
+            self.td1.max(self.td2)
+        } else {
+            self.td1
+        };
+        if spacing <= 0.0 || last >= -2.0 * spacing || from < -spacing {
+            return None;
+        }
+        // Keep the zero seam exact when an authored absolute delay is an
+        // integral number of periods. At enormous indices the rounded
+        // product ceases to distinguish a true seam from a partial cycle.
+        let whole = |origin: Value| {
+            let cycles = -origin / spacing;
+            cycles < 0.125 / Value::EPSILON && spacing * cycles.round() == -origin
+        };
+        let first = self.first_edge();
+        let origin = if whole(first) { first } else { last };
+        let keep = if additive {
+            let span = if self.burst.is_some() {
+                (self.pulses? - 1) as Value * self.period
+            } else {
+                0.0
+            };
+            let tail = SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
+            ((last - origin + span + tail) / spacing).ceil().max(2.0)
+        } else {
+            2.0
+        };
+        let cycles = -origin / spacing;
+        let aligned = whole(origin);
+        let skip = if aligned {
+            cycles.round()
+        } else {
+            cycles.floor()
+        } - keep;
+        if skip < 1.0 || !keep.is_finite() {
+            return None;
+        }
+        let mut local = self.clone();
+        if self.burst.is_none()
+            && let Some(count) = self.pulses
+        {
+            if skip as u64 >= count {
+                return None;
+            }
+            local.pulses = Some(count - skip as u64);
+        }
+        let anchor = -keep * spacing + if aligned { 0.0 } else { origin % spacing };
+        local.td1 = anchor + (self.td1 - origin);
+        if additive {
+            local.td2 = anchor + (self.td2 - origin);
+        }
+        Some(local)
     }
 
     fn qspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
@@ -234,7 +302,7 @@ impl ExpTrain {
             .is_some_and(|pulses| pulses as Value * self.period <= spacing);
         'trains: for train in (0..=latest_train).rev() {
             let train_start = train as Value * spacing;
-            let mut latest = latest_index(time, first + train_start, self.period, false);
+            let mut latest = latest_offset_index(time, first, train_start, self.period, false);
             if let Some(pulses) = self.pulses {
                 latest = latest.min(pulses - 1);
             }
@@ -255,6 +323,13 @@ impl ExpTrain {
     /// tails, so the newest rise and fall can belong to different pulses.
     #[doc(hidden)]
     pub fn recent_edges(&self, time: Value) -> [Option<Value>; 2] {
+        if let Some(active) = self.advanced_playback(time) {
+            return active.recent_playback_edges(time);
+        }
+        self.recent_playback_edges(time)
+    }
+
+    fn recent_playback_edges(&self, time: Value) -> [Option<Value>; 2] {
         if time < self.first_edge() {
             return [None; 2];
         }
@@ -282,28 +357,80 @@ impl ExpTrain {
 
     /// Every rise and fall edge up to `stop`, in pulse order.
     pub fn edges_until(&self, stop: Value) -> impl Iterator<Item = Value> + '_ {
-        let first = self.first_edge();
-        let spacing = self.burst.unwrap_or(0.0);
-        let trains = (stop >= first).then(|| {
-            self.burst
-                .map_or(0, |burst| latest_index(stop, first, burst, false))
-        });
-        trains
-            .into_iter()
-            .flat_map(|trains| 0..=trains)
+        self.edges_between(self.first_edge(), stop)
+    }
+
+    /// Lower bound for budgeting clocks before iterating a large schedule.
+    /// Count either the burst starts or one pulse sequence, never both:
+    /// trains can overlap and their starts can coincide.
+    #[doc(hidden)]
+    pub fn complete_cycles_between(&self, from: Value, stop: Value) -> Value {
+        if self.period <= 0.0 || stop <= from {
+            return 0.0;
+        }
+        let starts = |origin: Value| {
+            let pulses = |start: Value| {
+                let end = self.pulses.map_or(stop, |count| {
+                    stop.min(start + (count - 1) as Value * self.period)
+                });
+                (end - start.max(from)).max(0.0) / self.period
+            };
+            let Some(burst) = self.burst else {
+                return pulses(origin);
+            };
+            let current = origin + ((from - origin) / burst).floor().max(0.0) * burst;
+            let trains = (stop - origin.max(from)).max(0.0) / burst;
+            trains.max(pulses(current)).max(pulses(current + burst))
+        };
+        let rises = starts(self.td1);
+        match self.dialect {
+            ExpTrainDialect::Qspice => rises,
+            ExpTrainDialect::Ltspice => rises.max(starts(self.td2)),
+        }
+    }
+
+    /// Physical events in an inclusive window, without visiting expired
+    /// trains or scanning between widely separated rising and falling edges.
+    pub fn edges_between(&self, from: Value, stop: Value) -> impl Iterator<Item = Value> + '_ {
+        let advanced = self.advanced_playback(from);
+        let active = advanced.as_ref().unwrap_or(self);
+        let spacing = active.burst.unwrap_or(0.0);
+        let period = active.period;
+        let count = active.pulses.unwrap_or(u64::MAX);
+        let (origins, tail) = if active.dialect == ExpTrainDialect::Ltspice {
+            let tail = active
+                .pulses
+                .map_or(Value::INFINITY, |p| (p - 1) as Value * period);
+            (
+                [active.td1.max(active.td2), active.td1.min(active.td2)],
+                tail,
+            )
+        } else {
+            ([active.td1; 2], 0.0)
+        };
+        let trains = if spacing > 0.0 { u64::MAX } else { 1 };
+        window_indices(origins, spacing, tail, trains, from, stop)
             .flat_map(move |train| {
                 let train_offset = train as Value * spacing;
-                let last = self.pulses.map_or_else(
-                    || latest_index(stop, first + train_offset, self.period, false),
-                    |pulses| pulses - 1,
-                );
-                (0..=last)
-                    .take_while(move |index| {
-                        first + train_offset + *index as Value * self.period <= stop
-                    })
-                    .flat_map(move |index| self.pulse_corners(train, index).into_iter().flatten())
+                window_indices(
+                    origins.map(|edge| edge + train_offset),
+                    period,
+                    0.0,
+                    count,
+                    from,
+                    stop,
+                )
+                .map(move |index| (train, index))
             })
-            .filter(move |&edge| edge <= stop)
+            .flat_map(move |(train, index)| {
+                advanced
+                    .as_ref()
+                    .unwrap_or(self)
+                    .pulse_corners(train, index)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter(move |&edge| edge >= from && edge <= stop)
     }
 
     fn pulse_corners(&self, train: u64, index: u64) -> [Option<Value>; 3] {
@@ -345,6 +472,34 @@ impl ExpTrain {
     }
 }
 
+/// Index windows for later and earlier onsets, in that order. Their union
+/// stays in pulse order even when the two spans overlap. Keep one neighbour
+/// for endpoint rounding and the last bounded pulse for its shifted tail.
+fn window_indices(
+    origins: [Value; 2],
+    spacing: Value,
+    tail: Value,
+    count: u64,
+    from: Value,
+    stop: Value,
+) -> impl Iterator<Item = u64> {
+    let range = |start: Value| {
+        if from > stop || start > stop {
+            return 0..0;
+        }
+        let first = latest_index(from, start + tail, spacing, false)
+            .saturating_sub(1)
+            .min(count - 1);
+        let end = latest_index(stop, start, spacing, false)
+            .saturating_add(2)
+            .min(count);
+        first..end
+    };
+    let [early, late] = origins.map(range);
+    let next = early.end.max(late.start);
+    early.chain(next..late.end)
+}
+
 /// Value, slope and whether settled, `x` after one exponential onset.
 fn onset(x: Value, tau: Value, left: bool) -> (Value, Value, bool) {
     if x < 0.0 || (x == 0.0 && left) {
@@ -365,14 +520,20 @@ fn onset(x: Value, tau: Value, left: bool) -> (Value, Value, bool) {
 /// `time`. The division can round across a boundary, so the answer is settled
 /// on the same sum the breakpoints land on.
 fn latest_index(time: Value, base: Value, period: Value, left: bool) -> u64 {
-    if period <= 0.0 || time <= base {
+    latest_offset_index(time, base, 0.0, period, left)
+}
+
+// LTspice adds both offsets before applying the absolute TD1 or TD2.
+// Regrouping the sum can delay a published corner by one clock tick.
+fn latest_offset_index(time: Value, base: Value, offset: Value, period: Value, left: bool) -> u64 {
+    if period <= 0.0 || time <= base + offset {
         return 0;
     }
     let reached = |index: u64| {
-        let boundary = base + index as Value * period;
+        let boundary = base + (offset + index as Value * period);
         time > boundary || (time == boundary && !left)
     };
-    let index = ((time - base) / period).floor() as u64;
+    let index = ((time - (base + offset)) / period).floor() as u64;
     if index < u64::MAX && reached(index + 1) {
         index + 1
     } else if index > 0 && !reached(index) {
@@ -409,6 +570,71 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn advanced_exp_trains_preserve_the_active_waveform_and_its_clocks() {
+        let unit = 2.0_f64.powi(-34);
+        let width = 5.0 * unit;
+        for dialect in [ExpTrainDialect::Qspice, ExpTrainDialect::Ltspice] {
+            for burst in [None, Some(8.0 * width)] {
+                let make = |td1: Value| {
+                    let td2 = match dialect {
+                        ExpTrainDialect::Qspice => width,
+                        // At this offset one representable tick is four units.
+                        ExpTrainDialect::Ltspice => td1 + 4.0 * unit,
+                    };
+                    ExpTrain::new(
+                        dialect,
+                        [0.0, 1.0],
+                        [td1, width / 4.0, td2, width / 4.0, 2.0 * width],
+                        burst.map(|_| 3),
+                        burst,
+                    )
+                    .unwrap()
+                };
+                let ordinary = make(-128.0 * width);
+                let advanced = make(-1_310_720.0); // 2^51 periods
+                let clocks =
+                    |train: &ExpTrain| train.edges_between(0.0, 20.0 * width).collect::<Vec<_>>();
+                let edges = clocks(&advanced);
+                assert_eq!(edges, clocks(&ordinary));
+                assert_eq!(edges[0], 0.0);
+                for edge in edges {
+                    for t in [edge.next_down(), edge, edge.next_up(), edge + unit] {
+                        for left in [false, true] {
+                            assert_eq!(
+                                advanced.value_and_slope(t, left),
+                                ordinary.value_and_slope(t, left)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ltspice_burst_clocks_agree_at_and_around_every_onset() {
+        for (start, unit) in [(-12.0 * 1e-9, 1e-9), (-0.75, 3e-9)] {
+            let train = ExpTrain::new(
+                ExpTrainDialect::Ltspice,
+                [0.0, 1.0],
+                [start, unit / 4.0, start + unit, unit / 4.0, 2.0 * unit],
+                Some(3),
+                Some(8.0 * unit),
+            )
+            .unwrap();
+            let edges = train.edges_between(0.0, 60.0 * unit).collect::<Vec<_>>();
+            if start == -0.75 {
+                assert_eq!(edges[0], 0.0);
+            }
+            for edge in edges {
+                assert!(!train.recent_edges(edge.next_down()).contains(&Some(edge)));
+                assert!(train.recent_edges(edge).contains(&Some(edge)));
+                assert!(train.recent_edges(edge.next_up()).contains(&Some(edge)));
+            }
+        }
     }
 
     fn assert_samples(train: &ExpTrain, samples: &[(Value, Value)]) {

@@ -983,7 +983,7 @@ pub(super) fn breakpoints_between(
             collector.corner(td2);
         }
         SourceSpec::ExpTrain(train) => {
-            for time in train.edges_until(to) {
+            for time in train.edges_between(from, to) {
                 collector.corner(time);
                 if collector.full() {
                     break;
