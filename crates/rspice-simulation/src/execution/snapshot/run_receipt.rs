@@ -53,6 +53,8 @@ struct ReceiptTaskFacts<'a> {
     dependencies: &'a [AnalysisInstanceId],
     spec: &'a AnalysisSpec,
     config_digest: ContentDigest,
+    /// The point it is solved at, which its result carries too.
+    pvt_point: Option<&'a rspice_results::provenance::AnalysisResultPvtPoint>,
 }
 
 fn seal_prepared_run_receipt<'a>(
@@ -84,6 +86,7 @@ fn seal_prepared_run_receipt<'a>(
                     task.config_digest,
                 ),
             }
+            .map(|receipt| receipt.at_pvt_point(task.pvt_point.cloned()))
             .map_err(|error| PreparationError::new(PreparationStage::Authorization, error))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -153,6 +156,7 @@ impl PreparedRunSnapshot {
                 dependencies: &task.dependencies,
                 spec: &task.task.spec,
                 config_digest: task.config_digest,
+                pvt_point: task.pvt_point.as_ref(),
             }),
             self.hierarchy_map.clone(),
         )
@@ -184,6 +188,7 @@ impl AuthorizedRunDispatch {
                 dependencies: &task.dependencies,
                 spec: &task.task.spec,
                 config_digest: task.config_digest,
+                pvt_point: task.pvt_point.as_ref(),
             }),
             self.hierarchy_map.clone(),
         )

@@ -1078,6 +1078,21 @@ fn tick_label_with_decimals(value: f64, decimals: usize) -> String {
     trimmed(format!("{:.*}", decimals, si_scaled(value, index))) + &tick_scale(index)
 }
 
+/// A count with its thousands grouped: a six-figure length is read as a
+/// magnitude, not parsed digit by digit.
+#[must_use]
+pub fn grouped_count(value: usize) -> String {
+    let digits = value.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -62,6 +62,7 @@ fn governed_source_binding_and_guard_band_control_the_verdict() {
             result(1, unrelated_analysis, 20.0),
             result(2, producing_analysis, 9.5),
         ],
+        &[],
     );
 
     assert_eq!(verdicts.len(), 1);
@@ -83,6 +84,7 @@ fn governed_source_binding_and_guard_band_control_the_verdict() {
             result(1, unrelated_analysis, 20.0),
             result(2, producing_analysis, 9.5),
         ],
+        &[]
     ));
 
     let yield_policy = SpecificationPolicy {
@@ -94,6 +96,7 @@ fn governed_source_binding_and_guard_band_control_the_verdict() {
         &yield_policy,
         &verdicts,
         &[result(2, producing_analysis, 9.5)],
+        &[]
     ));
     assert_eq!(verdicts[0].passing_evidence_count(), 0);
 
@@ -103,12 +106,14 @@ fn governed_source_binding_and_guard_band_control_the_verdict() {
     let review_verdicts = evaluate_specifications(
         &review_specifications,
         &[result(3, producing_analysis, 9.5)],
+        &[],
     );
     assert!(!acceptance_is_blocked(
         &review_specifications,
         &SpecificationPolicy::default(),
         &review_verdicts,
         &[result(3, producing_analysis, 9.5)],
+        &[]
     ));
 }
 
@@ -148,7 +153,7 @@ fn native_scalar_units_convert_periodic_limits_without_changing_history() {
 
     let historical = analysis.clone();
     analysis.retain_native_scalar_units();
-    let verdicts = evaluate_specifications(&[specification], &[analysis.clone()]);
+    let verdicts = evaluate_specifications(&[specification], &[analysis.clone()], &[]);
 
     assert_eq!(verdicts.len(), 1);
     assert_eq!(verdicts[0].status(), SpecificationVerdictStatus::Pass);
@@ -165,15 +170,15 @@ fn native_scalar_units_convert_periodic_limits_without_changing_history() {
         })
         .unwrap()
     };
-    let verdict = evaluate_specifications(&[spec("ms")], &[analysis.clone()]).remove(0);
+    let verdict = evaluate_specifications(&[spec("ms")], &[analysis.clone()], &[]).remove(0);
     assert_eq!(verdict.status(), SpecificationVerdictStatus::Pass);
     assert_eq!(verdict.worst_value(), Some(2000.0));
     assert_eq!(verdict.signed_margin(), Some(100.0));
-    let old = evaluate_specifications(&[spec("ms")], &[historical]).remove(0);
+    let old = evaluate_specifications(&[spec("ms")], &[historical], &[]).remove(0);
     assert_eq!(old.status(), SpecificationVerdictStatus::BoundFailure);
     assert_eq!(old.worst_value(), Some(2.0));
     assert_eq!(
-        evaluate_specifications(&[spec("V")], &[analysis.clone()])[0].status(),
+        evaluate_specifications(&[spec("V")], &[analysis.clone()], &[])[0].status(),
         SpecificationVerdictStatus::MeasurementFailure
     );
     // An authored measurement still owns its name even when a native
@@ -216,7 +221,7 @@ fn monte_carlo_yield_gate_applies_only_to_monte_carlo_evidence() {
         typed_result(1, source, AnalysisType::MonteCarlo, 9.0),
         typed_result(2, source, AnalysisType::MonteCarlo, 11.0),
     ];
-    let monte_carlo_verdicts = evaluate_specifications(&specifications, &monte_carlo);
+    let monte_carlo_verdicts = evaluate_specifications(&specifications, &monte_carlo, &[]);
     assert_eq!(
         monte_carlo_verdicts[0].status(),
         SpecificationVerdictStatus::BoundFailure
@@ -227,14 +232,15 @@ fn monte_carlo_yield_gate_applies_only_to_monte_carlo_evidence() {
             &policy,
             &monte_carlo_verdicts,
             &monte_carlo,
+            &[]
         ),
         "50% Monte Carlo yield satisfies a 40% statistical gate"
     );
 
     let nominal = vec![result(1, source, 9.0), result(2, source, 11.0)];
-    let nominal_verdicts = evaluate_specifications(&specifications, &nominal);
+    let nominal_verdicts = evaluate_specifications(&specifications, &nominal, &[]);
     assert!(
-        acceptance_is_blocked(&specifications, &policy, &nominal_verdicts, &nominal),
+        acceptance_is_blocked(&specifications, &policy, &nominal_verdicts, &nominal, &[]),
         "a Monte Carlo policy must not waive an ordinary analysis failure"
     );
 }
@@ -330,7 +336,7 @@ fn a_spec_bound_to_a_monte_carlo_measurement_names_its_worst_trial() {
         &[(0, 12.0), (2, 8.5), (4, 11.0), (5, 10.5)],
     )];
 
-    let verdicts = evaluate_specifications(&gain_at_least(10.0), &analyses);
+    let verdicts = evaluate_specifications(&gain_at_least(10.0), &analyses, &[]);
 
     assert_eq!(
         verdicts[0].status(),
@@ -363,7 +369,7 @@ fn a_monte_carlo_verdict_reports_the_fraction_of_trials_that_held() {
         &[(0, 12.0), (1, 8.5), (2, 11.0), (3, 10.5)],
     )];
 
-    let verdicts = evaluate_specifications(&governed_gain_at_least(10.0), &analyses);
+    let verdicts = evaluate_specifications(&governed_gain_at_least(10.0), &analyses, &[]);
 
     assert_eq!(verdicts[0].evidence_count(), 4);
     assert_eq!(
@@ -384,14 +390,14 @@ fn the_monte_carlo_yield_gate_now_has_a_population_to_judge() {
         &[(0, 12.0), (1, 8.5), (2, 11.0), (3, 10.5)],
     )];
     let specifications = governed_gain_at_least(10.0);
-    let verdicts = evaluate_specifications(&specifications, &analyses);
+    let verdicts = evaluate_specifications(&specifications, &analyses, &[]);
 
     let demanding = SpecificationPolicy {
         monte_carlo: MonteCarloSpecificationGate::YieldAtLeast { percent: 90.0 },
         ..SpecificationPolicy::default()
     };
     assert!(
-        acceptance_is_blocked(&specifications, &demanding, &verdicts, &analyses),
+        acceptance_is_blocked(&specifications, &demanding, &verdicts, &analyses, &[]),
         "75% yield must not clear a 90% gate"
     );
 
@@ -400,7 +406,7 @@ fn the_monte_carlo_yield_gate_now_has_a_population_to_judge() {
         ..SpecificationPolicy::default()
     };
     assert!(
-        !acceptance_is_blocked(&specifications, &tolerant, &verdicts, &analyses),
+        !acceptance_is_blocked(&specifications, &tolerant, &verdicts, &analyses, &[]),
         "75% yield clears a 70% gate"
     );
 }
@@ -435,13 +441,13 @@ fn monte_carlo_yield_counts_failed_solves_in_the_requested_population() {
     failed.error = Some("did not converge".into());
     let analyses = [result];
     let specifications = governed_gain_at_least(10.0);
-    let verdicts = evaluate_specifications(&specifications, &analyses);
+    let verdicts = evaluate_specifications(&specifications, &analyses, &[]);
     let policy = SpecificationPolicy {
         monte_carlo: MonteCarloSpecificationGate::YieldAtLeast { percent: 90.0 },
         ..Default::default()
     };
     assert!(
-        acceptance_is_blocked(&specifications, &policy, &verdicts, &analyses),
+        acceptance_is_blocked(&specifications, &policy, &verdicts, &analyses, &[]),
         "two passing solves among three attempted trials are not 100% yield"
     );
 }
@@ -458,18 +464,24 @@ fn a_passing_yield_does_not_waive_the_non_monte_carlo_evidence() {
     // 75% of the trials hold the floor, which clears the 70% gate.
     let trials = monte_carlo_trials(source_id, &[(0, 12.0), (1, 8.5), (2, 11.0), (3, 10.5)]);
     let monte_carlo_only = [trials.clone()];
-    let verdicts = evaluate_specifications(&specifications, &monte_carlo_only);
+    let verdicts = evaluate_specifications(&specifications, &monte_carlo_only, &[]);
     assert!(
-        !acceptance_is_blocked(&specifications, &tolerant, &verdicts, &monte_carlo_only),
+        !acceptance_is_blocked(
+            &specifications,
+            &tolerant,
+            &verdicts,
+            &monte_carlo_only,
+            &[]
+        ),
         "75% yield clears a 70% gate"
     );
 
     // The same trials, beside a corner that measured 7 dB against a 10 dB
     // floor. The yield is unchanged and the corner is out of bound.
     let mixed = [trials, result(7, source_id, 7.0)];
-    let verdicts = evaluate_specifications(&specifications, &mixed);
+    let verdicts = evaluate_specifications(&specifications, &mixed, &[]);
     assert!(
-        acceptance_is_blocked(&specifications, &tolerant, &verdicts, &mixed),
+        acceptance_is_blocked(&specifications, &tolerant, &verdicts, &mixed, &[]),
         "a corner out of bound blocks acceptance however the trials distributed"
     );
 
@@ -479,9 +491,9 @@ fn a_passing_yield_does_not_waive_the_non_monte_carlo_evidence() {
         monte_carlo_trials(source_id, &[(0, 12.0), (1, 8.5), (2, 11.0), (3, 10.5)]),
         result(7, source_id, 12.5),
     ];
-    let verdicts = evaluate_specifications(&specifications, &passing);
+    let verdicts = evaluate_specifications(&specifications, &passing, &[]);
     assert!(
-        !acceptance_is_blocked(&specifications, &tolerant, &verdicts, &passing),
+        !acceptance_is_blocked(&specifications, &tolerant, &verdicts, &passing, &[]),
         "a passing corner beside a passing yield blocks nothing"
     );
 }
@@ -532,7 +544,7 @@ fn an_in_analysis_sweep_is_judged_over_its_points_not_its_last_one() {
             ),
     ];
 
-    let verdicts = evaluate_specifications(&gain_at_least(10.0), &analyses);
+    let verdicts = evaluate_specifications(&gain_at_least(10.0), &analyses, &[]);
 
     assert_eq!(
         verdicts[0].status(),
@@ -563,7 +575,7 @@ fn a_verdict_stating_no_worst_member_restores_as_naming_none() {
 
     let source_id = AnalysisInstanceId::new();
     let analyses = [monte_carlo_trials(source_id, &[(0, 12.0), (2, 8.5)])];
-    let verdict = evaluate_specifications(&gain_at_least(10.0), &analyses)
+    let verdict = evaluate_specifications(&gain_at_least(10.0), &analyses, &[])
         .pop()
         .expect("one specification, one verdict");
     assert_eq!(
@@ -601,7 +613,7 @@ fn a_family_without_member_evidence_still_answers_from_its_analysis_measurement(
     let source_id = AnalysisInstanceId::new();
     let analyses = [typed_result(1, source_id, AnalysisType::MonteCarlo, 11.0)];
 
-    let verdicts = evaluate_specifications(&gain_at_least(10.0), &analyses);
+    let verdicts = evaluate_specifications(&gain_at_least(10.0), &analyses, &[]);
 
     assert_eq!(verdicts[0].status(), SpecificationVerdictStatus::Pass);
     assert_eq!(verdicts[0].evidence_count(), 1);
@@ -632,7 +644,7 @@ fn measurement_units_drive_guard_bands_family_limits_and_legacy_verdicts() {
         raw_value: MeasurementUnit::Known("V".into()),
         axis: MeasurementUnit::Known("Hz".into()),
     });
-    let verdict = evaluate_specifications(&specs, &[analysis.clone()]).remove(0);
+    let verdict = evaluate_specifications(&specs, &[analysis.clone()], &[]).remove(0);
     assert_eq!(verdict.status(), SpecificationVerdictStatus::Pass);
     assert_eq!(verdict.worst_value(), Some(250.0));
     assert_eq!(verdict.signed_margin(), Some(45.0));
@@ -647,17 +659,17 @@ fn measurement_units_drive_guard_bands_family_limits_and_legacy_verdicts() {
     for member in member_measurements {
         member.measurements[0].unit = Some(MeasurementUnit::Known("V".into()));
     }
-    let verdict = evaluate_specifications(&specs, &[family]).remove(0);
+    let verdict = evaluate_specifications(&specs, &[family], &[]).remove(0);
     assert_eq!(verdict.status(), SpecificationVerdictStatus::BoundFailure);
     assert_eq!(verdict.worst_value(), Some(299.0));
     assert_eq!(verdict.signed_margin(), Some(-4.0));
     analysis.measurements[0].units.as_mut().unwrap().value = MeasurementUnit::Unknown;
     assert_eq!(
-        evaluate_specifications(&specs, &[analysis.clone()])[0].status(),
+        evaluate_specifications(&specs, &[analysis.clone()], &[])[0].status(),
         SpecificationVerdictStatus::MeasurementFailure
     );
     analysis.measurements[0].units = None;
-    let verdict = evaluate_specifications(&specs, &[analysis]).remove(0);
+    let verdict = evaluate_specifications(&specs, &[analysis], &[]).remove(0);
     assert_eq!(
         verdict.worst_value(),
         Some(0.25),

@@ -311,6 +311,7 @@ const fn severity(status: CellStatus) -> Option<u8> {
     match status {
         CellStatus::Pass => Some(0),
         CellStatus::Near => Some(1),
+        CellStatus::NotRun => Some(2),
         CellStatus::Fail => Some(3),
         CellStatus::Error => Some(4),
         CellStatus::Excluded | CellStatus::Absent => None,
@@ -456,9 +457,17 @@ pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
         .hint(
             cell.failure
                 .as_deref()
-                .unwrap_or("The measurement failed at this point."),
+                .unwrap_or("The simulation or the measurement failed at this point."),
         )
         .sort_by(SortKey::Missing),
+        (CellStatus::NotRun, Some(value)) => {
+            number(value).hint("Not all of the trials at this point have run.")
+        }
+        (CellStatus::NotRun, None) => {
+            let mut cell = Cell::absent().hint("The run has not solved this point.");
+            cell.text = "not run".to_owned();
+            cell
+        }
         (CellStatus::Excluded, _) => {
             let mut cell = Cell::absent().hint("Outside this specification's scope.");
             cell.text = "n/a".to_owned();
@@ -832,7 +841,8 @@ pub(crate) const fn status_word(status: CellStatus) -> &'static str {
         CellStatus::Pass => "Pass",
         CellStatus::Near => "Near the limit",
         CellStatus::Fail => "Fail",
-        CellStatus::Error => "Measurement failed",
+        CellStatus::Error => "Failed to give a value",
+        CellStatus::NotRun => "Not run",
         CellStatus::Excluded => "Outside its scope",
         CellStatus::Absent => "No value",
     }

@@ -69,12 +69,16 @@ fn mark_cell(status: Option<CellStatus>) -> Cell {
         Some(CellStatus::Near) => Cell::problem("", Problem::Warning)
             .hint("Passes, near a limit")
             .sort_by(SortKey::Status(1)),
+        Some(CellStatus::NotRun) => Cell::empty()
+            .outcome(Outcome::NotRun)
+            .hint("Not run, or not all of its trials")
+            .sort_by(SortKey::Status(2)),
         Some(CellStatus::Fail) => Cell::empty()
             .outcome(Outcome::Failed)
             .hint("Fails")
             .sort_by(SortKey::Status(3)),
         Some(CellStatus::Error) => Cell::problem("", Problem::Failure)
-            .hint("A measurement failed")
+            .hint("A simulation or a measurement failed")
             .sort_by(SortKey::Status(4)),
         Some(CellStatus::Excluded | CellStatus::Absent) | None => Cell::empty(),
     }

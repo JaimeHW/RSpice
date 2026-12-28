@@ -4,13 +4,15 @@ mod checks;
 mod sheet;
 mod spelling;
 mod statistics;
+mod unrun;
 
 use rspice_vocabulary::product::{
-    AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId,
+    AnalysisInstanceId, ContentDigest, DerivedAnalysisIdentity, ObjectRevision, SimulationPlanId,
 };
 
 use super::{RowStatus, Sheet};
 use crate::analysis_result::AnalysisResult;
+use crate::analysis_tag::CanonicalAnalysisKind;
 use crate::analysis_type::AnalysisType;
 use crate::family_measurements::{
     FamilyMeasurementEvidence, FamilyMemberId, FamilyMemberMeasurements,
@@ -232,11 +234,48 @@ fn history(analyses: Vec<AnalysisResult>) -> SimulationRun {
     run
 }
 
-/// A run `plan` dispatched, sealed with these limits and policy.
+/// The tag a task of this kind of analysis is sealed with.
+fn tag_of(analysis_type: AnalysisType) -> u8 {
+    (0..=u8::MAX)
+        .find(|tag| {
+            CanonicalAnalysisKind::from_tag(*tag)
+                .is_some_and(|kind| kind.result_analysis_type() == analysis_type)
+        })
+        .expect("a kind of task")
+}
+
+/// A run `plan` dispatched, sealed with these limits and policy, that solved
+/// all it was to solve.
 fn sealed(
     plan: SimulationPlanId,
     specifications: &[PreparedSpecification],
     policy: &SpecificationPolicy,
+    analyses: Vec<AnalysisResult>,
+) -> SimulationRun {
+    let tasks = analyses
+        .iter()
+        .map(|analysis| {
+            let provenance = analysis.provenance().expect("a sealed run's result");
+            PreparedRunTaskReceipt::new(
+                provenance.source_instance_id(),
+                ObjectRevision::INITIAL,
+                Vec::new(),
+                tag_of(analysis.analysis_type),
+                ContentDigest::from_bytes([0x64; 32]),
+            )
+            .expect("a task receipt")
+            .at_pvt_point(provenance.pvt_point().cloned())
+        })
+        .collect();
+    sealed_tasks(plan, specifications, policy, tasks, analyses)
+}
+
+/// A run `plan` dispatched to solve `tasks`, of which it has `analyses`.
+fn sealed_tasks(
+    plan: SimulationPlanId,
+    specifications: &[PreparedSpecification],
+    policy: &SpecificationPolicy,
+    tasks: Vec<PreparedRunTaskReceipt>,
     analyses: Vec<AnalysisResult>,
 ) -> SimulationRun {
     let digest = |byte: u8| ContentDigest::from_bytes([byte; 32]);
@@ -250,16 +289,7 @@ fn sealed(
         project_model_sources: Vec::new(),
         specifications: specifications.to_vec(),
         specification_policy: prepared(policy),
-        tasks: vec![
-            PreparedRunTaskReceipt::new(
-                AnalysisInstanceId::new(),
-                ObjectRevision::INITIAL,
-                Vec::new(),
-                0,
-                digest(0x64),
-            )
-            .expect("a task receipt"),
-        ],
+        tasks,
     })
     .expect("a plan receipt");
     let mut run = SimulationRun::new_prepared(1, 0.0, ExecutionTarget::LocalDesktop, receipt);
@@ -344,7 +374,7 @@ fn assert_rows_agree(
         };
         assert_eq!(judged_as, verdict.status(), "{}", row.name);
     }
-    let blocked = acceptance_is_blocked(specifications, policy, &verdicts, &run.analyses);
+    let blocked = acceptance_is_blocked(specifications, policy, &verdicts, &run.analyses, &[]);
     let acceptance = sheet
         .summary
         .acceptance

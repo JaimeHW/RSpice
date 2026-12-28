@@ -429,6 +429,16 @@ impl SimulationController {
         if let Some(after) = stop {
             active.ended = true;
             self.clear_pending_tasks();
+            if let Some(facts) = self
+                .current_run_id
+                .and_then(|run_id| {
+                    let retained = &mut state.model_mut().simulation.retained;
+                    retained.run_by_sequence_mut(run_id)
+                })
+                .and_then(|run| run.facts.as_mut())
+            {
+                facts.enough_trials = u64::try_from(after).ok();
+            }
             self.run_line(
                 state.model_mut(),
                 LogSeverity::Info,

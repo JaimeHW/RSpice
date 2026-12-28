@@ -11,13 +11,34 @@
 
 use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 
-use crate::number_format::{fmt_si_significant, is_plane_angle, names_no_unit, unit_takes_prefix};
+use crate::number_format::{
+    fmt_si_significant, grouped_count, is_plane_angle, names_no_unit, unit_takes_prefix,
+};
+use crate::run::PointsRan;
 use crate::specification::SpecificationComparison;
 
 /// Whether [`format_value`] prints `value` with an SI prefix: `1.160 mA` is,
 /// `12.60 V` and `12.60` are not.
 fn prefixed(value: f64, unit: &str) -> bool {
     unit_takes_prefix(unit) && !format_value(value, unit).ends_with(&format!(" {unit}"))
+}
+
+impl PointsRan {
+    /// How far a run got that has not solved every point: `stopped after 3 of
+    /// 1,203 points`, or `3 of 1,203 points so far` while it runs.
+    #[must_use]
+    pub fn words(self) -> String {
+        let count = format!(
+            "{} of {} points",
+            grouped_count(self.ran),
+            grouped_count(self.planned)
+        );
+        if self.ended {
+            format!("stopped after {count}")
+        } else {
+            format!("{count} so far")
+        }
+    }
 }
 
 /// `number` followed by `unit`, or alone when there is no unit; a plane

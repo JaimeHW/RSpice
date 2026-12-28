@@ -18,7 +18,7 @@ use rspice_vocabulary::product::{
 use crate::analysis_result::AnalysisResult;
 use crate::analysis_tag::CanonicalAnalysisKind;
 use crate::analysis_type::AnalysisType;
-use crate::provenance::AnalysisResultSourceDomain;
+use crate::provenance::{AnalysisResultPvtPoint, AnalysisResultSourceDomain};
 use crate::waveform::RetainedWaveform;
 
 /// Exact project-owned model definition admitted to one prepared run.
@@ -109,6 +109,9 @@ pub struct PreparedRunTaskReceipt {
     dependencies: Vec<AnalysisInstanceId>,
     analysis_kind_tag: u8,
     config_digest: ContentDigest,
+    /// The point the task was to solve at, with the trial it was to draw, so
+    /// a task that never ran can still be named by it.
+    pvt_point: Option<AnalysisResultPvtPoint>,
 }
 
 impl PreparedRunTaskReceipt {
@@ -200,7 +203,29 @@ impl PreparedRunTaskReceipt {
             dependencies,
             analysis_kind_tag,
             config_digest,
+            pvt_point: None,
         })
+    }
+
+    /// The task, to be solved at `point`.
+    #[must_use]
+    pub fn at_pvt_point(mut self, point: Option<AnalysisResultPvtPoint>) -> Self {
+        self.pvt_point = point;
+        self
+    }
+
+    /// The point the task was to solve at; `None` for a task of no point.
+    #[must_use]
+    pub const fn pvt_point(&self) -> Option<&AnalysisResultPvtPoint> {
+        self.pvt_point.as_ref()
+    }
+
+    /// The analysis of the test the task solves.
+    #[must_use]
+    pub fn authored_instance_id(&self) -> AnalysisInstanceId {
+        self.derived_from
+            .as_ref()
+            .map_or(self.instance_id, DerivedAnalysisIdentity::authored)
     }
 
     #[must_use]

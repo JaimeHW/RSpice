@@ -97,10 +97,23 @@ pub struct ProjectPreparedRunTaskReceipt {
     pub dependency_ids: Vec<AnalysisInstanceId>,
     pub analysis_kind_tag: u8,
     pub config_digest: ContentDigest,
+    /// The point the task was to solve at. Absent for a task of no point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pvt_point: Option<ProjectAnalysisResultPvtPoint>,
 }
 
 impl ProjectPreparedRunTaskReceipt {
-    pub(super) fn into_receipt(self) -> Result<PreparedRunTaskReceipt, String> {
+    pub(super) fn into_receipt(mut self) -> Result<PreparedRunTaskReceipt, String> {
+        let point = self
+            .pvt_point
+            .take()
+            .map(ProjectAnalysisResultPvtPoint::into_point)
+            .transpose()?;
+        self.into_pointless_receipt()
+            .map(|receipt| receipt.at_pvt_point(point))
+    }
+
+    fn into_pointless_receipt(self) -> Result<PreparedRunTaskReceipt, String> {
         let Some(derived) = self.derived_from else {
             return PreparedRunTaskReceipt::new(
                 self.source_instance_id,
@@ -140,6 +153,7 @@ impl From<&PreparedRunTaskReceipt> for ProjectPreparedRunTaskReceipt {
             dependency_ids: receipt.dependencies().to_vec(),
             analysis_kind_tag: receipt.analysis_kind_tag(),
             config_digest: receipt.config_digest(),
+            pvt_point: receipt.pvt_point().map(ProjectAnalysisResultPvtPoint::from),
         }
     }
 }

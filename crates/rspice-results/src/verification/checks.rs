@@ -154,7 +154,7 @@ impl Checks {
         W: AsRef<RetainedWaveform>,
     {
         let analyses = run.analyses.iter().map(AsRef::as_ref).collect::<Vec<_>>();
-        let points = RunPoints::collect(analyses.iter().copied(), |_| true);
+        let points = RunPoints::collect(analyses.iter().copied(), |_| true, &[]);
         let mut rows = Vec::new();
         for (position, analysis) in analyses.iter().enumerate() {
             let point = points.of_analysis(position);

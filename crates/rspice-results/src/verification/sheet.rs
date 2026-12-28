@@ -6,14 +6,14 @@ use super::points::{Point, PointAxis, RunPoints};
 use super::statistics::{JointYield, Statistics};
 use crate::analysis_result::AnalysisResult;
 use crate::family_measurements::FamilyMemberId;
-use crate::run::{EvidenceDomain, SimulationRun};
+use crate::run::{EvidenceDomain, PointsRan, SimulationRun, UnrunSolve};
 use crate::specification::{
     PreparedSpecification, PreparedSpecificationPolicy, SpecPointScope, SpecificationComparison,
     SpecificationRole, SpecificationWaiver,
 };
 use crate::specification_verdict::{
     Candidate, SpecificationVerdict, SpecificationVerdictStatus, blocks_acceptance, candidates_for,
-    status_of, verdict_over,
+    status_of, verdict_over, worst_read,
 };
 use crate::waveform::RetainedWaveform;
 
@@ -36,6 +36,8 @@ pub enum CellStatus {
     Excluded,
     /// The point gave no value for the specification.
     Absent,
+    /// The run was to solve the point and has not, or not all of its trials.
+    NotRun,
 }
 
 /// One point's answer to one specification.
@@ -46,8 +48,8 @@ pub struct Cell {
     pub value: Option<f64>,
     /// That value's margin to the guarded limit; negative once broken.
     pub signed_margin: Option<f64>,
-    /// How many values answered at this point: more than one where analyses
-    /// or Monte Carlo trials share it.
+    /// How many solves answered at this point, failed ones among them: more
+    /// than one where analyses or Monte Carlo trials share it.
     pub evidence_count: usize,
     /// Why the worst of them holds no value, when it holds none and its
     /// producer said: `phaseMargin finds no frequency … crosses 0 dB`.
@@ -61,9 +63,10 @@ pub enum RowStatus {
     /// A pass whose worst value is within [`NEAR_LIMIT_FRACTION`] of its limit.
     Near,
     Fail,
-    /// The worst evidence is a measurement that failed.
+    /// The worst evidence is a simulation or a measurement that failed.
     Error,
-    /// No evidence answered it.
+    /// No evidence answered it, or a point it was to be read at gave none:
+    /// it did not run, or ran and gave nothing.
     NotMeasured,
     /// It has a waiver and would otherwise fail.
     Waived,
@@ -112,6 +115,9 @@ pub struct Row {
     /// Why its worst point holds no value, when it holds none and its
     /// producer said.
     pub failure: Option<String>,
+    /// How many of the points it was to be read at the run has solved, where
+    /// that is not all of them: each Monte Carlo trial is a point of its own.
+    pub points_ran: Option<PointsRan>,
 }
 
 impl Row {
@@ -199,12 +205,16 @@ pub struct Summary {
     /// `None` when the run does not answer this plan's limits.
     pub acceptance: Option<Acceptance>,
     pub limits: LimitsSinceRun,
+    /// How many of its points the run has solved, where that is not all of
+    /// them.
+    pub points_ran: Option<PointsRan>,
 }
 
 /// One run judged against one plan's specifications.
 #[derive(Debug, Clone)]
 pub struct Sheet {
-    /// The points the run solved, in run order with the nominal point first.
+    /// The points the run solved and then those it was to solve and did not,
+    /// in run order with the nominal point first.
     pub points: Vec<Point>,
     /// The coordinates that vary across the points, in heading order.
     pub axes: Vec<PointAxis>,
@@ -245,12 +255,16 @@ impl Sheet {
         let analyses = run.map_or_else(Vec::new, |run| {
             run.analyses.iter().map(AsRef::as_ref).collect::<Vec<_>>()
         });
-        let points = RunPoints::collect(analyses.iter().copied(), |analysis| {
-            analysis.provenance().is_some()
-        });
+        let unrun = run.map_or_else(Vec::new, SimulationRun::unrun_solves);
+        let ended = run.is_some_and(|run| run.lifecycle.is_terminal());
+        let points = RunPoints::collect(
+            analyses.iter().copied(),
+            |analysis| analysis.provenance().is_some(),
+            &unrun,
+        );
         let rows = specifications
             .iter()
-            .map(|specification| row(specification, &analyses, &points, judged))
+            .map(|specification| row(specification, &analyses, (&unrun, ended), &points, judged))
             .collect::<Vec<_>>();
 
         let mut counts = StatusCounts::default();
@@ -269,6 +283,7 @@ impl Sheet {
                         policy.policy(),
                         verdict,
                         analyses.iter().copied(),
+                        &unrun,
                     )
                     .then_some(index)
                 })
@@ -304,6 +319,7 @@ impl Sheet {
                 counts,
                 acceptance,
                 limits,
+                points_ran: run.and_then(SimulationRun::points_ran),
             },
             joint_yield,
         }
@@ -353,17 +369,18 @@ impl Sheet {
 fn row<W: AsRef<RetainedWaveform>>(
     specification: &PreparedSpecification,
     analyses: &[&AnalysisResult<W>],
+    (unrun, ended): (&[UnrunSolve<'_>], bool),
     points: &RunPoints,
     judged: bool,
 ) -> Row {
     let entry = specification.entry();
     let definition = specification.definition();
     let limited = entry.min.is_some() || entry.max.is_some();
-    let candidates = candidates_for(specification, analyses.iter().copied());
+    let candidates = candidates_for(specification, analyses.iter().copied(), unrun);
 
     let mut at_point: Vec<Vec<&Candidate>> = vec![Vec::new(); points.points.len()];
     for candidate in &candidates {
-        if let Some(point) = points.of_candidate(candidate.analysis, candidate.member.as_ref()) {
+        if let Some(point) = points.of_candidate(candidate) {
             at_point[point].push(candidate);
         }
     }
@@ -372,18 +389,21 @@ fn row<W: AsRef<RetainedWaveform>>(
         .enumerate()
         .map(|(point, mut evidence)| {
             if evidence.is_empty() {
-                let admitted = points.analyses_at(point).iter().any(|position| {
-                    entry.scope.admits(
+                let solved = points.analyses_at(point);
+                let admitted = solved
+                    .iter()
+                    .map(|position| {
                         analyses[*position]
                             .provenance()
-                            .and_then(|provenance| provenance.pvt_point()),
-                    )
-                });
+                            .and_then(|provenance| provenance.pvt_point())
+                    })
+                    .chain(points.unrun_at(point).map(|solve| unrun[solve].pvt_point))
+                    .any(|record| entry.scope.admits(record));
                 return Cell {
-                    status: if admitted {
-                        CellStatus::Absent
-                    } else {
-                        CellStatus::Excluded
+                    status: match (admitted, solved.is_empty()) {
+                        (false, _) => CellStatus::Excluded,
+                        (true, true) => CellStatus::NotRun,
+                        (true, false) => CellStatus::Absent,
                     },
                     value: None,
                     signed_margin: None,
@@ -392,33 +412,39 @@ fn row<W: AsRef<RetainedWaveform>>(
                 };
             }
             let status = status_of(&mut evidence);
-            let worst = evidence[0];
+            let ran = evidence.iter().filter(|solve| solve.ran()).count();
+            let worst = worst_read(&evidence);
+            let value = worst.and_then(|worst| worst.value);
             Cell {
-                status: cell_status(status, worst, entry.min, entry.max, judged),
-                value: worst.value,
-                signed_margin: worst.signed_margin,
-                evidence_count: evidence.len(),
-                failure: worst.failure.clone(),
+                status: match status {
+                    SpecificationVerdictStatus::MissingEvidence if ran < evidence.len() => {
+                        CellStatus::NotRun
+                    }
+                    status => cell_status(status, value, entry.min, entry.max, judged),
+                },
+                value,
+                signed_margin: worst.and_then(|worst| worst.signed_margin),
+                evidence_count: ran,
+                failure: worst.and_then(|worst| worst.failure.clone()),
             }
         })
         .collect::<Vec<_>>();
 
     let mut ordered = candidates.iter().collect::<Vec<_>>();
     let verdict = verdict_over(specification, &mut ordered);
-    let failure = ordered.first().and_then(|worst| worst.failure.clone());
-    let worst = ordered.first().map(|worst| Worst {
+    let read = worst_read(&ordered);
+    let failure = read.and_then(|worst| worst.failure.clone());
+    let worst = read.map(|worst| Worst {
         value: worst.value,
         signed_margin: worst.signed_margin,
-        point: points.of_candidate(worst.analysis, worst.member.as_ref()),
+        point: points.of_candidate(worst),
         member: worst.member.clone(),
     });
+    let ran = candidates.iter().filter(|solve| solve.ran()).count();
     let status = judged.then(|| {
         let base = match verdict.status() {
             SpecificationVerdictStatus::Pass => {
-                if ordered
-                    .first()
-                    .is_some_and(|worst| is_near(worst.value, entry.min, entry.max))
-                {
+                if read.is_some_and(|worst| is_near(worst.value, entry.min, entry.max)) {
                     RowStatus::Near
                 } else {
                     RowStatus::Pass
@@ -482,6 +508,11 @@ fn row<W: AsRef<RetainedWaveform>>(
         verdict: judged.then_some(verdict),
         statistics,
         failure,
+        points_ran: (ran < candidates.len()).then_some(PointsRan {
+            ran,
+            planned: candidates.len(),
+            ended,
+        }),
     }
 }
 
@@ -489,7 +520,7 @@ fn row<W: AsRef<RetainedWaveform>>(
 /// does not answer this plan's limits is read as if the row had none.
 fn cell_status(
     status: SpecificationVerdictStatus,
-    worst: &Candidate,
+    worst: Option<f64>,
     minimum: Option<f64>,
     maximum: Option<f64>,
     judged: bool,
@@ -497,12 +528,13 @@ fn cell_status(
     match status {
         SpecificationVerdictStatus::MeasurementFailure => CellStatus::Error,
         SpecificationVerdictStatus::BoundFailure if judged => CellStatus::Fail,
-        SpecificationVerdictStatus::Pass if judged && is_near(worst.value, minimum, maximum) => {
+        SpecificationVerdictStatus::Pass if judged && is_near(worst, minimum, maximum) => {
             CellStatus::Near
         }
-        SpecificationVerdictStatus::Pass
-        | SpecificationVerdictStatus::BoundFailure
-        | SpecificationVerdictStatus::MissingEvidence => CellStatus::Pass,
+        SpecificationVerdictStatus::Pass | SpecificationVerdictStatus::BoundFailure => {
+            CellStatus::Pass
+        }
+        SpecificationVerdictStatus::MissingEvidence => CellStatus::Absent,
     }
 }
 

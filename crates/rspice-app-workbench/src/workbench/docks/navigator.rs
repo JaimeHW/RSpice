@@ -339,19 +339,7 @@ pub fn nav_matches(query: &str, text: &str) -> bool {
     query.is_empty() || text.to_lowercase().contains(query)
 }
 
-/// Thousands-grouped sample count. A six-figure retained length is read as a
-/// magnitude, not parsed digit by digit.
-pub fn grouped_count(value: usize) -> String {
-    let digits = value.to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
+pub use rspice_results::number_format::grouped_count;
 
 /// A row's context menu, answered by the pointer and the keyboard alike:
 /// Shift+F10 or the Menu key on the focused row opens it. Returns the popup

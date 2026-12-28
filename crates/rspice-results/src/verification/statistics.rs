@@ -5,7 +5,9 @@ use super::points::RunPoints;
 use super::sheet::Row;
 use crate::family_measurements::FamilyMemberId;
 use crate::population::wilson_interval;
-use crate::specification_verdict::{Candidate, candidate_is_passing, joined_draws, trial_count};
+use crate::specification_verdict::{
+    Candidate, CandidateSource, candidate_is_passing, joined_draws, trial_count,
+};
 use crate::yield_analysis::{
     DistributionStats, SpecLimitType, YieldSpec, calculate_distribution_stats,
 };
@@ -97,11 +99,15 @@ pub struct Statistics {
     /// In retained order, the order the yield gate counts them in: a trial
     /// solved at several points once at each.
     pub trials: Vec<Trial>,
-    /// How many trials, each once however many points it ran at.
+    /// How many trials ran, each once however many points it ran at.
     pub draws: usize,
+    /// How many trials the run was to draw: more than ran, where it was
+    /// stopped before the last of them.
+    pub planned: usize,
     /// `None` for a specification with no limit, or a run that does not
     /// answer this plan's limits. It counts each trial once, holding where
-    /// it held at every point it ran at.
+    /// it held at every point it ran at; a trial that failed to simulate is
+    /// one that did not hold, and one that never started is not counted.
     pub yield_count: Option<YieldCount>,
     /// Mean, sigma, extremes and capability of the trials' finite values.
     pub distribution: DistributionStats,
@@ -156,12 +162,17 @@ pub(super) fn row_statistics(
     let trials = candidates
         .iter()
         .filter(|candidate| candidate.is_monte_carlo)
-        .map(|candidate| Trial {
-            analysis: candidate.analysis,
-            point: points.of_candidate(candidate.analysis, candidate.member.as_ref()),
-            member: candidate.member.clone(),
-            value: candidate.value,
-            passing: candidate_is_passing(candidate),
+        .filter_map(|candidate| {
+            let CandidateSource::Analysis(analysis) = candidate.source else {
+                return None;
+            };
+            Some(Trial {
+                analysis,
+                point: points.of_candidate(candidate),
+                member: candidate.member.clone(),
+                value: candidate.value,
+                passing: candidate_is_passing(candidate),
+            })
         })
         .collect::<Vec<_>>();
     if trials.is_empty() {
@@ -197,7 +208,10 @@ pub(super) fn row_statistics(
         Vec::new()
     };
     Some(Statistics {
-        yield_count: limits.map(|_| YieldCount::new(count.passing, count.total)),
+        yield_count: limits
+            .filter(|_| count.total > 0)
+            .map(|_| YieldCount::new(count.passing, count.total)),
+        planned: count.planned,
         distribution: distribution(trials.iter(), &spec),
         draws: joined(&trials).len(),
         trials,

@@ -17,6 +17,8 @@ use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::provenance::{
     AnalysisResultPvtPoint, AnalysisResultSweptAxis, AnalysisResultSweptValue,
 };
+use crate::run::UnrunSolve;
+use crate::specification_verdict::{Candidate, CandidateSource};
 use crate::waveform::RetainedWaveform;
 
 /// Where a point's identity comes from.
@@ -106,13 +108,17 @@ pub(crate) struct RunPoints {
     members: HashMap<(usize, MemberKey), usize>,
     /// The analyses whose evidence sits at each point, by position.
     analyses_at: Vec<Vec<usize>>,
+    /// The point of each solve the run never made, in the order given.
+    unrun: Vec<usize>,
 }
 
 impl RunPoints {
-    /// Collect the points of every analysis `admits` accepts.
+    /// Collect the points of every analysis `admits` accepts, and then those
+    /// of the solves in `unrun`, which the run was to make and did not.
     pub(crate) fn collect<'a, W: AsRef<RetainedWaveform> + 'a>(
         analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
         admits: impl Fn(&AnalysisResult<W>) -> bool,
+        unrun: &[UnrunSolve<'_>],
     ) -> Self {
         let mut index: HashMap<PointKey, usize> = HashMap::new();
         let mut points: Vec<Point> = Vec::new();
@@ -148,11 +154,19 @@ impl RunPoints {
                 members.insert((position, member), at);
             }
         }
+        let unrun = unrun
+            .iter()
+            .map(|solve| match solve.pvt_point {
+                Some(record) => place(PointKey::attributed(record), &|| attributed_point(record)),
+                None => place(PointKey::Deck, &deck_point),
+            })
+            .collect();
         let mut run = Self {
             points,
             own,
             members,
             analyses_at: Vec::new(),
+            unrun,
         };
         run.order_nominal_first();
         run.name_points();
@@ -170,14 +184,27 @@ impl RunPoints {
         self.own.get(analysis).copied().flatten()
     }
 
+    /// The solves the run never made at one point, by their place in the
+    /// list the points were collected from.
+    pub(crate) fn unrun_at(&self, point: usize) -> impl Iterator<Item = usize> {
+        self.unrun
+            .iter()
+            .enumerate()
+            .filter(move |(_, at)| **at == point)
+            .map(|(solve, _)| solve)
+    }
+
     /// The point a candidate sits at: its family member's, when that member is
-    /// a point, otherwise its analysis's own.
-    pub(crate) fn of_candidate(
-        &self,
-        analysis: usize,
-        member: Option<&FamilyMemberId>,
-    ) -> Option<usize> {
-        member
+    /// a point, otherwise its analysis's own, or where a solve that never ran
+    /// was to be.
+    pub(crate) fn of_candidate(&self, candidate: &Candidate) -> Option<usize> {
+        let analysis = match candidate.source {
+            CandidateSource::Analysis(analysis) => analysis,
+            CandidateSource::Unrun(solve) => return self.unrun.get(solve).copied(),
+        };
+        candidate
+            .member
+            .as_ref()
             .and_then(MemberKey::of)
             .and_then(|key| self.members.get(&(analysis, key)).copied())
             .or_else(|| self.of_analysis(analysis))
@@ -206,7 +233,7 @@ impl RunPoints {
         for slot in self.own.iter_mut().flatten() {
             *slot = moved_to[*slot];
         }
-        for slot in self.members.values_mut() {
+        for slot in self.members.values_mut().chain(&mut self.unrun) {
             *slot = moved_to[*slot];
         }
     }

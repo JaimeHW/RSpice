@@ -124,6 +124,11 @@ pub struct RunFacts {
     /// The Monte Carlo campaign whose trials the run keeps for resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monte_carlo: Option<MonteCarloCampaign>,
+    /// How many trials the run took to know every yield, where it ended
+    /// itself there: the trials after them were not wanted, rather than
+    /// missed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enough_trials: Option<u64>,
 }
 
 impl RunFacts {

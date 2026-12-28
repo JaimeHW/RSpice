@@ -1,12 +1,15 @@
 //! Immutable evaluation of the specifications sealed into a prepared run.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 
 use rspice_vocabulary::product::{AnalysisInstanceId, SpecificationId};
 
 use crate::analysis_result::AnalysisResult;
 use crate::analysis_type::AnalysisType;
 use crate::family_measurements::FamilyMemberId;
+use crate::provenance::AnalysisResultPvtPoint;
+use crate::run::UnrunSolve;
 use crate::specification::PreparedSpecification;
 use crate::specification::{
     MissingMeasurementPolicy, MonteCarloSpecificationGate, NominalFailurePolicy, SpecPointScope,
@@ -47,6 +50,11 @@ pub struct SpecificationVerdict {
     /// historical verdict schema never claimed a passing population.
     #[serde(default)]
     passing_evidence_count: u64,
+    /// Solves the requirement was to be read from that the run never made, or
+    /// that ran and gave it nothing. A requirement with one is not met,
+    /// whatever the others hold.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    missing_count: u64,
     source_instance_id: Option<AnalysisInstanceId>,
     /// Which member of a result family supplied the worst value, when the worst
     /// value came from one.
@@ -59,6 +67,12 @@ pub struct SpecificationVerdict {
     worst_member: Option<FamilyMemberId>,
 }
 
+/// Whether a count is left out of the saved verdict.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
 impl PartialEq for SpecificationVerdict {
     fn eq(&self, other: &Self) -> bool {
         self.specification_id == other.specification_id
@@ -69,6 +83,7 @@ impl PartialEq for SpecificationVerdict {
             && self.signed_margin.map(f64::to_bits) == other.signed_margin.map(f64::to_bits)
             && self.evidence_count == other.evidence_count
             && self.passing_evidence_count == other.passing_evidence_count
+            && self.missing_count == other.missing_count
             && self.source_instance_id == other.source_instance_id
             && self.worst_member == other.worst_member
     }
@@ -117,6 +132,13 @@ impl SpecificationVerdict {
         self.passing_evidence_count
     }
 
+    /// Solves that were to answer the requirement and did not: never made,
+    /// or ran and gave it nothing.
+    #[must_use]
+    pub const fn missing_count(&self) -> u64 {
+        self.missing_count
+    }
+
     #[must_use]
     pub const fn source_instance_id(&self) -> Option<AnalysisInstanceId> {
         self.source_instance_id
@@ -145,19 +167,43 @@ impl SpecificationVerdict {
     /// than one prepared task. Verdicts visibly flipped the instant a run
     /// completed, and an ordinary corner sweep read as an ambiguous lineage
     /// until it did.
+    ///
+    /// Every solve is among `analyses`: what a run has not solved is judged
+    /// with the run.
     #[must_use]
     pub fn evaluate<'a, W: AsRef<RetainedWaveform> + 'a>(
         specifications: &[PreparedSpecification],
         analyses: impl IntoIterator<Item = &'a AnalysisResult<W>> + Clone,
     ) -> Vec<Self> {
-        evaluate_specifications(specifications, analyses)
+        evaluate_specifications(specifications, analyses, &[])
     }
 }
 
-/// One retained value that answers a requirement, as the judge reads it.
+/// What a solve gave a requirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// A value.
+    Value,
+    /// Nothing: the simulation or the measurement failed.
+    Failed,
+    /// Nothing, though it ran and the analysis gives a value elsewhere.
+    Unmeasured,
+    /// Nothing: it never ran.
+    NotRun,
+}
+
+/// Where a candidate comes from: the evidence set the judge was handed, by
+/// position, or its list of solves that never ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CandidateSource {
+    Analysis(usize),
+    Unrun(usize),
+}
+
+/// One solve that answers a requirement, or was to, as the judge reads it.
 pub(crate) struct Candidate {
     pub(crate) value: Option<f64>,
-    pub(crate) measurement_passed: bool,
+    pub(crate) reading: Reading,
     /// Why a candidate that was not measured holds no value, when its
     /// producer said.
     pub(crate) failure: Option<String>,
@@ -167,9 +213,30 @@ pub(crate) struct Candidate {
     /// Which family member produced this candidate, for evidence that came
     /// from one. Analysis-level measurements carry `None`.
     pub(crate) member: Option<FamilyMemberId>,
-    /// The position, in the evidence set the judge was handed, of the
-    /// analysis this candidate came from.
-    pub(crate) analysis: usize,
+    pub(crate) source: CandidateSource,
+}
+
+impl Candidate {
+    /// Whether the solve was made, whatever it gave.
+    pub(crate) fn ran(&self) -> bool {
+        self.reading != Reading::NotRun
+    }
+
+    /// Whether the requirement has no reading of it, for or against.
+    fn is_missing(&self) -> bool {
+        matches!(self.reading, Reading::Unmeasured | Reading::NotRun)
+    }
+
+    /// The place of the candidate among the others, the worst first: what
+    /// failed, what broke the limit, what is missing, and what holds.
+    fn severity(&self) -> u8 {
+        match self.reading {
+            Reading::Failed => 0,
+            Reading::Value if self.signed_margin.is_some_and(|margin| margin < 0.0) => 1,
+            Reading::Unmeasured | Reading::NotRun => 2,
+            Reading::Value => 3,
+        }
+    }
 }
 
 impl PreparedSpecification {
@@ -179,12 +246,21 @@ impl PreparedSpecification {
         analysis: &AnalysisResult<W>,
     ) -> bool {
         analysis.provenance().is_some_and(|provenance| {
-            self.entry().scope.admits(provenance.pvt_point())
-                && self
-                    .definition()
-                    .and_then(|definition| definition.producing_analysis)
-                    .is_none_or(|expected| expected == provenance.authored_source_instance_id())
+            self.admits(
+                provenance.authored_source_instance_id(),
+                provenance.pvt_point(),
+            )
         })
+    }
+
+    /// Whether a solve of the test's `analysis` at `point` is evidence for
+    /// the requirement.
+    fn admits(&self, analysis: AnalysisInstanceId, point: Option<&AnalysisResultPvtPoint>) -> bool {
+        self.entry().scope.admits(point)
+            && self
+                .definition()
+                .and_then(|definition| definition.producing_analysis)
+                .is_none_or(|expected| expected == analysis)
     }
 
     pub fn guard_band(&self) -> f64 {
@@ -230,7 +306,7 @@ impl PreparedSpecification {
         &self,
         analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
     ) -> Vec<TrialJudgment> {
-        candidates_for(self, analyses)
+        candidates_for(self, analyses, &[])
             .iter()
             .filter(|candidate| candidate.is_monte_carlo)
             .map(|candidate| TrialJudgment {
@@ -250,21 +326,25 @@ pub struct TrialJudgment {
     pub passing: bool,
 }
 
-fn evaluate_specifications<'a, W: AsRef<RetainedWaveform> + 'a>(
+/// Judge each requirement over `analyses`, and over the solves in `unrun`
+/// that were to answer it.
+pub(crate) fn evaluate_specifications<'a, W: AsRef<RetainedWaveform> + 'a>(
     specifications: &[PreparedSpecification],
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>> + Clone,
+    unrun: &[UnrunSolve<'_>],
 ) -> Vec<SpecificationVerdict> {
     specifications
         .iter()
-        .map(|specification| evaluate_specification(specification, analyses.clone()))
+        .map(|specification| evaluate_specification(specification, analyses.clone(), unrun))
         .collect()
 }
 
 fn evaluate_specification<'a, W: AsRef<RetainedWaveform> + 'a>(
     specification: &PreparedSpecification,
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
+    unrun: &[UnrunSolve<'_>],
 ) -> SpecificationVerdict {
-    let mut candidates = candidates_for(specification, analyses);
+    let mut candidates = candidates_for(specification, analyses, unrun);
     verdict_over(specification, &mut candidates)
 }
 
@@ -280,7 +360,12 @@ pub(crate) fn verdict_over<C: Borrow<Candidate>>(
     let definition = specification.definition();
     let specification_id = definition.map(|definition| definition.id);
     let requirement_key = definition.map(|definition| definition.requirement_key.clone());
-    let evidence_count = u64::try_from(candidates.len()).unwrap_or(u64::MAX);
+    let missing = candidates
+        .iter()
+        .filter(|candidate| (*candidate).borrow().is_missing())
+        .count();
+    let missing_count = u64::try_from(missing).unwrap_or(u64::MAX);
+    let evidence_count = u64::try_from(candidates.len() - missing).unwrap_or(u64::MAX);
     let passing_evidence_count = definition.map_or(0, |_| {
         u64::try_from(
             candidates
@@ -290,140 +375,252 @@ pub(crate) fn verdict_over<C: Borrow<Candidate>>(
         )
         .unwrap_or(u64::MAX)
     });
-    if candidates.is_empty() {
-        return SpecificationVerdict {
-            specification_id,
-            requirement_key,
-            measurement: spec.measurement.clone(),
-            status: SpecificationVerdictStatus::MissingEvidence,
-            worst_value: None,
-            signed_margin: None,
-            evidence_count,
-            passing_evidence_count,
-            source_instance_id: None,
-            worst_member: None,
-        };
-    }
-
     let status = status_of(candidates);
-    let worst: &Candidate = candidates[0].borrow();
+    // The worst of what the run did read: a solve it never made has no value.
+    let worst: Option<&Candidate> = worst_read(candidates);
     SpecificationVerdict {
         specification_id,
         requirement_key,
         measurement: spec.measurement.clone(),
         status,
-        worst_value: worst.value,
-        signed_margin: worst.signed_margin,
+        worst_value: worst.and_then(|worst| worst.value),
+        signed_margin: worst.and_then(|worst| worst.signed_margin),
         evidence_count,
         passing_evidence_count,
-        source_instance_id: Some(worst.source_instance_id),
-        worst_member: worst.member.clone(),
+        missing_count,
+        source_instance_id: worst.map(|worst| worst.source_instance_id),
+        worst_member: worst.and_then(|worst| worst.member.clone()),
     }
 }
 
-/// Every retained value that answers one requirement, in retained order: each
-/// admitted analysis's own measurement, then its family members' values.
+/// The worst candidate that was read, of candidates [`status_of`] has sorted.
+pub(crate) fn worst_read<C: Borrow<Candidate>>(candidates: &[C]) -> Option<&Candidate> {
+    candidates
+        .iter()
+        .map(|candidate| -> &Candidate { candidate.borrow() })
+        .find(|candidate| !candidate.is_missing())
+}
+
+/// Every solve that answers one requirement, or was to, in retained order:
+/// each admitted analysis's own measurement, then its family members' values,
+/// then the solves in `unrun`.
+///
+/// A solve that left no value is a candidate where its analysis is one the
+/// requirement is read from: an analysis that gives the measurement at another
+/// point, or, where nothing gives it, one that never succeeded, so that what
+/// it would have given is not known.
 pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
     specification: &PreparedSpecification,
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
+    unrun: &[UnrunSolve<'_>],
 ) -> Vec<Candidate> {
-    let spec = specification.entry();
-    analyses
+    let admitted = analyses
         .into_iter()
         .enumerate()
-        .filter_map(|(position, analysis)| {
-            let provenance = analysis.provenance()?;
-            let source_instance_id = provenance.authored_source_instance_id();
-            specification.admits_analysis(analysis).then_some((
-                position,
-                analysis,
-                source_instance_id,
-            ))
+        .filter(|(_, analysis)| specification.admits_analysis(analysis))
+        .collect::<Vec<_>>();
+    let evidence = admitted
+        .iter()
+        .map(|(position, analysis)| evidence_of(specification, *position, analysis))
+        .collect::<Vec<_>>();
+    let unrun = unrun
+        .iter()
+        .enumerate()
+        .filter(|(_, solve)| specification.admits(solve.analysis, solve.pvt_point))
+        .collect::<Vec<_>>();
+    if unrun.is_empty() && evidence.iter().all(|given| !given.is_empty()) {
+        return evidence.into_iter().flatten().collect();
+    }
+
+    let authored = |analysis: &AnalysisResult<W>| {
+        analysis.provenance().map(|provenance| {
+            (
+                provenance.authored_source_instance_id(),
+                analysis.analysis_type,
+            )
         })
-        .flat_map(|(position, analysis, source_instance_id)| {
-            // A Monte Carlo run's trial is an analysis at a point of its own,
-            // and its evidence is that trial's, as a family member's is.
-            let trial = analysis
-                .provenance()
-                .and_then(|provenance| provenance.pvt_point())
-                .and_then(crate::provenance::AnalysisResultPvtPoint::trial)
-                .map(crate::provenance::AnalysisResultTrial::member);
-            let is_monte_carlo =
-                analysis.analysis_type == AnalysisType::MonteCarlo || trial.is_some();
-            let make = move |value: Option<f64>,
-                             unit: Option<&rspice_core::analysis::MeasurementUnit>,
-                             measured: bool,
-                             failure: Option<String>,
-                             member: Option<FamilyMemberId>| {
-                let value = if !spec.unit.trim().is_empty() {
-                    value.and_then(|value| {
-                        unit.map_or(Ok(value), |unit| unit.convert_value(value, &spec.unit))
-                            .ok()
-                    })
-                } else {
-                    value
-                };
-                let value = value.filter(|value| value.is_finite());
-                let measurement_passed = analysis.success && value.is_some() && measured;
-                Candidate {
-                    value,
-                    measurement_passed,
-                    failure: failure.filter(|_| !measurement_passed),
-                    signed_margin: value.and_then(|value| specification.signed_margin(value)),
-                    source_instance_id,
-                    is_monte_carlo,
-                    member,
-                    analysis: position,
-                }
-            };
-
-            let analysis_level = specification
-                .definition()
-                .and_then(|definition| definition.output)
-                .map_or_else(
-                    || analysis.scalar_evidence(&spec.measurement),
-                    |output| analysis.saved_output_evidence(output),
-                )
-                .into_iter()
-                .map(move |evidence| {
-                    make(
-                        evidence.value,
-                        evidence.unit.as_ref(),
-                        evidence.passed,
-                        evidence.failure,
-                        trial.clone(),
-                    )
-                });
-
-            // A family that measured its own members answers the limit over all
-            // of them. This is what makes a Monte Carlo trial set or an
-            // in-analysis sweep a spread a specification can judge rather than
-            // one reduced number: without it the worst retained member is
-            // invisible, and a yield gate divides by nothing.
-            let member_level = analysis
-                .family_metadata
+    };
+    let mut read_from = admitted
+        .iter()
+        .zip(&evidence)
+        .filter(|(_, given)| !given.is_empty())
+        .filter_map(|((_, analysis), _)| authored(analysis))
+        .collect::<HashSet<_>>();
+    if read_from.is_empty() {
+        read_from.extend(
+            admitted
                 .iter()
-                .flat_map(|metadata| metadata.member_measurements())
-                .filter_map(move |member| {
-                    let evidence = member.evidence_for(&spec.measurement)?;
-                    Some(make(
-                        evidence.value,
-                        evidence.unit.as_ref(),
-                        evidence.passed,
-                        None,
-                        Some(member.member.clone()),
-                    ))
-                });
+                .filter_map(|(_, analysis)| authored(analysis)),
+        );
+        read_from.extend(
+            unrun
+                .iter()
+                .map(|(_, solve)| (solve.analysis, solve.analysis_type)),
+        );
+        for (_, analysis) in &admitted {
+            if analysis.success
+                && let Some(analysis) = authored(analysis)
+            {
+                read_from.remove(&analysis);
+            }
+        }
+    }
 
-            analysis_level.chain(member_level)
-        })
-        .collect()
+    let mut candidates = Vec::new();
+    for ((position, analysis), given) in admitted.iter().zip(evidence) {
+        if !given.is_empty() {
+            candidates.extend(given);
+        } else if let Some(source) = authored(analysis).filter(|source| read_from.contains(source))
+        {
+            let trial = trial_of(
+                analysis
+                    .provenance()
+                    .and_then(|provenance| provenance.pvt_point()),
+            );
+            candidates.push(Candidate {
+                value: None,
+                reading: if analysis.success {
+                    Reading::Unmeasured
+                } else {
+                    Reading::Failed
+                },
+                failure: (!analysis.success).then(|| {
+                    analysis
+                        .error_message
+                        .clone()
+                        .unwrap_or_else(|| "the simulation failed".to_owned())
+                }),
+                signed_margin: None,
+                source_instance_id: source.0,
+                is_monte_carlo: analysis.analysis_type == AnalysisType::MonteCarlo
+                    || trial.is_some(),
+                member: trial,
+                source: CandidateSource::Analysis(*position),
+            });
+        }
+    }
+    candidates.extend(
+        unrun
+            .into_iter()
+            .filter(|(_, solve)| read_from.contains(&(solve.analysis, solve.analysis_type)))
+            .map(|(position, solve)| {
+                let trial = trial_of(solve.pvt_point);
+                Candidate {
+                    value: None,
+                    reading: Reading::NotRun,
+                    failure: None,
+                    signed_margin: None,
+                    source_instance_id: solve.analysis,
+                    is_monte_carlo: solve.analysis_type == AnalysisType::MonteCarlo
+                        || trial.is_some(),
+                    member: trial,
+                    source: CandidateSource::Unrun(position),
+                }
+            }),
+    );
+    candidates
+}
+
+/// The trial a point drew, as a family member names it.
+fn trial_of(point: Option<&AnalysisResultPvtPoint>) -> Option<FamilyMemberId> {
+    point
+        .and_then(AnalysisResultPvtPoint::trial)
+        .map(crate::provenance::AnalysisResultTrial::member)
+}
+
+/// Every value one admitted analysis gives a requirement: its own
+/// measurement, then its family members' values.
+fn evidence_of<W: AsRef<RetainedWaveform>>(
+    specification: &PreparedSpecification,
+    position: usize,
+    analysis: &AnalysisResult<W>,
+) -> Vec<Candidate> {
+    let spec = specification.entry();
+    let Some(provenance) = analysis.provenance() else {
+        return Vec::new();
+    };
+    let source_instance_id = provenance.authored_source_instance_id();
+    // A Monte Carlo run's trial is an analysis at a point of its own,
+    // and its evidence is that trial's, as a family member's is.
+    let trial = trial_of(provenance.pvt_point());
+    let is_monte_carlo = analysis.analysis_type == AnalysisType::MonteCarlo || trial.is_some();
+    let make = |value: Option<f64>,
+                unit: Option<&rspice_core::analysis::MeasurementUnit>,
+                measured: bool,
+                failure: Option<String>,
+                member: Option<FamilyMemberId>| {
+        let value = if !spec.unit.trim().is_empty() {
+            value.and_then(|value| {
+                unit.map_or(Ok(value), |unit| unit.convert_value(value, &spec.unit))
+                    .ok()
+            })
+        } else {
+            value
+        };
+        let value = value.filter(|value| value.is_finite());
+        let measurement_passed = analysis.success && value.is_some() && measured;
+        Candidate {
+            value,
+            reading: if measurement_passed {
+                Reading::Value
+            } else {
+                Reading::Failed
+            },
+            failure: failure.filter(|_| !measurement_passed),
+            signed_margin: value.and_then(|value| specification.signed_margin(value)),
+            source_instance_id,
+            is_monte_carlo,
+            member,
+            source: CandidateSource::Analysis(position),
+        }
+    };
+
+    let analysis_level = specification
+        .definition()
+        .and_then(|definition| definition.output)
+        .map_or_else(
+            || analysis.scalar_evidence(&spec.measurement),
+            |output| analysis.saved_output_evidence(output),
+        )
+        .into_iter()
+        .map(|evidence| {
+            make(
+                evidence.value,
+                evidence.unit.as_ref(),
+                evidence.passed,
+                evidence.failure,
+                trial.clone(),
+            )
+        });
+
+    // A family that measured its own members answers the limit over all
+    // of them. This is what makes a Monte Carlo trial set or an
+    // in-analysis sweep a spread a specification can judge rather than
+    // one reduced number: without it the worst retained member is
+    // invisible, and a yield gate divides by nothing.
+    let member_level = analysis
+        .family_metadata
+        .iter()
+        .flat_map(|metadata| metadata.member_measurements())
+        .filter_map(|member| {
+            let evidence = member.evidence_for(&spec.measurement)?;
+            Some(make(
+                evidence.value,
+                evidence.unit.as_ref(),
+                evidence.passed,
+                None,
+                Some(member.member.clone()),
+            ))
+        });
+
+    analysis_level.chain(member_level).collect()
 }
 
 /// Whether one candidate holds: it was measured, and inside the guarded
 /// limit when it has one.
 pub(crate) fn candidate_is_passing(candidate: &Candidate) -> bool {
-    candidate.measurement_passed && candidate.signed_margin.is_none_or(|margin| margin >= 0.0)
+    candidate.reading == Reading::Value
+        && candidate.signed_margin.is_none_or(|margin| margin >= 0.0)
 }
 
 /// The terminal status one evidence set answers to, worst candidate first.
@@ -437,20 +634,19 @@ pub(crate) fn candidate_is_passing(candidate: &Candidate) -> bool {
 pub(crate) fn status_of<C: Borrow<Candidate>>(candidates: &mut [C]) -> SpecificationVerdictStatus {
     candidates.sort_by(|left, right| {
         let (left, right) = (left.borrow(), right.borrow());
-        left.measurement_passed
-            .cmp(&right.measurement_passed)
+        left.severity()
+            .cmp(&right.severity())
             .then_with(|| compare_margin(left.signed_margin, right.signed_margin))
     });
     match candidates
         .first()
         .map(|worst| -> &Candidate { worst.borrow() })
+        .map(Candidate::severity)
     {
-        None => SpecificationVerdictStatus::MissingEvidence,
-        Some(worst) if !worst.measurement_passed => SpecificationVerdictStatus::MeasurementFailure,
-        Some(worst) if worst.signed_margin.is_none_or(|margin| margin >= 0.0) => {
-            SpecificationVerdictStatus::Pass
-        }
-        Some(_) => SpecificationVerdictStatus::BoundFailure,
+        Some(0) => SpecificationVerdictStatus::MeasurementFailure,
+        Some(1) => SpecificationVerdictStatus::BoundFailure,
+        None | Some(2) => SpecificationVerdictStatus::MissingEvidence,
+        Some(_) => SpecificationVerdictStatus::Pass,
     }
 }
 
@@ -462,12 +658,19 @@ pub(crate) fn status_of<C: Borrow<Candidate>>(candidates: &mut [C]) -> Specifica
 /// where it held at each of them, and a point where it gave no value is one
 /// where it did not.
 ///
+/// A trial that failed to simulate is one that did not hold. A trial that
+/// never started says nothing of the yield, and one that was stopped part way
+/// says something only where it had already failed: neither is in the total.
+///
 /// One count for the gate and for every surface that states a yield, so a
 /// yield shown beside a limit is the population the sign-off divides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TrialCount {
     pub(crate) passing: usize,
+    /// The trials the yield is over.
     pub(crate) total: usize,
+    /// The trials the run was to solve.
+    pub(crate) planned: usize,
 }
 
 pub(crate) fn trial_count<C: Borrow<Candidate>>(candidates: &[C]) -> TrialCount {
@@ -482,12 +685,19 @@ pub(crate) fn trial_count<C: Borrow<Candidate>>(candidates: &[C]) -> TrialCount 
             .map(|candidate| candidate.member.as_ref())
             .collect::<Vec<_>>(),
     );
+    let (mut passing, mut failing) = (0, 0);
+    for draw in &draws {
+        let at = || draw.iter().map(|at| trials[*at]);
+        if at().any(|solve| solve.ran() && !candidate_is_passing(solve)) {
+            failing += 1;
+        } else if at().all(Candidate::ran) {
+            passing += 1;
+        }
+    }
     TrialCount {
-        passing: draws
-            .iter()
-            .filter(|draw| draw.iter().all(|at| candidate_is_passing(trials[*at])))
-            .count(),
-        total: draws.len(),
+        passing,
+        total: passing + failing,
+        planned: draws.len(),
     }
 }
 
@@ -528,12 +738,13 @@ pub fn acceptance_is_blocked<'a, W: AsRef<RetainedWaveform> + 'a>(
     policy: &SpecificationPolicy,
     verdicts: &[SpecificationVerdict],
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>> + Clone,
+    unrun: &[UnrunSolve<'_>],
 ) -> bool {
     specifications
         .iter()
         .zip(verdicts)
         .any(|(specification, verdict)| {
-            blocks_acceptance(specification, policy, verdict, analyses.clone())
+            blocks_acceptance(specification, policy, verdict, analyses.clone(), unrun)
         })
 }
 
@@ -543,6 +754,7 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
     policy: &SpecificationPolicy,
     verdict: &SpecificationVerdict,
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
+    unrun: &[UnrunSolve<'_>],
 ) -> bool {
     let definition = specification.definition();
     if definition.is_some_and(|definition| {
@@ -568,7 +780,7 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
         MonteCarloSpecificationGate::YieldAtLeast { .. }
     ) && definition.is_some()
     {
-        let mut candidates = candidates_for(specification, analyses);
+        let mut candidates = candidates_for(specification, analyses, unrun);
         let count = trial_count(&candidates);
         if count.total > 0 {
             // Through the gate's own predicate, so the row the registry
@@ -583,8 +795,9 @@ pub(crate) fn blocks_acceptance<'a, W: AsRef<RetainedWaveform> + 'a>(
             // and parametric evidence as well, and a passing yield
             // says nothing about that — so this is the OR of the two,
             // never the first one that had an answer. Returning here
-            // read a failed corner as "not blocked".
-            candidates.retain(|candidate| !candidate.is_monte_carlo);
+            // read a failed corner as "not blocked". A trial that never ran
+            // is not one the yield answers for either.
+            candidates.retain(|candidate| !candidate.is_monte_carlo || !candidate.ran());
             let other_blocks = !candidates.is_empty() && status_blocks(status_of(&mut candidates));
             return yield_blocks || other_blocks;
         }

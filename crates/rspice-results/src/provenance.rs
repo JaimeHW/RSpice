@@ -169,6 +169,17 @@ impl PartialEq for AnalysisResultPvtPoint {
 
 impl Eq for AnalysisResultPvtPoint {}
 
+impl std::hash::Hash for AnalysisResultPvtPoint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.sections.hash(state);
+        self.supply_voltage.map(f64::to_bits).hash(state);
+        self.temperature_celsius.to_bits().hash(state);
+        self.swept_values.hash(state);
+        self.corner.hash(state);
+        self.trial.hash(state);
+    }
+}
+
 impl AnalysisResultPvtPoint {
     /// Record one attributed point.
     ///

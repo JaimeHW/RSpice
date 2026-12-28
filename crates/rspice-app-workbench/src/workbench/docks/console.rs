@@ -848,7 +848,7 @@ impl ProjectVerdict {
                 let holds = match cell.status {
                     CellStatus::Pass | CellStatus::Near => true,
                     CellStatus::Fail | CellStatus::Error => false,
-                    CellStatus::Excluded | CellStatus::Absent => return None,
+                    CellStatus::Excluded | CellStatus::Absent | CellStatus::NotRun => return None,
                 };
                 Some(Self {
                     comparison: row.comparison.clone(),

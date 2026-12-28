@@ -7,8 +7,11 @@
 mod evidence_domain;
 pub use evidence_domain::EvidenceDomain;
 
+use std::collections::HashSet;
+
 use crate::analysis_result::AnalysisResult;
-use crate::provenance::AnalysisResultSourceDomain;
+use crate::analysis_type::AnalysisType;
+use crate::provenance::{AnalysisResultPvtPoint, AnalysisResultSourceDomain};
 use crate::result_digest::ResultDigestEncoding;
 use crate::run_receipt::{PreparedRunReceipt, SimulationRunProvenance};
 use crate::specification_verdict::SpecificationVerdict;
@@ -367,6 +370,27 @@ impl<A> AsMut<SimulationRun<A>> for SimulationRun<A> {
     }
 }
 
+/// A solve a run was to make and never made: the run was stopped, or
+/// ended, before it.
+#[derive(Debug, Clone, Copy)]
+pub struct UnrunSolve<'a> {
+    /// The analysis of the test it was to solve.
+    pub analysis: AnalysisInstanceId,
+    pub analysis_type: AnalysisType,
+    /// The point it was to solve at, with the trial it was to draw.
+    pub pvt_point: Option<&'a AnalysisResultPvtPoint>,
+}
+
+/// How many of the points a run was to solve it has solved: a trial drawn at
+/// three temperatures is three points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointsRan {
+    pub ran: usize,
+    pub planned: usize,
+    /// Whether the run has ended, so that the rest will not come.
+    pub ended: bool,
+}
+
 impl<A> SimulationRun<A> {
     /// Change analysis storage while retaining all run identity and evidence.
     pub fn map_analyses<B>(self, map: impl FnMut(A) -> B) -> SimulationRun<B> {
@@ -598,6 +622,90 @@ impl<A> SimulationRun<A> {
         Ok(())
     }
 
+    /// The solves the run was to make and has no result of, in the order it
+    /// declares them. A Monte Carlo run that ended itself once every yield was
+    /// known missed none of its trials.
+    #[must_use]
+    pub fn unrun_solves<W: AsRef<RetainedWaveform>>(&self) -> Vec<UnrunSolve<'_>>
+    where
+        A: AsRef<AnalysisResult<W>>,
+    {
+        let Some(receipt) = self.prepared_receipt() else {
+            return Vec::new();
+        };
+        let ran: HashSet<_> = self
+            .analyses
+            .iter()
+            .filter_map(|analysis| analysis.as_ref().provenance())
+            .map(|provenance| provenance.source_instance_id())
+            .collect();
+        let enough = self
+            .facts
+            .as_ref()
+            .is_some_and(|facts| facts.enough_trials.is_some());
+        receipt
+            .tasks()
+            .iter()
+            .filter(|task| !ran.contains(&task.instance_id()))
+            .filter(|task| {
+                !(enough
+                    && task
+                        .pvt_point()
+                        .is_some_and(|point| point.trial().is_some()))
+            })
+            .map(|task| UnrunSolve {
+                analysis: task.authored_instance_id(),
+                analysis_type: task.result_analysis_type(),
+                pvt_point: task.pvt_point(),
+            })
+            .collect()
+    }
+
+    /// How many of its points the run has solved, where it has not solved
+    /// them all: every analysis it was to solve at a point has a result, be
+    /// it a failed one.
+    #[must_use]
+    pub fn points_ran<W: AsRef<RetainedWaveform>>(&self) -> Option<PointsRan>
+    where
+        A: AsRef<AnalysisResult<W>>,
+    {
+        let unrun: HashSet<_> = self
+            .unrun_solves()
+            .iter()
+            .map(|solve| solve.pvt_point)
+            .collect();
+        if unrun.is_empty() {
+            return None;
+        }
+        let planned: HashSet<_> = self
+            .prepared_receipt()?
+            .tasks()
+            .iter()
+            .map(|task| task.pvt_point())
+            .collect();
+        Some(PointsRan {
+            ran: planned.len() - unrun.len(),
+            planned: planned.len(),
+            ended: self.lifecycle.is_terminal(),
+        })
+    }
+
+    /// The run's own specifications judged over what it has solved, and what
+    /// it has not.
+    fn judge_specifications<W: AsRef<RetainedWaveform>>(
+        &self,
+        receipt: &PreparedRunReceipt,
+    ) -> Vec<SpecificationVerdict>
+    where
+        A: AsRef<AnalysisResult<W>>,
+    {
+        crate::specification_verdict::evaluate_specifications(
+            receipt.specifications(),
+            self.analyses.iter().map(AsRef::as_ref),
+            &self.unrun_solves(),
+        )
+    }
+
     /// Seal a terminal lifecycle and its monotonic elapsed duration together.
     pub fn finish_lifecycle<W: AsRef<RetainedWaveform>>(
         &mut self,
@@ -611,10 +719,7 @@ impl<A> SimulationRun<A> {
             return Err(format!("{terminal:?} is not a terminal run lifecycle"));
         }
         let verdicts = match self.prepared_receipt() {
-            Some(receipt) => Some(SpecificationVerdict::evaluate(
-                receipt.specifications(),
-                self.analyses.iter().map(AsRef::as_ref),
-            )),
+            Some(receipt) => Some(self.judge_specifications(receipt)),
             None => None,
         };
         if let Some(existing) = &self.specification_verdicts
@@ -756,6 +861,7 @@ impl<A> SimulationRun<A> {
             receipt.specification_policy().policy(),
             verdicts,
             self.analyses.iter().map(AsRef::as_ref),
+            &self.unrun_solves(),
         )
     }
 
@@ -794,10 +900,7 @@ impl<A> SimulationRun<A> {
             self.specification_verdicts = None;
             return Ok(());
         }
-        let expected = SpecificationVerdict::evaluate(
-            receipt.specifications(),
-            self.analyses.iter().map(AsRef::as_ref),
-        );
+        let expected = self.judge_specifications(receipt);
         let verdicts = verdicts.ok_or_else(|| {
             format!(
                 "simulation run {} has frozen specifications but no terminal verdicts",
@@ -837,10 +940,7 @@ impl<A> SimulationRun<A> {
                 self.id
             )
         })?;
-        self.specification_verdicts = Some(SpecificationVerdict::evaluate(
-            receipt.specifications(),
-            self.analyses.iter().map(AsRef::as_ref),
-        ));
+        self.specification_verdicts = Some(self.judge_specifications(receipt));
         Ok(())
     }
 
