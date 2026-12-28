@@ -15,6 +15,31 @@ pub(crate) struct DataFileStamp {
     pub virtual_file: bool,
 }
 
+/// Identity of a model context's `file` input. Setting the same path again
+/// explicitly reloads native data. An unchanged parameter can still refer
+/// to replaced virtual data or be subject to different resource limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileInputSignature {
+    revision: Option<u64>,
+    virtual_stamp: Option<DataFileStamp>,
+    bytes: usize,
+    values: usize,
+    cache_bytes: usize,
+}
+
+impl FileInputSignature {
+    pub(super) fn new(ctx: &super::CmContext, virtual_stamp: Option<DataFileStamp>) -> Self {
+        let limits = ctx.resource_limits();
+        Self {
+            revision: ctx.string_param_revision("file"),
+            virtual_stamp,
+            bytes: limits.max_external_data_bytes,
+            values: limits.max_external_data_values,
+            cache_bytes: limits.max_shared_cache_bytes,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct VirtualDataFile {
     contents: Arc<str>,

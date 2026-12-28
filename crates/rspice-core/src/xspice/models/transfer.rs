@@ -33,8 +33,7 @@ struct XferTableData {
 
 #[derive(Debug, Clone, PartialEq)]
 struct XferTableSignature {
-    file: String,
-    file_virtual_stamp: Option<data_file::DataFileStamp>,
+    file: data_file::FileInputSignature,
     table_revision: Option<u64>,
     table_provided: bool,
     r_i: Value,
@@ -524,10 +523,8 @@ fn xfer_table_signature_with_virtual_stamp(
     ctx: &CmContext,
     file_virtual_stamp: Option<data_file::DataFileStamp>,
 ) -> XferTableSignature {
-    let file = ctx.string_param("file").unwrap_or("").trim().to_string();
     XferTableSignature {
-        file_virtual_stamp,
-        file,
+        file: data_file::FileInputSignature::new(ctx, file_virtual_stamp),
         table_revision: ctx.real_vector_param_revision("table"),
         table_provided: ctx.param_was_provided("table"),
         r_i: ctx.param("r_i"),
@@ -542,19 +539,12 @@ fn xfer_table_signature_with_virtual_stamp(
 }
 
 fn xfer_table_signature_matches(ctx: &CmContext, signature: &XferTableSignature) -> bool {
-    let file = ctx.string_param("file").unwrap_or("").trim();
-    signature.file == file
-        && signature.file_virtual_stamp == data_file::virtual_data_file_stamp(file)
-        && ctx.real_vector_param_revision("table") == signature.table_revision
-        && signature.table_provided == ctx.param_was_provided("table")
-        && signature.r_i == ctx.param("r_i")
-        && signature.r_i_provided == ctx.param_was_provided("r_i")
-        && signature.db == ctx.param("db")
-        && signature.db_provided == ctx.param_was_provided("db")
-        && signature.rad == ctx.param("rad")
-        && signature.rad_provided == ctx.param_was_provided("rad")
-        && signature.span == ctx.param("span")
-        && signature.offset == ctx.param("offset")
+    let stamp = ctx
+        .string_param("file")
+        .map(str::trim)
+        .filter(|file| !file.is_empty())
+        .and_then(data_file::virtual_data_file_stamp);
+    *signature == xfer_table_signature_with_virtual_stamp(ctx, stamp)
 }
 
 fn cache_xfer_table(ctx: &mut CmContext) -> CmResult<Arc<XferTableData>> {
@@ -1374,6 +1364,41 @@ mod tests {
         assert_eq!(xfer_first_real_gain(&ctx), 5.0);
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn xfer_rechecks_cached_touchstone_data_and_errors_after_policy_changes() {
+        let _guard = data_file::test_registry_guard();
+        let file = "virtual://xfer/table-limits";
+        let body = "# Hz S RI R 50\n1 1 0\n2 3 0\n";
+        data_file::register_data_file(file, body).unwrap();
+        let mut ctx = CmContext::new();
+        ctx.set_string_param("file", file);
+        let first = cache_xfer_table(&mut ctx).unwrap();
+        ctx.set_string_param("file", file);
+        let reloaded = cache_xfer_table(&mut ctx).unwrap();
+        assert!(!Arc::ptr_eq(&first, &reloaded));
+        for (bytes, values, expected) in [
+            (body.len() - 1, 6, "external_data_bytes"),
+            (body.len(), 5, "external_data_values"),
+        ] {
+            let mut limits = ctx.resource_limits();
+            limits.max_external_data_bytes = bytes;
+            limits.max_external_data_values = values;
+            ctx.set_resource_limits(limits);
+            assert!(xfer_table(&ctx).unwrap_err().to_string().contains(expected));
+            assert!(
+                Xfer.evaluate(&mut ctx)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(expected)
+            );
+            limits.max_external_data_bytes = body.len();
+            limits.max_external_data_values = 6;
+            ctx.set_resource_limits(limits);
+            assert_eq!(xfer_first_real_gain_cached(&mut ctx).unwrap(), 1.0);
+        }
+        data_file::unregister_data_file(file).unwrap();
     }
 
     #[test]
