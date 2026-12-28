@@ -75,6 +75,22 @@ fn two_analyses() -> TwoAnalyses {
     TwoAnalyses { document, tran, ac }
 }
 
+/// Follow `next`, a plan's next run: each analysis it solved answers to the
+/// one of the same identity.
+fn follow(next: SourceDataset) -> DocumentEdit {
+    let analyses = next
+        .run_source()
+        .expect("a run reference")
+        .analyses()
+        .iter()
+        .map(|analysis| AnalysisRepoint {
+            previous: analysis.id(),
+            next: analysis.id(),
+        })
+        .collect();
+    DocumentEdit::FollowRun { next, analyses }
+}
+
 #[test]
 fn a_working_view_has_a_pane_per_analysis_plotting_only_what_it_was_given() {
     let TwoAnalyses { document, tran, ac } = two_analyses();
@@ -94,6 +110,88 @@ fn a_working_view_has_a_pane_per_analysis_plotting_only_what_it_was_given() {
     let json = serde_json::to_string(&document).expect("a working view serializes");
     let back: VisualizationDocument = serde_json::from_str(&json).expect("and reads back");
     assert_eq!(back.working_view(), document.working_view());
+}
+
+/// A deck's analyses are known by its text, so an edited deck solves each as
+/// another one: a view of the deck moves onto the ones named to answer to its
+/// own, with everything drawn of them, and stays on a run whose analysis none
+/// answers to.
+#[test]
+fn a_decks_view_moves_onto_the_analyses_that_answer_to_its_own() {
+    let deck_id = RunDeckId::new();
+    let (tran, ac) = (AnalysisInstanceId::new(), AnalysisInstanceId::new());
+    let last = binding(1);
+    let first = run(
+        last,
+        &[
+            (tran, AnalysisType::Transient, &["V(in)", "V(out)"]),
+            (ac, AnalysisType::Ac, &["V(out)"]),
+        ],
+    );
+    let mut document = VisualizationDocument::new_working_view(
+        WorkingViewSource::Deck { deck_id },
+        first,
+        ResultDocumentTracking::latest_of_deck(),
+        vec![
+            pane("Transient", tran, &["V(out)"]),
+            pane("AC", ac, &["V(out)"]),
+        ],
+    )
+    .expect("a deck's view follows its newest run");
+    let tran_pane = document.pane_of_analysis(tran).expect("its pane").id;
+
+    let edited = AnalysisInstanceId::new();
+    let next = run(
+        binding(2),
+        &[(edited, AnalysisType::Transient, &["V(in)", "V(out)"])],
+    );
+    let revision = document.revision();
+    document
+        .transact(
+            revision,
+            vec![DocumentEdit::FollowRun {
+                next,
+                analyses: vec![AnalysisRepoint {
+                    previous: tran,
+                    next: edited,
+                }],
+            }],
+        )
+        .expect("the view follows its deck");
+    let moved = document.pane_of_analysis(edited).expect("the moved pane");
+    assert_eq!(moved.id, tran_pane, "the pane is the one the reader made");
+    assert_eq!(
+        plotted(&document, tran_pane),
+        [("V(out)".to_owned(), true, false)]
+    );
+    let stayed = document.pane_of_analysis(ac).expect("the AC pane");
+    assert_eq!(
+        stayed.binding.map(|binding| binding.dataset),
+        Some(last),
+        "no analysis of the new run answers to the AC"
+    );
+
+    // A saved copy follows no deck: it stays on the runs it shows.
+    let saved = document.saved_copy("Kept").expect("a saved copy");
+    assert_eq!(saved.tracking(), ResultDocumentTracking::pinned());
+
+    // An answer the new run did not solve is refused, and nothing moves.
+    let revision = document.revision();
+    let refused = document.transact(
+        revision,
+        vec![DocumentEdit::FollowRun {
+            next: run(
+                binding(3),
+                &[(edited, AnalysisType::Transient, &["V(out)"])],
+            ),
+            analyses: vec![AnalysisRepoint {
+                previous: edited,
+                next: ac,
+            }],
+        }],
+    );
+    assert!(refused.is_err());
+    assert_eq!(document.revision(), revision);
 }
 
 /// The analysis the data browser shows is the view's, so the plan's next run
@@ -217,16 +315,14 @@ fn following_a_run_moves_each_pane_onto_its_own_analysis() {
     document
         .transact(
             document.revision(),
-            vec![DocumentEdit::FollowRun {
-                next: run(
-                    next,
-                    &[
-                        (tran, AnalysisType::Transient, &["V(in)", "V(out)", "I(R1)"]),
-                        (ac, AnalysisType::Ac, &["V(out)"]),
-                        (noise, AnalysisType::Noise, &["onoise"]),
-                    ],
-                ),
-            }],
+            vec![follow(run(
+                next,
+                &[
+                    (tran, AnalysisType::Transient, &["V(in)", "V(out)", "I(R1)"]),
+                    (ac, AnalysisType::Ac, &["V(out)"]),
+                    (noise, AnalysisType::Noise, &["onoise"]),
+                ],
+            ))],
         )
         .expect("the view follows the re-run");
     let tran_pane = document.pane_of_analysis(tran).expect("the transient pane");
@@ -286,15 +382,13 @@ fn a_pinned_readout_stays_at_its_x_across_a_rerun_and_a_reload() {
     document
         .transact(
             document.revision(),
-            vec![DocumentEdit::FollowRun {
-                next: run(
-                    binding(2),
-                    &[
-                        (tran, AnalysisType::Transient, &["V(in)", "V(out)", "I(R1)"]),
-                        (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
-                    ],
-                ),
-            }],
+            vec![follow(run(
+                binding(2),
+                &[
+                    (tran, AnalysisType::Transient, &["V(in)", "V(out)", "I(R1)"]),
+                    (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
+                ],
+            ))],
         )
         .expect("the view follows the re-run");
     let json = serde_json::to_string(&document).unwrap();
@@ -361,15 +455,13 @@ fn the_bode_and_pole_zero_settings_stay_across_a_rerun_and_a_reload() {
     document
         .transact(
             document.revision(),
-            vec![DocumentEdit::FollowRun {
-                next: run(
-                    binding(2),
-                    &[
-                        (tran, AnalysisType::Transient, &["V(in)", "V(out)", "I(R1)"]),
-                        (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
-                    ],
-                ),
-            }],
+            vec![follow(run(
+                binding(2),
+                &[
+                    (tran, AnalysisType::Transient, &["V(in)", "V(out)", "I(R1)"]),
+                    (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
+                ],
+            ))],
         )
         .expect("the view follows the re-run");
     let json = serde_json::to_string(&document).unwrap();
@@ -421,19 +513,17 @@ fn a_run_read_while_running_is_read_again_once_it_grows() {
         .transact(
             document.revision(),
             vec![
-                DocumentEdit::FollowRun {
-                    next: run(
-                        grown,
-                        &[
-                            (
-                                tran,
-                                AnalysisType::Transient,
-                                &["V(in)", "V(out)", "I(R1)", "V(late)"],
-                            ),
-                            (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
-                        ],
-                    ),
-                },
+                follow(run(
+                    grown,
+                    &[
+                        (
+                            tran,
+                            AnalysisType::Transient,
+                            &["V(in)", "V(out)", "I(R1)", "V(late)"],
+                        ),
+                        (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
+                    ],
+                )),
                 DocumentEdit::SetSignalsPlotted {
                     pane_id: tran_pane,
                     signals: vec!["V(late)".to_owned()],
@@ -478,9 +568,10 @@ fn a_pane_whose_analysis_the_new_run_lacks_stays_on_its_run() {
     document
         .transact(
             document.revision(),
-            vec![DocumentEdit::FollowRun {
-                next: run(next, &[(tran, AnalysisType::Transient, &["V(out)"])]),
-            }],
+            vec![follow(run(
+                next,
+                &[(tran, AnalysisType::Transient, &["V(out)"])],
+            ))],
         )
         .expect("the view follows what the re-run solves");
     assert_eq!(
@@ -522,24 +613,23 @@ fn a_run_followed_while_running_takes_each_pane_as_it_solves_its_analysis() {
     document
         .transact(
             document.revision(),
-            vec![DocumentEdit::FollowRun {
-                next: run(partial, &[(tran, AnalysisType::Transient, &["V(out)"])]),
-            }],
+            vec![follow(run(
+                partial,
+                &[(tran, AnalysisType::Transient, &["V(out)"])],
+            ))],
         )
         .expect("the view follows what the run has solved so far");
     let finished = DatasetBinding::new(partial.dataset_id, ContentDigest::from_bytes([6; 32]));
     document
         .transact(
             document.revision(),
-            vec![DocumentEdit::FollowRun {
-                next: run(
-                    finished,
-                    &[
-                        (tran, AnalysisType::Transient, &["V(out)"]),
-                        (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
-                    ],
-                ),
-            }],
+            vec![follow(run(
+                finished,
+                &[
+                    (tran, AnalysisType::Transient, &["V(out)"]),
+                    (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
+                ],
+            ))],
         )
         .expect("the view reads the finished run");
     for analysis in [tran, ac] {
@@ -587,9 +677,7 @@ fn a_run_that_solves_none_of_the_views_analyses_is_held_for_its_new_panes() {
         .transact(
             document.revision(),
             vec![
-                DocumentEdit::FollowRun {
-                    next: run(next, &[(point, AnalysisType::Transient, &["V(out)"])]),
-                },
+                follow(run(next, &[(point, AnalysisType::Transient, &["V(out)"])])),
                 DocumentEdit::AddViewPane(NewPane {
                     page_id,
                     title: "Transient at 85 \u{b0}C".to_owned(),

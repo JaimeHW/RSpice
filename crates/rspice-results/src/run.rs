@@ -1185,6 +1185,15 @@ impl<A> SimulationRun<A> {
         next_id
     }
 
+    /// The deck the run ran: its file by the whole path, or the name of a
+    /// deck the project keeps as text. `None` for a test's run, an imported
+    /// one, and one that did not record it.
+    #[must_use]
+    pub fn deck(&self) -> Option<&str> {
+        let deck = self.facts.as_ref()?.deck.as_str();
+        (!deck.is_empty()).then_some(deck)
+    }
+
     /// The result of one task of this run, by the identity the task ran
     /// under: one point of an analysis that solved several.
     pub fn find_analysis_by_execution<W>(

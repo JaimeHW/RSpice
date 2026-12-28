@@ -343,7 +343,9 @@ fn default_name(state: ResultsReads<'_>, run: &SimulationRun, analysis: &Analysi
         WorkingViewSource::Plan { .. } => {
             crate::workbench::chrome::document_bar::results::view_title(state.model, source, run)
         }
-        WorkingViewSource::Imported { .. } => run.name().to_owned(),
+        WorkingViewSource::Deck { .. } | WorkingViewSource::Imported { .. } => {
+            run.name().to_owned()
+        }
     };
     crate::workbench::chrome::document_bar::results::free_title(
         state.model,

@@ -641,7 +641,7 @@ impl VisualizationDocument {
     ) -> Result<(), VisualizationError> {
         match edit {
             DocumentEdit::SetTracking(tracking) => {
-                tracking.validate()?;
+                tracking.validate(self.working_view)?;
                 self.tracking = tracking;
                 Ok(())
             }
@@ -706,7 +706,7 @@ impl VisualizationDocument {
                 created.push(EntityRef::Pane(id));
                 Ok(())
             }
-            DocumentEdit::FollowRun { next } => self.follow_run(next),
+            DocumentEdit::FollowRun { next, analyses } => self.follow_run(next, &analyses),
             DocumentEdit::AddViewPane(pane) => self.add_view_pane(pane, created).map(|_| ()),
             DocumentEdit::SetSignalsPlotted {
                 pane_id,
@@ -2196,7 +2196,7 @@ impl VisualizationDocument {
         if self.datasets.is_touched() {
             validate_dataset_set(&self.datasets)?;
         }
-        self.tracking.validate()?;
+        self.tracking.validate(self.working_view)?;
         self.presentation.validate()?;
         if self.pages.is_empty() {
             return Err(VisualizationError::InvalidValue {
@@ -2749,7 +2749,7 @@ impl VisualizationDocument {
             });
         }
         validate_label("visualization-document.title", &self.title)?;
-        self.tracking.validate()?;
+        self.tracking.validate(self.working_view)?;
         self.presentation.validate()?;
         validate_dataset_set(&self.datasets)?;
         if self.pages.is_empty() {

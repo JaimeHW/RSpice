@@ -1,11 +1,12 @@
-//! A working view: how one plan's results are drawn, or one imported run's.
+//! A working view: how one plan's results are drawn, or one deck's, or one
+//! imported run's.
 //!
 //! It is a result document like any other, kept in the project beside the
 //! saved ones and edited the same way; the document bar does not list it.
 //! Each analysis has a pane that plots only the signals the reader plots.
-//! Following a new run moves each pane onto the same analysis of that run
-//! and each trace onto the signal of the same name there; a signal the new
-//! run lacks keeps its trace, marked missing.
+//! Following a new run moves each pane onto the analysis of that run that
+//! answers to its own and each trace onto the signal of the same name there;
+//! a signal the new run lacks keeps its trace, marked missing.
 
 use super::*;
 
@@ -15,23 +16,41 @@ use super::*;
 pub enum WorkingViewSource {
     /// The runs of one simulation plan.
     Plan { plan_id: SimulationPlanId },
-    /// One imported run, which no plan produced.
+    /// The runs of one deck, however it is edited between them.
+    Deck { deck_id: RunDeckId },
+    /// One imported run, which neither a plan nor a deck produced.
     Imported { dataset_id: DatasetId },
 }
+
+/// The namespace a deck is known in by what its runs record of it.
+#[cfg(feature = "engine-evidence")]
+const DECKS: uuid::Uuid = uuid::Uuid::from_u128(0x6f1d_52c8_9a3e_4b07_8d14_2e90_c7b5_a361);
 
 impl WorkingViewSource {
     /// Whose working view draws `run`.
     #[cfg(feature = "engine-evidence")]
     #[must_use]
     pub fn of<A>(run: &crate::run::SimulationRun<A>) -> Self {
-        run.prepared_receipt()
-            .and_then(|receipt| receipt.simulation_plan_id())
-            .map_or(
-                Self::Imported {
-                    dataset_id: run.dataset_id,
-                },
-                |plan_id| Self::Plan { plan_id },
-            )
+        let imported = Self::Imported {
+            dataset_id: run.dataset_id,
+        };
+        let Some(receipt) = run.prepared_receipt() else {
+            return imported;
+        };
+        match (receipt.simulation_plan_id(), run.deck()) {
+            (Some(plan_id), _) => Self::Plan { plan_id },
+            (None, Some(deck)) => Self::Deck {
+                deck_id: RunDeckId::from_namespace(DECKS, deck.as_bytes()),
+            },
+            (None, None) => imported,
+        }
+    }
+
+    /// Whether its runs come one after another, so that its view follows the
+    /// newest of them until the reader picks another.
+    #[must_use]
+    pub const fn is_run_again(self) -> bool {
+        !matches!(self, Self::Imported { .. })
     }
 
     /// The title the view is kept under: unique in its project, and never
@@ -40,6 +59,7 @@ impl WorkingViewSource {
     pub fn title(self) -> String {
         match self {
             Self::Plan { plan_id } => format!("View of plan {plan_id}"),
+            Self::Deck { deck_id } => format!("View of deck {deck_id}"),
             Self::Imported { dataset_id } => format!("View of run {dataset_id}"),
         }
     }
@@ -65,7 +85,7 @@ impl VisualizationDocument {
         tracking: ResultDocumentTracking,
         panes: Vec<WorkingPane>,
     ) -> Result<Self, VisualizationError> {
-        tracking.validate()?;
+        tracking.validate(Some(source))?;
         let binding = dataset.binding();
         let mut document = Self::new(source.title(), vec![dataset])?;
         document.working_view = Some(source);
@@ -111,7 +131,8 @@ impl VisualizationDocument {
     /// A saved document copied whole from this working view under `title`:
     /// every pane, trace (a hidden one stays hidden), marker, axis, cursor
     /// and expression, and whether it follows its plan's newest run or stays
-    /// on the run it shows.
+    /// on the run it shows. A copy of a deck's view stays: a document follows
+    /// a plan alone.
     pub fn saved_copy(&self, title: impl Into<String>) -> Result<Self, VisualizationError> {
         if self.working_view.is_none() {
             return Err(VisualizationError::InvalidValue {
@@ -127,12 +148,15 @@ impl VisualizationDocument {
         document.changes = journal::Changes::fresh();
         document.title = title;
         document.working_view = None;
+        if document.tracking.simulation_plan_id.is_none() {
+            document.tracking = ResultDocumentTracking::pinned();
+        }
         document.validate()?;
         Ok(document)
     }
 
-    /// The pane that draws `analysis_id`, the authored analysis every run of
-    /// a plan solves under the same identity.
+    /// The pane that draws `analysis_id`, an analysis of a run by the identity
+    /// of its solve.
     #[must_use]
     pub fn pane_of_analysis(&self, analysis_id: AnalysisInstanceId) -> Option<&Pane> {
         self.panes.iter().find(|pane| {
@@ -356,17 +380,21 @@ impl VisualizationDocument {
         Ok(())
     }
 
-    /// Read `next`, a newer run, wherever this document reads the same
-    /// analysis of another: each pane onto that analysis of `next` and each
-    /// trace onto its signal of the same name, a trace whose signal `next`
-    /// lacks kept and marked missing. A pane whose analysis `next` does not
-    /// solve stays on the run it reads, and the document holds `next` even
-    /// when it solves none of the analyses the panes draw, so a pane can be
-    /// made over each of its analyses. `next` may be the run the document
+    /// Read `next`, a newer run, wherever `analyses` names an analysis of
+    /// `next` that answers to one this document reads of another run: each
+    /// pane onto that analysis and each trace onto its signal of the same
+    /// name, a trace whose signal `next` lacks kept and marked missing. A pane
+    /// whose analysis has no answer in `next` stays on the run it reads, and
+    /// the document holds `next` even when it solves none of the analyses the
+    /// panes draw, so a pane can be made over each of its analyses. `next` may be the run the document
     /// reads already, grown since (it kept running, or finished): it is read
     /// again in place, with the signals it has now, and the panes still on
     /// an older run move onto the analyses it has solved since.
-    pub(super) fn follow_run(&mut self, next: SourceDataset) -> Result<(), VisualizationError> {
+    pub(super) fn follow_run(
+        &mut self,
+        next: SourceDataset,
+        analyses: &[AnalysisRepoint],
+    ) -> Result<(), VisualizationError> {
         let next_binding = next.binding();
         let solved: HashSet<AnalysisInstanceId> = next
             .run
@@ -379,6 +407,16 @@ impl VisualizationDocument {
             .iter()
             .map(RunSourceAnalysis::id)
             .collect();
+        let answers: HashMap<AnalysisInstanceId, AnalysisInstanceId> = analyses
+            .iter()
+            .map(|answer| (answer.previous, answer.next))
+            .collect();
+        if answers.values().any(|next| !solved.contains(next)) {
+            return Err(VisualizationError::InvalidValue {
+                field: "visualization-document.datasets",
+                message: "a pane is moved onto an analysis its new run did not solve".to_owned(),
+            });
+        }
         let mut next = Some(next);
         if let Some(held) = self.datasets.iter().position(|dataset| {
             dataset.binding.dataset_id == next_binding.dataset_id && dataset.binding != next_binding
@@ -407,7 +445,7 @@ impl VisualizationDocument {
             .filter_map(|pane| pane.binding)
             .filter(|binding| {
                 binding.dataset.dataset_id != next_binding.dataset_id
-                    && solved.contains(&binding.analysis_id)
+                    && answers.contains_key(&binding.analysis_id)
             })
             .map(|binding| binding.dataset)
             .collect();
@@ -431,7 +469,7 @@ impl VisualizationDocument {
             self.rebind_consumers(
                 previous,
                 next_binding,
-                |analysis| analysis.filter(|analysis| solved.contains(analysis)),
+                |analysis| answers.get(&analysis?).copied(),
                 "new",
                 apply::RebindMode::Follow,
             )?;

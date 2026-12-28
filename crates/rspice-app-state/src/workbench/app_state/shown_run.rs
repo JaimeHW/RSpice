@@ -17,10 +17,8 @@ impl Model {
     pub fn show_started_run(&mut self, sequence: u64) -> bool {
         self.show_made_run(sequence, |model, run, shown| {
             run.campaign_membership().is_none()
-                || (matches!(
-                    WorkingViewSource::of(shown),
-                    WorkingViewSource::Imported { .. }
-                ) && model.is_run_of_open_test(run))
+                || (!matches!(WorkingViewSource::of(shown), WorkingViewSource::Plan { .. })
+                    && model.is_run_of_open_test(run))
         })
     }
 

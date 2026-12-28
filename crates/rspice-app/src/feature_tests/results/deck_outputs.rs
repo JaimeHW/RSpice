@@ -6,18 +6,29 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rspice_ui_kit::raster::HeadlessContext as _;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use egui::accesskit::{Role, Toggled, TreeUpdate};
 use egui::{Context, Pos2, Rect, vec2};
 
 use crate::workbench::RSpiceApp;
+use rspice_app_code::workbench::documents::netlist_document::edit_deck_file;
+use rspice_app_results::workbench::chrome::document_bar::results::show_run;
+use rspice_app_results::workbench::docks::navigator::results_actions::select_result_analysis;
 use rspice_app_results::workbench::documents::result_document::frame_work::{
     DatasetWalk, WorkCounts,
 };
+use rspice_app_results::workbench::documents::result_document::{
+    AnalysisPresentationKey, MarkerKind, MarkerPlacement, commit_marker_edit, place_marker,
+    set_trace_color, waves::source_waveform_anchor, working_view,
+};
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+use rspice_app_state::results::visualization_document::TraceColor;
+use rspice_app_state::state::{AnalysisResult, AnalysisType, SimulationRun};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_results::result_presentation::SourceWaveformPresentationKey;
 
 const DECK: &str = "* outputs\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nR2 b 0 1k\n.tran 10u 2m\n";
 
@@ -29,6 +40,98 @@ struct Window {
 }
 
 impl Window {
+    /// The app with `deck` open.
+    fn over(deck: &Path) -> Self {
+        let mut app = RSpiceApp::test_instance();
+        assert!(
+            app.state.open_deck_at(deck, true),
+            "the deck opens: {:?}",
+            app.state.prompt_text()
+        );
+        let ctx = Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        Self {
+            ctx,
+            app,
+            frame: eframe::Frame::_new_kittest(),
+            time: 0.0,
+        }
+    }
+
+    /// Run the open deck from its own page, to its end.
+    fn run(&mut self) {
+        self.app.state.workbench.activate(Workspace::Netlist);
+        self.frame();
+        self.app.execute_command_key(SimulateCommand::Run.key());
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            self.frame();
+            let execution = &self.app.state.model.simulation.execution;
+            if !execution.has_active_execution() && !execution.trigger_simulation {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the deck's run ends");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Turn to Results, and what it shows.
+    fn results(&mut self) -> TreeUpdate {
+        self.app.state.workbench.activate(Workspace::Results);
+        let mut tree = None;
+        for _ in 0..3 {
+            tree = self.frame().platform_output.accesskit_update.or(tree);
+        }
+        tree.expect("the frame publishes its tree")
+    }
+
+    /// Write the open deck again as `text`.
+    fn edit(&mut self, text: &str) {
+        self.app.state.workbench.activate(Workspace::Netlist);
+        let state = &mut self.app.state;
+        assert!(edit_deck_file(
+            &mut state.model,
+            &mut state.code.netlist,
+            text.to_owned()
+        ));
+    }
+
+    /// Pick the shown run's analysis of `kind` in the data browser.
+    fn pick(&mut self, kind: AnalysisType) {
+        let simulation = &self.app.state.model.simulation;
+        let (run, _) = self.shown(kind);
+        let at = |held: &SimulationRun| held.run_id == run.run_id;
+        let index = simulation.retained.runs.iter().position(at);
+        let analysis = run
+            .analyses
+            .iter()
+            .position(|analysis| analysis.analysis_type == kind);
+        let (index, analysis) = index.zip(analysis).expect("the run solved it");
+        assert!(select_result_analysis(
+            &mut self.app.state.results_parts(),
+            index,
+            analysis
+        ));
+    }
+
+    /// The shown run, and its analysis of `kind`.
+    fn shown(&self, kind: AnalysisType) -> (&SimulationRun, &AnalysisResult) {
+        let run = self
+            .app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("a run is shown");
+        let analysis = run
+            .analyses
+            .iter()
+            .find(|analysis| analysis.analysis_type == kind)
+            .expect("the run solved it");
+        (run, analysis)
+    }
+
     fn frame(&mut self) -> egui::FullOutput {
         self.time += 0.1;
         let (app, frame) = (&mut self.app, &mut self.frame);
@@ -50,41 +153,11 @@ fn results_after_running(card: &str) -> (Vec<(String, bool)>, bool) {
     let root = unique_temp_dir("deck-outputs");
     let deck = root.join("outputs.cir");
     std::fs::write(&deck, format!("{DECK}{card}.end\n")).expect("the deck is written");
-    let mut app = RSpiceApp::test_instance();
-    assert!(
-        app.state.open_deck_at(&deck, true),
-        "the deck opens: {:?}",
-        app.state.prompt_text()
-    );
-    let ctx = Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let mut window = Window {
-        ctx,
-        app,
-        frame: eframe::Frame::_new_kittest(),
-        time: 0.0,
-    };
-    window.app.state.workbench.activate(Workspace::Netlist);
-    window.frame();
-    window.app.execute_command_key(SimulateCommand::Run.key());
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        window.frame();
-        let execution = &window.app.state.model.simulation.execution;
-        if !execution.has_active_execution() && !execution.trigger_simulation {
-            break;
-        }
-        assert!(Instant::now() < deadline, "the deck's run ends");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    window.app.state.workbench.activate(Workspace::Results);
-    let mut tree = None;
-    for _ in 0..3 {
-        tree = window.frame().platform_output.accesskit_update.or(tree);
-    }
+    let mut window = Window::over(&deck);
+    window.run();
+    let tree = window.results();
     let _ = std::fs::remove_dir_all(&root);
-    read(&tree.expect("the frame publishes its tree"))
+    read(&tree)
 }
 
 fn read(tree: &TreeUpdate) -> (Vec<(String, bool)>, bool) {
@@ -160,21 +233,7 @@ fn a_run_shows_its_results_once_it_ends_without_the_frame_validating_or_digestin
     let root = unique_temp_dir("deck-run-end");
     let deck = root.join("outputs.cir");
     std::fs::write(&deck, format!("{DECK}.probe V(b)\n.end\n")).expect("the deck is written");
-    let mut app = RSpiceApp::test_instance();
-    assert!(
-        app.state.open_deck_at(&deck, true),
-        "the deck opens: {:?}",
-        app.state.prompt_text()
-    );
-    let ctx = Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let mut window = Window {
-        ctx,
-        app,
-        frame: eframe::Frame::_new_kittest(),
-        time: 0.0,
-    };
+    let mut window = Window::over(&deck);
     window.app.state.workbench.activate(Workspace::Netlist);
     window.frame();
     window.app.execute_command_key(SimulateCommand::Run.key());
@@ -232,4 +291,178 @@ fn a_run_shows_its_results_once_it_ends_without_the_frame_validating_or_digestin
         ending.nonzero(),
         after.nonzero()
     );
+}
+
+/// The divider of [`DECK`] with `lower` below its output, a sweep of its
+/// frequency response beside the transient.
+fn divider(lower: &str, more: &str) -> String {
+    format!(
+        "* outputs\nV1 a 0 SIN(0 1 1k) AC 1\nR1 a b 1k\nR2 b 0 {lower}\n{more}\
+         .ac dec 5 1 1k\n.tran 10u 2m\n.end\n"
+    )
+}
+
+/// The largest value the shown run's transient has at `B`.
+fn peak(window: &Window) -> f64 {
+    let (_, tran) = window.shown(AnalysisType::Transient);
+    let trace = tran
+        .waveforms
+        .iter()
+        .find(|trace| trace.name == "B")
+        .expect("the run holds B");
+    trace.y.samples(..).fold(f64::MIN, f64::max)
+}
+
+/// 1 V across 1 kΩ and 1 kΩ peaks at 0.5 V, across 1 kΩ and 3 kΩ at 0.75 V.
+/// The reader plots the output of the first, colours it, doubles it in an
+/// expression and marks its peak, then turns to the frequency response; the
+/// deck edited, an operating point added before the rest, and run again, one
+/// view shows the new run, on that response, with all of it made of the
+/// transient.
+/// An older run picked shows through that view, and another deck's run has a
+/// view of its own that plots nothing yet.
+#[test]
+fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
+    const ORANGE: TraceColor = TraceColor::from_rgb(0xff, 0x88, 0x00);
+    let root = unique_temp_dir("deck-again");
+    let deck = root.join("divider.cir");
+    std::fs::write(&deck, divider("1k", "")).expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.results();
+    let (run, tran) = window.shown(AnalysisType::Transient);
+    let first_run = run.dataset_id;
+    let first = AnalysisPresentationKey::new(first_run, tran);
+    let time = tran.waveforms[0].x.clone();
+    assert!((peak(&window) - 0.5).abs() < 1e-3, "{}", peak(&window));
+
+    window.pick(AnalysisType::Transient);
+    let state = &mut window.app.state;
+    state
+        .results
+        .results
+        .session
+        .waveform_visibility
+        .insert(SourceWaveformPresentationKey::new(first, "B"), true);
+    state
+        .results
+        .results
+        .add_expression_trace(&state.model.simulation, first, "V(b)*2".to_owned())
+        .expect("the expression plots");
+    window.results();
+    let state = &mut window.app.state;
+    let (analysis, anchor) =
+        source_waveform_anchor(&mut state.results_parts(), "B").expect("B is drawn");
+    let marker = place_marker(
+        &mut state.results_parts(),
+        MarkerPlacement {
+            analysis,
+            anchor,
+            trace_name: "B".to_owned(),
+            x: 0.25e-3,
+            samples: &time,
+        },
+    )
+    .expect("the view keeps the marker");
+    commit_marker_edit(
+        &mut state.results_parts(),
+        marker,
+        "B",
+        MarkerKind::Peak(Default::default()),
+    )
+    .expect("the marker marks the peak");
+    set_trace_color(&mut state.results_parts(), first, "B", Some(ORANGE))
+        .expect("the view keeps the colour");
+    window.results();
+    let view = working_view::view_of_run(window.app.state.results_reads(), first_run)
+        .expect("the deck's view");
+
+    window.pick(AnalysisType::Ac);
+    window.results();
+    window.edit(&divider("3k", ".op\n"));
+    window.run();
+    window.results();
+    let shown = window.app.state.model.simulation.active_analysis();
+    assert_eq!(
+        shown.map(|analysis| analysis.analysis_type),
+        Some(AnalysisType::Ac),
+        "the new run opens on the analysis the reader turned to"
+    );
+    window.pick(AnalysisType::Transient);
+    let tree = window.results();
+    assert!((peak(&window) - 0.75).abs() < 1e-3, "{}", peak(&window));
+    let (run, tran) = window.shown(AnalysisType::Transient);
+    let (second_run, second) = (
+        run.dataset_id,
+        AnalysisPresentationKey::new(run.dataset_id, tran),
+    );
+    assert_ne!(second_run, first_run);
+    let state = &window.app.state;
+    assert_eq!(
+        working_view::view_of_run(state.results_reads(), second_run),
+        Some(view),
+        "one view shows every run of the deck"
+    );
+    let session = &state.results.results.session;
+    let output = SourceWaveformPresentationKey::new(second, "B");
+    assert_eq!(session.waveform_visibility.get(&output), Some(&true));
+    assert_eq!(session.waveform_colors.get(&output), Some(&ORANGE));
+    assert_eq!(
+        session
+            .analysis_exprs
+            .get(&second)
+            .map(|expressions| expressions.iter().map(|e| e.text.as_str()).collect()),
+        Some(vec!["V(b)*2"])
+    );
+    let markers: Vec<_> = session
+        .document_markers
+        .iter()
+        .filter(|marker| marker.analysis == second)
+        .map(|marker| &marker.kind)
+        .collect();
+    assert_eq!(markers, [&MarkerKind::Peak(Default::default())]);
+    let document = state
+        .model
+        .workspace
+        .content
+        .visualization_document(view)
+        .expect("the view");
+    assert!(
+        document
+            .panes()
+            .iter()
+            .filter_map(|pane| pane.binding)
+            .all(|binding| binding.dataset.dataset_id == second_run),
+        "no pane is left on the last run: {:?}",
+        document.panes()
+    );
+    let (ticks, nothing_plotted) = read(&tree);
+    assert!(ticks.contains(&("B".to_owned(), true)), "{ticks:?}");
+    assert!(!nothing_plotted);
+
+    // Picked again, the older run shows through the view, with the same made
+    // of it.
+    show_run(&mut window.app.state.results_parts(), first_run).expect("the first run is kept");
+    window.results();
+    assert!((peak(&window) - 0.5).abs() < 1e-3, "{}", peak(&window));
+    let session = &window.app.state.results.results.session;
+    assert_eq!(
+        session
+            .waveform_colors
+            .get(&SourceWaveformPresentationKey::new(first, "B")),
+        Some(&ORANGE)
+    );
+
+    let other = root.join("other.cir");
+    std::fs::write(&other, divider("9k", "")).expect("the deck is written");
+    assert!(window.app.state.open_deck_at(&other, true));
+    window.run();
+    let (ticks, nothing_plotted) = read(&window.results());
+    let _ = std::fs::remove_dir_all(&root);
+    assert!((peak(&window) - 0.9).abs() < 1e-3, "{}", peak(&window));
+    let other_run = window.shown(AnalysisType::Transient).0.dataset_id;
+    let other_view = working_view::view_of_run(window.app.state.results_reads(), other_run);
+    assert!(other_view.is_some_and(|other| other != view));
+    assert!(ticks.iter().all(|(_, ticked)| !ticked), "{ticks:?}");
+    assert!(nothing_plotted);
 }

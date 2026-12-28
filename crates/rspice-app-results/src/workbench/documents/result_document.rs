@@ -2649,8 +2649,8 @@ pub(crate) enum ShowingRun {
 
 /// The analysis the active run is to show, the first time it is shown: the
 /// one its view keeps, which the reader last picked in the data browser in
-/// a run of the plan, when the run solved it. A run still writing waits for
-/// that analysis and shows what it writes meanwhile; an opened run that did
+/// a run of the plan or the deck, when the run solved it. A run still
+/// writing waits for that analysis and shows what it writes meanwhile; an opened run that did
 /// not solve it opens on its curves, else on its first analysis.
 ///
 /// `None` once the run is settled, while it waits, and for a finished run
@@ -2664,17 +2664,11 @@ pub(crate) fn settling_analysis(state: ResultsReads<'_>, showing: ShowingRun) ->
     if showing == ShowingRun::Writing && !writing {
         return None;
     }
-    let kept = working_view::kept_analysis(state, run);
-    let solved = kept.and_then(|kept| {
-        run.analyses
-            .iter()
-            .position(|analysis| create_document::source_analysis_identity(run, analysis) == kept)
-    });
-    match (solved, showing) {
-        (Some(index), _) => Some(index),
-        (None, ShowingRun::Writing) => None,
-        (None, ShowingRun::Opened) if writing && kept.is_some() => None,
-        (None, ShowingRun::Opened) => opening_analysis(state),
+    match (working_view::kept_analysis(state, run), showing) {
+        (Some(working_view::KeptAnalysis::Solved(index)), _) => Some(index),
+        (_, ShowingRun::Writing) => None,
+        (Some(working_view::KeptAnalysis::Unsolved), ShowingRun::Opened) if writing => None,
+        (_, ShowingRun::Opened) => opening_analysis(state),
     }
 }
 

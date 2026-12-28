@@ -236,11 +236,7 @@ where
 /// Whether two runs ran one deck, however it was edited between them. A run
 /// that did not record its deck is taken for the other's.
 fn same_deck<A, B>(run: &SimulationRun<A>, other: &SimulationRun<B>) -> bool {
-    fn deck<A>(run: &SimulationRun<A>) -> Option<&str> {
-        let deck = run.facts.as_ref()?.deck.as_str();
-        (!deck.is_empty()).then_some(deck)
-    }
-    match (deck(run), deck(other)) {
+    match (run.deck(), other.deck()) {
         (Some(own), Some(theirs)) => own == theirs,
         _ => true,
     }

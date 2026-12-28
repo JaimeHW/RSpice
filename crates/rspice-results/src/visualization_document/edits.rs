@@ -123,13 +123,15 @@ pub enum DocumentEdit {
         title: String,
     },
     AddComposedPage(NewPage),
-    /// Read `next`, a newer run, in place of the run each pane reads the
-    /// same analysis of: a view following its plan. A trace whose signal
-    /// `next` lacks stays, marked missing; a pane whose analysis `next` does
-    /// not solve stays on its run. The document holds `next` even when no
+    /// Read `next`, a newer run, in place of the run each pane reads: a view
+    /// following its plan or its deck. `analyses` names the analysis of
+    /// `next` that answers to each one the panes read. A trace whose signal
+    /// `next` lacks stays, marked missing; a pane whose analysis has no answer
+    /// stays on its run. The document holds `next` even when no
     /// pane moves onto it, so a pane added later in the edit can read it.
     FollowRun {
         next: SourceDataset,
+        analyses: Vec<AnalysisRepoint>,
     },
     AddPane {
         page_id: PageId,

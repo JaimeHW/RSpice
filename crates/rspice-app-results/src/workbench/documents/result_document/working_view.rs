@@ -19,14 +19,16 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rspice_results::counterpart::counterpart;
 use rspice_results_ui::session::{DocumentXyPlot, PersistentPaneContext, XyStrip};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 
 use crate::product::{DatasetBinding, DatasetId, ResultDocumentId};
 use crate::results::visualization_document::{
-    AnnotationAnchor, AxisOrientation, AxisScale, DocumentEdit, EntityRef, ExpressionTrace,
-    NewAxis, PaneId, ResultDocumentTracking, ResultDocumentTrackingMode, SourceDataset, Strip,
-    TypedValue, VisualizationDocument, WorkingPane, WorkingViewSource,
+    AnalysisRepoint, AnnotationAnchor, AxisOrientation, AxisScale, DocumentEdit, EntityRef,
+    ExpressionTrace, NewAxis, PaneDataBinding, PaneId, ResultDocumentTracking,
+    ResultDocumentTrackingMode, SourceDataset, Strip, TypedValue, VisualizationDocument,
+    WorkingPane, WorkingViewSource,
 };
 use crate::state::SimulationRun;
 use crate::ui::plot::XScale;
@@ -162,21 +164,124 @@ pub fn view_of_run(state: ResultsReads<'_>, dataset_id: DatasetId) -> Option<Res
     view_of(state, WorkingViewSource::of(run))
 }
 
-/// The authored analysis `run`'s view keeps as the one the data browser
-/// shows: the one the reader last picked in a run of its plan.
-pub(crate) fn kept_analysis(
-    state: ResultsReads<'_>,
-    run: &SimulationRun,
-) -> Option<crate::product::AnalysisInstanceId> {
+/// The analysis a run's view keeps as the one the data browser shows, as the
+/// run has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptAnalysis {
+    /// This one of the run's analyses, by its index.
+    Solved(usize),
+    /// None the run has solved yet.
+    Unsolved,
+}
+
+/// The analysis `run`'s view keeps: the one the reader last picked in a run
+/// of its plan or its deck.
+pub(crate) fn kept_analysis(state: ResultsReads<'_>, run: &SimulationRun) -> Option<KeptAnalysis> {
     let view = view_of(state, WorkingViewSource::of(run))?;
-    state
-        .model
-        .workspace
-        .content
-        .visualization_document(view)?
-        .shown_pane()?
-        .binding
+    let document = state.model.workspace.content.visualization_document(view)?;
+    let kept = document.shown_pane()?.binding?;
+    Some(answer_in(state, document, kept, run).map_or(KeptAnalysis::Unsolved, KeptAnalysis::Solved))
+}
+
+/// Which of `run`'s analyses answers to the one `read` names, by its index:
+/// the one two runs are compared by, the same analysis at the same point.
+///
+/// Once the history no longer keeps the run `read` names, it is the analysis
+/// of the same identity, or, for a deck, whose analyses are known by its
+/// text, the one of the kind and in the place the view remembers of that
+/// run.
+fn answer_in(
+    state: ResultsReads<'_>,
+    document: &VisualizationDocument,
+    read: PaneDataBinding,
+    run: &SimulationRun,
+) -> Option<usize> {
+    let of_identity = |run: &SimulationRun| {
+        run.analyses.iter().position(|analysis| {
+            super::create_document::source_analysis_identity(run, analysis) == read.analysis_id
+        })
+    };
+    if read.dataset.dataset_id == run.dataset_id {
+        return of_identity(run);
+    }
+    if let Some(held) = retained_run(state.model, read.dataset.dataset_id) {
+        let answer = counterpart(held, &held.analyses[of_identity(held)?], run).ok()?;
+        return run
+            .analyses
+            .iter()
+            .position(|analysis| std::ptr::eq(analysis, answer));
+    }
+    if let Some(same) = of_identity(run) {
+        return Some(same);
+    }
+    if !matches!(WorkingViewSource::of(run), WorkingViewSource::Deck { .. }) {
+        return None;
+    }
+    let remembered = document
+        .datasets()
+        .iter()
+        .find(|dataset| dataset.binding() == read.dataset)?
+        .run_source()?;
+    let kind = remembered.analysis(read.analysis_id)?.analysis_type();
+    let before = remembered
+        .analyses()
+        .iter()
+        .take_while(|analysis| analysis.id() != read.analysis_id)
+        .filter(|analysis| analysis.analysis_type() == kind)
+        .count();
+    run.analyses
+        .iter()
+        .enumerate()
+        .filter(|(_, analysis)| analysis.analysis_type == kind)
+        .map(|(index, _)| index)
+        .nth(before)
+}
+
+/// Which analysis of `run` answers to each one `document` reads of another
+/// run. No two panes move onto one analysis: where two answer to it, the pane
+/// of the newer run does.
+fn answers_in(
+    state: ResultsReads<'_>,
+    document: &VisualizationDocument,
+    run: &SimulationRun,
+) -> Vec<AnalysisRepoint> {
+    let mut taken = drawn_analyses(document, run);
+    let mut read: Vec<(u64, PaneDataBinding)> = document
+        .panes()
+        .iter()
+        .filter_map(|pane| pane.binding)
+        .filter(|binding| binding.dataset.dataset_id != run.dataset_id)
+        .map(|binding| {
+            let held = retained_run(state.model, binding.dataset.dataset_id);
+            (held.map_or(0, |held| held.id), binding)
+        })
+        .collect();
+    read.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+    let mut moved = HashSet::new();
+    read.into_iter()
+        .filter_map(|(_, binding)| {
+            let answer = &run.analyses[answer_in(state, document, binding, run)?];
+            let next = super::create_document::source_analysis_identity(run, answer);
+            (moved.insert(binding.analysis_id) && taken.insert(next)).then_some(AnalysisRepoint {
+                previous: binding.analysis_id,
+                next,
+            })
+        })
+        .collect()
+}
+
+/// The analyses of `run` that a pane of `document` reads already.
+fn drawn_analyses(
+    document: &VisualizationDocument,
+    run: &SimulationRun,
+) -> HashSet<crate::product::AnalysisInstanceId> {
+    document
+        .panes()
+        .iter()
+        .filter_map(|pane| pane.binding)
+        .filter(|binding| binding.dataset.dataset_id == run.dataset_id)
         .map(|binding| binding.analysis_id)
+        .collect()
 }
 
 /// Keep in the view of run `dataset` that the data browser shows its
@@ -1009,7 +1114,8 @@ pub(crate) fn release(state: &mut ResultsParts<'_>) {
 }
 
 /// Forget the working views of imported runs the history no longer keeps:
-/// nothing can draw them again. A plan's view stays for its next run.
+/// nothing can draw them again. A plan's view, and a deck's, stays for its
+/// next run.
 fn prune(state: &mut ResultsParts<'_>) {
     let runs = &state.model.simulation.retained.runs;
     let gone: Vec<ResultDocumentId> = state
@@ -1032,7 +1138,7 @@ fn prune(state: &mut ResultsParts<'_>) {
 }
 
 /// The working view `run` is drawn through, made the first time a run of
-/// its plan, or the imported run itself, is shown.
+/// its plan or its deck, or the imported run itself, is shown.
 fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocumentId> {
     let source = WorkingViewSource::of(retained_run(state.model, shown)?);
     if let Some(view) = view_of(state.results_reads(), source) {
@@ -1065,6 +1171,7 @@ fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocume
             plan_id,
             panes[0].analysis_id,
         ),
+        WorkingViewSource::Deck { .. } => ResultDocumentTracking::latest_of_deck(),
         WorkingViewSource::Imported { .. } => ResultDocumentTracking::pinned(),
     };
     let document = match VisualizationDocument::new_working_view(source, dataset, tracking, panes) {
@@ -1331,13 +1438,12 @@ fn run_reference(
     .ok()
 }
 
-/// The newest retained run of `plan`.
-fn newest_run_of_plan(
-    state: ResultsReads<'_>,
+/// The newest retained run of `source`.
+pub(crate) fn newest_run_of(
+    model: &crate::workbench::app_state::Model,
     source: WorkingViewSource,
 ) -> Option<&SimulationRun> {
-    state
-        .model
+    model
         .simulation
         .retained
         .runs
@@ -1346,18 +1452,18 @@ fn newest_run_of_plan(
         .max_by_key(|run| run.id)
 }
 
-/// A plan that runs again shows its new run, as Assembler's Results tab
-/// turns to the history a run makes: a view kept on an earlier run follows
-/// the plan's newest again once the newest is the run shown. The view
+/// A plan or a deck that runs again shows its new run, as Assembler's
+/// Results tab turns to the history a run makes: a view kept on an earlier
+/// run follows the newest again once the newest is the run shown. The view
 /// changes itself here, so the reader has no step to undo.
 fn follow_a_new_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown: DatasetId) {
     let Some(source) = retained_run(state.model, shown).map(|run| WorkingViewSource::of(run))
     else {
         return;
     };
-    let WorkingViewSource::Plan { .. } = source else {
+    if !source.is_run_again() {
         return;
-    };
+    }
     let Some(document) = state.model.workspace.content.visualization_document(view) else {
         return;
     };
@@ -1369,8 +1475,7 @@ fn follow_a_new_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown:
         .any(|binding| binding.dataset.dataset_id == shown);
     if tracking.mode != ResultDocumentTrackingMode::Pinned
         || reads_shown
-        || newest_run_of_plan(state.results_reads(), source).map(|run| run.dataset_id)
-            != Some(shown)
+        || newest_run_of(state.model, source).map(|run| run.dataset_id) != Some(shown)
     {
         return;
     }
@@ -1398,7 +1503,7 @@ fn follow_a_new_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown:
     }
 }
 
-/// Move a view that follows its plan onto the plan's newest run.
+/// Move a view that follows its plan or its deck onto the newest run of it.
 fn follow(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown: DatasetId) {
     let Some(source) = retained_run(state.model, shown).map(|run| WorkingViewSource::of(run))
     else {
@@ -1410,8 +1515,7 @@ fn follow(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown: DatasetId
     if document.tracking().mode != ResultDocumentTrackingMode::Latest {
         return;
     }
-    let Some(newest) = newest_run_of_plan(state.results_reads(), source).map(|run| run.dataset_id)
-    else {
+    let Some(newest) = newest_run_of(state.model, source).map(|run| run.dataset_id) else {
         return;
     };
     show_run(state, view, newest);
@@ -1438,8 +1542,9 @@ fn reread_grown(state: &mut ResultsParts<'_>, view: ResultDocumentId, run: Datas
     }
 }
 
-/// Read `run` through `view`: each pane onto the same analysis of `run`, and
-/// a pane for each analysis of `run` the view does not draw yet.
+/// Read `run` through `view`: each pane onto the analysis of `run` that
+/// answers to its own, and a pane for each analysis of `run` that answers to
+/// none.
 fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: DatasetId) {
     let Some(terminal) = retained_run(state.model, dataset).map(|run| run.lifecycle.is_terminal())
     else {
@@ -1482,12 +1587,12 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
             });
             (analyses_changed, held.binding().content_digest)
         });
+    let drawn = drawn_analyses(document, run);
     let missing = run.analyses.iter().any(|analysis| {
-        document
-            .pane_of_analysis(super::create_document::source_analysis_identity(
+        super::create_document::view_pane_viewer(analysis).is_some()
+            && !drawn.contains(&super::create_document::source_analysis_identity(
                 run, analysis,
             ))
-            .is_none()
     });
     let analyses_changed = reads_run && held.is_some_and(|(changed, _)| changed);
     if reads_run && !missing && !analyses_changed && !finished {
@@ -1512,15 +1617,16 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
     ) else {
         return;
     };
+    let answers = answers_in(state.results_reads(), document, run);
+    let mut drawn = drawn_analyses(document, run);
+    drawn.extend(answers.iter().map(|answer| answer.next));
     let missing: Vec<_> = run
         .analyses
         .iter()
         .filter(|analysis| {
-            document
-                .pane_of_analysis(super::create_document::source_analysis_identity(
-                    run, analysis,
-                ))
-                .is_none()
+            !drawn.contains(&super::create_document::source_analysis_identity(
+                run, analysis,
+            ))
         })
         .collect();
     let revision = document.revision();
@@ -1534,7 +1640,10 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
         return;
     };
     let binding = next.binding();
-    let mut edits = vec![DocumentEdit::FollowRun { next }];
+    let mut edits = vec![DocumentEdit::FollowRun {
+        next,
+        analyses: answers,
+    }];
     let mut anchor = last_pane;
     for analysis in missing {
         let Some(viewer) = super::create_document::view_pane_viewer(analysis) else {
@@ -1579,7 +1688,7 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
 }
 
 /// Choose the run `view` reads and show it: `Some` keeps the view on that
-/// run, `None` makes it follow its plan's newest run again.
+/// run, `None` makes it follow the newest run of its plan or deck again.
 pub fn choose_run(
     state: &mut ResultsParts<'_>,
     view: ResultDocumentId,
@@ -1604,12 +1713,12 @@ pub fn choose_run(
             .iter()
             .find(|run| run.dataset_id == dataset_id && WorkingViewSource::of(run) == source)
             .map(|run| run.dataset_id)
-            .ok_or_else(|| "That run is not a run of this view's test.".to_owned())?,
-        None => newest_run_of_plan(state.results_reads(), source)
+            .ok_or_else(|| "That run is not one of this view's.".to_owned())?,
+        None => newest_run_of(state.model, source)
             .map(|run| run.dataset_id)
-            .ok_or_else(|| "The test has no retained run to follow.".to_owned())?,
+            .ok_or_else(|| "There is no run in the history for the view to follow.".to_owned())?,
     };
-    if let WorkingViewSource::Plan { .. } = source {
+    if source.is_run_again() {
         tracking.mode = if run.is_some() {
             ResultDocumentTrackingMode::Pinned
         } else {

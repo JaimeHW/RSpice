@@ -128,6 +128,7 @@ define_uuid_id!(JobId);
 define_uuid_id!(TransactionId);
 define_derivable_uuid_id!(RunId);
 define_derivable_uuid_id!(DatasetId);
+define_derivable_uuid_id!(RunDeckId);
 define_raw_uuid_id!(ResultDocumentId);
 define_derivable_uuid_id!(VerificationEvidenceId);
 define_derivable_uuid_id!(ModelSourceId);

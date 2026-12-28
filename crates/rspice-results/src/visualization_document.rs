@@ -45,7 +45,7 @@ use sha2::{Digest as _, Sha256};
 use crate::viewer_catalog::{ViewerArt, viewer_document};
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, ObjectRevision, ResultDocumentId,
-    RevisionError, SimulationPlanId,
+    RevisionError, RunDeckId, SimulationPlanId,
 };
 
 // The bounds below hold against a hostile file, not a reader: each one
@@ -2290,7 +2290,18 @@ impl ResultDocumentTracking {
         }
     }
 
-    fn validate(self) -> Result<(), VisualizationError> {
+    /// Follow the newest run of the deck the document is a view of.
+    #[must_use]
+    pub const fn latest_of_deck() -> Self {
+        Self {
+            mode: ResultDocumentTrackingMode::Latest,
+            ..Self::pinned()
+        }
+    }
+
+    /// Whether a document that is `view`, or a saved one, can keep this:
+    /// only a deck's own view follows runs that no plan names.
+    fn validate(self, view: Option<WorkingViewSource>) -> Result<(), VisualizationError> {
         if self.simulation_plan_id.is_some() != self.authored_analysis_id.is_some() {
             return Err(VisualizationError::InvalidValue {
                 field: "visualization-document.tracking",
@@ -2299,7 +2310,10 @@ impl ResultDocumentTracking {
                         .to_owned(),
             });
         }
-        if self.mode == ResultDocumentTrackingMode::Latest && self.simulation_plan_id.is_none() {
+        if self.mode == ResultDocumentTrackingMode::Latest
+            && self.simulation_plan_id.is_none()
+            && !matches!(view, Some(WorkingViewSource::Deck { .. }))
+        {
             return Err(VisualizationError::InvalidValue {
                 field: "visualization-document.tracking",
                 message: "latest tracking requires exact simulation-plan and analysis identities"

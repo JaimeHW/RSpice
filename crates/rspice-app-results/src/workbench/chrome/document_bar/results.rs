@@ -18,7 +18,8 @@ use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 
 use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
-/// The name a plan's view goes by: its plan's, or the imported run's label.
+/// The name a view goes by: its plan's, or its run's for a deck's and an
+/// imported one.
 pub fn view_title(model: &Model, source: WorkingViewSource, run: &SimulationRun) -> String {
     let WorkingViewSource::Plan { plan_id } = source else {
         return run.label.clone();
@@ -37,17 +38,6 @@ pub fn view_title(model: &Model, source: WorkingViewSource, run: &SimulationRun)
                 .map(|plan| plan.name().to_string())
         })
         .unwrap_or_else(|| "Deleted test".to_owned())
-}
-
-/// The newest retained run drawn through `source`'s view.
-fn newest_run_of(model: &Model, source: WorkingViewSource) -> Option<&SimulationRun> {
-    model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .filter(|run| WorkingViewSource::of(run) == source)
-        .max_by_key(|run| run.id)
 }
 
 /// The run the browser's view shows, in the window drawn: the run every page
@@ -263,10 +253,10 @@ pub(in crate::workbench) fn show_result_dataset(
 }
 
 /// Show the run of `dataset` through the browser's view, as picking it in
-/// the data browser does, whatever Results showed: a plan's run through the
-/// plan's view, which follows the plan's newest run when `dataset` is that
-/// run and holds on `dataset` when it is an older one; an imported run
-/// through its own.
+/// the data browser does, whatever Results showed: a run of a plan or a deck
+/// through its view, which follows the newest run when `dataset` is that run
+/// and holds on `dataset` when it is an older one; an imported run through
+/// its own.
 pub fn show_run(state: &mut ResultsParts<'_>, dataset: DatasetId) -> Result<(), String> {
     let run = state
         .model
@@ -275,15 +265,16 @@ pub fn show_run(state: &mut ResultsParts<'_>, dataset: DatasetId) -> Result<(), 
         .run_by_dataset_id(dataset)
         .ok_or("the run is no longer in the run history")?;
     let source = WorkingViewSource::of(run);
-    let newest = newest_run_of(state.model, source).map(|run| run.dataset_id) == Some(dataset);
+    let newest =
+        working_view::newest_run_of(state.model, source).map(|run| run.dataset_id) == Some(dataset);
     if !show_result_dataset(state, &dataset) {
         return Err("Results is not the workspace showing".to_owned());
     }
-    let WorkingViewSource::Plan { .. } = source else {
+    if !source.is_run_again() {
         return Ok(());
-    };
+    }
     if working_view::view_of(state.results_reads(), source).is_none() {
-        // The plan's first run shown makes its view.
+        // The first run shown makes the view.
         working_view::sync(state);
     }
     // A run still being digested has no view yet; it is shown all the same.
@@ -387,7 +378,9 @@ pub(in crate::workbench) fn save_shown_view(
                 run.name()
             )
         }
-        WorkingViewSource::Imported { .. } => run.name().to_owned(),
+        WorkingViewSource::Deck { .. } | WorkingViewSource::Imported { .. } => {
+            run.name().to_owned()
+        }
     };
     let title = free_title(reads.model, &base);
     let saved = working_view::save_as_document(state, view, &title)?;

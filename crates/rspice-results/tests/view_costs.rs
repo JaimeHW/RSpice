@@ -8,9 +8,10 @@ use std::time::Instant;
 
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::visualization_document::{
-    AxisOrientation, AxisScale, ColumnRole, CursorId, DocumentEdit, EntityRef, NewAxis, NewTrace,
-    PaneKind, ResultDocumentTracking, RunSourceAnalysis, SourceColumn, SourceDataset, SourceRow,
-    TraceColor, TypedValue, ValueType, VisualizationDocument, WorkingPane, WorkingViewSource,
+    AnalysisRepoint, AxisOrientation, AxisScale, ColumnRole, CursorId, DocumentEdit, EntityRef,
+    NewAxis, NewTrace, PaneKind, ResultDocumentTracking, RunSourceAnalysis, SourceColumn,
+    SourceDataset, SourceRow, TraceColor, TypedValue, ValueType, VisualizationDocument,
+    WorkingPane, WorkingViewSource,
 };
 use rspice_vocabulary::product::{
     AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId, SimulationPlanId,
@@ -283,7 +284,16 @@ fn a_large_view_following_its_grown_run_draws_no_signal_otherwise() {
     let generation = document.generation();
     let started = Instant::now();
     document
-        .transact(document.revision(), vec![DocumentEdit::FollowRun { next }])
+        .transact(
+            document.revision(),
+            vec![DocumentEdit::FollowRun {
+                next,
+                analyses: vec![AnalysisRepoint {
+                    previous: analysis,
+                    next: analysis,
+                }],
+            }],
+        )
         .expect("the view follows its run");
     println!(
         "following the grown run with {TRACES} traces: {:?}",
