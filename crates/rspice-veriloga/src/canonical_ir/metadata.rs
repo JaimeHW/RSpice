@@ -351,7 +351,8 @@ use smol_str::SmolStr;
 /// Version 238 stores typed integral nettype resolvers and their driver reads.
 /// Version 239 preserves local array dimensions and packed slice query bounds.
 /// Version 240 stores nominal record layouts and the typed fields of resolution drivers.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 240;
+/// Version 241 encodes bounded clocked properties and sampled signal programs.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 241;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
