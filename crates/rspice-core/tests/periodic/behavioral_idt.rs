@@ -1117,8 +1117,9 @@ fn a_loop_sets_the_mean_of_its_integral_under_two_tones() {
 }
 
 /// Sources that do not cancel where a transient starts leave no current that a
-/// winding across them has there, and an integral that runs into its limit
-/// keeps no start. Neither has an answer, and both are named.
+/// winding across them has there, an integral that runs into its limit keeps no
+/// start, and one behind diodes that conduct over a part of the orbit ends where
+/// the way there leaves it. None has an answer, and each is named.
 #[test]
 fn a_charge_without_a_start_to_keep_is_refused_under_two_tones() {
     let drive = two_tone_drive();
@@ -1133,6 +1134,15 @@ fn a_charge_without_a_start_to_keep_is_refused_under_two_tones() {
             format!(
                 "{drive}A1 a out im\n.model im int(in_offset=-0.5 gain=1000 out_lower_limit=-5 \
                  out_upper_limit=2.01 limit_range=1e-4 out_ic=2)\n"
+            ),
+            "the integral in 'A1'",
+        ),
+        (
+            format!(
+                "V1 a m SIN(0 0.3 1k)\nV2 m 0 SIN(0 0.2 {SECOND:e})\nR1 a n 60\nC1 n 0 10n\n\
+                 D1 n 0 dm\nD2 0 n dm\n.model dm d(is=1e-12)\nB1 q 0 V=V(n)\nR2 q 0 1k\n\
+                 A1 q out im\n.model im int(gain=1000 out_lower_limit=-1e6 \
+                 out_upper_limit=1e6 limit_range=1e-9 out_ic=2)\n"
             ),
             "the integral in 'A1'",
         ),

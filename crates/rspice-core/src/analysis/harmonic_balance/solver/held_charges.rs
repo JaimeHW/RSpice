@@ -350,6 +350,51 @@ fn cancelling_sums(
         .collect())
 }
 
+/// Name each charge after a balance whose unknown nothing settles, or that
+/// stores one: an unknown that can shift, alone or with others, and change
+/// nothing that any balance reads.
+fn name_unsettled(
+    charges: &mut [HeldCharge],
+    balances: &Balances,
+    storage: &Storage,
+    late: &[u8],
+    abort: &dyn AbortSignal,
+) -> Result<(), HbError> {
+    let stores = |held: &HeldCharge| {
+        let stores = held.balances.iter().map(|term| term.0);
+        stores.filter(|&row| late[row] > 0).collect::<Vec<_>>()
+    };
+    if charges.iter().all(|held| stores(held).len() < 2) {
+        return Ok(());
+    }
+    let readers = balances
+        .iter()
+        .map(|(&(row, column), coefficient)| ((column, row), coefficient.clone()))
+        .collect();
+    let shifts: BTreeSet<usize> =
+        cancelling_sums(late.len(), &readers, &vec![0; late.len()], abort)?
+            .into_iter()
+            .flat_map(|(_, sum)| sum)
+            .map(|(unknown, _)| unknown)
+            .collect();
+    let free = |row: usize| {
+        let linear = Storage::row(&storage.linear, row).map(|(column, _)| column);
+        let mut stored =
+            linear.chain(Storage::row(&storage.sampled, row).map(|(column, _)| column));
+        (
+            shifts.contains(&row),
+            stored.any(|column| shifts.contains(&column)),
+        )
+    };
+    for held in charges {
+        let named = stores(held)
+            .into_iter()
+            .max_by_key(|&row| (free(row), late[row], row == held.row));
+        held.stores = named.unwrap_or(held.stores);
+    }
+    Ok(())
+}
+
 /// The unknowns that the equations without storage settle at every instant,
 /// whatever the others are, as sources settle the nodes they drive.
 fn settled_at_once(rows: usize, balances: &Balances, storage: &Storage) -> BTreeSet<usize> {
@@ -738,6 +783,7 @@ impl HbSolver {
             independent.retain(|(_, _, constant)| *constant);
             if independent.len() <= known {
                 open.counts = counts;
+                name_unsettled(&mut open.held, &physical_balances, storage, &late, abort)?;
                 return Ok(open);
             }
             known = independent.len();

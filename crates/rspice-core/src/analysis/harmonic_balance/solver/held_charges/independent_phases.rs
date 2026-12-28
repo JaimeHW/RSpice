@@ -286,11 +286,24 @@ impl HbSolver {
             if !unsettled && self.held_charges.is_empty() {
                 break;
             }
+            let held = self.held_charges.first().map(|held| held.stores);
             if self.held_charges_fit_phases(problem, solution.spectra(), pass)? {
                 break;
             }
             let left = iterations.saturating_sub(used);
-            let next = solve(self, Some(solution.spectra()), left)?;
+            let next = match (solve(self, Some(solution.spectra()), left), held) {
+                // Devices that conduct over a part of the orbit feed the charge
+                // while the circuit settles, and no sum of balances counts that.
+                (Err(error), Some(row)) if is_singular(&error) => {
+                    return Err(Error::InvalidCircuit(format!(
+                        "nothing in the circuit settles {}, and what it ends at depends on how \
+                         the rest of the circuit settles from its start, which this analysis does \
+                         not follow. Run a transient until it repeats instead.",
+                        self.charge_name(row)
+                    )));
+                }
+                (next, _) => next?,
+            };
             used += next.iterations();
             solution = next;
         }
