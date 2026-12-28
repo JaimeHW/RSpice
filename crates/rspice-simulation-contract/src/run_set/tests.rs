@@ -1024,7 +1024,7 @@ fn an_exclusion_naming_no_point_is_refused_at_the_transaction() {
     let transaction = dispatch(
         &mut state,
         RunSetAction::ExcludePoint {
-            key: "dimension-process-value-009".to_owned(),
+            key: "dimension-process-value-sf".to_owned(),
         },
     );
 
@@ -1210,10 +1210,102 @@ fn an_empty_point_selection_is_refused_by_name() {
     assert!(refusal.orphaned_keys.is_empty());
 }
 
+/// A point switched off stays with its conditions, not with its place in the
+/// list: a value written before it, the same number spelled another way and a
+/// range that steps through it leave it off, and one list holds a number
+/// written twice as two values.
+#[test]
+fn a_point_switched_off_keeps_its_conditions_when_its_row_is_edited() {
+    let mut state = bound_default();
+    set_values(&mut state, RunSetDimensionKind::ModelSection, "TT");
+    set_values(&mut state, RunSetDimensionKind::Supply, "1");
+    set_values(&mut state, RunSetDimensionKind::Temperature, "27, 125");
+    let off = |state: &RunSetState| -> Vec<f64> {
+        let temperature = |point: &RunSetPoint<'_>| {
+            point
+                .coordinates
+                .iter()
+                .find(|(axis, _)| axis.kind() == RunSetDimensionKind::Temperature)
+                .and_then(|(_, value)| value.canonical)
+        };
+        let on: Vec<String> = resolve(state)
+            .expect("the space expands")
+            .iter()
+            .map(RunSetPoint::space_key)
+            .collect();
+        compose(state)
+            .expect("the space expands")
+            .iter()
+            .filter(|point| !on.contains(&point.space_key()))
+            .filter_map(temperature)
+            .collect()
+    };
+    let hot = compose(&state)
+        .expect("the space expands")
+        .iter()
+        .find(|point| point.label().contains("125"))
+        .map(RunSetPoint::space_key)
+        .expect("a point at 125");
+    exclude(&mut state, &hot);
+
+    for written in [
+        "-40, 27, 125",
+        "1.25e2, 27",
+        "125, 27, -40",
+        "-40:125:16.5",
+        "0:130:0.1",
+    ] {
+        set_values(&mut state, RunSetDimensionKind::Temperature, written);
+        assert!(
+            off(&state).iter().all(|value| *value == 125.0) && off(&state).len() == 1,
+            "{written}: {:?}",
+            off(&state)
+        );
+        assert!(validate(&state, 1).warnings.is_empty(), "{written}");
+    }
+
+    // The value taken out is named, and its return switches it off again.
+    set_values(&mut state, RunSetDimensionKind::Temperature, "-40, 27");
+    assert!(off(&state).is_empty());
+    assert_eq!(validate(&state, 1).warnings.len(), 1);
+    set_values(&mut state, RunSetDimensionKind::Temperature, "125, 27");
+    assert_eq!(off(&state), [125.0]);
+
+    // A number written twice is refused once, as a repeat, and its two points
+    // are two.
+    set_values(
+        &mut state,
+        RunSetDimensionKind::Temperature,
+        "27, 125, 125.0",
+    );
+    let errors: Vec<&str> = validate(&state, 1)
+        .errors
+        .iter()
+        .map(|error| error.id)
+        .collect();
+    assert_eq!(errors, ["RUNSET-VALUE-REPEAT"]);
+    let keys: std::collections::HashSet<String> = compose(&state)
+        .expect("the space expands")
+        .iter()
+        .map(RunSetPoint::space_key)
+        .collect();
+    assert_eq!(keys.len(), 3);
+
+    // Its row deleted, the point cannot return, so nothing is kept of it.
+    let id = state
+        .dimensions
+        .iter()
+        .find(|row| row.kind() == RunSetDimensionKind::Temperature)
+        .map(|row| row.id.clone())
+        .expect("the temperature row");
+    assert!(dispatch(&mut state, RunSetAction::RemoveDimension { id }).was_adopted());
+    assert!(state.composition.excluded_points.is_empty());
+}
+
 /// An orphaned selection names its points the way the point table names them.
 ///
 /// The refusal printed the keys the selection stores —
-/// `dimension-temp-value-000`, which is a value identity — on a message whose
+/// `dimension-temp-value-2.5e1`, which is a value identity — on a message whose
 /// whole purpose is to send the reader to look at particular rows. This is
 /// reachable from a project document naming values the space no longer
 /// declares, which is what a hand-edited or truncated document leaves behind.
@@ -1226,7 +1318,7 @@ fn an_orphaned_selection_names_its_points_the_way_the_table_does() {
 
     // A key composed the way a stored one is, naming a value this declaration
     // still holds and one it never did.
-    let orphan = format!("{live}+dimension-vdd-value-009");
+    let orphan = format!("{live}+dimension-vdd-value-9e0");
     let refusal = participating_point_keys(
         &AnalysisRunAt::SelectedPoints(vec![orphan.clone()]),
         &points,
@@ -1252,8 +1344,7 @@ fn an_orphaned_selection_names_its_points_the_way_the_table_does() {
         named.message
     );
     assert!(
-        !named.message.contains("dimension-vdd-value-009+")
-            && !named.message.contains("+dimension-"),
+        !named.message.contains("dimension-") && label.contains("9 V"),
         "and never to one spelled as a composed value identity: {}",
         named.message
     );

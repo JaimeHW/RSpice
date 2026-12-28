@@ -54,9 +54,27 @@ const COORDINATE_SEPARATOR: &str = " \u{b7} ";
 ///
 /// The authored text, carrying the axis's unit when the text does not already.
 fn coordinate_label(dimension: &RunSetDimension, value: &RunSetValue) -> String {
+    with_unit(dimension, &value.lexical)
+}
+
+/// `text` with the axis's unit, where it does not carry it already.
+fn with_unit(dimension: &RunSetDimension, text: &str) -> String {
     match dimension.unit() {
-        Some(unit) if !value.lexical.ends_with(unit) => format!("{} {unit}", value.lexical),
-        _ => value.lexical.clone(),
+        Some(unit) if !text.ends_with(unit) => format!("{text} {unit}"),
+        _ => text.to_owned(),
+    }
+}
+
+/// The coordinate the value identity `id` names and the place of its axis,
+/// where no axis lists the value any more: the value as it read, with the
+/// unit of its axis, or alone where the axis is gone too.
+fn gone_label(state: &RunSetState, id: &str) -> (usize, String) {
+    let Some((axis, text)) = super::read_value_id(id) else {
+        return (usize::MAX, id.to_owned());
+    };
+    match state.index_of(axis) {
+        Some(position) => (position, with_unit(&state.dimensions[position], &text)),
+        None => (usize::MAX, text),
     }
 }
 
@@ -70,14 +88,14 @@ fn names_corner_point(corner: &RunSetCorner, dimension: &RunSetDimension) -> boo
 /// The point `key` names, spelled the way the point table spells it.
 ///
 /// A point key is value identities, which is what a refusal about a point used
-/// to print: `dimension-cload-value-001+dimension-temp-value-000` names a row
+/// to print: `dimension-003-value-1e-12+dimension-001-value-1.25e2` names a row
 /// the operator is looking at under an entirely different name, and gives them
 /// nothing to act on. This is that key read back as the row's own `Point` text.
 ///
 /// Every dimension is searched, enabled or not, because the edit that dropped
 /// the point is usually the one that disabled the axis it came from, and those
-/// values are still declared. A coordinate whose value is genuinely gone keeps
-/// its identity, which is all that is left of it to say. Coordinates are
+/// values are still declared. A coordinate whose value is gone is spelled from
+/// its identity, which holds the number or the sections it read. Coordinates are
 /// ordered by declaration, like the table's, rather than by the sorted identity
 /// order the key stores them in. A corner's point is named by the corner
 /// first, as [`RunSetPoint::label`] names it.
@@ -120,7 +138,7 @@ pub fn point_key_label(state: &RunSetState, key: &str) -> String {
                 Some((position, dimension, value)) => {
                     Some((position, coordinate_label(dimension, value)))
                 }
-                None => Some((usize::MAX, (*id).to_owned())),
+                None => Some(gone_label(state, id)),
             }
         })
         .collect();
@@ -193,7 +211,7 @@ impl<'a> RunSetPoint<'a> {
     /// values of the axes it leaves to the sweep. A Monte Carlo trial's is
     /// its point's and then the trial, `<point>+trial-7`.
     ///
-    /// Identities rather than authored text, because a value that is retyped
+    /// Identities rather than authored text, because `1k` retyped as `1000`
     /// keeps its identity and an exclusion has to stay attached to the point it
     /// was placed on. Sorted rather than in declaration order, because moving a
     /// dimension reorders every point's coordinates without changing which
@@ -237,6 +255,14 @@ pub(super) fn holds_trial(state: &RunSetState, key: &str) -> bool {
         state
             .enabled_corners()
             .any(|corner| corner.sample.is_some() && corner.id == id)
+    })
+}
+
+/// Whether the point `key` names has a value of the axis `id`, or is made by
+/// the corner `id`.
+pub(super) fn key_names(key: &str, id: &str) -> bool {
+    key.split(POINT_KEY_SEPARATOR).any(|part| {
+        part == id || super::read_value_id(part).is_some_and(|(dimension, _)| dimension == id)
     })
 }
 

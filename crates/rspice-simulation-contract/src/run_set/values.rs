@@ -510,7 +510,7 @@ fn point_count(intervals: f64) -> Result<f64, String> {
 
 /// `value` to the twelve significant digits a step can carry, so `0.9` plus
 /// two steps of `0.1` is `1.1` rather than the double beside it.
-fn tidy(value: f64) -> f64 {
+pub(super) fn tidy(value: f64) -> f64 {
     format!("{value:.11e}").parse().unwrap_or(value)
 }
 

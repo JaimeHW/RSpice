@@ -3,7 +3,7 @@
 //! one step of Undo, the CSV round trip, and every point of a large set.
 
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
-use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetState};
+use rspice_simulation_contract::run_set::{RunSetDimensionKind, RunSetPoint, RunSetState};
 
 use super::axes::{
     Field, OpenCell, Place, add_corner, close_cell, delete_axes, duplicate_axis, duplicate_corner,
@@ -408,6 +408,71 @@ fn a_rows_box_and_a_points_box_change_what_runs() {
     );
     undo(&mut harness);
     assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 6);
+}
+
+/// A cleared point and an analysis's chosen point stay with their conditions
+/// while the row is edited around them. A value taken out takes the choice of
+/// an analysis that is switched off with it, and the edit says so. The cleared
+/// point is cleared again when its value returns.
+#[test]
+fn a_row_edited_around_a_point_leaves_it_cleared_and_chosen() {
+    use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    values(&mut harness, "Temperature", "27, 85, 125");
+    let row_at = |harness: &FeatureHarness<SimulateFeature>, value: &str| {
+        run_set::compose(state(harness))
+            .expect("the run set expands")
+            .iter()
+            .find(|point| point.label().starts_with(value))
+            .map(RunSetPoint::space_key)
+    };
+    let cleared = row_at(&harness, "125").expect("a point at 125");
+    let chosen = row_at(&harness, "85").expect("a point at 85");
+    switch_points(&mut harness.cx(), std::slice::from_ref(&cleared), false);
+    let plan = harness
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let id = plan.instances()[0].id();
+    plan.set_run_at(id, AnalysisRunAt::SelectedPoints(vec![chosen.clone()]))
+        .expect("it takes a point");
+    plan.set_enabled(id, false).expect("it switches off");
+    let run_at = |harness: &FeatureHarness<SimulateFeature>| {
+        let plan = harness.model.sim_setup.analysis_plan.as_ref();
+        plan.and_then(|plan| plan.instance(id))
+            .map(|instance| instance.run_at().clone())
+            .expect("the analysis")
+    };
+
+    values(&mut harness, "Temperature", "-40, 27, 85, 125");
+    assert_eq!(row_at(&harness, "125"), Some(cleared.clone()));
+    assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 3);
+    assert!(
+        state(&harness)
+            .composition
+            .excluded_points
+            .contains(&cleared)
+    );
+    assert_eq!(
+        run_at(&harness),
+        AnalysisRunAt::SelectedPoints(vec![chosen])
+    );
+
+    values(&mut harness, "Temperature", "-40, 27");
+    assert_eq!(run_at(&harness), AnalysisRunAt::AllPoints);
+    let said = harness
+        .model
+        .log_buffer
+        .entries()
+        .any(|entry| entry.message.contains("switched off") && entry.message.contains("85 °C"));
+    assert!(said, "the edit says what the analysis lost");
+
+    values(&mut harness, "Temperature", "125, 27");
+    assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 1);
 }
 
 #[test]

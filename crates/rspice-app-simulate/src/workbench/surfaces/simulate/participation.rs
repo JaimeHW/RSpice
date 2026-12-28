@@ -542,6 +542,10 @@ pub struct PendingPrune {
 /// analysis that runs nowhere, which is a disabled analysis, and no run-set
 /// edit should silently disable one.
 ///
+/// An analysis that is switched off runs nowhere already, so it refuses
+/// nothing: one that would keep no point goes back to every point, and the
+/// receipt says so.
+///
 /// Nothing here is silent. Every path either names what it dropped or refuses.
 ///
 /// This decides and does not apply. Every instance is judged before any of them
@@ -559,7 +563,7 @@ const NAMED_DROPPED_POINTS: usize = 4;
 /// spells them.
 ///
 /// The refusal names points as the table does, never by their keys
-/// (`dimension-cload-value-001` and its siblings), which name a row the
+/// (`dimension-003-value-1e-12` and its siblings), which name a row the
 /// operator can see on the page under a completely different name and leave
 /// them nothing to act on.
 fn dropped_point_names(state: &run_set::RunSetState, keys: &[String]) -> String {
@@ -636,7 +640,10 @@ pub(super) fn reconcile_selections_in(
     let declared: HashSet<String> = points.iter().map(RunSetPoint::space_key).collect();
 
     let mut prunes = Vec::new();
-    for instance in model.sim_setup.enabled_analysis_instances() {
+    let Some(plan) = model.sim_setup.analysis_plan.as_ref() else {
+        return Ok(prunes);
+    };
+    for instance in plan.instances() {
         let AnalysisRunAt::SelectedPoints(keys) = instance.run_at() else {
             continue;
         };
@@ -646,6 +653,18 @@ pub(super) fn reconcile_selections_in(
             continue;
         }
         let named = dropped_point_names(before, &dropped);
+        if kept.is_empty() && !instance.enabled() {
+            prunes.push(PendingPrune {
+                id: instance.id(),
+                receipt_line: format!(
+                    "\"{}\", which is switched off, lost every point it was scoped to ({named}) \
+                     and is set to run at all points",
+                    instance.display_name(),
+                ),
+                kept: AnalysisRunAt::AllPoints,
+            });
+            continue;
+        }
         if kept.is_empty() {
             return Err(format!(
                 "This edit removes every point \"{}\" runs at ({named}). It would leave that \

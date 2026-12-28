@@ -420,6 +420,10 @@ pub fn dispatch_for_plan(
                 for corner in &mut next.corners {
                     corner.forget_axis(id);
                 }
+                // Nor can a point with a value of the axis come back.
+                next.composition
+                    .excluded_points
+                    .retain(|key| !super::points::key_names(key, id));
             }
             None => refusal = Some(dimension_missing(id)),
         },
@@ -525,6 +529,9 @@ pub fn dispatch_for_plan(
             match next.corners.iter().position(|corner| corner.id == *id) {
                 Some(index) => {
                     next.corners.remove(index);
+                    next.composition
+                        .excluded_points
+                        .retain(|key| !super::points::key_names(key, id));
                 }
                 None => refusal = Some(corner_missing(id)),
             }

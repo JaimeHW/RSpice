@@ -1,5 +1,7 @@
 //! Persisted run-set dimensions, authored values, and composition.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 mod budgeting;
@@ -402,26 +404,75 @@ impl RunSetDimension {
     /// validation names.
     fn expand(&mut self) {
         let kind = self.kind();
+        let mut held: HashMap<String, usize> = HashMap::new();
         self.values = self
             .written
             .expand(kind)
             .unwrap_or_default()
             .into_iter()
-            .enumerate()
-            .map(|(index, (lexical, canonical))| RunSetValue {
-                id: value_id(&self.id, index),
-                sections: read_sections(&lexical, kind),
-                lexical,
-                canonical,
+            .map(|(lexical, canonical)| {
+                let sections = read_sections(&lexical, kind);
+                let mut id = value_id(&self.id, canonical, &sections);
+                let times = held.entry(id.clone()).or_default();
+                *times += 1;
+                if *times > 1 {
+                    id.push_str(&format!("{OCCURRENCE}{times}"));
+                }
+                RunSetValue {
+                    id,
+                    lexical,
+                    canonical,
+                    sections,
+                }
             })
             .collect();
     }
 }
 
-/// Deterministic value identity: `<dimension>-value-001`.
-#[must_use]
-pub fn value_id(dimension_id: &str, index: usize) -> String {
-    format!("{dimension_id}-value-{:03}", index + 1)
+/// Between an axis's identity and what tells its values apart.
+const VALUE: &str = "-value-";
+/// Before the count of a value its axis lists again, and between the sections
+/// of a value that names several: neither can be part of a number or of a
+/// section's name.
+const OCCURRENCE: char = ';';
+const SECTION: &str = ",";
+
+/// The identity of a value of the axis `dimension_id`: the number the run
+/// reads for it, or the sections it names, never its place in the list. So a
+/// point keeps its conditions when a value is written before it, `1k` and
+/// `1000` are one value, and a value taken out and written again is the one
+/// it was. A number is held to the twelve digits a range's points carry, so a
+/// value listed and the same value reached by a step are one.
+fn value_id(dimension_id: &str, canonical: Option<f64>, sections: &[String]) -> String {
+    let read = match canonical {
+        Some(number) => {
+            let number = values::tidy(number);
+            // `-0` and `0` are one value.
+            format!("{:e}", if number == 0.0 { 0.0 } else { number })
+        }
+        None => {
+            let mut names: Vec<String> = sections
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            names.join(SECTION)
+        }
+    };
+    format!("{dimension_id}{VALUE}{read}")
+}
+
+/// The axis the value identity `id` belongs to, and what the value read as,
+/// spelled as a person writes it; `None` where `id` is no value's.
+fn read_value_id(id: &str) -> Option<(&str, String)> {
+    let (dimension, read) = id.rsplit_once(VALUE)?;
+    let read = read.split(OCCURRENCE).next().unwrap_or(read);
+    let text = read.parse().map_or_else(
+        |_| read.replace(SECTION, " + "),
+        crate::options::format_si_value,
+    );
+    Some((dimension, text))
 }
 
 /// The composition rule and the points switched off.

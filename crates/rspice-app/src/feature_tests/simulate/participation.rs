@@ -3,7 +3,7 @@
 
 /// A refusal names the dropped points the way the point table names them.
 ///
-/// It used to print their keys — `dimension-cload-value-001+…` — which is
+/// It used to print their keys — `dimension-003-value-1e-12+…` — which is
 /// the studio's internal identity for a row the operator is looking at on
 /// the same page under a different name. A refusal has to name the object
 /// it is about in the spelling the reader can find.

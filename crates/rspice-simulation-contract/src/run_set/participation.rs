@@ -104,7 +104,7 @@ impl ParticipationRefusal {
     /// names it.
     ///
     /// A point key is value identities:
-    /// `dimension-cload-value-001+dimension-temp-value-000` names a row under a
+    /// `dimension-003-value-1e-12+dimension-001-value-1.25e2` names a row under a
     /// name the operator has never seen, on a message whose whole purpose is to
     /// tell them which points to go and look at. This is reachable from a
     /// project document that names undeclared values, which is what a
