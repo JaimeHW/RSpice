@@ -22,7 +22,7 @@ use crate::visualization_document::{
     NumericTolerance,
 };
 use crate::waveform::{RetainedWaveform, WaveformValues};
-use crate::waveform_walk::{Curve, WalkRule, walk};
+use crate::waveform_walk::{Curve, WalkRule, is_degrees, walk};
 use rspice_vocabulary::product::DatasetBinding;
 
 /// How the baseline and candidate series are brought onto one X axis before
@@ -836,7 +836,10 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
                 y: &baseline_values,
                 warp: baseline_warp,
             },
-            rule,
+            WalkRule {
+                degrees: is_degrees(signal.candidate.unit.as_deref()),
+                ..rule
+            },
             |row| {
                 if tally.add(row.baseline, row.candidate, tolerance) {
                     let error = row.difference();

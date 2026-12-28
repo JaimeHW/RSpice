@@ -301,6 +301,33 @@ fn comparison_rejects_signal_unit_mismatches_before_any_alignment() {
     }
 }
 
+/// Where a phase crosses 180 degrees one run can hold 179.95 and the other
+/// -179.95: a tenth of a degree apart, not a whole turn.
+#[test]
+fn a_phase_that_crosses_180_degrees_is_compared_the_short_way_round() {
+    let frequency = vec![1.0, 2.0, 3.0];
+    let mut candidate = source(1, 17, frequency.clone(), vec![170.0, -179.95, -170.0]);
+    let mut baseline = source(2, 29, frequency, vec![170.0, 179.95, -170.0]);
+    let largest = |candidate: &SimulationRun, baseline: &SimulationRun| {
+        compare(
+            candidate,
+            baseline,
+            &["V(out)"],
+            options(ComparisonAlignmentDraft::AbsoluteXAxis),
+        )
+        .unwrap()
+        .receipt
+        .signals[0]
+            .maximum_absolute_error
+    };
+    assert!(largest(&candidate, &baseline) > 359.0);
+    for run in [&mut candidate, &mut baseline] {
+        run.analyses[0].waveforms[0].unit = Some("deg".to_owned());
+    }
+    let turned = largest(&candidate, &baseline);
+    assert!((turned - 0.1).abs() < 1e-9, "{turned}");
+}
+
 #[test]
 fn comparison_keeps_each_signals_declared_unit() {
     for unit in [Some("V"), Some("mV"), Some("arbitrary"), None] {
