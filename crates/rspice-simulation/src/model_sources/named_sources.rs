@@ -21,9 +21,11 @@ pub struct PartNamedSources {
 
 /// The source each component of the frozen design names for its model or
 /// subcircuit: its `model_library`, else the library its model-bound symbol
-/// was made from, or the one it was placed from. A run reads one definition
-/// of each name, so two parts naming one name from two different sources
-/// cannot both be given theirs.
+/// was made from, or the one it was placed from. The projection holds every
+/// drawing of the project; only those the run places are read, so a part of
+/// another design decides nothing here. A run reads one definition of each
+/// name, so two parts naming one name from two different sources cannot both
+/// be given theirs.
 pub fn named_model_sources(
     libraries: &LibraryCatalog,
     projection: &rspice_design::projection::ConfigurationExecutionProjection,
@@ -32,7 +34,20 @@ pub fn named_model_sources(
     let mut cards = std::collections::BTreeSet::new();
     let mut parts = std::collections::BTreeMap::<(DefinitionKind, String), String>::new();
     let mut named_by = std::collections::BTreeMap::<(DefinitionKind, String), String>::new();
-    for (view, schematic) in projection.schematic_buffers() {
+    let placed = std::iter::once(projection.root())
+        .chain(
+            projection
+                .plan()
+                .distinct_bindings()
+                .map(|binding| binding.resolved_reference()),
+        )
+        .map(|reference| reference.key().to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    for (view, schematic) in projection
+        .schematic_buffers()
+        .iter()
+        .filter(|(view, _)| placed.contains(&view.to_ascii_lowercase()))
+    {
         for component in &schematic.document().components {
             let params = rspice_design::parameters::parse_params_string(&component.params);
             let model_bound_cell = component.library_cell.as_ref().filter(|binding| {
