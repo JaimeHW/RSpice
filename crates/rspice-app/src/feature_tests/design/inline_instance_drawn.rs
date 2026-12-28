@@ -4,6 +4,7 @@
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::inspector::inline_instance::*;
 use rspice_app_state::state::ComponentType;
+use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::console_views::InlineEditField;
 use rspice_ui_kit::panels::PropertyRowCaption;
@@ -600,6 +601,7 @@ impl Editor {
                         PropertyRowCaption::default(),
                     );
                 });
+                self.app.state.workbench.open_field.end_frame(ctx);
             },
         );
         if let Some(update) = output.platform_output.accesskit_update {
@@ -614,6 +616,15 @@ impl Editor {
                     );
                 }
             }
+        }
+    }
+
+    /// Run the command `key` names, and draw the frames it waits in while the
+    /// field being typed in lets go.
+    pub(crate) fn run(&mut self, key: CommandKey) {
+        self.app.execute_command_key(key);
+        while self.app.state.workbench.open_field.is_waited_for() {
+            self.pass(Vec::new());
         }
     }
 

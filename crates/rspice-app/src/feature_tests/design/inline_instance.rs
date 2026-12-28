@@ -27,7 +27,7 @@ fn switching_fields_in_either_render_order_commits_each_edit_once() {
             editor.app.state.model.schematic.document().components[0].value,
             "12"
         );
-        editor.app.execute_command_key(ids::UNDO);
+        editor.run(ids::UNDO);
         if order[1].0 == "Value" {
             assert_eq!(
                 editor.app.state.model.schematic.document().components[0].name,
@@ -47,15 +47,15 @@ fn switching_fields_in_either_render_order_commits_each_edit_once() {
                 "12"
             );
         }
-        editor.app.execute_command_key(ids::UNDO);
+        editor.run(ids::UNDO);
         assert_eq!(
             editor.app.state.model.schematic.document().components[0],
             before
         );
         assert!(!editor.app.state.model.schematic.can_undo());
         assert!(editor.app.state.model.project_undo_sequence().is_none());
-        editor.app.execute_command_key(ids::REDO);
-        editor.app.execute_command_key(ids::REDO);
+        editor.run(ids::REDO);
+        editor.run(ids::REDO);
         assert_eq!(
             editor.app.state.model.schematic.document().components[0].name,
             "V9"
@@ -71,13 +71,9 @@ fn switching_fields_in_either_render_order_commits_each_edit_once() {
 fn workspace_and_run_commands_resolve_the_pending_field_first() {
     let mut editor = Editor::new();
     editor.edit("Instance", "invalid name");
-    editor
-        .app
-        .execute_command_key(ShellCommand::OpenWorkspace(Workspace::Simulate).key());
+    editor.run(ShellCommand::OpenWorkspace(Workspace::Simulate).key());
     assert_eq!(editor.app.state.workbench.workspace, Workspace::Design);
-    editor.app.execute_command_key(
-        rspice_app_workbench::workbench::framework::command_registry::ids::RUN_SIMULATION,
-    );
+    editor.run(rspice_app_workbench::workbench::framework::command_registry::ids::RUN_SIMULATION);
     assert!(!editor.app.state.runs.preflight.take_run_and_queue_request());
     assert_eq!(
         editor.app.state.model.schematic.document().components[0].name,
@@ -85,15 +81,13 @@ fn workspace_and_run_commands_resolve_the_pending_field_first() {
     );
     assert!(editor.app.state.workbench.inline_edit.session().is_some());
     editor.replace("V9");
-    editor
-        .app
-        .execute_command_key(ShellCommand::OpenWorkspace(Workspace::Simulate).key());
+    editor.run(ShellCommand::OpenWorkspace(Workspace::Simulate).key());
     assert_eq!(editor.app.state.workbench.workspace, Workspace::Simulate);
     assert_eq!(
         editor.app.state.model.schematic.document().components[0].name,
         "V9"
     );
-    assert!(editor.app.state.workbench.inline_edit.session().is_none());
+    assert!(editor.app.state.workbench.inline_edit.refused().is_empty());
 }
 
 #[test]
@@ -156,7 +150,7 @@ fn opening_another_document_commits_to_the_original_component_and_preserves_refu
                     .name,
                 "V9"
             );
-            editor.app.execute_command_key(ids::UNDO);
+            editor.run(ids::UNDO);
             assert_eq!(
                 editor
                     .app
@@ -262,7 +256,7 @@ fn rendered_instance_name_is_a_draft_until_one_reference_transaction_commits() {
             .source_expression,
         "I(V9)"
     );
-    editor.app.execute_command_key(ids::UNDO);
+    editor.run(ids::UNDO);
     assert_eq!(
         editor.app.state.model.schematic.document().components[0].name,
         "V1"
@@ -282,7 +276,7 @@ fn rendered_instance_name_is_a_draft_until_one_reference_transaction_commits() {
     );
     assert!(editor.app.state.model.project_undo_sequence().is_none());
     assert!(!editor.app.state.model.schematic.can_undo());
-    editor.app.execute_command_key(ids::REDO);
+    editor.run(ids::REDO);
     assert_eq!(
         editor.app.state.model.schematic.document().components[0].name,
         "V9"
