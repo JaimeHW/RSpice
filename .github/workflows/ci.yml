@@ -1174,7 +1174,8 @@ jobs:
           --out-dir crates/rspice-app/web/pkg
           target/wasm32-unknown-unknown/web-release/rspice-app.wasm
       # rspice.app's static host refuses any file over 25 MiB, and the deploy
-      # ships each module gzip -9 compressed: the cap is that limit, not a budget.
+      # compresses each module with the same script: the cap is that limit, not a
+      # budget.
       - name: Report browser UI image size
         if: ${{ !cancelled() && steps.ui-js.outcome == 'success' }}
         run: >-

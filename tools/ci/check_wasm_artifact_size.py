@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import argparse
-import gzip
 from pathlib import Path
+
+from pack_wasm import pack
 
 
 def positive_bytes(value: str) -> int:
@@ -29,7 +30,7 @@ def main() -> int:
         parser.error(f"cannot read {args.artifact}: {error}")
     if not payload.startswith(b"\x00asm\x01\x00\x00\x00"):
         parser.error(f"{args.artifact} is not a WebAssembly version 1 module")
-    compressed = gzip.compress(payload, compresslevel=9, mtime=0)
+    compressed = pack(payload)
     raw_bytes = len(payload)
     gzip_bytes = len(compressed)
     print(

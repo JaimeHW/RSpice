@@ -61,9 +61,10 @@ Set `RSPICE_BSIM4_VA` to a separately supplied model to exercise them.
 An absent model leaves those comparisons unverified.
 
 Each production browser image (UI, simulation worker and import worker) must
-fit **25 MiB after gzip -9**. Chromium checks the staged production build,
-worker readiness and immutable paths before the instrumented workbench
-exercises drawing-sheet edits, accessibility, cancellation and recovery.
+fit **25 MiB** as `tools/ci/pack_wasm.py` compresses it. Chromium checks the
+staged production build, worker readiness and immutable paths before the
+instrumented workbench exercises drawing-sheet edits, accessibility,
+cancellation and recovery.
 Firefox runs Rust browser bindings and worker suites, including parser and
 solver smoke cases. Node covers structured-clone transport.
 

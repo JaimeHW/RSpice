@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
-import gzip
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from pack_wasm import pack
 
 
 SCRIPT = Path(__file__).with_name("check_wasm_artifact_size.py")
@@ -42,7 +43,7 @@ class ArtifactSizeTests(unittest.TestCase):
     def test_explicit_budgets_accept_the_boundary_and_reject_excess(self) -> None:
         for flag, size in (
             ("--max-raw", len(EMPTY_MODULE)),
-            ("--max-gzip", len(gzip.compress(EMPTY_MODULE, compresslevel=9, mtime=0))),
+            ("--max-gzip", len(pack(EMPTY_MODULE))),
         ):
             with self.subTest(flag=flag):
                 self.assertEqual(self.run_report(EMPTY_MODULE, flag, str(size)).returncode, 0)
