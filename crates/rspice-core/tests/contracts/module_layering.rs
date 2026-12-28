@@ -87,7 +87,6 @@ const LAYERS: &[(&str, u32)] = &[
     ("constants", 0),
     ("time_compat", 0),
     ("resource", 0),
-    ("abort_signal", 0),
     // Where an analysis writes its accepted points. The sink trait and its row types name
     // nothing in the crate: every analysis writes through it, and a store crate implements it.
     ("result_sink", 0),
@@ -151,18 +150,21 @@ const LAYERS: &[(&str, u32)] = &[
     // The feature flags a crate of the family states for the crates above it
     // to compare. It names nothing in the crate; the crate root invokes it.
     ("family_features", 0),
+    // Live sample hooks borrow transient observations and carry event-word
+    // coding. The file readers and numerical routines poll these hooks.
+    ("abort_signal", 1),
     // What a Monte Carlo trial drew, recorded where it was drawn. Its
     // recorder rides in the log scope as an opaque value that this module
     // alone sets and downcasts, as `notice`'s collector does, so it sits
     // above `log_scope`; the builder, the sweeps and the Monte Carlo driver
     // read down into it.
-    ("statistical_draws", 1),
+    ("statistical_draws", 2),
     // SPICE RAW waveform files, read and written. A leaf by construction:
     // `raw_export` names nothing in the crate at all and the reader needs only
     // `resource` for its read limits, so a format module never has to move
-    // when a result type changes. It shares rank 1 with `numerics` because
+    // when a result type changes. It shares rank 2 with `numerics` because
     // neither references the other.
-    ("io", 1),
+    ("io", 2),
     // Numerics shared by every analysis: how a derivative is discretized, how
     // large a step may be, where a step may not land, and whether the step
     // taken was accurate enough to keep. Below the circuit store, the device
@@ -172,24 +174,24 @@ const LAYERS: &[(&str, u32)] = &[
     // solves against an assembled matrix, so it sits above the layer that
     // defines one, and the rename would have cost five crates a path for no
     // gain.
-    ("numerics", 1),
+    ("numerics", 2),
     // Typed per-analysis scalars. Data, like the `signal_unit` vocabulary
     // whose units and wire spelling they carry: the analysis results that
     // determine one, the control host that prints one and the result document
     // that publishes one all read down into it instead of the control host
     // reaching up into `execution`.
-    ("result_scalar", 1),
+    ("result_scalar", 2),
     // The typed refusal of a well-formed construct this build does not
     // execute. It names only `identity` and `source_location`, and any layer
     // from `config` up may raise one, so it sits below them all rather than in
     // `analysis` beside the taxonomy that carries it; `analysis::error`
-    // re-exports it. It shares rank 1 with `io` and `numerics` because none
+    // re-exports it. It shares rank 2 with `io` and `numerics` because none
     // references another.
-    ("capability", 1),
+    ("capability", 2),
     // Which code ran a result. The circuit build records what it built and
     // the result document carries it; it reads only `log_scope`, whose scope
     // carries its recorder as an opaque value, as `notice` does.
-    ("backends", 1),
+    ("backends", 2),
     // What a run raised and went on to complete with: the parameters the
     // device models clamp, the convergence aids that solved, the timestep
     // floor the transient stepper was held at. The device models record into
@@ -197,45 +199,45 @@ const LAYERS: &[(&str, u32)] = &[
     // its convergence notice carries rather than reaching up into `analysis`
     // for it; `analysis::error` re-exports the aid for the failure that names
     // it. It reads `log_scope` and `numerics`.
-    ("notice", 2),
+    ("notice", 3),
     // Simulation configuration. Below the solver, the device models and the
     // circuit store, all of which read a tolerance or a dialect flag and used
     // to reach up into `engine` to do it.
-    ("config", 3),
-    ("solver", 4),
+    ("config", 4),
+    ("solver", 5),
     // Expression evaluation. Two deliberate subsystems: the bytecode VM here
     // and the complex-valued `.PARAM` evaluator inside `netlist`, mirroring
     // ngspice's inpptree/numparam split.
-    ("expr", 5),
+    ("expr", 6),
     // Deck text to AST. Phase 7 moves its circuit transforms (flattener,
     // add_resistors, remove_unused, topology) up into `elab`, leaving parsing.
-    ("netlist", 6),
+    ("netlist", 7),
     // Shared interface between the control-session state machine and its
     // electrical host. It names ParamContext, so it sits immediately above
     // netlist and below both participants.
-    ("control_protocol", 7),
+    ("control_protocol", 8),
     // `.lib` model-library and Verilog-A pack discovery. Above `netlist`
     // because resolving a library produces deck content.
-    ("library", 7),
+    ("library", 8),
     // Device model evaluation, including the Verilog-A device integration.
-    ("device", 8),
+    ("device", 9),
     // The XSPICE code-model subsystem: a device extension with its own event
     // queue, so it sits just above `device`.
-    ("xspice", 9),
+    ("xspice", 10),
     // Struct-of-arrays circuit storage and stamping. Phase 8 consolidates the
     // four stamping surfaces into `circuit::assembly`.
-    ("circuit", 10),
+    ("circuit", 11),
     // Analysis algorithms and result types. Phase 6 merges the `engine::X` /
     // `analysis::X` twins into one module per analysis.
-    ("analysis", 11),
+    ("analysis", 12),
     // The facade: configuration resolution, dispatch, health, abort plumbing.
     // Phase 3 moves `SimulationConfig` and friends out to their own low rank;
     // Phase 7 moves `engine::builder` out to `elab`.
-    ("engine", 12),
+    ("engine", 13),
     // Target-neutral deck planning and execution orchestration. It consumes
     // parsed netlists and, as the shared executor is completed, the engine
     // facade; neither lower layer may depend on frontend run coordinates.
-    ("execution", 13),
+    ("execution", 14),
 ];
 
 /// Upward dependencies the tree has today.
@@ -278,15 +280,7 @@ const LAYERS: &[(&str, u32)] = &[
 ///   `circuit`: its `From<CircuitError>` impl moves into `circuit`, and the
 ///   `s_param::PortError` its `RfPort` variant carries, the one analysis type
 ///   it names, moves down with it.
-/// - `abort_signal -> transient_observation`. A tie, not an inversion:
-///   `TransientSample`, the view of one accepted sample a transient hook is
-///   handed, borrows the run's current- and voltage-impulse traces, which is
-///   what `transient_observation` sits below the hooks to hold. Both are
-///   rank-0 leaves, and `io` and `numerics`, at rank 1, read `abort_signal`,
-///   so the order cannot be stated without lifting `abort_signal` to rank 1
-///   and every rank from `io` up by one. That renumbering retires it.
 const ALLOWED_VIOLATIONS: &[(&str, &str)] = &[
-    ("abort_signal", "transient_observation"),
     ("analysis", "engine"),
     ("circuit", "analysis"),
     ("circuit", "engine"),
