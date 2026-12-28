@@ -446,6 +446,8 @@ pub enum CampaignOutcome {
         completed: u32,
         failed: u32,
         skipped: u32,
+        /// The completed tests that do not meet their specifications.
+        unmet: Vec<super::UnmetTest>,
         elapsed_seconds: f64,
         log_id: u64,
     },
@@ -939,6 +941,48 @@ impl RunWatch {
     }
 }
 
+/// The test of the run `run_sequence`, where the run does not meet its
+/// specifications.
+fn unmet_test(model: &Model, run_sequence: u64) -> Option<super::UnmetTest> {
+    let run = model.simulation.retained.run_by_sequence(run_sequence)?;
+    run.unmet_specifications()?;
+    let test = run
+        .prepared_receipt()
+        .and_then(|receipt| receipt.simulation_plan_id())
+        .and_then(|plan| model.sim_setup.plan_name(plan))
+        .map_or_else(|| format!("Run {run_sequence}"), ToString::to_string);
+    Some(super::UnmetTest { test, run_sequence })
+}
+
+/// `Bias and Sweep do not meet their specifications.`, three tests at most
+/// by name; `None` where every test meets them.
+fn unmet_tests_sentence(unmet: &[super::UnmetTest]) -> Option<String> {
+    let verb = match unmet {
+        [] => return None,
+        [_] => "does not meet its specifications.",
+        _ => "do not meet their specifications.",
+    };
+    Some(format!("{} {verb}", unmet_test_names(unmet)))
+}
+
+/// The names of `unmet`, three at most: `Bias, Sweep and 4 more`.
+#[must_use]
+pub fn unmet_test_names(unmet: &[super::UnmetTest]) -> String {
+    let named = |tests: &[super::UnmetTest]| {
+        tests
+            .iter()
+            .map(|test| test.test.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match unmet {
+        [] => String::new(),
+        [only] => only.test.clone(),
+        [first @ .., last] if first.len() < 3 => format!("{} and {}", named(first), last.test),
+        _ => format!("{} and {} more", named(&unmet[..2]), unmet.len() - 2),
+    }
+}
+
 pub(super) fn activate_campaign_plan(
     model: &mut Model,
     plan_id: crate::product::SimulationPlanId,
@@ -1330,6 +1374,7 @@ impl SimulationController {
             completed_count: 0,
             failed_count: 0,
             skipped_count: 0,
+            unmet: Vec::new(),
             cancelled: false,
             pending: members,
             started: crate::time_compat::Instant::now(),
@@ -1390,7 +1435,14 @@ impl SimulationController {
                 let (outcome, severity) = if campaign.cancelled {
                     ("stopped", LogSeverity::Warning)
                 } else if failed == 0 && skipped == 0 {
-                    ("finished", LogSeverity::Info)
+                    (
+                        "finished",
+                        if campaign.unmet.is_empty() {
+                            LogSeverity::Info
+                        } else {
+                            LogSeverity::Error
+                        },
+                    )
                 } else {
                     ("finished with errors", LogSeverity::Error)
                 };
@@ -1402,11 +1454,14 @@ impl SimulationController {
                 } else {
                     format!(", {skipped} skipped")
                 };
+                let unmet_words = unmet_tests_sentence(&campaign.unmet)
+                    .map(|sentence| format!(". {sentence}"))
+                    .unwrap_or_default();
                 let summary = state.model_mut().record(
                     severity,
                     crate::diagnostics::LogSource::Run,
                     format!(
-                        "Enabled tests {outcome}: {completed} completed, {failed} failed{skipped_words}"
+                        "Enabled tests {outcome}: {completed} completed, {failed} failed{skipped_words}{unmet_words}"
                     ),
                 );
                 state.model_mut().simulation.execution.status = format!("Enabled tests {outcome}");
@@ -1419,6 +1474,7 @@ impl SimulationController {
                             completed,
                             failed,
                             skipped,
+                            unmet: campaign.unmet,
                             elapsed_seconds: campaign.started.elapsed().as_secs_f64(),
                             log_id: summary,
                         });
@@ -1564,13 +1620,20 @@ impl SimulationController {
             });
     }
 
-    pub(super) fn complete_campaign_member(&mut self, state: &mut impl RunHost, succeeded: bool) {
+    pub(super) fn complete_campaign_member(
+        &mut self,
+        state: &mut impl RunHost,
+        succeeded: bool,
+        run: Option<u64>,
+    ) {
         let Some(campaign) = self.active_campaign.as_mut() else {
             return;
         };
         campaign.completed_count = campaign.completed_count.saturating_add(1);
         if !succeeded {
             campaign.failed_count = campaign.failed_count.saturating_add(1);
+        } else if let Some(unmet) = run.and_then(|run| unmet_test(state.model(), run)) {
+            campaign.unmet.push(unmet);
         }
         if let Err(error) = self.dispatch_next_campaign_member(state) {
             state.model_mut().record(

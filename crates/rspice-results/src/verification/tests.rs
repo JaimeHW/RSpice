@@ -30,7 +30,7 @@ use crate::specification::{
     SpecificationComparison, SpecificationDefinition, SpecificationPolicy,
 };
 use crate::specification_verdict::{
-    SpecificationVerdict, SpecificationVerdictStatus, acceptance_is_blocked,
+    SpecificationVerdict, SpecificationVerdictStatus, blocking_specifications,
 };
 use crate::waveform::RetainedWaveform;
 
@@ -374,7 +374,8 @@ fn assert_rows_agree(
         };
         assert_eq!(judged_as, verdict.status(), "{}", row.name);
     }
-    let blocked = acceptance_is_blocked(specifications, policy, &verdicts, &run.analyses, &[]);
+    let blocked =
+        blocking_specifications(specifications, policy, &verdicts, &run.analyses, &[]) > 0;
     let acceptance = sheet
         .summary
         .acceptance

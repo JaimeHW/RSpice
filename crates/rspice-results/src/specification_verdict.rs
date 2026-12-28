@@ -303,7 +303,7 @@ impl PreparedSpecification {
     /// in retained order, judged as the yield gate counts it.
     ///
     /// The same candidates and the same passing rule as
-    /// [`acceptance_is_blocked`], so a yield stated from these cannot differ
+    /// [`blocking_specifications`], so a yield stated from these cannot differ
     /// from the population the sign-off divides: a trial that did not converge
     /// is a failing trial with no value, a guard band narrows what passes, the
     /// value is in the requirement's unit, and a trial outside the
@@ -763,19 +763,21 @@ pub(crate) fn joined_draws(members: &[Option<&FamilyMemberId>]) -> Vec<Vec<usize
     draws
 }
 
-pub fn acceptance_is_blocked<'a, W: AsRef<RetainedWaveform> + 'a>(
+/// How many of `specifications` keep their run from being accepted.
+pub(crate) fn blocking_specifications<'a, W: AsRef<RetainedWaveform> + 'a>(
     specifications: &[PreparedSpecification],
     policy: &SpecificationPolicy,
     verdicts: &[SpecificationVerdict],
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>> + Clone,
     unrun: &[UnrunSolve<'_>],
-) -> bool {
+) -> usize {
     specifications
         .iter()
         .zip(verdicts)
-        .any(|(specification, verdict)| {
+        .filter(|(specification, verdict)| {
             blocks_acceptance(specification, policy, verdict, analyses.clone(), unrun)
         })
+        .count()
 }
 
 /// Whether one requirement's verdict keeps the run from being accepted.

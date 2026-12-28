@@ -252,7 +252,7 @@ fn stopped_enabled_tests_report_nothing_to_the_shell() {
         .expect("the enabled tests run");
     campaign.pending.clear();
     campaign.cancelled = true;
-    controller.complete_campaign_member(&mut state, false);
+    controller.complete_campaign_member(&mut state, false, None);
 
     assert!(
         state
@@ -265,4 +265,161 @@ fn stopped_enabled_tests_report_nothing_to_the_shell() {
     assert!(state.runs.run_watch.take_campaign_outcomes().is_empty());
 
     controller.abort();
+}
+
+/// A limit on what the divider's middle node reads, at least `least` volts.
+fn limit_the_output(state: &mut RunTestHost, least: Option<f64>) {
+    use rspice_results::specification::{SpecEntry, SpecificationDefinition};
+
+    let plan = state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the open test")
+        .id();
+    let content = &mut state.model.workspace.content;
+    let output = match content
+        .plan_data(plan)
+        .and_then(|payload| payload.saved_outputs.first())
+    {
+        Some(output) => output.id,
+        None => {
+            let output = rspice_simulation_contract::saved_output::SavedOutput::new(
+                "vout",
+                "max(V(out))",
+                crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("a well-formed output");
+            let id = output.id;
+            content
+                .add_saved_output(plan, output)
+                .expect("the store takes the output");
+            id
+        }
+    };
+    let payload = content.ensure_active_plan_data(plan);
+    payload.specs.clear();
+    payload.specification_definitions.clear();
+    if let Some(least) = least {
+        let mut definition = SpecificationDefinition::new_from_projection(&SpecEntry {
+            measurement: "vout".to_owned(),
+            expression: String::new(),
+            min: Some(least),
+            max: None,
+            unit: "V".to_owned(),
+            scope: Default::default(),
+        });
+        definition.output = Some(output);
+        payload.specs.push(definition.projected_entry());
+        payload.specification_definitions.push(definition);
+    }
+}
+
+/// The divider reads 0.9 V. Of three tests that all simulate, one asks for
+/// 1 V, one for 0.5 V and one for nothing: the tests' end names the first and
+/// its run, and nothing calls it a pass.
+#[test]
+fn the_tests_end_names_a_test_that_does_not_meet_its_specifications() {
+    use crate::simulation::controller::test_execution::{MockExportWorkflowIo, pvt};
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut state = pvt::divider();
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let (analysis, _) = plan
+        .insert(AnalysisKind::OperatingPoint)
+        .expect("an operating point");
+    plan.edit(analysis, |draft| {
+        *draft = AnalysisDraft::for_kind(AnalysisKind::OperatingPoint);
+    })
+    .expect("its settings");
+    let strict = plan.id();
+    limit_the_output(&mut state, Some(1.0));
+    let strict_name = state.model.sim_setup.active_plan_name().to_string();
+    let loose = state
+        .model
+        .duplicate_test(strict, "Loose")
+        .expect("the test duplicates and opens");
+    limit_the_output(&mut state, Some(0.5));
+    let plain = state
+        .model
+        .duplicate_test(strict, "Plain")
+        .expect("the test duplicates and opens");
+    limit_the_output(&mut state, None);
+    state.sync_active_schematic_to_workspace();
+
+    let mut controller = SimulationController::new();
+    let started = controller
+        .prepare_and_start_tests(&mut state, &[strict, loose, plain])
+        .expect("the tests start");
+    assert_eq!((started.started, started.skipped.len()), (3, 0));
+    let export_io = MockExportWorkflowIo::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    while controller.has_active_batch() || controller.active_campaign.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        controller.update(&mut state, &export_io);
+    }
+
+    let outcomes = state.runs.run_watch.take_campaign_outcomes();
+    let [
+        CampaignOutcome::Finished {
+            completed,
+            failed,
+            skipped,
+            unmet,
+            log_id,
+            ..
+        },
+    ] = outcomes.as_slice()
+    else {
+        panic!("one end of the tests: {outcomes:?}");
+    };
+    assert_eq!((*completed, *failed, *skipped), (3, 0, 0));
+    let of_strict = state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| {
+            run.prepared_receipt()
+                .and_then(|receipt| receipt.simulation_plan_id())
+                == Some(strict)
+        })
+        .expect("the strict test's run");
+    assert_eq!(
+        *unmet,
+        [crate::simulation::controller::UnmetTest {
+            test: strict_name.clone(),
+            run_sequence: of_strict.id,
+        }]
+    );
+    assert_eq!(
+        of_strict
+            .specification_verdicts()
+            .expect("the run is judged")[0]
+            .status(),
+        rspice_results::specification_verdict::SpecificationVerdictStatus::BoundFailure
+    );
+    let words = of_strict.unmet_specifications().expect("it is not met");
+    assert_eq!(words.said_of_run(), "does not meet its specification");
+    let line = state
+        .model
+        .log_buffer
+        .entries()
+        .find(|entry| entry.id == *log_id)
+        .expect("the Console sums the tests up");
+    assert_eq!(line.severity, crate::diagnostics::LogSeverity::Error);
+    assert_eq!(
+        line.message,
+        format!(
+            "Enabled tests finished: 3 completed, 0 failed. {strict_name} does not meet its \
+             specifications."
+        )
+    );
 }

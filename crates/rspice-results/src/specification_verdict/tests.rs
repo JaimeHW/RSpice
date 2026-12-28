@@ -34,6 +34,17 @@ fn typed_result(
         )
 }
 
+/// Whether any of `specifications` keeps its run from being accepted.
+fn acceptance_is_blocked<'a>(
+    specifications: &[PreparedSpecification],
+    policy: &SpecificationPolicy,
+    verdicts: &[SpecificationVerdict],
+    analyses: impl IntoIterator<Item = &'a AnalysisResult> + Clone,
+    unrun: &[UnrunSolve<'_>],
+) -> bool {
+    blocking_specifications(specifications, policy, verdicts, analyses, unrun) > 0
+}
+
 #[test]
 fn governed_source_binding_and_guard_band_control_the_verdict() {
     let producing_analysis = AnalysisInstanceId::new();

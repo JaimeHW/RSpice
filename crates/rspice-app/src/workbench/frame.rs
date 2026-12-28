@@ -1032,6 +1032,7 @@ fn campaign_notice(
             completed,
             failed,
             skipped,
+            unmet: _,
             elapsed_seconds,
             log_id,
         } => RunNotice {
@@ -2264,6 +2265,7 @@ mod tests {
                 completed: 1,
                 failed: 1,
                 skipped: 0,
+                unmet: Vec::new(),
                 elapsed_seconds: 42.5,
                 log_id: summary,
             });
@@ -2299,6 +2301,7 @@ mod tests {
                 completed: 2,
                 failed: 0,
                 skipped: 0,
+                unmet: Vec::new(),
                 elapsed_seconds: 40.0,
                 log_id: summary,
             });
@@ -2321,6 +2324,7 @@ mod tests {
                 completed: 2,
                 failed: 0,
                 skipped: 1,
+                unmet: Vec::new(),
                 elapsed_seconds: 40.0,
                 log_id: summary,
             });

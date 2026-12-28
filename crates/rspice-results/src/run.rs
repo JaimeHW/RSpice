@@ -21,6 +21,37 @@ use rspice_vocabulary::product::{
 };
 use rspice_vocabulary::run_log::RunLog;
 
+/// How many of the specifications a run was judged by it does not meet: a
+/// failed or an unmeasured one that is neither waived nor only advice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnmetSpecifications {
+    pub unmet: usize,
+    pub of: usize,
+}
+
+impl UnmetSpecifications {
+    /// What is said of the run: `does not meet 1 of its 3 specifications`.
+    #[must_use]
+    pub fn said_of_run(self) -> String {
+        match (self.unmet, self.of) {
+            (1, 1) => "does not meet its specification".to_owned(),
+            (unmet, of) if unmet == of => {
+                format!("does not meet any of its {of} specifications")
+            }
+            (unmet, of) => format!("does not meet {unmet} of its {of} specifications"),
+        }
+    }
+
+    /// The count alone: `1 of 3 specifications not met`.
+    #[must_use]
+    pub fn count_words(self) -> String {
+        match (self.unmet, self.of) {
+            (1, 1) => "specification not met".to_owned(),
+            (unmet, of) => format!("{unmet} of {of} specifications not met"),
+        }
+    }
+}
+
 /// Immutable membership of one run in a run of the enabled tests: which run
 /// of tests it belongs to, and its place among them.
 ///
@@ -248,6 +279,9 @@ pub struct SimulationRun<A = AnalysisResult> {
     /// frozen specifications, or for a run that has not reached a terminal
     /// lifecycle yet.
     specification_verdicts: Option<Vec<SpecificationVerdict>>,
+    /// How many of its specifications keep it from being accepted, counted
+    /// with the verdicts.
+    blocking_specifications: usize,
     /// Its place in a run of the enabled tests, when it was one of them.
     campaign_membership: Option<SimulationCampaignMembership>,
     /// What the run said about itself and what the engines it drove said,
@@ -409,6 +443,7 @@ impl<A> SimulationRun<A> {
             elapsed_time,
             success,
             specification_verdicts,
+            blocking_specifications,
             campaign_membership,
             log,
             note,
@@ -433,6 +468,7 @@ impl<A> SimulationRun<A> {
             elapsed_time,
             success,
             specification_verdicts,
+            blocking_specifications,
             campaign_membership,
             log,
             note,
@@ -469,6 +505,7 @@ impl<A> SimulationRun<A> {
             elapsed_time: 0.0,
             success: true,
             specification_verdicts: None,
+            blocking_specifications: 0,
             campaign_membership: None,
             log: RunLog::default(),
             note: String::new(),
@@ -516,6 +553,7 @@ impl<A> SimulationRun<A> {
             elapsed_time: 0.0,
             success: true,
             specification_verdicts: None,
+            blocking_specifications: 0,
             campaign_membership: None,
             log: RunLog::default(),
             note: String::new(),
@@ -619,6 +657,7 @@ impl<A> SimulationRun<A> {
         }
         self.lifecycle = SimulationRunLifecycle::Running;
         self.specification_verdicts = None;
+        self.blocking_specifications = 0;
         Ok(())
     }
 
@@ -737,7 +776,7 @@ impl<A> SimulationRun<A> {
         }
         let elapsed = elapsed()?.as_secs_f64();
         self.transition_lifecycle(terminal)?;
-        self.specification_verdicts = verdicts;
+        self.keep_verdicts(verdicts);
         self.elapsed_time = elapsed;
         Ok(())
     }
@@ -846,23 +885,52 @@ impl<A> SimulationRun<A> {
     /// Whether the exact governed policy sealed with this run prevents the
     /// retained result from being accepted as satisfying its requirements.
     #[must_use]
-    pub fn specification_acceptance_is_blocked<W: AsRef<RetainedWaveform>>(&self) -> bool
-    where
-        A: AsRef<AnalysisResult<W>>,
-    {
+    pub fn specification_acceptance_is_blocked(&self) -> bool {
         let Some(receipt) = self.prepared_receipt() else {
             return false;
         };
-        let Some(verdicts) = self.specification_verdicts() else {
+        if self.specification_verdicts.is_none() {
             return !receipt.specifications().is_empty();
+        }
+        self.blocking_specifications > 0
+    }
+
+    /// The specifications this run does not meet, where it ran to its end and
+    /// there are any. A run that was stopped is not held to what it had no
+    /// time to measure.
+    #[must_use]
+    pub fn unmet_specifications(&self) -> Option<UnmetSpecifications> {
+        let ran = matches!(
+            self.lifecycle,
+            SimulationRunLifecycle::Completed | SimulationRunLifecycle::Failed
+        );
+        let verdicts = self.specification_verdicts().filter(|_| ran)?;
+        (self.blocking_specifications > 0).then_some(UnmetSpecifications {
+            unmet: self.blocking_specifications,
+            of: verdicts.len(),
+        })
+    }
+
+    /// Keep `verdicts` with how many of them keep the run from being accepted.
+    fn keep_verdicts<W: AsRef<RetainedWaveform>>(
+        &mut self,
+        verdicts: Option<Vec<SpecificationVerdict>>,
+    ) where
+        A: AsRef<AnalysisResult<W>>,
+    {
+        self.blocking_specifications = match (self.prepared_receipt(), &verdicts) {
+            (Some(receipt), Some(verdicts)) => {
+                crate::specification_verdict::blocking_specifications(
+                    receipt.specifications(),
+                    receipt.specification_policy().policy(),
+                    verdicts,
+                    self.analyses.iter().map(AsRef::as_ref),
+                    &self.unrun_solves(),
+                )
+            }
+            _ => 0,
         };
-        crate::specification_verdict::acceptance_is_blocked(
-            receipt.specifications(),
-            receipt.specification_policy().policy(),
-            verdicts,
-            self.analyses.iter().map(AsRef::as_ref),
-            &self.unrun_solves(),
-        )
+        self.specification_verdicts = verdicts;
     }
 
     /// Restore terminal judgments and prove them against the frozen receipt
@@ -881,7 +949,7 @@ impl<A> SimulationRun<A> {
                     self.id
                 ));
             }
-            self.specification_verdicts = None;
+            self.keep_verdicts(None);
             return Ok(());
         }
         let Some(receipt) = self.prepared_receipt() else {
@@ -891,13 +959,13 @@ impl<A> SimulationRun<A> {
                     self.id
                 ));
             }
-            self.specification_verdicts = None;
+            self.keep_verdicts(None);
             return Ok(());
         };
         if verdicts.is_none() && receipt.specifications().is_empty() {
             // Prepared histories written before frozen specifications existed
             // carry no requirement rows and make no reconstructed claim.
-            self.specification_verdicts = None;
+            self.keep_verdicts(None);
             return Ok(());
         }
         let expected = self.judge_specifications(receipt);
@@ -913,7 +981,7 @@ impl<A> SimulationRun<A> {
                 self.id
             ));
         }
-        self.specification_verdicts = Some(verdicts);
+        self.keep_verdicts(Some(verdicts));
         Ok(())
     }
 
@@ -940,7 +1008,8 @@ impl<A> SimulationRun<A> {
                 self.id
             )
         })?;
-        self.specification_verdicts = Some(self.judge_specifications(receipt));
+        let verdicts = self.judge_specifications(receipt);
+        self.keep_verdicts(Some(verdicts));
         Ok(())
     }
 

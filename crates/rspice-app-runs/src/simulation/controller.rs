@@ -123,6 +123,14 @@ pub use transient_post::{DerivedViewerLoadState, build_eye_from_waveform};
 
 use self::live_transient::LiveTransientAccumulator;
 
+/// One enabled test whose run completed and does not meet its
+/// specifications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmetTest {
+    pub test: String,
+    pub run_sequence: u64,
+}
+
 /// One enabled test, prepared and waiting for its turn.
 #[derive(Clone)]
 pub struct PreparedCampaignMember {
@@ -141,6 +149,9 @@ pub struct ActiveSimulationCampaign {
     failed_count: u32,
     /// Tests that never became a run.
     skipped_count: u32,
+    /// Tests whose run completed and does not meet its specifications, in
+    /// the order they ran.
+    unmet: Vec<UnmetTest>,
     cancelled: bool,
     pub pending: VecDeque<PreparedCampaignMember>,
     /// When the tests started, for the time their summary reports.
@@ -2507,7 +2518,7 @@ impl SimulationController {
             None => "Completed with errors".to_string(),
         };
 
-        self.complete_campaign_member(state, run_success);
+        self.complete_campaign_member(state, run_success, completed_run_id);
         self.complete_optimization_candidate(state, completed_run_id);
 
         log::info!("Simulation batch completed");
