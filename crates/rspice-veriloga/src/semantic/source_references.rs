@@ -5,6 +5,7 @@ use super::elaboration::parameters::{ParameterDependencies, SourceParameters};
 pub(super) mod context;
 mod digital;
 mod functions;
+mod interfaces;
 mod local;
 mod physical;
 mod top_level;
@@ -26,7 +27,9 @@ fn invalid(message: impl Into<String>, span: Span) -> CompileError {
 }
 
 fn has_references(module: &Module) -> bool {
-    !module.hierarchical_names.is_empty() || !module.pending_hierarchical_references.is_empty()
+    !module.hierarchical_names.is_empty()
+        || !module.pending_hierarchical_references.is_empty()
+        || !module.interface_ports.is_empty()
 }
 
 fn validate_parameter_references(source: &Module) -> CompileResult<()> {
@@ -231,6 +234,8 @@ struct Frame {
     specialization: Vec<(usize, String)>,
     instances: HashMap<SmolStr, usize>,
     root_members: HashSet<SmolStr>,
+    /// Concrete targets, in interface declaration order.
+    interfaces: Vec<usize>,
     physical: Option<(Module, super::node_vectors::PhysicalNodes)>,
     /// The other top-level module this frame is under, when it is not part
     /// of the design being resolved.
@@ -256,6 +261,7 @@ impl Frame {
             specialization: Vec::new(),
             instances,
             root_members,
+            interfaces: Vec::new(),
             physical: None,
             top_level: None,
         }
@@ -934,11 +940,22 @@ impl Resolver {
         crate::semantic::packages::type_parameters::expand(&mut child)?;
         validate_parameter_references(&child)?;
         context::extend_insertions(&self.sources, &mut child, &path);
+        let interfaces = if child.interface_ports.is_empty() {
+            Vec::new()
+        } else {
+            // Following sibling interfaces is recursive even at one lexical
+            // depth. Bound that chain just like nested instance references.
+            super::digital_elaborate::check_hierarchy_capacity(
+                self.building.len(), self.frames.len(), &path, span,
+            )?;
+            self.connect_interfaces(parent, ordinal, &child)?
+        };
         let index = self.frames.len();
         if self.selected {
             child.reference_context = Some(path.clone());
         }
         let mut frame = Frame::new(child, path, self.frames[parent].depth + 1);
+        frame.interfaces = interfaces;
         frame.parent = Some(parent);
         frame.top_level = self.frames[parent].top_level.clone();
         frame.specialization = specialization;

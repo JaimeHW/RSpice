@@ -4,6 +4,12 @@ use crate::ast::{DigitalBlock, DigitalStatement, GenerateBlock, GenerateConstruc
 
 impl Resolver {
     fn new(sources: Sources, mut root: Module, selected: bool) -> CompileResult<Self> {
+        if let Some(port) = root.interface_ports.first() {
+            return Err(invalid(
+                format!("interface port `{}` needs a concrete instance in a parent module", port.name),
+                port.span,
+            ));
+        }
         validate_parameter_references(&root)?;
         root.reference_sources = None;
         root.reference_context = selected.then(|| "".into());
@@ -80,6 +86,12 @@ impl Resolver {
                 ));
             }
             return Ok((0, Vec::new(), 1));
+        }
+        if let Some(target) = self.frames[owner].interface_target(&first.name) {
+            if first.index.is_some() {
+                return Err(invalid("a scalar interface port cannot be indexed", span));
+            }
+            return Ok((target, Vec::new(), 1));
         }
         let mut frame = owner;
         let mut origin = reference.origin.as_slice();

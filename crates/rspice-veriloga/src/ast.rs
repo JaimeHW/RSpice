@@ -605,6 +605,8 @@ pub struct Module {
     /// A concrete interface has the same parameter and storage hierarchy
     /// as a module, but cannot be selected as a simulation root.
     pub(crate) is_interface: bool,
+    /// Static interface ports name scopes, never additional storage.
+    pub(crate) interface_ports: Vec<InterfacePort>,
     /// The bound declarations before a type parameter changes ports,
     /// storage, aliases or member access. Shared by all instances.
     pub(crate) type_template: Option<std::sync::Arc<Module>>,
@@ -659,6 +661,7 @@ impl Module {
         self.ports
             .iter()
             .map(|port| port.name.clone())
+            .chain(self.interface_ports.iter().map(|port| port.name.clone()))
             .chain(self.nets.iter().flat_map(|net| net.names.clone()))
             .chain(
                 self.digital_nets
@@ -830,6 +833,7 @@ impl Module {
             typedefs: Vec::new(),
             type_parameters: Vec::new(),
             is_interface: false,
+            interface_ports: Vec::new(),
             type_template: None,
             sv_types: None,
             resolution_functions: Vec::new(),
@@ -2898,6 +2902,16 @@ pub enum NamedPortSyntax {
     Explicit,
     Implicit,
     Wildcard,
+}
+
+/// A reference to an interface instance. `position` counts all the authored
+/// ports, including ordinary terminals. A generic port has no named type.
+#[derive(Debug, Clone)]
+pub(crate) struct InterfacePort {
+    pub position: usize,
+    pub name: SmolStr,
+    pub interface: Option<SmolStr>,
+    pub span: Span,
 }
 
 /// Port connection

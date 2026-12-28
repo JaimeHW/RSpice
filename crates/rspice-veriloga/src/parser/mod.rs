@@ -22,6 +22,7 @@ mod gate_arrays;
 mod generate;
 mod hierarchical_names;
 mod implicit_nets;
+mod interfaces;
 mod membership;
 mod packages;
 mod paramset;
@@ -68,6 +69,7 @@ pub struct Parser<'a> {
     reserved_names: std::collections::HashSet<SmolStr>,
     next_reference_id: usize,
     reference_symbols: std::collections::HashMap<Span, SmolStr>,
+    interface_names: std::cell::OnceCell<std::collections::HashSet<SmolStr>>,
     authored_identifiers: std::sync::Arc<std::collections::HashSet<SmolStr>>,
     escaped_cell_names: std::collections::BTreeSet<SmolStr>,
     /// The library the source being read goes into, after a library marker.
@@ -134,6 +136,7 @@ impl<'a> Parser<'a> {
             authored_identifiers,
             escaped_cell_names: Default::default(),
             reference_symbols: Default::default(),
+            interface_names: Default::default(),
             next_reference_id: 0,
             library: None,
             library_order: None,
@@ -1076,6 +1079,7 @@ impl<'a> Parser<'a> {
             });
         }
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
+        Self::check_interface_names(&mut module)?;
         port_mappings::lower(&mut module, mappings)?;
         module.reserved_identifiers = self.authored_identifiers.clone();
         module.escaped_cell_names = std::mem::take(&mut self.escaped_cell_names);
@@ -1132,6 +1136,7 @@ impl<'a> Parser<'a> {
 
         // Direction/discipline carried forward for ANSI-style bare names
         let mut ansi_context: Option<AnsiPortContext> = None;
+        let mut inherited_interface = false;
         let mut seen = std::collections::HashSet::new();
 
         if !self.check(TokenKind::RParen) {
@@ -1141,6 +1146,17 @@ impl<'a> Parser<'a> {
                 let attributes_span = self.current_span();
                 let mut attributes = self.parse_attributes()?;
                 let span = self.current_span();
+                if self.language == SourceLanguage::SystemVerilog
+                    && self.interface_port(module, inherited_interface)?
+                {
+                    ansi_context = None;
+                    inherited_interface = true;
+                    if self.match_token(TokenKind::Comma) {
+                        continue;
+                    }
+                    break;
+                }
+                inherited_interface = false;
                 // An ANSI declaration can repeat a kind or type without
                 // restating the direction. Only a bare name inherits all
                 // three properties (IEEE 1800-2017 section 23.2.2.3).
