@@ -265,3 +265,42 @@ fn four_state_atom_ports_respect_mode_net_defaults_and_variable_ownership() {
         );
     }
 }
+
+#[test]
+fn explicit_integer_and_time_nets_use_the_same_shapes_as_net_ports() {
+    let plan = compile(
+        "module top;
+        wire integer x[2];
+        wire signed [31:0] copy[1:0];
+        assign copy=x;
+        wire integer unsigned u;
+        wire time stamp;
+        tri time signed ticks;
+    endmodule",
+    )
+    .unwrap();
+    for (name, width, signed) in [
+        ("x[0]", 32, true),
+        ("u", 32, false),
+        ("stamp", 64, false),
+        ("ticks", 64, true),
+    ] {
+        let s = signal(&plan, name);
+        assert_eq!((s.width, s.signed), (width, signed));
+        assert!(!s.procedurally_assignable && !s.kind.is_two_state());
+    }
+    for ty in ["integer", "time"] {
+        assert!(compile(&format!("module top; wire {ty} [7:0] a; endmodule")).is_err());
+        let source = format!("module top; wire {ty} a; endmodule");
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(
+                    &[("old.v".into(), source)],
+                    SourceLanguage::Verilog2005,
+                    None
+                )
+                .and_then(|unit| unit.compile(Some("top")))
+                .is_err()
+        );
+    }
+}

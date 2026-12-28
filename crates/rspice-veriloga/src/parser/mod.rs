@@ -1194,7 +1194,7 @@ impl<'a> Parser<'a> {
                     && (self.sv_var()
                         || self.named_port_type_follows()
                         || self.sv_integral().is_some()
-                        || Self::port_atom(self.current())
+                        || Self::four_state_atom(self.current())
                         || matches!(
                             self.current().kind,
                             TokenKind::Wire
@@ -2182,9 +2182,27 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    fn port_atom(token: &Token) -> bool {
+    fn four_state_atom(token: &Token) -> bool {
         token.kind == TokenKind::Integer
             || token.kind == TokenKind::AmsDigital && token.text.as_deref() == Some("time")
+    }
+
+    fn parse_four_state_atom(&mut self) -> Result<(bool, Signedness), ParseError> {
+        let integer = self.check(TokenKind::Integer);
+        self.advance();
+        let signedness = if matches!(self.current().kind, TokenKind::Signed | TokenKind::Unsigned) {
+            self.parse_signedness()
+        } else if integer {
+            Signedness::Signed
+        } else {
+            Signedness::Unsigned
+        };
+        if self.check(TokenKind::LBracket) {
+            return Err(
+                self.unsupported_current("integer and time types have a fixed packed width")
+            );
+        }
+        Ok((integer, signedness))
     }
 
     fn port_context(
@@ -2197,9 +2215,12 @@ impl<'a> Parser<'a> {
         // data type. Only an explicit kind or the direction makes it a net
         // or variable. The 1364 output-variable rule remains separate.
         if self.language == SourceLanguage::SystemVerilog
-            && (Self::port_atom(self.current())
+            && (Self::four_state_atom(self.current())
                 || ((self.check(TokenKind::Wire) || self.sv_var())
-                    && self.tokens.get(self.pos + 1).is_some_and(Self::port_atom)))
+                    && self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(Self::four_state_atom)))
         {
             let wire = if self.check(TokenKind::Wire) {
                 self.parse_port_storage_type()
@@ -2213,21 +2234,7 @@ impl<'a> Parser<'a> {
                 }
                 self.advance();
             }
-            let integer = self.check(TokenKind::Integer);
-            self.advance();
-            let signedness =
-                if matches!(self.current().kind, TokenKind::Signed | TokenKind::Unsigned) {
-                    self.parse_signedness()
-                } else if integer {
-                    Signedness::Signed
-                } else {
-                    Signedness::Unsigned
-                };
-            if self.check(TokenKind::LBracket) {
-                return Err(
-                    self.unsupported_current("integer and time ports have a fixed packed width")
-                );
-            }
+            let (integer, signedness) = self.parse_four_state_atom()?;
             let net_type = if let Some(kind) = wire {
                 kind
             } else if var || direction == PortDirection::Output {

@@ -559,12 +559,23 @@ impl Parser<'_> {
         });
         // A four-state element type does not change the declared net's
         // resolution, driver strengths or delay.
-        if self.sv_logic() {
-            self.advance();
-        }
-        let signedness = self.parse_signedness();
-        let range = self.parse_optional_vector_range()?;
-        let inner = self.parse_inner_packed_range(Some(module))?;
+        let (signedness, range, inner) = if self.language == SourceLanguage::SystemVerilog
+            && Self::four_state_atom(self.current())
+        {
+            let span = self.current_span();
+            let (integer, signedness) = self.parse_four_state_atom()?;
+            let range = super::digital_routines::fixed_range(if integer { 31 } else { 63 }, span);
+            (signedness, Some(range), Vec::new())
+        } else {
+            if self.sv_logic() {
+                self.advance();
+            }
+            (
+                self.parse_signedness(),
+                self.parse_optional_vector_range()?,
+                self.parse_inner_packed_range(Some(module))?,
+            )
+        };
         if let Some(keyword) = expansion
             && range.is_none()
         {
