@@ -1426,7 +1426,6 @@ mod tests {
         run.add_analysis(analysis);
         let model = crate::waves::build_models(
             &[&run],
-            &Default::default(),
             &mut Default::default(),
             &Tokens::default(),
             crate::waves::ProjectionOptions {
@@ -1739,7 +1738,6 @@ mod tests {
         run.add_analysis(analysis);
         let model = crate::waves::build_models(
             &[&run],
-            &Default::default(),
             &mut Default::default(),
             &Tokens::default(),
             crate::waves::ProjectionOptions {

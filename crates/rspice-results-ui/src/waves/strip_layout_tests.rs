@@ -3,8 +3,7 @@ use super::*;
 use crate::derived::DerivedSeries;
 use crate::waves::ProjectionOptions;
 use rspice_results::{
-    analysis_result::AnalysisResult, analysis_type::AnalysisType,
-    executed_deck::ExecutedDeckArchive, waveform::RetainedTrace,
+    analysis_result::AnalysisResult, analysis_type::AnalysisType, waveform::RetainedTrace,
 };
 use rspice_ui_kit::raster::HeadlessContext as _;
 use rspice_ui_kit::tokens::Tokens;
@@ -39,7 +38,6 @@ fn model(columns: &[(&str, &str, [f64; 3])]) -> StripModel {
     );
     let mut models = crate::waves::build_models(
         &[&run],
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         &Tokens::default(),
         ProjectionOptions {

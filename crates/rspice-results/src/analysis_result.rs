@@ -14,6 +14,7 @@ use crate::provenance::AnalysisResultProvenance;
 use crate::result_digest::AnalysisResultDataRef;
 use crate::result_import::ResultImportSource;
 use crate::saved_output::SavedOutputReceipt;
+use crate::sweep_axis::SweepAxis;
 use crate::waveform::RetainedWaveform;
 use std::collections::BTreeMap;
 
@@ -316,21 +317,55 @@ impl<W> AnalysisResult<W> {
         }
     }
 
-    /// What an AC or noise result swept over at one frequency, named for its
-    /// axis, and the axis's unit: the temperature in degrees Celsius, or a test
-    /// variable by its name, which states no unit.
+    /// What this analysis's samples are laid out against: the coordinate an
+    /// import states, the variable an AC or a noise analysis was swept over,
+    /// what a DC sweep swept, or what its kind runs over.
     #[must_use]
-    pub fn swept_variable_axis(&self) -> Option<(&str, &str)> {
-        match &self.result_payload {
-            Some(AnalysisResultPayload::SweptVariable { variable, .. }) => {
-                Some(if variable.eq_ignore_ascii_case("TEMP") {
-                    ("Temperature", "°C")
-                } else {
-                    (variable.as_str(), "")
-                })
-            }
-            _ => None,
+    pub fn sweep_axis(&self) -> SweepAxis {
+        let of_its_kind = self.analysis_type.sweep_axis();
+        let given = |name: &str, unit: Option<&str>, logarithmic: bool| SweepAxis {
+            name: name.to_owned(),
+            named: true,
+            unit: unit.unwrap_or_default().to_owned(),
+            logarithmic,
+        };
+        if let Some(coordinate) = self.imported_coordinate() {
+            return given(
+                &coordinate.name,
+                coordinate.unit.as_deref(),
+                of_its_kind.logarithmic,
+            );
         }
+        match &self.result_payload {
+            Some(AnalysisResultPayload::SweptVariable {
+                variable,
+                logarithmic,
+                ..
+            }) => {
+                if variable.eq_ignore_ascii_case("TEMP") {
+                    SweepAxis {
+                        named: false,
+                        ..given("Temperature", Some("\u{b0}C"), *logarithmic)
+                    }
+                } else {
+                    given(variable, None, *logarithmic)
+                }
+            }
+            Some(AnalysisResultPayload::DcSweep { evidence }) => {
+                given(&evidence.source, evidence.unit.as_deref(), false)
+            }
+            _ => of_its_kind,
+        }
+    }
+
+    /// Whether an AC or a noise analysis was swept over a variable at one
+    /// frequency.
+    #[must_use]
+    pub const fn sweeps_a_variable(&self) -> bool {
+        matches!(
+            self.result_payload,
+            Some(AnalysisResultPayload::SweptVariable { .. })
+        )
     }
 
     pub fn imported_coordinate(&self) -> Option<&crate::result_import::ResultImportCoordinate> {
@@ -343,17 +378,12 @@ impl<W> AnalysisResult<W> {
         if let Some(coordinate) = self.imported_coordinate() {
             return coordinate.unit.as_deref();
         }
-        if let Some((_, unit)) = self.swept_variable_axis() {
-            return (!unit.is_empty()).then_some(unit);
-        }
-        if let Some(AnalysisResultPayload::DcSweep { evidence }) = &self.result_payload {
-            return if evidence.source.starts_with(['I', 'i']) {
-                Some("A")
-            } else if evidence.source.starts_with(['V', 'v']) {
-                Some("V")
-            } else {
-                None
-            };
+        match &self.result_payload {
+            Some(AnalysisResultPayload::SweptVariable { variable, .. }) => {
+                return variable.eq_ignore_ascii_case("TEMP").then_some("\u{b0}C");
+            }
+            Some(AnalysisResultPayload::DcSweep { evidence }) => return evidence.unit.as_deref(),
+            _ => {}
         }
         if self.analysis_type == AnalysisType::DcSweep {
             // DC can sweep voltage, current, temperature or a parameter.

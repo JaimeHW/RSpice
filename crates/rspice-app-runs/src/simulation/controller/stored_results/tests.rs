@@ -436,7 +436,6 @@ C1 out 0 10n
         .unwrap_or_default();
     let models = rspice_results_ui::waves::build_models(
         &reopened.display_runs(),
-        &reopened.retained.executed_decks,
         &mut rspice_results_ui::derived::DerivedSeries::default(),
         &rspice_ui_kit::tokens::Tokens::default(),
         rspice_results_ui::waves::ProjectionOptions {

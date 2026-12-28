@@ -609,8 +609,7 @@ mod tests {
     use crate::derived::DerivedSeries;
     use crate::waves::ProjectionOptions;
     use rspice_results::{
-        analysis_result::AnalysisResult, analysis_type::AnalysisType,
-        executed_deck::ExecutedDeckArchive, waveform::RetainedTrace,
+        analysis_result::AnalysisResult, analysis_type::AnalysisType, waveform::RetainedTrace,
     };
     use std::collections::HashSet;
 
@@ -631,7 +630,6 @@ mod tests {
         );
         let mut models = crate::waves::build_models(
             &[&run],
-            &ExecutedDeckArchive::default(),
             &mut DerivedSeries::default(),
             &Tokens::default(),
             ProjectionOptions {

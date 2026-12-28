@@ -43,7 +43,6 @@ fn traces_of(
     let built = |signals| {
         let models = super::super::build_models(
             &[run],
-            &ExecutedDeckArchive::default(),
             &mut DerivedSeries::default(),
             &Tokens::default(),
             super::super::ProjectionOptions {

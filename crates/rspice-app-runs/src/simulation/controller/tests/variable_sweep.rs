@@ -151,6 +151,12 @@ fn refusal(state: &mut RunTestHost) -> String {
     format!("{error:?}")
 }
 
+/// What the sheet of `analysis` names under its curves, and the unit.
+fn swept_over(analysis: &AnalysisResult) -> (String, String) {
+    let axis = analysis.sweep_axis();
+    (axis.name, axis.unit)
+}
+
 #[test]
 fn an_ac_over_a_design_variable_matches_the_same_ac_run_at_each_value() {
     let mut state = diode_load("1k");
@@ -160,7 +166,7 @@ fn an_ac_over_a_design_variable_matches_the_same_ac_run_at_each_value() {
     let values = [500.0, 1000.0, 1500.0, 2000.0];
     let x = swept.waveforms[0].x.read_whole().unwrap();
     assert_eq!(&x[..], &values, "the result is laid out against the loads");
-    assert_eq!(swept.swept_variable_axis(), Some(("rload", "")));
+    assert_eq!(swept_over(&swept), ("rload".to_owned(), "".to_owned()));
     let swept = anode(&swept);
     assert_eq!(swept.len(), values.len());
 
@@ -204,7 +210,10 @@ fn an_ac_over_the_temperature_reads_against_degrees_and_moves_with_them() {
     let swept = ac_result(&mut state);
     let x = swept.waveforms[0].x.read_whole().unwrap();
     assert_eq!(&x[..], &[-40.0, 42.5, 125.0]);
-    assert_eq!(swept.swept_variable_axis(), Some(("Temperature", "°C")));
+    assert_eq!(
+        swept_over(&swept),
+        ("Temperature".to_owned(), "°C".to_owned())
+    );
     let gains = anode(&swept)
         .into_iter()
         .map(|(real, imag)| real.hypot(imag))
@@ -245,7 +254,10 @@ fn a_noise_over_the_temperature_follows_the_thermal_noise_of_its_divider() {
         .iter()
         .find(|analysis| analysis.analysis_type == AnalysisType::Noise)
         .unwrap_or_else(|| panic!("a noise result in {:?}", run.analyses));
-    assert_eq!(noise.swept_variable_axis(), Some(("Temperature", "°C")));
+    assert_eq!(
+        swept_over(&noise),
+        ("Temperature".to_owned(), "°C".to_owned())
+    );
     assert!(noise.noise_summary.is_none(), "one frequency has no band");
     let output = noise
         .waveforms

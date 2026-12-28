@@ -117,6 +117,7 @@ fn a_dc_sweep_names_its_source_and_a_spaced_name_survives() {
     analysis.result_payload = Some(AnalysisResultPayload::DcSweep {
         evidence: std::sync::Arc::new(DcSweepEvidence {
             source: "V1".to_owned(),
+            unit: Some("V".to_owned()),
             direction: DcSweepDirection::Ascending,
             quantities: Vec::new(),
             family: DcSweepFamily::Single,

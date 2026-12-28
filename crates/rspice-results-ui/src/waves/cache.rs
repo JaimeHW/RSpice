@@ -3,7 +3,6 @@ use super::{FamilyTraceVisibilityKey, ProjectionOptions, StripModel, extent, sta
 use rspice_results::{
     analysis_result::AnalysisResult,
     analysis_type::AnalysisType,
-    executed_deck::ExecutedDeckArchive,
     family_projection::SourceSampleSelection,
     result_presentation::{ResultViewer, SourceWaveformPresentationKey},
     run::SimulationRun,
@@ -101,7 +100,6 @@ struct CachedModels {
     /// Their digest, which another view's ticks put in and taken out again
     /// leave as it was, where they leave a new revision.
     ticks: Option<u64>,
-    decks: ExecutedDeckArchive,
     models: Arc<Vec<StripModel>>,
     /// The schematic may ask every frame. Group the digital bits only
     /// when this generation, the visible strips or their grouping changes.
@@ -358,7 +356,6 @@ impl ModelsCache {
     pub fn get_or_build<B, R>(
         &mut self,
         mut input: ModelCacheInput<'_>,
-        executed_decks: &ExecutedDeckArchive,
         tokens: &Tokens,
         envelopes: &mut extent::FamilyEnvelopeCache,
         maker: ModelsMaker<B, R>,
@@ -381,11 +378,11 @@ impl ModelsCache {
         let ticks = input.waveform_visibility.digest();
         let view = input.view;
         self.serving = view;
-        if let Some(mut cached) = self.views.remove(&view).filter(|cached| {
-            cached.fingerprint == fp
-                && cached.decks.shares_content_with(executed_decks)
-                && !cached.read_arrived()
-        }) {
+        if let Some(mut cached) = self
+            .views
+            .remove(&view)
+            .filter(|cached| cached.fingerprint == fp && !cached.read_arrived())
+        {
             // The ticks it was built from, or ones another view put in since
             // and this view's own put back.
             if cached.visibility == visibility || (ticks.is_some() && cached.ticks == ticks) {
@@ -451,7 +448,6 @@ impl ModelsCache {
                 fingerprint: fp,
                 visibility,
                 ticks,
-                decks: executed_decks.clone(),
                 models: Arc::clone(&models),
                 inks: Default::default(),
                 awaiting,
@@ -508,7 +504,6 @@ impl ModelsCache {
                 fingerprint: cached.fingerprint,
                 visibility: ticks.revision(),
                 ticks: ticks.digest(),
-                decks: cached.decks,
                 models: Arc::clone(&models),
                 inks: Default::default(),
                 awaiting,

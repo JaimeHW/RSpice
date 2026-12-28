@@ -697,8 +697,8 @@ pub(super) fn source_reference(
     )
 }
 
-/// One analysis of a run as a run reference names it: its identity and its
-/// kind.
+/// One analysis of a run as a run reference names it: its identity, its kind
+/// and what it was swept over.
 pub(super) fn run_source_analysis(
     run: &SimulationRun,
     analysis: &AnalysisResult,
@@ -707,6 +707,7 @@ pub(super) fn run_source_analysis(
         source_analysis_identity(run, analysis),
         analysis.analysis_type,
     )
+    .over(analysis.sweep_axis())
 }
 
 /// The signals of `analysis` its deck or plan names to plot, by name: what a

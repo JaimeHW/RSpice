@@ -337,7 +337,7 @@ fn quick_waveform_plot<W: AsRef<RetainedWaveform>>(
     viewer: ResultViewer,
     overlay: &RetainedQuickViewOverlay,
 ) -> Result<SemanticPlot, HardcopySourceError> {
-    let abscissa = waveform_abscissa_scale(active.analysis.analysis_type);
+    let abscissa = analysis_abscissa(active.analysis);
     let series = active
         .analysis
         .waveforms
@@ -355,7 +355,7 @@ fn quick_waveform_plot<W: AsRef<RetainedWaveform>>(
             ),
             label: waveform.name.clone(),
             unit: printed_unit(waveform, active.analysis.analysis_type),
-            points: printed_points(&waveform.x, &waveform.y, abscissa, overlay),
+            points: printed_points(&waveform.x, &waveform.y, abscissa.scale, overlay),
         })
         .collect();
     quick_plot_from_scaled_series(
@@ -364,20 +364,21 @@ fn quick_waveform_plot<W: AsRef<RetainedWaveform>>(
         0,
         series,
         Some(overlay),
-        &analysis_abscissa(active.analysis, abscissa),
+        &abscissa,
         AxisScale::Linear,
     )
 }
 
-/// What the analysis's abscissa measures, ruled on `scale`: its quantity,
-/// and the unit its coordinates are retained in.
-fn analysis_abscissa<W>(analysis: &AnalysisResult<W>, scale: AxisScale) -> QuickAbscissa {
-    let (quantity, unit, _, _) = analysis.analysis_type.axis_info();
-    QuickAbscissa::new(
-        quantity,
-        analysis.waveform_coordinate_unit().unwrap_or(unit),
-        scale,
-    )
+/// What the analysis's abscissa measures, as its sheet names, reads and
+/// rules it.
+fn analysis_abscissa<W>(analysis: &AnalysisResult<W>) -> QuickAbscissa {
+    let axis = analysis.sweep_axis();
+    let scale = if axis.logarithmic {
+        AxisScale::Logarithmic
+    } else {
+        AxisScale::Linear
+    };
+    QuickAbscissa::new(axis.name, axis.unit, scale)
 }
 
 /// The unit a retained series reads in, as the sheet names it.
@@ -462,6 +463,7 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
     active: &RetainedQuickViewSource<'_, W>,
     overlay: &RetainedQuickViewOverlay,
 ) -> Result<SemanticPlot, HardcopySourceError> {
+    let abscissa = analysis_abscissa(active.analysis);
     let series = active
         .analysis
         .waveforms
@@ -480,7 +482,7 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
                 ),
                 label: format!("|{coefficient}| (dB)"),
                 unit: "dB".to_owned(),
-                points: printed_points(&waveform.x, &waveform.y, AxisScale::Logarithmic, overlay)
+                points: printed_points(&waveform.x, &waveform.y, abscissa.scale, overlay)
                     .into_iter()
                     .map(|(frequency, magnitude)| (frequency, 20.0 * magnitude.log10()))
                     .collect(),
@@ -498,27 +500,9 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
         0,
         series,
         Some(overlay),
-        &analysis_abscissa(active.analysis, AxisScale::Logarithmic),
+        &abscissa,
         AxisScale::Linear,
     )
-}
-
-/// How a retained sweep's abscissa is ruled.
-///
-/// One question, asked of the analysis rather than of the viewer, and
-/// answered the way `waves::build_models` answers it for the sheet: every
-/// frequency family is a decade axis, everything else is linear.
-const fn waveform_abscissa_scale(analysis: AnalysisType) -> AxisScale {
-    if analysis.is_frequency_sweep()
-        || matches!(
-            analysis,
-            AnalysisType::Noise | AnalysisType::Pnoise | AnalysisType::Hbnoise
-        )
-    {
-        AxisScale::Logarithmic
-    } else {
-        AxisScale::Linear
-    }
 }
 
 fn quick_bode_plot<W: AsRef<RetainedWaveform>>(
@@ -561,6 +545,7 @@ fn quick_bode_plot<W: AsRef<RetainedWaveform>>(
     // A stability analysis retains its loop gain in decibels; every other
     // response retains a linear magnitude.
     let decibels = analysis_type == AnalysisType::Stb;
+    let abscissa = analysis_abscissa(active.analysis);
     let mut series = vec![QuickResultSeries {
         identity: format!(
             "{}:{}:{}:{signal}:magnitude-db",
@@ -568,7 +553,7 @@ fn quick_bode_plot<W: AsRef<RetainedWaveform>>(
         ),
         label: format!("|{signal}| (dB)"),
         unit: "dB".to_owned(),
-        points: printed_points(&magnitude.x, &magnitude.y, AxisScale::Logarithmic, overlay)
+        points: printed_points(&magnitude.x, &magnitude.y, abscissa.scale, overlay)
             .into_iter()
             .map(|(frequency, gain)| (frequency, if decibels { gain } else { 20.0 * gain.log10() }))
             .collect(),
@@ -585,12 +570,11 @@ fn quick_bode_plot<W: AsRef<RetainedWaveform>>(
             ),
             label: format!("phase({signal}) (°)"),
             unit: "°".to_owned(),
-            points: printed_points(&phase.x, &phase.y, AxisScale::Logarithmic, overlay),
+            points: printed_points(&phase.x, &phase.y, abscissa.scale, overlay),
         });
     }
-    // Frequency is ruled in decades on the sheet, so the page rules it in
-    // decades too. Magnitude in decibels and phase in degrees each get their
-    // own strip and axis, as the sheet's two panes do.
+    // Magnitude in decibels and phase in degrees each get their own strip and
+    // axis, as the sheet's two panes do.
     let keys = [
         (format!("|{signal}| (dB)"), format!("|{signal}|")),
         (
@@ -604,7 +588,7 @@ fn quick_bode_plot<W: AsRef<RetainedWaveform>>(
         0,
         series,
         Some(overlay),
-        &analysis_abscissa(active.analysis, AxisScale::Logarithmic),
+        &abscissa,
         AxisScale::Linear,
     )?;
     keyed_as_the_sheet(&mut plot, &keys);
@@ -691,6 +675,7 @@ fn quick_noise_spectrum_plot<W: AsRef<RetainedWaveform>>(
             })
             .collect()
     };
+    let abscissa = analysis_abscissa(active.analysis);
     let series = source_waveforms
         .into_iter()
         .map(|(waveform_index, waveform)| QuickResultSeries {
@@ -705,21 +690,20 @@ fn quick_noise_spectrum_plot<W: AsRef<RetainedWaveform>>(
                 _ => "nV/√Hz",
             }
             .to_owned(),
-            points: printed_points(&waveform.x, &waveform.y, AxisScale::Logarithmic, overlay)
+            points: printed_points(&waveform.x, &waveform.y, abscissa.scale, overlay)
                 .into_iter()
                 .map(|(frequency, density)| (frequency, density.sqrt() * 1.0e9))
                 .collect(),
         })
         .collect();
-    // The ordinary-noise sheet sweeps frequency in decades like every other
-    // frequency instrument. The density itself is plotted linearly there.
+    // The sheet plots the density itself linearly.
     quick_plot_from_scaled_series(
         ResultViewer::NoiseContrib,
         "Results",
         0,
         series,
         Some(overlay),
-        &analysis_abscissa(active.analysis, AxisScale::Logarithmic),
+        &abscissa,
         AxisScale::Linear,
     )
 }
@@ -773,7 +757,7 @@ fn quick_harmonic_balance_plot<W: AsRef<RetainedWaveform>>(
         0,
         series,
         None,
-        &analysis_abscissa(active.analysis, AxisScale::Linear),
+        &analysis_abscissa(active.analysis),
     )
 }
 

@@ -122,11 +122,7 @@ impl<'a, W: OutputWaveform> Sources<'a, W> {
                     contract.name(),
                     &context,
                     self.axes.get(&member).copied(),
-                    match self.evidence.source.as_bytes().first() {
-                        Some(b'I' | b'i') => Some("A"),
-                        Some(b'V' | b'v') => Some("V"),
-                        _ => None,
-                    },
+                    self.evidence.unit.as_deref(),
                     |signal| context.operand(signal),
                 )
                 .map(|(waveform, _)| waveform),

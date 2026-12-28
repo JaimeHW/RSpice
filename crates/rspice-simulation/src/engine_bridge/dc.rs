@@ -246,6 +246,10 @@ impl EngineBridge {
         let mut assertions = Vec::new();
         let mut evidence = DcSweepEvidence {
             source: config.source.clone(),
+            unit: engine
+                .dc_sweep_unit(netlist, &config.source)
+                .map_err(|error| self.translate_error(error))?
+                .map(str::to_owned),
             direction: if matches!(
                 config.modes.primary,
                 rspice_simulation_contract::config::DcAxisMode::List { .. }
@@ -1176,6 +1180,7 @@ mod operating_point_contract_tests {
         ]);
         let mut evidence = DcSweepEvidence {
             source: "V1".to_owned(),
+            unit: Some("V".to_owned()),
             direction: DcSweepDirection::Ascending,
             quantities: Vec::new(),
             family: DcSweepFamily::Single,
@@ -1212,6 +1217,7 @@ mod operating_point_contract_tests {
         ]);
         let mut evidence = DcSweepEvidence {
             source: "V1".to_owned(),
+            unit: Some("V".to_owned()),
             direction: DcSweepDirection::Ascending,
             quantities: Vec::new(),
             family: DcSweepFamily::Single,

@@ -101,7 +101,6 @@ fn transient(columns: &[(&str, &str)]) -> StripModel {
     );
     let mut models = crate::waves::build_models(
         &[&run],
-        &rspice_results::executed_deck::ExecutedDeckArchive::default(),
         &mut crate::derived::DerivedSeries::default(),
         &rspice_ui_kit::tokens::Tokens::default(),
         crate::waves::ProjectionOptions {

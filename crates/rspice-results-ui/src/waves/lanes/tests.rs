@@ -9,8 +9,7 @@ use rspice_results::events::{
     DigitalEventTraceEvidence, RealEventPointEvidence, RealEventTraceEvidence,
 };
 use rspice_results::{
-    analysis_result::AnalysisResult, analysis_type::AnalysisType,
-    executed_deck::ExecutedDeckArchive, waveform::RetainedTrace,
+    analysis_result::AnalysisResult, analysis_type::AnalysisType, waveform::RetainedTrace,
 };
 use rspice_ui_kit::tokens::Tokens;
 use std::collections::HashSet;
@@ -89,7 +88,6 @@ fn model(plotted: &[&str]) -> StripModel {
     );
     let mut models = crate::waves::build_models(
         &[&run],
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         &Tokens::default(),
         ProjectionOptions {

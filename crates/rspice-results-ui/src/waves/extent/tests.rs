@@ -3,8 +3,7 @@ use super::*;
 use crate::derived::DerivedSeries;
 use crate::waves::ProjectionOptions;
 use rspice_results::{
-    analysis_result::AnalysisResult, analysis_type::AnalysisType,
-    executed_deck::ExecutedDeckArchive, waveform::RetainedTrace,
+    analysis_result::AnalysisResult, analysis_type::AnalysisType, waveform::RetainedTrace,
 };
 use rspice_ui_kit::tokens::Tokens;
 
@@ -28,7 +27,6 @@ fn each_pane_of_a_two_unit_strip_keeps_its_own_envelope() {
     );
     let models = super::super::build_models(
         &[&run],
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         &Tokens::default(),
         ProjectionOptions {

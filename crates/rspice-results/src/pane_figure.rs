@@ -8,9 +8,11 @@
 use rspice_vocabulary::product::{ContentDigest, DatasetBinding, DatasetId};
 
 use crate::analysis_type::AnalysisType;
+use crate::sweep_axis::SweepAxis;
 use crate::visualization_document::{
     AnnotationAnchor, Axis, AxisOrientation, ColumnRole, MarkerId, PageId, PaneId, PaneKind,
-    PlotMarkerKind, SourceDataset, Trace, TraceId, TypedValue, ValueType, VisualizationDocument,
+    PlotMarkerKind, RunSourceAnalysis, SourceDataset, Trace, TraceId, TypedValue, ValueType,
+    VisualizationDocument,
 };
 
 /// The sheets whose panes draw each trace as a line over one abscissa.
@@ -92,6 +94,8 @@ pub struct PaneFigure {
     pub viewer_id: String,
     /// The kind of analysis the pane draws, when it draws one of a run.
     pub analysis: Option<AnalysisType>,
+    /// What that analysis was swept over.
+    pub sweep: Option<SweepAxis>,
     /// The pane's abscissa, as it names, scales and pins it.
     pub x_axis: Axis,
     /// Every vertical axis of the pane, a trace reading against it or not:
@@ -235,17 +239,12 @@ pub fn resolve_pane_figure(
     if let Some(binding) = pane.binding {
         pane_dataset(document, binding.dataset)?;
     }
-    let analysis = pane.binding.and_then(|binding| {
+    let drawn = pane.binding.and_then(|binding| {
         let dataset = document
             .datasets()
             .iter()
             .find(|dataset| dataset.binding() == binding.dataset)?;
-        Some(
-            dataset
-                .run_source()?
-                .analysis(binding.analysis_id)?
-                .analysis_type(),
-        )
+        dataset.run_source()?.analysis(binding.analysis_id)
     });
 
     let shown = document
@@ -383,7 +382,8 @@ pub fn resolve_pane_figure(
 
     Ok(PaneFigure {
         viewer_id: pane.viewer_id.clone(),
-        analysis,
+        analysis: drawn.map(RunSourceAnalysis::analysis_type),
+        sweep: drawn.map(RunSourceAnalysis::axis),
         x_axis: (*x_axis).clone(),
         y_axes: axes
             .iter()

@@ -83,16 +83,13 @@ fn pane_plot(
         .map(|trace| printed_series(figure, trace, bode))
         .unzip();
     let overlay = pane_overlay(figure, &series)?;
-    let abscissa = match figure.analysis {
+    let abscissa = match &figure.sweep {
         // A pane of a run states its abscissa as the run's sheet does.
-        Some(analysis) => {
-            let (quantity, unit, _, _) = analysis.axis_info();
-            QuickAbscissa::new(
-                quantity,
-                figure.x_axis.unit.as_deref().unwrap_or(unit),
-                figure.x_axis.scale,
-            )
-        }
+        Some(sweep) => QuickAbscissa::new(
+            sweep.name.as_str(),
+            figure.x_axis.unit.as_deref().unwrap_or(&sweep.unit),
+            figure.x_axis.scale,
+        ),
         None => QuickAbscissa::new(
             figure.x_axis.label.clone(),
             figure.x_axis.unit.clone().unwrap_or_default(),

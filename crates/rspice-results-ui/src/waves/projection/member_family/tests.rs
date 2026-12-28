@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use rspice_results::analysis_type::AnalysisType;
-use rspice_results::executed_deck::ExecutedDeckArchive;
 use rspice_results::provenance::AnalysisResultProvenance;
 use rspice_results::run::{ExecutionTarget, SimulationRun};
 use rspice_results::waveform::SharedWaveformValues;
@@ -46,7 +45,6 @@ fn models_in(
 ) -> Vec<StripModel> {
     build_models(
         &[run],
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         tokens,
         ProjectionOptions {
@@ -642,7 +640,6 @@ fn a_stepped_run_overlays_every_member_on_its_own_counterpart() {
     let earlier = stepped_divider(2, 2.0, &instances);
     let built = build_models(
         &[&shown, &earlier],
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         &Tokens::default(),
         ProjectionOptions {

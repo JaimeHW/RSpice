@@ -450,7 +450,12 @@ fn x_unit(state: ResultsReads<'_>, run: &SimulationRun, analysis: &AnalysisResul
         .last_built()
         .and_then(|models| models.iter().find(|model| model.analysis_key == key))
         .map_or_else(
-            || analysis.analysis_type.axis_info().1.to_owned(),
+            || {
+                analysis
+                    .waveform_coordinate_unit()
+                    .unwrap_or_default()
+                    .to_owned()
+            },
             |model| model.x_unit.clone(),
         )
 }

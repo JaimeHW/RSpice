@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 
 use super::*;
 use crate::analysis_type::AnalysisType;
+use crate::sweep_axis::SweepAxis;
 
 pub(super) const TRACE_INDEX_COLUMN: &str = "trace-index";
 pub(super) const COMPONENT_COLUMN: &str = "component";
@@ -91,18 +92,40 @@ impl SignalComponent {
     }
 }
 
-/// One analysis of a referenced run: which it is and what kind. Its signals
-/// stay in the run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// One analysis of a referenced run: which it is, what kind, and what it was
+/// swept over. Its signals stay in the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunSourceAnalysis {
     id: AnalysisInstanceId,
     analysis_type: AnalysisType,
+    /// What its samples are laid out against, where its kind does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    axis: Option<SweepAxis>,
 }
 
 impl RunSourceAnalysis {
     #[must_use]
     pub const fn new(id: AnalysisInstanceId, analysis_type: AnalysisType) -> Self {
-        Self { id, analysis_type }
+        Self {
+            id,
+            analysis_type,
+            axis: None,
+        }
+    }
+
+    /// The same analysis, its samples laid out against `axis`.
+    #[must_use]
+    pub fn over(mut self, axis: SweepAxis) -> Self {
+        self.axis = (axis != self.analysis_type.sweep_axis()).then_some(axis);
+        self
+    }
+
+    /// What its samples are laid out against.
+    #[must_use]
+    pub fn axis(&self) -> SweepAxis {
+        self.axis
+            .clone()
+            .unwrap_or_else(|| self.analysis_type.sweep_axis())
     }
 
     #[must_use]

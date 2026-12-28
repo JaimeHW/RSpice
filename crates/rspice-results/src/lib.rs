@@ -105,6 +105,7 @@ pub mod store_reader;
 pub mod stored_analysis;
 #[cfg(feature = "engine-evidence")]
 pub mod stored_transient;
+pub mod sweep_axis;
 #[cfg(feature = "engine-evidence")]
 pub mod sweep_table;
 pub mod transfer_function;

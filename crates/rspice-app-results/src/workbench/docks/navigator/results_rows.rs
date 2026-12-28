@@ -2099,27 +2099,14 @@ pub(super) fn result_analysis_browser_status(
 ///
 /// The interval comes from the retained abscissa rather than the requested
 /// setup, so a run that stopped early states the range it actually solved.
-/// An AC or noise swept over a variable at one frequency states that
-/// variable, `swept` naming it and its unit, instead of its kind's axis.
-pub(super) fn result_analysis_domain(
-    analysis_type: crate::state::AnalysisType,
-    swept: Option<(&str, &str)>,
-    first_waveform: Option<&crate::state::RetainedTrace>,
-) -> String {
-    let (sweep, unit) = match swept {
-        // A test variable keeps its own spelling; the temperature, the one
-        // axis with a unit, reads as a common noun.
-        Some((axis, "")) => (axis.to_owned(), ""),
-        Some((axis, unit)) => (axis.to_lowercase(), unit),
-        None => {
-            let (sweep, unit, ..) = analysis_type.axis_info();
-            if sweep.is_empty() {
-                return "scalar solution".to_owned();
-            }
-            (sweep.to_lowercase(), unit)
-        }
-    };
-    let span = first_waveform.and_then(|waveform| {
+/// It names what was swept as the sheet's X axis does.
+pub(super) fn result_analysis_domain(analysis: &crate::state::AnalysisResult) -> String {
+    let axis = analysis.sweep_axis();
+    if axis.name.is_empty() {
+        return "scalar solution".to_owned();
+    }
+    let (sweep, unit) = (axis.noun(), axis.unit.as_str());
+    let span = analysis.waveforms.first().and_then(|waveform| {
         let (start, end) = waveform.x.ends()?;
         (start.is_finite() && end.is_finite()).then(|| {
             format!(
@@ -2131,7 +2118,7 @@ pub(super) fn result_analysis_domain(
     });
     match span {
         Some(span) => format!("{sweep} · {span}"),
-        None if unit.is_empty() => sweep,
+        None if unit.is_empty() => sweep.into_owned(),
         None => format!("{sweep} · {unit}"),
     }
 }

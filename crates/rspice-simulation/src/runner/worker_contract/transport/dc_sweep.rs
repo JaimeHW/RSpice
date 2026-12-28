@@ -12,6 +12,8 @@ use rspice_results::dc_sweep::DcSweepQuantity;
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerDcSweepEvidence {
     source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit: Option<String>,
     direction: DcSweepDirection,
     quantities: Vec<DcSweepQuantity>,
     family: WorkerDcSweepFamily,
@@ -37,6 +39,7 @@ impl WorkerDcSweepEvidence {
     pub(super) fn from_evidence(evidence: DcSweepEvidence, buffers: &mut Vec<Vec<f64>>) -> Self {
         Self {
             source: evidence.source,
+            unit: evidence.unit,
             direction: evidence.direction,
             quantities: evidence.quantities,
             family: match evidence.family {
@@ -58,6 +61,7 @@ impl WorkerDcSweepEvidence {
     pub(super) fn into_evidence(self, buffers: &[Vec<f64>]) -> Result<DcSweepEvidence, String> {
         let evidence = DcSweepEvidence {
             source: self.source,
+            unit: self.unit,
             direction: self.direction,
             quantities: self.quantities,
             family: match self.family {

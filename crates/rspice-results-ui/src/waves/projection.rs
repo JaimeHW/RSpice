@@ -15,7 +15,6 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::counterpart::counterpart;
 use rspice_results::display_preferences::ComplexNumberDisplay;
-use rspice_results::executed_deck::ExecutedDeckArchive;
 use rspice_results::family_projection::{
     FamilyRenderGroup, FamilyRenderPlan, SourceSampleSelection,
 };
@@ -128,71 +127,6 @@ pub fn family_color(
         Some(color) if !traces.is_empty() => traces[color.ordinal % traces.len()],
         _ => fallback,
     }
-}
-
-/// What one DC-sweep analysis actually swept, named and given its unit.
-///
-/// Read out of the deck the run executed rather than out of the workspace's
-/// current authoring, for the reason every other frozen-run reading is: a
-/// sheet over a completed run has to describe that run. `None` whenever the
-/// evidence does not settle it — a run whose decks were not retained, or one
-/// with several sweeps whose points do not line up with its analyses — and
-/// the analysis default stands.
-fn swept_source_axis<A: AsRef<AnalysisResult<RetainedTrace>>>(
-    executed_decks: &ExecutedDeckArchive,
-    run: &SimulationRun<A>,
-    analysis_index: usize,
-) -> Option<(String, String)> {
-    let source = if let Some(rspice_results::analysis_payload::AnalysisResultPayload::DcSweep {
-        evidence,
-    }) = &run.analyses.get(analysis_index)?.as_ref().result_payload
-    {
-        evidence.source.clone()
-    } else {
-        let deck = executed_decks.get(run.id)?;
-        deck.points
-            .get(analysis_index)
-            .and_then(|point| dc_card_source(&point.deck))
-            .or_else(|| {
-                let sources: std::collections::BTreeSet<String> = deck
-                    .points
-                    .iter()
-                    .filter_map(|point| dc_card_source(&point.deck))
-                    .collect();
-                (sources.len() == 1)
-                    .then(|| sources.into_iter().next())
-                    .flatten()
-            })?
-    };
-    // SPICE names a source by what it is: the leading letter is the element
-    // type, so it is also the quantity being swept. TEMP is the circuit
-    // temperature, which a deck states in degrees Celsius. Anything else is
-    // a swept parameter, which has no unit the sheet is entitled to invent.
-    let unit = if source.eq_ignore_ascii_case("temp") {
-        "\u{b0}C"
-    } else {
-        match source
-            .chars()
-            .next()
-            .map(|first| first.to_ascii_uppercase())
-        {
-            Some('V') => "V",
-            Some('I') => "A",
-            _ => "",
-        }
-    };
-    Some((source, unit.to_owned()))
-}
-
-/// The source named by the first `.dc` card of a deck.
-fn dc_card_source(deck: &str) -> Option<String> {
-    deck.lines().find_map(|line| {
-        let mut tokens = line.split_whitespace();
-        tokens
-            .next()
-            .filter(|first| first.eq_ignore_ascii_case(".dc"))?;
-        tokens.next().map(str::to_owned)
-    })
 }
 
 struct ProjectionContext<'a> {
@@ -579,7 +513,6 @@ pub struct SignalLookup<'a> {
 /// their visibility overrides and then resolve the visible X ranges.
 pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<SimulationRun<A>>>(
     display_runs: &[&R],
-    executed_decks: &ExecutedDeckArchive,
     derived: &mut DerivedSeries,
     tokens: &Tokens,
     options: ProjectionOptions<'_>,
@@ -594,11 +527,6 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
         waveform_visibility,
         signals,
     } = options;
-    let frequency_scale = if ac.linear_frequency {
-        XScale::Linear
-    } else {
-        XScale::Log10
-    };
     let Some((&run, overlay_runs)) = display_runs.split_first() else {
         return Vec::new();
     };
@@ -627,29 +555,29 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
         let sample_selection = selection.filter(|selection| {
             selection.dataset_id == run.dataset_id && selection.analysis_sequence == analysis.id
         });
-        let (mut x_scale, mut x_dimension_key, mut x_label, mut x_unit) =
-            match analysis.analysis_type {
-                AnalysisType::Qpac => (XScale::Linear, "qpac-probe-offset", "Probe offset", "Hz"),
-                AnalysisType::Qpsp => (frequency_scale, "qpsp-offset", "Offset", "Hz"),
-                AnalysisType::Qpnoise => (
-                    XScale::Linear,
-                    "qpnoise-output-frequency",
-                    "Output frequency",
-                    "Hz",
-                ),
-                AnalysisType::Qpxf => (
-                    XScale::Linear,
-                    "qpxf-output-frequency",
-                    "Output frequency",
-                    "Hz",
-                ),
-                kind if kind.is_frequency_sweep() => (frequency_scale, "frequency", "f", "Hz"),
-                AnalysisType::Noise | AnalysisType::Pnoise | AnalysisType::Hbnoise => {
-                    (frequency_scale, "frequency", "f", "Hz")
-                }
-                kind if kind.is_time_domain() => (XScale::Linear, "time", "t", "s"),
-                AnalysisType::DcSweep => (XScale::Linear, "dc-sweep", "x", "V"),
-                _ => (XScale::Linear, "x", "x", ""),
+        // What the analysis was swept over, and where it is what its kind runs
+        // over, the short name a readout gives it.
+        let axis = analysis.sweep_axis();
+        let (mut x_dimension_key, short_name) = match analysis.analysis_type {
+            _ if analysis.sweeps_a_variable() => ("swept-variable", axis.name.as_str()),
+            AnalysisType::Qpac => ("qpac-probe-offset", "Probe offset"),
+            AnalysisType::Qpsp => ("qpsp-offset", "Offset"),
+            AnalysisType::Qpnoise => ("qpnoise-output-frequency", "Output frequency"),
+            AnalysisType::Qpxf => ("qpxf-output-frequency", "Output frequency"),
+            kind if kind.runs_over_frequency() => ("frequency", "f"),
+            kind if kind.is_time_domain() => ("time", "t"),
+            AnalysisType::DcSweep => ("dc-sweep", "x"),
+            _ => ("x", "x"),
+        };
+        let mut x_label = if axis.named { &axis.name } else { short_name };
+        let mut x_unit = axis.unit.as_str();
+        // The reader may rule a frequency linearly. A swept variable is ruled
+        // as its values are spaced.
+        let mut x_scale =
+            if axis.logarithmic && (analysis.sweeps_a_variable() || !ac.linear_frequency) {
+                XScale::Log10
+            } else {
+                XScale::Linear
             };
         // Cartesian complex parts and a linear magnitude carry the source
         // quantity, not the magnitude projection's decibels, so those cases
@@ -661,36 +589,6 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
         } else {
             analysis_default_unit(analysis.analysis_type)
         };
-        // Exact retained DC evidence names the swept source. Historical
-        // results can still use their frozen executed deck when available.
-        let swept_source = (analysis.analysis_type == AnalysisType::DcSweep)
-            .then(|| swept_source_axis(executed_decks, run, analysis_index))
-            .flatten();
-        if let Some((source, unit)) = swept_source.as_ref() {
-            x_label = source;
-            x_unit = unit;
-        }
-        // Imported coordinates are source data. A generic DC analysis does
-        // not make an imported current or temperature sweep a voltage.
-        if let Some(coordinate) = analysis.imported_coordinate() {
-            x_label = &coordinate.name;
-            x_unit = coordinate.unit.as_deref().unwrap_or("");
-        }
-        // An AC or noise swept over a variable at one frequency reads against
-        // the swept values, on the scale their spacing stepped by.
-        if let Some(AnalysisResultPayload::SweptVariable { logarithmic, .. }) =
-            &analysis.result_payload
-            && let Some((label, unit)) = analysis.swept_variable_axis()
-        {
-            x_scale = if *logarithmic {
-                XScale::Log10
-            } else {
-                XScale::Linear
-            };
-            x_dimension_key = "swept-variable";
-            x_label = label;
-            x_unit = unit;
-        }
         if let Some(axis) = sample_selection
             .and_then(SourceSampleSelection::family_render_plan)
             .map(FamilyRenderPlan::x_axis)

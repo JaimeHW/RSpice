@@ -335,7 +335,6 @@ fn divider_dimensions_survive_projection_and_reopening() {
             .expect("the run reopens");
         let models = build_models(
             &[run],
-            &retained.executed_decks,
             &mut Default::default(),
             &Default::default(),
             ProjectionOptions {

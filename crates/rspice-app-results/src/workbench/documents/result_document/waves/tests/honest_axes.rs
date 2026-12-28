@@ -8,8 +8,6 @@
 
 use super::*;
 
-use crate::state::{ExecutedDeck, ExecutedDeckPoint};
-
 #[test]
 fn quasi_periodic_plots_keep_signed_frequencies_on_a_named_linear_axis() {
     for (result, label, dimension) in [
@@ -48,29 +46,26 @@ fn quasi_periodic_plots_keep_signed_frequencies_on_a_named_linear_axis() {
     }
 }
 
-/// A DC sweep of a current source, with the deck the run actually executed.
-fn swept_current_source() -> ResultsTestHost {
+/// A DC sweep over `source`, whose values are in `unit`.
+fn swept(source: &str, unit: Option<&str>) -> ResultsTestHost {
+    use rspice_results::dc_sweep::{
+        DcCurveSelection, DcSweepDirection, DcSweepEvidence, DcSweepFamily, DcSweepQuantity,
+    };
     let mut state = ResultsTestHost::default();
-    let run = state.model.simulation.start_run();
-    run.add_analysis(
-        AnalysisResult::new(1, AnalysisType::DcSweep, "DC").with_waveforms(vec![
-            RetainedTrace::new("V(out)", vec![0.0, 1.0e-3], vec![0.0, 5.0], "#fff"),
-        ]),
-    );
-    let run_id = state.model.simulation.retained.runs[0].id;
-    state
-        .model
-        .simulation
-        .retained
-        .executed_decks
-        .retain(ExecutedDeck {
-            run_id,
-            points: vec![ExecutedDeckPoint::new(
-                "DC",
-                "* bias sweep\nIbias 0 in DC 0\n.dc Ibias 0 1m 10u\n.end\n".into(),
-                Vec::new(),
-            )],
-        });
+    let mut analysis = AnalysisResult::new(1, AnalysisType::DcSweep, "DC").with_waveforms(vec![
+        RetainedTrace::new("V(out)", vec![0.0, 1.0e-3], vec![0.0, 5.0], "#fff"),
+    ]);
+    analysis.result_payload = Some(crate::state::AnalysisResultPayload::DcSweep {
+        evidence: std::sync::Arc::new(DcSweepEvidence {
+            source: source.to_owned(),
+            unit: unit.map(str::to_owned),
+            direction: DcSweepDirection::Ascending,
+            quantities: vec![DcSweepQuantity::NodeVoltage("out".to_owned())],
+            family: DcSweepFamily::Single,
+            selection: DcCurveSelection::All,
+        }),
+    });
+    state.model.simulation.start_run().add_analysis(analysis);
     state.results.results.session.viewer = super::super::super::ResultViewer::DcSweep;
     state
 }
@@ -92,7 +87,7 @@ fn imported_dc_axes_use_retained_name_and_unit_instead_of_voltage_defaults() {
         ResultImportCoordinate, ResultImportFormat, ResultImportSource,
     };
     for unit in [Some("A"), Some("K"), Some("1"), None] {
-        let mut state = swept_current_source();
+        let mut state = swept("Ibias", Some("A"));
         state.model.simulation.retained.runs[0].analyses[0].import_source =
             Some(ResultImportSource {
                 source_name: "axis.raw".into(),
@@ -233,7 +228,7 @@ fn overlays_require_matching_source_signal_units_before_display_projection() {
 }
 
 #[test]
-fn a_solved_current_source_sweep_keeps_amperes_without_an_executed_deck() {
+fn a_solved_current_source_sweep_keeps_amperes() {
     let result = crate::simulation::controller::test_execution::run_manual_deck(
         "Current sweep\nIBIAS 0 out 0\nR1 out 0 1k\n.dc IBIAS 0 1m 0.5m\n.end\n",
     );
@@ -255,14 +250,24 @@ fn a_solved_current_source_sweep_keeps_amperes_without_an_executed_deck() {
     assert_eq!(model_axis(&mut state), ("IBIAS".to_owned(), "A".to_owned()));
 }
 
-/// A run whose decks were not retained has nothing to read, and inventing a
-/// source would be the failure this replaces. The analysis default stands.
+/// The axis says what was swept, in the unit its values are in: a parameter
+/// states none, whatever letter its name starts with. A result that does not
+/// say what it swept names nothing, and no unit is made up for it.
 #[test]
-fn a_dc_sweep_without_a_retained_deck_keeps_the_analysis_default() {
-    let mut state = swept_current_source();
-    assert_eq!(model_axis(&mut state), ("Ibias".to_owned(), "A".to_owned()));
-    state.model.simulation.retained.executed_decks = Default::default();
-    assert_eq!(model_axis(&mut state), ("x".to_owned(), "V".to_owned()));
+fn a_dc_sweeps_axis_says_what_was_swept() {
+    for (source, unit) in [
+        ("Ibias", Some("A")),
+        ("TEMP", Some("\u{b0}C")),
+        ("vscale", None),
+    ] {
+        assert_eq!(
+            model_axis(&mut swept(source, unit)),
+            (source.to_owned(), unit.unwrap_or_default().to_owned())
+        );
+    }
+    let mut state = swept("Ibias", Some("A"));
+    state.model.simulation.retained.runs[0].analyses[0].result_payload = None;
+    assert_eq!(model_axis(&mut state), ("x".to_owned(), String::new()));
 }
 
 /// The legend chip and the curve have to be the same colour, which means they

@@ -307,12 +307,10 @@ pub(crate) fn axis_signal_for_analysis<W>(analysis: &AnalysisResult<W>) -> (&str
         return (&coordinate.name, kind);
     }
     if let Some(AnalysisResultPayload::DcSweep { evidence }) = &analysis.result_payload {
-        let kind = if evidence.source.starts_with(['I', 'i']) {
-            SignalType::Current
-        } else if evidence.source.starts_with(['V', 'v']) {
-            SignalType::Voltage
-        } else {
-            SignalType::Unknown
+        let kind = match evidence.unit.as_deref() {
+            Some("A") => SignalType::Current,
+            Some("V") => SignalType::Voltage,
+            _ => SignalType::Unknown,
         };
         return (&evidence.source, kind);
     }

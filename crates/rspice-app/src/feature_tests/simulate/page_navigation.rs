@@ -395,6 +395,7 @@ fn a_saved_output_dc_family_reveals_all_members_without_changing_retained_data()
     let output = saved_output();
     let evidence = DcSweepEvidence {
         source: "V1".to_owned(),
+        unit: Some("V".to_owned()),
         direction: DcSweepDirection::Ascending,
         quantities: vec![DcSweepQuantity::NodeVoltage("out".to_owned())],
         family: DcSweepFamily::Retraced,

@@ -139,6 +139,10 @@ pub struct DcNestedAxis {
 #[serde(deny_unknown_fields)]
 pub struct DcSweepEvidence {
     pub source: String,
+    /// The unit of the swept values: a source's volts or amperes, the
+    /// temperature's degrees Celsius. A parameter states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
     pub direction: DcSweepDirection,
     pub quantities: Vec<DcSweepQuantity>,
     pub family: DcSweepFamily,

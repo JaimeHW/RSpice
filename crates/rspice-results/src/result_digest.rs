@@ -821,6 +821,7 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
             };
             writer.u8(10);
             writer.string(&evidence.source);
+            writer.option(evidence.unit.as_ref(), |writer, unit| writer.string(unit));
             writer.u8(match evidence.direction {
                 DcSweepDirection::Ascending => 0,
                 DcSweepDirection::Descending => 1,

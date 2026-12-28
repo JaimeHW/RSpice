@@ -38,10 +38,11 @@ impl Task {
                 if !matches!(evidence.family, DcSweepFamily::Single) {
                     return Ok(None);
                 }
-                let (kind, unit) = match evidence.source.as_bytes().first() {
-                    Some(b'V' | b'v') => ("voltage", Some("V")),
-                    Some(b'I' | b'i') => ("current", Some("A")),
-                    _ => ("value", None),
+                let unit = evidence.unit.as_deref();
+                let kind = match unit {
+                    Some("V") => "voltage",
+                    Some("A") => "current",
+                    _ => "value",
                 };
                 (
                     "dc_sweep",

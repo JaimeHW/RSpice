@@ -4,7 +4,6 @@
 use super::*;
 use crate::waves::{NOISE_DENSITY_UNIT, ProjectionOptions};
 use rspice_results::analysis_type::AnalysisType;
-use rspice_results::executed_deck::ExecutedDeckArchive;
 use rspice_results::family_projection::FamilyTraceStyle;
 use rspice_results::provenance::{
     AnalysisResultFamilyMember, AnalysisResultProvenance, AnalysisResultStepCoordinate,
@@ -110,7 +109,6 @@ fn models_under(
 ) -> Vec<StripModel> {
     crate::waves::build_models(
         runs,
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         &Tokens::default(),
         ProjectionOptions {

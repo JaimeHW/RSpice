@@ -133,7 +133,6 @@ fn built_models(
             strips,
             derived: &mut session.derived,
         },
-        &simulation.retained.executed_decks,
         t,
         &mut results.plans.envelopes,
         ModelsMaker {
@@ -147,7 +146,6 @@ fn built_models(
             let checks = &results.evidence_checks;
             let mut built = rspice_results_ui::waves::build_models(
                 &display_runs,
-                &simulation.retained.executed_decks,
                 derived,
                 t,
                 projection,

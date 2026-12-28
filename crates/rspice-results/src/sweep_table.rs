@@ -540,13 +540,13 @@ fn expanded_table<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
             values: Vec::new(),
         });
     }
-    let (x_label, x_unit, _, _) = first.analysis_type.axis_info();
+    let axis = first.sweep_axis();
     Some(SweepTable {
         rows,
         analyses: members,
         axes,
         outputs,
-        signal_axis: Some((x_label.to_lowercase(), x_unit.to_owned())),
+        signal_axis: Some((axis.noun().into_owned(), axis.unit)),
     })
 }
 

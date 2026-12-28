@@ -442,31 +442,10 @@ pub fn exact_result_signal_last_sample(
     );
     rspice_formats::result_csv::encode_exact_sample(
         waveform.as_ref(),
-        &sample_x_unit(analysis),
+        analysis.waveform_coordinate_unit().unwrap_or_default(),
         y_unit,
         |value, unit| copied_sample_value(policy, value, unit),
     )
-}
-
-/// The unit of a signal's abscissa: an imported coordinate's own, the swept
-/// source's for a DC sweep, otherwise the analysis's sweep axis.
-fn sample_x_unit(analysis: &AnalysisResult) -> String {
-    if let Some(coordinate) = analysis.imported_coordinate() {
-        return coordinate.unit.clone().unwrap_or_default();
-    }
-    if let Some(crate::state::AnalysisResultPayload::DcSweep { evidence }) =
-        &analysis.result_payload
-    {
-        // A SPICE source's leading letter is its element type, so it is
-        // also the quantity swept; a swept parameter states no unit.
-        let unit = match evidence.source.chars().next() {
-            Some('V' | 'v') => "V",
-            Some('I' | 'i') => "A",
-            _ => "",
-        };
-        return unit.to_owned();
-    }
-    analysis.analysis_type.axis_info().1.to_owned()
 }
 
 /// One copied value with its unit, as Copied values writes it. A frequency

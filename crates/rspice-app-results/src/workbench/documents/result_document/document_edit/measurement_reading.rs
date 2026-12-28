@@ -44,7 +44,7 @@ pub fn read_kept(
         super::super::waves::measurement_unit(
             expression,
             analysis,
-            analysis.analysis_type.axis_info().1,
+            analysis.waveform_coordinate_unit().unwrap_or_default(),
         )
         .unwrap_or_default()
     };

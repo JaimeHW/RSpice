@@ -52,7 +52,6 @@ struct Host<'r> {
     viewer: ResultViewer,
     cache: ModelsCache,
     derived: DerivedSeries,
-    decks: ExecutedDeckArchive,
     indices: SignalIndices,
     revision: SourceRevision,
     envelopes: FamilyEnvelopeCache,
@@ -70,7 +69,6 @@ impl<'r> Host<'r> {
             viewer: ResultViewer::Waves,
             cache: ModelsCache::default(),
             derived: DerivedSeries::default(),
-            decks: ExecutedDeckArchive::default(),
             indices: SignalIndices::default(),
             revision: SourceRevision::default(),
             envelopes: FamilyEnvelopeCache::default(),
@@ -89,7 +87,6 @@ impl<'r> Host<'r> {
         let run = self.run;
         let (colors, looks) = (&self.colors, &self.looks);
         let builds = &mut self.builds;
-        let decks = &self.decks;
         self.cache.get_or_build(
             ModelCacheInput {
                 view: self.view,
@@ -108,7 +105,6 @@ impl<'r> Host<'r> {
                 strips: &strips,
                 derived: &mut self.derived,
             },
-            decks,
             &tokens,
             &mut self.envelopes,
             ModelsMaker {
@@ -116,7 +112,7 @@ impl<'r> Host<'r> {
                         projection: ProjectionOptions<'_>,
                         visibility: &VisibilityOverrides| {
                     *builds += 1;
-                    built(run, decks, derived, projection, visibility, colors)
+                    built(run, derived, projection, visibility, colors)
                 },
                 retick: |derived: &mut DerivedSeries,
                          models: &mut [StripModel],
@@ -145,7 +141,6 @@ impl<'r> Host<'r> {
         let hidden = HashSet::new();
         let mut built = built(
             self.run,
-            &self.decks,
             &mut DerivedSeries::default(),
             options(ticks, &hidden, &self.indices, &self.revision),
             ticks,
@@ -180,15 +175,13 @@ fn options<'a>(
 /// The strip models a build of `run` makes, as the host builds them.
 fn built(
     run: &Run,
-    decks: &ExecutedDeckArchive,
     derived: &mut DerivedSeries,
     projection: ProjectionOptions<'_>,
     visibility: &VisibilityOverrides,
     colors: &HashMap<SourceWaveformPresentationKey, TraceColor>,
 ) -> Vec<StripModel> {
     let tokens = Tokens::default();
-    let mut built =
-        super::super::build_models(&[run], decks, derived, &tokens, projection, |_| None);
+    let mut built = super::super::build_models(&[run], derived, &tokens, projection, |_| None);
     apply_waveform_visibility(
         &mut built,
         Some(run),

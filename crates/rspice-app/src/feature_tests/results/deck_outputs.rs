@@ -616,3 +616,50 @@ fn an_operating_points_power_counts_its_resistors() {
     assert_eq!(times("54.56 mW"), 2 * largest, "{said:?}");
     assert_eq!(times("not counted"), 0, "{said:?}");
 }
+
+/// A sweep of the temperature and one of a parameter are named by what they
+/// swept, on the printed page and in the data browser as on the sheet, and a
+/// parameter whose name starts with V is no voltage.
+#[test]
+fn a_deck_that_sweeps_no_source_says_what_it_swept() {
+    for (deck, caption, listed) in [
+        (
+            "* drift\nV1 a 0 1\nR1 a b 1k tc1=1m\nR2 b 0 1k\n.dc TEMP -40 125 5\n.probe v(b)\n.end\n",
+            "TEMP \u{b7} \u{b0}C",
+            "TEMP \u{b7} \u{2212}40 \u{b0}C \u{2026} 125 \u{b0}C",
+        ),
+        (
+            "* gain\n.param vscale=1\nV1 a 0 {vscale}\nR1 a b 1k\nR2 b 0 1k\n.dc vscale 0 2 0.5\n\
+             .probe v(b)\n.end\n",
+            "VSCALE",
+            "VSCALE \u{b7} 0 \u{2026} 2",
+        ),
+    ] {
+        let root = unique_temp_dir("swept-axis");
+        let path = root.join("swept.cir");
+        std::fs::write(&path, deck).expect("the deck is written");
+        let mut window = Window::over(&path);
+        window.run();
+        window.results();
+        window.pick(AnalysisType::DcSweep);
+        let page = printed(&window.app.state);
+        let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+            panic!("the sweep prints as a plot")
+        };
+        let captions: Vec<_> = plot
+            .captions
+            .iter()
+            .map(|caption| caption.text.as_str())
+            .collect();
+        assert!(captions.contains(&caption), "{captions:?}");
+        let tree = window.results();
+        let read: Vec<_> = tree
+            .nodes
+            .iter()
+            .flat_map(|(_, node)| [node.label(), node.value(), node.description()])
+            .flatten()
+            .filter(|text| text.contains('\u{2026}'))
+            .collect();
+        assert!(read.iter().any(|text| text.contains(listed)), "{read:?}");
+    }
+}

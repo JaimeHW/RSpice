@@ -127,14 +127,9 @@ pub(super) fn build_shown_models(
     options: rspice_results_ui::waves::ProjectionOptions<'_>,
 ) -> Vec<StripModel> {
     let display_runs = simulation.display_runs();
-    rspice_results_ui::waves::build_models(
-        &display_runs,
-        &simulation.retained.executed_decks,
-        derived,
-        tokens,
-        options,
-        |index| super::incomplete_evidence_reason(&display_runs[0].analyses[index]),
-    )
+    rspice_results_ui::waves::build_models(&display_runs, derived, tokens, options, |index| {
+        super::incomplete_evidence_reason(&display_runs[0].analyses[index])
+    })
 }
 
 pub fn source_waveform_anchor(

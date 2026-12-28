@@ -346,11 +346,7 @@ pub(in crate::workbench) fn results(
                         || !artifacts.is_empty();
                     let (label, spoken) = analysis_names(run, analysis);
                     matches_analysis.then(|| ResultAnalysis {
-                        domain: result_analysis_domain(
-                            analysis.analysis_type,
-                            analysis.swept_variable_axis(),
-                            analysis.waveforms.first(),
-                        ),
+                        domain: result_analysis_domain(analysis),
                         // Hidden internal nodes are not part of what the
                         // browser lists, so the head does not count them as
                         // filtered away.

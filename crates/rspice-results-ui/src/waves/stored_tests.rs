@@ -12,7 +12,6 @@ use super::*;
 use crate::derived::{DerivedSeries, FRAME_EXTENTS};
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
-use rspice_results::executed_deck::ExecutedDeckArchive;
 use rspice_results::sampling::SweepClass;
 use rspice_results::waveform::{
     ColumnSource, ColumnTile, Read, ReadService, ReadValue, RetainedTrace, RowsAround,
@@ -117,7 +116,6 @@ fn models(
 ) -> Vec<StripModel> {
     let mut models = build_models(
         &[run],
-        &ExecutedDeckArchive::default(),
         &mut DerivedSeries::default(),
         &Tokens::default(),
         ProjectionOptions {
