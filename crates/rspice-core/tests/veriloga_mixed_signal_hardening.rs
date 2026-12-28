@@ -6645,6 +6645,36 @@ endmodule"#,
     }
 }
 
+/// Integer bias arithmetic and a smooth ripple are both prescribed inputs.
+#[test]
+fn xyce_resolves_a_digital_step_with_integer_bias_and_sine_ripple() {
+    let model = ModelFile::new(
+        "xyce_bias",
+        r#"`timescale 1fs/1fs
+module xyce_bias(p);
+  inout p; electrical p; reg q=0;
+  initial #(64'd1000000000) q=1;
+  analog I(p)<+ -0.001*((q + 2) + sin(1e5*$abstime));
+endmodule"#,
+    );
+    let deck = format!(
+        "* biased digital current\n.va \"{}\"\nX1 p xyce_bias\nR1 p 0 1k\n\
+         .options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12 NEWBPSTEPPING=1\n.end\n",
+        model.deck_path()
+    );
+    let result = xyce_edge_replay(&deck);
+    let p = result
+        .try_voltage_waveform(result.node_index_named("p").unwrap())
+        .unwrap();
+    for (&t, &v) in result.time.iter().zip(p) {
+        let bias = if t > 1e-6 { 3.0 } else { 2.0 };
+        assert!(
+            (v - bias - (1e5 * t).sin()).abs() < 1e-8,
+            "V(p)={v} at {t:e}"
+        );
+    }
+}
+
 /// Both the mixed voltage and a current injected on an overlapping KCL row
 /// keep slewing after a digital step. Recover only the discrete displacement.
 #[test]

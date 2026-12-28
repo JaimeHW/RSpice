@@ -7570,28 +7570,22 @@ impl VerilogADevice {
         use Instruction::*;
         let discrete = |code: &BytecodeProgram| {
             code.instructions.iter().all(|op| {
-                (allow_time && matches!(op, PushTime))
+                // Pure real and integer operations depend only on the admitted
+                // inputs. Locals cache intermediate values within this program.
+                pure_parameter_arity(op).is_some()
+                    || (allow_time && matches!(op, PushTime))
                     || matches!(
                         op,
-                        PushConst(_)
-                            | PushParam(_)
-                            | PushParamGiven(_)
-                            | PushVariable(_)
+                        PushVariable(_)
                             | DiscreteValue
-                            | Add
-                            | Sub
-                            | Mul
-                            | Div
-                            | Neg
-                            | Eq
-                            | Ne
-                            | Lt
-                            | Gt
-                            | Le
-                            | Ge
-                            | And
-                            | Or
-                            | Not
+                            | IntegerArithmetic(_)
+                            | Shl
+                            | Shr
+                            | BitAnd
+                            | BitOr
+                            | BitXor
+                            | StoreLocal(_)
+                            | LoadLocal(_)
                             | JumpIfFalse(_)
                             | Jump(_)
                     )
