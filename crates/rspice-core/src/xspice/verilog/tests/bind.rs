@@ -57,6 +57,45 @@ bind lane: top.first, top.second check_word #(.W(WIDTH), .EXPECT(VALUE)) audit(.
 }
 
 #[test]
+fn selecting_a_hierarchy_keeps_checker_definitions_without_direct_instances() {
+    let src = r#"`timescale 1ns/1ps
+module check_grant(input logic clk,ack);
+    seen: assert property (@(posedge clk) ack);
+endmodule
+module lane(input logic clk,ack);
+endmodule
+module top;
+    bit clk;
+    logic expected;
+    lane u(clk, expected);
+    wire copy = u.ack;
+    initial begin
+        expected=0;
+        #1 clk=1;
+        #1 $display("%b",copy);
+        #1 $finish;
+    end
+endmodule
+bind lane check_grant monitor(.clk, .ack);"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let r = testbench(
+            &[("bound.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&r), "0\n");
+        assert_eq!(r.errors, 1, "{r:?}");
+        let note = diagnostics(&r).next().unwrap();
+        assert_eq!(
+            (note.tick, note.origin.scope.as_str(), note.origin.line),
+            (1000, "top.u.monitor", 3)
+        );
+    }
+}
+
+#[test]
 fn type_and_instance_directives_share_the_target_scope_but_do_not_create_roots() {
     let src = r#"`timescale 1ns/1ns
 module sense(input logic clk, enabled);

@@ -585,6 +585,14 @@ pub(super) fn prepare(
         }),
     });
     let design = catalog.design.as_ref().unwrap();
+    // Checker occurrences are added by digital elaboration, after this
+    // traversal. Analyze the leaf definition now so a selected hierarchy
+    // can still specialize it in the target instance's parameter scope.
+    let checkers: std::collections::HashSet<_> = source
+        .binds
+        .iter()
+        .map(|bind| &bind.checker.module)
+        .collect();
     let mut prepared = source.clone();
     for item in &mut prepared.items {
         let (Item::Module(module) | Item::ConnectModule(module)) = item else {
@@ -595,7 +603,12 @@ pub(super) fn prepare(
         } else {
             catalog.modules[&module.name].clone()
         };
-        module.reference_sources = Some(catalog.clone());
+        module.reference_sources =
+            if module.reference_context.is_none() && checkers.contains(&module.name) {
+                Some(sources.clone())
+            } else {
+                Some(catalog.clone())
+            };
     }
     Ok(prepared)
 }
