@@ -1,5 +1,7 @@
 //! SI-prefixed number formatting for axes, readouts and cursor blocks.
 
+pub mod typed;
+
 /// The engineering ladder, yotta down to yocto: the scale-factor suffixes
 /// Cadence's analog expression language prints (`aelSuffixNotation`, Y to y).
 ///
