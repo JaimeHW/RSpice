@@ -28,15 +28,22 @@ fn snapped_middle((min_x, min_y, max_x, max_y): (i32, i32, i32, i32), grid: i32)
     )
 }
 
-/// The point a turn of the selection is made about: the grid-snapped
-/// middle of what is selected, or `None` when nothing is.
+/// The point a turn of the selection is made about, or `None` when nothing
+/// is selected: a part's own place where it alone is selected, and otherwise
+/// the grid-snapped middle of what is selected.
 fn selection_pivot(
     schematic: &SchematicState,
     symbol_context: &SchematicSymbolContext,
 ) -> Option<Point> {
-    let bounds = symbol_context
-        .selection_bounds(schematic.document(), &schematic.session.editor.selection)?;
-    Some(snapped_middle(bounds, schematic.document().grid_size))
+    let selection = &schematic.session.editor.selection;
+    let document = schematic.document();
+    if let Some(id) = selection.single_component()
+        && let Some(part) = document.components.iter().find(|part| part.id == id)
+    {
+        return Some(part.pos);
+    }
+    let bounds = symbol_context.turned_bounds(document, selection)?;
+    Some(snapped_middle(bounds, document.grid_size))
 }
 
 /// Make `turns` of the selection about its middle and move it by `travel`,
@@ -65,9 +72,8 @@ pub(crate) fn turn_selection_in_scope(
 }
 
 /// Turn or flip everything selected on the active sheet as one body about
-/// the grid-snapped middle of its bounds, in one undo step. Turns made one
-/// after another are laid as one turn of the drawing before the first.
-/// Returns whether anything moved.
+/// its pivot, in one undo step. Turns made one after another are laid as one
+/// turn of the drawing before the first. Returns whether anything moved.
 pub fn transform_selection_on_active_sheet(
     model: &mut Model,
     wb: &mut WorkbenchSession,
@@ -260,6 +266,68 @@ mod tests {
             assert!(turn(&mut state, SelectionTransform::RotateClockwise));
         }
         assert_eq!(place(&state), moved);
+    }
+
+    /// Four quarter turns, and two flips, put the selection back where it
+    /// stood: a part whose value is long, a wire whose middle falls between
+    /// two points of the grid, and the two together.
+    #[test]
+    fn four_quarter_turns_bring_the_selection_back() {
+        use crate::state::{Component, ComponentType, Wire};
+        use SelectionTransform::{MirrorHorizontal, MirrorVertical, RotateClockwise};
+
+        for (part, wire) in [(true, false), (false, true), (true, true)] {
+            for turns in [
+                [RotateClockwise; 4].as_slice(),
+                &[MirrorHorizontal; 2],
+                &[MirrorVertical; 2],
+            ] {
+                let mut state = crate::workbench::design::test_host::DesignTestHost::default();
+                let document = state.model.schematic.document_mut_for_test();
+                document.components.push(
+                    Component::new(1, ComponentType::VoltageSource, Point::new(100, 100))
+                        .with_name_value("V1", "PULSE(0 5 1u 10n 10n 5u 10u)"),
+                );
+                let corner = [(200, 0), (210, 0), (210, 10)];
+                document
+                    .wires
+                    .push(Wire::new(2, corner.map(|(x, y)| Point::new(x, y)).to_vec()));
+                state.model.schematic.init_undo_history();
+                let selection = &mut state.model.schematic.session.editor.selection;
+                if part {
+                    selection.select_component(1);
+                }
+                if wire {
+                    selection.select_wire(2);
+                }
+                let before = state.model.schematic.document().clone();
+                for (index, turn) in turns.iter().enumerate() {
+                    let symbols = super::super::schematic_symbol_context(&state);
+                    assert!(transform_selection_on_active_sheet(
+                        &mut state.model,
+                        &mut state.workbench,
+                        &symbols,
+                        *turn,
+                    ));
+                    if part && !wire {
+                        let place = state.model.schematic.document().components[0].pos;
+                        assert_eq!(place, before.components[0].pos, "turn {index}");
+                    }
+                }
+                let after = state.model.schematic.document();
+                assert_eq!(after.components, before.components, "{turns:?}");
+                let ends = |wire: &Wire| {
+                    let mut points = wire.points.clone();
+                    let place = |point: &Point| (point.x, point.y);
+                    if points.last().map(place) < points.first().map(place) {
+                        points.reverse();
+                    }
+                    points
+                };
+                let wires = |wires: &[Wire]| wires.iter().map(ends).collect::<Vec<_>>();
+                assert_eq!(wires(&after.wires), wires(&before.wires), "{turns:?}");
+            }
+        }
     }
 
     /// Sheet 2 shares Sheet 1's coordinates: one of its wires ends on the

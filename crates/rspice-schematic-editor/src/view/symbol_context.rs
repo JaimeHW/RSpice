@@ -34,6 +34,32 @@ enum BoundedObject {
     Probe(u64),
 }
 
+impl BoundedObject {
+    fn is_selected(self, selection: &Selection) -> bool {
+        match self {
+            Self::Component(id) => selection.has_component(id),
+            Self::Wire(id) => {
+                selection.has_wire(id)
+                    || selection
+                        .wire_segments
+                        .iter()
+                        .any(|segment| segment.wire_id == id)
+                    || selection
+                        .wire_vertices
+                        .iter()
+                        .any(|vertex| vertex.wire_id == id)
+            }
+            Self::Bus(id) => selection.has_bus(id),
+            Self::BusTap(id) => selection.has_bus_tap(id),
+            Self::Junction(pos) => selection.has_junction(pos),
+            Self::NetLabel(id) => selection.has_net_label(id),
+            Self::DesignNote(id) => selection.has_design_note(id),
+            Self::DocumentationShape(id) => selection.has_documentation_shape(id),
+            Self::Probe(id) => selection.has_probe(id),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SchematicSymbolContext {
     resolved_by_component_id: HashMap<u64, ResolvedCellSymbol>,
@@ -202,7 +228,7 @@ impl SchematicSymbolContext {
     }
 
     pub fn content_bounds(&self, document: &SchematicDocument) -> Option<(i32, i32, i32, i32)> {
-        self.bounds_where(document, |_| true, SchematicProbe::world_bounds)
+        self.bounds_where(document, |_| true, SchematicProbe::world_bounds, true)
     }
 
     /// The world bounds of the objects `on_sheet` keeps: the open sheet's,
@@ -232,6 +258,7 @@ impl SchematicSymbolContext {
                     .any(|junction| junction.pos == pos && on_sheet(junction.id)),
             },
             SchematicProbe::world_bounds,
+            true,
         )
     }
 
@@ -242,28 +269,25 @@ impl SchematicSymbolContext {
         document: &SchematicDocument,
         selection: &Selection,
     ) -> Option<(i32, i32, i32, i32)> {
-        let selected = |object| match object {
-            BoundedObject::Component(id) => selection.has_component(id),
-            BoundedObject::Wire(id) => {
-                selection.has_wire(id)
-                    || selection
-                        .wire_segments
-                        .iter()
-                        .any(|segment| segment.wire_id == id)
-                    || selection
-                        .wire_vertices
-                        .iter()
-                        .any(|vertex| vertex.wire_id == id)
-            }
-            BoundedObject::Bus(id) => selection.has_bus(id),
-            BoundedObject::BusTap(id) => selection.has_bus_tap(id),
-            BoundedObject::Junction(pos) => selection.has_junction(pos),
-            BoundedObject::NetLabel(id) => selection.has_net_label(id),
-            BoundedObject::DesignNote(id) => selection.has_design_note(id),
-            BoundedObject::DocumentationShape(id) => selection.has_documentation_shape(id),
-            BoundedObject::Probe(id) => selection.has_probe(id),
-        };
-        self.bounds_where(document, selected, SchematicProbe::layout_bounds)
+        let selected = |object: BoundedObject| object.is_selected(selection);
+        self.bounds_where(document, selected, SchematicProbe::layout_bounds, true)
+    }
+
+    /// The bounds a turn of `selection` takes its middle from: the bodies of
+    /// its parts, its conductors and shapes, and the point each name, note
+    /// and probe stands at. Lettering is left out: it is laid out afresh
+    /// after each turn, so it would give each turn another middle.
+    pub fn turned_bounds(
+        &self,
+        document: &SchematicDocument,
+        selection: &Selection,
+    ) -> Option<(i32, i32, i32, i32)> {
+        self.bounds_where(
+            document,
+            |object| object.is_selected(selection),
+            |probe| (probe.position, probe.position),
+            false,
+        )
     }
 
     fn bounds_where(
@@ -271,6 +295,7 @@ impl SchematicSymbolContext {
         document: &SchematicDocument,
         mut keep: impl FnMut(BoundedObject) -> bool,
         probe_bounds: fn(&SchematicProbe) -> (Point, Point),
+        lettering: bool,
     ) -> Option<(i32, i32, i32, i32)> {
         let mut bounds: Option<(i32, i32, i32, i32)> = None;
         let mut include = |min: Point, max: Point| {
@@ -289,6 +314,9 @@ impl SchematicSymbolContext {
             if keep(BoundedObject::Component(component.id)) {
                 let (min, max) = self.component_bounds(component);
                 include(min, max);
+                if !lettering {
+                    continue;
+                }
                 // Its name and value too, as the canvas letters them when it
                 // shows both: what frames a drawing frames what it reads.
                 for rect in super::instance_text::lettering_boxes(
@@ -342,14 +370,22 @@ impl SchematicSymbolContext {
 
         for label in &document.net_labels {
             if keep(BoundedObject::NetLabel(label.id)) {
-                let (min, max) = net_labels::world_bounds(label);
+                let (min, max) = if lettering {
+                    net_labels::world_bounds(label)
+                } else {
+                    (label.pos, label.pos)
+                };
                 include(min, max);
             }
         }
 
         for note in &document.design_notes {
             if keep(BoundedObject::DesignNote(note.id)) {
-                let (min, max) = design_notes::conservative_world_bounds(note);
+                let (min, max) = if lettering {
+                    design_notes::conservative_world_bounds(note)
+                } else {
+                    (note.pos, note.pos)
+                };
                 include(min, max);
             }
         }
