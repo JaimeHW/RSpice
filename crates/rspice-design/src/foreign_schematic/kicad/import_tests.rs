@@ -11,6 +11,7 @@ use crate::foreign_schematic::{
     parse_kicad_sch,
 };
 use crate::resolved_symbol::ResolvedCellSymbol;
+use crate::schematic::component_type::ComponentType;
 use crate::schematic::label_layout::TextEdge;
 use crate::schematic::label_position::LabelPosition;
 
@@ -723,6 +724,80 @@ fn a_shown_extra_field_is_lettered_where_kicad_shows_it_and_hidden_ones_are_coun
         ),
         "{notices:?}"
     );
+}
+
+/// KiCad takes a text into its netlist when any line of it is a card, or
+/// couples inductors of the drawing. A line that only begins as one does,
+/// and a coupling of parts the drawing does not have, leave it a note.
+#[test]
+fn a_kicad_text_is_spice_when_one_of_its_lines_is() {
+    let words = [
+        r"* start-up run\n.tran 1u 10m",
+        "K1 L1 L2 0.99",
+        "K L1 and L2 share a core",
+        "K2 L1 L9 0.5",
+        ".5 V of headroom",
+        ".transient response",
+    ];
+    let mut items = vec![
+        placed("Device:R", "L1", "1m", "101.6 50.8 0"),
+        placed("Device:R", "L2", "1m", "111.76 50.8 0"),
+    ];
+    items.extend(words.iter().enumerate().map(|(row, words)| {
+        format!(
+            r#"(text "{words}" (at 20.32 {} 0) (effects (font (size 1.27 1.27))))"#,
+            20 + 10 * row
+        )
+    }));
+    items.push(
+        r#"(text_box "the core\nK3 l1 l2 0.5" (at 101.6 76.2 0) (size 20.32 10.16) (margins 1 1 1 1)
+			(stroke (width 0) (type default)) (fill (type none))
+			(effects (font (size 1.27 1.27))))"#
+            .to_owned(),
+    );
+    let drawing = schematic(&items)
+        .replace("Device:R", "Device:L")
+        .replace("\"R_", "\"L_");
+    let imported = import(&drawing);
+    let directives = imported
+        .directives
+        .iter()
+        .map(|directive| directive.text.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        directives.contains(&"* start-up run\n.tran 1u 10m"),
+        "{directives:?}"
+    );
+    let couplings = imported
+        .document
+        .components
+        .iter()
+        .filter(|part| part.kind == ComponentType::CoupledInductor)
+        .map(|part| {
+            (
+                part.name.as_str(),
+                part.value.as_str(),
+                part.params.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        couplings,
+        [
+            ("K1", "0.99", "inductors=\"L1 L2\""),
+            ("K3", "0.5", "inductors=\"L1 L2\"")
+        ]
+    );
+    let notes = imported
+        .document
+        .design_notes
+        .iter()
+        .map(|note| note.text.as_str())
+        .collect::<Vec<_>>();
+    for words in &words[2..] {
+        assert!(notes.contains(words), "{notes:?}");
+        assert!(!directives.contains(words), "{directives:?}");
+    }
 }
 
 /// A KiCad text box comes across as a note in its box, its text in from

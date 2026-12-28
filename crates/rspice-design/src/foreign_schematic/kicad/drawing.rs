@@ -45,6 +45,14 @@ const STANDARD_TEXT: i32 = 12_700;
 /// The net names KiCad's SPICE netlist writes as node 0.
 const GROUND_NETS: [&str; 2] = ["GND", "0"];
 
+/// The cards by which KiCad knows a text as part of its SPICE netlist.
+const SPICE_CARDS: [&str; 38] = [
+    "ac", "control", "csparam", "dc", "disto", "else", "elseif", "end", "endc", "endif", "ends",
+    "four", "func", "global", "ic", "if", "include", "lib", "meas", "model", "nodeset", "noise",
+    "op", "options", "param", "plot", "print", "probe", "pz", "save", "sens", "sp", "subckt",
+    "temp", "tf", "title", "tran", "width",
+];
+
 /// The field a sheet symbol carries its child's file in.
 pub const SHEET_FILE_FIELD: &str = "Sheetfile";
 /// The field a sheet symbol carries the hierarchical path inside it in.
@@ -54,6 +62,34 @@ pub const SIM_ENABLE_FIELD: &str = "Sim.Enable";
 /// The window a field other than the reference and value is lettered in:
 /// LTspice's attribute numbers name none of KiCad's other fields.
 const OTHER_FIELD: u32 = u32::MAX;
+
+/// Whether a text of the drawing is part of its SPICE netlist, as KiCad tells
+/// it: one of its lines is a card KiCad knows, or a `K` line that names two
+/// or more inductors of the drawing before their coupling. The whole text goes
+/// with that line, the comments among it too.
+fn is_spice(text: &str, symbols: &[ForeignSymbol]) -> bool {
+    let is_inductor = |word: &str| {
+        word.starts_with(['L', 'l'])
+            && symbols.iter().any(|symbol| {
+                symbol
+                    .attribute("InstName")
+                    .is_some_and(|name| name.eq_ignore_ascii_case(word))
+            })
+    };
+    text.lines().any(|line| {
+        let words = line.split_whitespace().collect::<Vec<_>>();
+        let Some((first, rest)) = words.split_first() else {
+            return false;
+        };
+        if let Some(card) = first.strip_prefix('.') {
+            return SPICE_CARDS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(card));
+        }
+        let windings = rest.iter().take_while(|word| is_inductor(word)).count();
+        first.starts_with(['K', 'k']) && windings >= 2 && windings < rest.len()
+    })
+}
 
 impl KicadSchematic {
     /// The drawing in the shared record set every importer reads, as the
@@ -239,7 +275,7 @@ impl KicadSchematic {
             ));
         }
         for text in &self.texts {
-            let directive = text.text.trim_start().starts_with('.') && !text.exclude_from_sim;
+            let directive = !text.exclude_from_sim && is_spice(&text.text, &drawing.symbols);
             let lettering = lettering(&text.effects, text.angle);
             drawing.texts.push(ForeignText {
                 position: kicad_text_point(
@@ -261,7 +297,7 @@ impl KicadSchematic {
         // A text box is a note in its box: SPICE directives when its text
         // is, as KiCad's netlist reads a box's text as it reads a text's.
         for boxed in &self.text_boxes {
-            let directive = boxed.text.trim_start().starts_with('.') && !boxed.exclude_from_sim;
+            let directive = !boxed.exclude_from_sim && is_spice(&boxed.text, &drawing.symbols);
             let lettering = lettering(&boxed.effects, boxed.angle);
             drawing.texts.push(ForeignText {
                 position: kicad_text_point(
