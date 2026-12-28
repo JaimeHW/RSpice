@@ -1372,7 +1372,7 @@ fn disconnect_terminals(context: &mut VmContext, terminals: &[usize]) -> Result<
 pub struct VerilogADevice {
     /// Compiler-proven eligibility for externally weighted F/Q integration.
     one_step_dae_split_safe: bool,
-    /// An assignment carries ddt or several ddt tangents share an entry.
+    /// A charge needs replay or a shared prelude can overflow a scaled tangent.
     needs_reactive_replay: bool,
     /// Device instance name
     pub name: SmolStr,
@@ -6359,9 +6359,10 @@ impl VerilogADevice {
         use crate::canonical_ir::state::CanonicalStateOperator;
 
         let mut slots = Vec::new();
-        // Direct C must use the same recovered solver slope as AC, even
-        // when the row contains just one unassigned ddt.
-        let scaled = self.model.row_charges.is_none()
+        // Use the same recovered solver slope as AC. Even a model with
+        // only integrators can have an unrepresentable intermediate slope
+        // in the shared prelude despite having no direct charge.
+        self.needs_reactive_replay = self.model.row_charges.is_none()
             && crate::ir::cut_scale_slot(&self.model.variable_names).is_some();
         Self::for_each_bytecode_program(&self.model, true, &mut |program, assigned| {
             let mut seen_derivative = false;
@@ -6377,7 +6378,7 @@ impl VerilogADevice {
                     instruction,
                     Instruction::DdtDerivativeState(_) | Instruction::RowIntegratedDdtDerivative
                 ) {
-                    self.needs_reactive_replay |= scaled || assigned || seen_derivative;
+                    self.needs_reactive_replay |= assigned || seen_derivative;
                     seen_derivative = true;
                 }
             }

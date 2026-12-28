@@ -1278,6 +1278,16 @@ impl SmallSignalDynamics {
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
         transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
     ) -> Result<Vec<(usize, f64)>, VmError> {
+        // The operating point has been validated. Without a derivative
+        // there is no direct s term and no need for any further probes.
+        if !base
+            .tape
+            .cuts
+            .iter()
+            .any(|(cut, _)| matches!(cut, Cut::Derivative(_)))
+        {
+            return Ok(Vec::new());
+        }
         let mut inputs = Self::recover_inputs(base, &mut run)?;
         if base.tape.has_products || !inputs.is_empty() {
             let mut factors = Vec::new();

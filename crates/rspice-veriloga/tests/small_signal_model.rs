@@ -694,6 +694,28 @@ fn products_outside_the_probe_range_reach_nested_operators() {
 }
 
 #[test]
+fn an_integrator_with_a_wide_slope_has_no_direct_charge() {
+    let fixture = DeviceFixture::compile(&module(
+        "p,q",
+        "parameter real b=1e250;",
+        "I(p,q)<+idt(idt(V(p,q)*b*b*b,0),0);",
+    ));
+    let mut device = fixture.device("X", &[1, 2]);
+    device.begin_analysis(1);
+    let mut writes = 0;
+    device
+        .try_stamp_reactive(&[0., 0.], |_, _, _| writes += 1)
+        .unwrap();
+    assert_eq!(writes, 0);
+    assert!(
+        device
+            .try_stamp_reactive(&[1., 0.], |_, _, _| writes += 1)
+            .is_err()
+    );
+    assert_eq!(writes, 0);
+}
+
+#[test]
 fn extended_gains_survive_assignment_boundaries_and_keep_their_sign() {
     for body in [
         "x=a*V(p,q); y=x/b; z=a*y; I(p)<+ddt(ddt(z));",
