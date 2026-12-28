@@ -168,6 +168,18 @@ impl LongSum {
         self.0[3] += term;
     }
 
+    /// A large correction can cancel the leading component, leaving
+    /// the largest term in a lower slot. The convergence test reads
+    /// the first slot and the next residual reads only the first three.
+    #[inline]
+    fn renormalize(&mut self) {
+        for first in 0..3 {
+            for i in (first..3).rev() {
+                (self.0[i], self.0[i + 1]) = two_sum(self.0[i], self.0[i + 1]);
+            }
+        }
+    }
+
     /// Subtract `a` times the first three doubles of `x` without rounding a
     /// product.
     #[inline(always)]
@@ -339,12 +351,15 @@ impl ExtendedLu {
         self.answer.resize(rhs.len(), LongSum::default());
         let exact = !values_lo.is_empty();
         let mut moved_before = Value::INFINITY;
-        for _ in 0..MAX_PASSES {
+        for pass in 0..MAX_PASSES {
             self.substitute::<FMA>(side);
             let mut largest: Value = 0.0;
             for (value, correction) in self.answer.iter_mut().zip(&self.correction) {
                 value.add(correction.hi);
                 value.add(correction.lo);
+                if pass != 0 && correction.hi.abs() > 0.25 * value.0[0].abs() {
+                    value.renormalize();
+                }
                 largest = largest.max(value.0[0].abs());
                 if !(value.0[0] / scale).is_finite() {
                     return Err(SolverError::Overflow);
@@ -722,5 +737,25 @@ impl ExtendedLu {
             return Err(SolverError::SingularMatrix);
         }
         Ok(pivot.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_solution_keeps_its_next_residual_visible() {
+        let mut value = LongSum::default();
+        for term in [1e200, 1e100, 1., 1e-100, -1e200] {
+            value.add(term);
+        }
+        value.renormalize();
+        assert_eq!(value.0, [1e100, 1., 1e-100, 0.]);
+        let mut residual = LongSum::default();
+        residual.add(1e100);
+        residual.add(1.);
+        residual.subtract_product::<false>(Wide { hi: 1., lo: 0. }, &value);
+        assert_eq!(residual.rounded().hi, -1e-100);
     }
 }
