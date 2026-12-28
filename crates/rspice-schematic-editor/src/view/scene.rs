@@ -42,8 +42,8 @@ mod focus;
 mod probe_flags;
 use annotations::draw_operating_point_annotations;
 pub use annotations::{
-    BadgeLayoutMemo, BadgePlacement, BadgeSubject, OperatingPointCanvasAnnotation, PlacedBadge,
-    StandingBadge, badge_quantity, place_badges, standing_badges,
+    BadgeLayoutMemo, BadgeSubject, OperatingPointCanvasAnnotation, StandingBadge, badge_quantity,
+    standing_badges,
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{
@@ -484,6 +484,7 @@ pub fn draw_content(
         viewport,
         &view.design,
         symbol_context,
+        view.hover,
         &overlays,
     );
 

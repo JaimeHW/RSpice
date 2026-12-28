@@ -1,16 +1,19 @@
 //! Operating-point badges (design D1 section 8): plain text in `info` over a
 //! knockout of the canvas, placed in world space beside what each one
 //! annotates and decluttered greedily by priority, so a badge covers nothing
-//! the canvas draws, stands where it can only be read as its own subject's,
-//! and the kept set does not change as the view pans. A net's badge with no
-//! room beside its net stands in the nearest free room and draws a thin
-//! leader to it that crosses no text.
+//! the canvas draws and stands where it can only be read as its own
+//! subject's. A net's badge stands beside its net, or a little farther out
+//! with a thin leader to it; a net with no room that near shows no value
+//! until it is selected or pointed at. Only what stands in or near the
+//! window is placed, and while the zoom moves the badges keep the places
+//! they have.
 
 use super::super::{
     design_notes,
     design_view::DesignView,
     drawing::{ProbeVisualStatus, probe_flag_name},
     instance_text, net_labels,
+    pointer_target::PointerTarget,
     symbol_context::SchematicSymbolContext,
     viewport::Viewport,
 };
@@ -28,6 +31,7 @@ use rspice_design_model::Point;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 /// What a badge annotates.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,9 +55,8 @@ pub struct OperatingPointCanvasAnnotation {
     pub subject: BadgeSubject,
     /// One line per quantity, in the host's order; at most four are drawn.
     pub lines: Vec<String>,
-    /// Declutter priority: 0 for the selection or the hovered net or device
-    /// (never dropped), 1 for nets with an authored name, 2 for device
-    /// blocks, 3 for unnamed nets.
+    /// Declutter priority: 0 for the selection (never dropped), 1 for nets
+    /// with an authored name, 2 for device blocks, 3 for unnamed nets.
     pub class: u8,
     /// The stable order within a class: the net name, then the refdes.
     pub key: String,
@@ -80,9 +83,13 @@ const BODY_GAP_WU: f32 = 4.0;
 /// as that net's; one standing farther draws a leader to the net, in world
 /// units. Every spot a net's badge is first offered lies within it.
 const NEAR_RING_WU: f32 = 6.0;
-/// How far a net's badge looks for a clear spot past the ones it is first
-/// offered before it looks farther, in the badge's own heights.
-const WIDE_REACH_HEIGHTS: f32 = 6.0;
+/// How far past the near ring a net's badge may stand, in its own heights:
+/// a longer leader reads as a wire, so a net with no clear spot this near
+/// shows no value.
+const LEADER_REACH_HEIGHTS: f32 = 2.0;
+/// How long the zoom stands still before the badges are placed again, in
+/// seconds: past the gap between two notches of a turning wheel.
+const ZOOM_SETTLES_S: f64 = 0.15;
 /// A leader may pass this close inside a text's box, in world units: a
 /// net label's box reaches down to the wire a leader ends on.
 pub(super) const LEADER_TEXT_INSET_WU: f32 = 1.0;
@@ -208,6 +215,18 @@ pub(super) fn segment_meets(from: Pos2, to: Pos2, rect: Rect) -> bool {
     enter <= leave
 }
 
+/// Whether the segment from `a` to `b` meets the one from `c` to `d`.
+fn segments_cross(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
+    let side = |from: Pos2, to: Pos2, at: Pos2| {
+        let (along, off) = (to - from, at - from);
+        along.x * off.y - along.y * off.x
+    };
+    let apart = |one: f32, other: f32| one * other > 0.0;
+    !apart(side(a, b, c), side(a, b, d))
+        && !apart(side(c, d, a), side(c, d, b))
+        && Rect::from_two_pos(a, b).intersects(Rect::from_two_pos(c, d))
+}
+
 /// Something a badge must not cover, in world units, and whether it is a
 /// text (a label, a name or value, a note, a probe's tag), which no leader
 /// may cross either.
@@ -218,11 +237,13 @@ pub struct Obstacle {
     pub text: bool,
 }
 
-/// One badge to place: its priority, stable key, candidate rects in order
-/// of preference, its subject's own geometry, which it may stand against
-/// but not on, and, for a net's badge, the net it is tied to.
+/// One badge to place: which of the caller's badges it is, its priority,
+/// stable key, candidate rects in order of preference, its subject's own
+/// geometry, which it may stand against but not on, and, for a net's badge,
+/// the net it is tied to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadgeLayoutInput {
+    pub index: usize,
     pub class: u8,
     pub key: String,
     pub candidates: Vec<Rect>,
@@ -235,9 +256,9 @@ pub struct BadgeLayoutInput {
 }
 
 /// The net a net's badge belongs to, in world units, and the badge's size
-/// at a spot away from the net's label. A tied badge is never dropped:
-/// with no clear candidate it takes the nearest clear spot, drawing a
-/// leader to the net when that spot stands past the near ring.
+/// at a spot away from the net's label. With no clear candidate a tied
+/// badge takes the nearest clear spot in reach of its net, drawing a leader
+/// to the net when that spot stands past the near ring.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tether {
     pub anchor: Pos2,
@@ -260,18 +281,19 @@ impl Tether {
             .fold(rect.distance_to_pos(self.anchor).min(label), f32::min)
     }
 
-    /// The spots of the tied badge's size whose gap to the net is past
-    /// `inner` and within `outer`, nearest the net first: a lattice around
-    /// the anchor and the label, `scale` badge heights across and half that
-    /// down. Of spots equally near, the one after or under comes first.
-    fn spots(&self, inner: f32, outer: f32, scale: f32) -> Vec<Rect> {
+    /// The spots of the tied badge's size in reach of the net, nearest it
+    /// first: a lattice around the anchor and the label, a badge's height
+    /// across and half that down. Of spots equally near, the one after or
+    /// under comes first.
+    fn spots(&self) -> Vec<Rect> {
         let size = self.size;
         if !(size.x > 0.0 && size.y > 0.0 && size.is_finite()) {
             return Vec::new();
         }
-        let step = Vec2::new(size.y, size.y * 0.5) * scale;
-        let columns = ((outer + size.x * 0.5) / step.x).ceil() as i32;
-        let rows = ((outer + size.y * 0.5) / step.y).ceil() as i32;
+        let reach = NEAR_RING_WU + LEADER_REACH_HEIGHTS * size.y;
+        let step = Vec2::new(size.y, size.y * 0.5);
+        let columns = ((reach + size.x * 0.5) / step.x).ceil() as i32;
+        let rows = ((reach + size.y * 0.5) / step.y).ceil() as i32;
         // 0, 1, -1, 2, -2, ...: after and under before before and over.
         let outward =
             |count: i32| (0..=count).flat_map(|at| if at == 0 { vec![0] } else { vec![at, -at] });
@@ -284,7 +306,7 @@ impl Tether {
                         size,
                     );
                     let distance = self.distance(rect);
-                    if distance > inner && distance <= outer {
+                    if distance <= reach {
                         spots.push((distance, rect));
                     }
                 }
@@ -292,24 +314,6 @@ impl Tether {
         }
         spots.sort_by(|left, right| left.0.total_cmp(&right.0));
         spots.into_iter().map(|(_, rect)| rect).collect()
-    }
-
-    /// How far from the net a spot of the badge's size can stand and still
-    /// meet `extent`, the drawing's bounds: past it every spot is free.
-    fn farthest(&self, extent: Rect) -> f32 {
-        if !extent.is_finite() || extent.is_negative() {
-            return 0.0;
-        }
-        [
-            extent.left_top(),
-            extent.right_top(),
-            extent.left_bottom(),
-            extent.right_bottom(),
-        ]
-        .into_iter()
-        .map(|corner| corner.distance(self.anchor))
-        .fold(0.0, f32::max)
-            + self.size.length()
     }
 
     /// The leader from a badge at `rect` to the net, when the badge stands
@@ -381,10 +385,10 @@ fn segment_distance(rect: Rect, from: Pos2, to: Pos2) -> f32 {
     )
 }
 
-/// Where a badge landed: the index of its input, which of its candidates
-/// (one past the last for a spot found farther out), its rect, and the
-/// leader it draws to its net from its edge, if it stands past the near
-/// ring.
+/// Where a badge landed: which of the caller's badges it is, which of its
+/// candidates it took (one past the last for a spot found farther out), its
+/// rect, and the leader it draws to its net from its edge, if it stands
+/// past the near ring.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacedBadge {
     pub index: usize,
@@ -470,13 +474,13 @@ pub(super) fn grid_cell(obstacles: &[Obstacle]) -> f32 {
 /// clearance than any other net's wire or label; one that names the net
 /// never stands beside the label, which already names it. A
 /// tied badge (a net's) with no clear candidate takes the nearest clear
-/// spot, looking twice as far each time out to the drawing's edge, with a
-/// leader to its net past the near ring; a spot whose every leader would
-/// cross a text or a placed badge is not clear. A badge still without a
-/// spot is dropped only if it is untied (a device's) and of class 1 to 3. Any
-/// other takes the candidate that overlaps least, of those in `view` for a
-/// class-0 badge, and draws over what it covers; it covers its own subject's
-/// lettering only when every candidate does.
+/// spot within [`LEADER_REACH_HEIGHTS`] of its net, with a leader to the
+/// net past the near ring; a spot whose every leader would cross a text,
+/// another net's wire or a placed badge is not clear. A badge with no clear
+/// spot is dropped, unless it is of class 0: that one stands in `view` when
+/// its subject is there, on a clear spot if one is in view and else on the
+/// candidate that overlaps least, drawing over what it covers; it covers
+/// its own subject's lettering only when every candidate does.
 pub fn layout_badges(
     badges: &[BadgeLayoutInput],
     obstacles: &[Obstacle],
@@ -486,38 +490,136 @@ pub fn layout_badges(
     layout_badges_reading_view(badges, obstacles, clearance, view).0
 }
 
-/// [`layout_badges`], and whether its outcome read `view` at all: only a
-/// class-0 badge with no clear candidate consults it, and whether a
-/// candidate is clear does not depend on the view.
+/// [`layout_badges`], and what of `view` its outcome rests on.
 fn layout_badges_reading_view(
     badges: &[BadgeLayoutInput],
     obstacles: &[Obstacle],
     clearance: f32,
     view: Rect,
-) -> (Vec<PlacedBadge>, bool) {
-    let mut read_view = false;
-    let mut order: Vec<usize> = (0..badges.len()).collect();
-    order.sort_by(|&left, &right| {
-        (badges[left].class, &badges[left].key, left).cmp(&(
-            badges[right].class,
-            &badges[right].key,
-            right,
-        ))
+) -> (Vec<PlacedBadge>, ViewRead) {
+    let mut order: Vec<&BadgeLayoutInput> = badges.iter().collect();
+    order.sort_by(|left, right| {
+        (left.class, &left.key, left.index).cmp(&(right.class, &right.key, right.index))
     });
-    let cell = grid_cell(obstacles);
-    let mut fixed = Grid::new(cell);
-    let mut extent = Rect::NOTHING;
-    for (index, obstacle) in obstacles.iter().enumerate() {
-        let bounds = obstacle.shape.bounds();
-        fixed.insert(bounds, index);
-        if bounds.is_finite() {
-            extent = extent.union(bounds);
+    let mut layout = Layout::new(obstacles, clearance, view);
+    for badge in order {
+        layout.place(badge);
+    }
+    (layout.placed, layout.read)
+}
+
+/// `badge`, of class 0, placed over a finished layout, which it leaves as
+/// it is. One that does not stand by its label counts its spots after those
+/// by a label, so it letters its net's name.
+fn place_over(
+    placed: &[PlacedBadge],
+    badge: &BadgeLayoutInput,
+    obstacles: &[Obstacle],
+    clearance: f32,
+    view: Rect,
+) -> Option<PlacedBadge> {
+    let mut layout = Layout::new(obstacles, clearance, view);
+    for held in placed {
+        layout.hold(*held);
+    }
+    layout.place(badge);
+    layout.placed.get(placed.len()).map(|&over| PlacedBadge {
+        candidate: if badge.by_label {
+            over.candidate
+        } else {
+            over.candidate + BESIDE_LABEL_SPOTS
+        },
+        ..over
+    })
+}
+
+/// What a layout read of the view, and so what it stands for. Only a class-0
+/// badge reads the view at all.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct ViewRead {
+    /// The badges that took their first clear spot because it is in view.
+    seen: Vec<Rect>,
+    /// The view, once a badge took its spot by what else the view holds.
+    exact: Option<Rect>,
+}
+
+impl ViewRead {
+    /// Whether a layout that read this is the layout for `view` too.
+    fn holds(&self, view: Rect) -> bool {
+        self.exact.is_none_or(|held| held == view)
+            && self.seen.iter().all(|rect| view.contains_rect(*rect))
+    }
+}
+
+/// Where a badge can stand: which candidate, its rect and its leader.
+type Spot = (usize, Rect, Option<(Pos2, Pos2)>);
+
+/// A layout under way: what the badges must not cover, bucketed, and those
+/// placed so far.
+struct Layout<'a> {
+    obstacles: &'a [Obstacle],
+    clearance: f32,
+    view: Rect,
+    fixed: Grid,
+    taken: Grid,
+    placed: Vec<PlacedBadge>,
+    read: ViewRead,
+}
+
+impl<'a> Layout<'a> {
+    fn new(obstacles: &'a [Obstacle], clearance: f32, view: Rect) -> Self {
+        let cell = grid_cell(obstacles);
+        let mut fixed = Grid::new(cell);
+        for (index, obstacle) in obstacles.iter().enumerate() {
+            fixed.insert(obstacle.shape.bounds(), index);
+        }
+        Self {
+            obstacles,
+            clearance,
+            view,
+            fixed,
+            taken: Grid::new(cell),
+            placed: Vec::new(),
+            read: ViewRead::default(),
         }
     }
-    let mut taken = Grid::new(cell);
-    let mut placed: Vec<PlacedBadge> = Vec::new();
-    for index in order {
-        let badge = &badges[index];
+
+    fn hold(&mut self, badge: PlacedBadge) {
+        self.taken.insert(badge.rect, self.placed.len());
+        self.placed.push(badge);
+    }
+
+    /// Place `badge` clear of everything placed so far, or drop it.
+    fn place(&mut self, badge: &BadgeLayoutInput) {
+        let (chosen, by_view) = self.spot(badge);
+        let Some((candidate, rect, leader)) = chosen else {
+            return;
+        };
+        if by_view {
+            self.read.exact = Some(self.view);
+        } else if badge.class == 0 {
+            self.read.seen.push(rect);
+        }
+        self.hold(PlacedBadge {
+            index: badge.index,
+            candidate,
+            rect,
+            leader,
+        });
+    }
+
+    /// Where `badge` stands, and whether that was decided by what the view
+    /// holds.
+    fn spot(&self, badge: &BadgeLayoutInput) -> (Option<Spot>, bool) {
+        let Self {
+            obstacles,
+            clearance,
+            view,
+            ref fixed,
+            ref taken,
+            ref placed,
+            ..
+        } = *self;
         let mut own = badge.own.clone();
         own.sort_unstable();
         let is_own = |owner: Option<ObstacleOwner>| {
@@ -590,17 +692,22 @@ fn layout_badges_reading_view(
                 !beside_label(rect)
             }
         };
-        // A leader crosses no text and no badge already placed.
+        // A leader crosses no text, no badge already placed and no wire or
+        // bus of another net, which it would seem to join.
         let line_clear = |from: Pos2, to: Pos2| {
             let reach = Rect::from_two_pos(from, to);
             !fixed.near(reach).any(|at| {
                 let obstacle = &obstacles[at];
-                obstacle.text
-                    && segment_meets(
-                        from,
-                        to,
-                        obstacle.shape.bounds().shrink(LEADER_TEXT_INSET_WU),
-                    )
+                match obstacle.shape {
+                    ObstacleShape::Stroke {
+                        from: start,
+                        to: end,
+                        ..
+                    } => !is_own(obstacle.owner) && segments_cross(from, to, start, end),
+                    ObstacleShape::Box(own) => {
+                        obstacle.text && segment_meets(from, to, own.shrink(LEADER_TEXT_INSET_WU))
+                    }
+                }
             }) && !taken
                 .near(reach)
                 .any(|at| segment_meets(from, to, placed[at].rect))
@@ -609,110 +716,125 @@ fn layout_badges_reading_view(
             Some(tether) => tether.leader_where(rect, line_clear),
             None => Some(None),
         };
-        let chosen = badge
-            .candidates
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(candidate, rect)| {
-                clear_at(candidate, rect) && reads_as_its_own(candidate, rect)
-            })
-            .find_map(|(candidate, rect)| Some((candidate, rect, led(rect)?)))
-            .or_else(|| {
-                let farther = badge.candidates.len();
-                let tether = badge.tether.as_ref()?;
-                let farthest = tether.farthest(extent);
-                let (mut inner, mut outer, mut scale) =
-                    (-1.0, WIDE_REACH_HEIGHTS * tether.size.y, 1.0);
-                loop {
-                    let found = tether
-                        .spots(inner, outer, scale)
-                        .into_iter()
-                        .filter(|&rect| clear(rect) && reads_as_its_own(farther, rect))
-                        .find_map(|rect| Some((farther, rect, led(rect)?)));
-                    if found.is_some() || !(outer > 0.0 && outer < farthest) {
-                        break found;
-                    }
-                    (inner, outer, scale) = (outer, outer * 2.0, scale * 2.0);
-                }
-            });
-        let chosen = chosen.or_else(|| {
-            let overlap = |rect: Rect| -> f32 {
-                let grown = rect.expand(clearance);
-                let fixed: f32 = obstacles
-                    .iter()
-                    .map(|obstacle| {
-                        if is_own(obstacle.owner) {
-                            obstacle.shape.covered(rect)
-                        } else {
-                            obstacle.shape.covered(grown)
-                        }
-                    })
-                    .sum();
-                let taken: f32 = placed
-                    .iter()
-                    .map(|placed| ObstacleShape::Box(placed.rect).covered(grown))
-                    .sum();
-                fixed + taken
-            };
-            // Whether a spot covers its own subject's lettering: the badge
-            // must not hide which part or net it is for.
-            let on_own_text = |rect: Rect| {
-                obstacles.iter().any(|obstacle| {
-                    obstacle.text && is_own(obstacle.owner) && obstacle.shape.meets(rect, true)
+        // The first clear spot `wanted` lets through: one it is offered, else
+        // the nearest in reach of its net.
+        let clear_spot = |wanted: &dyn Fn(Rect) -> bool| -> Option<Spot> {
+            badge
+                .candidates
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(candidate, rect)| {
+                    wanted(rect) && clear_at(candidate, rect) && reads_as_its_own(candidate, rect)
                 })
-            };
-            let least = |in_view: bool| {
-                badge
-                    .candidates
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .filter(|&(candidate, rect)| {
-                        (!in_view || rect.intersects(view)) && reads_as_its_own(candidate, rect)
-                    })
-                    .min_by(|(_, left), (_, right)| {
-                        on_own_text(*left)
-                            .cmp(&on_own_text(*right))
-                            .then_with(|| overlap(*left).total_cmp(&overlap(*right)))
-                    })
-                    .or_else(|| badge.candidates.first().map(|rect| (0, *rect)))
-                    .map(|(candidate, rect)| {
-                        let leader = badge.tether.as_ref().and_then(|tether| tether.leader(rect));
-                        (candidate, rect, leader)
-                    })
-            };
-            if badge.class == 0 {
-                read_view = true;
-                least(true)
-            } else if badge.tether.is_some() {
-                least(false)
-            } else {
-                None
-            }
-        });
-        if let Some((candidate, rect, leader)) = chosen {
-            taken.insert(rect, placed.len());
-            placed.push(PlacedBadge {
-                index,
-                candidate,
-                rect,
-                leader,
-            });
+                .find_map(|(candidate, rect)| Some((candidate, rect, led(rect)?)))
+                .or_else(|| {
+                    let farther = badge.candidates.len();
+                    badge
+                        .tether
+                        .as_ref()?
+                        .spots()
+                        .into_iter()
+                        .filter(|&rect| {
+                            wanted(rect) && clear(rect) && reads_as_its_own(farther, rect)
+                        })
+                        .find_map(|rect| Some((farther, rect, led(rect)?)))
+                })
+        };
+        let first = clear_spot(&|_| true);
+        if badge.class != 0 {
+            return (first, false);
         }
+        let seen = |rect: Rect| view.contains_rect(rect);
+        if first.is_some_and(|(_, rect, _)| seen(rect)) {
+            return (first, false);
+        }
+        let overlap = |rect: Rect| -> f32 {
+            let grown = rect.expand(clearance);
+            let fixed: f32 = obstacles
+                .iter()
+                .map(|obstacle| {
+                    if is_own(obstacle.owner) {
+                        obstacle.shape.covered(rect)
+                    } else {
+                        obstacle.shape.covered(grown)
+                    }
+                })
+                .sum();
+            let taken: f32 = placed
+                .iter()
+                .map(|placed| ObstacleShape::Box(placed.rect).covered(grown))
+                .sum();
+            fixed + taken
+        };
+        // Whether a spot covers its own subject's lettering: the badge must
+        // not hide which part or net it is for.
+        let on_own_text = |rect: Rect| {
+            obstacles.iter().any(|obstacle| {
+                obstacle.text && is_own(obstacle.owner) && obstacle.shape.meets(rect, true)
+            })
+        };
+        let with_leader = |(candidate, rect): (usize, Rect)| {
+            let leader = badge.tether.as_ref().and_then(|tether| tether.leader(rect));
+            (candidate, rect, leader)
+        };
+        let least = |wanted: &dyn Fn(Rect) -> bool| {
+            badge
+                .candidates
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(candidate, rect)| wanted(rect) && reads_as_its_own(candidate, rect))
+                .min_by(|(_, left), (_, right)| {
+                    on_own_text(*left)
+                        .cmp(&on_own_text(*right))
+                        .then_with(|| overlap(*left).total_cmp(&overlap(*right)))
+                })
+                .map(with_leader)
+        };
+        let chosen = clear_spot(&seen)
+            .or_else(|| least(&seen))
+            .or(first)
+            .or_else(|| least(&|_| true))
+            .or_else(|| badge.candidates.first().map(|&rect| with_leader((0, rect))));
+        (chosen, true)
     }
-    (placed, read_view)
 }
 
 /// Everything [`layout_badges`] reads, held by content: a badge list, an
-/// obstacle or a clearance that differs in any way is a different layout.
-/// The view is held only when the layout read it.
+/// obstacle or a clearance that differs in any way is a different layout,
+/// and so is a view that changes what the layout read of it.
 #[derive(Debug, Clone, PartialEq)]
 struct BadgeLayoutKey {
     badges: Vec<BadgeLayoutInput>,
     obstacles: Vec<Obstacle>,
     clearance: f32,
-    view: Option<Rect>,
+    view: ViewRead,
+}
+
+/// The badge added for what the pointer is on: what was asked for, the view
+/// it was placed in, and where it stands, if anywhere.
+#[derive(Debug)]
+struct PointedBadge {
+    input: BadgeLayoutInput,
+    view: Rect,
+    placed: Option<PlacedBadge>,
+}
+
+/// The zoom the badges were placed at, the zoom last drawn, and when that
+/// last moved.
+#[derive(Debug, Clone, Copy)]
+struct ZoomSeen {
+    placed_at: f32,
+    last: f32,
+    moved_at: f64,
+}
+
+#[derive(Debug, Default)]
+struct HeldLayout {
+    layout: Option<(BadgeLayoutKey, Arc<Vec<PlacedBadge>>)>,
+    pointed: Option<PointedBadge>,
+    zoom: Option<ZoomSeen>,
 }
 
 /// The last badge layout and what it was placed from, so a steady frame
@@ -723,7 +845,7 @@ struct BadgeLayoutKey {
 /// holds nothing, so a copied session never paints another's layout.
 #[derive(Debug, Default)]
 pub struct BadgeLayoutMemo {
-    held: Mutex<Option<(BadgeLayoutKey, Arc<Vec<PlacedBadge>>)>>,
+    held: Mutex<HeldLayout>,
 }
 
 impl Clone for BadgeLayoutMemo {
@@ -735,7 +857,7 @@ impl Clone for BadgeLayoutMemo {
 impl BadgeLayoutMemo {
     /// The layout of these inputs: the held one if they are the inputs it
     /// was placed from, else placed afresh and held.
-    pub fn layout(
+    fn layout(
         &self,
         badges: Vec<BadgeLayoutInput>,
         obstacles: Vec<Obstacle>,
@@ -743,25 +865,105 @@ impl BadgeLayoutMemo {
         view: Rect,
     ) -> Arc<Vec<PlacedBadge>> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((key, placed)) = held.as_ref()
+        if let Some((key, placed)) = held.layout.as_ref()
             && key.clearance == clearance
-            && key.view.is_none_or(|held_view| held_view == view)
+            && key.view.holds(view)
             && key.badges == badges
             && key.obstacles == obstacles
         {
             return Arc::clone(placed);
         }
-        let (placed, read_view) = layout_badges_reading_view(&badges, &obstacles, clearance, view);
+        let (placed, read) = layout_badges_reading_view(&badges, &obstacles, clearance, view);
         let placed = Arc::new(placed);
         let key = BadgeLayoutKey {
             badges,
             obstacles,
             clearance,
-            view: read_view.then_some(view),
+            view: read,
         };
-        *held = Some((key, Arc::clone(&placed)));
+        held.layout = Some((key, Arc::clone(&placed)));
+        held.pointed = None;
         placed
     }
+
+    /// Where the badge for what the pointer is on stands over the held
+    /// layout: placed once for each thing pointed at.
+    fn pointed(&self, input: BadgeLayoutInput, view: Rect) -> Option<PlacedBadge> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pointed) = &held.pointed
+            && pointed.view == view
+            && pointed.input == input
+        {
+            return pointed.placed;
+        }
+        let (key, layout) = held.layout.as_ref()?;
+        let placed = place_over(layout, &input, &key.obstacles, key.clearance, view);
+        held.pointed = Some(PointedBadge {
+            input,
+            view,
+            placed,
+        });
+        placed
+    }
+
+    /// Note that the badges now stand as placed for `zoom`.
+    fn placed_at(&self, zoom: f32, now: f64) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.zoom = Some(ZoomSeen {
+            placed_at: zoom,
+            last: zoom,
+            moved_at: now,
+        });
+    }
+
+    /// The badges where they stand, while the zoom moves away from the one
+    /// they were placed at, and how long until they are to be placed again;
+    /// `None` when they are to be placed now. `pointed` is the annotation
+    /// the pointer is on.
+    fn while_zooming(
+        &self,
+        annotations: &[OperatingPointCanvasAnnotation],
+        pointed: Option<usize>,
+        zoom: f32,
+        now: f64,
+    ) -> Option<(PlacedBadges, Duration)> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let seen = held.zoom.as_mut()?;
+        if seen.last != zoom {
+            seen.last = zoom;
+            seen.moved_at = now;
+        }
+        let still = now - seen.moved_at;
+        if seen.placed_at == zoom || !(0.0..ZOOM_SETTLES_S).contains(&still) {
+            return None;
+        }
+        let (key, badges) = held.layout.as_ref()?;
+        // The places are the held badges': another selection or another run
+        // is placed at once.
+        let same = key.badges.iter().all(|badge| {
+            annotations.get(badge.index).is_some_and(|annotation| {
+                annotation.class == badge.class && annotation.key == badge.key
+            })
+        });
+        same.then(|| {
+            let placed = PlacedBadges {
+                badges: Arc::clone(badges),
+                pointed: held
+                    .pointed
+                    .as_ref()
+                    .filter(|held| Some(held.input.index) == pointed)
+                    .and_then(|held| held.placed),
+            };
+            (placed, Duration::from_secs_f64(ZOOM_SETTLES_S - still))
+        })
+    }
+}
+
+/// Where the badges stand, and where the one added for what the pointer is
+/// on does.
+struct PlacedBadges {
+    badges: Arc<Vec<PlacedBadge>>,
+    pointed: Option<PlacedBadge>,
 }
 
 fn world_pos(point: Point) -> Pos2 {
@@ -1244,57 +1446,219 @@ fn screen_to_world(viewport: &Viewport, screen: Pos2) -> Pos2 {
         .to_pos2()
 }
 
+/// The part of the sheet whose badges are placed for a window that shows
+/// `view`: as much again on every side, out to lines half a window apart.
+/// A pan inside it places nothing again.
+fn placed_region(view: Rect) -> Rect {
+    let step = view.size() * 0.5;
+    if !(step.x > 0.0 && step.y > 0.0 && view.is_finite()) {
+        return Rect::EVERYTHING;
+    }
+    let grown = view.expand2(view.size());
+    Rect::from_min_max(
+        Pos2::new(
+            (grown.min.x / step.x).floor() * step.x,
+            (grown.min.y / step.y).floor() * step.y,
+        ),
+        Pos2::new(
+            (grown.max.x / step.x).ceil() * step.x,
+            (grown.max.y / step.y).ceil() * step.y,
+        ),
+    )
+}
+
+/// Whether any of what `subject` names is drawn within `region`.
+fn stands_in(subject: &BadgeSubject, region: Rect, drawing: &Drawing<'_>) -> bool {
+    match subject {
+        BadgeSubject::Net {
+            anchor,
+            label,
+            wires,
+        } => {
+            region.contains(world_pos(*anchor))
+                || label
+                    .and_then(|id| drawing.labels.get(&id))
+                    .is_some_and(|label| {
+                        region.intersects(world_rect(net_labels::world_bounds(label)))
+                    })
+                || wires
+                    .iter()
+                    .filter_map(|id| drawing.wires.get(id))
+                    .flat_map(|wire| wire.points.windows(2))
+                    .any(|pair| {
+                        region
+                            .intersects(Rect::from_two_pos(world_pos(pair[0]), world_pos(pair[1])))
+                    })
+        }
+        BadgeSubject::Device { component } => {
+            drawing.components.get(component).is_some_and(|component| {
+                region.intersects(world_rect(drawing.symbols.component_bounds(component)))
+            })
+        }
+    }
+}
+
+/// The net under the pointer: which annotation is its, and where on it the
+/// pointer is, which is where its value is wanted.
+struct PointedNet {
+    index: usize,
+    at: BadgeSubject,
+}
+
+impl PointedNet {
+    /// The net `target` belongs to, if one of `annotations` is its.
+    fn find(
+        target: PointerTarget,
+        annotations: &[OperatingPointCanvasAnnotation],
+        drawing: &Drawing<'_>,
+    ) -> Option<Self> {
+        let of_wire = |id: u64| {
+            annotations.iter().position(|annotation| {
+                matches!(&annotation.subject, BadgeSubject::Net { wires, .. } if wires.contains(&id))
+            })
+        };
+        // Beside the wire pointed at, wherever the net's own spot is; there
+        // the value goes with the net's name.
+        let on_wire = |wire: &Wire, anchor: Point| BadgeSubject::Net {
+            anchor,
+            label: None,
+            wires: vec![wire.id],
+        };
+        match target {
+            PointerTarget::Wire(id) => {
+                let wire = drawing.wires.get(&id)?;
+                Some(Self {
+                    index: of_wire(id)?,
+                    at: on_wire(wire, *wire.points.first()?),
+                })
+            }
+            PointerTarget::Junction(point) => drawing
+                .view
+                .document
+                .wires
+                .iter()
+                .filter(|wire| wire.points.contains(&point))
+                .find_map(|wire| {
+                    Some(Self {
+                        index: of_wire(wire.id)?,
+                        at: on_wire(wire, point),
+                    })
+                }),
+            PointerTarget::NetLabel(id) => {
+                let label = drawing.labels.get(&id)?;
+                let index = annotations.iter().position(|annotation| {
+                    matches!(&annotation.subject, BadgeSubject::Net { label: Some(named), .. }
+                    if drawing.labels.get(named).is_some_and(|named| {
+                        named.name.eq_ignore_ascii_case(&label.name)
+                    }))
+                })?;
+                Some(Self {
+                    index,
+                    at: BadgeSubject::Net {
+                        anchor: label.pos,
+                        label: Some(id),
+                        wires: Vec::new(),
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The badge's size there, of the sizes the host's lettering gives it.
+    fn size(&self, size: BadgeSize) -> BadgeSize {
+        match self.at {
+            BadgeSubject::Net { label: Some(_), .. } => size,
+            _ => BadgeSize {
+                lettered: size.named.unwrap_or(size.lettered),
+                named: None,
+            },
+        }
+    }
+}
+
 /// What placing a set of badges reads besides the memo.
-pub struct BadgePlacement<'a> {
-    pub view: &'a DesignView<'a>,
-    pub symbols: &'a SchematicSymbolContext,
-    pub annotations: &'a [OperatingPointCanvasAnnotation],
-    /// Each annotation's knockout sizes, in world units.
-    pub sizes: &'a [BadgeSize],
-    pub zoom: f32,
+struct BadgePlacement<'a> {
+    drawing: &'a Drawing<'a>,
+    annotations: &'a [OperatingPointCanvasAnnotation],
+    /// The knockout sizes of the annotations to place, in world units; the
+    /// others are too far from the window to matter.
+    sizes: &'a [Option<BadgeSize>],
+    /// The net the pointer is on, whose value is always shown.
+    pointed: Option<&'a PointedNet>,
+    zoom: f32,
     /// The visible world rect.
-    pub world_view: Rect,
+    world_view: Rect,
     /// What each probe's flag says beside its name, which its tag holds.
-    pub probe_status: &'a dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
+    probe_status: &'a dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
 }
 
 /// Where each badge lands, in world units: read from `layout` when it holds
 /// the layout of exactly these inputs, else placed afresh (and held there).
 /// The candidates and obstacles are gathered every call, which is linear;
 /// only the placement is reused.
-pub fn place_badges(
-    placement: &BadgePlacement<'_>,
-    layout: Option<&BadgeLayoutMemo>,
-) -> Arc<Vec<PlacedBadge>> {
+fn place_badges(placement: &BadgePlacement<'_>, layout: Option<&BadgeLayoutMemo>) -> PlacedBadges {
     let BadgePlacement {
-        view,
-        symbols,
+        drawing,
         annotations,
         sizes,
+        pointed,
         zoom,
         world_view,
         probe_status,
     } = *placement;
-    let drawing = Drawing::new(view, symbols);
+    // The badge of the annotation at `index` for `at`, all or a part of what
+    // it annotates.
+    let input = |index: usize, class: u8, at: &BadgeSubject, size: BadgeSize| BadgeLayoutInput {
+        index,
+        class,
+        key: annotations[index].key.clone(),
+        candidates: candidates(at, size, drawing),
+        own: own(&annotations[index].subject, drawing),
+        tether: tether(at, size, drawing),
+        by_label: by_label(at, size, drawing),
+    };
     let inputs: Vec<BadgeLayoutInput> = annotations
         .iter()
         .zip(sizes)
-        .map(|(annotation, size)| BadgeLayoutInput {
-            class: annotation.class,
-            key: annotation.key.clone(),
-            candidates: candidates(&annotation.subject, *size, &drawing),
-            own: own(&annotation.subject, &drawing),
-            tether: tether(&annotation.subject, *size, &drawing),
-            by_label: by_label(&annotation.subject, *size, &drawing),
+        .enumerate()
+        .filter_map(|(index, (annotation, size))| {
+            Some(input(
+                index,
+                annotation.class,
+                &annotation.subject,
+                (*size)?,
+            ))
         })
         .collect();
-    let obstacles = obstacles(view, symbols, &|probe| {
+    let obstacles = obstacles(drawing.view, drawing.symbols, &|probe| {
         flag_characters(probe, probe_status(probe))
     });
     let clearance = CLEARANCE_PT / zoom;
+    let pointed = |badges: &[PlacedBadge]| {
+        let pointed = pointed.filter(|pointed| {
+            !badges
+                .iter()
+                .any(|badge| badge.index == pointed.index && world_view.contains_rect(badge.rect))
+        })?;
+        let size = pointed.size(sizes[pointed.index]?);
+        Some(input(pointed.index, 0, &pointed.at, size))
+    };
     match layout {
-        Some(memo) => memo.layout(inputs, obstacles, clearance, world_view),
-        None => Arc::new(layout_badges(&inputs, &obstacles, clearance, world_view)),
+        Some(memo) => {
+            let badges = memo.layout(inputs, obstacles, clearance, world_view);
+            let pointed = pointed(&badges).and_then(|input| memo.pointed(input, world_view));
+            PlacedBadges { badges, pointed }
+        }
+        None => {
+            let badges = layout_badges(&inputs, &obstacles, clearance, world_view);
+            let pointed = pointed(&badges)
+                .and_then(|input| place_over(&badges, &input, &obstacles, clearance, world_view));
+            PlacedBadges {
+                badges: Arc::new(badges),
+                pointed,
+            }
+        }
     }
 }
 
@@ -1353,8 +1717,9 @@ pub fn standing_badges(
     annotations: &[OperatingPointCanvasAnnotation],
     letters: &[(usize, Option<usize>)],
 ) -> Vec<StandingBadge> {
+    let drawing = Drawing::new(view, symbols);
     // Both monospaced faces are 0.6 em wide, and a line is 1.2 em high.
-    let sizes: Vec<BadgeSize> = annotations
+    let sizes: Vec<Option<BadgeSize>> = annotations
         .iter()
         .zip(letters)
         .map(|(annotation, (lettered, named))| {
@@ -1362,18 +1727,18 @@ pub fn standing_badges(
             let sized = |letters: usize| {
                 Vec2::new(letters as f32 * BADGE_WORLD * 0.6, height) + 2.0 * KNOCKOUT_OUTSET
             };
-            BadgeSize {
+            Some(BadgeSize {
                 lettered: sized(*lettered),
                 named: named.map(sized),
-            }
+            })
         })
         .collect();
     let placed = place_badges(
         &BadgePlacement {
-            view,
-            symbols,
+            drawing: &drawing,
             annotations,
             sizes: &sizes,
+            pointed: None,
             zoom: 1.0,
             world_view: Rect::EVERYTHING,
             probe_status: &|_| ProbeVisualStatus::Hidden,
@@ -1381,11 +1746,12 @@ pub fn standing_badges(
         None,
     );
     placed
+        .badges
         .iter()
         .map(|placed| StandingBadge {
             index: placed.index,
             names_net: placed.candidate >= BESIDE_LABEL_SPOTS
-                && sizes[placed.index].named.is_some(),
+                && sizes[placed.index].is_some_and(|size| size.named.is_some()),
             at: placed.rect.min + KNOCKOUT_OUTSET + Vec2::new(0.0, BADGE_WORLD * 0.95),
         })
         .collect()
@@ -1397,6 +1763,7 @@ pub(super) fn draw_operating_point_annotations(
     viewport: &Viewport,
     view: &DesignView<'_>,
     symbols: &SchematicSymbolContext,
+    hover: Option<PointerTarget>,
     overlays: &super::SceneOverlays<'_>,
 ) {
     use rspice_ui_kit::theme::{self, FontWeight};
@@ -1421,89 +1788,99 @@ pub(super) fn draw_operating_point_annotations(
     } else {
         palette.info
     };
-    let named_by_label = annotations
-        .iter()
-        .any(|annotation| matches!(annotation.subject, BadgeSubject::Net { label: Some(_), .. }));
-    let labels: HashMap<u64, &NetLabel> = if named_by_label {
-        view.document
-            .net_labels
+    let drawing = Drawing::new(view, symbols);
+    // A badge as the host lettered it, and a named net's with its name before
+    // its value, for a spot away from its label.
+    let letters = |annotation: &OperatingPointCanvasAnnotation| {
+        let weight = if annotation.selected_current {
+            FontWeight::Medium
+        } else {
+            FontWeight::Regular
+        };
+        let mut shown = annotation
+            .lines
             .iter()
-            .map(|label| (label.id, label))
-            .collect()
-    } else {
-        HashMap::new()
+            .take(MAX_LINES)
+            .map(|line| line.replace('\u{03bc}', "\u{00b5}"))
+            .collect::<Vec<_>>();
+        // A badge cut short says so rather than passing for the whole.
+        if annotation.lines.len() > MAX_LINES
+            && let Some(last) = shown.last_mut()
+        {
+            last.push_str(" \u{2026}");
+        }
+        let text = shown.join("\n");
+        let letter = |text: &str| {
+            painter.fonts_mut(|fonts| {
+                rspice_ui_kit::text::layout_no_wrap(fonts, text, theme::mono(size_pt, weight), ink)
+            })
+        };
+        let named = match &annotation.subject {
+            BadgeSubject::Net {
+                label: Some(id), ..
+            } => drawing.labels.get(id).map(|label| {
+                letter(&format!(
+                    "{} {text}",
+                    label_layout::net_label_display_name(label)
+                ))
+            }),
+            _ => None,
+        };
+        (letter(&text), named)
     };
-    // Each badge as the host lettered it, and a named net's with its name
-    // before its value, for a spot away from its label.
-    let galleys: Vec<_> = annotations
-        .iter()
-        .map(|annotation| {
-            let weight = if annotation.selected_current {
-                FontWeight::Medium
-            } else {
-                FontWeight::Regular
-            };
-            let mut shown = annotation
-                .lines
-                .iter()
-                .take(MAX_LINES)
-                .map(|line| line.replace('\u{03bc}', "\u{00b5}"))
-                .collect::<Vec<_>>();
-            // A badge cut short says so rather than passing for the whole.
-            if annotation.lines.len() > MAX_LINES
-                && let Some(last) = shown.last_mut()
-            {
-                last.push_str(" \u{2026}");
-            }
-            let text = shown.join("\n");
-            let letter = |text: &str| {
-                painter.fonts_mut(|fonts| {
-                    rspice_ui_kit::text::layout_no_wrap(
-                        fonts,
-                        text,
-                        theme::mono(size_pt, weight),
-                        ink,
-                    )
-                })
-            };
-            let named = match &annotation.subject {
-                BadgeSubject::Net {
-                    label: Some(id), ..
-                } => labels.get(id).map(|label| {
-                    letter(&format!(
-                        "{} {text}",
-                        label_layout::net_label_display_name(label)
-                    ))
-                }),
-                _ => None,
-            };
-            (letter(&text), named)
-        })
-        .collect();
-    let knockout = |size: Vec2| (size + 2.0 * KNOCKOUT_OUTSET) / zoom;
-    let sizes: Vec<BadgeSize> = galleys
-        .iter()
-        .map(|(lettered, named)| BadgeSize {
-            lettered: knockout(lettered.size()),
-            named: named.as_ref().map(|named| knockout(named.size())),
-        })
-        .collect();
     let world_view = Rect::from_min_max(
         screen_to_world(viewport, available.min),
         screen_to_world(viewport, available.max),
     );
-    let placed = place_badges(
-        &BadgePlacement {
-            view,
-            symbols,
-            annotations,
-            sizes: &sizes,
-            zoom,
-            world_view,
-            probe_status: overlays.probe_status,
-        },
-        layout,
-    );
+    let pointed = hover.and_then(|target| PointedNet::find(target, annotations, &drawing));
+    let now = painter.ctx().input(|input| input.time);
+    let held = layout.and_then(|memo| {
+        let index = pointed.as_ref().map(|pointed| pointed.index);
+        memo.while_zooming(annotations, index, zoom, now)
+    });
+    let mut galleys: HashMap<usize, _> = HashMap::new();
+    let placed = if let Some((placed, settles_in)) = held {
+        painter.ctx().request_repaint_after(settles_in);
+        placed
+    } else {
+        let region = placed_region(world_view);
+        let knockout = |size: Vec2| (size + 2.0 * KNOCKOUT_OUTSET) / zoom;
+        let sizes: Vec<Option<BadgeSize>> = annotations
+            .iter()
+            .enumerate()
+            .map(|(index, annotation)| {
+                stands_in(&annotation.subject, region, &drawing).then(|| {
+                    let (lettered, named) =
+                        galleys.entry(index).or_insert_with(|| letters(annotation));
+                    BadgeSize {
+                        lettered: knockout(lettered.size()),
+                        named: named.as_ref().map(|named| knockout(named.size())),
+                    }
+                })
+            })
+            .collect();
+        if let Some(memo) = layout {
+            memo.placed_at(zoom, now);
+        }
+        place_badges(
+            &BadgePlacement {
+                drawing: &drawing,
+                annotations,
+                sizes: &sizes,
+                pointed: pointed.as_ref(),
+                zoom,
+                world_view,
+                probe_status: overlays.probe_status,
+            },
+            layout,
+        )
+    };
+    let placed: Vec<PlacedBadge> = placed
+        .badges
+        .iter()
+        .copied()
+        .chain(placed.pointed)
+        .collect();
     // A badge standing away from its net draws a thin leader to it first,
     // so the badge's knockout covers the leader's end.
     for (from, to) in placed.iter().filter_map(|placed| placed.leader) {
@@ -1517,7 +1894,10 @@ pub(super) fn draw_operating_point_annotations(
     }
     for placed in placed.iter() {
         let min = world_to_screen(viewport, placed.rect.min);
-        let galley = match &galleys[placed.index] {
+        let lettered = galleys
+            .entry(placed.index)
+            .or_insert_with(|| letters(&annotations[placed.index]));
+        let galley = match lettered {
             (_, Some(named)) if placed.candidate >= BESIDE_LABEL_SPOTS => named,
             (lettered, _) => lettered,
         };
@@ -1537,9 +1917,11 @@ pub(super) fn draw_operating_point_annotations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rspice_design::schematic::document::SchematicDocument;
 
     fn badge(class: u8, key: &str, candidates: &[Rect]) -> BadgeLayoutInput {
         BadgeLayoutInput {
+            index: 0,
             class,
             key: key.to_owned(),
             candidates: candidates.to_vec(),
@@ -1566,15 +1948,24 @@ mod tests {
         max: Pos2::new(1000.0, 1000.0),
     };
 
+    /// `badges`, each known by its place in the list.
+    fn numbered(badges: Vec<BadgeLayoutInput>) -> Vec<BadgeLayoutInput> {
+        badges
+            .into_iter()
+            .enumerate()
+            .map(|(index, badge)| BadgeLayoutInput { index, ..badge })
+            .collect()
+    }
+
     /// Two badges that want the same spot: the higher priority keeps it and
     /// the other takes its next candidate; nothing overlaps.
     #[test]
     fn competing_badges_take_their_next_candidate() {
         let placed = layout_badges(
-            &[
+            &numbered(vec![
                 badge(3, "n2", &[rect(0.0, 0.0), rect(0.0, 20.0)]),
                 badge(1, "OUT", &[rect(0.0, 0.0), rect(0.0, 40.0)]),
-            ],
+            ]),
             &[],
             1.0,
             VIEW,
@@ -1642,14 +2033,14 @@ mod tests {
         segment_distance(rect, Pos2::ZERO, Pos2::new(100.0, 0.0))
     }
 
-    /// A net's badge whose offered spots are all taken looks wider and
-    /// stands at the nearest clear spot; one still beside its net draws no
+    /// A net's badge whose offered spots are all taken looks around its net
+    /// and stands at the nearest clear spot; one still beside it draws no
     /// leader.
     #[test]
     fn a_net_badge_with_its_spots_taken_stands_at_the_nearest_clear_one() {
         let over = rect(0.0, -9.0);
         let placed = layout_badges(&[tied(&[over])], &[WIRE, obstacle(over)], 1.0, VIEW);
-        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        assert_eq!(placed.len(), 1, "there is room beside the net");
         let badge = placed[0];
         assert_eq!(badge.candidate, 1, "a spot past its candidates");
         assert!(!badge.rect.expand(1.0).intersects(over));
@@ -1662,9 +2053,9 @@ mod tests {
         assert_eq!(badge.leader, None, "beside its net it needs no leader");
     }
 
-    /// With nothing clear near its net, a net's badge stands at the nearest
-    /// clear spot farther out and draws a leader from its own edge to the
-    /// net's wire.
+    /// With nothing clear beside its net, a net's badge stands at the
+    /// nearest clear spot in reach of it and draws a leader from its own
+    /// edge to the net's wire.
     #[test]
     fn a_net_badge_with_nothing_near_clear_draws_a_leader_to_its_net() {
         // A part over the whole wire and 12 units either side of it.
@@ -1675,7 +2066,7 @@ mod tests {
             1.0,
             VIEW,
         );
-        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        assert_eq!(placed.len(), 1, "there is room in reach of the net");
         let badge = placed[0];
         assert!(!badge.rect.expand(1.0).intersects(crowd));
         let gap = gap_to_wire(badge.rect);
@@ -1695,104 +2086,92 @@ mod tests {
         );
     }
 
-    /// A net's badge with no room near its net stands in the nearest free
-    /// room past it, looking farther out to the drawing's edge, with a
-    /// leader across what lies between. Where every leader would cross
-    /// text, it is still drawn, on its least-covered candidate, where a
-    /// device's is dropped.
+    /// A net with no room in reach shows no value, however much there is
+    /// farther out: a leader from there would read as a wire. Once selected
+    /// it shows one all the same, on its least-covered spot.
     #[test]
-    fn a_net_badge_with_no_clear_spot_in_reach_is_kept() {
-        let wall = Rect::from_min_max(Pos2::new(-500.0, -500.0), Pos2::new(500.0, 500.0));
-        let candidates = [rect(0.0, -9.0), rect(0.0, 3.0)];
-        let partly = obstacle(Rect::from_min_size(
-            Pos2::new(0.0, -9.0),
-            Vec2::new(20.0, 6.0),
+    fn a_net_with_no_room_in_reach_shows_its_value_only_when_selected() {
+        let wall = obstacle(Rect::from_min_max(
+            Pos2::new(-60.0, -30.0),
+            Pos2::new(160.0, 30.0),
         ));
-        let placed = layout_badges(
-            &[tied(&candidates)],
-            &[WIRE, obstacle(wall), partly],
-            1.0,
-            VIEW,
-        );
-        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        let partly = obstacle(rect(0.0, -9.0));
+        let candidates = [rect(0.0, -9.0), rect(0.0, 3.0)];
+        let obstacles = [WIRE, wall, partly];
         assert!(
-            !placed[0].rect.expand(1.0).intersects(wall),
-            "past the body, in free room: {:?}",
-            placed[0].rect
+            layout_badges(&[tied(&candidates)], &obstacles, 1.0, VIEW).is_empty(),
+            "no value past the parts around the net"
         );
-        assert!(placed[0].leader.is_some(), "with a leader to its net");
-
-        let text_wall = Obstacle {
-            text: true,
-            ..obstacle(wall)
+        let selected = BadgeLayoutInput {
+            class: 0,
+            ..tied(&candidates)
         };
-        let placed = layout_badges(&[tied(&candidates)], &[WIRE, text_wall, partly], 1.0, VIEW);
-        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        let placed = layout_badges(&[selected], &obstacles, 1.0, VIEW);
+        assert_eq!(placed.len(), 1, "the selected net shows its value");
         assert_eq!(
             placed[0].rect,
             rect(0.0, 3.0),
             "the least covered candidate"
         );
         assert_eq!(placed[0].leader, None);
-        assert!(
-            layout_badges(
-                &[badge(2, "R1", &candidates)],
-                &[obstacle(wall), partly],
-                1.0,
-                VIEW
-            )
-            .is_empty(),
-            "a device's badge with no room drops"
-        );
     }
 
-    /// A net's badge away from its net takes the nearest spot whose leader
-    /// crosses no text: a spot nearer the net whose every leader would run
-    /// through a part's value is passed over, and the leader drawn crosses
-    /// no text at all.
-    #[test]
-    fn a_net_badge_leader_crosses_no_text() {
-        // A body over the wire and down below it, and a part's value lying
-        // along its top edge.
+    /// The badge of [`WIRE`] with a part over and under the wire, and
+    /// `across` along the part's top edge: the nearest clear spot is over
+    /// `across`, the next one before the part.
+    fn led_past(across: Obstacle) -> PlacedBadge {
         let body = obstacle(Rect::from_min_max(
-            Pos2::new(-30.0, -12.0),
+            Pos2::new(-12.0, -7.0),
             Pos2::new(130.0, 40.0),
         ));
-        let value = Rect::from_min_max(Pos2::new(-30.0, -24.0), Pos2::new(130.0, -13.0));
-        let as_text = Obstacle {
-            text: true,
-            ..obstacle(value)
-        };
         let placed = layout_badges(
             &[tied(&[rect(0.0, -9.0)])],
-            &[WIRE, body, as_text],
+            &[WIRE, body, across],
             1.0,
             VIEW,
         );
-        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
-        let badge = placed[0];
-        let (from, to) = badge
-            .leader
-            .expect("a badge away from its net draws a leader");
+        assert_eq!(placed.len(), 1, "there is room in reach of the net");
+        assert!(placed[0].leader.is_some(), "away from its net it is led");
+        placed[0]
+    }
+
+    /// A net's badge away from its net takes the nearest spot whose leader
+    /// crosses no text and no other net's wire: a spot nearer the net whose
+    /// every leader would run through a part's value, or seem to join
+    /// another net, is passed over.
+    #[test]
+    fn a_net_badge_leader_crosses_no_text_and_no_other_net() {
+        let value = Rect::from_min_max(Pos2::new(-12.0, -10.5), Pos2::new(130.0, -8.0));
+        // Were the value a body, the spot just above it would do: the
+        // leader rule is what moves the badge.
+        let above = led_past(obstacle(value));
+        assert!(above.rect.max.y < value.min.y, "above the value: {above:?}");
+
+        let text = led_past(Obstacle {
+            text: true,
+            ..obstacle(value)
+        });
+        let (from, to) = text.leader.expect("led");
         assert!(
             !segment_meets(from, to, value.shrink(LEADER_TEXT_INSET_WU)),
             "the leader crosses no text: {from:?} {to:?}"
         );
-        assert!(!badge.rect.expand(1.0).intersects(value));
-        // Were the value a body, the spot just above it, nearer the net,
-        // would do: the leader rule is what moved the badge.
-        let above = layout_badges(
-            &[tied(&[rect(0.0, -9.0)])],
-            &[WIRE, body, obstacle(value)],
-            1.0,
-            VIEW,
-        )[0];
-        assert!(above.rect.max.y < value.min.y, "above the value: {above:?}");
+        assert!(gap_to_wire(text.rect) > gap_to_wire(above.rect));
+
+        let (start, end) = (Pos2::new(-12.0, -9.0), Pos2::new(130.0, -9.0));
+        let wire = led_past(Obstacle {
+            owner: Some(ObstacleOwner::Wire(2)),
+            shape: ObstacleShape::Stroke {
+                from: start,
+                to: end,
+                half_width: WIRE_REACH_WU,
+            },
+            text: false,
+        });
+        let (from, to) = wire.leader.expect("led");
         assert!(
-            gap_to_wire(badge.rect) > gap_to_wire(above.rect),
-            "the text pushed it to the next nearest spot: {:?} vs {:?}",
-            badge.rect,
-            above.rect
+            !segments_cross(from, to, start, end),
+            "the leader crosses no other net's wire: {from:?} {to:?}"
         );
     }
 
@@ -1832,21 +2211,21 @@ mod tests {
     /// them in, so the kept set does not flicker.
     #[test]
     fn layout_is_independent_of_input_order() {
-        let badges = vec![
+        let badges = numbered(vec![
             badge(1, "A", &[rect(0.0, 0.0), rect(30.0, 0.0)]),
             badge(1, "B", &[rect(0.0, 0.0), rect(60.0, 0.0)]),
             badge(3, "c", &[rect(0.0, 0.0), rect(30.0, 0.0), rect(90.0, 0.0)]),
-        ];
+        ]);
         let forward = layout_badges(&badges, &[], 1.0, VIEW);
         let mut reversed_input = badges.clone();
         reversed_input.reverse();
         let reversed = layout_badges(&reversed_input, &[], 1.0, VIEW);
-        let rects = |placed: &[PlacedBadge], input: &[BadgeLayoutInput]| {
+        let rects = |placed: &[PlacedBadge]| {
             let mut rects: Vec<(String, [f32; 2])> = placed
                 .iter()
                 .map(|badge| {
                     (
-                        input[badge.index].key.clone(),
+                        badges[badge.index].key.clone(),
                         [badge.rect.min.x, badge.rect.min.y],
                     )
                 })
@@ -1854,7 +2233,7 @@ mod tests {
             rects.sort_by(|left, right| left.0.cmp(&right.0));
             rects
         };
-        assert_eq!(rects(&forward, &badges), rects(&reversed, &reversed_input));
+        assert_eq!(rects(&forward), rects(&reversed));
         assert_eq!(forward.len(), 3);
     }
 
@@ -1949,5 +2328,153 @@ mod tests {
         assert!(!Arc::ptr_eq(&held, &moved));
         assert_eq!(held[0].rect, rect(0.0, 0.0));
         assert_eq!(moved[0].rect, rect(400.0, 0.0), "the candidate in view");
+    }
+
+    /// Two nets in a drawing: one between the closely drawn wires of the
+    /// other, which leave it no room.
+    fn crowded() -> (SchematicDocument, Vec<OperatingPointCanvasAnnotation>) {
+        let mut wires = vec![Wire::segment(1, Point::new(0, 0), Point::new(100, 0))];
+        for (id, y) in (2..).zip((-60..=60).step_by(5).filter(|y| *y != 0)) {
+            wires.push(Wire::segment(id, Point::new(-200, y), Point::new(300, y)));
+        }
+        let net = |name: &str, anchor: Point, wires: Vec<u64>| OperatingPointCanvasAnnotation {
+            subject: BadgeSubject::Net {
+                anchor,
+                label: None,
+                wires,
+            },
+            lines: vec![format!("{name} 5 V")],
+            class: 3,
+            key: name.to_owned(),
+            selected_current: false,
+        };
+        let others = wires.iter().skip(1).map(|wire| wire.id).collect();
+        let annotations = vec![
+            net("net1", Point::new(0, 0), vec![1]),
+            net("net2", Point::new(-200, -60), others),
+        ];
+        let document = SchematicDocument {
+            wires,
+            ..SchematicDocument::default()
+        };
+        (document, annotations)
+    }
+
+    /// Where the badges of [`crowded`] land with the pointer on `hover`.
+    fn placed_in_the_crowd(hover: Option<PointerTarget>, memo: &BadgeLayoutMemo) -> PlacedBadges {
+        let (document, annotations) = crowded();
+        let view = DesignView {
+            document: &document,
+            canvas_cache: None,
+            sheet_catalog: None,
+            parameter_labels: Default::default(),
+        };
+        let symbols = SchematicSymbolContext::default();
+        let drawing = Drawing::new(&view, &symbols);
+        let pointed = hover.and_then(|target| PointedNet::find(target, &annotations, &drawing));
+        let size = BadgeSize {
+            lettered: Vec2::new(45.0, 11.0),
+            named: None,
+        };
+        place_badges(
+            &BadgePlacement {
+                drawing: &drawing,
+                annotations: &annotations,
+                sizes: &[Some(size), Some(size)],
+                pointed: pointed.as_ref(),
+                zoom: 1.0,
+                world_view: VIEW,
+                probe_status: &|_| ProbeVisualStatus::Materialized,
+            },
+            Some(memo),
+        )
+    }
+
+    /// A net with no room for its value shows it while the pointer is on it,
+    /// and the values already shown stay where they are.
+    #[test]
+    fn the_net_under_the_pointer_shows_the_value_it_had_no_room_for() {
+        let memo = BadgeLayoutMemo::default();
+        let resting = placed_in_the_crowd(None, &memo);
+        assert_eq!(resting.pointed, None);
+        let shown: Vec<usize> = resting.badges.iter().map(|badge| badge.index).collect();
+        assert_eq!(shown, [1], "net1 has no room, net2 does");
+
+        let pointing = placed_in_the_crowd(Some(PointerTarget::Wire(1)), &memo);
+        assert!(
+            Arc::ptr_eq(&resting.badges, &pointing.badges),
+            "nothing else is placed again"
+        );
+        let badge = pointing.pointed.expect("net1's value is shown");
+        assert_eq!(badge.index, 0);
+        assert!(gap_to_wire(badge.rect) <= NEAR_RING_WU, "beside net1");
+
+        let elsewhere = placed_in_the_crowd(Some(PointerTarget::Wire(2)), &memo);
+        assert_eq!(elsewhere.pointed, None, "net2 shows its value already");
+    }
+
+    /// While the zoom moves the badges stand where they were placed; they
+    /// are placed again once it has stood still, and at once when what they
+    /// say has changed.
+    #[test]
+    fn badges_keep_their_places_while_the_zoom_moves() {
+        let memo = BadgeLayoutMemo::default();
+        let (_, mut annotations) = crowded();
+        assert!(
+            memo.while_zooming(&annotations, None, 1.0, 10.0).is_none(),
+            "nothing is placed yet"
+        );
+        let placed = placed_in_the_crowd(None, &memo);
+        memo.placed_at(1.0, 10.0);
+        let held = |annotations: &[_], zoom: f32, now: f64| {
+            memo.while_zooming(annotations, None, zoom, now)
+                .map(|(held, _)| Arc::ptr_eq(&held.badges, &placed.badges))
+        };
+        assert_eq!(held(&annotations, 1.0, 20.0), None, "a steady frame");
+        assert_eq!(held(&annotations, 1.1, 20.1), Some(true));
+        assert_eq!(held(&annotations, 1.2, 20.2), Some(true));
+        assert_eq!(held(&annotations, 1.2, 20.3), Some(true), "just stopped");
+        assert_eq!(held(&annotations, 1.2, 20.4), None, "it stands still");
+        assert_eq!(held(&annotations, 1.3, 20.5), Some(true));
+        annotations[0].class = 0;
+        assert_eq!(held(&annotations, 1.4, 20.6), None, "another selection");
+    }
+
+    /// Only the nets drawn in or near the window are placed, and a pan is
+    /// free until it has moved by half a window.
+    #[test]
+    fn only_what_stands_near_the_window_is_placed() {
+        let (document, annotations) = crowded();
+        let view = DesignView {
+            document: &document,
+            canvas_cache: None,
+            sheet_catalog: None,
+            parameter_labels: Default::default(),
+        };
+        let symbols = SchematicSymbolContext::default();
+        let drawing = Drawing::new(&view, &symbols);
+        let near = |x: f32| {
+            let window = Rect::from_min_size(Pos2::new(x, -50.0), Vec2::new(100.0, 100.0));
+            annotations
+                .iter()
+                .map(|annotation| stands_in(&annotation.subject, placed_region(window), &drawing))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(near(0.0), [true, true]);
+        assert_eq!(near(150.0), [true, true], "a window beside net1");
+        assert_eq!(near(320.0), [false, true], "net1 is far behind");
+        assert_eq!(near(600.0), [false, false]);
+
+        let window = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(100.0, 100.0));
+        let region = placed_region(window);
+        assert!(region.contains_rect(window.expand(100.0)));
+        assert_eq!(
+            region,
+            placed_region(window.translate(Vec2::new(30.0, 30.0)))
+        );
+        assert_ne!(
+            region,
+            placed_region(window.translate(Vec2::new(60.0, 0.0)))
+        );
     }
 }
