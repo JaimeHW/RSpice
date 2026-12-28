@@ -1089,6 +1089,98 @@ fn a_blocks_own_parameters_and_models_act_inside_the_block() {
     }
 }
 
+/// A drawing and a block in it may each place a symbol of one name with a
+/// model of its own, and each cell runs its own. Two blocks that place one
+/// alike share its cell, and so does the drawing imported a second time: only
+/// the drawing itself is new then.
+#[test]
+fn drawings_that_call_different_cells_by_one_name_each_run_their_own() {
+    let folder = drawing_folder();
+    let write = |name: &str, text: &str| {
+        std::fs::write(folder.join(name), text).expect("drawing file");
+    };
+    let pins = "PIN -32 0 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\n\
+                PIN 32 0 RIGHT 8\nPINATTR PinName OUT\nPINATTR SpiceOrder 2\n";
+    let outline = "RECTANGLE Normal -32 -32 32 32\n";
+    write(
+        "part.asy",
+        &format!(
+            "Version 4\nSymbolType CELL\n{outline}SYMATTR Prefix X\nSYMATTR Value TWO\n{pins}"
+        ),
+    );
+    write("two.lib", ".subckt TWO a b\nR1 a b 2k\n.ends TWO\n");
+    write("five.lib", ".subckt FIVE a b\nR1 a b 5k\n.ends FIVE\n");
+    let block = format!("Version 4\nSymbolType BLOCK\n{outline}{pins}");
+    for name in ["left", "right"] {
+        write(&format!("{name}.asy"), &block);
+        write(
+            &format!("{name}.asc"),
+            "Version 4\nSHEET 1 880 680\nFLAG 0 96 IN\nIOPIN 0 96 In\n\
+             FLAG 64 96 OUT\nIOPIN 64 96 Out\n\
+             SYMBOL part 32 96 R0\nSYMATTR InstName X1\nSYMATTR Value FIVE\n\
+             TEXT 0 240 Left 2 !.lib five.lib\n",
+        );
+    }
+    write(
+        "top.asc",
+        "Version 4\nSHEET 1 1880 680\nFLAG 32 96 in\nFLAG 32 176 0\n\
+         FLAG 200 96 in\nFLAG 264 96 0\nFLAG 400 96 in\nFLAG 464 96 0\n\
+         FLAG 600 96 in\nFLAG 664 96 0\n\
+         SYMBOL voltage 32 80 R0\nSYMATTR InstName V1\nSYMATTR Value 1\n\
+         SYMBOL part 232 96 R0\nSYMATTR InstName X1\n\
+         SYMBOL left 432 96 R0\nSYMATTR InstName X2\n\
+         SYMBOL right 632 96 R0\nSYMATTR InstName X3\n\
+         TEXT 32 240 Left 2 !.op\\n.lib two.lib\n",
+    );
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let library = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_view
+        .library
+        .clone();
+    let cells = |app: &RSpiceApp| {
+        app.state
+            .model
+            .library_manager
+            .get_library(&library)
+            .expect("the design library")
+            .cells
+            .values()
+            .map(|cell| cell.name.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = cells(&app);
+    let import = |app: &mut RSpiceApp| {
+        import_foreign_schematic_file(
+            app,
+            &folder.join("top.asc"),
+            ForeignTool::Ltspice,
+            &mut replace,
+        )
+        .expect("the schematic imports");
+        run_the_active_plan(app);
+        let current = v1_current(app);
+        let expected = 1.0 / 2e3 + 2.0 / 5e3;
+        assert!(
+            (current / expected - 1.0).abs() < 1e-6,
+            "{current} against {expected}"
+        );
+        cells(app)
+    };
+    let first = import(&mut app);
+    assert_eq!(
+        first.difference(&before).collect::<Vec<_>>(),
+        ["left", "part", "part_2", "right", "top_2"]
+    );
+    let second = import(&mut app);
+    assert_eq!(second.difference(&first).collect::<Vec<_>>(), ["top_3"]);
+    std::fs::remove_dir_all(&folder).ok();
+}
+
 /// The project's model files, in the order a run reads them.
 fn model_files(app: &RSpiceApp) -> Vec<String> {
     app.state

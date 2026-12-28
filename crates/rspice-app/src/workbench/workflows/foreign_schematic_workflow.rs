@@ -51,8 +51,8 @@ use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::model_library::{ModelFileChoice, ModelLibraryManager, ModelSource};
 use rspice_app_state::state::{Cell, CellViewRef, SchematicState, View, ViewType};
-use rspice_app_state::workbench::app_state::model::definitions_on_sheet;
 use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
+use rspice_app_state::workbench::app_state::model::definitions_on_sheet;
 
 use plan::{ForeignPlan, block_directive_cards, plan_from_cards};
 use sheet::{OwnSheet, StatedSheet, drawing_centre, sheet_for};
@@ -146,13 +146,103 @@ fn object_place(
         })
 }
 
+/// A symbol cell, with the insides of a block.
+type ImportedCell = (ForeignSymbolCell, Option<BlockDrawing>);
+
+/// The schematic of a block.
+struct BlockDrawing {
+    document: SchematicDocument,
+    /// The paper and title block it states.
+    stated: StatedSheet,
+    /// The model files its own cards name.
+    files: Vec<PathBuf>,
+}
+
+/// The cells the drawings of one tree place. Two drawings may each call a
+/// cell of their own by one name, so a cell is known by what it is.
+struct PlacedCells<'a> {
+    library: &'a str,
+    /// The source program's library as the top drawing reads it: the program
+    /// looks for the model files of every block beside the top drawing.
+    top: &'a InstalledForeignLibrary,
+    /// The names the library and these cells hold, in lower case.
+    taken: HashSet<String>,
+    cells: Vec<ImportedCell>,
+}
+
+impl<'a> PlacedCells<'a> {
+    fn new(state: &AppState, library: &'a str, top: &'a InstalledForeignLibrary) -> Self {
+        Self {
+            library,
+            top,
+            taken: state
+                .model
+                .library_manager
+                .get_library(library)
+                .into_iter()
+                .flat_map(|library| library.cells.values())
+                .map(|cell| cell.name.to_ascii_lowercase())
+                .collect(),
+            cells: Vec::new(),
+        }
+    }
+
+    /// Where the cell a drawing places is among these, and whether it is new
+    /// here. One that another drawing places alike is that cell; any other
+    /// takes a name neither the library nor another of these has.
+    fn place(&mut self, mut cell: ForeignSymbolCell) -> (usize, bool) {
+        let alike = |other: &ForeignSymbolCell| {
+            other
+                .source_symbol
+                .eq_ignore_ascii_case(&cell.source_symbol)
+                && other.schematic == cell.schematic
+                && other.model == cell.model
+                && other.template == cell.template
+                && other.source == cell.source
+                && other.ports == cell.ports
+                && other.symbol == cell.symbol
+        };
+        if let Some(index) = self.cells.iter().position(|(other, _)| alike(other)) {
+            return (index, false);
+        }
+        let mut name = cell.cell.clone();
+        let mut suffix = 2;
+        while !self.taken.insert(name.to_ascii_lowercase()) {
+            name = format!("{}_{suffix}", cell.cell);
+            suffix += 1;
+        }
+        cell.cell = name;
+        self.cells.push((cell, None));
+        (self.cells.len() - 1, true)
+    }
+}
+
+/// Points every instance `document` places of a cell of `library` that
+/// `renamed` holds at the name it gives.
+fn rebind_cells(
+    document: &mut SchematicDocument,
+    library: &str,
+    renamed: &BTreeMap<String, String>,
+) {
+    for component in &mut document.components {
+        if let Some(binding) = component.library_cell.as_mut()
+            && binding.library == library
+            && let Some(name) = renamed.get(&binding.cell)
+        {
+            binding.cell.clone_from(name);
+        }
+    }
+}
+
 /// A drawing and everything under it, imported.
 struct ImportedTree {
     document: SchematicDocument,
     /// The paper and title block the drawing states.
     stated: StatedSheet,
-    /// Symbol cells, with the schematic of each block and what it states.
-    cells: Vec<(ForeignSymbolCell, Option<(SchematicDocument, StatedSheet)>)>,
+    /// The model files the drawing's own cards name.
+    files: Vec<PathBuf>,
+    /// The cells the whole tree places, given once all of it is read.
+    cells: Vec<ImportedCell>,
     cards: Vec<ForeignCard>,
     model_cards: Vec<String>,
     notices: Vec<(ForeignNoticeSeverity, String)>,
@@ -215,9 +305,9 @@ pub(crate) fn import_foreign_schematic_file(
         .library
         .clone();
     let access = InstalledForeignLibrary::for_drawing(tool, path);
-    let mut within = HashSet::from([path.to_path_buf()]);
-    let mut tree = import_tree(tool, path, None, &access, &library, &mut within, true)?;
-    rename_taken_cells(&app.state, &library, &mut tree);
+    let mut placed = PlacedCells::new(&app.state, &library, &access);
+    let mut tree = import_tree(tool, path, None, &access, &mut placed, true)?;
+    tree.cells = placed.cells;
     place_sheet_cards(&app.state.model, &mut tree);
     let mut plan = plan_from_cards(
         std::mem::take(&mut tree.cards),
@@ -273,6 +363,7 @@ pub(crate) fn import_foreign_schematic_file(
         &mut notices,
     );
     read_own_definitions(&models, &mut tree, &mut notices);
+    share_cells_of_the_project(&app.state, &library, &mut tree)?;
 
     let mut own_sheets = add_symbol_cells(&mut app.state, &library, &mut tree.cells)?;
     let top_sheet = sheet_for(&app.state.model, &mut tree.document, &tree.stated);
@@ -424,8 +515,8 @@ fn read_drawing(
 }
 
 /// Imports a drawing and, depth first, the schematic of every block it
-/// places, `within` holding the drawings it is inside, which it does not
-/// place again. A block's own model text, parameters and includes come with
+/// places, each block once for all the drawings that place it; `placed` takes
+/// the cells. A block's own model text, parameters and includes come with
 /// it; its analyses do not, as the source program ignores them too. They stay
 /// on the block's sheet, inside its subcircuit; KiCad's serve the whole
 /// design. A KiCad sheet is read as its first copy, at `sheet_path`, shows it.
@@ -434,18 +525,18 @@ fn import_tree(
     path: &Path,
     sheet_path: Option<&str>,
     access: &InstalledForeignLibrary,
-    library: &str,
-    within: &mut HashSet<PathBuf>,
+    placed: &mut PlacedCells<'_>,
     top: bool,
 ) -> Result<ImportedTree, String> {
     let drawing = read_drawing(tool, path, sheet_path)?;
-    let imported = import_foreign_schematic(&drawing, library, access);
+    let imported = import_foreign_schematic(&drawing, placed.library, access);
     let stated = StatedSheet {
         paper: drawing.paper,
         title_block: drawing.title_block,
     };
     let mut document = imported.document;
     let mut cards = foreign_directive_cards(&imported.directives);
+    let files = files_of_the_drawing(&cards, placed.top);
     let mut directive_blocks = imported
         .directives
         .iter()
@@ -473,7 +564,7 @@ fn import_tree(
                     ForeignCardRole::Include => card
                         .tokens
                         .get(1)
-                        .and_then(|file| access.model_file(file))
+                        .and_then(|file| placed.top.model_file(file))
                         .is_none_or(|model| model.encrypted),
                     _ => block_directive_cards(std::slice::from_ref(card)).is_empty(),
                 })
@@ -508,6 +599,7 @@ fn import_tree(
     let mut tree = ImportedTree {
         document,
         stated,
+        files: files.iter().map(|(path, _, _)| path.clone()).collect(),
         cells: Vec::new(),
         cards,
         directive_blocks,
@@ -519,40 +611,104 @@ fn import_tree(
             .map(|(severity, message, _)| (severity, message))
             .collect(),
     };
-    for cell in imported.cells {
-        let schematic = match &cell.schematic {
-            Some(block) if within.insert(block.clone()) => {
-                let child = import_tree(
-                    tool,
-                    block,
-                    cell.sheet_paths.first().map(|(_, path)| path.as_str()),
-                    &access.for_another_drawing(block),
-                    library,
-                    within,
-                    false,
-                );
-                within.remove(block);
-                let child = child?;
-                tree.notices
-                    .extend(copies_named_by_path(tool, block, &cell));
-                if tool == ForeignTool::Kicad {
-                    tree.sheet_cards.push(child.cards);
-                    tree.sheet_cards.extend(child.sheet_cards);
-                } else {
-                    tree.cards.extend(child.cards);
-                }
-                tree.model_cards.extend(child.model_cards);
-                tree.notices.extend(child.notices);
-                tree.cells.extend(child.cells);
-                let mut document = child.document;
-                cell.order_block_ports(&mut document);
-                Some((document, child.stated))
-            }
-            _ => None,
+    let mut renamed = BTreeMap::new();
+    for mut cell in imported.cells {
+        cell.find_source(&files);
+        if let Some(source) = cell.source.as_mut() {
+            source.path = canonical(&source.path);
+        }
+        let name = cell.cell.clone();
+        let copies = cell.sheet_paths.clone();
+        let (index, new) = placed.place(cell);
+        let cell = &mut placed.cells[index].0;
+        if cell.cell != name {
+            renamed.insert(name, cell.cell.clone());
+        }
+        let Some(block) = cell.schematic.clone() else {
+            continue;
         };
-        tree.cells.push((cell, schematic));
+        if !new {
+            cell.sheet_paths.extend(copies.iter().cloned());
+        }
+        if let Some((_, first)) = cell.sheet_paths.first() {
+            let further = if new {
+                copies.get(1..)
+            } else {
+                Some(&copies[..])
+            };
+            tree.notices.extend(copies_named_by_path(
+                tool,
+                &block,
+                first,
+                further.unwrap_or_default(),
+            ));
+        }
+        if !new {
+            continue;
+        }
+        let child = import_tree(
+            tool,
+            &block,
+            copies.first().map(|(_, path)| path.as_str()),
+            &access.for_another_drawing(&block),
+            placed,
+            false,
+        )?;
+        if tool == ForeignTool::Kicad {
+            tree.sheet_cards.push(child.cards);
+            tree.sheet_cards.extend(child.sheet_cards);
+        } else {
+            tree.cards.extend(child.cards);
+        }
+        tree.model_cards.extend(child.model_cards);
+        tree.notices.extend(child.notices);
+        let mut document = child.document;
+        let (cell, schematic) = &mut placed.cells[index];
+        cell.order_block_ports(&mut document);
+        *schematic = Some(BlockDrawing {
+            document,
+            stated: child.stated,
+            files: child.files,
+        });
     }
+    rebind_cells(&mut tree.document, placed.library, &renamed);
     Ok(tree)
+}
+
+/// The model files a drawing's own cards name, with the text of each. A part
+/// of the drawing reads its model from these before any other drawing's.
+fn files_of_the_drawing(
+    cards: &[ForeignCard],
+    access: &InstalledForeignLibrary,
+) -> Vec<(PathBuf, Option<String>, String)> {
+    cards
+        .iter()
+        .filter(|card| card.role == ForeignCardRole::Include)
+        .filter_map(|card| {
+            let file = access.model_file(card.tokens.get(1)?)?;
+            let bytes = (!file.encrypted)
+                .then(|| std::fs::read(&file.path).ok())
+                .flatten()?;
+            Some((
+                canonical(&file.path),
+                included_section(card),
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ))
+        })
+        .collect()
+}
+
+/// `path` as the model library that reads the file names it, so that one file
+/// has one name.
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The section of the file a `.lib` card names, where it names one.
+fn included_section(card: &ForeignCard) -> Option<String> {
+    (card.keyword() == ".lib")
+        .then(|| card.tokens.get(2).cloned())
+        .flatten()
 }
 
 /// Gives the cards of the sheets under a KiCad drawing a place on its own
@@ -587,11 +743,13 @@ fn place_sheet_cards(
 /// What RSpice calls the parts of each further copy of a KiCad sheet that
 /// KiCad letters otherwise: one cell holds the sheet, lettered as its first
 /// copy is, and a part of another copy is named by that copy's path, as a
-/// part inside any block placed twice is.
+/// part inside any block placed twice is. `first` is the path of the first
+/// copy and `others` are the name and the path of the further ones.
 fn copies_named_by_path(
     tool: ForeignTool,
     block: &Path,
-    cell: &ForeignSymbolCell,
+    first: &str,
+    others: &[(String, String)],
 ) -> Vec<(ForeignNoticeSeverity, String)> {
     let designators = |path: &str| {
         read_drawing(tool, block, Some(path))
@@ -604,9 +762,9 @@ fn copies_named_by_path(
             })
             .unwrap_or_default()
     };
-    let Some(((_, first), others)) = cell.sheet_paths.split_first() else {
+    if others.is_empty() {
         return Vec::new();
-    };
+    }
     let lettered = designators(first);
     let file = block
         .file_name()
@@ -634,56 +792,72 @@ fn copies_named_by_path(
         .collect()
 }
 
-/// Gives each imported cell a name its library does not hold yet, and
-/// points every placed instance of it at that name.
-fn rename_taken_cells(state: &AppState, library: &str, tree: &mut ImportedTree) {
+/// Has the drawing place the cells an earlier import left in the library,
+/// where they are as it draws them, in place of a second copy of each. A
+/// block is compared once the cells it places are, so a drawing imported
+/// again shares everything under it that nothing has changed since.
+fn share_cells_of_the_project(
+    state: &AppState,
+    library: &str,
+    tree: &mut ImportedTree,
+) -> Result<(), String> {
     let Some(existing) = state.model.library_manager.get_library(library) else {
-        return;
+        return Ok(());
     };
-    let mut taken = existing
-        .cells
-        .values()
-        .map(|cell| cell.name.to_ascii_lowercase())
-        .collect::<HashSet<_>>();
-    let mut renamed = BTreeMap::new();
-    let mut unique = Vec::new();
-    for (cell, schematic) in std::mem::take(&mut tree.cells) {
-        if unique
-            .iter()
-            .any(|(kept, _): &(ForeignSymbolCell, _)| kept.cell.eq_ignore_ascii_case(&cell.cell))
-        {
-            continue;
-        }
-        let mut name = cell.cell.clone();
-        let mut suffix = 2;
-        while !taken.insert(name.to_ascii_lowercase()) {
-            name = format!("{}_{suffix}", cell.cell);
-            suffix += 1;
-        }
-        if name != cell.cell {
-            renamed.insert(cell.cell.clone(), name.clone());
-        }
-        let mut cell = cell;
-        cell.cell = name;
-        unique.push((cell, schematic));
-    }
-    let rebind = |document: &mut SchematicDocument| {
-        for component in &mut document.components {
-            if let Some(binding) = component.library_cell.as_mut()
-                && binding.library == library
-                && let Some(name) = renamed.get(&binding.cell)
-            {
-                binding.cell.clone_from(name);
+    loop {
+        let mut shared = BTreeMap::new();
+        let mut own = Vec::new();
+        for (cell, schematic) in std::mem::take(&mut tree.cells) {
+            let views = library_views(&cell, schematic.is_some())?;
+            let drawn = schematic.as_ref().map(|block| {
+                let mut document = block.document.clone();
+                let _ = sheet_for(&state.model, &mut document, &block.stated);
+                serde_json::to_value(&document).ok()
+            });
+            let alike =
+                |held: &&Cell| {
+                    held.views.len() == views.len()
+                        && views.iter().all(|view| {
+                            held.views.get(&view.name).is_some_and(|held| {
+                                held.view_type == view.view_type
+                                    && held.file_path == view.file_path
+                                    && (view.view_type == ViewType::Schematic
+                                        || held.metadata == view.metadata)
+                            })
+                        })
+                        && drawn.as_ref().is_none_or(|drawn| {
+                            let key = CellViewRef::new(library, &held.name, "schematic").key();
+                            drawn.is_some()
+                                && state.model.workspace.schematic_editor(&key).is_some_and(
+                                    |held| serde_json::to_value(held.document()).ok() == *drawn,
+                                )
+                        })
+                };
+            let held = existing
+                .cells
+                .values()
+                .filter(alike)
+                .min_by_key(|held| &held.name);
+            match held {
+                Some(held) => {
+                    shared.insert(cell.cell, held.name.clone());
+                }
+                None => own.push((cell, schematic)),
             }
         }
-    };
-    rebind(&mut tree.document);
-    for (_, schematic) in &mut unique {
-        if let Some((document, _)) = schematic.as_mut() {
-            rebind(document);
+        tree.cells = own;
+        if shared.is_empty() {
+            return Ok(());
+        }
+        rebind_cells(&mut tree.document, library, &shared);
+        for block in tree
+            .cells
+            .iter_mut()
+            .filter_map(|(_, block)| block.as_mut())
+        {
+            rebind_cells(&mut block.document, library, &shared);
         }
     }
-    tree.cells = unique;
 }
 
 /// The model files the drawing's `.include` and `.lib` cards name, found
@@ -701,9 +875,7 @@ fn bind_model_files(
     // Each file is bound once, however many cards and parts name it: a
     // second binding of it changes nothing and is refused as such.
     for (path, _) in includes.iter_mut() {
-        if let Ok(canonical) = std::fs::canonicalize(&*path) {
-            *path = canonical;
-        }
+        *path = canonical(path);
     }
     let mut seen = HashSet::new();
     includes.retain(|file| seen.insert(file.clone()));
@@ -721,9 +893,7 @@ fn bind_model_files(
     for (cell, _) in &mut tree.cells {
         cell.find_source(&files);
         if let Some(source) = cell.source.as_mut() {
-            if let Ok(path) = std::fs::canonicalize(&source.path) {
-                source.path = path;
-            }
+            source.path = canonical(&source.path);
             let file = (source.path.clone(), source.section.clone());
             if seen.insert(file.clone()) {
                 includes.push(file);
@@ -736,12 +906,12 @@ fn bind_model_files(
         .map(|(cell, _)| cell.clone())
         .collect::<Vec<_>>();
     bind_instances_to_sources(&mut tree.document, library, &cells);
-    for (document, _) in tree
+    for block in tree
         .cells
         .iter_mut()
         .filter_map(|(_, block)| block.as_mut())
     {
-        bind_instances_to_sources(document, library, &cells);
+        bind_instances_to_sources(&mut block.document, library, &cells);
     }
 }
 
@@ -769,9 +939,7 @@ fn resolve_includes(
                     .push((card, "the file it names is encrypted".to_owned()));
             }
             Some(model) => {
-                let section = (card.keyword() == ".lib")
-                    .then(|| card.tokens.get(2).cloned())
-                    .flatten();
+                let section = included_section(&card);
                 found.push((model.path, section));
             }
             None => {
@@ -962,7 +1130,7 @@ fn note_cards_with_no_place(
 fn add_symbol_cells(
     state: &mut AppState,
     library: &str,
-    cells: &mut Vec<(ForeignSymbolCell, Option<(SchematicDocument, StatedSheet)>)>,
+    cells: &mut Vec<ImportedCell>,
 ) -> Result<Vec<(CellViewRef, OwnSheet)>, String> {
     let Some((first, _)) = cells.first() else {
         return Ok(Vec::new());
@@ -975,19 +1143,11 @@ fn add_symbol_cells(
     let mut blocks = Vec::new();
     for (cell, schematic) in cells.drain(..) {
         let mut entry = Cell::new(&cell.cell);
-        let mut symbol = View::new("symbol", ViewType::Symbol);
-        cell.symbol.store_in_view(&mut symbol)?;
-        entry.add_view(symbol);
-        if let (Some(source), Some(model)) = (&cell.source, &cell.model) {
-            entry.add_view(spice_view(&cell, source, model)?);
+        for view in library_views(&cell, schematic.is_some())? {
+            entry.add_view(view);
         }
-        if let Some((document, stated)) = schematic {
-            entry.add_view(View::new("schematic", ViewType::Schematic));
-            blocks.push((
-                CellViewRef::new(library, &cell.cell, "schematic"),
-                document,
-                stated,
-            ));
+        if let Some(block) = schematic {
+            blocks.push((CellViewRef::new(library, &cell.cell, "schematic"), block));
         }
         edit.add_cell(entry);
     }
@@ -999,8 +1159,9 @@ fn add_symbol_cells(
     )?;
     state.model.library_manager = candidate;
     let mut own_sheets = Vec::new();
-    for (reference, mut document, stated) in blocks {
-        if let Some(sheet) = sheet_for(&state.model, &mut document, &stated) {
+    for (reference, block) in blocks {
+        let mut document = block.document;
+        if let Some(sheet) = sheet_for(&state.model, &mut document, &block.stated) {
             own_sheets.push((reference.clone(), sheet));
         }
         let mut schematic = SchematicState::from_document(document);
@@ -1229,6 +1390,21 @@ fn iso_date(text: &str) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
+/// The views the library holds an imported cell by: its symbol, the file
+/// that defines its model, and its schematic when it is `drawn`.
+fn library_views(cell: &ForeignSymbolCell, drawn: bool) -> Result<Vec<View>, String> {
+    let mut symbol = View::new("symbol", ViewType::Symbol);
+    cell.symbol.store_in_view(&mut symbol)?;
+    let mut views = vec![symbol];
+    if let (Some(source), Some(model)) = (&cell.source, &cell.model) {
+        views.push(spice_view(cell, source, model)?);
+    }
+    if drawn {
+        views.push(View::new("schematic", ViewType::Schematic));
+    }
+    Ok(views)
+}
+
 /// The executable view of a cell whose model a file defines: the file, the
 /// model it names, its ports in instance-line order and, for a device letter
 /// other than `X`, its instance line.
@@ -1342,6 +1518,8 @@ struct DrawingModels {
     /// What a test running the drawing reads of each file, in the order the
     /// drawing names them.
     choices: Vec<ModelFileChoice>,
+    /// What the project calls each file the drawings' cards name.
+    names: BTreeMap<PathBuf, String>,
 }
 
 impl DrawingModels {
@@ -1388,6 +1566,7 @@ fn read_model_libraries(
 ) -> DrawingModels {
     let mut files = state.model.model_library_manager.clone();
     let mut added = Vec::new();
+    let mut names = BTreeMap::new();
     let mut read = Vec::<(String, Option<String>)>::new();
     let mut text = String::new();
     let mut seen = HashSet::new();
@@ -1450,6 +1629,7 @@ fn read_model_libraries(
                         format!("bind {} for schematic {cell}", path.display()),
                     ));
                 }
+                names.insert(path.clone(), name.clone());
                 read.push((name, section.clone()));
             }
             Err(error) => notices.push((
@@ -1483,6 +1663,7 @@ fn read_model_libraries(
         files,
         added,
         choices,
+        names,
     }
 }
 
@@ -1497,9 +1678,10 @@ fn free_model_file_name(files: &ModelLibraryManager, wanted: &str) -> String {
 
 /// Has each part of the drawing name the drawing's own model file, where a
 /// file the project looks in before it defines the same name otherwise: the
-/// part runs as its drawing says, and every other part as it did. A part whose
-/// definition stands on its sheet or on the top one, or that reads its file
-/// through its cell, needs no name.
+/// part runs as its drawing says, and every other part as it did. The files
+/// the part's own sheet names come before those of the other sheets. A part
+/// whose definition stands on its sheet or on the top one, or that reads its
+/// file through its cell, needs no name.
 fn read_own_definitions(
     models: &DrawingModels,
     tree: &mut ImportedTree,
@@ -1509,9 +1691,11 @@ fn read_own_definitions(
     let lookup = files.model_lookup(&models.choices, &ModelSections::chosen());
     let alike = |kind, name: &str, one: &ModelSource, other: &ModelSource| {
         let text = |source: &ModelSource| {
-            files
-                .get_library(source.name())?
-                .definition_text(kind, name, lookup.sections_read(source))
+            files.get_library(source.name())?.definition_text(
+                kind,
+                name,
+                lookup.sections_read(source),
+            )
         };
         let own = text(one);
         own.is_some() && own == text(other)
@@ -1522,10 +1706,15 @@ fn read_own_definitions(
     let blocks = tree
         .cells
         .iter_mut()
-        .filter_map(|(_, schematic)| schematic.as_mut())
-        .map(|(document, _)| document);
-    for document in std::iter::once(&mut tree.document).chain(blocks) {
+        .filter_map(|(_, block)| block.as_mut())
+        .map(|block| (&mut block.document, &block.files));
+    for (document, own_files) in std::iter::once((&mut tree.document, &tree.files)).chain(blocks) {
         let on_sheet = definitions_on_sheet(document);
+        let in_order = own_files
+            .iter()
+            .filter_map(|path| models.names.get(path))
+            .chain(models.choices.iter().map(|choice| &choice.file))
+            .collect::<Vec<_>>();
         for component in &mut document.components {
             let through_its_cell = component
                 .library_cell
@@ -1539,11 +1728,10 @@ fn read_own_definitions(
             if on_top.contains(&upper) || on_sheet.contains(&upper) {
                 continue;
             }
-            let own = models.choices.iter().find_map(|choice| {
-                let (kind, own) =
-                    lookup.find_as(definition.named_as, &definition.name, Some(&choice.file));
+            let own = in_order.iter().find_map(|file| {
+                let (kind, own) = lookup.find_as(definition.named_as, &definition.name, Some(file));
                 let own = own.found?;
-                (own.name().eq_ignore_ascii_case(&choice.file)).then_some((kind, own))
+                (own.name().eq_ignore_ascii_case(file)).then_some((kind, own))
             });
             let run = lookup
                 .find_as(definition.named_as, &definition.name, None)
