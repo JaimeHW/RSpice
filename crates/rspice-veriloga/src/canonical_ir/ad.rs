@@ -2211,7 +2211,11 @@ impl<'a> ScalarDdxBuilder<'a> {
                     left,
                     right,
                     None,
-                    usize::from(left) >= self.source_values,
+                    if usize::from(left) >= self.source_values {
+                        crate::derivative_rules::QuotientInput::Tangent
+                    } else {
+                        crate::derivative_rules::QuotientInput::Primal
+                    },
                     |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)
@@ -3878,7 +3882,11 @@ impl<'a> AdBuilder<'a> {
                     left,
                     right,
                     self.lazy_select.then_some(result),
-                    usize::from(left) >= self.source_values,
+                    if usize::from(left) >= self.source_values {
+                        crate::derivative_rules::QuotientInput::Tangent
+                    } else {
+                        crate::derivative_rules::QuotientInput::Primal
+                    },
                     |op| {
                         let (ty, kind) = factor_op(op);
                         self.push(ty, kind)

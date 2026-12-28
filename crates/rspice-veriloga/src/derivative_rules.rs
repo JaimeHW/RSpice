@@ -1051,6 +1051,15 @@ pub(crate) fn exp_factors<T: Copy>(x: T, mut emit: impl FnMut(Factor<T>) -> T) -
     (scale, emit(Exp(argument)))
 }
 
+pub(crate) enum QuotientInput {
+    Primal,
+    /// The quotient itself will be differentiated again, but the
+    /// numerator has no independent AC component.
+    Static,
+    /// The numerator may contain an operator derivative.
+    Tangent,
+}
+
 /// In (dl - (l/r)*dr)/r the coefficient l/r may already be zero. Shift
 /// 768 exponent bits from dr into l before division when the quotient is
 /// subnormal. A still smaller quotient cannot give a representable contribution
@@ -1060,7 +1069,7 @@ pub(crate) fn quotient_factors<T: Copy>(
     left: T,
     right: T,
     cached: Option<T>,
-    tangent_numerator: bool,
+    input: QuotientInput,
     mut emit: impl FnMut(Factor<T>) -> T,
 ) -> (T, T, Option<T>) {
     use Factor::*;
@@ -1076,7 +1085,7 @@ pub(crate) fn quotient_factors<T: Copy>(
     // may have ordinary magnitudes even here. Shifting them by 768 bits at
     // each level can overflow or erase a representable product. A nonzero
     // numerator whose quotient rounded to zero still needs the shift.
-    let cutoff = if tangent_numerator {
+    let cutoff = if !matches!(input, QuotientInput::Primal) {
         let a = if cached.is_some() {
             emit(Abs(left))
         } else {
@@ -1093,7 +1102,7 @@ pub(crate) fn quotient_factors<T: Copy>(
     // or overflow l(s). When r*r fits, keep both products in the fused
     // (dl*r - l*dr)/(r*r) operation instead. Since l is nonzero here,
     // a subnormal quotient already implies |r| >= 2^-52.
-    let (tiny, fused) = if tangent_numerator {
+    let (tiny, fused) = if matches!(input, QuotientInput::Tangent) {
         let limit = emit(Constant(f64::from_bits((1023 + 511) << 52)));
         let denominator = emit(Abs(right));
         let large = emit(Lt(limit, denominator));

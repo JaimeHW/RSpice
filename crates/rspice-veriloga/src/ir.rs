@@ -5861,11 +5861,27 @@ pub mod autodiff {
                         if matches!(arena.node(dr), Node::Const(0.0)) {
                             return binary!(BinaryOp::Div, dl, right);
                         }
+                        // A source quotient inside ddx is still a primal
+                        // expression. Squaring its denominator can make
+                        // the next derivative overflow (2*r*dr) even when
+                        // the final quotient and both slopes are finite.
+                        use crate::derivative_rules::QuotientInput;
+                        let mut budget = crate::derivative_rules::PROOF_BUDGET;
+                        let input = if variable_derivatives.is_none() && !arena.has_ddx() {
+                            QuotientInput::Primal
+                        } else if (variable_derivatives.is_some()
+                            || shadows.physical_seed.is_some())
+                            && !stable_selector(arena, left, &mut budget)
+                        {
+                            QuotientInput::Tangent
+                        } else {
+                            QuotientInput::Static
+                        };
                         let (scale, quotient, weight) = crate::derivative_rules::quotient_factors(
                             left,
                             right,
                             None,
-                            variable_derivatives.is_some() || arena.has_ddx(),
+                            input,
                             |op| factor_op(arena, op),
                         );
                         let dr = binary!(BinaryOp::Mul, dr, scale);
