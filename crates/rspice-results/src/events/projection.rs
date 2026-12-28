@@ -207,17 +207,24 @@ pub fn bus_word_named(
     radix: BusRadix,
     names: &[crate::visualization_document::BusValueName],
 ) -> BusWord {
-    if !names.is_empty()
-        && codes.len() <= MAX_DECIMAL_BUS_BITS
-        && let Some(value) = word_unsigned(codes)
-        && let Some(name) = crate::visualization_document::bus_value_name(names, value)
-    {
+    if let Some(name) = named_bus_value(codes, names) {
         return BusWord {
             text: name.to_owned(),
             fallback: None,
         };
     }
     bus_word(codes, radix)
+}
+
+/// Look up a reader's explicit name before falling back to a declared enum.
+pub fn named_bus_value<'a>(
+    codes: &[Option<u8>],
+    names: &'a [crate::visualization_document::BusValueName],
+) -> Option<&'a str> {
+    if names.is_empty() {
+        return None;
+    }
+    crate::visualization_document::bus_value_name(names, word_unsigned(codes)?)
 }
 
 /// The unsigned value of a word of at most 64 bits whose bits are all 0 or 1.
@@ -379,6 +386,10 @@ impl BusWord {
     /// hexadecimal when [`Self::fallback`] says why not.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub fn into_text(self) -> String {
+        self.text
     }
 
     pub fn fallback(&self) -> Option<&'static str> {

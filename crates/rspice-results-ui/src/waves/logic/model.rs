@@ -13,7 +13,7 @@ use rspice_results::engine_evidence::{
 };
 use rspice_results::events::packed_word::{PackedKind, PackedWordLayout};
 use rspice_results::events::projection::{
-    BusRadix, BusWord, bus_word, bus_word_named, word_unsigned,
+    BusRadix, BusWord, bus_word, bus_word_named, named_bus_value, word_unsigned,
 };
 use rspice_results::events::{
     DigitalBusEvidence, DigitalEventTraceEvidence, RealEventTraceEvidence,
@@ -460,22 +460,19 @@ impl BusLane {
         names: &[BusValueName],
     ) -> Option<super::LaneReadout> {
         let codes = self.word(index)?;
-        let word = bus_word_named(codes, radix, names);
-        let label = self.symbols.as_ref().and_then(|symbols| {
-            if !names.is_empty()
-                && let Some(value) = word_unsigned(codes)
-                && rspice_results::visualization_document::bus_value_name(names, value).is_some()
-            {
-                return None;
-            }
-            symbols.name(codes)
-        });
+        if let Some(name) = named_bus_value(codes, names) {
+            return Some(super::LaneReadout {
+                text: name.to_owned(),
+                fallback: None,
+            });
+        }
+        let word = bus_word(codes, radix);
         Some(super::LaneReadout {
-            text: match label {
-                Some(name) => format!("{name} ({})", word.text()),
-                None => word.text().to_owned(),
-            },
             fallback: word.fallback(),
+            text: match self.symbols.as_ref().and_then(|symbols| symbols.name(codes)) {
+                Some(name) => format!("{name} ({})", word.text()),
+                None => word.into_text(),
+            },
         })
     }
 
