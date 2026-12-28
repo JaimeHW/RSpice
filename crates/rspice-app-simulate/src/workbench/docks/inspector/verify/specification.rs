@@ -16,6 +16,7 @@ mod reference_import;
 pub(crate) use draft::SpecDraft;
 
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification::{
     MeasurementReferenceSource, SpecPointScope, SpecificationDefinition, SpecificationRole,
 };
@@ -513,7 +514,16 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
         let _ = property_row(ui, "Worst at", &at);
     }
     if let Some(statistics) = &row.statistics {
-        let _ = property_row(ui, "Trials", &statistics.draws.to_string());
+        let trials = if statistics.planned > statistics.draws {
+            format!(
+                "{} of {}",
+                grouped_count(statistics.draws),
+                grouped_count(statistics.planned)
+            )
+        } else {
+            grouped_count(statistics.draws)
+        };
+        let _ = property_row(ui, "Trials", &trials);
     }
     // The status above already says whether the limit held; what the verdict
     // adds is how many of the values it judged were in bound, or, with none,
@@ -541,6 +551,9 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
     if let Some(why) = &row.failure {
         let _ = property_row_wrapped(ui, "Why", why);
     }
+    if let Some(points) = row.points_ran {
+        let _ = property_row_wrapped(ui, "Run", &points.words());
+    }
 }
 
 /// How many of the run's points judged the row: all of them, or how many of
@@ -549,7 +562,10 @@ fn points_judged(sheet: &Sheet, row: &Row) -> String {
     let judged = row
         .cells
         .iter()
-        .filter(|cell| !matches!(cell.status, CellStatus::Excluded | CellStatus::Absent))
+        .filter(|cell| {
+            !matches!(cell.status, CellStatus::Excluded | CellStatus::Absent)
+                && cell.evidence_count > 0
+        })
         .count();
     if judged == sheet.points.len() {
         judged.to_string()

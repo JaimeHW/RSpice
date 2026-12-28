@@ -13,6 +13,7 @@
 use egui::Ui;
 
 use crate::product::RunId;
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification_verdict::SpecificationVerdictStatus;
 use rspice_results::verification::{CellStatus, CheckCounts, Checks, JointYield, Sheet};
 
@@ -468,7 +469,19 @@ fn corners_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentat
     }
 }
 
-/// "92.5 % · 40 trials": the share of trials that pass every specification
+/// How many trials the run was to draw.
+fn planned_trials(sheet: &Sheet) -> usize {
+    sheet
+        .rows
+        .iter()
+        .filter_map(|row| row.statistics.as_ref())
+        .map(|statistics| statistics.planned)
+        .max()
+        .unwrap_or_default()
+}
+
+/// "92.5 % · 40 trials", or "92.5 % · 40 of 400 trials" where the rest have
+/// not run: the share of trials that pass every specification
 /// with a limit, or how many trials ran when no one share can be stated. It
 /// fails exactly when the view's toolbar does: a yield that does not hold
 /// under the plan's Monte Carlo gate.
@@ -485,11 +498,21 @@ fn monte_carlo_flow(
     match sheet.joint_yield {
         Some(JointYield::Counted { passing, total, .. }) if total > 0 => {
             let share = passing as f64 / total as f64 * 100.0;
+            let planned = planned_trials(sheet);
+            let trials = if planned > total {
+                format!("{} of {}", grouped_count(total), grouped_count(planned))
+            } else {
+                grouped_count(total)
+            };
             VerificationFlowPresentation::found(
                 label,
-                format!("{share:.1} % \u{b7} {total} trials"),
-                format!("{share:.1} % joint yield \u{b7} {total} trials"),
-                problem.unwrap_or(FlowMark::Passed),
+                format!("{share:.1} % \u{b7} {trials} trials"),
+                format!("{share:.1} % joint yield \u{b7} {trials} trials"),
+                problem.unwrap_or(if planned > total {
+                    FlowMark::Nothing
+                } else {
+                    FlowMark::Passed
+                }),
             )
         }
         _ => sheet

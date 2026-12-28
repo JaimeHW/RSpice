@@ -1299,6 +1299,9 @@ fn summary_line(sheet: &Sheet, run: Option<u64>, runs_held: bool) -> String {
             {
                 parts.push("acceptance blocked".to_owned());
             }
+            if let Some(points) = sheet.summary.points_ran {
+                parts.push(points.words());
+            }
             if sheet.summary.limits == LimitsSinceRun::Edited {
                 parts.push(run.map_or_else(
                     || "limits edited since the run".to_owned(),
@@ -1493,14 +1496,19 @@ fn mark(row: &Row) -> Cell {
             None => Cell::empty().hint("Waived"),
         },
         RowStatus::Near => Cell::problem("", Problem::Warning).hint("Passes, near a limit"),
-        RowStatus::NotMeasured => Cell::empty()
-            .outcome(Outcome::NotRun)
-            .hint("Not measured: nothing in the run answered it"),
+        RowStatus::NotMeasured => {
+            Cell::empty()
+                .outcome(Outcome::NotRun)
+                .hint(row.points_ran.map_or_else(
+                    || "Not measured: nothing in the run answered it".to_owned(),
+                    |points| format!("Not measured: {}", points.words()),
+                ))
+        }
         RowStatus::Fail => Cell::empty().outcome(Outcome::Failed).hint("Fails"),
         RowStatus::Error => Cell::problem("", Problem::Failure).hint(
             row.failure
                 .clone()
-                .unwrap_or_else(|| "A measurement failed".to_owned()),
+                .unwrap_or_else(|| "A simulation or a measurement failed".to_owned()),
         ),
     };
     cell.sort_by(severity)

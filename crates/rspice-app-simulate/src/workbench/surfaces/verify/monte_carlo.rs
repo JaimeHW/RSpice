@@ -201,8 +201,9 @@ fn gate_text(gate: &MonteCarloSpecificationGate) -> Option<String> {
 
 /// The toolbar's summary: the run's joint yield and how many trials pass,
 /// over how many corners when they ran at several, its interval, how the
-/// plan's gate judges the specifications' yields, and how many trials did
-/// not finish; behind the failure mark when a yield does not hold. Its
+/// plan's gate judges the specifications' yields, how many trials did not
+/// finish, and how far a run got that did not run them all; behind the
+/// failure mark when a yield does not hold. Its
 /// figures stand bright among muted words, what fails in the failing tone.
 /// A row too narrow for it takes it without the interval, then without the
 /// count.
@@ -360,6 +361,9 @@ pub(super) fn monte_carlo_summary(
             (model::unfinished_words(count), SummaryInk::Failing),
         ],
     };
+    let stopped = sheet.summary.points_ran.map_or_else(Vec::new, |points| {
+        vec![words(" \u{00b7} "), figure(points.words())]
+    });
     let problem = (!failing.is_empty()).then_some(Problem::Failure);
     let form = |parts: &[&Vec<(String, SummaryInk)>]| {
         Summary::in_runs(
@@ -369,10 +373,10 @@ pub(super) fn monte_carlo_summary(
     };
     // A narrower bar drops the interval, then the count's noun, then the
     // verdict; the count of trials stays to the last.
-    form(&[&lead, &count, &interval, &verdict, &unfinished]).or_shorter(vec![
-        form(&[&lead, &count, &verdict, &unfinished]),
-        form(&[&lead, &brief, &verdict, &unfinished]),
-        form(&[&lead, &brief, &unfinished]),
+    form(&[&lead, &count, &interval, &verdict, &unfinished, &stopped]).or_shorter(vec![
+        form(&[&lead, &count, &verdict, &unfinished, &stopped]),
+        form(&[&lead, &brief, &verdict, &unfinished, &stopped]),
+        form(&[&lead, &brief, &unfinished, &stopped]),
         form(&[&lead, &brief]),
         form(&[&lead]),
     ])

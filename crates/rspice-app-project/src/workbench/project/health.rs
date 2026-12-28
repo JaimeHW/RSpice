@@ -288,7 +288,8 @@ pub const fn lifecycle_tone(lifecycle: SimulationRunLifecycle, success: bool) ->
 
 /// "3 of 4 specifications pass · 1 fails": the counts of the sheet Verify
 /// judged the selected run against the active plan's limits by, with the
-/// near ones passing; `None` while it judges no specification. A row with
+/// near ones passing, and how far a run got that has not solved every point;
+/// `None` while it judges no specification. A row with
 /// no limit is tracked, not judged, so it is not counted.
 pub fn verification_words(model: &Model) -> Option<String> {
     let sheet = model.simulation.verification_sheet()?;
@@ -310,6 +311,12 @@ pub fn verification_words(model: &Model) -> Option<String> {
     }
     if counts.error > 0 {
         parts.push(counted(counts.error, "error", "errors"));
+    }
+    if counts.not_measured > 0 {
+        parts.push(format!("{} not measured", counts.not_measured));
+    }
+    if let Some(points) = sheet.summary.points_ran {
+        parts.push(points.words());
     }
     Some(parts.join(" \u{b7} "))
 }
