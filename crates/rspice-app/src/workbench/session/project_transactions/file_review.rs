@@ -654,6 +654,7 @@ impl RSpiceApp {
 pub(super) fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String]) {
     use rspice_app_workbench::ui::theme::{self, FontWeight};
     use rspice_app_workbench::ui::tokens::{self, Tokens};
+    use rspice_ui_kit::panels::elide_path_front;
     let t = Tokens::get(ui.ctx());
     ui.add(
         egui::Label::new(
@@ -663,15 +664,19 @@ pub(super) fn deck_question(ui: &mut egui::Ui, sentence: &str, names: &[String])
         )
         .wrap(),
     );
+    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
     for name in names {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(name)
-                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                    .color(t.color.text_dim),
-            )
-            .truncate(),
+        // A path is cut at its front: its end names the file.
+        let shown = elide_path_front(ui, name, &font, ui.available_width());
+        let cut = shown != *name;
+        let label = ui.label(
+            egui::RichText::new(shown)
+                .font(font.clone())
+                .color(t.color.text_dim),
         );
+        if cut {
+            label.on_hover_text(name);
+        }
     }
 }
 

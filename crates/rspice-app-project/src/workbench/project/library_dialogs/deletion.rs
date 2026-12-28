@@ -288,6 +288,7 @@ impl ProjectFeature {
             .reading_column()
             .fit_labels(ctx, &labels)
             .primary_enabled(deletable)
+            .destructive()
             .status(if displayed_error.is_some() {
                 Err(&refusal)
             } else {
