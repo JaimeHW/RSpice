@@ -573,22 +573,38 @@ fn parameter_cards(overrides: &[(String, String)]) -> String {
 }
 
 /// The lines of `text` outside its subcircuits that hold the cards `names`
-/// names, in lower case, without their line endings.
+/// names, in lower case, each with the `+` lines it goes on in and without
+/// its last line ending.
 fn source_lines(text: &str, names: &HashSet<String>) -> HashMap<String, Range<usize>> {
-    let mut lines = HashMap::with_capacity(names.len());
+    let mut lines: HashMap<String, Range<usize>> = HashMap::with_capacity(names.len());
     let mut inside_subcircuit = false;
+    // The card a `+` line goes on with, where it is one of `names`.
+    let mut open: Option<String> = None;
     let mut start = 0;
     for line in text.split_inclusive('\n') {
         let card = line.trim_end_matches(['\r', '\n']);
         let first = card.split_whitespace().next().unwrap_or_default();
+        if first.starts_with('+') {
+            if let Some(range) = open.as_ref().and_then(|name| lines.get_mut(name)) {
+                range.end = start + card.len();
+            }
+            start += line.len();
+            continue;
+        }
+        // An empty line or a comment stands between a card and its `+` lines
+        // without ending it.
+        if !first.is_empty() && !first.starts_with(['*', ';', '$']) {
+            open = None;
+        }
         if first.eq_ignore_ascii_case(".subckt") {
             inside_subcircuit = true;
         } else if first.eq_ignore_ascii_case(".ends") {
             inside_subcircuit = false;
         } else if !inside_subcircuit && !first.is_empty() {
             let name = first.to_ascii_lowercase();
-            if names.contains(&name) {
-                lines.entry(name).or_insert(start..start + card.len());
+            if names.contains(&name) && !lines.contains_key(&name) {
+                lines.insert(name.clone(), start..start + card.len());
+                open = Some(name);
             }
         }
         start += line.len();
@@ -621,13 +637,27 @@ fn value_of(card: &str) -> Option<Range<usize>> {
 }
 
 /// The words of a card, each in its place. An expression in braces,
-/// brackets or quotes is one word, and a comment ends the card.
+/// brackets or quotes is one word. A comment ends its line, and the `+` that
+/// begins a line the card goes on in is no word.
 fn words_of(card: &str) -> Vec<Range<usize>> {
     let mut words = Vec::new();
     let mut start = None;
     let mut depth = 0usize;
     let mut quoted = false;
+    let mut comment = false;
+    let mut opening = false;
     for (at, character) in card.char_indices() {
+        if character == '\n' {
+            (comment, opening) = (false, true);
+        } else if comment {
+            continue;
+        } else if opening && !character.is_whitespace() {
+            opening = false;
+            comment = character == '*';
+            if matches!(character, '+' | '*') {
+                continue;
+            }
+        }
         let inside = quoted || depth > 0;
         match character {
             '\'' => quoted = !quoted,
@@ -635,9 +665,13 @@ fn words_of(card: &str) -> Vec<Range<usize>> {
             '}' | ')' if !quoted => depth = depth.saturating_sub(1),
             ';' if !inside => {
                 words.extend(start.take().map(|start| start..at));
-                return words;
+                comment = true;
+                continue;
             }
-            '$' if !inside && start.is_none() => return words,
+            '$' if !inside && start.is_none() => {
+                comment = true;
+                continue;
+            }
             _ => {}
         }
         if character.is_whitespace() && !inside {

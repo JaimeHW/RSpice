@@ -204,6 +204,12 @@ fn a_supply_row_sets_its_sources_to_the_voltage_it_lists() {
         (&["DC 2.5", "DC 5"], 4.0, &[4.0, 8.0]),
         (&["DC -5", "DC 10"], 4.0, &[-4.0, 8.0]),
         (&["DC {rail}", "DC 6"], 4.0, &[4.0, 8.0]),
+        (&["AC 1\n+ DC 5"], 3.3, &[3.3]),
+        (
+            &["AC 1 ; DC 9\n\n* DC 8\n+DC\n  + = {2 *\n+ rail} $ DC 7"],
+            3.3,
+            &[3.3],
+        ),
     ] {
         let (decks, names) = prepare(supplies, listed).expect("prepares");
         let own = decks.point(0);
@@ -254,7 +260,7 @@ fn a_supply_row_sets_its_sources_to_the_voltage_it_lists() {
     point.parameter_overrides = vec![("rail".to_owned(), "3".to_owned())];
     point.corner_contract = Some(contract(&[("TT", ".param used=1")], &supplies));
     point.sections = reads("TT");
-    let deck = "set twice\n.param rail=2.5\nVDD a 0 1\nR1 a 0 1k\n.op\n.end\n";
+    let deck = "set twice\n.param rail=2.5\nVDD a 0 AC 1\n+ DC 1\nR1 a 0 1k\n.op\n.end\n";
     let (decks, _) = decks_of(deck, &[point]);
     let nominal = decks.expect("prepares").point(0).nominal_supply_voltage;
     assert_eq!(nominal, Some(6.0));
