@@ -103,6 +103,20 @@ fn the_three_forms_read_as_one_element() {
     }
 }
 
+#[test]
+fn a_ylin_file_keeps_its_case_when_the_instance_is_folded() {
+    for file in ["Filter-a.s2p", "\"My Filter.s2p\""] {
+        let deck = Netlist::parse(&format!(
+            "filter\nYLIN pad in 0 Out 0 file = {file}\n.end\n"
+        ))
+        .unwrap();
+        let device = nports(&deck)[0];
+        assert_eq!(device.name, "YLIN!PAD");
+        assert_eq!(device.nodes, ["IN", "0", "OUT", "0"]);
+        assert_eq!(nport_file(&deck, device), file.trim_matches('"'));
+    }
+}
+
 /// The words a card's settings take are read bare or in quotes, on the card
 /// as on the element's line.
 #[test]

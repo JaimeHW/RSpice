@@ -400,12 +400,20 @@ pub(super) fn parse_ylin(
     let mut text = String::new();
     let mut last_end = None;
     while !stream.is_eof() && !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof) {
-        let token = stream.advance().clone();
+        let token = stream.advance();
         if last_end.is_some_and(|end| token.span.start > end) {
             text.push(' ');
         }
         last_end = Some(token.span.end);
-        text.push_str(&token_text(&token));
+        // Identifiers are case-folded by the lexer, but a bare file
+        // name must retain its spelling, even on a case-sensitive host.
+        if let TokenKind::Expression(expression) = &token.kind {
+            text.push('{');
+            text.push_str(expression);
+            text.push('}');
+        } else {
+            text.push_str(&token.lexeme);
+        }
     }
     let fields = card_fields(&text);
     let Some((instance, rest)) = fields.split_first() else {
@@ -414,7 +422,7 @@ pub(super) fn parse_ylin(
             message: "YLIN needs an instance name".to_owned(),
         });
     };
-    let name = format!("YLIN!{instance}");
+    let name = format!("YLIN!{}", instance.to_ascii_uppercase());
     let positional = rest
         .iter()
         .take_while(|field| assignment(field).is_none())
@@ -426,7 +434,7 @@ pub(super) fn parse_ylin(
         (None, bare)
     } else {
         match bare.split_last() {
-            Some((model, nodes)) => (Some(model.clone()), nodes),
+            Some((model, nodes)) => (Some(model.to_ascii_uppercase()), nodes),
             None => (None, bare),
         }
     };
@@ -455,18 +463,6 @@ pub(super) fn parse_ylin(
         parameters,
     );
     Ok(())
-}
-
-/// A token as the deck wrote it, for a line read field by field.
-fn token_text(token: &crate::netlist::lexer::Token) -> String {
-    match &token.kind {
-        TokenKind::Ident(text) => text.clone(),
-        TokenKind::Number(_) => token.lexeme.clone(),
-        TokenKind::StringLit(text) => format!("\"{text}\""),
-        TokenKind::Expression(text) => format!("{{{text}}}"),
-        TokenKind::Equals => "=".to_owned(),
-        _ => token.lexeme.clone(),
-    }
 }
 
 fn push_nport(
