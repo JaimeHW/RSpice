@@ -6,9 +6,15 @@
 //! sync's prompt is stated here.
 
 use rspice_design::drc::DrcResult;
+use rspice_design::schematic::label_side::{LabelGround, layout_conflicts};
 
+use crate::diagnostics::LogAnchor;
 use crate::state::{CellViewRef, ViewType};
-use crate::workbench::app_state::design_checks::CheckScope;
+use crate::workbench::app_state::design_checks::{CheckScope, model_design_view};
+use crate::workbench::app_state::diagnostic_store::{
+    DiagnosticInputs, DiagnosticLevel, DiagnosticRecord, DiagnosticRoute, DiagnosticSubject,
+    FindingKey, mint_canonical,
+};
 use crate::workbench::app_state::{Model, SlotFacts};
 use crate::workbench::state::WorkbenchSession;
 
@@ -22,10 +28,82 @@ use crate::workbench::state::WorkbenchSession;
 /// the log — and a count that said twice the truth.
 pub(crate) fn check_cellview(model: &mut Model, wb: &mut WorkbenchSession, facts: SlotFacts) {
     let checked = check_active_cellview(model, wb, facts);
+    let layout = checked
+        .as_ref()
+        .ok()
+        .map(|result| (result.has_errors(), check_layout(model, facts)));
     report(model, wb, "Cellview checks", checked);
+    match layout {
+        Some((false, Ok(n))) if n > 0 => wb.prompt_warning(format!(
+            "Layout overlaps on this sheet · {n} · See Problems"
+        )),
+        Some((_, Err(reason))) => wb.prompt_warning(format!("Could not check layout · {reason}")),
+        _ => {}
+    }
     // A schematic's check reaches the symbol drawn by hand beside it, which
     // a port change can leave behind.
     super::symbol_document::check_drawn_symbol_beside_schematic(model, facts);
+}
+
+/// Run on Check cellview only. These warnings are navigable and go stale
+/// with the drawing, without changing the electrical result of a check.
+fn check_layout(model: &mut Model, facts: SlotFacts) -> Result<usize, String> {
+    let subject = model.workspace.content.active_schematic_reference();
+    let sheet = model.active_sheet_id();
+    let inputs = DiagnosticInputs::LayoutCheck {
+        subject: subject.clone(),
+        sheet,
+    };
+    let context = model.frame_symbol_context();
+    let view = model_design_view(model);
+    let visible = view.visibility_test();
+    let findings = layout_conflicts(LabelGround::of(view.document, &|id| !visible(id)), |part| {
+        context.resolved_symbol(part)
+    });
+    let count = findings.len();
+    if count == 0 {
+        model.withdraw_diagnostics(&inputs);
+        return Ok(0);
+    }
+    let project = &model.workspace.content.project;
+    let keys = findings
+        .iter()
+        .map(|finding| {
+            FindingKey::new(
+                "rspice.design.layout",
+                finding.code,
+                subject.key(),
+                finding.id.to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let canonical = mint_canonical(&keys, project.revision().get(), "drawing-layout");
+    let records = findings
+        .into_iter()
+        .zip(keys)
+        .zip(canonical)
+        .map(|((finding, key), identity)| {
+            let anchor = LogAnchor::Schematic {
+                cell_view: subject.clone(),
+                x: finding.at.x,
+                y: finding.at.y,
+                component: None,
+                wire: None,
+                sheet,
+            };
+            DiagnosticRecord::new(
+                identity,
+                DiagnosticLevel::Warning,
+                DiagnosticSubject::new(project.id(), finding.name).in_cell_view(subject.clone()),
+                finding.message,
+            )
+            .keyed(key)
+            .with_details(finding.fix)
+            .with_route(Some(DiagnosticRoute::Anchor(anchor)))
+        })
+        .collect();
+    model.publish_diagnostics(inputs, records, facts)?;
+    Ok(count)
 }
 
 /// Check Design: the configured design, walked from the simulation root,

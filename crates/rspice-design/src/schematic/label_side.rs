@@ -43,6 +43,8 @@ use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::symbol_generation::inward_step;
 use rspice_design_model::Point;
 
+pub use super::label_room::{LayoutConflict, layout_conflicts};
+
 /// One state of a drawing as a label's side is judged in it: everything it
 /// draws, less the objects `hidden` names. Those are the cell view's other
 /// sheets, which share its coordinates.

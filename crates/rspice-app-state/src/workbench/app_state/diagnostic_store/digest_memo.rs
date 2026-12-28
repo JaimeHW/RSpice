@@ -164,10 +164,12 @@ impl DigestKey {
                 design: design()?,
                 project,
             }),
-            DiagnosticInputs::SheetOverflow { .. } => Some(Self::SheetOverflow {
-                design: design()?,
-                project,
-            }),
+            DiagnosticInputs::SheetOverflow { .. } | DiagnosticInputs::LayoutCheck { .. } => {
+                Some(Self::SheetOverflow {
+                    design: design()?,
+                    project,
+                })
+            }
             DiagnosticInputs::Stimuli => Some(Self::Stimuli {
                 library: model.workspace.content.stimulus_library.stamp(),
                 compatibility: model.sim_setup.options.compatibility,

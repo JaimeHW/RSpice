@@ -31,6 +31,9 @@ use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::symbol::SYMBOL_TERMINAL_GRID;
 use rspice_design_model::Point;
 
+mod conflicts;
+pub use conflicts::{LayoutConflict, layout_conflicts};
+
 /// The air a name keeps before and after it from what is drawn on its line,
 /// while some side has it.
 const AIR_ACROSS: f32 = 2.0;
@@ -298,6 +301,13 @@ where
     /// The objects and names that may reach into `area`, each once.
     fn near(&self, area: LayoutRect) -> Vec<u32> {
         let (min, max) = squares_of(area);
+        // A large imported block can span millions of empty grid cells.
+        if (i64::from(max.0) - i64::from(min.0) + 1)
+            .saturating_mul(i64::from(max.1) - i64::from(min.1) + 1)
+            > MOST_SQUARES
+        {
+            return (0..(self.objects.len() + self.names.len()) as u32).collect();
+        }
         let mut found = self.wide.clone();
         for x in min.0..=max.0 {
             for y in min.1..=max.1 {

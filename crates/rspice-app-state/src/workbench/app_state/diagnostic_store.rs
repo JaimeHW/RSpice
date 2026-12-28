@@ -587,8 +587,7 @@ pub enum DiagnosticOwner {
     /// What an imported drawing held that did not come across, per drawing
     /// the import made.
     Import,
-    /// What stands outside a sheet's drawing area, per sheet: one finding
-    /// for the sheet, however many objects it counts.
+    /// Sheet geometry, including paper overflow and visual layout checks.
     DrawingSheet,
     /// What the deck would refuse, or most likely not mean, in the project's
     /// stimuli: one finding per field of a stimulus.
@@ -702,6 +701,12 @@ pub enum DiagnosticInputs {
         subject: CellViewRef,
         sheet: Option<crate::state::SheetId>,
     },
+    /// Advisory checks on a drawing's visible sheet, separate from the
+    /// electrical checks used to authorize a run.
+    LayoutCheck {
+        subject: CellViewRef,
+        sheet: Option<crate::state::SheetId>,
+    },
     /// The project's stimuli, and the rules the active test's run reads
     /// their lines by.
     Stimuli,
@@ -721,7 +726,7 @@ impl DiagnosticInputs {
             Self::RuleDeck => DiagnosticOwner::RuleDeck,
             Self::Lettering => DiagnosticOwner::Lettering,
             Self::Import { .. } => DiagnosticOwner::Import,
-            Self::SheetOverflow { .. } => DiagnosticOwner::DrawingSheet,
+            Self::SheetOverflow { .. } | Self::LayoutCheck { .. } => DiagnosticOwner::DrawingSheet,
             Self::Stimuli => DiagnosticOwner::Stimuli,
         }
     }
@@ -769,7 +774,7 @@ impl DiagnosticInputs {
                 "the drawing {} has changed since it was imported",
                 subject.display_path()
             ),
-            Self::SheetOverflow { subject, .. } => format!(
+            Self::SheetOverflow { subject, .. } | Self::LayoutCheck { subject, .. } => format!(
                 "the drawing {}, or the format of its sheet, has changed since this was reported",
                 subject.display_path()
             ),
@@ -813,14 +818,18 @@ impl DiagnosticInputs {
             }
             // A drawing without a catalog has the one sheet, filed apart
             // from any named one.
-            Self::SheetOverflow { subject, sheet } => {
+            Self::SheetOverflow { subject, sheet } | Self::LayoutCheck { subject, sheet } => {
                 let subject = crate::state::canonical_cell_view_owner_key(
                     &subject.library,
                     &subject.cell,
                     &subject.view,
                 );
                 let sheet = sheet.map_or_else(String::new, |sheet| sheet.to_string());
-                format!("{owner}\u{1f}{subject}\u{1f}{sheet}")
+                if matches!(self, Self::LayoutCheck { .. }) {
+                    format!("{owner}\u{1f}layout\u{1f}{subject}\u{1f}{sheet}")
+                } else {
+                    format!("{owner}\u{1f}{subject}\u{1f}{sheet}")
+                }
             }
             Self::Dispatch | Self::RuleDeck | Self::Lettering | Self::Stimuli => owner.to_owned(),
             Self::GeneratedNetlist => format!("{owner}\u{1f}generated-netlist"),
@@ -874,7 +883,7 @@ impl DiagnosticInputs {
             Self::RuleDeck => super::rule_deck::live_input_digest(model),
             Self::Lettering => super::lettering::live_input_digest(model),
             Self::Import { subject } => super::import_report::live_input_digest(model, subject),
-            Self::SheetOverflow { subject, sheet } => {
+            Self::SheetOverflow { subject, sheet } | Self::LayoutCheck { subject, sheet } => {
                 super::model::sheet_overflow_digest(model, subject, *sheet)
             }
             Self::Stimuli => stimuli_digest(model),
@@ -1646,6 +1655,7 @@ impl Model {
                 | DiagnosticInputs::Lettering
                 | DiagnosticInputs::Import { .. }
                 | DiagnosticInputs::SheetOverflow { .. }
+                | DiagnosticInputs::LayoutCheck { .. }
                 | DiagnosticInputs::Stimuli
                 | DiagnosticInputs::GeneratedNetlist => false,
             })
@@ -1685,6 +1695,7 @@ impl Model {
                 | DiagnosticInputs::Lettering
                 | DiagnosticInputs::Import { .. }
                 | DiagnosticInputs::SheetOverflow { .. }
+                | DiagnosticInputs::LayoutCheck { .. }
                 | DiagnosticInputs::Stimuli
                 | DiagnosticInputs::GeneratedNetlist => false,
             })
