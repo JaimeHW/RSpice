@@ -146,22 +146,21 @@ impl Model {
         self.model_file_named_by(component).is_none()
             && (definitions_on_sheet(self.schematic.document()).contains(&name)
                 || self
-                    .top_drawing()
-                    .is_some_and(|top| definitions_on_sheet(top).contains(&name)))
+                    .drawing(&self.workspace.content.simulation_root_reference())
+                    .is_some_and(|top| definitions_on_sheet(top.document).contains(&name)))
     }
 
-    /// The project's top drawing, whose SPICE directives serve every drawing
-    /// under it.
-    fn top_drawing(&self) -> Option<&SchematicDocument> {
-        let content = &self.workspace.content;
-        let top = content.simulation_root_reference();
-        if content.active_view == top {
-            return Some(self.schematic.document());
-        }
-        content
-            .schematic_buffers
-            .get(&top.key())
-            .map(|schematic| schematic.document())
+    /// Whether a SPICE directive on the top drawing of the open test holds
+    /// the element line of `name`.
+    #[must_use]
+    pub fn written_in_a_directive(&self, name: &str) -> bool {
+        self.drawing(&self.plan_root_reference())
+            .into_iter()
+            .flat_map(|drawing| &drawing.document.design_notes)
+            .filter(|note| note.kind == crate::state::DesignNoteKind::SpiceDirective)
+            .flat_map(|note| note.text.lines())
+            .filter_map(|line| line.split_whitespace().next())
+            .any(|word| word.eq_ignore_ascii_case(name))
     }
 
     /// Whether `component` is a built-in transistor whose model is a

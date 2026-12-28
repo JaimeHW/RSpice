@@ -382,6 +382,26 @@ impl SoaDialogState {
         Ok(cfg)
     }
 
+    /// The lists of devices the limits name, each names separated by spaces:
+    /// that of the whole check, then each rule's.
+    pub fn device_lists_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.devices)
+            .chain(self.rules.iter_mut().map(|rule| &mut rule.devices))
+    }
+
+    /// The devices a transient's check names: those of the whole check, then
+    /// those of each rule switched on.
+    pub fn devices_checked(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.devices)
+            .chain(
+                self.rules
+                    .iter()
+                    .filter(|rule| rule.enabled)
+                    .map(|rule| &rule.devices),
+            )
+            .flat_map(|names| names.split_whitespace())
+    }
+
     /// One-time defaults.
     pub fn ensure_initialized(&mut self) {
         if !self.initialized {

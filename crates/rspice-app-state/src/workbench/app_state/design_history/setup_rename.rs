@@ -1,7 +1,8 @@
 //! The names a test's setup gives that a schematic rename carries along.
 //!
 //! An analysis names nets, parts, sources and loop probes; the run set steps
-//! sources; the initial conditions and node sets name nets. When a rename
+//! sources; the initial conditions and node sets name nets; the safe
+//! operating area limits name devices. When a rename
 //! moves an instance, every such name that reaches through it follows in the
 //! same step as the rename, `x1.out` becoming `x2.out` when X1 becomes X2,
 //! in the spelling it was written in: the design's address (`/X1/out`) or
@@ -18,6 +19,7 @@ use rspice_simulation_contract::options::SimulationOptions;
 use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetState};
 use rspice_simulation_contract::setup_state::SimulationSetup;
+use rspice_simulation_contract::soa_draft::SoaDialogState;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 use rspice_vocabulary::raw_probe::{device_trace_probe, validate_raw_probe};
 
@@ -44,6 +46,7 @@ struct MovedNames {
     analyses: Option<SimulationPlan>,
     run_set: Option<RunSetState>,
     options: Option<SimulationOptions>,
+    soa_checks: Option<SoaDialogState>,
 }
 
 impl SetupRename {
@@ -77,8 +80,14 @@ impl SetupRename {
         let open = setup.stable_analysis_plan().map_err(refused)?;
         let open_id = open.id();
         let mut receipt = None;
-        if let Some(names) =
-            moved_names(open, &setup.run_set, &setup.options, &paths).map_err(refused)?
+        if let Some(names) = moved_names(
+            open,
+            &setup.run_set,
+            &setup.options,
+            setup.soa_checks.as_ref(),
+            &paths,
+        )
+        .map_err(refused)?
         {
             if let Some(options) = &names.options {
                 setup.session.options_draft = OptionsDialogState::from_options(options);
@@ -93,6 +102,7 @@ impl SetupRename {
                 &document.analysis_plan,
                 &document.run_set,
                 &document.options,
+                document.soa_checks.as_ref(),
                 &paths,
             )
             .map_err(refused)?
@@ -130,12 +140,13 @@ impl RenamedSetup {
     }
 }
 
-/// What the rename moves in one test's analyses `plan`, `run_set` and
-/// `options`; `None` when it moves no name there.
+/// What the rename moves in one test's analyses `plan`, `run_set`, `options`
+/// and safe operating area limits; `None` when it moves no name there.
 fn moved_names(
     plan: &SimulationPlan,
     run_set: &RunSetState,
     options: &SimulationOptions,
+    soa_checks: Option<&SoaDialogState>,
     paths: &PathMappings,
 ) -> Result<Option<MovedNames>, String> {
     let mut analyses = plan.clone();
@@ -169,14 +180,51 @@ fn moved_names(
         }
     }
 
-    if !(analyses_moved || targets_moved || options_moved) {
+    let mut soa_checks = soa_checks.cloned();
+    let mut limits_moved = false;
+    for names in soa_checks
+        .iter_mut()
+        .flat_map(SoaDialogState::device_lists_mut)
+    {
+        if let Some(moved) = moved_devices(names, paths)? {
+            *names = moved;
+            limits_moved = true;
+        }
+    }
+
+    if !(analyses_moved || targets_moved || options_moved || limits_moved) {
         return Ok(None);
     }
     Ok(Some(MovedNames {
         analyses: analyses_moved.then_some(analyses),
         run_set: targets_moved.then_some(run_set),
         options: options_moved.then_some(options),
+        soa_checks: soa_checks.filter(|_| limits_moved),
     }))
+}
+
+/// A list of devices separated by spaces with each name moved, or `None`
+/// when the rename reaches none of them. A limit may write a path with
+/// colons, `X1:M1`, and keeps them.
+fn moved_devices(names: &str, paths: &PathMappings) -> Result<Option<String>, String> {
+    let mut moved = false;
+    let names = names
+        .split(' ')
+        .map(|name| {
+            Ok(match moved_name(&name.replace(':', "."), true, paths)? {
+                Some(renamed) => {
+                    moved = true;
+                    if name.contains(':') {
+                        renamed.replace('.', ":")
+                    } else {
+                        renamed
+                    }
+                }
+                None => name.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(moved.then(|| names.join(" ")))
 }
 
 /// Make `names` the open test's in `setup`, as one plan change named
@@ -191,6 +239,9 @@ fn adopt_names(
     }
     if let Some(options) = &names.options {
         setup.commit_options(options);
+    }
+    if names.soa_checks.is_some() {
+        setup.soa_checks = names.soa_checks;
     }
     // The analyses commit with the plan's revision, which stamps them, so
     // they are the transaction itself when the rename moves one.
@@ -270,7 +321,8 @@ fn moved_one(
 
 /// A net, or a part when `current`, moved, in the spelling it was written
 /// in: the design's address when it starts at the root's `/`, else the
-/// deck's (`x2.out`), a root name as the rename spells it (`R7`).
+/// deck's (`x2.out`), a root name as the rename spells it (`R7`). What did
+/// not move keeps its letters' case, so moving back restores the name.
 fn moved_name(name: &str, current: bool, paths: &PathMappings) -> Result<Option<String>, String> {
     let name = name.trim();
     if name.is_empty() || name.contains(['(', ')', ',', '"']) {
@@ -293,10 +345,28 @@ fn moved_name(name: &str, current: bool, paths: &PathMappings) -> Result<Option<
     if target.scope.is_root() {
         return Ok(Some(address.to_owned()));
     }
-    target
-        .engine_name()
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let deck = target.engine_name().map_err(|error| error.to_string())?;
+    let (written, drawn) = (
+        name.split('.').collect::<Vec<_>>(),
+        address
+            .trim_start_matches('/')
+            .split('/')
+            .collect::<Vec<_>>(),
+    );
+    if written.len() != drawn.len() {
+        return Ok(Some(deck));
+    }
+    let follow = |(written, drawn): (&&str, &&str)| {
+        if written.eq_ignore_ascii_case(drawn) {
+            (*written).to_owned()
+        } else if written.chars().any(|c| c.is_ascii_uppercase()) {
+            (*drawn).to_owned()
+        } else {
+            drawn.to_ascii_lowercase()
+        }
+    };
+    let moved = written.iter().zip(&drawn).map(follow).collect::<Vec<_>>();
+    Ok(Some(moved.join(".")))
 }
 
 /// A probe moved: each argument of a raw probe in the spelling it was
@@ -391,6 +461,10 @@ mod tests {
         assert_eq!(
             moved_name("x1.out", false, &block).unwrap().as_deref(),
             Some("x2.out")
+        );
+        assert_eq!(
+            moved_name("X1.Out", false, &block).unwrap().as_deref(),
+            Some("X2.Out")
         );
         assert_eq!(
             moved_name("/X1/out", false, &block).unwrap().as_deref(),

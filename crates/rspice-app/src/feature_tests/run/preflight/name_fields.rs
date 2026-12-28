@@ -177,6 +177,78 @@ fn a_typed_name_reaches_the_netlist_when_the_field_lets_go() {
     );
 }
 
+/// The devices the safe operating area limits name follow a rename, in the
+/// spelling each limit wrote, and one Undo takes them back. A device the
+/// design does not hold refuses the run by its name.
+#[test]
+fn a_limit_follows_its_device_and_one_the_design_lacks_refuses_the_run() {
+    use rspice_simulation_contract::soa_draft::{SoaDialogState, SoaRuleDraft};
+
+    let mut app = with_noise(rc_block_at_root(), "x1.out");
+    let limit = |devices: &str| SoaRuleDraft {
+        devices: devices.to_owned(),
+        ..Default::default()
+    };
+    app.state.model.sim_setup.soa_checks = Some(SoaDialogState {
+        devices: "VIN X1:R1".to_owned(),
+        rules: vec![limit("x1.R1"), limit("")],
+        ..Default::default()
+    });
+    let limits = |app: &RSpiceApp| {
+        let checks = app.state.model.sim_setup.soa_checks.as_ref();
+        let checks = checks.expect("the test has limits");
+        (
+            checks.devices.clone(),
+            checks.rules[0].devices.clone(),
+            checks.rules[1].devices.clone(),
+        )
+    };
+    let before = limits(&app);
+    let block = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "X1")
+        .cloned()
+        .expect("the root holds the block");
+    assert!(
+        app.state
+            .model
+            .rename_component_transaction(&block, "X2".to_owned())
+            .expect("the block is renamed")
+    );
+    let renamed = ("VIN X2:R1".to_owned(), "x2.R1".to_owned(), String::new());
+    assert_eq!(limits(&app), renamed);
+    app.state
+        .undo_project_design()
+        .expect("the rename is undone");
+    assert_eq!(limits(&app), before);
+
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a stable plan")
+        .insert(AnalysisKind::Transient)
+        .expect("a transient needs no other");
+    let checks = app.state.model.sim_setup.soa_checks.as_mut();
+    checks.expect("the test has limits").devices = "VIN X1:R7 M9".to_owned();
+    app.invalidate_simulation_preflight();
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    let blockers = format!("{:?}", preflight_blockers(&app));
+    for name in ["X1.R7", "M9"] {
+        assert!(
+            blockers.contains(&format!("No part {name} in ")),
+            "{blockers}"
+        );
+    }
+    assert!(!blockers.contains("VIN"), "{blockers}");
+}
+
 /// A noise output the design does not hold is marked where it stands,
 /// saying what is missing from where, kept as written, and the run is
 /// refused by the field in the same words.

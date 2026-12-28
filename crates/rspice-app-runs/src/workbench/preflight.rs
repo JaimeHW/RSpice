@@ -1268,6 +1268,9 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     }
 
     unless_stopped()?;
+    blockers.extend(limits_of_no_device(model));
+
+    unless_stopped()?;
     // A choice that cannot be in force stops the run. One in force is not a
     // finding: the check's summary says it.
     blockers.extend(test_stimuli::stimulus_findings(model));
@@ -1660,6 +1663,61 @@ pub(crate) struct StaleDesignName {
     pub reason: String,
     /// What the field names, with its article: "a net".
     pub thing: &'static str,
+}
+
+/// The devices the test's safe operating area limits name and its design does
+/// not hold, each once. A transient checks the limits, and fails on such a
+/// name. What a part made from a model file holds inside it is not listed
+/// with the design's parts, and neither is a part written in a SPICE
+/// directive, so a name of either kind is left to the run.
+fn limits_of_no_device(model: &Model) -> Vec<PreflightIssue> {
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::design_names::DesignNameKind;
+
+    let (Some(limits), Ok(plan)) = (
+        &model.sim_setup.soa_checks,
+        model.sim_setup.stable_analysis_plan(),
+    ) else {
+        return Vec::new();
+    };
+    let checked = plan.instances().iter().any(|instance| {
+        instance.enabled() && matches!(instance.draft(), AnalysisDraft::Transient(_))
+    });
+    if !checked {
+        return Vec::new();
+    }
+    let names = model.design_names();
+    let mut missing = std::collections::BTreeMap::new();
+    for device in limits.devices_checked() {
+        let device = device.replace(':', ".");
+        let Some(reason) = names.stale(DesignNameKind::Instance, false, &device, &[]) else {
+            continue;
+        };
+        let known = match device.rsplit_once('.') {
+            Some((scope, _)) => names
+                .offered(DesignNameKind::Instance)
+                .iter()
+                .filter_map(|part| part.rsplit_once('.'))
+                .any(|(holder, _)| holder.eq_ignore_ascii_case(scope)),
+            None => !model.written_in_a_directive(&device),
+        };
+        if known {
+            missing.entry(device.to_ascii_lowercase()).or_insert(reason);
+        }
+    }
+    missing
+        .into_values()
+        .map(|reason| PreflightIssue {
+            check: "Safe operating area limits".to_owned(),
+            headline: Some(reason.clone()),
+            observed: format!("{reason}, which a safe operating area limit names."),
+            required: Some(format!(
+                "Name a device of {} in the limit, or take the name out",
+                names.design()
+            )),
+            remediation: PreflightRemediation::SoaLimits,
+        })
+        .collect()
 }
 
 /// Every field of `draft` that its mode reads in a design with `placed_ports`

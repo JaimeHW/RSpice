@@ -110,6 +110,9 @@ pub enum PreflightRemediation {
     /// Simulate's Stimuli page, where the open test chooses what drives each
     /// source on its testbench.
     TestStimuli,
+    /// Verify's Checks view, where the test's safe operating area limits
+    /// are.
+    SoaLimits,
     /// Drop the open test's choice for a source that is no longer drawn on
     /// its testbench, then show the Stimuli page: the one way out of that
     /// choice, a step the test's Undo takes back.

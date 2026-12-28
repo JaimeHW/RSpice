@@ -506,6 +506,7 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
         }
         PreflightRemediation::ConnectRules => "connect-rules".to_owned(),
         PreflightRemediation::TestStimuli => "test-stimuli".to_owned(),
+        PreflightRemediation::SoaLimits => "soa-limits".to_owned(),
         PreflightRemediation::DropTestStimulus { source } => format!(
             "test-stimulus:{}#{}",
             source.cell_view.key().to_ascii_lowercase(),
@@ -644,6 +645,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         | PreflightRemediation::VerilogAModule { .. }
         | PreflightRemediation::TestStimuli
         | PreflightRemediation::DropTestStimulus { .. }
+        | PreflightRemediation::SoaLimits
         | PreflightRemediation::SimulationPlan { .. }
         | PreflightRemediation::AnalysisField { .. }
         | PreflightRemediation::RuleSetup
@@ -667,6 +669,7 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::TestStimuli | PreflightRemediation::DropTestStimulus { .. } => {
             "Stimuli".to_owned()
         }
+        PreflightRemediation::SoaLimits => "Safe operating area limits".to_owned(),
         PreflightRemediation::NetlistSource { line: Some(line) } => {
             format!("Generated netlist · line {line}")
         }
