@@ -7,10 +7,11 @@
 //! engine's index of the deck, the models, subcircuits and functions the
 //! caret's scope sees, its nodes and its parameters. On an element line it
 //! says which pin comes next, from the subcircuit's port list or the
-//! device's terminals. Anchored at the token being typed; ↑↓ select, ⇥
-//! accepts, Esc dismisses until the next edit.
+//! device's terminals. Anchored at the token being typed, and opened by
+//! typing or by Ctrl+Space; ↑↓ select, ⇥ accepts, and Esc or a move of the
+//! caret closes it.
 
-use egui::{Key, Modifiers, Ui};
+use egui::{Event, ImeEvent, Key, Modifiers, Ui};
 use rspice_core::netlist::SourceKind;
 
 use crate::ui::theme::{self, FontWeight};
@@ -39,6 +40,8 @@ pub struct CompletionAnchor {
     pub caret_char_index: usize,
     /// The caret's byte in the text, read from the editor's rope.
     pub caret_byte: usize,
+    /// Whether the editor changed its text in this frame.
+    pub changed: bool,
     /// `None` when the caret is scrolled or folded out of view. The popover
     /// closes rather than float somewhere the caret is not.
     pub screen_position: Option<egui::Pos2>,
@@ -285,72 +288,96 @@ pub(crate) fn directive_signature_at(
 /// typed: it then takes Esc alone, so ⇥ and ↑↓ still reach the line.
 const PINS_ONLY: &str = "netlist_completion_pins_only";
 
-/// The token the popover's list was made for in the frame before.
-const SHOWN_FOR: &str = "netlist_completion_shown_for";
+/// Where a list was typed up or asked for: the caret, and the token it is
+/// in. It stands until the caret moves, so a name the deck's index has only
+/// once it is built is still offered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WantedAt {
+    caret: usize,
+    token_start: usize,
+    token: String,
+}
+
+/// What one frame's keys ask of the popover.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CompletionKeys {
+    step: i32,
+    accept: bool,
+    dismiss: bool,
+    /// Ctrl+Space asks for the list where the caret is.
+    asked: bool,
+    /// Text was typed.
+    typed: bool,
+}
 
 /// One row of the popover, and how many show at once; the rest of the list
 /// scrolls.
 const ROW_HEIGHT: f32 = 24.0;
 const VISIBLE_ROWS: usize = 8;
 
-/// Pre-consume the popover's keys. Must run *before* the `TextEdit` so
-/// ⇥ and ↑↓ never reach the buffer while the popover is open. While the
-/// editor's right-click menu is open (`menu_open`) the keys are the menu's,
-/// and the popover takes none. Returns (move_delta, accept, dismiss).
-pub fn consume_keys(ui: &Ui, state: &NetlistDocumentState, menu_open: bool) -> (i32, bool, bool) {
-    if !state.completion_open || menu_open {
-        return (0, false, false);
+/// Take the popover's keys before the editor `editor_id` would, so ⇥ and ↑↓
+/// never reach the text while the popover is open. While the editor's
+/// right-click menu is open (`menu_open`) the keys are the menu's, and the
+/// popover takes none.
+pub fn consume_keys(
+    ui: &Ui,
+    state: &NetlistDocumentState,
+    editor_id: egui::Id,
+    menu_open: bool,
+) -> CompletionKeys {
+    if menu_open || !ui.memory(|memory| memory.has_focus(editor_id)) {
+        return CompletionKeys::default();
     }
     let pins_only = ui
         .ctx()
         .data(|data| data.get_temp::<bool>(egui::Id::new(PINS_ONLY)))
         .unwrap_or(false);
-    if pins_only {
-        let dismiss = ui
-            .ctx()
-            .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-        return (0, false, dismiss);
-    }
     ui.ctx().input_mut(|input| {
-        let down = input.consume_key(Modifiers::NONE, Key::ArrowDown);
-        let up = input.consume_key(Modifiers::NONE, Key::ArrowUp);
-        let accept = input.consume_key(Modifiers::NONE, Key::Tab);
-        let dismiss = input.consume_key(Modifiers::NONE, Key::Escape);
-        (down as i32 - up as i32, accept, dismiss)
+        let mut keys = CompletionKeys {
+            asked: input.consume_key(Modifiers::CTRL, Key::Space),
+            typed: input
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Text(_) | Event::Ime(ImeEvent::Commit(_)))),
+            ..CompletionKeys::default()
+        };
+        if !state.completion_open {
+            return keys;
+        }
+        keys.dismiss = input.consume_key(Modifiers::NONE, Key::Escape);
+        if !pins_only {
+            let down = input.consume_key(Modifiers::NONE, Key::ArrowDown);
+            let up = input.consume_key(Modifiers::NONE, Key::ArrowUp);
+            keys.step = i32::from(down) - i32::from(up);
+            keys.accept = input.consume_key(Modifiers::NONE, Key::Tab);
+        }
+        keys
     })
 }
 
-/// Drive the popover for this frame: trigger detection, rendering, and
-/// acceptance. The caret's line reads as `reading` says. Returns, when a row
-/// is accepted, the characters of the text it replaces, the typed start of
-/// the name up to the caret, and what replaces them.
+/// Drive the popover for this frame. Typing opens it and so does asking for
+/// it; it closes when the caret moves by any other means than typing in or
+/// deleting from the token it was made for. The caret's line reads as
+/// `reading` says. Returns, when a row is accepted, the characters of the
+/// text it replaces, the whole word the caret is in, and what replaces them.
 pub fn show(
     ui: &mut Ui,
     state: &mut NetlistDocumentState,
     anchor: CompletionAnchor,
     buffer: &crate::state::RevisedText,
     reading: &CaretReading,
-    keys: (i32, bool, bool),
+    keys: CompletionKeys,
     messages: MessageCatalog,
 ) -> Option<(std::ops::Range<usize>, String)> {
-    let (move_delta, accept, dismiss) = keys;
-
-    if dismiss || state.shown_language_off() {
-        state.completion_open = false;
-        state.completion_dismissed_at = Some(state.revision);
+    let was_open = std::mem::take(&mut state.completion_open);
+    let before = state.completion_wanted.take();
+    let opens = keys.asked || (keys.typed && anchor.changed);
+    if keys.dismiss || state.shown_language_off() || !(before.is_some() || opens) {
         return None;
     }
 
     // Only complete while the editor owns focus and the caret is on screen.
-    let Some(screen_position) = anchor.screen_position.filter(|_| anchor.focused) else {
-        state.completion_open = false;
-        return None;
-    };
-    if state.completion_dismissed_at == Some(state.revision) {
-        state.completion_open = false;
-        return None;
-    }
-
+    let screen_position = anchor.screen_position.filter(|_| anchor.focused)?;
     let caret = anchor.caret_byte.min(buffer.len());
     if !completes_at(
         &reading.comments,
@@ -358,7 +385,6 @@ pub fn show(
         reading.kind,
         reading.line_index,
     ) {
-        state.completion_open = false;
         return None;
     }
     // Only the card the caret is on is read, as the deck reads there; what
@@ -368,6 +394,22 @@ pub fn show(
     // After a blank on an element line the next pin is what is offered.
     let (token_start, token, line_start) =
         token_at(&card, at).unwrap_or((at, String::new(), usize::MAX));
+    let wanted = WantedAt {
+        caret,
+        token_start: from + token_start,
+        token: token.clone(),
+    };
+    let stands = before.as_ref().is_some_and(|before| {
+        let deleting = was_open && anchor.changed && !token.is_empty();
+        before.caret == caret || (deleting && before.token_start == wanted.token_start)
+    });
+    if !(opens || stands) {
+        return None;
+    }
+    // A list the typing changed shows its selected row, as a key moving the
+    // selection does; the wheel scrolls it freely otherwise.
+    let retyped = !was_open || before.as_ref() != Some(&wanted);
+    state.completion_wanted = Some(wanted);
     let pins = pin_help(
         state,
         &card,
@@ -381,7 +423,6 @@ pub fn show(
         .as_ref()
         .is_some_and(ParameterSite::offers_unprompted);
     if token.is_empty() && pins.is_none() && !unprompted {
-        state.completion_open = false;
         return None;
     }
 
@@ -394,22 +435,12 @@ pub fn show(
         messages,
     );
     if candidates.is_empty() {
-        state.completion_open = false;
         return None;
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::new(PINS_ONLY), token.is_empty()));
-    // A list the typing changed shows its selected row, as a key moving the
-    // selection does; the wheel scrolls it freely otherwise.
-    let shown = (from + token_start, token.clone());
-    let retyped = ui.ctx().data_mut(|data| {
-        let id = egui::Id::new(SHOWN_FOR);
-        let before = data.get_temp::<(usize, String)>(id);
-        data.insert_temp(id, shown.clone());
-        before != Some(shown)
-    });
 
-    state.completion_index = (state.completion_index as i64 + i64::from(move_delta))
+    state.completion_index = (state.completion_index as i64 + i64::from(keys.step))
         .rem_euclid(candidates.len() as i64) as usize;
     let selected = state.completion_index.min(candidates.len() - 1);
 
@@ -418,17 +449,22 @@ pub fn show(
         screen_position,
         &candidates,
         selected,
-        move_delta != 0 || retyped,
+        keys.step != 0 || retyped,
         !token.is_empty(),
         messages,
     );
-    let take = if accept { Some(selected) } else { clicked };
+    let take = if keys.accept { Some(selected) } else { clicked };
 
     if let Some(chosen) = take.and_then(|index| candidates.row(index)) {
-        state.completion_open = false;
+        state.completion_wanted = None;
         // A token is ASCII, a byte to a character.
         let caret = anchor.caret_char_index;
-        return Some((caret - token.len()..caret, chosen.insert.clone()));
+        let rest = if token.is_empty() {
+            0
+        } else {
+            word_rest(&card, at)
+        };
+        return Some((caret - token.len()..caret + rest, chosen.insert.clone()));
     }
 
     state.completion_open = true;
@@ -504,8 +540,6 @@ fn card_after(buffer: &crate::state::RevisedText, caret: usize) -> String {
 fn token_at(buffer: &str, caret: usize) -> Option<(usize, String, usize)> {
     let before = buffer.get(..caret)?;
     let bytes = before.as_bytes();
-    let is_token_byte =
-        |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.' || byte == b'!';
     let mut start = bytes
         .iter()
         .rposition(|&byte| !is_token_byte(byte))
@@ -543,6 +577,30 @@ fn token_at(buffer: &str, caret: usize) -> Option<(usize, String, usize)> {
         .find(|(_, ch)| !ch.is_whitespace())
         .map_or(start, |(at, _)| line_begin + at);
     Some((start, before[start..].to_owned(), first_nonws))
+}
+
+const fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'!')
+}
+
+/// How many bytes of the word the caret at byte `caret` of `card` is in
+/// follow it. A name of an `.options` card goes on past a `-`, as
+/// [`token_at`] reads it.
+fn word_rest(card: &str, caret: usize) -> usize {
+    let bytes = card.as_bytes();
+    let word_end = |from: usize| {
+        let rest = bytes[from..].iter();
+        from + rest.take_while(|byte| is_token_byte(**byte)).count()
+    };
+    let mut end = word_end(caret);
+    let on_options_card = card
+        .split_whitespace()
+        .next()
+        .is_some_and(rspice_core::netlist::is_options_card);
+    while on_options_card && bytes.get(end) == Some(&b'-') && word_end(end + 1) > end + 1 {
+        end = word_end(end + 1);
+    }
+    end - caret
 }
 
 /// What a position among an element's pins is: the pins in order, the one

@@ -207,12 +207,12 @@ pub fn show(
     let menu_open =
         crate::workbench::text_editor::virtual_text_editor::context_menu_open(ui.ctx(), editor_id);
     let completion_keys = if editable {
-        completion::consume_keys(ui, netlist, menu_open)
+        completion::consume_keys(ui, netlist, editor_id, menu_open)
     } else {
         // Generated output owns no editor state. Close a popover that may have
         // survived a transition away from an owned source document.
-        netlist.completion_open = false;
-        (0, false, false)
+        netlist.close_completion();
+        completion::CompletionKeys::default()
     };
     // An open signature hint answers Escape too, before the editor would
     // take the key to let go of focus.
@@ -407,6 +407,7 @@ pub fn show(
             focused: output.response.has_focus(),
             caret_char_index: output.cursor_char_index,
             caret_byte,
+            changed: output.changed,
             screen_position: output.caret_anchor,
         };
     }
@@ -435,13 +436,12 @@ pub fn show(
 
     // The right-click menu, open over the editor or opening in this frame,
     // closes the completion list and the signature hint, so no two popups
-    // overlap; the list stays closed until the next edit, as Escape leaves
-    // it.
+    // overlap; the list stays closed until it is typed up again, as Escape
+    // leaves it.
     if crate::workbench::text_editor::virtual_text_editor::context_menu_open(ui.ctx(), editor_id)
         || editor_response.secondary_clicked()
     {
-        netlist.completion_open = false;
-        netlist.completion_dismissed_at = Some(netlist.revision);
+        netlist.close_completion();
         netlist.signature_help.open = false;
     }
 

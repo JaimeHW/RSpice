@@ -43,8 +43,7 @@ pub fn open_netlist_comparison(model: &mut Model, netlist: &mut NetlistDocumentS
         .source
         .netlist_content
         .set(netlist.generated_diff_source.clone());
-    netlist.completion_open = false;
-    netlist.completion_dismissed_at = None;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true
@@ -122,7 +121,7 @@ pub fn compare(
     netlist.requested_line = None;
     netlist.cursor_line = 0;
     netlist.next_revision(&model.simulation.source.netlist_content);
-    netlist.completion_open = false;
+    netlist.close_completion();
     model.invalidate_source_evidence();
     Ok(())
 }
@@ -327,7 +326,7 @@ fn return_to_working_deck(
         }
     }
     netlist.active_document_initialized = true;
-    netlist.completion_open = false;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
 }
@@ -491,8 +490,7 @@ fn project_run_snapshot_in(model: &mut Model, netlist: &mut NetlistDocumentState
     model.simulation.source.netlist_content.set(source);
     netlist.requested_line = None;
     netlist.cursor_line = 0;
-    netlist.completion_open = false;
-    netlist.completion_dismissed_at = None;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
 }

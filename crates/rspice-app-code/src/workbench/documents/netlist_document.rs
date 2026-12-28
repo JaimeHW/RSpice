@@ -943,8 +943,7 @@ pub(crate) fn put_dependency_in_front(
     netlist.requested_line = None;
     netlist.cursor_line = 0;
     netlist.changed_lines_wanted = false;
-    netlist.completion_open = false;
-    netlist.completion_dismissed_at = None;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     Ok(())
@@ -970,7 +969,7 @@ pub(crate) fn close_active_dependency_in(
     };
     netlist.requested_line = None;
     netlist.cursor_line = 0;
-    netlist.completion_open = false;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     mark_changed_lines(model, netlist, runs);
@@ -1033,8 +1032,7 @@ pub fn open_generated_primary_in(model: &mut Model, netlist: &mut NetlistDocumen
         .source
         .netlist_content
         .set(model.netlist_artifacts.generated_source.clone());
-    netlist.completion_open = false;
-    netlist.completion_dismissed_at = None;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true
@@ -1335,10 +1333,11 @@ pub struct NetlistDocumentState {
     pub selected_byte_range: Option<std::ops::Range<usize>>,
     /// Whether the completion popover was open last frame.
     pub completion_open: bool,
+    /// Where the completion popover was typed up or asked for, until the
+    /// caret leaves it.
+    completion_wanted: Option<completion::WantedAt>,
     /// Selected completion row.
     pub completion_index: usize,
-    /// Revision at which completion was dismissed.
-    pub completion_dismissed_at: Option<u64>,
     /// Harvested `.model` and `.subckt` symbols.
     symbols: Vec<completion::SymbolEntry>,
     /// The project index of the root the editor shows, keyed by the root
@@ -1382,6 +1381,12 @@ impl NetlistDocumentState {
     #[must_use]
     pub fn shows_nothing(&self) -> bool {
         self.front == NetlistTab::Generated && self.generated_closed
+    }
+
+    /// Close the completion popover until it is typed up again.
+    pub(crate) fn close_completion(&mut self) {
+        self.completion_open = false;
+        self.completion_wanted = None;
     }
 
     /// Put `tab` in front: the one way the tab in front changes. On the

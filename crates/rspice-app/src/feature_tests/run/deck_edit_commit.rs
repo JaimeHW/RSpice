@@ -20,13 +20,15 @@ use rspice_app_code::workbench::code::commands::SourceRequest;
 use rspice_app_code::workbench::code::requests::answer;
 use rspice_app_code::workbench::documents::netlist_document::fixtures::{DECK_INCLUDE, seed_deck};
 use rspice_app_code::workbench::documents::netlist_document::{
-    NetlistRoot, OwnedNetlistReplacement, open_netlist_dependency_from_root_in, replace_deck_files,
+    NetlistRoot, OwnedNetlistReplacement, editor_id_in, open_netlist_dependency_from_root_in,
+    replace_deck_files,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::chrome::document_bar::{
     activate_document, document_descriptors,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index;
 
 /// A key pressed and released.
 fn key(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
@@ -293,6 +295,78 @@ fn a_completion_is_one_undo_and_the_typing_before_it_is_the_next() {
     redo(&mut replay);
     redo(&mut replay);
     assert_eq!(committed(&replay), completed, "Redo puts both back");
+}
+
+/// A caret that only moves leaves the completion list closed, whatever name
+/// it lands in, and a move closes a list that is open. Typing opens it, and
+/// Ctrl+Space where the caret stands; the row taken replaces the whole word
+/// the caret is in.
+#[test]
+fn the_completion_list_opens_for_typing_and_closes_when_the_caret_moves() {
+    const DECK: &str = "* walk\nV1 nout 0 1\nR1 nout nout2 1k\nR2 nout2 nout3 1k\n\
+                        R3 nzz3 nout 1k\n.end";
+    let mut replay = Replay::new();
+    author_deck(&mut replay);
+    let before = committed(&replay);
+    replace_deck_files(
+        &mut replay.app.state.model,
+        &mut replay.app.state.code.netlist,
+        vec![OwnedNetlistReplacement::root(&before, DECK.to_owned(), 1)],
+        replay.app.state.workbench.messages(),
+    )
+    .expect("the deck is open");
+    let put_caret_after = |replay: &mut Replay, text: &str| {
+        let editor = editor_id_in(&replay.app.state.model, &replay.app.state.code.netlist);
+        let at = DECK.find(text).expect("the deck holds it") + text.len();
+        queue_caret_char_index(replay.ctx(), editor, at);
+        replay.frame(Vec::new());
+        replay.frame(Vec::new());
+    };
+    let open = |replay: &Replay| replay.app.state.code.netlist.completion_open;
+
+    put_caret_after(&mut replay, "V1 nout");
+    assert!(!open(&replay), "a caret put after a name opens nothing");
+    for line in 2..=4 {
+        replay.frame(key(Key::ArrowDown, Modifiers::NONE));
+        replay.frame(Vec::new());
+        assert_eq!(replay.app.state.code.netlist.cursor_line, line);
+        assert!(!open(&replay), "the arrow walks past line {line}");
+    }
+
+    let asked = |replay: &mut Replay| {
+        replay.frame(key(Key::Space, Modifiers::CTRL));
+        // The deck's names are read away from the frame that asks for them.
+        for _ in 0..200 {
+            if open(replay) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            replay.frame(Vec::new());
+        }
+        panic!("Ctrl+Space opens the list");
+    };
+    put_caret_after(&mut replay, "R1 no");
+    asked(&mut replay);
+    replay.frame(key(Key::ArrowLeft, Modifiers::NONE));
+    replay.frame(Vec::new());
+    assert!(!open(&replay), "a move of the caret closes the list");
+    assert_eq!(committed(&replay), DECK, "nothing was written");
+
+    // `o` typed after the n of nzz3, which no node starts with.
+    put_caret_after(&mut replay, "R3 n");
+    typed(&mut replay, "o");
+    assert!(open(&replay), "typing opens the list");
+    replay.frame(key(Key::Tab, Modifiers::NONE));
+    replay.frame(Vec::new());
+    let written = committed(&replay);
+    let line = written.lines().nth(4).expect("the deck keeps its lines");
+    assert!(
+        ["nout", "nout2", "nout3"]
+            .iter()
+            .any(|name| line == format!("R3 {name} nout 1k")),
+        "the row takes the place of the whole word: {line}"
+    );
+    assert!(!open(&replay), "the list closes on the row taken");
 }
 
 /// Format is one step of the page's history, after the typing before it:

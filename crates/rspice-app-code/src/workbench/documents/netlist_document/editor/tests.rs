@@ -182,7 +182,7 @@ fn editor_diagnostic_pipeline_has_no_panic_shortcuts() {
 #[test]
 fn completion_reaches_a_document_that_has_content_in_it() {
     let mut harness = harness();
-    let source = "test deck\n.tr";
+    let source = "test deck\n.t";
     open_deck(&mut harness, "C:/p/deck.cir", source.to_owned());
     assert!(
         super::super::active_netlist_source_is_editable_in(&harness.model, &harness.state.netlist),
@@ -191,7 +191,7 @@ fn completion_reaches_a_document_that_has_content_in_it() {
 
     let context = egui::Context::default();
     crate::ui::Theme::default().apply(&context);
-    let input = egui::RawInput {
+    let mut input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(900.0, 600.0),
@@ -200,7 +200,14 @@ fn completion_reaches_a_document_that_has_content_in_it() {
     };
     // Frame one builds the model and takes focus; the caret request is
     // applied on the frame after, which is when an anchor exists.
-    for frame in 0..3 {
+    for frame in 0..4 {
+        if frame == 3 {
+            assert!(
+                !harness.state.netlist.completion_open,
+                "a caret put after `.t` opens nothing"
+            );
+            input.events.push(egui::Event::Text("r".to_owned()));
+        }
         let _ = context.clone().run_headless(input.clone(), |ui| {
             if frame == 0 {
                 let editor_id = editor_id_in(&harness.model, &harness.state.netlist);
@@ -218,7 +225,7 @@ fn completion_reaches_a_document_that_has_content_in_it() {
 
     assert!(
         harness.state.netlist.completion_open,
-        "the dot-command popover must open for a caret trailing `.tr` in a non-empty deck"
+        "the dot-command popover must open for `.tr` typed in a non-empty deck"
     );
 }
 

@@ -4121,8 +4121,7 @@ pub fn show_deck(model: &mut Model, netlist: &mut NetlistDocumentState, id: Deck
     model.simulation.source.netlist_content = deck.root.text.clone();
     netlist.set_front(NetlistTab::Deck(deck.id));
     netlist.active_document_initialized = true;
-    netlist.completion_open = false;
-    netlist.completion_dismissed_at = None;
+    netlist.close_completion();
     netlist.next_revision(&model.simulation.source.netlist_content);
     model.invalidate_source_evidence();
     true
