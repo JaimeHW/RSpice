@@ -888,19 +888,30 @@ impl WorkbenchIcon {
                 painter.circle_filled(p(14.0, 17.0), 2.2 * scale, color);
             }
             Self::Unlink => {
-                let half = |x: f32, open: f32, toward: f32| {
+                // Two half links on the rising diagonal, apart, with the marks
+                // of the break on either side of the gap.
+                let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+                for side in [1.0, -1.0] {
                     let bend = (0..=12).map(|step| {
                         let turn = std::f32::consts::PI * step as f32 / 12.0;
-                        (x + 4.0 * toward * turn.sin(), 12.0 - 4.0 * turn.cos())
+                        (6.2 + 3.6 * turn.sin(), -3.6 * turn.cos())
                     });
-                    std::iter::once((open, 8.0))
+                    let half: Vec<_> = std::iter::once((2.6, -3.6))
                         .chain(bend)
-                        .chain(std::iter::once((open, 16.0)))
-                        .collect::<Vec<_>>()
-                };
-                line(&half(8.0, 9.5, -1.0));
-                line(&half(16.0, 14.5, 1.0));
-                line(&[(9.5, 19.0), (14.5, 5.0)]);
+                        .chain(std::iter::once((2.6, 3.6)))
+                        .map(|(along, across)| {
+                            let along = side * along;
+                            (
+                                12.0 + (along + across) * diagonal,
+                                12.0 + (across - along) * diagonal,
+                            )
+                        })
+                        .collect();
+                    line(&half);
+                    let from = |offset: f32| 12.0 - side * offset;
+                    line(&[(from(4.0), from(9.5)), (from(4.0), from(6.5))]);
+                    line(&[(from(9.5), from(4.0)), (from(6.5), from(4.0))]);
+                }
             }
             Self::Star | Self::StarFilled => {
                 let points = STAR_POINTS.map(|(x, y)| p(x, y)).to_vec();
