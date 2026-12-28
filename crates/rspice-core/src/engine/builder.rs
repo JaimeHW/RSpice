@@ -12480,7 +12480,30 @@ impl Engine {
 
                     assign_xspice_output_branches(&mut circuit, &mut instance, &element.name)?;
 
-                    instance.init().map_err(|e| {
+                    // A singleton bracket parses as a scalar. Two scalars can
+                    // fill one digital vector or separate digital and real
+                    // vectors. An explicit multi-bit vector stays together.
+                    let initialized = if resolved_model.code_model.name() == "d_vcd"
+                        && matches!(
+                            effective_ports.as_slice(),
+                            [
+                                XspicePort::Digital(_)
+                                    | XspicePort::DigitalInverted(_)
+                                    | XspicePort::ExplicitDigital(_)
+                                    | XspicePort::Analog(_),
+                                XspicePort::Digital(_) | XspicePort::Analog(_)
+                            ]
+                        ) {
+                        instance.init_with_port_binding(|_, ctx, connections| {
+                            crate::xspice::models::DigitalVcdSource::init_scalar_pair(
+                                ctx,
+                                connections,
+                            )
+                        })
+                    } else {
+                        instance.init()
+                    };
+                    initialized.map_err(|e| {
                         SimulationError::Circuit(format!(
                             "Failed to initialize code-model instance '{}': {}",
                             element.name, e

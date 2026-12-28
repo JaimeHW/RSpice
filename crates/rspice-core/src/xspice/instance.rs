@@ -2603,14 +2603,30 @@ impl XspiceInstance {
     ///
     /// Called once at simulation start.
     pub fn init(&mut self) -> CmResult<()> {
+        self.init_with_port_binding(|model, context, _| model.init(context).map(|()| None))
+    }
+
+    /// Resolve an ambiguous pair of event outputs from a stimulus declaration
+    /// during initialization. Install the selected connections only on success.
+    pub(crate) fn init_with_port_binding(
+        &mut self,
+        initialize: impl FnOnce(
+            &dyn CodeModel,
+            &mut CmContext,
+            &[PortConnection],
+        ) -> CmResult<Option<Vec<PortConnection>>>,
+    ) -> CmResult<()> {
         if self.initialized {
             return Ok(());
         }
 
         self.context.call_type = CallType::Init;
         let context_before_init = self.context.clone();
-        match catch_unwind(AssertUnwindSafe(|| self.model.init(&mut self.context))) {
-            Ok(Ok(())) => {}
+        match catch_unwind(AssertUnwindSafe(|| {
+            initialize(self.model.as_ref(), &mut self.context, &self.connections)
+        })) {
+            Ok(Ok(Some(connections))) => self.connections = connections.into(),
+            Ok(Ok(None)) => {}
             Ok(Err(err)) => {
                 self.context = context_before_init;
                 return Err(err);

@@ -50,8 +50,8 @@ use crate::io::vcd::{
     parse_vcd_bytes_with_limits,
 };
 use crate::xspice::{
-    CmError, EvaluationPhase, InputDataFileParameter, XspiceCheckpointSupport, XspiceInstance,
-    data_file,
+    CmError, EvaluationPhase, InputDataFileParameter, PortConnection, XspiceCheckpointSupport,
+    XspiceInstance, data_file,
 };
 use std::sync::OnceLock;
 
@@ -438,7 +438,7 @@ fn digest_words(digest: &blake3::Hash) -> Vec<i64> {
 }
 
 /// Read the file, refuse what cannot be replayed, and keep the table.
-fn load(ctx: &mut CmContext) -> CmResult<()> {
+fn load(ctx: &mut CmContext, scalar_pair: bool) -> CmResult<()> {
     let path = ctx.string_param(FILE_PARAM).unwrap_or("").to_string();
     if path.trim().is_empty() {
         return Err(invalid(FILE_PARAM, "d_vcd names no VCD file"));
@@ -458,6 +458,18 @@ fn load(ctx: &mut CmContext) -> CmResult<()> {
     let document = parse_vcd_bytes_with_limits(contents.as_bytes(), limits)
         .map_err(|error| invalid(FILE_PARAM, format!("'{path}': {error}")))?;
     refuse_dump_off(&document, &path)?;
+    if scalar_pair
+        && let [_, second] = requests.as_slice()
+        && find_signal(&document, second, &path)?.kind == VcdSignalKind::Real
+    {
+        for (port, kind) in [
+            (DIGITAL_PORT, PortType::Digital),
+            (REAL_PORT, PortType::Real),
+        ] {
+            ctx.set_port_width(port, 1);
+            ctx.init_output_vector(port, kind, 1);
+        }
+    }
     let digital = ctx.port_width(DIGITAL_PORT);
     let real = ctx.port_width(REAL_PORT);
     let timelines = build_timelines(&document, &requests, &path, offset, digital, real)?;
@@ -475,6 +487,10 @@ fn load(ctx: &mut CmContext) -> CmResult<()> {
     ctx.set_integer_vector_param(TIMES_KEY, times);
     ctx.set_integer_vector_param(VALUES_KEY, values);
     ctx.set_integer_vector_param(DIGEST_KEY, digest_words(&blake3::hash(contents.as_bytes())));
+    ctx.allocate_int_states(2 * (digital + real));
+    for index in 0..2 * (digital + real) {
+        ctx.set_int_state(index, NOTHING);
+    }
     Ok(())
 }
 
@@ -538,6 +554,36 @@ fn set_cursor(ctx: &mut CmContext, index: usize, value: i64) {
 }
 
 impl DigitalVcdSource {
+    /// The ordinary scalar packing has placed both nodes on `out`. Split
+    /// them only if the selected VCD variables declare a real second output.
+    pub(crate) fn init_scalar_pair(
+        ctx: &mut CmContext,
+        connections: &[PortConnection],
+    ) -> CmResult<Option<Vec<PortConnection>>> {
+        load(ctx, true)?;
+        if ctx.port_width(REAL_PORT) == 0 {
+            return Ok(None);
+        }
+        let (digital, real) = match connections {
+            [PortConnection::DigitalVector(nodes), PortConnection::Null] if nodes.len() == 2 => {
+                (PortConnection::DigitalVector(vec![nodes[0]]), nodes[1])
+            }
+            [
+                PortConnection::DigitalVectorMapped(nodes),
+                PortConnection::Null,
+            ] if nodes.len() == 2 && !nodes[1].inverted => (
+                PortConnection::DigitalVectorMapped(vec![nodes[0]]),
+                nodes[1].node,
+            ),
+            _ => {
+                return Err(CmError::InvalidPortConnection(
+                    "invalid d_vcd output pair".into(),
+                ));
+            }
+        };
+        Ok(Some(vec![digital, PortConnection::RealVector(vec![real])]))
+    }
+
     fn table(ctx: &CmContext) -> CmResult<(&[i64], &[i64], &[i64])> {
         match (
             ctx.integer_vector_param(OFFSETS_KEY),
@@ -597,13 +643,7 @@ impl CodeModel for DigitalVcdSource {
     }
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
-        load(ctx)?;
-        let elements = ctx.port_width(DIGITAL_PORT) + ctx.port_width(REAL_PORT);
-        ctx.allocate_int_states(2 * elements);
-        for index in 0..2 * elements {
-            ctx.set_int_state(index, NOTHING);
-        }
-        Ok(())
+        load(ctx, false)
     }
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {

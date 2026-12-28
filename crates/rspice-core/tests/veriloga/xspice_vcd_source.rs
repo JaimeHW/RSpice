@@ -305,6 +305,43 @@ fn a_mapping_the_file_does_not_fit_is_refused_naming_the_signal() {
     );
 }
 
+#[test]
+fn singleton_vectors_follow_the_selected_vcd_domains() {
+    let scratch = Scratch::new("singletons");
+    scratch.write(
+        "mixed.vcd",
+        "$timescale 1ns $end\n$var wire 1 ! clk $end\n$var wire 1 + act $end\n\
+         $var real 64 % v $end\n$enddefinitions $end\n#0\n0!\n1+\nr1 %\n#3\n1!\n0+\nr2 %\n",
+    );
+    let run = |ports: &str, signals: &str| {
+        let deck = scratch.deck(&format!(
+            "* Scalar VCD ports\na1 {ports} vs\n\
+             .model vs d_vcd (file=\"mixed.vcd\" signals=\"{signals}\")\n.end\n"
+        ));
+        Engine::default().run_tran(&deck, 5e-9, 1e-9).unwrap()
+    };
+    for ports in ["[clk] [r]", "[clk] r", "clk r", "[~clk] [r]", "null [r]"] {
+        let real_only = ports.starts_with("null");
+        let result = run(ports, if real_only { "v" } else { "clk v" });
+        let values = result.real_trace_named("r").unwrap();
+        assert!(values.iter().map(|p| p.value).eq([1.0, 2.0]), "{ports}");
+        if !real_only {
+            let mut expected = [DigitalValue::zero(), DigitalValue::one()];
+            if ports.contains('~') {
+                expected.reverse();
+            }
+            assert!(events(&result, "clk").iter().map(|p| p.1).eq(expected));
+        }
+    }
+    for ports in ["[clk] [q]", "[clk q]", "clk q"] {
+        let result = run(ports, "clk act");
+        assert_eq!(events(&result, "clk").len(), 2);
+        assert_eq!(events(&result, "q")[0].1, DigitalValue::one());
+    }
+    let error = refusal(&scratch, "[clk r]", "clk v");
+    assert!(error.contains("a real variable"), "{error}");
+}
+
 /// Three 3 fs edges fit inside this run's 10 fs landing window. A segment
 /// ends at its stop even when the next edge is within the same window.
 #[test]
