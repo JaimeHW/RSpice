@@ -203,7 +203,7 @@ pub(crate) fn app_with_prepared_run(origin: RunOrigin) -> RSpiceApp {
     if let Some(run) = model.simulation.retained.runs.first_mut() {
         run.setup = kept;
     }
-    app.state.model.simulation.view.active_run_idx = Some(0);
+    app.state.model.simulation.place_shown_run(Some(0));
     app.state.model.simulation.view.active_analysis_idx = Some(0);
     app
 }

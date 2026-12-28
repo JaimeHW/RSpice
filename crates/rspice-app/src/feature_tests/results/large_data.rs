@@ -542,7 +542,7 @@ fn two_hundred_runs(place: Place) {
             let strokes = app.state.results.results.session.cache.work().strokes;
             let run = step % RUNS;
             timings.gesture_with_input(gesture, &ctx, &mut app, |app| place.select(app, run));
-            assert_eq!(app.state.model.simulation.view.active_run_idx, Some(run));
+            assert_eq!(app.state.model.simulation.active_run_index(), Some(run));
             let drawn = app.state.results.results.session.cache.work().strokes - strokes;
             assert!(
                 drawn >= 2,

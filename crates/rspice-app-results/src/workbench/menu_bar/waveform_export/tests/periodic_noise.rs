@@ -90,7 +90,7 @@ fn a_touchstone_export_its_signals_refuse_never_asks_where_to_write() {
         run.add_analysis(analysis);
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![run].into();
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         activate_result_document(&mut state, crate::workbench::ResultViewer::SParameters);
         state

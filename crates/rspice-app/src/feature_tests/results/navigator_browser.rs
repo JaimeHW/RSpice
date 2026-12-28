@@ -35,7 +35,7 @@ fn result_navigator_app() -> RSpiceApp {
     run.add_analysis(transient);
     run.add_analysis(ac);
     app.state.model.simulation.retained.runs = vec![run].into();
-    app.state.model.simulation.view.active_run_idx = None;
+    app.state.model.simulation.place_shown_run(None);
     app.state.model.simulation.view.active_analysis_idx = None;
     app
 }
@@ -81,7 +81,7 @@ fn result_navigator_selection_preserves_dataset_and_visibility_invariants() {
     let dataset_id = app.state.model.simulation.retained.runs[0].dataset_id;
 
     assert!(select_result_dataset(&mut app.state.results_parts(), 0));
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(0));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(0));
     assert_eq!(app.state.model.simulation.view.active_analysis_idx, Some(0));
     assert_eq!(
         app.state.workbench.documents.active(Workspace::Results),
@@ -120,7 +120,7 @@ fn result_navigator_selection_preserves_dataset_and_visibility_invariants() {
     );
 
     assert!(select_result_analysis(&mut app.state.results_parts(), 0, 1));
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(0));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(0));
     assert_eq!(app.state.model.simulation.view.active_analysis_idx, Some(1));
     assert!(
         app.state

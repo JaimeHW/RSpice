@@ -90,7 +90,7 @@ fn the_latest_run_opens_the_newest_run() {
 
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Results);
     assert_eq!(
-        replay.app.state.model.simulation.view.active_run_idx,
+        replay.app.state.model.simulation.active_run_index(),
         Some(0)
     );
 }

@@ -111,7 +111,7 @@ fn a_run_that_does_not_check_is_left_out_by_name_and_stays_in_the_file() {
     let ids: Vec<_> = runs.iter().map(|run| run.run_id).collect();
     simulation.retained.runs = runs.into();
     simulation.retained.next_run_id = 4;
-    simulation.view.active_run_idx = Some(1);
+    simulation.place_shown_run(Some(1));
     simulation.view.active_analysis_idx = Some(0);
     let project = ProjectSnapshot::new_with_simulation_results(
         workspace,
@@ -353,7 +353,7 @@ fn a_run_of_an_unknown_analysis_is_left_out_with_the_reason() {
     seal_legacy_unattributed(&mut run);
     simulation.retained.runs = vec![run].into();
     simulation.retained.next_run_id = 1;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
     let project = ProjectSnapshot::new_with_simulation_results(
         workspace,
@@ -551,7 +551,7 @@ fn project_results_v2_rejects_cross_bound_selection_and_active_overlay() {
     let mut simulation = SimulationState::default();
     simulation.retained.runs = vec![run_one, run_two].into();
     simulation.retained.next_run_id = 2;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
     let baseline = crate::io::capture_simulation_results(&simulation);
 

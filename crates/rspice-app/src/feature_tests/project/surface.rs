@@ -257,7 +257,7 @@ fn overview_latest_run_opens_the_run_in_the_frame_it_was_clicked_in() {
     click_announced(&ctx, &mut app, settled, &latest);
 
     assert_eq!(app.state.workbench.workspace, Workspace::Results);
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(0));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(0));
 }
 
 /// Checks never run read "Not run", and the value opens and checks the

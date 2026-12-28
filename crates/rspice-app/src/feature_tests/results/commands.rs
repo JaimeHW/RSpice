@@ -220,13 +220,13 @@ fn show_plot_toggles_the_docks_plot_on_the_latest_materialized_run() {
         run.dataset_id
     };
     app.state.model.simulation.start_run();
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(0));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(0));
     let history_len = app.state.model.simulation.retained.runs.len();
 
     app.execute_command_key(ResultsCommand::ShowPlot.key());
 
     assert!(app.state.workbench.dock_shows(ConsolePage::Plot));
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(1));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(1));
     assert_eq!(
         app.state
             .model
@@ -287,7 +287,7 @@ fn exporting_the_dataset_requires_an_open_result_document() {
     );
     let dataset_id = run.dataset_id;
     app.state.model.simulation.retained.runs = vec![run].into();
-    app.state.model.simulation.view.active_run_idx = Some(0);
+    app.state.model.simulation.place_shown_run(Some(0));
     app.state.model.simulation.view.active_analysis_idx = Some(0);
 
     // Retained, but nothing open to export from: the refusal names what is

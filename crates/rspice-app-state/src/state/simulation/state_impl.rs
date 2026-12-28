@@ -71,7 +71,7 @@ impl SimulationState {
         )?;
         self.retained.runs[run_index].validate_provenance()?;
 
-        if self.view.active_run_idx == Some(run_index)
+        if self.active_run_index() == Some(run_index)
             && self.view.active_analysis_idx == Some(analysis_index)
         {
             self.sync_selected_analysis_waveforms();
@@ -474,7 +474,36 @@ impl SimulationState {
         self.start_run_with_receipt(Some(receipt))
     }
 
+    /// Start a run as [`Self::start_prepared_run`] does, leaving the run
+    /// shown and the older runs as they are: the run controller says whose
+    /// place the new run takes once the run says what made it, and prunes
+    /// the history after.
+    pub fn start_prepared_run_unshown(
+        &mut self,
+        receipt: PreparedRunReceipt,
+    ) -> Result<&mut SimulationRun, String> {
+        self.add_run(Some(receipt))
+    }
+
     fn start_run_with_receipt(
+        &mut self,
+        receipt: Option<PreparedRunReceipt>,
+    ) -> Result<&mut SimulationRun, String> {
+        let run = self.add_run(receipt)?;
+        let run_id = run.run_id;
+        let plan_scoped = run
+            .prepared_receipt()
+            .and_then(PreparedRunReceipt::simulation_plan_id)
+            .is_some();
+        self.show_made_run(run_id);
+        if !plan_scoped {
+            self.prune_runs_outside_tests();
+        }
+        Ok(&mut self.retained.runs[0])
+    }
+
+    /// Add a run at the front of the history, which lists the newest first.
+    fn add_run(
         &mut self,
         receipt: Option<PreparedRunReceipt>,
     ) -> Result<&mut SimulationRun, String> {
@@ -482,30 +511,13 @@ impl SimulationState {
             "The project run sequence is exhausted; start a new project to add another run."
                 .to_owned()
         })?;
-        let plan_scoped = receipt
-            .as_ref()
-            .and_then(PreparedRunReceipt::simulation_plan_id)
-            .is_some();
         self.retained.next_run_id = next_run_id;
         let run = match receipt {
             Some(receipt) => SimulationRun::new_prepared(self.retained.next_run_id, receipt),
             None => SimulationRun::new(self.retained.next_run_id),
         };
 
-        // Insert at front (newest first)
         self.retained.runs.insert(0, run);
-
-        // Set as active run
-        self.view.active_run_idx = Some(0);
-        self.view.active_analysis_idx = None;
-
-        // Prune history if needed
-        if !plan_scoped {
-            self.prune_runs_history();
-        }
-        self.prune_overlay_dataset_ids();
-
-        // Return mutable reference to the new run
         Ok(&mut self.retained.runs[0])
     }
 
@@ -517,8 +529,7 @@ impl SimulationState {
     /// The analysis already shown stays shown: the reader may have chosen it
     /// while the run streamed. A run with none shown yet shows its first.
     pub fn complete_run(&mut self) {
-        if let Some(run_idx) = self.view.active_run_idx
-            && let Some(run) = self.retained.runs.get(run_idx)
+        if let Some(run) = self.active_run()
             && !run.analyses.is_empty()
         {
             match self.view.active_analysis_idx {
@@ -532,133 +543,9 @@ impl SimulationState {
         }
     }
 
-    /// Select a run by index
-    ///
-    /// Returns true if the run exists and was selected.
-    ///
-    /// Selecting the run already shown, on an analysis it holds, changes
-    /// nothing: a window or document that is already on its run is drawn on
-    /// every frame, and re-selecting it reset the analysis to the first and
-    /// moved the data version each time. Another run shows the analysis it
-    /// showed when it was last left, else its first. A run with no analyses
-    /// clears the displayed waveforms so the viewer cannot show stale traces.
-    pub fn select_run(&mut self, run_idx: usize) -> bool {
-        let Some(run) = self.retained.runs.get(run_idx) else {
-            return false;
-        };
-        let analyses = run.analyses.len();
-        if self.view.active_run_idx == Some(run_idx)
-            && self
-                .view
-                .active_analysis_idx
-                .is_some_and(|index| index < analyses)
-        {
-            return true;
-        }
-        let analysis = self
-            .view
-            .remembered_analyses
-            .get(&run.run_id)
-            .copied()
-            .filter(|index| *index < analyses)
-            .or_else(|| (analyses > 0).then_some(0));
-        self.remember_shown_analysis();
-        self.view.active_run_idx = Some(run_idx);
-        self.view.active_analysis_idx = analysis;
-        self.sync_selected_analysis_waveforms();
-        true
-    }
-
-    /// Show one analysis of one run, moving the data version once. Selecting
-    /// the run and then the analysis moved it twice and showed the run's
-    /// first analysis in between.
-    pub fn select_run_analysis(&mut self, run_idx: usize, analysis_idx: usize) -> bool {
-        let Some(run) = self.retained.runs.get(run_idx) else {
-            return false;
-        };
-        if analysis_idx >= run.analyses.len() {
-            return false;
-        }
-        if self.view.active_run_idx == Some(run_idx)
-            && self.view.active_analysis_idx == Some(analysis_idx)
-        {
-            return true;
-        }
-        if self.view.active_run_idx != Some(run_idx) {
-            self.remember_shown_analysis();
-        }
-        self.view.active_run_idx = Some(run_idx);
-        self.view.active_analysis_idx = Some(analysis_idx);
-        self.sync_selected_analysis_waveforms();
-        true
-    }
-
-    /// Note the analysis the shown run is on, for when it is shown again.
-    fn remember_shown_analysis(&mut self) {
-        if let Some(run) = self.active_run()
-            && let Some(analysis) = self.view.active_analysis_idx
-        {
-            let run_id = run.run_id;
-            self.view.remembered_analyses.insert(run_id, analysis);
-        }
-    }
-
-    /// Select an analysis within the current run
-    ///
-    /// Returns true if the analysis exists and was selected.
-    pub fn select_analysis(&mut self, analysis_idx: usize) -> bool {
-        if let Some(run_idx) = self.view.active_run_idx
-            && let Some(run) = self.retained.runs.get(run_idx)
-            && analysis_idx < run.analyses.len()
-        {
-            self.view.active_analysis_idx = Some(analysis_idx);
-            self.sync_selected_analysis_waveforms();
-            return true;
-        }
-        false
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn select_latest_analysis(&mut self) -> bool {
-        let Some(run_idx) = self.view.active_run_idx else {
-            return false;
-        };
-        let Some(last_idx) = self
-            .retained
-            .runs
-            .get(run_idx)
-            .and_then(|run| run.analyses.len().checked_sub(1))
-        else {
-            return false;
-        };
-        self.view.active_analysis_idx = Some(last_idx);
-        self.sync_selected_analysis_waveforms();
-        true
-    }
-
-    /// Get the currently active run (if any)
-    pub fn active_run(&self) -> Option<&SimulationRun> {
-        self.view
-            .active_run_idx
-            .and_then(|idx| self.retained.runs.get(idx))
-    }
-
     // =========================================================================
     // Run overlay (signal owns hue, run owns weight)
     // =========================================================================
-
-    /// Select a run by its legacy display sequence.
-    pub fn select_run_by_sequence(&mut self, run_sequence: u64) -> bool {
-        let Some(run_idx) = self
-            .retained
-            .runs
-            .iter()
-            .position(|run| run.id == run_sequence)
-        else {
-            return false;
-        };
-        self.select_run(run_idx)
-    }
 
     /// New samples arrived for a run addressed by display sequence: redraw
     /// them if the run is shown, and select nothing.
@@ -706,7 +593,7 @@ impl SimulationState {
             .runs
             .iter()
             .position(|run| run.id == run_sequence)
-            .filter(|index| self.view.active_run_idx == Some(*index));
+            .filter(|index| self.active_run_index() == Some(*index));
         let Some(run_idx) = shown else {
             self.view.data_version = self.view.data_version.wrapping_add(1);
             return None;
@@ -767,7 +654,7 @@ impl SimulationState {
             run.prepared_receipt()
                 .and_then(|receipt| receipt.simulation_plan_id())
         };
-        if let Some(active) = self.view.active_run_idx
+        if let Some(active) = self.active_run_index()
             && let Some(plan) = self.retained.runs.get(active).and_then(plan_of)
         {
             // The history lists the newest run first: the runs before the
@@ -806,33 +693,19 @@ impl SimulationState {
         out
     }
 
-    /// Forget the view's references to runs that left the history: the
-    /// overlays, and the analysis each run was last shown on.
+    /// Forget the overlays of runs that left the history.
     fn prune_overlay_dataset_ids(&mut self) {
         let runs = &self.retained.runs;
         self.view
             .overlay_dataset_ids
             .retain(|id| runs.iter().any(|run| run.dataset_id == *id));
-        self.view
-            .remembered_analyses
-            .retain(|id, _| runs.iter().any(|run| run.run_id == *id));
-    }
-
-    /// Get the currently active analysis (if any)
-    pub fn active_analysis(&self) -> Option<&AnalysisResult> {
-        self.active_run().and_then(|run| {
-            self.view
-                .active_analysis_idx
-                .and_then(|idx| run.analyses.get(idx))
-        })
     }
 
     /// Get mutable reference to the currently active run
     #[cfg(any(test, feature = "test-support"))]
     pub fn active_run_mut(&mut self) -> Option<&mut SimulationRun> {
-        self.view
-            .active_run_idx
-            .and_then(|idx| self.retained.runs.get_mut(idx))
+        let run_idx = self.active_run_index()?;
+        self.retained.runs.get_mut(run_idx)
     }
 
     /// The selected immutable dataset only when it belongs to `plan_id`.
@@ -877,11 +750,9 @@ impl SimulationState {
         self.retained.deleted_left_out_runs.extend(left_out);
         let decks = std::mem::take(&mut self.retained.executed_decks);
         self.retained.deleted_decks.extend(decks.iter().cloned());
-        self.view.active_run_idx = None;
-        self.view.active_analysis_idx = None;
         self.view.overlay_dataset_ids.clear();
         self.replace_yield_evidence(Vec::new(), None);
-        self.sync_selected_analysis_waveforms();
+        self.replace_absent_shown_run();
         // Don't reset next_run_id to preserve uniqueness
     }
 
@@ -894,7 +765,6 @@ impl SimulationState {
         if self.execution.has_active_execution() {
             return 0;
         }
-        let shown = self.active_run().map(|run| run.run_id);
         if self.retained.runs.iter().all(&keep) {
             return 0;
         }
@@ -916,17 +786,7 @@ impl SimulationState {
         self.prune_overlay_dataset_ids();
         self.prune_executed_decks();
         self.prune_yield_evidence_provenance();
-        match shown.and_then(|id| self.retained.runs.iter().position(|run| run.run_id == id)) {
-            Some(index) => self.view.active_run_idx = Some(index),
-            None => {
-                // The index left behind names whichever run moved into it.
-                self.view.active_run_idx = None;
-                self.view.active_analysis_idx = None;
-                if !self.select_run(0) {
-                    self.sync_selected_analysis_waveforms();
-                }
-            }
-        }
+        self.replace_absent_shown_run();
         deleted
     }
 
@@ -975,7 +835,6 @@ impl SimulationState {
     /// the `decks` they executed, which rejoin the archive in run order under
     /// its ceilings. The run shown stays shown.
     pub fn put_runs_back(&mut self, runs: Vec<SimulationRun>, held: Vec<ExecutedDeck>) {
-        let shown = self.active_run().map(|run| run.run_id);
         if !held.is_empty() {
             let mut decks: Vec<ExecutedDeck> = self
                 .retained
@@ -1001,11 +860,8 @@ impl SimulationState {
             self.retained.next_run_id = self.retained.next_run_id.max(run.id);
             self.retained.runs.insert(at, run);
         }
-        // The runs put back moved the ones made before them down the list.
-        match shown.and_then(|id| self.retained.runs.iter().position(|run| run.run_id == id)) {
-            Some(index) => self.view.active_run_idx = Some(index),
-            None if !self.select_run(0) => self.sync_selected_analysis_waveforms(),
-            None => {}
+        if self.view.shown.run().is_none() {
+            self.select_run(0);
         }
     }
 
@@ -1064,7 +920,7 @@ impl SimulationState {
             .unwrap_or(0);
         self.retained.next_run_id = next_run_id.max(max_run_id);
 
-        self.view.active_run_idx = match (active_run_id, active_dataset_id) {
+        let shown_run = match (active_run_id, active_dataset_id) {
             (Some(run_id), Some(dataset_id)) => self
                 .retained
                 .runs
@@ -1084,13 +940,14 @@ impl SimulationState {
         }
         .or_else(|| (!self.retained.runs.is_empty()).then_some(0));
 
-        self.view.active_analysis_idx = self.view.active_run_idx.and_then(|run_idx| {
+        let shown_analysis = shown_run.and_then(|run_idx: usize| {
             let run = &self.retained.runs[run_idx];
             active_analysis_sequence
                 .and_then(|id| run.analyses.iter().position(|analysis| analysis.id == id))
                 .or_else(|| (!run.analyses.is_empty()).then_some(0))
         });
 
+        self.open_on(shown_run, shown_analysis);
         let active_id = self.active_run().map(|run| run.dataset_id);
         self.view.overlay_dataset_ids.clear();
         for id in overlay_dataset_ids {
@@ -1107,39 +964,37 @@ impl SimulationState {
         // opened project gave to a different run; the project's own retained
         // decks are installed afterwards.
         self.prune_executed_decks();
-        self.sync_selected_analysis_waveforms();
     }
 
     /// Keep the runs that belong to no test within the project's limit on
     /// kept runs. A test's runs are counted against its own limit, as its
     /// next run starts.
     ///
-    /// Three runs are never discarded: a golden baseline, a run a saved result
-    /// document reads, and the newest run in the history. When those alone
+    /// Four runs are never discarded: a golden baseline, a run a saved result
+    /// document reads, the run on screen, and the newest run in the history. When those alone
     /// exceed the limit the history stays over it, because the alternative is
-    /// destroying a signed-off baseline, a document's data or the dataset a
-    /// run has just produced, and none is what "retain fewer" asks for.
-    fn prune_runs_history(&mut self) {
+    /// destroying a signed-off baseline, a document's data, what the reader is
+    /// looking at or the dataset a run has just produced, and none is what
+    /// "retain fewer" asks for.
+    pub fn prune_runs_outside_tests(&mut self) {
         let limit = self.retained.effective_retained_dataset_limit();
-        let selected_run_id = self.active_run().map(|run| run.run_id);
-        let held = &self.retained.held_by_documents;
-        let dropped = self.retained.runs.prune_runs(limit, held);
+        let held = self.runs_never_pruned();
+        let dropped = self.retained.runs.prune_runs(limit, &held);
         self.note_dropped(None, limit, dropped);
-        // Pinning makes pruning remove from the middle, so the index-based
-        // selection is re-resolved from the identity it pointed at rather than
-        // left to land on whichever run shifted into that slot.
-        if let Some(run_id) = selected_run_id {
-            self.view.active_run_idx = self
-                .retained
-                .runs
-                .iter()
-                .position(|run| run.run_id == run_id);
-            if self.view.active_run_idx.is_none() {
-                self.view.active_analysis_idx = None;
-            }
-        }
+        self.prune_overlay_dataset_ids();
         self.prune_executed_decks();
         self.prune_yield_evidence_provenance();
+    }
+
+    /// The datasets no limit on kept runs may drop: those saved documents
+    /// read and those on screen.
+    fn runs_never_pruned(&self) -> std::collections::HashSet<DatasetId> {
+        self.retained
+            .held_by_documents
+            .iter()
+            .copied()
+            .chain(self.runs_on_screen())
+            .collect()
     }
 
     /// Keep for the Console which runs the limit on kept runs dropped.
@@ -1158,23 +1013,9 @@ impl SimulationState {
     }
 
     pub fn prune_plan_runs(&mut self, plan_id: crate::product::SimulationPlanId, limit: usize) {
-        let selected_run_id = self.active_run().map(|run| run.run_id);
-        let held = &self.retained.held_by_documents;
-        let dropped = self
-            .retained
-            .runs
-            .prune_plan_runs(plan_id, limit, selected_run_id, held);
+        let held = self.runs_never_pruned();
+        let dropped = self.retained.runs.prune_plan_runs(plan_id, limit, &held);
         self.note_dropped(Some(plan_id), limit.max(1), dropped);
-        if let Some(run_id) = selected_run_id {
-            self.view.active_run_idx = self
-                .retained
-                .runs
-                .iter()
-                .position(|run| run.run_id == run_id);
-            if self.view.active_run_idx.is_none() {
-                self.view.active_analysis_idx = None;
-            }
-        }
         self.prune_overlay_dataset_ids();
         self.prune_executed_decks();
         self.prune_yield_evidence_provenance();
@@ -1193,16 +1034,9 @@ impl SimulationState {
         self.retained.runs.set_run_retention(run_id, retention)
     }
 
-    fn sync_selected_analysis_waveforms(&mut self) {
+    pub(super) fn sync_selected_analysis_waveforms(&mut self) {
         let selected_waveforms = self
-            .view
-            .active_run_idx
-            .and_then(|run_idx| self.retained.runs.get(run_idx))
-            .and_then(|run| {
-                self.view
-                    .active_analysis_idx
-                    .and_then(|analysis_idx| run.analyses.get(analysis_idx))
-            })
+            .active_analysis()
             .map(|analysis| analysis.waveforms.clone())
             .unwrap_or_default();
 
@@ -1429,7 +1263,7 @@ mod tests {
             assert_eq!(state.retained.next_run_id, u64::MAX);
             assert_eq!(state.retained.runs.revision(), revision);
             assert_eq!(state.retained.runs.len(), 2);
-            assert_eq!(state.view.active_run_idx, Some(1));
+            assert_eq!(state.active_run_index(), Some(1));
             assert_eq!(state.active_run().unwrap().run_id, previous);
             assert_eq!(state.view.overlay_dataset_ids, overlays);
             assert_eq!(state.retained.retained_dataset_limit, Some(1));
@@ -1646,12 +1480,12 @@ mod tests {
                 ..Default::default()
             },
             view: crate::state::SimulationViewState {
-                active_run_idx: Some(0),
                 active_analysis_idx: Some(0),
                 ..Default::default()
             },
             ..SimulationState::default()
         };
+        state.place_shown_run(Some(0));
         let version = state.view.data_version;
 
         state
@@ -1691,7 +1525,7 @@ mod tests {
         state.start_run();
 
         state.retained.retained_dataset_limit = Some(0);
-        state.prune_runs_history();
+        state.prune_runs_outside_tests();
 
         assert_eq!(state.retained.effective_retained_dataset_limit(), 1);
         assert_eq!(
@@ -1874,7 +1708,7 @@ mod tests {
         let newest = state.retained.runs.first().expect("newest run").run_id;
 
         state.retained.retained_dataset_limit = Some(1);
-        state.prune_runs_history();
+        state.prune_runs_outside_tests();
 
         assert_eq!(
             state
@@ -1898,7 +1732,7 @@ mod tests {
         assert!(state.set_run_retention(baseline, RunRetention::GoldenBaseline));
 
         state.retained.retained_dataset_limit = Some(2);
-        state.prune_runs_history();
+        state.prune_runs_outside_tests();
 
         assert_eq!(
             state
@@ -1925,7 +1759,7 @@ mod tests {
         let first = state.start_run().run_id;
         let second = state.start_run().run_id;
         state.retained.retained_dataset_limit = Some(2);
-        state.prune_runs_history();
+        state.prune_runs_outside_tests();
         for baseline in [first, second] {
             assert!(state.set_run_retention(baseline, RunRetention::GoldenBaseline));
         }
@@ -1951,7 +1785,7 @@ mod tests {
         state.start_run();
         assert!(state.set_run_retention(baseline, RunRetention::GoldenBaseline));
         state.retained.retained_dataset_limit = Some(1);
-        state.prune_runs_history();
+        state.prune_runs_outside_tests();
         assert_eq!(
             state.retained.runs.len(),
             2,
@@ -2002,7 +1836,7 @@ mod tests {
         );
 
         state.retained.retained_dataset_limit = Some(3);
-        state.prune_runs_history();
+        state.prune_runs_outside_tests();
 
         assert_eq!(
             state.active_run().map(|run| run.run_id),
@@ -2191,7 +2025,7 @@ mod tests {
         let overlay_id = overlay.dataset_id;
         let mut state = SimulationState::default();
         state.retained.runs = vec![active, overlay].into();
-        state.view.active_run_idx = Some(0);
+        state.place_shown_run(Some(0));
 
         assert!(!state.toggle_dataset_overlay(active_id));
         assert!(!state.toggle_dataset_overlay(DatasetId::new()));
@@ -2235,7 +2069,7 @@ mod tests {
         };
         let mut state = SimulationState::default();
         state.retained.runs.push(run);
-        state.view.active_run_idx = Some(0);
+        state.place_shown_run(Some(0));
 
         // Replacing the evidence is a new generation of it. The distribution
         // sheet resolves its spec limits, its yield verdict and the
@@ -2356,7 +2190,7 @@ mod tests {
     fn state_with(run: SimulationRun) -> SimulationState {
         let mut state = SimulationState::default();
         state.retained.runs = vec![run].into();
-        state.view.active_run_idx = Some(0);
+        state.place_shown_run(Some(0));
         state
     }
 

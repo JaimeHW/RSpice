@@ -57,8 +57,8 @@ struct ResultKey {
     next_run_id: u64,
     retained_dataset_limit: Option<usize>,
     disk_per_run_bytes: Option<u64>,
-    active_run_idx: Option<usize>,
-    active_analysis_idx: Option<usize>,
+    /// The run and analysis the reader shows.
+    shown: (Option<rspice_vocabulary::product::RunId>, Option<usize>),
     overlay_dataset_ids: Vec<DatasetId>,
 }
 
@@ -72,8 +72,10 @@ impl ResultKey {
             next_run_id: state.retained.next_run_id,
             retained_dataset_limit: state.retained.retained_dataset_limit,
             disk_per_run_bytes: state.retained.disk_per_run_bytes,
-            active_run_idx: state.view.active_run_idx,
-            active_analysis_idx: state.view.active_analysis_idx,
+            shown: state
+                .view
+                .shown
+                .of_the_reader(state.view.active_analysis_idx),
             overlay_dataset_ids: state.view.overlay_dataset_ids.clone(),
         }
     }
@@ -114,13 +116,13 @@ impl ResultKey {
                 },
             view:
                 crate::state::SimulationViewState {
-                    active_run_idx,
+                    // The run and analysis the reader shows; what a saved
+                    // document reads over them meanwhile is runtime.
+                    shown,
                     active_analysis_idx,
                     overlay_dataset_ids,
                     // Runtime: the reader's overlay setting for the session.
                     overlay_previous: _,
-                    // Runtime: the analysis each run was last left on.
-                    remembered_analyses: _,
                     waveforms: _,
                     data_version: _,
                     node_to_waveform: _,
@@ -168,8 +170,7 @@ impl ResultKey {
             && self.next_run_id == *next_run_id
             && self.retained_dataset_limit == *retained_dataset_limit
             && self.disk_per_run_bytes == *disk_per_run_bytes
-            && self.active_run_idx == *active_run_idx
-            && self.active_analysis_idx == *active_analysis_idx
+            && self.shown == shown.of_the_reader(*active_analysis_idx)
             && self.overlay_dataset_ids == *overlay_dataset_ids
     }
 }

@@ -72,7 +72,7 @@ fn the_checks_flow_counts_the_checks_the_run_holds() {
     let mut run = SimulationRun::new(1);
     run.add_analysis(analysis);
     model.simulation.retained.runs = vec![run].into();
-    model.simulation.view.active_run_idx = Some(0);
+    model.simulation.place_shown_run(Some(0));
 
     model
         .simulation
@@ -304,12 +304,9 @@ fn mc_sample_trail_is_visible_only_for_its_active_provenance_dataset() {
             runs: vec![source, other].into(),
             ..Default::default()
         },
-        view: crate::state::SimulationViewState {
-            active_run_idx: Some(0),
-            ..Default::default()
-        },
         ..SimulationState::default()
     };
+    simulation.place_shown_run(Some(0));
     simulation.replace_yield_evidence(
         vec![result(vec![true, false, true])],
         Some(YieldAnalysisProvenance {
@@ -323,9 +320,9 @@ fn mc_sample_trail_is_visible_only_for_its_active_provenance_dataset() {
     );
 
     assert_eq!(active_mc_sample_trail(&simulation), 3);
-    simulation.view.active_run_idx = Some(1);
+    simulation.place_shown_run(Some(1));
     assert_eq!(active_mc_sample_trail(&simulation), 0);
-    simulation.view.active_run_idx = None;
+    simulation.place_shown_run(None);
     assert_eq!(active_mc_sample_trail(&simulation), 0);
 }
 
@@ -437,7 +434,7 @@ fn the_runs_list_is_newest_first_marks_the_reference_and_picks_a_run() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     let said = |index: usize, reference: bool| {
         let simulation = &harness.model.simulation;
-        let judged = (simulation.view.active_run_idx == Some(index))
+        let judged = (simulation.active_run_index() == Some(index))
             .then(|| simulation.verification_sheet())
             .flatten();
         let flow = run_flow(&simulation.retained.runs[index], reference, judged, None);

@@ -67,7 +67,7 @@ fn quick_view_state(analysis: AnalysisResult, viewer: ResultViewer) -> AppState 
     run.lifecycle = SimulationRunLifecycle::Completed;
     run.analyses.push(analysis);
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.results.results.session.viewer = viewer;
     state
@@ -238,7 +238,7 @@ fn waves_quick_view_selects_retained_transient_when_another_analysis_is_active()
         ]),
     );
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.results.results.session.viewer = ResultViewer::Waves;
 
@@ -277,7 +277,7 @@ fn production_figure_preparation_uses_the_open_dataset_not_the_global_run_select
     );
 
     state.model.simulation.retained.runs = vec![displayed, background].into();
-    state.model.simulation.view.active_run_idx = Some(1);
+    state.model.simulation.place_shown_run(Some(1));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.results.results.session.viewer = ResultViewer::Waves;
     state.workbench.workspace = Workspace::Results;
@@ -340,7 +340,7 @@ fn production_stacked_results_hardcopy_retains_every_displayed_analysis() {
         .expect("terminal fixture has explicit legacy provenance");
     let dataset_id = run.dataset_id;
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.results.results.session.viewer = ResultViewer::Waves;
     state.workbench.workspace = Workspace::Results;
@@ -410,7 +410,7 @@ fn quick_view_reads_exact_active_retained_waveform_without_report_reference() {
         ]),
     );
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.model.simulation.view.data_version = 9;
     state.results.results.session.viewer = ResultViewer::Waves;

@@ -63,7 +63,7 @@ fn project_file_round_trips_exact_result_family_metadata() {
     let mut simulation = SimulationState::default();
     simulation.retained.runs = vec![run].into();
     simulation.retained.next_run_id = 1;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
 
     let project = ProjectSnapshot::new_with_simulation_results(

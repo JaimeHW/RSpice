@@ -16,6 +16,7 @@ mod surface;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, NotificationAction};
+use crate::workbench::chrome::document_bar::results::{bring_run_forward, document_in_front};
 use crate::workbench::commands::result_navigation::{
     dataset_export_is_resolvable, follow_notification_action, open_run_log, producer_log_hop,
     producing_plan_hop, select_newest_retained_run, task_deck_hop,
@@ -72,10 +73,12 @@ impl ResultsFeature {
     /// the plan's view keeps when the run solved it, else its curves when it
     /// has any, as ADE plots on completion, else its first analysis; on that
     /// analysis' default sheet. A run that has left the history opens
-    /// nothing. The shell answers the command it raises straight after.
-    pub fn open_finished_run(cx: &mut Cx<'_, Self>, run_sequence: u64) {
-        if !cx.model.simulation.select_run_by_sequence(run_sequence) {
-            return;
+    /// nothing, and neither does one the reader keeps an older run of its test
+    /// over, or a saved document. The shell answers the command it raises
+    /// straight after. Returns whether the run is in front of the reader.
+    pub fn open_finished_run(cx: &mut Cx<'_, Self>, run_sequence: u64) -> bool {
+        if document_in_front(cx.wb) || !is_shown(cx.model, run_sequence) {
+            return false;
         }
         if let Some(index) = settling_analysis(cx.state.reads(cx.model, cx.wb), ShowingRun::Opened)
         {
@@ -84,6 +87,7 @@ impl ResultsFeature {
         cx.state.results.session.viewer =
             opening_sheet(cx.state.reads(cx.model, cx.wb)).unwrap_or(ResultViewer::Waves);
         cx.execute(ids::OPEN_RUN_IN_RESULTS);
+        true
     }
 
     /// Show the run a press of Run on the drawing, the netlist or the plan
@@ -97,10 +101,11 @@ impl ResultsFeature {
     /// on that analysis' default sheet. A dock the reader collapsed, or left
     /// on another page, stays as they left it, and a run with nothing to
     /// plot, an operating point alone, opens and raises nothing: its values
-    /// are on the drawing and the status line says it ended. Returns whether
-    /// the run's results are on screen.
+    /// are on the drawing and the status line says it ended. A run the reader
+    /// keeps an older one of its test over leaves the plot on that one.
+    /// Returns whether the run's results are on screen.
     pub fn plot_finished_run(cx: &mut Cx<'_, Self>, run_sequence: u64) -> bool {
-        if !cx.model.simulation.select_run_by_sequence(run_sequence) {
+        if !is_shown(cx.model, run_sequence) {
             return false;
         }
         if let Some(index) = settling_analysis(cx.state.reads(cx.model, cx.wb), ShowingRun::Opened)
@@ -134,6 +139,15 @@ impl ResultsFeature {
             cx.execute(ids::OPEN_RUN_IN_RESULTS);
         }
     }
+}
+
+/// Whether the run `run_sequence` is the one the pages show: a run takes that
+/// place as it starts and ends, not by being drawn.
+fn is_shown(model: &crate::workbench::app_state::Model, run_sequence: u64) -> bool {
+    model
+        .simulation
+        .reader_run()
+        .is_some_and(|run| run.id == run_sequence)
 }
 
 /// What the shell's drains hand the results feature once a call has
@@ -1057,10 +1071,12 @@ impl CommandSet for ResultsCommand {
                     cx,
                 ));
             }
-            // The run is already the selected one: every affordance that hops
-            // here selects it first, so this command carries the workspace
-            // half of the destination and nothing else.
-            Self::OpenRunInResults => cx.wb.activate(Workspace::Results),
+            // The run is already the one shown: every affordance that hops
+            // here shows it first, so this command brings its tab forward.
+            Self::OpenRunInResults => {
+                cx.wb.activate(Workspace::Results);
+                bring_run_forward(&mut results_parts(cx));
+            }
             Self::CursorToMaximum => jump(cx, CursorJump::Maximum),
             Self::CursorToMinimum => jump(cx, CursorJump::Minimum),
             Self::CursorToNextPeak => jump(cx, CursorJump::Peak(Direction::Next)),

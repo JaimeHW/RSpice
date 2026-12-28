@@ -253,7 +253,7 @@ pub(super) fn newest_run_of(
     let executing = simulation.execution.has_active_execution()
         && match simulation.execution.active_execution {
             Some(identity) => run.execution_identity() == Some(identity),
-            None => simulation.view.active_run_idx == Some(index),
+            None => simulation.active_run_index() == Some(index),
         };
     Some((index, executing))
 }

@@ -487,7 +487,7 @@ pub(super) fn viewer_refusal(
     let (run, _, _) = artifact
         .identity
         .resolve(&state.model.simulation.retained.runs)?;
-    if state.model.simulation.view.active_run_idx != Some(run) {
+    if state.model.simulation.active_run_index() != Some(run) {
         return None;
     }
     crate::workbench::documents::result_document::viewer_unavailability_reason(

@@ -27,7 +27,7 @@ fn history_reads_and_clones_preserve_revision_but_forked_edits_do_not() {
     }
     assert_eq!(original.revision(), revision);
     original.prune_runs(2, &HashSet::new());
-    original.prune_plan_runs(SimulationPlanId::new(), 1, None, &HashSet::new());
+    original.prune_plan_runs(SimulationPlanId::new(), 1, &HashSet::new());
     assert_eq!(original.newest_retained_result_run_index(), None);
     assert_eq!(
         original.retained_plan_dataset_count(SimulationPlanId::new()),

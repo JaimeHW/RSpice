@@ -272,7 +272,7 @@ fn live_transient_updates_leave_the_run_the_reader_chose_on_screen() {
 
     for samples in 3..103 {
         update(&mut controller, &mut state, samples);
-        assert_eq!(state.model.simulation.view.active_run_idx, Some(1));
+        assert_eq!(state.model.simulation.active_run_index(), Some(1));
     }
 
     assert!(state.model.simulation.select_run(0));

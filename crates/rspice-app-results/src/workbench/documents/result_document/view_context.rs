@@ -169,7 +169,7 @@ fn selected_primary_index(
         .and_then(|key| key.resolve(run).map(|(index, _)| index))
         .filter(|index| candidates.contains(index))
         .or_else(|| {
-            (reads.model.simulation.view.active_run_idx == Some(run_index))
+            (reads.model.simulation.active_run_index() == Some(run_index))
                 .then_some(reads.model.simulation.view.active_analysis_idx)
                 .flatten()
                 .filter(|index| candidates.contains(index))
@@ -341,7 +341,7 @@ mod tests {
         let dataset_id = run.dataset_id;
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![run].into();
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         state
             .workbench

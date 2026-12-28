@@ -56,7 +56,7 @@ fn a_block_descended_into_badges_and_probes_its_own_nets() {
         .iter()
         .position(|analysis| analysis.analysis_type == AnalysisType::DcOp)
         .expect("the run solved the operating point");
-    app.state.model.simulation.view.active_run_idx = Some(0);
+    app.state.model.simulation.place_shown_run(Some(0));
     app.state.model.simulation.view.active_analysis_idx = Some(operating_point);
     app.state.design.schematic_visibility.annotations =
         SchematicAnnotationVisibility::OperatingPoint;

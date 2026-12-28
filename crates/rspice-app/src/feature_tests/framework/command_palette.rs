@@ -1045,7 +1045,7 @@ fn active_run_signals_are_searchable_and_open_the_visible_waveform() {
     app.state.results.results.session.maximized_strip = Some(maximized_strip);
     entry.execute(&mut app).expect("open real result signal");
 
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(1));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(1));
     assert_eq!(app.state.model.simulation.view.active_analysis_idx, Some(1));
     assert_eq!(
         app.state.model.simulation.retained.runs[1].dataset_id,

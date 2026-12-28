@@ -966,10 +966,12 @@ fn shown_rollup(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Sp
 
 impl RSpiceApp {
     /// Open Results on a run a press of Run finished, in the results feature's
-    /// context, then answer what it raised.
-    pub(crate) fn open_finished_run(&mut self, run_sequence: u64) {
-        ResultsFeature::open_finished_run(&mut features::cx(self), run_sequence);
+    /// context, then answer what it raised; false when Results stays on what
+    /// the reader keeps there.
+    pub(crate) fn open_finished_run(&mut self, run_sequence: u64) -> bool {
+        let shown = ResultsFeature::open_finished_run(&mut features::cx(self), run_sequence);
         self.after_contribution();
+        shown
     }
 
     /// Show a run a press of Run on the drawing finished in the plot pane

@@ -146,7 +146,7 @@ fn start_prepared_run_for_active_plan(state: &mut AppState, analysis: Option<Ana
     if let Some(analysis) = analysis {
         run.add_analysis(analysis);
     }
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = holds_analysis.then_some(0);
 }
 

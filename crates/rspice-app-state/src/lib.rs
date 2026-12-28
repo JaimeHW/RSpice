@@ -57,6 +57,7 @@ pub mod workbench {
         pub mod rule_deck;
         pub mod run_identity;
         pub mod schematic_preferences;
+        mod shown_run;
         pub mod sim_setup;
         pub mod symbol_contract;
         mod test_variables;

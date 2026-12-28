@@ -20,6 +20,19 @@ pub enum WorkingViewSource {
 }
 
 impl WorkingViewSource {
+    /// Whose working view draws `run`.
+    #[must_use]
+    pub fn of<A>(run: &crate::run::SimulationRun<A>) -> Self {
+        run.prepared_receipt()
+            .and_then(|receipt| receipt.simulation_plan_id())
+            .map_or(
+                Self::Imported {
+                    dataset_id: run.dataset_id,
+                },
+                |plan_id| Self::Plan { plan_id },
+            )
+    }
+
     /// The title the view is kept under: unique in its project, and never
     /// shown, since the view is reached through its runs.
     #[must_use]

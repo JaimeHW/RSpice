@@ -109,7 +109,7 @@ pub(super) fn populated_session() -> AppState {
         .expect("legacy fixture provenance seals");
     state.model.simulation.retained.runs = vec![run].into();
     state.model.simulation.retained.next_run_id = 3;
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
 
     // Authority over the canonical project, on each host.

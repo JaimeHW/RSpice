@@ -205,7 +205,7 @@ fn seed_analyses(model: &mut Model, analyses: Vec<AnalysisResult>) {
         run.add_analysis(analysis);
     }
     model.simulation.retained.runs = vec![run].into();
-    model.simulation.view.active_run_idx = Some(0);
+    model.simulation.place_shown_run(Some(0));
 }
 
 /// `analysis` as `source_instance_id`'s task produced it, at the point it
@@ -320,7 +320,7 @@ fn seed_run(model: &mut Model, analysis: AnalysisResult) {
         .expect("a finite elapsed time");
     run.add_analysis(attributed(analysis));
     model.simulation.retained.runs = vec![run].into();
-    model.simulation.view.active_run_idx = Some(0);
+    model.simulation.place_shown_run(Some(0));
 }
 
 /// The seed the Monte Carlo fixture's campaign ran from.

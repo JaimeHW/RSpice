@@ -592,7 +592,7 @@ fn take_run(open: &mut OpenProject<'_>, mut run: SimulationRun, host: &str) {
     }
     let name = run.name().to_owned();
     // A new run shows at once, unless an earlier one is being read.
-    let newest_shows = simulation.view.active_run_idx.unwrap_or(0) == 0;
+    let newest_shows = simulation.active_run_index().unwrap_or(0) == 0;
     simulation.put_runs_back(vec![run], Vec::new());
     if newest_shows {
         simulation.select_run(0);

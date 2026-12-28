@@ -109,7 +109,7 @@ fn selected_net_highlights_only_a_current_exact_retained_trace() {
         .retained
         .runs
         .push(prepared_run(revision, "V(OUT)"));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
 
     synchronize_schematic_cross_probe(&mut state);
@@ -189,7 +189,7 @@ fn a_descended_tab_selects_the_trace_named_for_its_occurrence() {
                 .expect("one occurrence row"),
         ],
     ));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
 
     synchronize_schematic_cross_probe(&mut state);
@@ -239,7 +239,7 @@ fn disabled_preference_never_projects_the_schematic_selection() {
         .retained
         .runs
         .push(prepared_run(revision, "V(OUT)"));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
 
     synchronize_schematic_cross_probe(&mut state);
 
@@ -279,7 +279,7 @@ fn selected_component_uses_its_emitted_device_identity() {
         .retained
         .runs
         .push(prepared_run(revision, &signal));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
 
     synchronize_schematic_cross_probe(&mut state);
 
@@ -329,7 +329,7 @@ fn a_selected_memristor_selects_the_trace_the_engine_names_it_by() {
         .retained
         .runs
         .push(prepared_run(revision, &signal));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
 
     synchronize_schematic_cross_probe(&mut state);
 

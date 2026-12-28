@@ -338,7 +338,7 @@ fn default_signals(
 /// "<plan or run> — <analysis>", or that and the first number after it that
 /// no document of the project is titled.
 fn default_name(state: ResultsReads<'_>, run: &SimulationRun, analysis: &AnalysisResult) -> String {
-    let source = super::working_view::source_of(run);
+    let source = WorkingViewSource::of(run);
     let owner = match source {
         WorkingViewSource::Plan { .. } => {
             crate::workbench::chrome::document_bar::results::view_title(state.model, source, run)

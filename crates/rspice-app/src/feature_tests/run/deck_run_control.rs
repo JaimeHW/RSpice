@@ -155,13 +155,13 @@ fn open_in_results_opens_the_run_in_the_frame_it_is_released() {
         run,
         DECK,
     );
-    app.state.model.simulation.view.active_run_idx = None;
+    app.state.model.simulation.place_shown_run(None);
     app.state.workbench.workspace = rspice_app_state::workbench::workspace::Workspace::Netlist;
     let mut replay = Replay::of(app);
     let open = only(&replay.frames(Vec::new()), "Open in Results", Role::Button).center;
     press_and_release(&mut replay, open);
     assert_eq!(
-        replay.app.state.model.simulation.view.active_run_idx,
+        replay.app.state.model.simulation.active_run_index(),
         Some(0),
         "the release selects the run"
     );

@@ -695,7 +695,7 @@ fn a_trace_saved_as_a_stimulus_netlists_a_table_of_its_own_samples() {
     );
     let simulation = &mut app.state.model.simulation;
     simulation.retained.runs.push(run);
-    simulation.view.active_run_idx = Some(simulation.retained.runs.len() - 1);
+    simulation.place_shown_run(Some(simulation.retained.runs.len() - 1));
     simulation.view.active_analysis_idx = Some(0);
     let shown = simulation.retained.runs.last().expect("the run");
     app.state.results.results.session.selected_trace =
@@ -1128,7 +1128,7 @@ fn undoing_a_saved_trace_takes_back_the_table_it_kept() {
     );
     let simulation = &mut app.state.model.simulation;
     simulation.retained.runs.push(run);
-    simulation.view.active_run_idx = Some(simulation.retained.runs.len() - 1);
+    simulation.place_shown_run(Some(simulation.retained.runs.len() - 1));
     simulation.view.active_analysis_idx = Some(0);
     let shown = simulation.retained.runs.last().expect("the run");
     app.state.results.results.session.selected_trace =

@@ -36,6 +36,7 @@ pub mod run_store;
 pub use rspice_results::result_import::{ResultImportFormat, ResultImportSource};
 #[cfg(test)]
 mod run_receipt;
+mod shown_run;
 mod state_impl;
 mod state_model;
 mod task_progress;

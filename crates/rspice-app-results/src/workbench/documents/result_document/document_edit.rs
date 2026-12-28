@@ -106,8 +106,7 @@ fn reading_analysis(state: ResultsReads<'_>) -> Result<(&SimulationRun, &Analysi
     let run = state
         .model
         .simulation
-        .view
-        .active_run_idx
+        .active_run_index()
         .and_then(|index| runs.get(index))
         .ok_or_else(|| "Select a result.".to_owned())?;
     let analysis = state

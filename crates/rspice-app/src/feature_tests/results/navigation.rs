@@ -96,7 +96,7 @@ fn the_newest_retained_run_is_what_an_unnamed_results_hop_opens() {
 
     let mut app = app_with_prepared_run(RunOrigin::ManualDeck);
     app.state.workbench.activate(Workspace::Simulate);
-    app.state.model.simulation.view.active_run_idx = None;
+    app.state.model.simulation.place_shown_run(None);
     assert!(app.open_newest_retained_run());
     assert_eq!(app.state.workbench.workspace, Workspace::Results);
     assert_eq!(
@@ -259,7 +259,7 @@ fn each_reason_a_run_cannot_name_its_test_is_stated_exactly() {
         .simulation
         .start_run()
         .add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "imported"));
-    imported.state.model.simulation.view.active_run_idx = Some(0);
+    imported.state.model.simulation.place_shown_run(Some(0));
     assert_eq!(
         imported.command_availability(ResultsCommand::OpenProducingPlan.key()),
         CommandAvailability::Disabled("this run was imported, so no test made it")

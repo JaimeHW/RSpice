@@ -111,7 +111,7 @@ fn results_app(runs: Vec<SimulationRun>) -> RSpiceApp {
     app.state.open_project_session();
     app.state.workbench.activate(Workspace::Results);
     app.state.model.simulation.retained.runs = runs.into();
-    app.state.model.simulation.view.active_run_idx = None;
+    app.state.model.simulation.place_shown_run(None);
     app.state.model.simulation.view.active_analysis_idx = None;
     app
 }
@@ -146,7 +146,7 @@ fn show_new_run(app: &mut RSpiceApp, run: SimulationRun) {
     let dataset = run.dataset_id;
     let simulation = &mut app.state.model.simulation;
     simulation.retained.runs.insert(0, run);
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
     app.state
         .workbench
@@ -269,7 +269,7 @@ fn the_shown_analysis_survives_a_rerun_and_opens_a_later_run() {
             .finish_lifecycle(SimulationRunLifecycle::Completed)
             .expect("the re-run finishes");
         simulation.retained.runs.insert(0, plan.run(3));
-        simulation.view.active_run_idx = Some(1);
+        simulation.place_shown_run(Some(1));
     }
     assert!(select_result_dataset(&mut app.state.results_parts(), 0));
     frame(&mut app);

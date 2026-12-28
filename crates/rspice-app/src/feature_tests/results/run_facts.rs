@@ -477,7 +477,7 @@ fn a_named_corner_names_its_task_its_result_row_and_its_verify_point() {
 
     let mut app = RSpiceApp::test_instance();
     app.state.model.simulation.retained.runs = vec![run].into();
-    app.state.model.simulation.view.active_run_idx = Some(0);
+    app.state.model.simulation.place_shown_run(Some(0));
     let model = &mut app.state.model;
     model
         .simulation

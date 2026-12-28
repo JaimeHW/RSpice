@@ -318,7 +318,7 @@ pub(super) fn two_sheet_operating_point(second_sheet_active: bool) -> DesignTest
         }),
     );
     state.model.simulation.retained.runs.insert(0, run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.design.schematic_visibility.annotations = SchematicAnnotationVisibility::OperatingPoint;
     if second_sheet_active {
@@ -457,7 +457,7 @@ pub fn scale_fixture_of(columns: usize, rows: usize) -> ScaleFixture {
         .retained
         .runs
         .insert(0, operating_point_run(&instances));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
 
     ScaleFixture {

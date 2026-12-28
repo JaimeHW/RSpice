@@ -32,7 +32,7 @@ fn hold_out_in_the_last_run(state: &mut DesignTestHost) {
             )]),
     );
     state.model.simulation.retained.runs.insert(0, run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     run_is_of_the_drawing(state);
 }
@@ -96,7 +96,7 @@ fn a_probe_finds_a_signal_only_another_analysis_of_the_run_kept() {
             .with_waveforms(vec![wave("V(IN)"), wave("V(OUT)")]),
     );
     state.model.simulation.retained.runs.insert(0, run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     run_is_of_the_drawing(&mut state);
     let run = &state.model.simulation.retained.runs[0];
@@ -1007,7 +1007,7 @@ fn two_nets_and_a_run(shown: &[&str], other: &[&str]) -> DesignTestHost {
             .with_waveforms(waves(other)),
     );
     state.model.simulation.retained.runs.insert(0, run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     run_is_of_the_drawing(&mut state);
     state

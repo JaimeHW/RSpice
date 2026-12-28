@@ -459,8 +459,7 @@ pub(crate) fn classify_viewer(
     let Some(run_index) = state
         .model
         .simulation
-        .view
-        .active_run_idx
+        .active_run_index()
         .filter(|index| state.model.simulation.retained.runs.get(*index).is_some())
     else {
         return ResultOperationalStatus::canonical(ResultOperationalState::NoDataset, true);
@@ -1109,7 +1108,7 @@ impl RunMark {
     /// other's is the state its sheet reads, when that is the reading its
     /// data has, else the reading alone.
     pub(crate) fn shown(state: &mut ResultsParts<'_>, reads_as: ResultOperationalState) -> Self {
-        let Some(run_index) = state.model.simulation.view.active_run_idx else {
+        let Some(run_index) = state.model.simulation.active_run_index() else {
             return Self {
                 status: ResultOperationalStatus::canonical(reads_as, false),
                 offered: None,

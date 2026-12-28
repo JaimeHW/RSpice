@@ -1797,15 +1797,10 @@ pub(super) fn bound_viewer_projection(
 
 /// Bind the global simulation projection to one pane's immutable dataset.
 ///
-/// Re-selecting the binding that is already active must be inert.
-/// `select_run` resynchronizes the displayed waveform set, which advances the
-/// simulation data version, and every version change retires cursors, the
-/// selected trace, the active pane, pinned readouts and the renderer caches.
-/// Every pane of every frame runs this path — several times, since painting
-/// inactive panes temporarily selects their bindings and then restores the
-/// active one — so an unguarded re-selection made all of those states
-/// impossible to hold at all while a project-owned document was open. The
-/// document bar's dataset activation carries the identical guard.
+/// The run the reader shows waits beneath the document meanwhile. Every pane
+/// of every frame runs this path, several times: painting the inactive panes
+/// reads their bindings in turn and then the active one's again, and reading
+/// what is read already changes nothing.
 pub fn select_pane_binding(state: &mut ResultsParts<'_>, pane: &Pane) -> Result<(), String> {
     let binding = pane
         .binding
@@ -1814,7 +1809,7 @@ pub fn select_pane_binding(state: &mut ResultsParts<'_>, pane: &Pane) -> Result<
     if !state
         .model
         .simulation
-        .select_run_analysis(run_index, analysis_index)
+        .read_for_document(run_index, analysis_index)
     {
         return Err("The retained analysis could not be selected.".to_owned());
     }

@@ -602,7 +602,7 @@ fn outputs(
     if let Some(sheet) = sheet {
         let note = if !sheet.is_judged() {
             sheet.refusal().map(str::to_owned)
-        } else if model.simulation.view.active_run_idx != Some(0) {
+        } else if model.simulation.active_run_index() != Some(0) {
             judged_run.map(|run| format!("Judged on Run {}, the run Results has selected", run.id))
         } else {
             None

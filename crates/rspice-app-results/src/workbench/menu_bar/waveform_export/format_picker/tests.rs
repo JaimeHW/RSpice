@@ -120,7 +120,7 @@ fn two_strip_state() -> ResultsTestHost {
     }
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(1);
     let dataset_id = state.model.simulation.retained.runs[0].dataset_id;
     state.workbench.documents.activate(
@@ -552,7 +552,7 @@ fn a_pwl_source_over_a_frequency_sweep_says_why_it_cannot() {
     );
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     let dataset_id = state.model.simulation.retained.runs[0].dataset_id;
     state.workbench.documents.activate(

@@ -131,18 +131,6 @@ const CHANGE_NOT_KEPT: &str =
 /// What the notice says when no view of a run could be made.
 const VIEW_NOT_MADE: &str = "Results could not make a view of this run, so the run is not drawn.";
 
-/// Whose working view draws `run`.
-pub(crate) fn source_of(run: &SimulationRun) -> WorkingViewSource {
-    run.prepared_receipt()
-        .and_then(|receipt| receipt.simulation_plan_id())
-        .map_or(
-            WorkingViewSource::Imported {
-                dataset_id: run.dataset_id,
-            },
-            |plan_id| WorkingViewSource::Plan { plan_id },
-        )
-}
-
 /// The working view of `source`, when the project has one.
 pub(crate) fn view_of(
     state: ResultsReads<'_>,
@@ -167,7 +155,7 @@ pub fn view_of_run(state: ResultsReads<'_>, dataset_id: DatasetId) -> Option<Res
         .runs
         .iter()
         .find(|run| run.dataset_id == dataset_id)?;
-    view_of(state, source_of(run))
+    view_of(state, WorkingViewSource::of(run))
 }
 
 /// The authored analysis `run`'s view keeps as the one the data browser
@@ -176,7 +164,7 @@ pub(crate) fn kept_analysis(
     state: ResultsReads<'_>,
     run: &SimulationRun,
 ) -> Option<crate::product::AnalysisInstanceId> {
-    let view = view_of(state, source_of(run))?;
+    let view = view_of(state, WorkingViewSource::of(run))?;
     state
         .model
         .workspace
@@ -239,7 +227,7 @@ pub fn sync(state: &mut ResultsParts<'_>) {
         state.results.session.working_view_panes.clear();
         return;
     };
-    let (dataset, source) = (shown.dataset_id, source_of(shown));
+    let (dataset, source) = (shown.dataset_id, WorkingViewSource::of(shown));
     // Following the shown run reads all of it: a copy of the run, and walks
     // of its signals' names; after a million-device run, most of a frame. A
     // pass that changed nothing changes nothing again until what it reads
@@ -290,7 +278,7 @@ fn follow_shown(state: &mut ResultsParts<'_>) -> Option<ResultDocumentId> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FollowedAt {
     runs: crate::state::RunHistoryRevision,
-    shown: Option<usize>,
+    shown: Option<crate::product::RunId>,
     view: Option<ResultDocumentId>,
     revision: Option<rspice_vocabulary::product::ObjectRevision>,
 }
@@ -309,7 +297,7 @@ fn followed_at(state: ResultsReads<'_>, view: Option<ResultDocumentId>) -> Optio
     };
     Some(FollowedAt {
         runs: state.model.simulation.retained.runs.revision(),
-        shown: state.model.simulation.view.active_run_idx,
+        shown: state.model.simulation.view.shown.run(),
         view,
         revision,
     })
@@ -1042,7 +1030,7 @@ fn prune(state: &mut ResultsParts<'_>) {
 /// The working view `run` is drawn through, made the first time a run of
 /// its plan, or the imported run itself, is shown.
 fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocumentId> {
-    let source = source_of(retained_run(state.model, shown)?);
+    let source = WorkingViewSource::of(retained_run(state.model, shown)?);
     if let Some(view) = view_of(state.results_reads(), source) {
         return Some(view);
     }
@@ -1170,7 +1158,8 @@ fn take_in_next_run_expressions(
     view: ResultDocumentId,
     shown: DatasetId,
 ) {
-    let Some(WorkingViewSource::Plan { plan_id }) = retained_run(state.model, shown).map(source_of)
+    let Some(WorkingViewSource::Plan { plan_id }) =
+        retained_run(state.model, shown).map(|run| WorkingViewSource::of(run))
     else {
         return;
     };
@@ -1275,7 +1264,7 @@ fn drawn_signals<'a>(
     run: &SimulationRun,
     analysis: &crate::state::AnalysisResult,
 ) -> Option<Vec<&'a str>> {
-    let view = view_of(state, source_of(run))?;
+    let view = view_of(state, WorkingViewSource::of(run))?;
     let document = state.model.workspace.content.visualization_document(view)?;
     let pane = document.pane_of_analysis(super::create_document::source_analysis_identity(
         run, analysis,
@@ -1349,7 +1338,7 @@ fn newest_run_of_plan(
         .retained
         .runs
         .iter()
-        .filter(|run| source_of(run) == source)
+        .filter(|run| WorkingViewSource::of(run) == source)
         .max_by_key(|run| run.id)
 }
 
@@ -1358,7 +1347,8 @@ fn newest_run_of_plan(
 /// the plan's newest again once the newest is the run shown. The view
 /// changes itself here, so the reader has no step to undo.
 fn follow_a_new_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown: DatasetId) {
-    let Some(source) = retained_run(state.model, shown).map(source_of) else {
+    let Some(source) = retained_run(state.model, shown).map(|run| WorkingViewSource::of(run))
+    else {
         return;
     };
     let WorkingViewSource::Plan { .. } = source else {
@@ -1406,7 +1396,8 @@ fn follow_a_new_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown:
 
 /// Move a view that follows its plan onto the plan's newest run.
 fn follow(state: &mut ResultsParts<'_>, view: ResultDocumentId, shown: DatasetId) {
-    let Some(source) = retained_run(state.model, shown).map(source_of) else {
+    let Some(source) = retained_run(state.model, shown).map(|run| WorkingViewSource::of(run))
+    else {
         return;
     };
     let Some(document) = state.model.workspace.content.visualization_document(view) else {
@@ -1607,7 +1598,7 @@ pub fn choose_run(
             .retained
             .runs
             .iter()
-            .find(|run| run.dataset_id == dataset_id && source_of(run) == source)
+            .find(|run| run.dataset_id == dataset_id && WorkingViewSource::of(run) == source)
             .map(|run| run.dataset_id)
             .ok_or_else(|| "That run is not a run of this view's test.".to_owned())?,
         None => newest_run_of_plan(state.results_reads(), source)

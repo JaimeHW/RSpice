@@ -294,10 +294,10 @@ pub struct SimulationViewState {
     /// When probing this node, we show a message that it's the ground reference
     pub ground_node: Option<String>,
 
-    /// Currently selected run index in the Results Browser
-    pub active_run_idx: Option<usize>,
+    /// The run the pages show, by its identity.
+    pub shown: super::shown_run::ShownRun,
 
-    /// Currently selected analysis index within the active run
+    /// The analysis the pages show, by its place in that run.
     pub active_analysis_idx: Option<usize>,
 
     /// Stable dataset IDs overlaid onto the active dataset in result viewers.
@@ -313,11 +313,6 @@ pub struct SimulationViewState {
     /// keep-previous setting draw them. Zero draws none. Runtime: the
     /// reader's setting for the session.
     pub overlay_previous: usize,
-
-    /// The analysis each run showed when another run was selected, so that
-    /// going back to a run goes back to its analysis rather than its first.
-    /// Runtime only: two windows on two runs select each in turn every frame.
-    pub remembered_analyses: HashMap<RunId, usize>,
 }
 
 impl SimulationState {

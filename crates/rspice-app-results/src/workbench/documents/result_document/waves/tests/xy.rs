@@ -33,7 +33,7 @@ fn lissajous_host() -> ResultsTestHost {
         .expect("an imported lifecycle");
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
 }
@@ -421,7 +421,7 @@ fn the_bars_scale_toggle_reads_the_abscissa_over_decades() {
         .expect("an imported lifecycle");
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     open_strip(&mut state, "A", signal("V(d)"));
     let ctx = theme_context();
@@ -1070,7 +1070,7 @@ fn solved_host(deck: &str) -> ResultsTestHost {
     let run = plot_every_signal(run_manual_batch(deck));
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
 }

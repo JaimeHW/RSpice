@@ -816,9 +816,9 @@ fn measurement_badge_counts_only_the_active_immutable_dataset() {
     simulation.retained.runs.push(retained);
 
     assert_eq!(active_measurement_count(&simulation), 0);
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     assert_eq!(active_measurement_count(&simulation), 3);
-    simulation.view.active_run_idx = Some(9);
+    simulation.place_shown_run(Some(9));
     assert_eq!(active_measurement_count(&simulation), 0);
 }
 

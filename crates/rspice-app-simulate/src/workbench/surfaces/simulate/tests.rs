@@ -1076,7 +1076,7 @@ fn output_specifications_never_mix_measurements_across_retained_datasets() {
     let selected_dataset = selected.dataset_id;
     let mut simulation = SimulationState::default();
     simulation.retained.runs = vec![older, selected].into();
-    simulation.view.active_run_idx = Some(1);
+    simulation.place_shown_run(Some(1));
 
     let run = simulation.active_run().expect("selected dataset");
     assert_eq!(run.dataset_id, selected_dataset);

@@ -150,8 +150,7 @@ pub(super) fn apply_signal_set(
         .ok_or_else(|| "That set no longer exists.".to_owned())?;
     let simulation = &state.model.simulation;
     let run_index = simulation
-        .view
-        .active_run_idx
+        .active_run_index()
         .or_else(|| simulation.retained.runs.len().checked_sub(1))
         .ok_or_else(|| "There is no run to apply the set to.".to_owned())?;
     let run = &simulation.retained.runs[run_index];

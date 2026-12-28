@@ -131,20 +131,24 @@ impl RSpiceApp {
         let simulation = &mut self.state.model.simulation;
         let results = &mut self.state.results.results;
         let kept = self.state.workbench.plot_window_results.take();
-        if self.state.workbench.workspace != Workspace::Results {
-            if let Some(view) = kept {
-                results.show_window_view(simulation, &view);
-            }
-            return None;
-        }
+        let beside_results = self.state.workbench.workspace == Workspace::Results;
         let sheet = results.window_view(simulation);
         let pane = results.session.persistent_pane_context;
+        if kept.is_none() && !beside_results {
+            return None;
+        }
+        // The window keeps its place in the run, never the run: that is the
+        // one Results shows, which a run made since may have taken.
         let mut view = kept.unwrap_or_else(|| sheet.clone());
         if view.run != sheet.run {
             view.run = sheet.run;
             view.analysis = sheet.analysis;
         }
+        view.quick_view_run = sheet.quick_view_run;
         results.show_window_view(simulation, &view);
+        if !beside_results {
+            return None;
+        }
         Some((sheet, pane))
     }
 

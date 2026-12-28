@@ -456,7 +456,7 @@ fn a_pane_whose_traces_hold_no_value_is_its_header_alone() {
     );
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     let ctx = theme_context();
     let output = settled(&ctx, &mut state);
     let painted = texts(&output.shapes);

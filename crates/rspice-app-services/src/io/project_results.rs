@@ -46,9 +46,9 @@ fn with_runs(state: &SimulationState, runs: Vec<ProjectSimulationRun>) -> Projec
         next_run_id: next_run_id(state),
         retained_dataset_limit: state.retained.retained_dataset_limit,
         disk_per_run_bytes: state.retained.disk_per_run_bytes,
-        active_run_stable_id: state.active_run().map(|run| run.run_id),
-        active_dataset_id: state.active_run().map(|run| run.dataset_id),
-        active_analysis_sequence: state.active_analysis().map(|analysis| analysis.id),
+        active_run_stable_id: state.reader_run().map(|run| run.run_id),
+        active_dataset_id: state.reader_run().map(|run| run.dataset_id),
+        active_analysis_sequence: state.reader_analysis().map(|analysis| analysis.id),
         overlay_dataset_ids: state.view.overlay_dataset_ids.clone(),
         executed_decks: ProjectExecutedDecks::from_archive(
             &state.retained.executed_decks,

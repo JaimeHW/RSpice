@@ -731,7 +731,7 @@ fn project_file_round_trips_persisted_simulation_results() {
     let expected_dataset_id = run.dataset_id;
     simulation.retained.runs = vec![run].into();
     simulation.retained.next_run_id = 12;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
 
     let project = ProjectSnapshot::new_with_simulation_results(
@@ -811,7 +811,7 @@ fn project_file_round_trips_exact_pac_branch_current_trace() {
     );
     seal_legacy_unattributed(&mut run);
     simulation.retained.runs = vec![run].into();
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
 
     let project = ProjectSnapshot::new_with_simulation_results(
@@ -861,7 +861,7 @@ fn project_results_round_trip_sp_noise_reference_authority() {
     seal_legacy_unattributed(&mut run);
     let mut simulation = SimulationState::default();
     simulation.retained.runs = vec![run].into();
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
 
     let persisted = crate::io::capture_simulation_results(&simulation);
@@ -1064,7 +1064,7 @@ fn typed_result_payloads_round_trip_and_reject_payload_tampering() {
     let mut simulation = SimulationState::default();
     simulation.retained.runs = vec![run].into();
     simulation.retained.next_run_id = 31;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(1);
 
     let persisted = crate::io::capture_simulation_results(&simulation);

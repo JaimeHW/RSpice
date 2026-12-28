@@ -451,7 +451,7 @@ fn project_named_with_results(path: &str) -> ProjectSnapshot {
     let mut simulation = rspice_app_state::state::SimulationState::default();
     simulation.retained.runs = vec![run].into();
     simulation.retained.next_run_id = 4;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
 
     ProjectSnapshot::new_with_simulation_results(
@@ -479,7 +479,7 @@ fn seed_specialized_viewer_caches(state: &mut AppState) {
     );
     seal_legacy_unattributed(&mut run);
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.model.simulation.retained.next_run_id = 2;
 
@@ -1208,7 +1208,7 @@ fn save_project_to_path_writes_simulation_results() {
     seal_legacy_unattributed(&mut run);
     state.model.simulation.retained.runs = vec![run].into();
     state.model.simulation.retained.next_run_id = 9;
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
 
     let unique = std::time::SystemTime::now()
@@ -1430,7 +1430,7 @@ fn save_project_to_path_round_trips_canonical_result_document_entities() {
     seal_legacy_unattributed(&mut run);
     state.model.simulation.retained.runs = vec![run].into();
     state.model.simulation.retained.next_run_id = 21;
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     let run = &state.model.simulation.retained.runs[0];
     let analysis = &run.analyses[0];
@@ -1585,7 +1585,7 @@ fn save_project_to_path_rejects_invalid_simulation_results_without_publishing() 
     );
     state.model.simulation.retained.runs = vec![run].into();
     state.model.simulation.retained.next_run_id = 10;
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
 
     let unique = std::time::SystemTime::now()

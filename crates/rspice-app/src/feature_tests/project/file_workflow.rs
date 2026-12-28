@@ -150,7 +150,7 @@ fn seed_stale_design_execution_context(state: &mut AppState) {
         .retained
         .runs
         .push(rspice_app_state::state::SimulationRun::new(1));
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     let deck = rspice_app_state::state::DeckId::new();
     state.runs.manual_run.keep(
         deck,

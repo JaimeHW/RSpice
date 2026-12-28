@@ -18,7 +18,7 @@ fn strip_host(kind: AnalysisType, x: Vec<f64>) -> ResultsTestHost {
         .expect("an imported lifecycle");
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
 }

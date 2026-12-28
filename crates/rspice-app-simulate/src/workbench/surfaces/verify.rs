@@ -177,8 +177,7 @@ fn verification_evidence_domain(model: &Model) -> crate::state::EvidenceDomain {
 fn verification_run_index(model: &Model) -> Option<usize> {
     model
         .simulation
-        .view
-        .active_run_idx
+        .active_run_index()
         .filter(|index| *index < model.simulation.retained.runs.len())
 }
 

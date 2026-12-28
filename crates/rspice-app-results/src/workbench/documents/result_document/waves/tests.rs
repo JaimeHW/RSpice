@@ -1060,19 +1060,19 @@ fn family_policy_expands_stable_styles_and_preserves_overlay_sources() {
     let mut overlay = SimulationRun::new(1);
     overlay.add_analysis(family_analysis(vec![11.0, 21.0, 31.0, 41.0, 51.0, 61.0]));
     let overlay_dataset = overlay.dataset_id;
-    let simulation = SimulationState {
+    let mut simulation = SimulationState {
         retained: crate::state::RetainedSimulationState {
             runs: vec![active, overlay].into(),
             ..Default::default()
         },
         view: crate::state::SimulationViewState {
-            active_run_idx: Some(0),
             active_analysis_idx: Some(0),
             overlay_dataset_ids: vec![overlay_dataset],
             ..Default::default()
         },
         ..SimulationState::default()
     };
+    simulation.place_shown_run(Some(0));
     let mut derived = DerivedSeries::default();
 
     let models = build_models(
@@ -1258,18 +1258,18 @@ fn incompatible_family_overlay_is_visibly_rejected_without_drawing_native_x() {
     let mut overlay = SimulationRun::new(1);
     overlay.add_analysis(incompatible);
     let overlay_dataset = overlay.dataset_id;
-    let simulation = SimulationState {
+    let mut simulation = SimulationState {
         retained: crate::state::RetainedSimulationState {
             runs: vec![active, overlay].into(),
             ..Default::default()
         },
         view: crate::state::SimulationViewState {
-            active_run_idx: Some(0),
             overlay_dataset_ids: vec![overlay_dataset],
             ..Default::default()
         },
         ..SimulationState::default()
     };
+    simulation.place_shown_run(Some(0));
 
     let models = build_models(
         &simulation,
@@ -1330,18 +1330,18 @@ fn filtered_overlay_uses_typed_ast_and_ignores_excluded_duplicate_x_rows() {
     let mut overlay = SimulationRun::new(1);
     overlay.add_analysis(overlay_analysis);
     let overlay_dataset = overlay.dataset_id;
-    let simulation = SimulationState {
+    let mut simulation = SimulationState {
         retained: crate::state::RetainedSimulationState {
             runs: vec![active, overlay].into(),
             ..Default::default()
         },
         view: crate::state::SimulationViewState {
-            active_run_idx: Some(0),
             overlay_dataset_ids: vec![overlay_dataset],
             ..Default::default()
         },
         ..SimulationState::default()
     };
+    simulation.place_shown_run(Some(0));
 
     let models = build_models(
         &simulation,
@@ -1401,12 +1401,12 @@ fn overlays_pair_two_same_kind_results_by_exact_source_instance() {
             ..Default::default()
         },
         view: crate::state::SimulationViewState {
-            active_run_idx: Some(0),
             overlay_dataset_ids: vec![overlay_dataset_id],
             ..Default::default()
         },
         ..SimulationState::default()
     };
+    simulation.place_shown_run(Some(0));
     assert!(simulation.select_analysis(0));
     let mut derived = DerivedSeries::default();
 

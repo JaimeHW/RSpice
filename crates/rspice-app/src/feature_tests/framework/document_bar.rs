@@ -227,7 +227,7 @@ fn activating_a_result_document_does_not_force_design_workspace() {
         &WorkspaceDocumentId::ResultDataset(dataset)
     ));
     assert_eq!(state.workbench.workspace, Workspace::Results);
-    assert_eq!(state.model.simulation.view.active_run_idx, Some(0));
+    assert_eq!(state.model.simulation.active_run_index(), Some(0));
 }
 
 /// The document bar re-activates the open document every frame. Doing so

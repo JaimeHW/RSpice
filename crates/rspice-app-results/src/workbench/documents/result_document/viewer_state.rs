@@ -33,7 +33,7 @@ impl ResultsState {
             .session
             .window_view(run, simulation.view.active_analysis_idx);
         view.quick_view_viewer = self.quick_view_viewer;
-        view.quick_view_run = self.quick_view_run;
+        view.quick_view_run = simulation.run_beneath_document().map(|run| run.dataset_id);
         view
     }
 
@@ -46,30 +46,12 @@ impl ResultsState {
         simulation: &mut crate::state::SimulationState,
         view: &rspice_results_ui::session::WindowResultsView,
     ) {
-        let run = view
-            .run
-            .and_then(|dataset| {
-                simulation
-                    .retained
-                    .runs
-                    .iter()
-                    .position(|run| run.dataset_id == dataset)
-            })
-            .or(simulation.view.active_run_idx);
-        if let Some(run) = run {
-            let shown = view
-                .analysis
-                .is_some_and(|analysis| simulation.select_run_analysis(run, analysis));
-            if !shown {
-                simulation.select_run(run);
-            }
-        }
+        simulation.show_for_window(view.run, view.quick_view_run, view.analysis);
         self.session.show_window_view(view);
         if let Some(binding) = self.working_view.as_mut() {
             binding.window_shown(&self.session);
         }
         self.quick_view_viewer = view.quick_view_viewer;
-        self.quick_view_run = view.quick_view_run;
         self.seen_selection = shown_selection(simulation);
         if let Some(kind) = self.seen_selection.and_then(|shown| shown.kind) {
             self.cursor_kind = Some(kind);
@@ -337,7 +319,7 @@ impl ResultsState {
             simulation.view.data_version,
         );
         let selection = (
-            simulation.view.active_run_idx,
+            simulation.view.shown.run(),
             simulation.view.active_analysis_idx,
         );
         if self.wave_cache_source.as_ref() == Some(&source) {

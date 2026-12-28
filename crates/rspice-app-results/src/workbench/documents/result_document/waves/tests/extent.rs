@@ -143,18 +143,18 @@ fn family_envelopes_are_memoized_against_the_models_that_produced_them() {
         .unwrap()
         .with_family_presentation(&manifest, &family_policy())
         .unwrap();
-    let simulation = SimulationState {
+    let mut simulation = SimulationState {
         retained: crate::state::RetainedSimulationState {
             runs: vec![active].into(),
             ..Default::default()
         },
         view: crate::state::SimulationViewState {
-            active_run_idx: Some(0),
             active_analysis_idx: Some(0),
             ..Default::default()
         },
         ..SimulationState::default()
     };
+    simulation.place_shown_run(Some(0));
     let mut derived = DerivedSeries::default();
     let models = build_models(
         &simulation,

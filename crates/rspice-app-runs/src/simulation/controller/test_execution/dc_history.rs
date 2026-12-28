@@ -76,7 +76,7 @@ pub fn history(analysis: crate::state::AnalysisResult) -> crate::state::Simulati
     let mut state = crate::state::SimulationState::default();
     state.retained.runs.push(run);
     state.retained.next_run_id = 1;
-    state.view.active_run_idx = Some(0);
+    state.place_shown_run(Some(0));
     state.view.active_analysis_idx = Some(0);
     state
 }

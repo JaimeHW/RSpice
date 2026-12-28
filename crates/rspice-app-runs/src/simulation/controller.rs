@@ -837,7 +837,7 @@ impl SimulationController {
                 .expect("the run was opened to run again just now"),
             None => model
                 .simulation
-                .start_prepared_run(run_receipt)
+                .start_prepared_run_unshown(run_receipt)
                 .map_err(|error| {
                     crate::simulation::execution::PreparationError::new(
                         crate::simulation::execution::PreparationStage::Authorization,
@@ -875,6 +875,11 @@ impl SimulationController {
         let execution_identity = run
             .execution_identity()
             .expect("current simulation runs always allocate job identity");
+        // Some tasks run again in a run leave the run shown as it is until
+        // they end.
+        if filled.is_none() {
+            model.show_started_run(run_id);
+        }
 
         self.clear_pending_tasks();
         self.stopped_short = false;
@@ -993,15 +998,17 @@ impl SimulationController {
         } else {
             self.adopt_kept_trials(state, run_id, dispatch.tasks())
         };
-        if filled.is_none()
-            && let (Some(plan_id), Some(limit)) = (
-                dispatched_plan_id,
-                dispatched_save_policy.retained_dataset_limit(),
-            )
-        {
+        if filled.is_none() {
             let model = state.model_mut();
             model.hold_document_datasets();
-            model.simulation.prune_plan_runs(plan_id, limit);
+            match (
+                dispatched_plan_id,
+                dispatched_save_policy.retained_dataset_limit(),
+            ) {
+                (Some(plan_id), Some(limit)) => model.simulation.prune_plan_runs(plan_id, limit),
+                (Some(_), None) => {}
+                (None, _) => model.simulation.prune_runs_outside_tests(),
+            }
         }
         state.model_mut().record_dropped_runs();
         // The new run supersedes the outcomes earlier runs reported, and the
@@ -2459,12 +2466,17 @@ impl SimulationController {
             }
         }
 
-        // Complete the run (syncs waveforms and selects first analysis)
         if let Some(run_id) = completed_run_id {
-            if model.simulation.select_run_by_sequence(run_id) {
+            if model.simulation.retained.run_by_sequence(run_id).is_some() {
+                model.show_ended_run(run_id);
                 // The view already shows what the run's last completion left
                 // it; syncing it again copied every waveform once more.
-                if self.view_current_for.take() != Some(run_id) {
+                if self.view_current_for.take() != Some(run_id)
+                    && model
+                        .simulation
+                        .active_run()
+                        .is_some_and(|run| run.id == run_id)
+                {
                     model.simulation.complete_run();
                 }
                 if !put_back {

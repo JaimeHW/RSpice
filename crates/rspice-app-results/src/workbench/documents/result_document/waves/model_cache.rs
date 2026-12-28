@@ -110,7 +110,7 @@ fn built_models(
     results.models.get_or_build(
         ModelCacheInput {
             view: ModelsView::drawn(session),
-            active_run_idx: simulation.view.active_run_idx,
+            shown_run: simulation.view.shown.run(),
             overlay_dataset_ids: &overlaid,
             viewer: session.viewer,
             projection: ProjectionOptions {

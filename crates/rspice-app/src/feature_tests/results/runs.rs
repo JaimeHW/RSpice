@@ -42,25 +42,16 @@ fn run_plan_over(state: &mut AppState, time: [f64; 5], out: [f64; 5]) {
         .current_provenance
         .clone()
         .expect("the plan's prepared task");
-    state
-        .model
-        .simulation
-        .active_run_mut()
-        .expect("the plan's run")
-        .add_analysis(
-            AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
-                .with_provenance(provenance)
-                .with_waveforms(vec![
-                    RetainedTrace::new("V(in)", time.to_vec(), vec![1.0; 5], "#ffffff"),
-                    RetainedTrace::new("V(out)", time.to_vec(), out.to_vec(), "#ffffff"),
-                ]),
-        );
+    state.model.simulation.retained.runs[0].add_analysis(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+            .with_provenance(provenance)
+            .with_waveforms(vec![
+                RetainedTrace::new("V(in)", time.to_vec(), vec![1.0; 5], "#ffffff"),
+                RetainedTrace::new("V(out)", time.to_vec(), out.to_vec(), "#ffffff"),
+            ]),
+    );
     controller.abort();
-    state
-        .model
-        .simulation
-        .active_run_mut()
-        .expect("the plan's run")
+    state.model.simulation.retained.runs[0]
         .finish_lifecycle(SimulationRunLifecycle::Completed)
         .expect("the run finishes");
 }
@@ -773,6 +764,34 @@ fn a_browser_pick_over_a_document_brings_the_run_tab_forward() {
     let nodes = desk.nodes();
     assert_eq!(strip_tabs::tabs(&nodes)[0].label, desk.name_of(first[0]));
     assert!(strip_tabs::tabs(&nodes)[0].selected);
+}
+
+/// A run made while a saved document is in front leaves the document there,
+/// on its own run, and is the one the run's tab names and shows.
+#[test]
+fn a_run_made_behind_a_document_is_the_one_its_run_tab_shows() {
+    let mut desk = Desk::new(session_with_a_run());
+    let first = desk.shown().expect("the first run");
+    let view =
+        working_view::view_of_run(desk.app.state.results_reads(), first).expect("the plan's view");
+    let saved = working_view::save_as_document(&mut desk.app.state.results_parts(), view, "Bias")
+        .expect("the view saves as a document");
+    desk.settle();
+    desk.click_tab("Bias");
+    assert_eq!(desk.shown_document(), Some(saved));
+
+    run_plan(&mut desk.app.state, [0.0, 0.2, 0.4, 1.0, 0.1]);
+    desk.settle();
+    let second = newest_first(&desk.app.state)[0];
+    assert_ne!(second, first);
+    assert_eq!(desk.shown_document(), Some(saved));
+    assert_eq!(desk.shown(), Some(first), "the document reads its own run");
+    let name = desk.name_of(second);
+    assert_eq!(strip_tabs::labels(&desk.nodes()), [name.as_str(), "Bias"]);
+
+    desk.click_tab(&name);
+    assert_eq!(desk.shown_document(), None);
+    assert_eq!(desk.shown(), Some(second));
 }
 
 /// Open result document lists every saved document, the newest first.

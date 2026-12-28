@@ -90,7 +90,7 @@ impl<'r> Host<'r> {
         self.cache.get_or_build(
             ModelCacheInput {
                 view: self.view,
-                active_run_idx: Some(0),
+                shown_run: Some(run.run_id),
                 overlay_dataset_ids: &[],
                 viewer: self.viewer,
                 projection: options(ticks, &hidden, &self.indices, &self.revision),

@@ -54,7 +54,7 @@ fn sampled_pnoise_studio_results_round_trip_and_reject_changed_geometry() {
     let mut simulation = SimulationState::default();
     simulation.retained.runs = vec![run].into();
     simulation.retained.next_run_id = 1;
-    simulation.view.active_run_idx = Some(0);
+    simulation.place_shown_run(Some(0));
     simulation.view.active_analysis_idx = Some(0);
     let mut libraries = LibraryManager::with_primitives();
     let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
@@ -155,7 +155,7 @@ fn hbnoise_reference_results_survive_project_load_and_reject_tampering() {
         let mut simulation = SimulationState::default();
         simulation.retained.runs = vec![run].into();
         simulation.retained.next_run_id = 1;
-        simulation.view.active_run_idx = Some(0);
+        simulation.place_shown_run(Some(0));
         simulation.view.active_analysis_idx = Some(0);
         let mut libraries = LibraryManager::with_primitives();
         let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
@@ -253,7 +253,7 @@ fn noise_input_units_survive_projects_and_reject_unit_tampering() {
         let mut simulation = SimulationState::default();
         simulation.retained.runs = vec![run].into();
         simulation.retained.next_run_id = 1;
-        simulation.view.active_run_idx = Some(0);
+        simulation.place_shown_run(Some(0));
         simulation.view.active_analysis_idx = Some(0);
         let mut libraries = LibraryManager::with_primitives();
         let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);

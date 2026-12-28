@@ -452,7 +452,7 @@ fn two_plans_on_two_configurations_run_together_and_each_result_names_its_own() 
                 .is_some_and(|receipt| receipt.simulation_plan_id() == Some(second))
         })
         .expect("the vendor run is retained");
-    app.state.model.simulation.view.active_run_idx = Some(index);
+    app.state.model.simulation.place_shown_run(Some(index));
     app.state.workbench.activate(Workspace::Results);
     let output = settle(&ctx, &mut app, Vec::new());
     assert!(

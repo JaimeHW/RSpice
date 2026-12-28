@@ -130,7 +130,7 @@ fn state_with_typed_result(analysis: AnalysisResult) -> ResultsTestHost {
     run.add_analysis(analysis);
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, viewer);
     state
@@ -864,7 +864,7 @@ fn bode_export_uses_the_displayed_frequency_analysis_not_the_global_selector() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     // Deliberately leave the simulation selector on TRAN while the Results
     // document displays Bode. Export authority is the document, not this
     // unrelated ordinal.
@@ -923,7 +923,7 @@ fn waves_export_preserves_every_displayed_analysis_and_independent_axes() {
     run.add_analysis(tran_b);
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Waves);
     let io = MockExportWorkflowIo::default();
@@ -985,7 +985,7 @@ fn csv_export_preserves_single_analysis_axis_shape() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
         .model
@@ -1044,7 +1044,7 @@ fn csv_export_uses_the_displayed_analysis_without_a_global_analysis_selector() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state
         .model
         .simulation
@@ -1070,7 +1070,7 @@ fn csv_export_fails_closed_when_the_active_analysis_has_no_samples() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Waves);
 
@@ -1099,7 +1099,7 @@ fn csv_export_rejects_single_analysis_divergent_x_axes() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Waves);
 
@@ -1134,7 +1134,7 @@ fn csv_export_ignores_divergent_axes_owned_by_an_inactive_analysis() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(1);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Bode);
 
@@ -1186,7 +1186,7 @@ fn a_complex_ac_run_round_trips_through_csv_as_complex() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Bode);
 
@@ -1414,7 +1414,7 @@ fn engineering_export_preference_dispatches_compatible_touchstone() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Smith);
     state
@@ -1478,7 +1478,7 @@ fn a_touchstone_export_keeps_the_name_the_reader_typed() {
         run.add_analysis(network.clone());
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![run].into();
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         activate_result_document(&mut state, crate::workbench::ResultViewer::Smith);
         state
@@ -1574,7 +1574,7 @@ fn incompatible_touchstone_result_is_rejected_before_save_picker() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Waves);
     state
@@ -1739,7 +1739,7 @@ fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone(
         run.add_analysis(qpsp);
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![run].into();
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         activate_result_document(&mut state, crate::workbench::ResultViewer::Smith);
         state
@@ -1832,7 +1832,7 @@ fn a_periodic_network_exports_its_zero_sideband_block_to_touchstone() {
         run.add_analysis(network);
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![run].into();
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         activate_result_document(&mut state, crate::workbench::ResultViewer::SParameters);
         state
@@ -1902,7 +1902,7 @@ fn displayed_digits_never_reduce_csv_source_precision() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Waves);
     state
@@ -1942,7 +1942,7 @@ fn csv_export_reports_browser_download_start_without_claiming_file_written() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
         .model
@@ -1986,7 +1986,7 @@ fn hidden_trace_state(analyses: usize) -> ResultsTestHost {
     }
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     let waveforms = state.model.simulation.retained.runs[0].analyses[0]
         .waveforms
@@ -2067,7 +2067,7 @@ fn stacked_export_state(preference: usize) -> ResultsTestHost {
     }
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Waves);
     state
@@ -2201,7 +2201,7 @@ fn an_operating_point_export_that_cannot_be_produced_states_why() {
         run.add_analysis(analysis);
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs = vec![run].into();
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         activate_result_document(&mut state, crate::workbench::ResultViewer::Op);
         state
@@ -2280,7 +2280,7 @@ fn a_display_label_change_does_not_move_an_exported_coordinate_id() {
 
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs = vec![run].into();
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     activate_result_document(&mut state, crate::workbench::ResultViewer::Bode);
 

@@ -1788,7 +1788,7 @@ pub mod tests {
             }),
         );
         state.model.simulation.retained.runs.insert(0, run);
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         state
     }
@@ -2249,7 +2249,7 @@ pub mod tests {
 
         let run = SimulationRun::new_prepared(1, receipt_for_two_occurrences(&master));
         state.model.simulation.retained.runs.insert(0, run);
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         let index = occurrence_cross_probe_index(&canvas_facts(&state))
             .expect("a prepared run names its map");
         assert_eq!(index.for_occurrence(&InstancePath::root()).len(), 1);

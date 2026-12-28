@@ -122,8 +122,7 @@ pub(in crate::workbench) fn results(
     let active_run = state
         .model
         .simulation
-        .view
-        .active_run_idx
+        .active_run_index()
         .or_else(|| state.model.simulation.retained.runs.len().checked_sub(1));
     let active_analysis = state.model.simulation.view.active_analysis_idx.or_else(|| {
         active_run.and_then(|run| {
@@ -1086,7 +1085,7 @@ fn ticked_fingerprint(state: &ResultsParts<'_>) -> u64 {
     let stable = rspice_results_ui::waves::stable_hash;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let view = &state.model.simulation.view;
-    (view.data_version, view.active_run_idx).hash(&mut hasher);
+    (view.data_version, view.shown.run()).hash(&mut hasher);
     view.overlay_dataset_ids.hash(&mut hasher);
     let session = &state.results.session;
     // The sheet on show and its analysis tick the payload it draws.
@@ -1523,7 +1522,7 @@ pub(super) fn run_marks(state: &mut ResultsParts<'_>, runs: &[ResultRun]) -> Vec
 pub(super) fn run_mark(state: &mut ResultsParts<'_>, run: &ResultRun) -> Option<RunMark> {
     let reads_as = run.data_state.reads_as?;
     Some(
-        if state.model.simulation.view.active_run_idx == Some(run.run_index) {
+        if state.model.simulation.active_run_index() == Some(run.run_index) {
             RunMark::shown(state, reads_as)
         } else {
             RunMark::of(state, run.run_index, reads_as)

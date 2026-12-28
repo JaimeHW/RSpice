@@ -42,7 +42,8 @@ impl ModelsView {
 pub struct ModelCacheInput<'a> {
     /// The view the models are drawn in.
     pub view: ModelsView,
-    pub active_run_idx: Option<usize>,
+    /// The run drawn in full, over which the others are laid.
+    pub shown_run: Option<rspice_vocabulary::product::RunId>,
     pub overlay_dataset_ids: &'a [DatasetId],
     pub viewer: ResultViewer,
     pub projection: ProjectionOptions<'a>,
@@ -297,7 +298,7 @@ impl std::fmt::Debug for ModelsCache {
 fn models_fingerprint(input: &ModelCacheInput<'_>, t: &Tokens) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    input.active_run_idx.hash(&mut h);
+    input.shown_run.hash(&mut h);
     input.overlay_dataset_ids.hash(&mut h);
     input.viewer.hash(&mut h);
     input.projection.phase_continuous.hash(&mut h);

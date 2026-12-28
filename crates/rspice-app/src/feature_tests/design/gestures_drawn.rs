@@ -774,7 +774,7 @@ fn probe_out_of_a_run(fixture: &mut Fixture) -> egui::Pos2 {
         ]),
     );
     state.model.simulation.retained.runs.insert(0, run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     let reference = state.model.workspace.content.active_view.clone();
     let topology = state.model.schematic.topology_version();

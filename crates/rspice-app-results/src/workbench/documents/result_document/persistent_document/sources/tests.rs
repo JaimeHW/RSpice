@@ -47,7 +47,7 @@ fn host(runs: &[&SimulationRun]) -> ResultsTestHost {
     for run in runs {
         state.model.simulation.retained.runs.push((*run).clone());
     }
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
 }

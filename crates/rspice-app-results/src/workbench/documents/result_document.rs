@@ -2069,7 +2069,7 @@ pub struct ResultsState {
     wave_cache_source: Option<(crate::state::RunHistoryRevision, u64)>,
     /// The run and analysis shown when the waveform caches were last
     /// brought up to date.
-    wave_cache_selection: (Option<usize>, Option<usize>),
+    wave_cache_selection: (Option<crate::product::RunId>, Option<usize>),
     /// Fingerprint-keyed strip-model cache for the waves viewer.
     models: rspice_results_ui::waves::cache::ModelsCache,
     /// The one analysis drawn on the dock's Plot page, or all on a sheet.
@@ -2116,9 +2116,6 @@ pub struct ResultsState {
     /// The quick view's viewer while a saved document's pane shows its own,
     /// put back when the quick view is shown again.
     pub(crate) quick_view_viewer: Option<ResultViewer>,
-    /// The run the browser's view showed while a saved document's pane shows
-    /// its own: the view's tab names it, and choosing the tab shows it again.
-    pub(crate) quick_view_run: Option<DatasetId>,
     /// The working view the quick view last drew and the drawing state it
     /// left, so what the reader changed is written back to it. Boxed to keep
     /// the results state inside its stack budget. Transient.
@@ -2421,7 +2418,7 @@ fn prepare_quick_view(ui: &Ui, state: &mut ResultsParts<'_>) {
     // project-owned document would scope its plot views, cursors and marker
     // edits onto them.
     state.results.session.leave_persistent_document();
-    crate::workbench::chrome::document_bar::results::keep_browser_view(state);
+    crate::workbench::chrome::document_bar::results::settle_shown_run(state);
     let family = document_edit::family::quick_view_selection(state.results_reads());
     state.results.set_sample_selection(family);
     prepare_viewer_state(state);
@@ -2755,7 +2752,6 @@ fn shown_selection(simulation: &crate::state::SimulationState) -> Option<ShownSe
 }
 
 pub fn prepare_viewer_state(state: &mut ResultsParts<'_>) {
-    synchronize_quick_view_dataset_authority(state);
     settle_writing_run(state);
     state
         .results
@@ -2827,37 +2823,6 @@ pub fn prepare_viewer_state(state: &mut ResultsParts<'_>) {
 
     smith::synchronize_active_analysis(state);
     reconcile_active_viewer(state);
-}
-
-/// Keep the ordinary Results quick-view's global simulation projection bound
-/// to the stable dataset document the reader has open.
-///
-/// Most viewer implementations intentionally consume `SimulationState`'s
-/// selected run. Document activation establishes that projection, but an
-/// asynchronous completion or another workflow can subsequently move the
-/// selector. Reasserting it at the Results frame boundary prevents every
-/// downstream viewer, inspector, cursor, and measurement from reading a
-/// background run while the document bar still names another dataset.
-fn synchronize_quick_view_dataset_authority(state: &mut ResultsParts<'_>) -> bool {
-    let Some(WorkspaceDocumentId::ResultDataset(dataset_id)) =
-        state.workbench.documents.active(Workspace::Results)
-    else {
-        return false;
-    };
-    let Some(run_index) = state
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .position(|run| run.dataset_id == *dataset_id)
-    else {
-        return false;
-    };
-    if state.model.simulation.view.active_run_idx == Some(run_index) {
-        return false;
-    }
-    state.model.simulation.select_run(run_index)
 }
 
 /// Show a saved document's viewer, keeping the quick view's to put back when

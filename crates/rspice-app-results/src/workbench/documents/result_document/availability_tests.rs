@@ -24,44 +24,43 @@ fn state_with_analysis(analysis: AnalysisResult) -> ResultsTestHost {
 }
 
 #[test]
-fn frame_boundary_repairs_a_selector_that_drifted_from_the_open_dataset() {
-    let mut first = SimulationRun::new(1);
-    first.add_analysis(
-        AnalysisResult::new(1, AnalysisType::Transient, "Displayed").with_waveforms(vec![
-            RetainedTrace::new("V(displayed)", vec![0.0, 1.0], vec![0.0, 1.0], "#00aaff"),
-        ]),
-    );
-    let displayed_dataset = first.dataset_id;
-    let mut background = SimulationRun::new(2);
-    background.add_analysis(
-        AnalysisResult::new(2, AnalysisType::Transient, "Background").with_waveforms(vec![
-            RetainedTrace::new("V(background)", vec![0.0, 1.0], vec![2.0, 3.0], "#ff00aa"),
-        ]),
-    );
+fn drawing_a_frame_puts_the_shown_runs_tab_in_front_and_never_changes_the_run() {
+    use crate::workbench::chrome::document_bar::results::settle_shown_run;
+    let transient = |id, name: &str| {
+        let mut run = SimulationRun::new(id);
+        run.add_analysis(
+            AnalysisResult::new(id, AnalysisType::Transient, name).with_waveforms(vec![
+                RetainedTrace::new(name, vec![0.0, 1.0], vec![0.0, 1.0], "#00aaff"),
+            ]),
+        );
+        run
+    };
+    let (shown, opened_before) = (transient(2, "V(new)"), transient(1, "V(old)"));
+    let (shown_dataset, old_dataset) = (shown.dataset_id, opened_before.dataset_id);
 
     let mut state = ResultsTestHost::default();
-    state.model.simulation.retained.runs = vec![first, background].into();
-    assert!(state.model.simulation.select_run(1));
+    state.model.simulation.retained.runs = vec![shown, opened_before].into();
+    state.workbench.workspace = Workspace::Results;
     state
         .workbench
         .documents
-        .activate(WorkspaceDocumentId::ResultDataset(displayed_dataset));
+        .activate(WorkspaceDocumentId::ResultDataset(old_dataset));
+    assert!(state.model.simulation.select_run(0));
+    let version = state.model.simulation.view.data_version;
 
-    assert!(synchronize_quick_view_dataset_authority(
-        &mut state.results_parts()
-    ));
-    assert_eq!(state.model.simulation.view.active_run_idx, Some(0));
+    settle_shown_run(&mut state.results_parts());
+    settle_shown_run(&mut state.results_parts());
+
+    let simulation = &state.model.simulation;
     assert_eq!(
-        state
-            .model
-            .simulation
-            .active_run()
-            .map(|run| run.dataset_id),
-        Some(displayed_dataset)
+        simulation.active_run().map(|run| run.dataset_id),
+        Some(shown_dataset)
     );
-    assert!(
-        !synchronize_quick_view_dataset_authority(&mut state.results_parts()),
-        "a stable frame must not churn the selector"
+    assert_eq!(simulation.view.data_version, version);
+    let sessions = &state.workbench.window_session;
+    assert_eq!(
+        sessions.active_document(sessions.current(), Workspace::Results),
+        Some(&WorkspaceDocumentId::ResultDataset(shown_dataset))
     );
 }
 

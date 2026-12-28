@@ -11,6 +11,7 @@ use egui::{CentralPanel, Context, Frame};
 use crate::workbench::session::project_transactions::{open_confirmed, request_example};
 use rspice_app_cloud::workbench::cloud::CloudFeature;
 use rspice_app_code::workbench::code::SourceFeature;
+use rspice_app_results::workbench::chrome::document_bar::results::settle_shown_run;
 use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_runs::workbench::preflight;
@@ -110,6 +111,7 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     );
     app.state.drain_notices(ctx);
     announce_run_completion(ctx, app);
+    settle_shown_run(&mut app.state.results_parts());
     app.state.workbench.coarse_pointer = pointer_is_coarse(ctx, app.state.workbench.coarse_pointer);
     let viewport = ctx.content_rect().size();
     let docks = docks_in(app.state.workbench.workspace);
@@ -568,10 +570,7 @@ fn follow_pressed_run(
             }
             shown
         }
-        RunLanding::Results => {
-            app.open_finished_run(sequence);
-            true
-        }
+        RunLanding::Results => app.open_finished_run(sequence),
         RunLanding::FailedTask(task) => {
             app.state.workbench.show_failed_task(task);
             mark_failure_on_the_drawing(app, sequence, stayed);
@@ -1209,6 +1208,7 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
     app.state.reconcile_schematic_drag(ctx, false);
     app.state.apply_schematic_editing_preferences();
     reconcile_platform_full_screen(app);
+    settle_shown_run(&mut app.state.results_parts());
     app.state.workbench.coarse_pointer = pointer_is_coarse(ctx, app.state.workbench.coarse_pointer);
     let viewport = ctx.content_rect().size();
     let docks = docks_in(app.state.workbench.workspace);
@@ -1280,6 +1280,7 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
 /// it, whose input is the main window's. A browser opens no second window.
 pub(crate) fn show_embedded_secondary(ui: &mut egui::Ui, app: &mut RSpiceApp) {
     app.state.reconcile_schematic_drag(ui.ctx(), false);
+    settle_shown_run(&mut app.state.results_parts());
     show_document(ui, app);
     app.state.reconcile_schematic_drag(ui.ctx(), true);
 }

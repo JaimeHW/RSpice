@@ -1082,7 +1082,7 @@ mod tests {
         let run = SimulationRun::new(1);
         let mut simulation = SimulationState::default();
         simulation.retained.runs.push(run.clone());
-        simulation.view.active_run_idx = Some(0);
+        simulation.place_shown_run(Some(0));
         simulation.replace_yield_evidence(
             vec![result("gain", 12.0), result("V(out)", 97.0)],
             Some(provenance(&run)),
@@ -1100,7 +1100,7 @@ mod tests {
         let active_run = SimulationRun::new(2);
         let mut simulation = SimulationState::default();
         simulation.retained.runs = vec![stale_run.clone(), active_run].into();
-        simulation.view.active_run_idx = Some(1);
+        simulation.place_shown_run(Some(1));
         simulation
             .replace_yield_evidence(vec![result("V(out)", 23.0)], Some(provenance(&stale_run)));
 
@@ -1112,7 +1112,7 @@ mod tests {
         let run = SimulationRun::new(1);
         let mut simulation = SimulationState::default();
         simulation.retained.runs.push(run.clone());
-        simulation.view.active_run_idx = Some(0);
+        simulation.place_shown_run(Some(0));
         simulation.replace_yield_evidence(vec![result("gain", 90.0)], Some(provenance(&run)));
         assert!(selected_yield_result(&simulation, "V(out)", true).is_none());
 
@@ -1128,7 +1128,7 @@ mod tests {
         let run = SimulationRun::new(1);
         let mut simulation = SimulationState::default();
         simulation.retained.runs.push(run.clone());
-        simulation.view.active_run_idx = Some(0);
+        simulation.place_shown_run(Some(0));
         simulation
             .replace_yield_evidence(vec![result("mean(V(out))", 88.0)], Some(provenance(&run)));
 

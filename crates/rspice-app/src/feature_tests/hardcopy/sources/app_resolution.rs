@@ -19,7 +19,7 @@ fn a_results_document_that_is_no_longer_retained_is_not_printed() {
         ]),
     );
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state.workbench.activate(Workspace::Results);
     state

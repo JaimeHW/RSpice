@@ -140,14 +140,13 @@ impl<R> RunHistory<R> {
         pruned
     }
 
-    /// Prune only this plan's oldest eligible datasets, preserving the
-    /// selected run and every run whose dataset is `held`. Returns the runs
+    /// Prune only this plan's oldest eligible datasets, always keeping its
+    /// newest run and every run whose dataset is `held`. Returns the runs
     /// pruned, oldest first.
     pub fn prune_plan_runs<A>(
         &mut self,
         plan_id: SimulationPlanId,
         limit: usize,
-        selected_run_id: Option<RunId>,
         held: &HashSet<DatasetId>,
     ) -> Vec<R>
     where
@@ -155,16 +154,19 @@ impl<R> RunHistory<R> {
     {
         let limit = limit.max(1);
         let mut pruned = Vec::new();
+        let of_plan = |run: &SimulationRun<A>| {
+            run.prepared_receipt()
+                .and_then(PreparedRunReceipt::simulation_plan_id)
+                == Some(plan_id)
+        };
+        // The history lists the newest run first.
+        let newest = self.iter().position(|run| of_plan(run.as_ref()));
         while self.retained_plan_dataset_count(plan_id) > limit {
-            let Some(index) = self.iter().rposition(|run| {
-                let run = run.as_ref();
-                pruneable(run, held)
-                    && run
-                        .prepared_receipt()
-                        .and_then(PreparedRunReceipt::simulation_plan_id)
-                        == Some(plan_id)
-                    && Some(run.run_id) != selected_run_id
-            }) else {
+            let Some(index) = self
+                .iter()
+                .rposition(|run| of_plan(run.as_ref()) && pruneable(run.as_ref(), held))
+                .filter(|index| Some(*index) != newest)
+            else {
                 break;
             };
             let dropped = self.deref_mut().remove(index);

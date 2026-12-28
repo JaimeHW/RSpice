@@ -146,7 +146,7 @@ fn plotting_a_logic_net_shows_its_lane_from_the_active_run() {
     );
     let mut app = RSpiceApp::test_instance();
     app.state.model.simulation.retained.runs.push(run);
-    app.state.model.simulation.view.active_run_idx = Some(0);
+    app.state.model.simulation.place_shown_run(Some(0));
     assert!(
         !app.state
             .results

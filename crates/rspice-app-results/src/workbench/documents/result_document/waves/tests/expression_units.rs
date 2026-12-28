@@ -20,7 +20,7 @@ fn power_fixture() -> ResultsTestHost {
         .expect("an imported lifecycle");
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.model.simulation.view.active_analysis_idx = Some(0);
     state
 }
@@ -416,7 +416,7 @@ fn a_saved_view_keeps_its_expressions_and_their_declared_units() {
     let json = serde_json::to_string(&saved).expect("the document writes out");
     let mut fresh = ResultsTestHost::default();
     fresh.model.simulation.retained.runs = state.model.simulation.retained.runs.clone();
-    fresh.model.simulation.view.active_run_idx = Some(0);
+    fresh.model.simulation.place_shown_run(Some(0));
     fresh.model.simulation.view.active_analysis_idx = Some(0);
     let reopened: rspice_results::visualization_document::VisualizationDocument =
         serde_json::from_str(&json).expect("it reads back");

@@ -9,12 +9,12 @@
 //! opened from its tab, New result document, or Open result document.
 
 use crate::product::DatasetId;
-use crate::results::visualization_document::{ResultDocumentTrackingMode, WorkingViewSource};
+use crate::results::visualization_document::WorkingViewSource;
 use crate::state::SimulationRun;
 use crate::workbench::app_state::Model;
-use crate::workbench::documents::result_document::working_view::{self, source_of};
+use crate::workbench::documents::result_document::working_view;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads, view_edits};
-use crate::workbench::state::{Workspace, WorkspaceDocumentId};
+use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 
 use crate::workbench::state::workbench_session::{DocumentStanding, WorkspaceDocument};
 
@@ -46,81 +46,57 @@ fn newest_run_of(model: &Model, source: WorkingViewSource) -> Option<&Simulation
         .retained
         .runs
         .iter()
-        .filter(|run| source_of(run) == source)
+        .filter(|run| WorkingViewSource::of(run) == source)
         .max_by_key(|run| run.id)
 }
 
-/// Whether `source`'s view follows its plan's newest run: it does until the
-/// reader picks an older run, and before it is made.
-fn follows_newest(state: ResultsReads<'_>, source: WorkingViewSource) -> bool {
-    working_view::view_of(state, source)
-        .and_then(|view| state.model.workspace.content.visualization_document(view))
-        .is_none_or(|view| view.tracking().mode == ResultDocumentTrackingMode::Latest)
-}
-
-/// The run the browser's view shows, in the window drawn.
-///
-/// It is the run the window's Results shows, or, while a saved document is
-/// in front, the run it showed before. A run the history starts after it
-/// takes the view only when it is the newest of the same plan and the view
-/// follows its plan's newest run: a run the reader picked in the browser
-/// holds the view, and another plan's run is listed in the browser, not
-/// shown over the one being read.
+/// The run the browser's view shows, in the window drawn: the run every page
+/// shows, or, while a saved document is in front, the one shown before it.
 pub fn browser_run(state: ResultsReads<'_>) -> Option<&SimulationRun> {
-    let model = state.model;
-    let simulation = &model.simulation;
-    let retained = |dataset: DatasetId| simulation.retained.run_by_dataset_id(dataset);
-    let shown = simulation.active_run();
-    let window = state.workbench.window_session.current();
-    match state
-        .workbench
-        .window_session
-        .active_document(window, Workspace::Results)
+    state.model.simulation.reader_run()
+}
+
+/// Whether a saved document is what the window drawn shows: Results is in
+/// front, with one of its documents in front of the run.
+pub(in crate::workbench) fn document_in_front(workbench: &WorkbenchSession) -> bool {
+    let sessions = &workbench.window_session;
+    workbench.workspace == Workspace::Results
+        && matches!(
+            sessions.active_document(sessions.current(), Workspace::Results),
+            Some(WorkspaceDocumentId::VisualizationDocument(_))
+        )
+}
+
+/// Settle what the window drawn shows before any page of it is: a saved
+/// document that is no longer in front gives way to the run the reader shows,
+/// and that run's tab is the one Results has in front.
+pub fn settle_shown_run(state: &mut ResultsParts<'_>) {
+    if document_in_front(state.workbench) {
+        return;
+    }
+    state.model.simulation.leave_document();
+    if state.workbench.workspace == Workspace::Results
+        && let Some(run) = state.model.simulation.active_run()
     {
-        Some(WorkspaceDocumentId::ResultDataset(dataset)) => {
-            let Some(held) = retained(*dataset) else {
-                return shown;
-            };
-            let source = source_of(held);
-            let newer = shown.filter(|run| {
-                run.id > held.id
-                    && source_of(run) == source
-                    && newest_run_of(model, source).map(|newest| newest.dataset_id)
-                        == Some(run.dataset_id)
-                    && follows_newest(state, source)
-            });
-            Some(newer.unwrap_or(held))
+        let tab = WorkspaceDocumentId::ResultDataset(run.dataset_id);
+        let sessions = &state.workbench.window_session;
+        if sessions.active_document(sessions.current(), Workspace::Results) != Some(&tab) {
+            super::record_active_document(state.workbench, &tab);
         }
-        Some(WorkspaceDocumentId::VisualizationDocument(_)) => {
-            state.results.quick_view_run.and_then(retained).or(shown)
-        }
-        _ => shown,
     }
 }
 
-/// Keep the window's record of what Results shows on the run the browser's
-/// view shows, while that view is in front: a run that takes the view, and
-/// the run shown when Results opens, are what it goes on showing, whatever
-/// run the history starts next.
-pub fn keep_browser_view(state: &mut ResultsParts<'_>) {
-    if state.workbench.workspace != Workspace::Results {
-        return;
-    }
-    let window = state.workbench.window_session.current();
-    let held = state
-        .workbench
-        .window_session
-        .active_document(window, Workspace::Results)
-        .cloned();
-    if matches!(held, Some(WorkspaceDocumentId::VisualizationDocument(_))) {
-        return;
-    }
-    let Some(run) = browser_run(state.results_reads()).map(|run| run.dataset_id) else {
+/// Put the run the reader shows in front in Results, whatever document was:
+/// what opens Results on a run shows the run, not a document opened before.
+pub(in crate::workbench) fn bring_run_forward(state: &mut ResultsParts<'_>) {
+    let Some(dataset) = browser_run(state.results_reads()).map(|run| run.dataset_id) else {
         return;
     };
-    let shown = WorkspaceDocumentId::ResultDataset(run);
-    if held.as_ref() != Some(&shown) {
-        super::record_active_document(state.workbench, &shown);
+    if activate_result_dataset(state, &dataset) {
+        super::record_active_document(
+            state.workbench,
+            &WorkspaceDocumentId::ResultDataset(dataset),
+        );
     }
 }
 
@@ -222,22 +198,13 @@ pub(in crate::workbench) fn active_result_document(
     super::active_document_among(state.workbench, state.model, result_documents(state), None)
 }
 
-/// Show a saved result document. The browser's view keeps the run it showed,
-/// which a saved document's pane takes from it, to show it again when its
-/// tab is chosen.
+/// Show a saved result document, over the run the reader shows, which its tab
+/// goes back to.
 pub fn activate_visualization_document(
     state: &mut ResultsParts<'_>,
     document_id: &crate::product::ResultDocumentId,
 ) -> bool {
-    let browser = browser_run(state.results_reads()).map(|run| run.dataset_id);
-    let shown = crate::workbench::documents::result_document::activate_persistent_document(
-        state,
-        *document_id,
-    );
-    if shown {
-        state.results.quick_view_run = browser;
-    }
-    shown
+    crate::workbench::documents::result_document::activate_persistent_document(state, *document_id)
 }
 
 /// Show a saved result document as the document Results reads, as choosing
@@ -275,7 +242,6 @@ pub fn activate_result_dataset(
         .is_some_and(|index| simulation.select_run(index));
     if shown {
         crate::workbench::documents::result_document::restore_quick_view_viewer(state.results);
-        state.results.quick_view_run = None;
     }
     shown
 }
@@ -308,7 +274,7 @@ pub fn show_run(state: &mut ResultsParts<'_>, dataset: DatasetId) -> Result<(), 
         .retained
         .run_by_dataset_id(dataset)
         .ok_or("the run is no longer in the run history")?;
-    let source = source_of(run);
+    let source = WorkingViewSource::of(run);
     let newest = newest_run_of(state.model, source).map(|run| run.dataset_id) == Some(dataset);
     if !show_result_dataset(state, &dataset) {
         return Err("Results is not the workspace showing".to_owned());
@@ -412,7 +378,7 @@ pub(in crate::workbench) fn save_shown_view(
         .retained
         .run_by_dataset_id(dataset)
         .ok_or("the run is no longer in the run history")?;
-    let source = source_of(run);
+    let source = WorkingViewSource::of(run);
     let base = match source {
         WorkingViewSource::Plan { .. } => {
             format!(

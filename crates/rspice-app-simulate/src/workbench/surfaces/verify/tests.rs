@@ -190,7 +190,7 @@ fn verification_requires_an_explicit_active_run_selection() {
         .retained
         .runs
         .push(SimulationRun::new(1));
-    harness.model.simulation.view.active_run_idx = None;
+    harness.model.simulation.place_shown_run(None);
 
     assert_eq!(verification_run_index(&harness.model), None);
     assert!(verification_run(&harness.model).is_none());
@@ -909,7 +909,7 @@ fn verify_refuses_the_datasets_the_studio_refuses_and_names_why() {
         .source_instance_id();
     harness.model.simulation.retained.runs =
         vec![super::raster::sealed_run(3, other, source, 19, analysis)].into();
-    harness.model.simulation.view.active_run_idx = Some(0);
+    harness.model.simulation.place_shown_run(Some(0));
     refresh(&mut harness);
 
     assert_ne!(other, plan_id);

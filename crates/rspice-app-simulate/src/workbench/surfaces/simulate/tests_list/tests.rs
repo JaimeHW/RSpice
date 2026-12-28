@@ -568,7 +568,7 @@ fn a_rows_right_end_says_running_then_queued_then_problems_then_its_last_run() {
         .position(|run| run.id == 5)
         .expect("the running test's run is kept");
     simulation.execution.is_running = true;
-    simulation.view.active_run_idx = Some(at);
+    simulation.place_shown_run(Some(at));
     simulation.execution.task_progress = Some(crate::state::TaskProgress {
         task: 8,
         tasks: 21,

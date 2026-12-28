@@ -31,7 +31,7 @@ fn transient(waveforms: Vec<RetainedTrace>) -> ResultsTestHost {
     );
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state
 }
 
@@ -479,7 +479,7 @@ fn a_noise_spectrum_opens_on_decades_and_keeps_the_readers_scale() {
     );
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.results.results.session.viewer = crate::workbench::ResultViewer::NoiseContrib;
     settled(&ctx, &mut state, FRAME);
     let models = {
@@ -529,7 +529,7 @@ fn an_arranged_strip_states_the_scale_it_draws() {
     );
     let mut state = ResultsTestHost::default();
     state.model.simulation.retained.runs.push(run);
-    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.place_shown_run(Some(0));
     state.results.results.session.viewer = crate::workbench::ResultViewer::NoiseContrib;
     let key = analysis(&mut state);
     state.results.results.session.strip_layouts.insert(

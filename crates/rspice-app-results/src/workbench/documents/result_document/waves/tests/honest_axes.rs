@@ -138,18 +138,18 @@ fn imported_overlays_require_compatible_coordinate_units() {
             runs.push(run);
         }
         let overlay_dataset = runs[1].dataset_id;
-        let simulation = SimulationState {
+        let mut simulation = SimulationState {
             retained: crate::state::RetainedSimulationState {
                 runs: runs.into(),
                 ..Default::default()
             },
             view: crate::state::SimulationViewState {
-                active_run_idx: Some(0),
                 overlay_dataset_ids: vec![overlay_dataset],
                 ..Default::default()
             },
             ..Default::default()
         };
+        simulation.place_shown_run(Some(0));
         let models = build_models(
             &simulation,
             &mut DerivedSeries::default(),
@@ -196,18 +196,18 @@ fn overlays_require_matching_source_signal_units_before_display_projection() {
                 runs.push(run);
             }
             let overlay_dataset = runs[1].dataset_id;
-            let simulation = SimulationState {
+            let mut simulation = SimulationState {
                 retained: crate::state::RetainedSimulationState {
                     runs: runs.into(),
                     ..Default::default()
                 },
                 view: crate::state::SimulationViewState {
-                    active_run_idx: Some(0),
                     overlay_dataset_ids: vec![overlay_dataset],
                     ..Default::default()
                 },
                 ..Default::default()
             };
+            simulation.place_shown_run(Some(0));
             let models = build_models(
                 &simulation,
                 &mut DerivedSeries::default(),
@@ -511,7 +511,7 @@ fn a_dc_sweeps_ruler_names_the_quantity_it_sweeps() {
         let run = plot_every_signal(run_manual_batch(deck));
         let mut state = ResultsTestHost::default();
         state.model.simulation.retained.runs.push(run);
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         state.results.results.session.viewer = super::super::super::ResultViewer::DcSweep;
         let ctx = super::lanes::theme_context();

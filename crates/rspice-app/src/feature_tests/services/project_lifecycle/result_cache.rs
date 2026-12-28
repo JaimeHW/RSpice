@@ -94,7 +94,7 @@ fn every_persisted_result_input_invalidates_the_snapshot_and_matches_fresh_captu
         |state| state.retained.next_run_id = 7,
         |state| state.retained.retained_dataset_limit = Some(3),
         |state| state.retained.disk_per_run_bytes = Some(3 << 20),
-        |state| state.view.active_run_idx = Some(1),
+        |state| state.place_shown_run(Some(1)),
         |state| state.view.active_analysis_idx = Some(1),
         |state| {
             state

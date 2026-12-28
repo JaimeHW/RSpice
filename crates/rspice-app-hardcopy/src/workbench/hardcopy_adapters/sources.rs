@@ -932,7 +932,7 @@ pub fn quick_result_analysis_index(
     run: &SimulationRun,
     viewer: ResultViewer,
 ) -> Option<usize> {
-    let globally_selected = (model.simulation.view.active_run_idx
+    let globally_selected = (model.simulation.active_run_index()
         == model
             .simulation
             .retained

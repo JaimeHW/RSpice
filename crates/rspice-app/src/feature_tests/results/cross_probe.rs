@@ -639,7 +639,7 @@ fn finished_run_of_out() -> RSpiceApp {
     );
     app.state.results.results.session.selected_trace = None;
     app.state.model.simulation.retained.runs = vec![run].into();
-    app.state.model.simulation.view.active_run_idx = Some(0);
+    app.state.model.simulation.place_shown_run(Some(0));
     app.state.model.simulation.view.active_analysis_idx = None;
     app
 }

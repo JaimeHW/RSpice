@@ -753,7 +753,7 @@ impl SimulationController {
                 "a project file holds the best candidate's run"
             );
             let shown = run.analyses.len().saturating_sub(1);
-            if model.simulation.select_run_by_sequence(run_id) {
+            if model.show_ended_run(run_id) {
                 let _ = model.simulation.select_analysis(shown);
             }
         }

@@ -319,7 +319,7 @@ fn tick_quick_signal<'k>(
     plotted: bool,
     gesture: &mut Gesture<'k>,
 ) -> bool {
-    if state.model.simulation.view.active_run_idx != Some(run_index)
+    if state.model.simulation.active_run_index() != Some(run_index)
         || state
             .results
             .session
@@ -507,7 +507,7 @@ fn result_signal_ticked(state: &ResultsParts<'_>, key: &SourceWaveformPresentati
     let Some((run_index, _, _, waveform)) = key.resolve(&simulation.retained.runs) else {
         return false;
     };
-    if simulation.view.active_run_idx == Some(run_index) {
+    if simulation.active_run_index() == Some(run_index) {
         return waveform_plotted(
             state.model,
             state.results,
@@ -534,8 +534,8 @@ pub(crate) fn overlay_refusal(
 ) -> Option<&'static str> {
     let simulation = &state.model.simulation;
     let (run_index, ..) = key.resolve(&simulation.retained.runs)?;
-    (simulation.view.active_run_idx.is_some()
-        && simulation.view.active_run_idx != Some(run_index)
+    (simulation.active_run_index().is_some()
+        && simulation.active_run_index() != Some(run_index)
         && active_counterpart(state, key).is_none())
     .then_some(NO_COUNTERPART)
 }
@@ -569,7 +569,7 @@ fn set_found_signal_plotted(
     (run_index, analysis_index, waveform_index): (usize, usize, usize),
     plotted: bool,
 ) {
-    if state.model.simulation.view.active_run_idx == Some(run_index) {
+    if state.model.simulation.active_run_index() == Some(run_index) {
         let ticked = state.model.simulation.retained.runs[run_index]
             .analyses
             .get(analysis_index)

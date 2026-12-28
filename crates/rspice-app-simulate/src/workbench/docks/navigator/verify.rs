@@ -121,7 +121,7 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
         return;
     }
     section_header(ui, "Runs", None);
-    let active = model.simulation.view.active_run_idx;
+    let active = model.simulation.active_run_index();
     let reference = reference_run(model, navigator.simulate);
     for (index, run) in runs {
         let selected = active == Some(index);

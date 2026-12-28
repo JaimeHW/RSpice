@@ -663,7 +663,7 @@ mod tests {
         seal_legacy_unattributed(&mut run);
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 3;
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         state.model.simulation.execution.is_running = true;
         state.model.simulation.execution.trigger_abort = true;
@@ -978,7 +978,7 @@ mod tests {
         seal_legacy_unattributed(&mut run);
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 3;
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
 
         let workbench = &mut state.workbench;
@@ -1251,7 +1251,7 @@ mod tests {
         seal_legacy_unattributed(&mut run);
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 1;
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
 
         let json = serde_json::to_string(&state).expect("session metadata serializes");
@@ -1296,7 +1296,7 @@ mod tests {
         );
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 3;
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
 
         let json = serde_json::to_string(&state).expect("session serializes");
@@ -1348,7 +1348,7 @@ mod tests {
         .expect("the run seals");
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 3;
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         let mut value = serde_json::to_value(&state).expect("session serializes");
         value["simulation_results"]["schema_version"] = serde_json::Value::from(999);
@@ -1427,7 +1427,7 @@ mod tests {
         .expect("prepared run fixture seals");
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 4;
-        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.place_shown_run(Some(0));
         state.model.simulation.view.active_analysis_idx = Some(0);
         let mut session = serde_json::to_value(&state).expect("session serializes");
         let orphaned_identity = rspice_app_state::product::AnalysisInstanceId::new();

@@ -146,7 +146,7 @@ fn the_latest_run_opens_the_newest_run() {
     take(&mut app, &link);
 
     assert_eq!(app.state.workbench.workspace, Workspace::Results);
-    assert_eq!(app.state.model.simulation.view.active_run_idx, Some(0));
+    assert_eq!(app.state.model.simulation.active_run_index(), Some(0));
 }
 
 /// A run that kept no results has none to open: its value is plain text.
