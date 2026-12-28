@@ -636,6 +636,39 @@ impl RemainderTracking {
     }
 }
 
+/// A small stamp hidden by a much larger one may become the leading term
+/// when a later stamp cancels the large one. Recover it before factorization:
+/// the resulting pivots can be perfectly well conditioned. Keep tracking on
+/// reassembly once this happens, but preserve the backend's plain sums when
+/// its rounding is part of the requested policy.
+#[inline]
+fn add_stamp(
+    high: &mut Value,
+    low: &mut Value,
+    stamp: Value,
+    tracking: &mut RemainderTracking,
+    robustness: CircuitLuRobustness,
+) {
+    let previous = *high;
+    let sum = previous + stamp;
+    let virtual_stamp = sum - *high;
+    *low += (*high - (sum - virtual_stamp)) + (stamp - virtual_stamp);
+    *high = sum;
+    if sum.abs() < previous.abs()
+        && low.abs() > Value::EPSILON * sum.abs()
+        && robustness == CircuitLuRobustness::Enhanced
+        && tracking.serves_refinement()
+    {
+        let corrected = sum + *low;
+        let virtual_low = corrected - sum;
+        *low = (sum - (corrected - virtual_low)) + (*low - virtual_low);
+        *high = corrected;
+        if *tracking == RemainderTracking::FirstAssembly {
+            *tracking = RemainderTracking::Latched;
+        }
+    }
+}
+
 /// End the first assembly's remainder tracking after a solve that did not
 /// need it, returning the remainders to zero.
 fn end_first_assembly_remainders(remainders: &mut RemainderTracking, values_lo: &mut [Value]) {
@@ -3147,32 +3180,31 @@ impl StaticMatrix {
         let mut entries: Vec<(usize, usize, Value)> = triplets.to_vec();
         entries.sort_by_key(|&(r, c, _)| (c, r));
 
-        // Accumulate duplicates while retaining strict CSC row ordering.
-        let mut accumulated: Vec<(usize, usize, Value)> = Vec::with_capacity(entries.len());
-        for (r, c, v) in entries {
-            if let Some(last) = accumulated.last_mut()
-                && last.0 == r
-                && last.1 == c
-            {
-                let combined = last.2 + v;
-                if !combined.is_finite() {
+        // Coalesce directly into CSC, using the same sums as indexed stamps.
+        let mut col_ptrs = vec![0usize; ncols + 1];
+        let mut row_indices = Vec::with_capacity(entries.len());
+        let mut values = Vec::with_capacity(entries.len());
+        let mut values_lo = Vec::with_capacity(entries.len());
+        let mut remainders = RemainderTracking::FirstAssembly;
+        for group in entries.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+            let (r, c, mut value) = group[0];
+            let mut tail = 0.0;
+            for &(_, _, stamp) in &group[1..] {
+                add_stamp(
+                    &mut value,
+                    &mut tail,
+                    stamp,
+                    &mut remainders,
+                    solver_options.circuit_lu_robustness,
+                );
+                if !value.is_finite() {
                     return Err(SolverError::Overflow);
                 }
-                last.2 = combined;
-                continue;
             }
-            accumulated.push((r, c, v));
-        }
-
-        // Build CSC arrays
-        let mut col_ptrs = vec![0usize; ncols + 1];
-        let mut row_indices = Vec::with_capacity(accumulated.len());
-        let mut values = Vec::with_capacity(accumulated.len());
-
-        for &(r, c, v) in &accumulated {
             col_ptrs[c + 1] += 1;
             row_indices.push(r);
-            values.push(v);
+            values.push(value);
+            values_lo.push(tail);
         }
 
         // Cumulative sum for col_ptrs
@@ -3196,8 +3228,8 @@ impl StaticMatrix {
             ncols,
             csc,
             residual_layout,
-            values_lo: vec![0.0; values.len()],
-            remainders: RemainderTracking::FirstAssembly,
+            values_lo,
+            remainders,
             values,
             pattern_id: next_pattern_id()?,
             lu: None,
@@ -3507,11 +3539,13 @@ impl StaticMatrix {
     /// plain add.
     #[inline(never)]
     fn accumulate_with_remainder(&mut self, idx: usize, value: Value) {
-        let previous = self.values[idx];
-        let sum = previous + value;
-        let virtual_addend = sum - previous;
-        self.values_lo[idx] += (previous - (sum - virtual_addend)) + (value - virtual_addend);
-        self.values[idx] = sum;
+        add_stamp(
+            &mut self.values[idx],
+            &mut self.values_lo[idx],
+            value,
+            &mut self.remainders,
+            self.solver_options.circuit_lu_robustness,
+        );
     }
 
     /// Drop the stamps' rounding remainders before raw value access.
@@ -12215,6 +12249,37 @@ mod tests {
             );
         }
         assert!(wrong > 0, "no link left the solve wrong");
+    }
+
+    #[test]
+    fn cancelling_stamps_retain_the_load_before_ordinary_pivots() {
+        for gain in [1e12, 1e15] {
+            for stamps in [
+                [gain, 0.001, -gain],
+                [-gain, 0.001, gain],
+                [0.001, gain, -gain],
+            ] {
+                let mut entries = vec![(0, 2, 1.), (2, 0, 1.), (1, 1, 0.001)];
+                entries.extend(stamps.map(|g| (1, 0, -g)));
+                let mut m = StaticMatrix::from_triplets_with_options(
+                    3,
+                    3,
+                    &entries,
+                    SolverOptions::default(),
+                )
+                .unwrap();
+                for pass in 0..3 {
+                    if pass != 0 {
+                        m.clear_values();
+                        for &(row, col, stamp) in &entries {
+                            m.add(row, col, stamp);
+                        }
+                    }
+                    let x = m.solve(&[0., 0., 1.]).unwrap();
+                    assert!((x[1] - 1.).abs() < 1e-13, "{stamps:?}, pass {pass}: {x:?}");
+                }
+            }
+        }
     }
 
     // A unit meter supplies the pivot where the large link has swallowed
