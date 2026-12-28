@@ -4182,8 +4182,17 @@ impl SemanticAnalyzer {
             }
             Expression::Digital(digital) => {
                 if let DigitalExpr::IntegralCast(cast) = digital
-                    && cast.type_name(self.sv_types.as_deref()).is_some()
+                    && let Some(types) = self.sv_types.as_deref()
+                    && let Some(ty) = cast.type_name(Some(types))
                 {
+                    if !types.aliases[&ty.name].unpacked.is_empty() {
+                        self.record_error_at(
+                            SemanticErrorKind::UnsupportedFeature(
+                                "casts to unpacked array types are not supported".into(),
+                            ),
+                            ty.span,
+                        );
+                    }
                     self.check_digital_expression(&cast.operand, signals, index);
                     return;
                 }

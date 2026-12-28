@@ -61,18 +61,18 @@ impl Unit {
             }
         }
         for decl in &d.typedefs {
-            self.type_source(scope, decl)?;
+            self.walk_type(scope, decl, |_, _| Ok(()))?;
         }
-        // The validity of a union and its constant initializers must not
-        // depend on which package names a particular top happens to use.
-        if d.typedefs.iter().any(|decl| {
-            matches!(&decl.data,
-                SvTypeSpec::Integral(ty) if ty.aggregate.is_some())
-        }) || d.parameters.iter().any(|p| p.sv_type.is_some())
-        {
+        // Invalid layouts must also be diagnosed in unused packages.
+        let check_layout = |decl: &SvTypedef| {
+            !decl.dimensions.is_empty()
+                || matches!(&decl.data,
+                SvTypeSpec::Integral(ty) if ty.aggregate.is_some() || !ty.inner.is_empty())
+        };
+        if d.typedefs.iter().any(check_layout) || d.parameters.iter().any(|p| p.sv_type.is_some()) {
             let mut params = Parameters::new(self);
             for ty in &d.typedefs {
-                if matches!(&ty.data,SvTypeSpec::Integral(t) if t.aggregate.is_some()) {
+                if check_layout(ty) {
                     let data = params.import_type(scope, ty)?;
                     params.parameter_types.insert(scope.qualify(&ty.name), data);
                 }
@@ -115,10 +115,29 @@ impl Unit {
     /// A package using an imported alias keeps that alias's declaring scope.
     pub(super) fn type_source<'a>(
         &'a self,
+        scope: Scope<'a>,
+        decl: &'a SvTypedef,
+    ) -> Result<(Scope<'a>, &'a SvPackedType), SemanticError> {
+        self.walk_type(scope, decl, |_, dim| {
+            Err(error(
+                "this declaration needs a non-array element type".into(),
+                dim.span,
+            ))
+        })
+    }
+
+    /// Keep the scope of each size expression, even in a chain of
+    /// typedefs in different packages. Visit outermost dimensions first.
+    fn walk_type<'a>(
+        &'a self,
         mut scope: Scope<'a>,
         mut decl: &'a SvTypedef,
+        mut axis: impl FnMut(Scope<'a>, &ArrayDimension) -> Result<(), SemanticError>,
     ) -> Result<(Scope<'a>, &'a SvPackedType), SemanticError> {
         for _ in 0..=MAX_ALIAS_DEPTH {
+            for dimension in &decl.dimensions {
+                axis(scope, dimension)?;
+            }
             match &decl.data {
                 SvTypeSpec::Integral(data) => return Ok((scope, data)),
                 SvTypeSpec::Alias(target) => {
@@ -153,8 +172,17 @@ impl<'u> Parameters<'u> {
         scope: Scope<'u>,
         alias: &'u SvTypedef,
     ) -> Result<SvPackedType, SemanticError> {
-        let (scope, ty) = self.unit.type_source(scope, alias)?;
-        self.import_packed(scope, ty.clone())
+        let mut dimensions = Vec::new();
+        let (scope, ty) = self.unit.walk_type(scope, alias, |owner, dim| {
+            let mut dim = dim.clone();
+            self.bind_constant(owner, &mut dim.start)?;
+            self.bind_constant(owner, &mut dim.end)?;
+            dimensions.push(dim);
+            Ok(())
+        })?;
+        let mut data = self.import_packed(scope, ty.clone())?;
+        data.set_array_dimensions(dimensions)?;
+        Ok(data)
     }
 
     pub(super) fn import_packed(
@@ -255,6 +283,7 @@ impl<'u> ModuleScope<'_, 'u> {
                     .ok_or_else(|| missing(target))?
                     .clone(),
             };
+            data.set_array_dimensions(decl.dimensions.clone())?;
             types.resolve_local_fields(&mut data)?;
             types.aliases.insert(decl.name.clone(), data);
         }
@@ -333,6 +362,11 @@ impl SvTypes {
             let Some(data) = self.aliases.get(target.written().as_str()) else {
                 return true;
             };
+            if !data.unpacked.is_empty() {
+                for item in &mut net.items {
+                    item.dimensions.extend_from_slice(&data.unpacked);
+                }
+            }
             if !data.inner.is_empty() {
                 for item in &net.items {
                     module
@@ -369,6 +403,53 @@ impl SvTypes {
             }
         });
         error_at.map_or(Ok(()), Err)
+    }
+}
+
+/// Validate each named dimension before materializing any element. Use the
+/// same limits in declarations and in type arguments closed in their caller.
+pub(super) fn array_bounds(
+    dim: &ArrayDimension,
+    count: &mut u64,
+    bound: impl Fn(&Expression) -> Result<i64, SemanticError>,
+) -> Result<(i64, i64), SemanticError> {
+    let end = bound(&dim.end)?;
+    let (left, right) = if dim.by_size {
+        ArrayDimension::size_bounds(end).ok_or_else(|| {
+            error(
+                "an unpacked typedef size must be a positive integer".into(),
+                dim.span,
+            )
+        })?
+    } else {
+        (bound(&dim.start)?, end)
+    };
+    *count = count.saturating_mul(left.abs_diff(right).saturating_add(1));
+    if *count > crate::semantic::max_array_elements().min(u32::MAX as usize) as u64 {
+        return Err(error(
+            "typedef exceeds the array element limit".into(),
+            dim.span,
+        ));
+    }
+    Ok((left, right))
+}
+
+impl SvPackedType {
+    pub(super) fn set_array_dimensions(
+        &mut self,
+        mut axes: Vec<ArrayDimension>,
+    ) -> Result<(), SemanticError> {
+        if let Some(first) = axes.first() {
+            if self.record.is_some() || self.aggregate.is_some() || self.enumeration.is_some() {
+                return Err(error(
+                    "an unpacked array typedef requires an integral vector or atom element".into(),
+                    first.span,
+                ));
+            }
+            axes.append(&mut self.unpacked);
+            self.unpacked = axes;
+        }
+        Ok(())
     }
 }
 
@@ -444,7 +525,11 @@ fn resolve_signature<'a>(
             return Ok(());
         };
         let data = lookup(&target)?;
-        if data.aggregate.is_some() || data.enumeration.is_some() || !data.inner.is_empty() {
+        if data.aggregate.is_some()
+            || data.enumeration.is_some()
+            || !data.inner.is_empty()
+            || !data.unpacked.is_empty()
+        {
             return Err(error(
                 "a routine typedef must denote a flat integral value".into(),
                 target.span,

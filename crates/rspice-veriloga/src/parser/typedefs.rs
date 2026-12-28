@@ -23,8 +23,14 @@ impl Parser<'_> {
             self.parse_packed_data_type()?
         };
         let name = self.expect_identifier("typedef name")?.into();
+        let dimensions = self.parse_unpacked_dimensions()?;
         let span = start.extend(self.expect(TokenKind::Semicolon)?.span);
-        Ok(SvTypedef { name, data, span })
+        Ok(SvTypedef {
+            name,
+            data,
+            dimensions,
+            span,
+        })
     }
 
     pub(super) fn parse_named_data_type(&mut self) -> Result<SvTypeSpec, ParseError> {
@@ -45,6 +51,7 @@ impl Parser<'_> {
                     self.parse_signedness()
                 };
                 return Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+                    unpacked: Vec::new(),
                     inner: Vec::new(),
                     record: None,
                     aggregate: None,
@@ -65,6 +72,7 @@ impl Parser<'_> {
         self.advance();
         let (signedness, range) = self.sv_integral_shape(integral, span)?;
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            unpacked: Vec::new(),
             inner: Vec::new(),
             record: None,
             aggregate: None,

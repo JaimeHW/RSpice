@@ -13,6 +13,7 @@ impl Parser<'_> {
         let span = start.extend(self.previous_span());
         let name: SmolStr = format!("$rspice enum {}", start.start).into();
         module.typedefs.push(SvTypedef {
+            dimensions: Vec::new(),
             name: name.clone(),
             data,
             span,
@@ -42,6 +43,7 @@ impl Parser<'_> {
         self.advance();
         let mut base = if self.check(TokenKind::LBrace) {
             Box::new(SvPackedType {
+                unpacked: Vec::new(),
                 inner: Vec::new(),
                 record: None,
                 aggregate: None,

@@ -329,6 +329,17 @@ impl Closing<'_> {
                 range.lsb = super::aggregates::number(right, range.lsb.span());
             }
         }
+        // Resolve array type arguments in the caller and distinguish
+        // equal element counts with different ranges in the cache.
+        let mut count = 1_u64;
+        for axis in &mut ty.unpacked {
+            let (left, right) =
+                super::typedefs::array_bounds(axis, &mut count, |expr| self.bound(expr))?;
+            write!(key, "a[{left}:{right}]").unwrap();
+            axis.by_size = false;
+            axis.start = super::aggregates::number(left, axis.start.span());
+            axis.end = super::aggregates::number(right, axis.end.span());
+        }
         if let Some(enumeration) = &ty.enumeration {
             let origin = enumeration.span;
             write!(key, "enum{origin:?}").unwrap();
@@ -469,6 +480,7 @@ pub(crate) fn instantiate(
                     })?,
             }
         };
+        ty.set_array_dimensions(decl.dimensions.clone())?;
         types.resolve_local_fields(&mut ty)?;
         types.aliases.insert(decl.name.clone(), ty);
     }

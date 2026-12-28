@@ -105,7 +105,10 @@ pub(super) fn named_cast(
         return None;
     };
     let layout = lowerer.constants.layouts.get(&id.name)?;
-    Some((layout.element, layout.named?))
+    layout
+        .dimensions
+        .is_empty()
+        .then_some((layout.element, layout.named?))
 }
 
 /// Constant evaluation has no signal storage. Only supply an object's type,

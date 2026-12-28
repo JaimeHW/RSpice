@@ -178,6 +178,8 @@ pub(in crate::semantic) fn constant_shape(module: &Module, parameter: &mut Param
         && let Some(types) = &module.sv_types
         && let Some(ty) = types.aliases.get(target.written().as_str())
         && ty.aggregate.is_none()
+        && ty.inner.is_empty()
+        && ty.unpacked.is_empty()
     {
         parameter_shape(parameter, ty);
     }
@@ -191,11 +193,33 @@ impl Shapes {
         ) {
             Some(crate::numeric_literal::NumericLiteralValue::Integer(n)) => Ok(n),
             _ => Err(error(
-                "expected a constant integer packed bound".into(),
+                "expected a constant integer array bound".into(),
                 expr.span(),
             )),
         }
     }
+    fn check_array(&self, ty: &SvPackedType) -> Result<(), SemanticError> {
+        let mut count = 1_u64;
+        for dim in &ty.unpacked {
+            super::typedefs::array_bounds(dim, &mut count, |expr| self.integer(expr))?;
+        }
+        if !ty.inner.is_empty() {
+            let mut width = 1_u32;
+            for range in ty.range.iter().chain(&ty.inner) {
+                width = width
+                    .checked_mul(self.bounds(range)?.width())
+                    .filter(|w| *w <= MAX_DIGITAL_VECTOR_WIDTH)
+                    .ok_or_else(|| {
+                        error(
+                            "packed typedef exceeds the vector width limit".into(),
+                            range.span,
+                        )
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
     fn bounds(&self, range: &VectorRange) -> Result<VectorBounds, SemanticError> {
         let msb = self.integer(&range.msb)?;
         let lsb = self.integer(&range.lsb)?;
@@ -250,7 +274,7 @@ impl Shapes {
                 };
                 // Both package imports and locally bound fields reach this
                 // layout. Never size a multidimensional field by its first axis.
-                if !field_type.inner.is_empty() {
+                if !field_type.inner.is_empty() || !field_type.unpacked.is_empty() {
                     return Err(error(
                         "a packed field requires a flat element type".into(),
                         field.span,
@@ -330,14 +354,22 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         .iter()
         .chain(&module.localparams)
         .any(|p| p.sv_type.is_some());
-    if !has_named_params
-        && !module.named_patterns
-        && !module.sv_types.as_ref().is_some_and(|t| {
-            t.aliases
-                .values()
-                .any(|a| a.aggregate.is_some() || a.record.is_some())
-        })
-    {
+    let mut needs_layout = has_named_params || module.named_patterns;
+    if let Some(types) = &module.sv_types {
+        let mut arrays = None;
+        for data in types.aliases.values() {
+            needs_layout |= data.aggregate.is_some() || data.record.is_some();
+            if !data.unpacked.is_empty() || !data.inner.is_empty() {
+                let shapes = arrays.get_or_insert_with(|| Shapes {
+                    constants: DigitalConstants::from_module(module),
+                    time: module.time_scale,
+                    remaining: MAX_FIELDS,
+                });
+                shapes.check_array(data)?;
+            }
+        }
+    }
+    if !needs_layout {
         return Ok(());
     }
     if module.generate_template.is_none() && !module.parameters.is_empty() {
@@ -373,7 +405,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         };
         let key: SmolStr = target.written().into();
         let ty = types.aliases.get(&key).ok_or_else(|| unresolved(&target))?;
-        if !ty.inner.is_empty() {
+        if !ty.inner.is_empty() || !ty.unpacked.is_empty() {
             return Err(error(
                 "a value parameter requires a flat element type".into(),
                 parameter.span,

@@ -58,6 +58,7 @@ impl Parser<'_> {
                 // The declaration prototype needs a shape. Binding rejects
                 // an omitted argument before this placeholder can execute.
                 SvTypeSpec::Integral(Box::new(SvPackedType {
+                    unpacked: Vec::new(),
                     inner: Vec::new(),
                     record: None,
                     integral: SvIntegralType::Logic,
@@ -80,7 +81,12 @@ impl Parser<'_> {
                     span,
                 });
             }
-            module.typedefs.push(SvTypedef { name, data, span });
+            module.typedefs.push(SvTypedef {
+                dimensions: Vec::new(),
+                name,
+                data,
+                span,
+            });
             if !self.check(TokenKind::Comma) {
                 break;
             }

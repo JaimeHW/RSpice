@@ -55,6 +55,7 @@ impl Parser<'_> {
         }
         let span = start.extend(self.previous_span());
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            unpacked: Vec::new(),
             inner: Vec::new(),
             record: None,
             aggregate: Some(std::sync::Arc::new(SvAggregate {

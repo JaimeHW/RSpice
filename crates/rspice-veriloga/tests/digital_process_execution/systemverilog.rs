@@ -445,6 +445,23 @@ fn unpacked_slice_queries_keep_directions_without_reading_the_base_or_elements()
 }
 
 #[test]
+fn fixed_array_typedefs_size_each_element_and_keep_value_copies_independent() {
+    let mut h = fixture(
+        "typedef bit [3:0] row[1:0]; typedef row matrix[2];
+         matrix src, dst;
+         logic [$bits(matrix)-1:0] q;
+         initial begin
+            src[0][1]=4'b1xz1; src[0][0]=2;
+            src[1][1]=3; src[1][0]=4;
+            dst=src; src[1][1]=0;
+            q={dst[0][1],dst[0][0],dst[1][1],dst[1][0]};
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("q"), "1001001000110100");
+}
+
+#[test]
 fn bits_can_size_objects_and_control_generate_loops() {
     let mut h = fixture(
         "localparam W=7; logic [W-1:0] bus; logic [W-1:0] mem [3];

@@ -32,6 +32,12 @@ impl<'u> Definition<'u> {
         scope: Option<Scope<'u>>,
         resolver: Option<NettypeResolver>,
     ) -> Result<Self, SemanticError> {
+        if !data.unpacked.is_empty() {
+            return Err(nettype_error(
+                "an unpacked array nettype is not supported".into(),
+                nettype.span,
+            ));
+        }
         if !data.inner.is_empty() {
             return Err(nettype_error(
                 "a multidimensional packed nettype is not supported".into(),

@@ -227,6 +227,8 @@ pub(crate) struct SvTypeParameter {
 /// an object of that type is a net, port or variable (IEEE 1800-2017 6.18).
 #[derive(Debug, Clone)]
 pub struct SvTypedef {
+    /// Post-name dimensions precede any dimensions inherited from an alias.
+    pub dimensions: Vec<ArrayDimension>,
     pub name: SmolStr,
     pub data: SvTypeSpec,
     pub span: Span,
@@ -240,6 +242,8 @@ pub enum SvTypeSpec {
 
 #[derive(Debug, Clone)]
 pub struct SvPackedType {
+    /// Fixed array axes surrounding this element after resolving a typedef.
+    pub unpacked: Vec<ArrayDimension>,
     /// Packed axes following the outer range, in declaration order.
     pub inner: Vec<VectorRange>,
     /// An unpacked record uses a single atomic backing word. Its field

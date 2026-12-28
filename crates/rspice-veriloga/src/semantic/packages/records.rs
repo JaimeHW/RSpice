@@ -454,7 +454,11 @@ pub(super) fn bind_routine<'a>(
                 .insert(target.written().into(), layout.clone());
         }
         let decl = &mut function.digital_variables[index];
-        if data.aggregate.is_some() || data.enumeration.is_some() || !data.inner.is_empty() {
+        if data.aggregate.is_some()
+            || data.enumeration.is_some()
+            || !data.inner.is_empty()
+            || !data.unpacked.is_empty()
+        {
             return Err(error(
                 "expected a fixed record or flat integral local type".into(),
                 target.span,

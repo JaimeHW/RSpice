@@ -52,6 +52,89 @@ fn unpacked_sizes_preserve_declared_order_and_packed_width() {
 }
 
 #[test]
+fn array_typedefs_bind_sizes_in_the_declaring_package_and_keep_outer_axes_first() {
+    let ir = compile(
+        "package lane; parameter int N=3; typedef logic [4:0] entry[N]; endpackage
+         package bank; parameter int N=2; typedef lane::entry table_t [N-1:0]; endpackage
+         module m;
+            parameter int N=7;
+            typedef bank::table_t page_t [4:3];
+            page_t pages[2];
+            logic [$bits(page_t)-1:0] flat;
+         endmodule",
+    )
+    .unwrap();
+    let a = ir
+        .digital
+        .arrays
+        .iter()
+        .find(|a| a.name == "pages")
+        .unwrap();
+    assert_eq!(a.dimensions, [(0, 1), (4, 3), (1, 0), (0, 2)]);
+    assert_eq!(a.storage.len, 24);
+    assert_eq!(
+        ir.digital
+            .signals
+            .iter()
+            .find(|s| s.name == "flat")
+            .unwrap()
+            .width,
+        60
+    );
+}
+
+#[test]
+fn unpacked_type_arguments_keep_size_and_direction_in_the_specialization_key() {
+    let ir = compile(
+        "module leaf #(type T=bit, type U=T)(); U data; endmodule
+         module m;
+            typedef bit [3:0] forward_t[2];
+            typedef bit [3:0] reverse_t[1:0];
+            leaf #(forward_t) a();
+            leaf #(reverse_t) b();
+         endmodule",
+    )
+    .unwrap();
+    let array = |name: &str| ir.digital.arrays.iter().find(|a| a.name == name).unwrap();
+    assert_eq!(array("a.data").bounds, (0, 1));
+    assert_eq!(array("b.data").bounds, (1, 0));
+}
+
+#[test]
+fn invalid_typedefs_and_uses_do_not_silently_reduce_to_one_element() {
+    for (src, expected) in [
+        ("module m; typedef bit a[0]; endmodule", "positive integer"),
+        (
+            "package p; typedef bit a[-1]; endpackage module m;endmodule",
+            "positive integer",
+        ),
+        (
+            "module m; int n; typedef bit a[n]; endmodule",
+            "constant integer",
+        ),
+        (
+            "module m; typedef bit a[999999:0][999999:0]; endmodule",
+            "array element limit",
+        ),
+        (
+            "module m; typedef bit a[2]; typedef struct packed {a x;} t; endmodule",
+            "flat element",
+        ),
+        (
+            "module m; typedef bit a[2]; initial $display(a'(3)); endmodule",
+            "Casts to unpacked array types",
+        ),
+        (
+            "module m; typedef bit a[2]; nettype a bus; endmodule",
+            "array nettype",
+        ),
+    ] {
+        let e = compile(src).unwrap_err().to_string();
+        assert!(e.contains(expected), "{src}: {e}");
+    }
+}
+
+#[test]
 fn each_instance_resolves_its_own_unpacked_size() {
     let ir = compile(
         "module leaf #(parameter DEPTH=4, localparam LAST=DEPTH-1) ();
