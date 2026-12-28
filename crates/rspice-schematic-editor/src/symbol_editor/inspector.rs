@@ -93,8 +93,8 @@ pub struct SymbolInspectorRequest {
     /// Each undo step the panel took, with the name Undo gives it.
     pub undo_before: Vec<(SymbolDocument, String)>,
     pub changed: bool,
-    /// Why an edit typed or picked this frame was not taken, for the status
-    /// line.
+    /// Why an edit made this frame was not taken, for a notice. What a field
+    /// refuses as it is typed is said under the field.
     pub refusal: Option<String>,
 }
 
@@ -697,7 +697,6 @@ fn pin_identity_rows(
     }
 
     let id = ui.id().with(("symbol-text", ("pin-name", order)));
-    let typed = ui.data_mut(|data| data.get_temp::<String>(id));
     if let Some(new_name) = text_row(
         ui,
         edit,
@@ -716,14 +715,8 @@ fn pin_identity_rows(
         document.pins[order].name = new_name.clone();
         edit.select_pin(new_name);
         changed = true;
-    } else if let Some(typed) = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .filter(|now| Some(now) != typed.as_ref())
-    {
-        // A name the row refuses says why on the status line as it is typed.
-        edit.refusal = pin_name_problem(&before, order, typed.trim()).map(str::to_owned);
     }
-    // And under the row, for as long as the field holds it.
+    // A name the row refuses says why under it for as long as it holds it.
     let refused = ui
         .data(|data| data.get_temp::<String>(id))
         .and_then(|now| pin_name_problem(&before, order, now.trim()));
@@ -821,8 +814,8 @@ fn pin_problem_rows(
 /// A position or length on a pin row, in millimetres: the value every
 /// selected pin holds, or an empty field reading "Mixed" while they differ.
 /// Typed text the pins can take is answered as the value to set; text they
-/// cannot take is marked, and the reason `refusal` gives is put on the
-/// status line and under the row while the field holds it.
+/// cannot take is marked, and the reason `refusal` gives stands under the
+/// row while the field holds it.
 fn pin_number_row(
     ui: &mut Ui,
     edit: &mut InspectorEdit,
@@ -850,13 +843,8 @@ fn pin_number_row(
     let mut accepted = None;
     if response.changed() {
         ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
-        if let Some(number) = units_from_mm(&buffer) {
-            match refusal(number) {
-                Some(reason) => edit.refusal = Some(reason),
-                None if Some(number) != value => accepted = Some(number),
-                None => {}
-            }
-        }
+        accepted = units_from_mm(&buffer)
+            .filter(|number| Some(*number) != value && refusal(*number).is_none());
     }
     if response.lost_focus() {
         // The row shows the pins' value again the moment the field is not
@@ -1473,14 +1461,10 @@ fn symbol_section(
     if response.changed() {
         ui.data_mut(|data| data.insert_temp(id, buffer.clone()));
         let typed = buffer.trim().to_ascii_uppercase();
-        match reference_prefix_refusal(&typed) {
-            Some(reason) => edit.refusal = Some(reason.to_owned()),
-            None if typed != metadata.reference_prefix => {
-                edit.record_named_once(&before, "Set reference prefix".to_owned());
-                metadata.reference_prefix = typed;
-                changed = true;
-            }
-            None => {}
+        if reference_prefix_refusal(&typed).is_none() && typed != metadata.reference_prefix {
+            edit.record_named_once(&before, "Set reference prefix".to_owned());
+            metadata.reference_prefix = typed;
+            changed = true;
         }
     }
     if response.lost_focus() {
