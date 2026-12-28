@@ -352,6 +352,16 @@ impl NoiseHistory {
         }
     }
 
+    /// The noise realization owns independent sample histories. Keep their
+    /// landing resolution in step with the device as the solver clock advances.
+    pub fn set_analog_step_floor(&mut self, floor: f64) {
+        for stage in &mut self.stages {
+            if let Transfer::Zi(_, filter) = &mut stage.transfer {
+                filter.set_analog_step_floor(floor);
+            }
+        }
+    }
+
     /// Newly active processes have no input history before their activation.
     pub fn start_at(&mut self, time: f64) -> Result<(), VmError> {
         for stage in &mut self.stages {

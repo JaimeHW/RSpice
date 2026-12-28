@@ -3967,6 +3967,10 @@ impl MixedSignalHost {
         } else {
             0.0
         };
+        if self.analog.has_sampled_filters() {
+            let floor = self.analog_step_floor;
+            self.analog_device_mut().set_analog_step_floor(floor);
+        }
     }
 
     /// The published copy of the circuit's one floor this module measures a

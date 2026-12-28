@@ -7581,6 +7581,21 @@ fn discrete_edge_run(name: &str, body: &str, netlist: &str, tstop: f64) -> Trans
     )
 }
 
+#[test]
+fn mixed_sample_inside_the_stop_time_floor_takes_the_settled_digital_input() {
+    let stop = 11.0e-9 + 5.0e-21;
+    let result = discrete_edge_run(
+        "edge_sample_floor",
+        "v = zi_nd(d, '{1}, '{1}, 1e-9, 0.0); V(out) <+ v;",
+        "rout out 0 1k",
+        stop,
+    );
+    let out = waveform(&result, "out");
+    assert_eq!(at_discrete_edge(&result, &out), 0.);
+    assert_eq!(result.time.last(), Some(&stop));
+    assert!((out.last().unwrap() - 1.).abs() < 1e-12);
+}
+
 /// A timer newly enabled by a digital edge can be due before the step
 /// that completes that edge. Its clock is an analog instant, even between ticks.
 #[test]

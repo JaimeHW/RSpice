@@ -617,8 +617,14 @@ impl super::CircuitData {
         #[cfg(feature = "veriloga")]
         {
             let floor = self.scheduler.analog_step_floor();
+            for device in self.veriloga_devices.iter_waiting_mut() {
+                device.set_analog_step_floor(floor);
+            }
             for host in &mut self.mixed_signal_hosts {
                 host.set_analog_step_floor(floor);
+            }
+            if let Some(noise) = self.transient_device_noise_mut() {
+                noise.set_analog_step_floor(floor);
             }
         }
     }

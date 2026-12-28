@@ -965,6 +965,15 @@ endmodule
                 previous = sample;
             }
         }
+
+        // The last point shares the second sample's instant. The ramp
+        // starts there, so the output still holds the first input.
+        let stop = 2.875e-9 + 5e-21;
+        let result = run(&deck, stop, NT);
+        assert_eq!(result.time.last(), Some(&stop));
+        let first = held_samples(&result, "p", NT)[&1];
+        let q = result.try_voltage_waveform_named("q").unwrap();
+        assert!((q.last().unwrap() - first).abs() < 1e-12);
     }
 
     #[test]

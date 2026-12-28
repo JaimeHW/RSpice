@@ -582,6 +582,15 @@ impl TransientDeviceNoise {
     }
 
     #[cfg(feature = "veriloga")]
+    pub(crate) fn set_analog_step_floor(&mut self, floor: Value) {
+        for source in &mut self.sources {
+            if let Some(NoiseShaping::History(history)) = &mut source.shaping {
+                history.set_analog_step_floor(floor);
+            }
+        }
+    }
+
+    #[cfg(feature = "veriloga")]
     pub(crate) fn history_clocks(
         &self,
         from: usize,

@@ -6319,6 +6319,13 @@ impl VerilogADevice {
         !self.context.zi_filters.is_empty()
     }
 
+    /// Publish the solver's minimum step to the sampled filters.
+    pub fn set_analog_step_floor(&mut self, floor: f64) {
+        for filter in &mut self.context.zi_filters {
+            filter.set_analog_step_floor(floor);
+        }
+    }
+
     /// Configure a disposable copy to measure its noise at an operating point,
     /// where every operator with history has settled.
     /// Time zero may still have speculative samples when the engine measures

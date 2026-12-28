@@ -925,6 +925,8 @@ endmodule
 
 /// A `zi_nd` filter's last sample is delivered at the stop time it rounds onto.
 ///
+/// The first case separates the stop and sample by more than eight ulps
+/// but less than the minimum timestep. The other cases exercise rounding.
 /// The twentieth sample of a 1 µs filter, `20 * 1e-6`, is one ulp below the
 /// `2e-5` stop time, and under a `3e-5` stop time the thirtieth sample and the
 /// input's PWL corner at `30u` are both one ulp below it. The run must take
@@ -934,7 +936,7 @@ endmodule
 /// `y[k] = x[k] + y[k-1] / 2` on the ramp `x[k] = 0.1 k` gives
 /// `y[k] = 0.1 (2k - 2 + 2^(1-k))`.
 #[test]
-fn veriloga_zi_sample_one_ulp_before_the_stop_time_is_delivered_there() {
+fn veriloga_zi_sample_within_the_step_floor_of_the_stop_time_is_delivered_there() {
     let model = write_model(
         "zi_stop_sample",
         r#"
@@ -961,9 +963,13 @@ endmodule
     .expect("parse");
     let period = 1.0e-6;
     let closed_form = |k: i32| 0.1 * (2.0 * f64::from(k) - 2.0 + 2.0_f64.powi(1 - k));
-    for (samples, stop) in [(20, 2.0e-5), (30, 3.0e-5)] {
+    for (samples, stop) in [(1, period + 5.0e-21), (20, 2.0e-5), (30, 3.0e-5)] {
         let last_sample = f64::from(samples) * period;
-        assert_eq!(last_sample.next_up(), stop, "the case under test");
+        if samples == 1 {
+            assert!(stop - last_sample > 8. * (last_sample.next_up() - last_sample));
+        } else {
+            assert_eq!(last_sample.next_up(), stop, "the case under test");
+        }
         for max_timestep in [f64::INFINITY, 1.0e-6, 0.3e-6] {
             let result = Engine::new(SimulationConfig {
                 max_timestep,
@@ -979,7 +985,7 @@ endmodule
             let out = node_series(&result.node_names, &result.voltages, "out");
             for (time, value) in result.time.iter().zip(out) {
                 // The sample a point holds: the last instant at or before it,
-                // the stop time holding the sample one ulp below it.
+                // the stop time holding its coincident sample.
                 let k = ((time / period) * (1.0 + 1.0e-12)).floor() as i32;
                 assert!(
                     (value - closed_form(k)).abs() <= 1.0e-9,
