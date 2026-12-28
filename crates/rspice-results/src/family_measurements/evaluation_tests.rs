@@ -333,7 +333,7 @@ fn a_monte_carlo_trial_is_measured_from_its_retained_measurements() {
         });
     let members = family_members(&analysis, std::iter::empty::<&AnalysisResult>())
         .expect("a trial population");
-    assert_eq!(members[1].label, "Trial 1 \u{b7} seed 101");
+    assert_eq!(members[1].label, "Trial 2 \u{b7} seed 101");
     let measured = evaluate_members(&parse("TDELAY * 1e9"), &members);
     assert!(measured.members[2].value.is_err());
     let statistics = measured.statistics().unwrap();

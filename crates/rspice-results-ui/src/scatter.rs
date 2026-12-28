@@ -8,6 +8,7 @@
 //! [`rspice_results::population`].
 
 use egui::Ui;
+use rspice_results::family_measurements::trial_number;
 use rspice_results::result_presentation::ResultIdentity;
 
 use rspice_ui_kit::panels::section_header;
@@ -812,10 +813,10 @@ fn paint_hover_card(
         Some(TrialStatus::NotEvaluated) => "no applicable requirement",
         _ => "pass",
     };
-    let title = plan
-        .trials
-        .get(row)
-        .map_or_else(|| format!("Trial {row}"), |trial| trial.label.clone());
+    let title = plan.trials.get(row).map_or_else(
+        || format!("Trial {}", trial_number(row)),
+        |trial| trial.label.clone(),
+    );
     let color = Tokens::get(ui.ctx()).color.traces[0];
     crate::presentation::point_card(
         ui,
@@ -948,7 +949,10 @@ fn brushed_table(
     let rows: Vec<BrushedRow> = brushed
         .iter()
         .map(|&(row, x, y)| {
-            let trial = plan.trials.get(row).map_or(row, |trial| trial.index);
+            let trial = plan
+                .trials
+                .get(row)
+                .map_or(trial_number(row), |trial| trial.number);
             let (status, tone) = match plan.status.get(row) {
                 Some(TrialStatus::Failing) => ("fail", Tone::Error),
                 Some(TrialStatus::Unmeasured) => ("no result", Tone::Caution),

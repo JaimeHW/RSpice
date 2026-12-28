@@ -433,7 +433,8 @@ impl AnalysisResultTransientState {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "member", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnalysisResultFamilyMember {
-    /// Trial `index` of the deck's `.MC` study, in the card's own numbering.
+    /// The trial of the deck's `.MC` study at `index`, which counts from 0 as
+    /// the card's `START` does.
     MonteCarloTrial { index: usize },
     /// Point `index` of the `.STEP` sweep, in sweep order from 0, with the
     /// value each swept axis takes there.
@@ -521,7 +522,8 @@ impl AnalysisResultFamilyMember {
         )
     }
 
-    /// The member spelled the way a legend names it: `trial 3`, or the swept
+    /// The member spelled the way a legend names it: `trial 3`, the third
+    /// trial of the study ([`crate::family_measurements::trial_number`]), or the swept
     /// values as the netlist states them, `r=2k, c=10p`, as LTspice's `.step`
     /// legend and ADS's subtrace labels name a point. A point whose values
     /// no one stated is numbered from 1, `point 1`, as a results table
@@ -529,7 +531,9 @@ impl AnalysisResultFamilyMember {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::MonteCarloTrial { index } => format!("trial {index}"),
+            Self::MonteCarloTrial { index } => {
+                format!("trial {}", crate::family_measurements::trial_number(*index))
+            }
             Self::StepPoint { index, coordinate } if coordinate.is_empty() => {
                 format!("point {}", index + 1)
             }

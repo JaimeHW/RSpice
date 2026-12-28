@@ -362,13 +362,12 @@ impl Sheet {
             .and_then(|point| self.points.get(point))
             .map(|point| point.label.clone());
         match &worst.member {
-            Some(
-                FamilyMemberId::MonteCarloTrial { index, .. }
-                | FamilyMemberId::MonteCarloSequenceTrial { index, .. },
-            ) => Some(match point.filter(|_| self.points.len() > 1) {
-                Some(point) => format!("trial {index} \u{b7} {point}"),
-                None => format!("trial {index}"),
-            }),
+            Some(member) if let Some(number) = member.trial_number() => {
+                Some(match point.filter(|_| self.points.len() > 1) {
+                    Some(point) => format!("trial {number} \u{b7} {point}"),
+                    None => format!("trial {number}"),
+                })
+            }
             _ => point,
         }
     }

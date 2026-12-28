@@ -18,6 +18,7 @@ use rspice_core::io::{
     Hdf5Values,
 };
 use rspice_results::analysis_type::AnalysisType;
+use rspice_results::family_measurements::trial_number;
 use rspice_results::provenance::AnalysisResultFamilyMember;
 use rspice_results::waveform::{RetainedWaveform, WaveformValues};
 
@@ -310,7 +311,7 @@ fn plan<'a, W: AsRef<RetainedWaveform>>(
                     }
                 }
                 Some(AnalysisResultFamilyMember::MonteCarloTrial { index }) => {
-                    group.set_attr("trial", Hdf5Attribute::Integer(*index as i64));
+                    group.set_attr("trial", Hdf5Attribute::Integer(trial_number(*index) as i64));
                 }
                 None => {}
             }

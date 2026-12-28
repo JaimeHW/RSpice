@@ -86,7 +86,12 @@ impl FamilyMember {
     /// What a result of this member is called, `trial 3` or `point 0`.
     pub fn label(self) -> String {
         match self {
-            Self::MonteCarloTrial { index, .. } => format!("trial {index}"),
+            Self::MonteCarloTrial { index, .. } => {
+                format!(
+                    "trial {}",
+                    rspice_results::family_measurements::trial_number(index)
+                )
+            }
             Self::StepPoint { index } => format!("point {index}"),
         }
     }

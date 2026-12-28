@@ -12,6 +12,7 @@
 //! waveforms, a `.DC` its whole sweep, an `.AC` or `.NOISE` its whole
 //! frequency response.
 
+use rspice_results::family_measurements::trial_number;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -81,6 +82,7 @@ impl EngineBridge {
         spreads: SettledSpreads,
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
+        let number = trial_number(index);
         let card = netlist
             .analyses
             .iter()
@@ -90,15 +92,15 @@ impl EngineBridge {
             })
             .ok_or_else(|| {
                 SimulationError::InvalidConfig(format!(
-                    "trial {index} names the deck's .MC study, and the deck has no .MC card"
+                    "trial {number} names the deck's .MC study, and the deck has no .MC card"
                 ))
             })?;
         let first = card.first_trial;
         let end = first.saturating_add(card.runs);
         if !(first..end).contains(&index) {
             return Err(SimulationError::InvalidConfig(format!(
-                "trial {index} is outside the deck's .MC study, whose trials are {first} to {}",
-                end.saturating_sub(1)
+                "trial {number} is outside the deck's .MC study, whose trials are {} to {end}",
+                trial_number(first)
             )));
         }
         // The study's first trial settles for itself what they all vary, and
@@ -126,7 +128,7 @@ impl EngineBridge {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(result);
                 if failed {
                     Err(rspice_core::SimulationError::Circuit(format!(
-                        "Monte Carlo trial {index} failed"
+                        "Monte Carlo trial {number} failed"
                     )))
                 } else {
                     Ok(vec![0.0])
@@ -143,7 +145,7 @@ impl EngineBridge {
             (Some(result), _) => result,
             (None, Err(error)) => Err(self.translate_error(error)),
             (None, Ok(_)) => Err(SimulationError::InvalidConfig(format!(
-                "Monte Carlo trial {index} was never solved"
+                "Monte Carlo trial {number} was never solved"
             ))),
         }
     }

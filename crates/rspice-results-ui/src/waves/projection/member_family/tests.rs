@@ -25,7 +25,7 @@ fn trial(id: u64, index: usize, time: Vec<f64>, out: Vec<f64>) -> AnalysisResult
     AnalysisResult::new(
         id,
         AnalysisType::Transient,
-        format!("Transient · trial {index}"),
+        format!("Transient · trial {}", index + 1),
         0.0,
     )
     .with_waveforms(vec![RetainedTrace::new("V(out)", time, out, "")])
@@ -86,7 +86,7 @@ fn a_monte_carlo_transient_draws_its_trials_as_one_family_on_one_strip() {
         .collect();
     assert_eq!(
         names,
-        ["V(out) · trial 0", "V(out) · trial 1", "V(out) · trial 2"]
+        ["V(out) · trial 1", "V(out) · trial 2", "V(out) · trial 3"]
     );
     for (ordinal, (trace, analysis)) in strip.traces.iter().zip([1, 0, 2]).enumerate() {
         assert_eq!(trace.family_group_ordinal, Some(ordinal));

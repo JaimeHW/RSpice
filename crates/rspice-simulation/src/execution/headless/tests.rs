@@ -950,7 +950,7 @@ fn a_member_outside_its_study_or_sweep_is_refused_by_name() {
                 redraws_functions: false,
                 varies_parameters: true,
             },
-            "trial 2 is outside the deck's .MC study, whose trials are 0 to 1",
+            "trial 3 is outside the deck's .MC study, whose trials are 1 to 2",
         ),
         (
             ".step param r list 1k 2k",

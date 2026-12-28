@@ -48,8 +48,8 @@ pub enum FamilyMemberId {
     /// `index` counts trials as the analysis requested them, not as it retained
     /// them: a trial that failed to converge is dropped from the distribution,
     /// so the retained members of a 500-trial analysis are not 0..500 and must
-    /// never be renumbered into that range. A verdict that names trial 47 has
-    /// to mean the trial the driver called 47.
+    /// never be renumbered into that range. A reader knows the trial by its
+    /// [`Self::trial_number`], which counts from 1.
     MonteCarloTrial { index: usize, seed: u64 },
     /// A trial drawn from the recorded run's parameter-sampling sequence.
     /// Reproduce it using this base seed, policy, deck and original index.
@@ -64,7 +64,26 @@ pub enum FamilyMemberId {
     Corner { index: usize, label: String },
 }
 
+/// The number of the Monte Carlo trial at `index`, which counts from 0: every
+/// page, print, file and message calls the first trial 1.
+#[must_use]
+pub const fn trial_number(index: usize) -> usize {
+    index.saturating_add(1)
+}
+
 impl FamilyMemberId {
+    /// The number a reader knows a Monte Carlo trial by; `None` for any other
+    /// member.
+    #[must_use]
+    pub const fn trial_number(&self) -> Option<usize> {
+        match self {
+            Self::MonteCarloTrial { index, .. } | Self::MonteCarloSequenceTrial { index, .. } => {
+                Some(trial_number(*index))
+            }
+            Self::SweepPoint { .. } | Self::Corner { .. } => None,
+        }
+    }
+
     /// Position in the family's own execution order.
     #[must_use]
     pub const fn index(&self) -> usize {
@@ -98,9 +117,11 @@ impl FamilyMemberId {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::MonteCarloTrial { index, seed } => format!("Trial {index} \u{00b7} seed {seed}"),
+            Self::MonteCarloTrial { index, seed } => {
+                format!("Trial {} \u{00b7} seed {seed}", trial_number(*index))
+            }
             Self::MonteCarloSequenceTrial { index, seed, .. } => {
-                format!("Trial {index} · stream seed {seed}")
+                format!("Trial {} \u{00b7} stream seed {seed}", trial_number(*index))
             }
             Self::SweepPoint { value, .. } => format!(
                 "Point {}",
@@ -210,9 +231,9 @@ mod tests {
 
     #[test]
     fn a_dropped_trial_keeps_the_number_the_driver_called_it() {
-        // Trials 1 and 3 failed to converge and were never retained. A survivor
-        // must keep the index the driver requested it under, or a verdict
-        // naming "trial 2" sends an operator to re-run a different circuit.
+        // Two of the first four trials failed to converge and were never
+        // retained. The fifth must keep its number, or a verdict naming
+        // "trial 3" sends an operator to re-run a different circuit.
         let member = FamilyMemberMeasurements::new(
             FamilyMemberId::MonteCarloTrial { index: 4, seed: 77 },
             vec![evidence("V(out)", Some(1.8), true)],
@@ -221,7 +242,7 @@ mod tests {
         assert_eq!(member.member.index(), 4);
         assert_eq!(
             member.member.label(),
-            "Trial 4 \u{00b7} seed 77",
+            "Trial 5 \u{00b7} seed 77",
             "a trial is only reproducible from its seed, so the label carries it"
         );
     }

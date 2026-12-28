@@ -25,7 +25,6 @@ use rspice_results::verification::{
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line};
 use super::verdict::{Verdict, VerdictCell};
 use super::*;
-use crate::state::FamilyMemberId;
 use crate::ui::widgets::table::{
     Cell, Column, ContextRequest, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
 };
@@ -906,15 +905,10 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
             let trial = analysis.trial().map(|trial| trial.member()).or_else(|| {
                 let family = analysis.family_metadata.as_ref()?;
                 let member = &family.member_measurements().get(evidence.sample?)?.member;
-                matches!(
-                    member,
-                    FamilyMemberId::MonteCarloTrial { .. }
-                        | FamilyMemberId::MonteCarloSequenceTrial { .. }
-                )
-                .then(|| member.clone())
+                Some(member.clone())
             });
-            if let Some(trial) = trial {
-                rows.push(("Trial".to_owned(), (trial.index() + 1).to_string()));
+            if let Some(number) = trial.and_then(|member| member.trial_number()) {
+                rows.push(("Trial".to_owned(), number.to_string()));
             }
         }
         sections.push(FactSection {

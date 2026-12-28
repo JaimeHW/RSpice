@@ -10,6 +10,7 @@ use std::io::Write;
 
 use crate::table::sanitize_column_label;
 use rspice_results::analysis_result::AnalysisResult;
+use rspice_results::family_measurements::trial_number;
 use rspice_results::provenance::AnalysisResultFamilyMember;
 use rspice_results::waveform::{BLOCK_SAMPLES, RetainedWaveform, WaveformValues};
 use rspice_vocabulary::product::DatasetId;
@@ -162,7 +163,7 @@ fn parameter_cells<W: AsRef<RetainedWaveform>>(
                 .find(|axis| &axis.name == name)
                 .map_or_else(String::new, |axis| axis.value.to_string()),
             Some(AnalysisResultFamilyMember::MonteCarloTrial { index }) if name == "trial" => {
-                index.to_string()
+                trial_number(*index).to_string()
             }
             _ => String::new(),
         })

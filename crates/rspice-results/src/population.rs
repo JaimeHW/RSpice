@@ -1,7 +1,7 @@
 //! Retained statistical population projection, exact requirement margins and descriptive statistics.
 
 use crate::analysis_result::AnalysisResult;
-use crate::family_measurements::FamilyMemberId;
+use crate::family_measurements::{FamilyMemberId, trial_number};
 use crate::family_metadata::AnalysisResultFamilyMetadata;
 #[cfg(test)]
 use crate::specification::SpecPointScope;
@@ -177,8 +177,9 @@ pub enum TrialStatus {
 /// One trial, named the way a verdict has to name it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrialIdentity {
-    /// The index the driver requested this trial under.
-    pub index: usize,
+    /// The number every page knows the trial by, from 1 in the order the
+    /// driver requested them.
+    pub number: usize,
     /// The seed that reproduces it, when the family retained one.
     pub seed: Option<u64>,
     pub label: String,
@@ -305,10 +306,11 @@ pub fn build<W: AsRef<RetainedWaveform>>(
         let count = sample_count.unwrap_or(0);
         (
             (0..count)
-                .map(|index| TrialIdentity {
-                    index,
+                .map(trial_number)
+                .map(|number| TrialIdentity {
+                    number,
                     seed: None,
-                    label: format!("Trial {index}"),
+                    label: format!("Trial {number}"),
                 })
                 .collect::<Vec<_>>(),
             count,
@@ -319,7 +321,7 @@ pub fn build<W: AsRef<RetainedWaveform>>(
             member_measurements
                 .iter()
                 .map(|member| TrialIdentity {
-                    index: member.member.index(),
+                    number: trial_number(member.member.index()),
                     seed: match &member.member {
                         FamilyMemberId::MonteCarloTrial { seed, .. } => Some(*seed),
                         _ => None,
@@ -343,7 +345,7 @@ pub fn build<W: AsRef<RetainedWaveform>>(
             && trials
                 .iter()
                 .enumerate()
-                .all(|(row, trial)| trial.index == row))
+                .all(|(row, trial)| trial.number == trial_number(row)))
         || (!variables.is_empty()
             && variables.iter().all(|variable| {
                 member_measurements

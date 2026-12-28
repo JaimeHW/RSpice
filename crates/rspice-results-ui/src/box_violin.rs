@@ -19,6 +19,7 @@ use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented, select};
 use crate::presentation::well_hint;
 use crate::requirement_lines::{self, PlotWithRequirements, RequirementLine};
 use crate::strip::{self, LegendChip};
+use rspice_results::family_measurements::trial_number;
 use rspice_results::population::{
     self, BoxStatistics, ColumnKind, PopulationColumn, PopulationData, PopulationLimit,
     TrialStatus, Whiskers,
@@ -1171,7 +1172,7 @@ fn statistics_rows(
 const WORST_TRIAL: &str = "Worst trial";
 
 /// The trial furthest into the violating side and its value, named short
-/// (`Trial 0 · −1.280 σ`) so the row keeps one line in the pane.
+/// (`Trial 1 · −1.280 σ`) so the row keeps one line in the pane.
 fn worst_trial(
     column: &Column,
     plan: &PopulationData,
@@ -1180,9 +1181,9 @@ fn worst_trial(
     let (row, value) = worst_row(column)?;
     let name = match plan.trials.get(row) {
         // A seeded trial's full name carries its seed, which the hover holds.
-        Some(trial) if trial.seed.is_some() => format!("Trial {}", trial.index),
+        Some(trial) if trial.seed.is_some() => format!("Trial {}", trial.number),
         Some(trial) => trial.label.clone(),
-        None => format!("Trial {row}"),
+        None => format!("Trial {}", trial_number(row)),
     };
     Some(format!(
         "{name} \u{b7} {}",
@@ -1509,14 +1510,14 @@ mod tests {
             by_name("95 % CI (Wilson)")
         );
         assert!(
-            by_name("Worst trial").starts_with("Trial 0 \u{b7} "),
+            by_name("Worst trial").starts_with("Trial 1 \u{b7} "),
             "{}",
             by_name("Worst trial")
         );
         assert!(!by_name("Worst trial").contains("seed"));
         assert_eq!(
             worst_trial_reproduced(&columns[0], &plan).as_deref(),
-            Some("Trial 0 \u{b7} seed 29604")
+            Some("Trial 1 \u{b7} seed 29604")
         );
         assert!(by_name("Run").ends_with("seed 29604"), "{}", by_name("Run"));
         assert_eq!(by_name("Requirement"), "\u{2265} 39.5 dB");

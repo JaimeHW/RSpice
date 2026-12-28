@@ -331,9 +331,10 @@ pub fn member_parameters(
     members
         .iter()
         .map(|member| match member.member {
-            FamilyMember::MonteCarloTrial { index, .. } => drawn
-                .remove(&index)
-                .ok_or_else(|| format!("trial {index} drew no parameters")),
+            FamilyMember::MonteCarloTrial { index, .. } => drawn.remove(&index).ok_or_else(|| {
+                let number = rspice_results::family_measurements::trial_number(index);
+                format!("trial {number} drew no parameters")
+            }),
             FamilyMember::StepPoint { index } => {
                 let Some(materializer) = materializer.as_ref() else {
                     return Err(format!("point {index} has no .STEP plan"));
