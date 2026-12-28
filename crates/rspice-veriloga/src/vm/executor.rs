@@ -75,15 +75,17 @@ pub(crate) fn observe_zi_state(
     let filter = if filter.definition_is_frozen() {
         filter
     } else {
-        definition = layout.freeze_filter(operands).map_err(|error| {
-            VmError::classified(
-                error.is_iterate_dependent(),
-                format!(
-                    "zi filter {} observation definition failed: {error}",
-                    layout.filter_id
-                ),
-            )
-        })?;
+        definition = filter
+            .frozen_definition(layout, operands)
+            .map_err(|error| {
+                VmError::classified(
+                    error.is_iterate_dependent(),
+                    format!(
+                        "zi filter {} observation definition failed: {error}",
+                        layout.filter_id
+                    ),
+                )
+            })?;
         &definition
     };
     let output = filter
@@ -131,12 +133,14 @@ pub(crate) fn execute_zi_state(
         return observe_zi_state(filter, layout, operands, context.time, false);
     }
     if !filter.definition_is_frozen() {
-        *filter = layout.freeze_filter(operands).map_err(|error| {
-            VmError::classified(
-                error.is_iterate_dependent(),
-                format!("zi filter {filter_id} definition freeze failed: {error}"),
-            )
-        })?;
+        *filter = filter
+            .frozen_definition(layout, operands)
+            .map_err(|error| {
+                VmError::classified(
+                    error.is_iterate_dependent(),
+                    format!("zi filter {filter_id} definition freeze failed: {error}"),
+                )
+            })?;
     }
     let time = context.time;
     let transient = context.analysis_type == 2;
@@ -185,12 +189,14 @@ pub(crate) fn execute_zi_state_derivative(
         return observe_zi_state(filter, layout, operands, context.time, true);
     }
     if !filter.definition_is_frozen() {
-        *filter = layout.freeze_filter(operands).map_err(|error| {
-            VmError::classified(
-                error.is_iterate_dependent(),
-                format!("zi filter {filter_id} definition freeze failed: {error}"),
-            )
-        })?;
+        *filter = filter
+            .frozen_definition(layout, operands)
+            .map_err(|error| {
+                VmError::classified(
+                    error.is_iterate_dependent(),
+                    format!("zi filter {filter_id} definition freeze failed: {error}"),
+                )
+            })?;
     }
     if let Some(tape) = context.small_signal_tape.as_deref_mut()
         && !tape.capturing_readbacks()

@@ -40,6 +40,9 @@ impl GeneratedZi {
             verify_on_use: false,
         })
     }
+    pub fn set_analog_step_floor(&mut self, floor: f64) {
+        self.filter.set_analog_step_floor(floor);
+    }
     pub(crate) fn reset(&mut self) {
         self.filter.invalidate_definition();
         self.verify_on_use = false;
@@ -134,7 +137,7 @@ impl GeneratedZi {
         if self.filter.definition_frozen && !self.verify_on_use {
             return Ok(None);
         }
-        let filter = self.layout.freeze_filter(&definition())?;
+        let filter = self.filter.frozen_definition(self.layout, &definition())?;
         if self.verify_on_use {
             if !self.definition_matches(&filter) {
                 return Err(ZiFilterError::InvalidState(
@@ -258,6 +261,7 @@ impl GeneratedZi {
             r.expect(expected, "zi layout")?;
         }
         let mut site = Self::new(self.layout)?;
+        site.filter.step_floor = self.filter.step_floor;
         if !r.flag()? {
             return Ok(site);
         }

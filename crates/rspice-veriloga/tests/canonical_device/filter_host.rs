@@ -157,6 +157,16 @@ fn sampled_filters() {
     sampled!(znp);
     sampled!(zzp);
     sampled!(zzd);
+    // A resumed instance takes its clock resolution from the new host.
+    let mut resumed = znd::Instance::new(&[1, 2]);
+    resumed.set_analog_step_floor(0.25);
+    resumed.restore_persistent_state(&cp).unwrap();
+    let (y, g, ..) = sample!(resumed, 3., 1.125, 1.125, be(1.125), false);
+    check(y, 4.);
+    check(g, 1.);
+    resumed.validate_advance_state().unwrap();
+    resumed.apply_validated_advance_state();
+    assert_eq!(resumed.next_filter_event_time(1.125).unwrap(), Some(2.));
     let mut j = znd::Instance::new(&[1, 2]);
     for n in 0..cp.event_variables.len() {
         let mut corrupt = cp.clone();

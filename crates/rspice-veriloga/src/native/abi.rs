@@ -2357,7 +2357,7 @@ pub unsafe extern "C" fn rspice_zi_step_native(
         };
     }
     if !filters[filter_id].definition_is_frozen() {
-        match layout.freeze_filter(operands) {
+        match filters[filter_id].frozen_definition(layout, operands) {
             Ok(filter) => filters[filter_id] = filter,
             Err(error) => {
                 ctx.record_classified(
@@ -2476,7 +2476,7 @@ pub unsafe extern "C" fn rspice_zi_derivative_native(
         };
     }
     if !filters[filter_id].definition_is_frozen() {
-        match layout.freeze_filter(operands) {
+        match filters[filter_id].frozen_definition(layout, operands) {
             Ok(filter) => filters[filter_id] = filter,
             Err(error) => {
                 ctx.record_classified(

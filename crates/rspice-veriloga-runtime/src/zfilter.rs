@@ -152,6 +152,10 @@ pub struct ZiFilter {
     /// from an operator that was evaluated in an earlier Newton pass and then
     /// skipped by the final pass.
     transient_seen: bool,
+    /// Solver resolution is a property of the host, independent of the
+    /// accepted state and of the instance's coefficient definition.
+    #[cfg_attr(any(feature = "serde", test), serde(skip))]
+    step_floor: f64,
     /// Candidate produced by the latest complete device evaluation. In-flight
     /// Newton state is intentionally not checkpoint state.
     #[cfg_attr(any(feature = "serde", test), serde(skip))]
@@ -230,6 +234,7 @@ impl<'de> Deserialize<'de> for ZiFilter {
             accepted_time: wire.accepted_time,
             transient_active: wire.transient_active,
             transient_seen: wire.transient_seen,
+            step_floor: 0.0,
             candidate: None,
         };
         filter
@@ -270,6 +275,7 @@ impl ZiFilter {
             accepted_time: None,
             transient_active: false,
             transient_seen: false,
+            step_floor: 0.0,
             candidate: None,
         })
     }
@@ -505,8 +511,10 @@ impl ZiFilter {
     }
 
     pub fn restore_checkpoint(&mut self, checkpoint: &ZiCheckpoint) {
-        *self = Self::from_checkpoint(checkpoint.clone())
+        let mut restored = Self::from_checkpoint(checkpoint.clone())
             .expect("validated Zi checkpoint must remain constructible");
+        restored.step_floor = self.step_floor;
+        *self = restored;
     }
 
     fn from_checkpoint(checkpoint: ZiCheckpoint) -> Result<Self, ZiFilterError> {
@@ -526,9 +534,32 @@ impl ZiFilter {
             accepted_time: checkpoint.accepted_time,
             transient_active: checkpoint.transient_active,
             transient_seen: checkpoint.transient_seen,
+            step_floor: 0.0,
             candidate: None,
         };
         filter.validate_integrity()?;
+        Ok(filter)
+    }
+
+    /// Declare the solver's minimum step. Only a landing strictly less than
+    /// one such interval late may represent the same sample. Standalone
+    /// filters use only the floating-point rounding allowance by default.
+    pub fn set_analog_step_floor(&mut self, floor: f64) {
+        self.step_floor = if floor.is_finite() && floor > 0.0 {
+            floor
+        } else {
+            0.0
+        };
+    }
+
+    /// Resolve a site's operands without discarding the solver's clock.
+    pub fn frozen_definition(
+        &self,
+        layout: ZiRuntimeLayout,
+        operands: &[f64],
+    ) -> Result<Self, ZiFilterError> {
+        let mut filter = layout.freeze_filter(operands)?;
+        filter.step_floor = self.step_floor;
         Ok(filter)
     }
 
@@ -667,9 +698,7 @@ impl ZiFilter {
         self.reset_analysis();
         if time > self.first_transition {
             self.next_sample_index = ((time - self.first_transition) / self.period).floor() as u64;
-            if compare_sample_time(time, self.next_sample_time()?, self.period)
-                == SampleComparison::After
-            {
+            if self.compare_sample_time(time, self.next_sample_time()?) == SampleComparison::After {
                 self.next_sample_index =
                     self.next_sample_index.checked_add(1).ok_or_else(|| {
                         ZiFilterError::InvalidEvaluation("noise sample index exhausted".into())
@@ -886,7 +915,7 @@ impl ZiFilter {
             )));
         }
         let due = self.next_sample_time()?;
-        let sample_target = match compare_sample_time(time, due, self.period) {
+        let sample_target = match self.compare_sample_time(time, due) {
             SampleComparison::Before => due,
             SampleComparison::At => self.sample_time_after_next()?,
             SampleComparison::After => return Err(self.missed_sample_error(time, due)),
@@ -1025,9 +1054,30 @@ impl ZiFilter {
         Ok(())
     }
 
+    #[inline]
+    fn compare_sample_time(&self, time: f64, due: f64) -> SampleComparison {
+        // An earlier point can still carry the previous digital input.
+        if time < due {
+            return SampleComparison::Before;
+        }
+        if time == due {
+            return SampleComparison::At;
+        }
+        // The solver lands coincident breakpoints on the later one. Even
+        // there a single input cannot supply two ticks of this clock.
+        let late = time - due;
+        if (late < self.step_floor || late <= time_tolerance(time, due, self.period))
+            && self.sample_time_after_next().is_ok_and(|next| time < next)
+        {
+            SampleComparison::At
+        } else {
+            SampleComparison::After
+        }
+    }
+
     fn classify_time(&self, time: f64) -> Result<SamplePosition, ZiFilterError> {
         let due = self.next_sample_time()?;
-        match compare_sample_time(time, due, self.period) {
+        match self.compare_sample_time(time, due) {
             SampleComparison::Before => Ok(SamplePosition::Before),
             SampleComparison::At => Ok(SamplePosition::At),
             SampleComparison::After => Err(self.missed_sample_error(time, due)),
@@ -1152,18 +1202,6 @@ enum SampleComparison {
     Before,
     At,
     After,
-}
-
-fn compare_sample_time(time: f64, due: f64, period: f64) -> SampleComparison {
-    // An earlier solver point can carry the *previous* digital value.
-    // Allow rounding on landing, but never consume a future sample.
-    if time < due {
-        SampleComparison::Before
-    } else if time == due || time - due <= time_tolerance(time, due, period) {
-        SampleComparison::At
-    } else {
-        SampleComparison::After
-    }
 }
 
 fn time_tolerance(time: f64, due: f64, period: f64) -> f64 {
@@ -1869,6 +1907,38 @@ mod tests {
         assert_eq!(filter.eval_derivative(1., 1., true, 0.).unwrap(), 1.);
         filter.commit(1.).unwrap();
         assert_eq!(filter.eval(7., 2f64.next_up(), true).unwrap(), 7.);
+    }
+
+    #[test]
+    fn only_one_tick_can_land_inside_the_declared_solver_floor() {
+        let mut filter = ZiFilter::new_with_timing(vec![1.], vec![1.], 1., 1.).unwrap();
+        let late = 1.125;
+        for floor in [0., -1., f64::NAN, f64::INFINITY, late - 1.] {
+            filter.set_analog_step_floor(floor);
+            assert!(filter.eval(3., late, true).is_err());
+            assert!(filter.next_event_time(late).is_err());
+        }
+        filter.set_analog_step_floor(0.25);
+        assert_eq!(filter.eval(9., 0.999, true).unwrap(), 0.);
+        assert_eq!(filter.next_event_time(0.999).unwrap(), 1.);
+        filter.commit(0.999).unwrap();
+        let before = filter.checkpoint();
+        assert_eq!(filter.eval(3., late, true).unwrap(), 3.);
+        assert_eq!(filter.eval_derivative(1., late, true, 0.).unwrap(), 1.);
+        assert_eq!(filter.noise_output(4., late, 0.).unwrap(), 4.);
+        assert_eq!(filter.next_event_time(late).unwrap(), 2.);
+        filter.commit(late).unwrap();
+        assert_eq!(filter.next_event_time(late).unwrap(), 2.);
+        assert_eq!(filter.eval(8., 1.5, true).unwrap(), 3.);
+
+        filter.set_analog_step_floor(3.);
+        filter.restore_checkpoint(&before);
+        assert!(filter.eval(3., 2., true).is_err());
+        assert!(filter.eval(3., 2.5, true).is_err());
+        assert_eq!(filter.eval(3., 1.5, true).unwrap(), 3.);
+        let mut strict: ZiFilter =
+            serde_json::from_str(&serde_json::to_string(&filter).unwrap()).unwrap();
+        assert!(strict.eval(3., late, true).is_err());
     }
 
     #[test]

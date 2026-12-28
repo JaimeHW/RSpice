@@ -519,6 +519,9 @@ impl FilterPlan {
             .push_str("        self.histories.begin_evaluation();\n");
         ext.validate_checkpoint_ready
             .push_str("        self.histories.validate_checkpoint_ready()?;\n");
+        if !self.zi.is_empty() {
+            ext.impl_methods.push_str("    /// Declare the solver's minimum step for coincident sample edges.\n    pub fn set_analog_step_floor(&mut self,floor:f64){for site in &mut self.histories.zi {site.set_analog_step_floor(floor);}}\n");
+        }
         ext.impl_methods.push_str("    /// The upcoming sample or transition corner. The host must land on this time.\n    pub fn next_filter_event_time(&self,time:f64)->Result<Option<f64>,String>{self.histories.next_event_time(time)}\n");
     }
 
