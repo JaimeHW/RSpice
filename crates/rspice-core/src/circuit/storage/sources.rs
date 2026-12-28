@@ -2865,7 +2865,8 @@ impl VoltageSources {
         };
 
         let mut source_time = time - delay;
-        if source_time < first_plateau_time || (!DERIVATIVE && source_time == first_plateau_time) {
+        let first_clock = delay + first_plateau_time;
+        if time < first_clock || (!DERIVATIVE && time == first_clock) {
             return if DERIVATIVE { 0.0 } else { first_value };
         }
 
@@ -2877,21 +2878,21 @@ impl VoltageSources {
         if time >= 0.0 && origin != delay {
             source_time = time - origin;
         }
-        if source_time > pattern_duration {
+        if source_time >= pattern_duration {
             source_time -= pattern_duration;
             source_time -= pattern_duration * (source_time / pattern_duration).floor();
-            if !DERIVATIVE && source_time == 0.0 {
-                return last_value;
-            }
-        } else if source_time == pattern_duration {
-            if DERIVATIVE {
-                source_time = 0.0;
-            } else {
-                return last_value;
-            }
         }
 
-        Self::interpolate_pat_points::<DERIVATIVE>(
+        // A subtraction and the period reduction can put a scheduled
+        // edge on either side of its authored point. Only use this bound
+        // to choose the physical-clock evaluator. It never snaps the time.
+        let uncertainty = if delay == 0.0 && time == source_time {
+            0.0
+        } else {
+            let base = if time < 0.0 { delay } else { origin };
+            time.abs().max(base.abs()) * (4.0 * Value::EPSILON)
+        };
+        let (raw, near_clock) = Self::interpolate_pat_points::<DERIVATIVE>(
             vhi,
             vlo,
             rise,
@@ -2900,7 +2901,22 @@ impl VoltageSources {
             data,
             source_time,
             last_value,
-        )
+            uncertainty,
+        );
+        if near_clock {
+            let physical = Self::pat_limit::<DERIVATIVE>(
+                [vhi, vlo],
+                [delay, rise, fall, sample],
+                data,
+                repeat_count,
+                time,
+                SourceTimeSide::RightLimit,
+            );
+            if physical.is_finite() {
+                return physical;
+            }
+        }
+        raw
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2913,10 +2929,12 @@ impl VoltageSources {
         data: &str,
         time: Value,
         last_value: Value,
-    ) -> Value {
+        uncertainty: Value,
+    ) -> (Value, bool) {
         let mut previous: Option<(Value, Value)> = None;
         let mut result = if DERIVATIVE { 0.0 } else { last_value };
         let mut found = false;
+        let mut near_clock = time < 0.0;
         Self::visit_pat_points(
             vhi,
             vlo,
@@ -2930,6 +2948,7 @@ impl VoltageSources {
                 }
                 if time < point_time {
                     result = if let Some((time1, value1)) = previous {
+                        near_clock = time - time1 < uncertainty || point_time - time < uncertainty;
                         let dt = point_time - time1;
                         if DERIVATIVE {
                             if dt == 0.0 {
@@ -2951,7 +2970,7 @@ impl VoltageSources {
                 }
             },
         );
-        result
+        (result, near_clock || !found)
     }
 
     /// Visit one pattern in local time, including the centred transitions
@@ -5358,6 +5377,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn published_pat_uses_the_outgoing_edge_and_exact_cycle_clock() {
+        let delay = 2_f64.powi(52);
+        for (data, after) in [("B01", 1.), ("B10", 0.)] {
+            let time = delay + 1.0;
+            assert_eq!(
+                VoltageSources::pat_time_component::<false>(
+                    1., 0., delay, 0.25, 0.25, 1., data, 0, time,
+                ),
+                after
+            );
+            assert_eq!(
+                VoltageSources::pat_time_component::<true>(
+                    1., 0., delay, 0.25, 0.25, 1., data, 0, time,
+                ),
+                0.0
+            );
+
+            let seam = 0.1e-9 + 999927.0 * (2.0 * 10e-9);
+            let value = VoltageSources::pat_time_component::<false>(
+                1.3, 0.2, 0.1e-9, 20e-15, 20e-15, 10e-9, data, -1, seam,
+            );
+            assert_eq!(value, 0.5 * (1.3 - 0.2));
         }
     }
 
