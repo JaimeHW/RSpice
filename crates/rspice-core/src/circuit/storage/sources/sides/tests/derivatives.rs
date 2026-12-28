@@ -6,6 +6,16 @@ fn causal_event_orders_affine_source_curvature_does_not_erase_value_or_slope_jum
         for waveform in [
             SourceSpec::Dc(2.0),
             pulse([1.0, 0.25, 0.25, 1.0, 4.0], 0.0),
+            SourceSpec::Pat {
+                vhi: 1.0,
+                vlo: 0.0,
+                delay: 0.0,
+                rise: 0.25,
+                fall: 0.25,
+                sample: 1.0,
+                data: "B10".into(),
+                repeat_count: -1,
+            },
             SourceSpec::DcTransient {
                 dc_value: 17.0,
                 transient: Box::new(SourceSpec::Pwl {
@@ -270,6 +280,75 @@ fn exp_values_and_slopes_preserve_small_starts_and_close_tails() {
             check_slopes(&pair, time, [slope; 2]);
         }
     }
+}
+
+#[test]
+fn physical_exp_derivatives_keep_regular_curvature_separate_from_steps() {
+    use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
+    let make = |v2, timing_rule, [td1, tau1, td2, tau2]: [Value; 4]| {
+        sources(
+            SourceSpec::DcTransient {
+                dc_value: 17.0,
+                transient: Box::new(SourceSpec::Exp {
+                    v1: 0.0,
+                    v2,
+                    td1,
+                    tau1,
+                    td2,
+                    tau2,
+                    timing_rule,
+                }),
+            },
+            SpiceDialect::Xyce,
+        )
+    };
+    let check = |pair: &(VoltageSources, CurrentSources), time, order, values: [Value; 2]| {
+        for (side, expected) in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
+            .into_iter()
+            .zip(values)
+        {
+            for got in [
+                pair.0.time_derivative_at_on_side(0, time, order, side),
+                pair.1.time_derivative_at_on_side(0, time, order, side),
+            ] {
+                assert!(
+                    (got.unwrap() - expected).abs() <= 2e-13 * expected.abs(),
+                    "{time} {side:?} {order} {got:?} != {expected}"
+                );
+            }
+        }
+    };
+    let regular = make(1.0, Dialect, [1.0, 0.25, 2.0, 0.5]);
+    check(&regular, 1.0, 2, [0.0, -16.0]);
+    let rise = 64.0 * (-4.0_f64).exp();
+    check(&regular, 2.0, 3, [rise, rise - 8.0]);
+    assert_eq!(regular.0.time_derivative_at(0, 1.0, 2), None);
+    check(&make(1.0, Dialect, [1.0, 0.0, 2.0, 0.5]), 1.0, 2, [0.0; 2]);
+    check(
+        &make(1.0, Ltspice, [2.0, 1.0, 1.0, 0.5]),
+        1.0,
+        2,
+        [0.0, 4.0],
+    );
+    let early = -(-1.0_f64).exp();
+    check(
+        &make(1.0, Qspice, [1.0, 1.0, 1.0, 0.5]),
+        2.0,
+        2,
+        [early, early + 4.0],
+    );
+    check(
+        &make(1e18, Dialect, [0.0, 1.0, 1e-18, 1.0]),
+        1.0,
+        2,
+        [-early; 2],
+    );
+    check(
+        &make(1e-300, Dialect, [0.0, 1e-200, 1.0, 1.0]),
+        0.0,
+        2,
+        [0.0, -1e100],
+    );
 }
 
 #[test]

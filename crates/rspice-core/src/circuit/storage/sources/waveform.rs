@@ -204,6 +204,29 @@ impl VoltageSources {
                 )
                 .ok()
             }
+            // PAT segments are affine. Validate the selected pattern and
+            // segment before assigning it zero regular curvature.
+            SourceSpec::Pat { .. } if side != SourceTimeSide::Published => {
+                Self::source_time_component_on_side::<true>(spec, time, context, pwl, side)
+                    .is_finite()
+                    .then_some(0.0)
+            }
+            SourceSpec::Exp {
+                v1,
+                v2,
+                timing_rule,
+                ..
+            } if side != SourceTimeSide::Published => {
+                let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
+                Self::exp_higher_derivative(
+                    [*v1, *v2],
+                    [td1, tau1, td2, tau2],
+                    *timing_rule,
+                    time,
+                    order,
+                    side,
+                )
+            }
             // Discontinuous derivatives cannot be replaced by zero between
             // knots; doing so would lose an impulse in a constrained state.
             _ if side != SourceTimeSide::Published => {

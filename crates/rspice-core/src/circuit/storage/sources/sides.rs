@@ -376,6 +376,74 @@ impl VoltageSources {
         }
     }
 
+    // Order n of an active EXP step is the decaying exponential divided
+    // by tau^n, with alternating sign. An ideal step contributes only its
+    // separately owned impulse and no regular derivative.
+    pub(super) fn exp_higher_derivative(
+        [low, high]: [Value; 2],
+        [td1, tau1, td2, tau2]: [Value; 4],
+        rule: crate::netlist::ExpTimingRule,
+        time: Value,
+        order: usize,
+        side: SourceTimeSide,
+    ) -> Option<Value> {
+        use rspice_veriloga_runtime::arithmetic::ScaledValue as S;
+        if before(time, rule.first_edge(td1, td2), side) {
+            return Some(0.0);
+        }
+        let order = u32::try_from(order).ok()?;
+        let exponent = |td: Value, tau: Value| {
+            let age = time - td;
+            if age.is_infinite() && td.is_finite() {
+                td / tau - time / tau
+            } else {
+                -age / tau
+            }
+        };
+        let decay = |exponent: Value, tau: Value| {
+            if exponent.abs() < 700.0 {
+                S::new(exponent.exp()).divide(S::new(tau).powu(order))
+            } else {
+                // The decay alone may underflow even when the derivative
+                // is large. Scale the nth root before taking its power.
+                let root = S::new((0.25 * exponent / Value::from(order)).exp()).powu(4);
+                root.divide(S::new(tau)).powu(order)
+            }
+        };
+        let active = |td, tau| tau != 0.0 && !before(time, td, side);
+        let weight = match (active(td1, tau1), active(td2, tau2)) {
+            (false, false) => return Some(0.0),
+            (true, false) => decay(exponent(td1, tau1), tau1),
+            (false, true) => decay(exponent(td2, tau2), tau2).negated(),
+            (true, true) => {
+                let a = exponent(td1, tau1);
+                let b = exponent(td2, tau2);
+                let dt = tau2 - tau1;
+                if dt.abs() <= 0.25 * tau1 && a.is_finite() && b.is_finite() {
+                    // Subtract close decays using the log of their ratio.
+                    // Preserve even a gap lost when forming the two ages.
+                    let gap = (-dt / tau2).mul_add(time - td2, td1 - td2) / tau1;
+                    let gap = if gap.is_finite() { gap } else { a - b };
+                    let ratio = Value::from(order).mul_add((dt / tau1).ln_1p(), gap);
+                    if ratio > 0.0 {
+                        decay(a, tau1).multiply(S::new(-(-ratio).exp_m1()))
+                    } else {
+                        decay(b, tau2).multiply(S::new(ratio.exp_m1()))
+                    }
+                } else {
+                    decay(a, tau1).plus(decay(b, tau2).negated())
+                }
+            }
+        };
+        let span = S::new(high).plus(S::new(-low));
+        let value = span.multiply(weight).binary64();
+        value.is_finite().then_some(if order.is_multiple_of(2) {
+            -value
+        } else {
+            value
+        })
+    }
+
     pub(super) fn exp_limit<const DERIVATIVE: bool>(
         levels: [Value; 2],
         timing: [Value; 4],

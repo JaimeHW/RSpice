@@ -591,6 +591,40 @@ fn collapsed_source_ramps_preserve_capacitor_charge_when_extending_a_checkpoint(
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents_separate() {
+    for (source, final_voltage, step) in [
+        ("PAT(1 0 0 100p 100p 1n b10) R=0", 0.0, false),
+        ("EXP(1 0 1n 100p 3n 1n)", (-10.0_f64).exp(), false),
+        ("EXP(1 0 1n 0 3n 1n)", 0.0, true),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "source corners\nV1 a 0 {source}\nC1 a 0 1p\nR1 a 0 1k\n.tran 10p 2n\n.end"
+        ))
+        .unwrap();
+        let run = Engine::default().run_tran(&deck, 2e-9, 10e-12).unwrap();
+        let voltage = run.try_voltage_waveform_named("a").unwrap();
+        assert!((voltage.last().unwrap() - final_voltage).abs() < 1e-12);
+        let current = run.try_branch_current_waveform_named("C1").unwrap();
+        if step {
+            let trace = action_current(&run, "C1");
+            assert_eq!(trace.points.len(), 1);
+            assert_eq!(trace.points[0].time, 1e-9);
+            action_close(trace.points[0].charge_coulombs, -1e-12);
+            assert!(current.iter().all(|i| i.abs() < 1e-10));
+        } else {
+            assert!(current.iter().any(|i| *i < -1e-3));
+            assert!(
+                run.current_impulses
+                    .iter()
+                    .flatten()
+                    .all(|trace| trace.points.is_empty())
+            );
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_series_resistor_prevents_a_forced_capacitor_jump() {
     let deck = Netlist::parse(
         "finite charging current\nV1 in 0 PWL(0 0 1n 0 1n 1)\nR1 in a 1k\nC1 a 0 1p\n\
