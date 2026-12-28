@@ -16,7 +16,7 @@ use rspice_design_model::symbol_pin::SymbolElectricalType;
 use super::SymbolDocument;
 use crate::library::View;
 use crate::pin_roles::interface_pin;
-use crate::symbol_generation::{InterfacePin, generate_interface_symbol};
+use crate::symbol_generation::{BlockSpacing, InterfacePin, generate_interface_block};
 
 /// The one symbol view a cell keeps generated.
 ///
@@ -33,6 +33,37 @@ pub const GENERATED_PORTS_KEY: &str = "ports";
 /// Whether `view` is a generated symbol rather than an authored one.
 pub fn is_generated_symbol(view: &View) -> bool {
     view.metadata.contains_key(GENERATED_MARKER_KEY)
+}
+
+/// Keep spacing in the generation marker so it follows the existing undo,
+/// save and hand-edit paths. The ordinary layout retains the legacy "ports".
+impl BlockSpacing {
+    pub fn from_view(view: &View) -> Self {
+        let Some((pitch, padding)) = view
+            .metadata
+            .get(GENERATED_MARKER_KEY)
+            .and_then(|marker| marker.strip_prefix("ports:"))
+            .and_then(|rest| rest.split_once(':'))
+        else {
+            return Self::default();
+        };
+        Self {
+            pitch: pitch.parse().unwrap_or_default(),
+            padding: padding.parse().unwrap_or_default(),
+        }
+        .normalized()
+    }
+
+    pub fn mark_generated(self, view: &mut View) {
+        let spacing = self.normalized();
+        let marker = if spacing == Self::default() {
+            "ports".to_owned()
+        } else {
+            format!("ports:{}:{}", spacing.pitch, spacing.padding)
+        };
+        view.metadata
+            .insert(GENERATED_MARKER_KEY.to_owned(), marker);
+    }
 }
 
 /// `ports` as the `ports` metadata value.
@@ -141,7 +172,18 @@ pub fn generated_interface_document(
     pins: &[InterfacePin],
     electrical: impl Fn(&PortSpec) -> Option<SymbolElectricalType>,
 ) -> SymbolDocument {
-    let mut document = SymbolDocument::from_generated(generate_interface_symbol(ports, pins));
+    spaced_interface_document(ports, pins, electrical, BlockSpacing::default())
+}
+
+/// The common interface layout with explicit grid spacing.
+pub fn spaced_interface_document(
+    ports: &[PortSpec],
+    pins: &[InterfacePin],
+    electrical: impl Fn(&PortSpec) -> Option<SymbolElectricalType>,
+    spacing: BlockSpacing,
+) -> SymbolDocument {
+    let mut document =
+        SymbolDocument::from_generated(generate_interface_block(ports, pins, None, spacing));
     // Generation groups the artwork by edge but preserves terminal order.
     // Avoid looking up every pin by name again on large digital modules.
     debug_assert_eq!(document.pins.len(), ports.len());
@@ -188,9 +230,9 @@ pub fn store_generated_interface_symbol(
     pins: &[InterfacePin],
     electrical: impl Fn(&PortSpec) -> Option<SymbolElectricalType>,
 ) -> Result<(), String> {
-    generated_interface_document(ports, pins, electrical).store_in_view(view)?;
-    view.metadata
-        .insert(GENERATED_MARKER_KEY.to_owned(), "ports".to_owned());
+    let spacing = BlockSpacing::from_view(view);
+    spaced_interface_document(ports, pins, electrical, spacing).store_in_view(view)?;
+    spacing.mark_generated(view);
     view.metadata
         .insert(GENERATED_PORTS_KEY.to_owned(), encode_ports(ports));
     Ok(())
@@ -261,6 +303,31 @@ mod tests {
             Some(port("inp", PortDirection::InOut))
         );
         assert_eq!(parse_port_entry(":out"), Err(PortEntryError::MissingName));
+    }
+
+    #[test]
+    fn generated_spacing_survives_regeneration_and_keeps_the_leads_on_grid() {
+        let mut view = View::new(GENERATED_SYMBOL_VIEW, ViewType::Symbol);
+        let ports = [
+            port("in_a", PortDirection::In),
+            port("in_b", PortDirection::In),
+        ];
+        let spacing = BlockSpacing {
+            pitch: 40,
+            padding: 10,
+        };
+        spacing.mark_generated(&mut view);
+        store_generated_symbol(&mut view, &ports, |_| None).expect("generated");
+        assert_eq!(BlockSpacing::from_view(&view), spacing);
+        let document = SymbolDocument::load_from_view(&view).expect("saved layout");
+        let (lo, hi) = document.body_bounds();
+        let (default_lo, default_hi) = generated_symbol_document(&ports, |_| None).body_bounds();
+        assert_eq!((lo.x, hi.x), (default_lo.x - 10, default_hi.x + 10));
+        assert_eq!((lo.y, hi.y), (-50, 50));
+        for (pin, y) in document.pins.iter().zip([-20, 20]) {
+            let at = pin.position.expect("pin");
+            assert_eq!((at.x, at.y), (lo.x - 10, y));
+        }
     }
 
     #[test]

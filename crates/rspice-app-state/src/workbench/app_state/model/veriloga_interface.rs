@@ -47,8 +47,8 @@ use rspice_design::library::metadata::{
 use rspice_design::schematic::owned::Schematic;
 use rspice_design::symbol::SymbolDocument;
 use rspice_design::symbol::generated::{
-    GENERATED_PORTS_KEY, GENERATED_SYMBOL_VIEW, encode_ports, generated_interface_document,
-    is_generated_symbol, store_generated_interface_symbol,
+    GENERATED_PORTS_KEY, GENERATED_SYMBOL_VIEW, encode_ports, is_generated_symbol,
+    spaced_interface_document, store_generated_interface_symbol,
 };
 use rspice_design::symbol_generation::InterfacePin;
 use rspice_design_model::bus::{BusDeclaration, BusNotation};
@@ -610,10 +610,11 @@ fn kept_generated_symbol(
         document.reconcile_typed_ports(module, port_electrical_type(ports));
         document
     } else {
-        let mut document = generated_interface_document(
+        let mut document = spaced_interface_document(
             module,
             &interface_pins(ports),
             port_electrical_type(ports),
+            rspice_design::symbol_generation::BlockSpacing::from_view(existing),
         );
         document.keep_instance_lettering(&drawn);
         document

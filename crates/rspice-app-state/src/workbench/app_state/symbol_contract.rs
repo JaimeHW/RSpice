@@ -11,8 +11,9 @@ use rspice_design::library::metadata::{
 };
 use rspice_design::model_bound_symbol::materialize_symbol_document;
 use rspice_design::symbol::generated::{
-    GENERATED_PORTS_KEY, decode_ports, generated_interface_document,
+    GENERATED_PORTS_KEY, decode_ports, spaced_interface_document,
 };
+use rspice_design::symbol_generation::BlockSpacing;
 
 use rspice_design::symbol::publication::{bound_interface, check_symbol_pins};
 
@@ -268,16 +269,34 @@ impl Model {
         reference: &CellViewRef,
         ports: &[PortSpec],
     ) -> SymbolDocument {
+        let spacing = self
+            .library_manager
+            .get_library(&reference.library)
+            .and_then(|library| library.get_cell(&reference.cell))
+            .and_then(|cell| cell.get_view(&reference.view))
+            .map(BlockSpacing::from_view)
+            .unwrap_or_default();
+        self.spaced_symbol_document(reference, ports, spacing)
+    }
+
+    /// Preview the same layout that will be used on a later compile.
+    pub fn spaced_symbol_document(
+        &self,
+        reference: &CellViewRef,
+        ports: &[PortSpec],
+        spacing: BlockSpacing,
+    ) -> SymbolDocument {
         if let Some(definition) = self.symbol_model_binding(reference) {
             return materialize_symbol_document(&definition);
         }
         match self.symbol_contract_module_ports(reference) {
-            Some(typed) => generated_interface_document(
+            Some(typed) => spaced_interface_document(
                 ports,
                 &interface_pins(&typed),
                 port_electrical_type(&typed),
+                spacing,
             ),
-            None => SymbolDocument::generated_from_ports(ports),
+            None => spaced_interface_document(ports, &[], |_| None, spacing),
         }
     }
 

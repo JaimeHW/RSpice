@@ -50,6 +50,38 @@ pub const GENERATED_PIN_LABEL_MAX_CHARS: usize = 24;
 const MIN_BODY_WIDTH: i32 = 60;
 /// Vertical pitch between side pins, one routing-grid pair.
 const PIN_PITCH: i32 = 20;
+
+/// Spacing for generated rectangular symbols, in schematic units. A pitch
+/// spans an even number of grid steps so an even row count stays on-grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSpacing {
+    pub pitch: i32,
+    pub padding: i32,
+}
+
+impl Default for BlockSpacing {
+    fn default() -> Self {
+        Self {
+            pitch: PIN_PITCH,
+            padding: 0,
+        }
+    }
+}
+
+impl BlockSpacing {
+    pub fn normalized(self) -> Self {
+        Self {
+            pitch: match self.pitch {
+                40 | 60 => self.pitch,
+                _ => PIN_PITCH,
+            },
+            padding: match self.padding {
+                10 | 20 => self.padding,
+                _ => 0,
+            },
+        }
+    }
+}
 /// Horizontal pitch between pins sharing the top or bottom edge.
 const RAIL_PITCH: i32 = 20;
 /// Height and depth of a clock input's dynamic-input wedge.
@@ -846,12 +878,9 @@ pub fn pin_label_anchor(
     )
 }
 
-/// Evenly spaced side-pin Y coordinates: `n` pins at `PIN_PITCH`, centred
-/// on the origin, always on the 10-unit grid.
-fn side_axis(n: usize) -> Vec<i32> {
-    (0..n as i32)
-        .map(|idx| idx * PIN_PITCH - (n as i32 - 1) * (PIN_PITCH / 2))
-        .collect()
+/// The row centred in a bank of `n` evenly spaced side pins.
+fn side_axis(n: usize, slot: usize, pitch: i32) -> i32 {
+    slot as i32 * pitch - (n as i32 - 1) * (pitch / 2)
 }
 
 /// X coordinate of the `k`-th pin sharing the top or bottom edge: 0, then
@@ -965,13 +994,13 @@ pub fn generate_artwork_block(ports: &[PortSpec]) -> GeneratedSymbol {
     for (slot, &index) in left.iter().enumerate() {
         placement[index] = (
             SymbolPinSide::Left,
-            Point::new(-hw, side_axis(left.len())[slot]),
+            Point::new(-hw, side_axis(left.len(), slot, PIN_PITCH)),
         );
     }
     for (slot, &index) in right.iter().enumerate() {
         placement[index] = (
             SymbolPinSide::Right,
-            Point::new(hw, side_axis(right.len())[slot]),
+            Point::new(hw, side_axis(right.len(), slot, PIN_PITCH)),
         );
     }
     for (slot, &index) in rails.iter().enumerate() {
@@ -1048,7 +1077,7 @@ pub fn generate_cell_symbol(
 /// to `ports`. An amplifier pin set draws the triangle; any other draws a
 /// block with each pin on the edge its role takes.
 pub fn generate_interface_symbol(ports: &[PortSpec], pins: &[InterfacePin]) -> GeneratedSymbol {
-    generate_interface_block(ports, pins, None)
+    generate_interface_block(ports, pins, None, BlockSpacing::default())
 }
 
 /// [`generate_interface_symbol`] for a block that letters `title` at its
@@ -1059,14 +1088,16 @@ pub fn generate_titled_interface_symbol(
     pins: &[InterfacePin],
     title: &str,
 ) -> GeneratedSymbol {
-    generate_interface_block(ports, pins, Some(title))
+    generate_interface_block(ports, pins, Some(title), BlockSpacing::default())
 }
 
-fn generate_interface_block(
+pub(crate) fn generate_interface_block(
     ports: &[PortSpec],
     pins: &[InterfacePin],
     title: Option<&str>,
+    spacing: BlockSpacing,
 ) -> GeneratedSymbol {
+    let BlockSpacing { pitch, padding } = spacing.normalized();
     let described = pins.len() == ports.len();
     let pin = |index: usize| {
         if described {
@@ -1114,14 +1145,15 @@ fn generate_interface_block(
             rightmost = Some(rightmost.map_or(slot, |most| most.max(slot)));
             slots.push((slot, index));
         }
-        let pitch = rail_pitch(&slots, |index| name_span(&ports[index].name, PRINTED_NAMES));
+        let pitch =
+            rail_pitch(&slots, |index| name_span(&ports[index].name, PRINTED_NAMES)).max(pitch);
         for (slot, index) in slots {
             x_of[index] = slot * pitch;
         }
     }
 
     let rows = left.len().max(right.len()).max(2) as i32;
-    let half_side = rows * PIN_PITCH / 2;
+    let half_side = rows * pitch / 2 + padding;
     let top_edge = -half_side - if top.is_empty() { 0 } else { GENERATED_STUB };
     let bottom_edge = half_side + if bottom.is_empty() { 0 } else { GENERATED_STUB };
     let column = |slots: &[usize]| {
@@ -1165,15 +1197,17 @@ fn generate_interface_block(
         })
         .max()
         .unwrap_or(0);
-    let body_width = onto_grid(names.max(2 * rail_reach).max(MIN_BODY_WIDTH));
+    let body_width = onto_grid(names.max(2 * rail_reach).max(MIN_BODY_WIDTH)) + 2 * padding;
     let half_body = body_width / 2;
     let terminal_x = half_body + GENERATED_STUB;
 
     let mut placement = vec![(SymbolPinSide::Left, Point::origin()); ports.len()];
-    for (axis, &index) in side_axis(left.len()).into_iter().zip(left) {
+    for (slot, &index) in left.iter().enumerate() {
+        let axis = side_axis(left.len(), slot, pitch);
         placement[index] = (SymbolPinSide::Left, Point::new(-terminal_x, axis));
     }
-    for (axis, &index) in side_axis(right.len()).into_iter().zip(right) {
+    for (slot, &index) in right.iter().enumerate() {
+        let axis = side_axis(right.len(), slot, pitch);
         placement[index] = (SymbolPinSide::Right, Point::new(terminal_x, axis));
     }
     for &index in top {
