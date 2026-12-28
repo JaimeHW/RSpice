@@ -64,34 +64,36 @@ fn bind(
     let calls = Bindings {
         names,
         consumed,
-        formals: Default::default(),
         reserved: &reserved,
         stack: Default::default(),
         expanded: Cell::new(0),
-        helpers: Default::default(),
+        scopes: Default::default(),
         error: Default::default(),
     };
     let mut id = 0;
     let mut visitor = Unroller::for_bindings(&mut id);
     visitor.calls = Some(&calls);
-    calls.rewrite(&mut visitor, module, &mut []);
+    calls.rewrite(&mut visitor, module, &mut [], None);
     if let Some(error) = calls.error.into_inner() {
         return Err(error);
     }
-    module
-        .digital_routines
-        .extend(calls.helpers.into_inner().into_iter().map(|(_, r)| r));
     Ok(())
+}
+
+#[derive(Default)]
+struct Scope {
+    names: std::collections::HashSet<SmolStr>,
+    formals: HashMap<SmolStr, Vec<DigitalRoutineArgument>>,
+    helpers: RefCell<Vec<(Span, DigitalRoutine)>>,
 }
 
 pub(super) struct Bindings<'a> {
     names: &'a NamedArguments,
     consumed: Option<&'a RefCell<Vec<u32>>>,
-    formals: RefCell<HashMap<SmolStr, Vec<DigitalRoutineArgument>>>,
     reserved: &'a std::collections::HashSet<SmolStr>,
-    stack: RefCell<Vec<Span>>,
+    stack: RefCell<Vec<(Span, usize)>>,
     expanded: Cell<usize>,
-    helpers: RefCell<Vec<(Span, DigitalRoutine)>>,
+    scopes: RefCell<Vec<Scope>>,
     error: RefCell<Option<SemanticError>>,
 }
 
@@ -105,19 +107,26 @@ impl Bindings<'_> {
         visitor: &mut Unroller<'_>,
         module: &mut Module,
         nested: &mut [GenerateConstruct],
+        genvar: Option<&SmolStr>,
     ) {
-        let mut shadows = Vec::new();
-        for routine in &module.digital_routines {
-            let previous = self
-                .formals
-                .borrow_mut()
-                .insert(routine.name.clone(), routine.arguments.clone());
-            shadows.push((routine.name.clone(), previous));
+        // Generate declarations are still unqualified on this pass.
+        // Track intervening scopes so an omitted actual cannot acquire
+        // the caller's localparam or implicit per-iteration constant.
+        let mut scope = Scope::default();
+        if !self.scopes.borrow().is_empty() {
+            scope.names = module.declared_names();
+            scope.names.extend(genvar.cloned());
         }
+        for routine in &module.digital_routines {
+            scope
+                .formals
+                .insert(routine.name.clone(), routine.arguments.clone());
+        }
+        self.scopes.borrow_mut().push(scope);
         visitor.rewrite_items(module);
         for construct in module.generates.iter_mut().chain(nested) {
             let block = |visitor: &mut Unroller<'_>, block: &mut GenerateBlock| {
-                self.rewrite(visitor, &mut block.items, &mut block.nested);
+                self.rewrite(visitor, &mut block.items, &mut block.nested, None);
             };
             match construct {
                 GenerateConstruct::Block(b) => block(visitor, b),
@@ -130,9 +139,16 @@ impl Bindings<'_> {
                 }
                 GenerateConstruct::Loop(l) => {
                     visitor.substitute(&mut l.init);
+                    let hidden = visitor.hide(vec![l.genvar.clone()]);
                     visitor.substitute(&mut l.condition);
                     visitor.substitute(&mut l.update);
-                    block(visitor, &mut l.body);
+                    visitor.restore(hidden);
+                    self.rewrite(
+                        visitor,
+                        &mut l.body.items,
+                        &mut l.body.nested,
+                        Some(&l.genvar),
+                    );
                 }
                 GenerateConstruct::Case(c) => {
                     visitor.substitute(&mut c.selector);
@@ -148,14 +164,10 @@ impl Bindings<'_> {
                 }
             }
         }
-        let mut formals = self.formals.borrow_mut();
-        for (name, previous) in shadows.into_iter().rev() {
-            if let Some(old) = previous {
-                formals.insert(name, old);
-            } else {
-                formals.remove(&name);
-            }
-        }
+        let scope = self.scopes.borrow_mut().pop().unwrap();
+        module
+            .digital_routines
+            .extend(scope.helpers.into_inner().into_iter().map(|(_, r)| r));
     }
 
     pub(super) fn bind(
@@ -184,8 +196,20 @@ impl Bindings<'_> {
             .get(&site.start)
             .map(Box::as_ref)
             .unwrap_or_default();
-        let signatures = self.formals.borrow();
-        let Some(formals) = signatures.get(name) else {
+        let scopes = self.scopes.borrow();
+        // A call within a default also resolves its signature in the
+        // declaring scope, even before we protect the expanded expression.
+        let visible = self
+            .stack
+            .borrow()
+            .last()
+            .map_or(scopes.len(), |&(_, owner)| owner + 1);
+        let Some((owner, formals)) = scopes[..visible]
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, scope)| scope.formals.get(name).map(|args| (i, args)))
+        else {
             if !names.is_empty() && self.consumed.is_none() {
                 return Err(invalid(
                     site,
@@ -267,7 +291,9 @@ impl Bindings<'_> {
                     ),
                 ));
             };
-            if self.stack.borrow().contains(&formal.span) || self.stack.borrow().len() >= 64 {
+            if self.stack.borrow().contains(&(formal.span, owner))
+                || self.stack.borrow().len() >= 64
+            {
                 return Err(invalid(
                     at,
                     format!("recursive default argument expansion in `{name}`"),
@@ -277,12 +303,22 @@ impl Bindings<'_> {
             // without bound. Count nodes before materializing another copy.
             let mut shadowed = false;
             let mut count = 0usize;
-            crate::ast::visit_expression(template, &mut |expr| {
-                count += 1;
-                if let Some(id) = default_read(expr) {
-                    shadowed |= visitor.scoped_names.contains_key(id);
-                }
-            });
+            {
+                let inner = &scopes[owner + 1..];
+                crate::ast::visit_expression(template, &mut |expr| {
+                    count += 1;
+                    let name = match expr {
+                        Expression::Call(call) => Some(&call.name),
+                        _ => default_read(expr),
+                    };
+                    if let Some(id) = name {
+                        shadowed |= visitor.scoped_names.contains_key(id)
+                            || inner.iter().any(|scope| {
+                                scope.names.contains(id) || scope.formals.contains_key(id)
+                            });
+                    }
+                });
+            }
             self.expanded.set(self.expanded.get().saturating_add(count));
             if self.expanded.get() > 1 << 20 {
                 return Err(invalid(
@@ -293,14 +329,14 @@ impl Bindings<'_> {
                 ));
             }
             let mut expression = template.as_ref().clone();
-            self.stack.borrow_mut().push(formal.span);
+            self.stack.borrow_mut().push((formal.span, owner));
             visitor.substitute(&mut expression);
             self.stack.borrow_mut().pop();
             if self.error.borrow().is_some() {
                 return Ok(());
             }
             if shadowed {
-                expression = self.protect_default(formal, expression);
+                expression = self.protect_default(owner, formal, expression);
             }
             args.push(expression);
         }
@@ -310,16 +346,24 @@ impl Bindings<'_> {
     /// Only a shadowing caller needs a separate lexical scope. A zero-argument
     /// automatic function takes the default in its declaring environment and
     /// captures no caller storage. Reuse it across calls to the same formal.
-    fn protect_default(&self, formal: &DigitalRoutineArgument, value: Expression) -> Expression {
+    fn protect_default(
+        &self,
+        owner: usize,
+        formal: &DigitalRoutineArgument,
+        value: Expression,
+    ) -> Expression {
         let span = formal.span;
-        let mut helpers = self.helpers.borrow_mut();
+        let scopes = self.scopes.borrow();
+        let mut helpers = scopes[owner].helpers.borrow_mut();
         let name = if let Some((_, existing)) = helpers.iter().find(|(key, _)| *key == span) {
             existing.name.clone()
         } else {
             let mut salt = 0;
             let name = loop {
                 let name: SmolStr = format!("__rspice_default_{}_{}", span.start, salt).into();
-                if !self.reserved.contains(&name) && !self.formals.borrow().contains_key(&name) {
+                if !self.reserved.contains(&name)
+                    && !scopes.iter().any(|scope| scope.formals.contains_key(&name))
+                {
                     break name;
                 }
                 salt += 1;

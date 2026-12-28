@@ -65,6 +65,37 @@ fn module_defaults_read_declaration_scope_on_each_omission() {
 }
 
 #[test]
+fn generated_callers_do_not_capture_a_module_default() {
+    for body in [
+        "begin : outer localparam x=7; initial y=f(); end",
+        "for(genvar x=0; x<1; x++) begin : outer initial y=f(); end",
+        "begin : outer
+            function automatic int g(input int b=7); return b; endfunction
+            initial y=f();
+        end",
+    ] {
+        let source = format!(
+            "module m; localparam x=4; logic [3:0] y;
+             function automatic int g(input int b=1); return b; endfunction
+             function automatic int f(input int a=x, b=g()); return a+b; endfunction
+             generate {body} endgenerate endmodule"
+        );
+        assert_eq!(execute(&source, ["y"]), ["0101"]);
+    }
+}
+
+#[test]
+fn a_generated_function_keeps_its_own_defaults_inside_a_nested_block() {
+    let source = "module m; localparam x=4; logic [3:0] y;
+        generate begin : outer
+            localparam x=7;
+            function automatic int f(input int a=x); return a; endfunction
+            begin : inner localparam x=9; initial y=f(); end
+        end endgenerate endmodule";
+    assert_eq!(execute(source, ["y"]), ["0111"]);
+}
+
+#[test]
 fn task_named_outputs_and_inouts_copy_by_formal_direction() {
     let src = r#"package p;
         localparam int BIAS=3;
