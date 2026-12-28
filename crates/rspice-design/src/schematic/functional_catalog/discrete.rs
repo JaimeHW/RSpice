@@ -849,7 +849,7 @@ const SCR_PARAMETERS: &[FunctionalParameter] = &[
         "Off-state voltage",
         "V",
         "200",
-        "Forward voltage the thyristor blocks; beyond it, it breaks over and turns on without gate current.",
+        "Forward voltage the thyristor blocks. Beyond it the thyristor breaks down, and turns on without gate current once IL flows.",
     ),
     number(
         "IDRM",
@@ -905,7 +905,7 @@ const SCR_PARAMETERS: &[FunctionalParameter] = &[
         "On-state slope resistance",
         "Ω",
         "0.6",
-        "Slope of the on-state voltage with current about ITM. At most 0.7·VTM/ITM, which leaves a voltage at which it starts to conduct.",
+        "Slope of the on-state voltage with current about ITM. Never less than about 26 mV/ITM, and at most 0.7·VTM/ITM, which leaves a voltage at which it starts to conduct.",
     ),
     number(
         "TON",
@@ -940,7 +940,7 @@ const TRIAC_PARAMETERS: &[FunctionalParameter] = &[
         "Off-state voltage",
         "V",
         "600",
-        "Voltage the triac blocks either way; beyond it, it breaks over and turns on without gate current.",
+        "Voltage the triac blocks either way. Beyond it the triac breaks down, and turns on without gate current once IL flows.",
     ),
     number(
         "IDRM",
@@ -996,7 +996,7 @@ const TRIAC_PARAMETERS: &[FunctionalParameter] = &[
         "On-state slope resistance",
         "Ω",
         "0.1",
-        "Slope of the on-state voltage with current about ITM. At most 0.7·VTM/ITM, which leaves a voltage at which it starts to conduct.",
+        "Slope of the on-state voltage with current about ITM. Never less than about 26 mV/ITM, and at most 0.7·VTM/ITM, which leaves a voltage at which it starts to conduct.",
     ),
     number(
         "TON",
