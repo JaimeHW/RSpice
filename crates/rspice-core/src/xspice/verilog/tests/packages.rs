@@ -1118,6 +1118,82 @@ endmodule
 }
 
 #[test]
+fn record_resolver_combines_sources_and_changes_only_on_a_new_result() {
+    let trace = both_orders(concat!(
+        "`begin_keywords \"1800-2017\"\n",
+        include_str!("../../../../tests/veriloga/fixtures/thevenin.sv"),
+        r#"
+module top;
+  import sources::*;
+  branch_t node,open;
+  real injection, ignored;
+  integer changes;
+  assign node = '{1.8,100.0,0.0,1'b1,1'b0};
+  assign node = '{0.0,200.0,injection,1'b1,1'b0};
+  assign node = '{ignored,10.0,0.0,1'b0,1'b0};
+  always @(node.voltage or node.active or node.resistance)
+    if ($time > 0) begin
+      changes=changes+1;
+      $display("%f %f %b",node.voltage,node.resistance,node.active);
+    end
+  initial begin
+    changes=0;
+    injection=0.0;
+    ignored=0.0;
+    #1 $display("%f %f %f %b %b",node.voltage,node.resistance,(1.8-node.voltage)/100.0,node.active,open.active);
+    ignored=2.0;
+    #1 injection=0.003;
+    #1 $display("%f %f %0d",node.voltage,(1.8-node.voltage)/100.0,changes);
+  end
+endmodule
+`end_keywords
+"#,
+    ));
+    assert_eq!(
+        trace,
+        "1.200000 66.666667 0.006000 1 0\n1.400000 66.666667 1\n1.400000 0.004000 1\n"
+    );
+}
+
+#[test]
+fn floating_sources_are_distinct_from_invalid_or_conflicting_ideal_drives() {
+    let trace = both_orders(concat!(
+        "`begin_keywords \"1800-2017\"\n",
+        include_str!("../../../../tests/veriloga/fixtures/thevenin.sv"),
+        r#"
+module top;
+  import sources::*;
+  branch_t empty, n, conflict;
+  source_t a;
+  assign n=a;
+  assign conflict='{1.2,0.0,0.0,1'b1,1'b0};
+  assign conflict='{3.3,0.0,0.0,1'b1,1'b0};
+  initial begin
+    a='{1.5,50.0,0.0,1'b1,1'b0};
+    #1 $display("%b%b %b%b %b%b %f",empty.active,empty.invalid,conflict.active,conflict.invalid,n.active,n.invalid,n.voltage);
+    a.active=1'bx;
+    #1 $display("%b%b",n.active,n.invalid);
+    a.active=1'bz;
+    #1 $display("%b%b",n.active,n.invalid);
+    a='{1.5,-1.0,0.0,1'b1,1'b0};
+    #1 $display("%b%b",n.active,n.invalid);
+    a='{1.5,0.0,0.0,1'b1,1'b0};
+    #1 $display("%b%b",n.active,n.invalid);
+    a='{1.5,$bitstoreal(64'h7ff0000000000000),0.0,1'b1,1'b0};
+    #1 $display("%b%b",n.active,n.invalid);
+    a='{$bitstoreal(64'h7ff8000000000000),100.0,0.0,1'b1,1'b0};
+    #1 $display("%b%b",n.active,n.invalid);
+    a.active=0;
+    #1 $display("%b%b",n.active,n.invalid);
+  end
+endmodule
+`end_keywords
+"#,
+    ));
+    assert_eq!(trace, "00 01 10 1.500000\n01\n01\n01\n01\n01\n01\n00\n");
+}
+
+#[test]
 fn named_records_preserve_scope_and_declaration_initializers() {
     let trace = both_orders(
         r#"`begin_keywords "1800-2017"

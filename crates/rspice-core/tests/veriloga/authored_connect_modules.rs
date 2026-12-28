@@ -3911,3 +3911,96 @@ endmodule
         );
     }
 }
+
+/// Compare the two source resistors, their sampled equivalent, and an
+/// independently inserted fixed-resistance connector at the same load.
+#[test]
+fn resolved_sources_drive_a_loaded_node_after_the_sample_delay() {
+    let physical = Netlist::parse(
+        "* physical reference\nVref rail 0 1.8\nRhi rail p 100\nRlo p 0 200\n\
+         Iinj 0 p PWL(0 0 1n 0 1.001n 3m 2n 3m)\nRload p 0 400\n.end\n",
+    )
+    .unwrap();
+    let run = |deck: &Netlist| Engine::default().run_tran(deck, 2e-9, 2e-12).unwrap();
+    let reference = run(&physical);
+    let before = voltage(&reference, "p", 0.5e-9);
+    let after = voltage(&reference, "p", 1.5e-9);
+    assert!((before - 1.8 / 100.0 / (1.0 / 100.0 + 1.0 / 200.0 + 1.0 / 400.0)).abs() < 1e-8);
+    assert!((after - 1.2).abs() < 1e-8);
+    let drive = concat!(
+        "`timescale 1ns/1ps\n`begin_keywords \"1800-2017\"\n",
+        include_str!("fixtures/thevenin.sv"),
+        r#"
+module drive import sources::*; #(parameter bit release_source=0) (output sample_t volts, ohms);
+  branch_t node;
+  real injection;
+  bit enabled;
+  assign node = '{1.8,100.0,0.0,enabled,1'b0};
+  assign node = '{0.0,200.0,injection,enabled,1'b0};
+  assign #0.125 volts=node.voltage;
+  assign #0.125 ohms=node.active ? node.resistance : 0.0;
+  initial begin
+    injection=0.0;
+    enabled=1;
+    #1 injection=0.003;
+    if (release_source) #0.75 enabled=0;
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    let explicit = r#"
+module top(p);
+  inout p; electrical p;
+  wreal voltage, resistance;
+  drive #(.release_source(1)) source(.volts(voltage),.ohms(resistance));
+  sample_to_electrical converter(.a(p),.v(voltage),.r(resistance));
+endmodule
+module sample_to_electrical(a,v,r);
+  output a; electrical a;
+  input v,r; wreal v,r;
+  analog begin
+    if (r>0.0) I(a)<+(V(a)-v)/r;
+    else I(a)<+0.0;
+  end
+endmodule
+"#;
+    let inserted = r#"
+module top(p);
+  output p; logic p; wreal p;
+  wreal resistance;
+  drive source(.volts(p),.ohms(resistance));
+endmodule
+connectmodule fixed_drive(a,v);
+  output a; electrical a;
+  input v; logic v; wreal v;
+  parameter real ohms = 200.0/3.0;
+  analog I(a)<+(V(a)-v)/ohms;
+endmodule
+connectrules selected;
+  connect fixed_drive;
+endconnectrules
+"#;
+    for (body, released) in [(explicit, true), (inserted, false)] {
+        let source = Source::new(&format!("{drive}{body}"));
+        let deck = Netlist::parse(&format!(
+            "* resolved source\nXdrive p top\nRload p 0 400\n.va \"{}\" top module=top\n.end\n",
+            source.path(),
+        ))
+        .unwrap();
+        let result = run(&deck);
+        for (time, want) in [
+            (0.5e-9, before),
+            (1.05e-9, before),
+            (1.2e-9, after),
+            (1.8e-9, after),
+            (1.95e-9, if released { 0.0 } else { after }),
+        ] {
+            let actual = voltage(&result, "p", time);
+            assert!(
+                (actual - want).abs() < 1e-7,
+                "{released:?} at {time}: {actual} vs {want}"
+            );
+        }
+    }
+}
