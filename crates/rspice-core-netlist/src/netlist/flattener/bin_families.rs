@@ -191,6 +191,7 @@ impl BinChoice {
                     real_vector_params: Vec::new(),
                     real_vector_expr_params: Vec::new(),
                     integer_vector_params: Vec::new(),
+                    tolerances: Vec::new(),
                 };
                 let mut stream_steps = Some(0);
                 for (name, expression) in &card.expr_params {

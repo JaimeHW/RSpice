@@ -2202,6 +2202,25 @@ pub(super) fn parse_mc_command(
                 message: format!("Duplicate .MC {keyword}"),
             });
         }
+        command.states_spread |= matches!(
+            keyword.as_str(),
+            "DIST"
+                | "DISTRIBUTION"
+                | "GAUSS"
+                | "GAUSSIAN"
+                | "NORMAL"
+                | "UNIFORM"
+                | "UNIF"
+                | "WORST"
+                | "WORSTCASE"
+                | "WC"
+                | "SPREAD"
+                | "SIGMA"
+                | "TOL"
+                | "TOLERANCE"
+                | "PARAMS"
+                | "PARAMETERS"
+        );
         match keyword.as_str() {
             "CONFIDENCE" => {
                 stream.consume(&TokenKind::Equals);

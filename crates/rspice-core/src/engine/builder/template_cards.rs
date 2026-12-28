@@ -319,6 +319,7 @@ fn settle(
             real_vector_params: resolved.real_vector_params,
             real_vector_expr_params: Vec::new(),
             integer_vector_params: resolved.integer_vector_params,
+            tolerances: Vec::new(),
         };
         element.kind = ElementKind::Xspice {
             model: card.name.clone(),

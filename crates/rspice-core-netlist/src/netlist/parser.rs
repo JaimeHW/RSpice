@@ -192,6 +192,8 @@ mod instance_choice;
 mod instance_names;
 mod laplace_synthesis;
 mod line;
+mod model_tolerances;
+pub(super) use model_tolerances::resolve_tolerance_values;
 mod machine;
 mod model_references;
 mod named_parts;
@@ -459,6 +461,12 @@ pub struct NetlistParseOptions {
     /// default: a deck, and a deck's text with its includes read in, starts
     /// with its title.
     pub read_as_include: bool,
+    /// Follow every random value from the function that draws it to the
+    /// elements and models it reaches. The netlist's parameter scope then
+    /// holds what was found. An override marked `reach` names a parameter
+    /// whose value a study draws itself. Off by default.
+    #[doc(hidden)]
+    pub follow_random_values: bool,
 }
 
 impl Default for NetlistParseOptions {
@@ -477,6 +485,7 @@ impl Default for NetlistParseOptions {
             resource_limits: crate::resource::ResourceLimits::default(),
             skip_unreferenced_models: false,
             read_as_include: false,
+            follow_random_values: false,
         }
     }
 }
@@ -1086,11 +1095,19 @@ fn parse_netlist_impl(
                 .params
                 .seed_parameter_direction(&parameter.name, parameter.global);
         }
-        if parameter.reach {
+        if parameter.reach && !options.follow_random_values {
             state
                 .params
                 .observe_parameter_reach(&parameter.name, parameter.global);
         }
+    }
+    if options.follow_random_values {
+        state.params.observe_random_values(
+            overrides
+                .iter()
+                .filter(|parameter| parameter.reach)
+                .map(|parameter| parameter.name.clone()),
+        );
     }
     state.parameter_overrides = overrides.to_vec();
     state.allow_unmatched_subckt_ends = options.expression_dialect == ExpressionDialect::Xyce;
@@ -1170,7 +1187,12 @@ fn parse_netlist_impl(
     }
     // A Spectre `statistics` block draws as the deck is read, as a random
     // function does, so its decks read every model card.
-    if options.skip_unreferenced_models && state.spectre_statistics.variations.is_empty() {
+    if options.follow_random_values {
+        // Nobody keeps the values of this reading: an unused card is not read.
+        state.unreferenced_models =
+            model_references::UnreferencedModels::scan_every_deck(&lines, body_start, abort)?
+                .map(std::sync::Arc::new);
+    } else if options.skip_unreferenced_models && state.spectre_statistics.variations.is_empty() {
         state.unreferenced_models = scans.unreferenced_models(&lines, abort)?;
     }
     state.instance_names = scans.instance_names();
@@ -1281,11 +1303,16 @@ fn parse_netlist_impl(
         // models read them. Materializing a shared-random clone and the original scope
         // later would sample a forward statistical parameter twice, giving the
         // model and the returned netlist different values.
+        let definitions = state.params.random_value_statement_begin();
         crate::netlist::expr::finalize_parameter_expressions_with_abort(&mut state.params, abort)
             .map_err(|error| match error {
             crate::netlist::expr::ParameterResolutionError::Aborted => ParseWithAbortError::Aborted,
             error => ParseError::InvalidValue(error.to_string()).into(),
         })?;
+        if let Some(definitions) = definitions {
+            definitions.end_apart();
+        }
+        let elements = state.params.random_value_statement_begin();
         resolve_top_level_deferred_source_specs_with_abort(
             &mut state.elements,
             &state.deferred_readings,
@@ -1306,8 +1333,22 @@ fn parse_netlist_impl(
             &state.deferred_source_origins,
             abort,
         )?;
+        // What a value or a start-up card reads, the circuit uses.
+        if let Some(read) = elements.and_then(|elements| elements.end_apart()) {
+            read.record(crate::netlist::expr::ParameterReachSite::Element {
+                path: String::new(),
+                names: read.names.clone(),
+            });
+        }
         resolve_static_model_expression_params_with_abort(&mut state, abort)?;
+        let startup = state.params.random_value_statement_begin();
         std::mem::take(&mut state.startup_cards).complete(&mut state, abort)?;
+        if let Some(read) = startup.and_then(|startup| startup.end_apart()) {
+            read.record(crate::netlist::expr::ParameterReachSite::Element {
+                path: String::new(),
+                names: read.names.clone(),
+            });
+        }
         Ok(())
     })();
     let completion_error = completion
@@ -1325,6 +1366,8 @@ fn parse_netlist_impl(
             None
         }
     });
+    // An analysis or a report that reads a random value varies no part.
+    let analyses = state.params.random_value_statement_begin();
     state
         .analysis_cards
         .complete(
@@ -1353,6 +1396,9 @@ fn parse_netlist_impl(
                 overrides,
             )
         })?;
+    if let Some(analyses) = analyses {
+        analyses.end_apart();
+    }
     // LTspice steps a parameter no `.param` declares. The deck still reads at
     // one point outside the sweep, so the parameter starts at its first value.
     if state.spice_dialect == crate::config::SpiceDialect::BestAvailable {
@@ -4738,6 +4784,7 @@ fn normalize_pspice_u_timing_in_elements_with_abort(
                     real_vector_params: Vec::new(),
                     real_vector_expr_params: Vec::new(),
                     integer_vector_params: Vec::new(),
+                    tolerances: Vec::new(),
                 });
                 *model = alias_name;
             }
@@ -4979,6 +5026,7 @@ fn pspice_memory_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5039,6 +5087,7 @@ fn pspice_converter_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5110,6 +5159,7 @@ fn pspice_ugate_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5138,6 +5188,7 @@ fn pspice_udly_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5169,6 +5220,7 @@ fn pspice_utgate_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5249,6 +5301,7 @@ fn pspice_ugff_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5290,6 +5343,7 @@ fn pspice_ueff_alias_model(
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     }
 }
 
@@ -5505,6 +5559,7 @@ fn resolve_static_model_expression_params_with_abort(
     ensure_parse_not_aborted(abort)?;
 
     let mut context = state.params.clone();
+    let definitions = context.random_value_statement_begin();
     crate::netlist::expr::materialize_available_parameter_expressions_with_abort(
         &mut context,
         abort,
@@ -5513,9 +5568,15 @@ fn resolve_static_model_expression_params_with_abort(
         crate::netlist::expr::ParameterResolutionError::Aborted => ParseWithAbortError::Aborted,
         error => ParseError::InvalidValue(error.to_string()).into(),
     })?;
+    if let Some(definitions) = definitions {
+        definitions.end_apart();
+    }
 
     for (index, model) in state.models.iter_mut().enumerate() {
         poll_parse_abort(abort, index)?;
+        if !model.name.contains("::") {
+            resolve_tolerance_values(&mut model.tolerances, &context)?;
+        }
         if model.expr_params.is_empty() {
             continue;
         }
@@ -5536,6 +5597,7 @@ fn resolve_static_model_expression_params_with_abort(
         // context across cards would overwrite deck parameters and make later
         // models depend on the order in which unrelated models were declared.
         let mut context = context.clone();
+        let card = context.random_value_statement_begin();
 
         // Model parameters may cite each other, so keep folding until a pass
         // resolves nothing new. Bounded by the number of deferred parameters:
@@ -5605,6 +5667,12 @@ fn resolve_static_model_expression_params_with_abort(
         }
 
         model.expr_params = deferred;
+        if let Some(read) = card.and_then(|card| card.end_apart()) {
+            read.record(crate::netlist::expr::ParameterReachSite::Model {
+                name: model.name.clone(),
+                names: read.names.clone(),
+            });
+        }
     }
 
     // A bare identifier nothing defines is a typo, not a forward reference:
@@ -5895,8 +5963,17 @@ fn process_line_gated(
     };
     let in_subcircuit = !state.subckt_stack.is_empty();
     let first_element = state.elements.len();
+    let first_model = state.models.len();
     let processed = process_card(line, line_num, origin, state, source_is_included, abort);
     if let Some(read) = statement.end() {
+        if state.params.follows_random_values() {
+            for model in state.models.get(first_model..).unwrap_or_default() {
+                read.record(crate::netlist::expr::ParameterReachSite::Model {
+                    name: model.name.clone(),
+                    names: read.names.clone(),
+                });
+            }
+        }
         let sources = read
             .sources
             .iter()

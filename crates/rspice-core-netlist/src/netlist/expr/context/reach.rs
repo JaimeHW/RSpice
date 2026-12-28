@@ -18,10 +18,38 @@
 //! element) records the carrying names it read. A read with no statement
 //! open is unattributed: its result may land anywhere, so a consumer must
 //! take it as reaching everything. Tracking only ever over-approximates.
+//!
+//! The same propagation follows a circuit's random values: every draw then
+//! counts as a read of a carrying binding, under the empty name, and each
+//! assignment of a `.PARAM` card stands on its own, so what a circuit makes
+//! of them can be told from what an included library merely defines.
 
 use super::*;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether evaluating `text` as it stands calls a function that draws.
+fn expression_draws(text: &str) -> bool {
+    let Ok(parsed) = super::super::parse_expression(text) else {
+        return false;
+    };
+    let mut pending = vec![&parsed];
+    while let Some(node) = pending.pop() {
+        match node {
+            Expr::Number(_) | Expr::ComplexNumber(_) | Expr::StringLiteral(_) | Expr::Param(_) => {}
+            Expr::UnaryOp { operand, .. } => pending.push(operand),
+            Expr::BinOp { left, right, .. } => pending.extend([&**left, &**right]),
+            Expr::FnCall { name, args } => {
+                if draws_random_sample(&name.to_ascii_uppercase(), args.len()) {
+                    return true;
+                }
+                pending.extend(args);
+            }
+        }
+    }
+    false
+}
 
 /// The source specification a reached root card was read from, and the
 /// scope it was read in, so the card's value can be read again at another
@@ -56,6 +84,10 @@ pub enum ParameterReachSite {
     /// One element as the flattener resolved it in its instance scope. A
     /// subcircuit instance stands for everything it expands to.
     Element { path: String, names: Vec<String> },
+    /// A model card of the deck: read where its line stands, or completed
+    /// once a parameter defined after it is known. Recorded only while
+    /// random values are followed.
+    Model { name: String, names: Vec<String> },
 }
 
 /// Everything one observed elaboration found the parameter reaching.
@@ -68,12 +100,51 @@ pub struct ParameterReach {
     pub unattributed: Vec<String>,
     /// Why the elaboration could not be followed at all.
     pub refusals: Vec<String>,
+    /// For each binding made of random values, the names it was made from,
+    /// the empty name for a value it draws itself. Filled only while random
+    /// values are followed.
+    pub made_from: BTreeMap<String, BTreeSet<String>>,
+    /// Where the `.PARAM` card of each binding in `made_from` stands.
+    pub written_at: BTreeMap<String, crate::netlist::NetlistSourceLocation>,
 }
 
 impl ParameterReach {
     /// Whether every read was attributed and nothing refused the tracking.
     pub fn is_complete(&self) -> bool {
         self.unattributed.is_empty() && self.refusals.is_empty()
+    }
+
+    /// The binding `name` takes its random value from: itself, where its own
+    /// definition draws one, or the first it was made from that does.
+    pub fn draws_itself(&self, name: &str) -> Option<String> {
+        let mut seen = BTreeSet::new();
+        let mut open = vec![name.to_owned()];
+        while let Some(name) = open.pop() {
+            match self.made_from.get(&name) {
+                Some(origins) if !origins.contains("") => {
+                    open.extend(origins.difference(&seen).cloned());
+                    seen.insert(name);
+                }
+                _ => return Some(name),
+            }
+        }
+        None
+    }
+
+    /// `names` and every binding they were made from, one another included.
+    pub fn made_from_all<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a String>,
+    ) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut open: Vec<String> = names.into_iter().cloned().collect();
+        while let Some(name) = open.pop() {
+            if let Some(origins) = self.made_from.get(&name) {
+                open.extend(origins.difference(&found).cloned());
+            }
+            found.insert(name);
+        }
+        found
     }
 }
 
@@ -87,14 +158,31 @@ pub(crate) struct ReachStatement {
     touched: bool,
     enclosing: bool,
     names: BTreeSet<String>,
+    enclosing_names: BTreeSet<String>,
     sources: Vec<(String, String)>,
 }
 
 impl ReachStatement {
+    /// Close a statement that stands on its own: what follows it on the same
+    /// card has not read what it read.
+    pub(crate) fn end_apart(self) -> Option<ReachRead> {
+        let observer = self.observer.clone();
+        observer.end(self, false)
+    }
+
+    /// Close the statement of the `.PARAM` assignment of `name` at `origin`.
+    pub(crate) fn end_assignment(self, name: &str, origin: &crate::netlist::NetlistSourceLocation) {
+        self.observer
+            .log()
+            .written_at
+            .insert(name.to_uppercase(), origin.clone());
+        self.end_apart();
+    }
+
     /// Close the statement; what it read, if it read any carrying binding.
     pub(crate) fn end(self) -> Option<ReachRead> {
         let observer = self.observer.clone();
-        observer.end(self)
+        observer.end(self, true)
     }
 }
 
@@ -107,7 +195,7 @@ pub(crate) struct ReachRead {
 }
 
 impl ReachRead {
-    pub(crate) fn record(self, site: ParameterReachSite) {
+    pub(crate) fn record(&self, site: ParameterReachSite) {
         let mut log = self.observer.log();
         if !log.closed {
             log.sites.push(site);
@@ -127,10 +215,14 @@ struct ReachLog {
     /// Some enclosing statement had already read one when it was opened.
     enclosing: bool,
     names: BTreeSet<String>,
+    /// What the enclosing statements had read when it was opened.
+    enclosing_names: BTreeSet<String>,
     sources: Vec<(String, String)>,
     unattributed: BTreeSet<String>,
     sites: Vec<ParameterReachSite>,
     refusals: Vec<String>,
+    made_from: BTreeMap<String, BTreeSet<String>>,
+    written_at: BTreeMap<String, crate::netlist::NetlistSourceLocation>,
 }
 
 /// The log every clone of an observed scope shares.
@@ -139,6 +231,8 @@ pub(crate) struct ReachObserver {
     /// Set once with the log's own flag, so a scope still holding a closed
     /// observer reads and writes without taking the lock.
     closed: AtomicBool,
+    /// Whether the observation follows random values.
+    draws: bool,
     log: Mutex<ReachLog>,
 }
 
@@ -189,21 +283,43 @@ impl ReachObserver {
         }
         log.depth += 1;
         let enclosing = log.touched || log.enclosing;
+        let enclosing_names = if self.draws {
+            log.enclosing_names.union(&log.names).cloned().collect()
+        } else {
+            BTreeSet::new()
+        };
         let saved = ReachStatement {
             observer: self.clone(),
             touched: std::mem::take(&mut log.touched),
             enclosing: std::mem::replace(&mut log.enclosing, enclosing),
             names: std::mem::take(&mut log.names),
+            enclosing_names: std::mem::replace(&mut log.enclosing_names, enclosing_names),
             sources: std::mem::take(&mut log.sources),
         };
         Some(saved)
     }
 
-    fn end(&self, saved: ReachStatement) -> Option<ReachRead> {
+    /// Note what a binding of `key`, just written, was made from.
+    fn note_origins(&self, key: &str) {
+        let mut log = self.log();
+        let origins: Vec<String> = log
+            .names
+            .union(&log.enclosing_names)
+            .filter(|name| *name != key)
+            .cloned()
+            .collect();
+        log.made_from
+            .entry(key.to_owned())
+            .or_default()
+            .extend(origins);
+    }
+
+    fn end(&self, saved: ReachStatement, enclosed: bool) -> Option<ReachRead> {
         let mut log = self.log();
         log.depth = log.depth.saturating_sub(1);
         let touched = std::mem::replace(&mut log.touched, saved.touched);
         log.enclosing = saved.enclosing;
+        log.enclosing_names = saved.enclosing_names;
         let names = std::mem::replace(&mut log.names, saved.names);
         let sources = std::mem::replace(&mut log.sources, saved.sources);
         if !touched || log.closed {
@@ -212,7 +328,7 @@ impl ReachObserver {
         // An enclosing statement read whatever this one read: an instance
         // stands for every element it expands to. Nothing encloses a root
         // statement, whose reads are its own.
-        if log.depth > 0 {
+        if log.depth > 0 && enclosed {
             log.touched = true;
             log.names.extend(names.iter().cloned());
         }
@@ -274,8 +390,9 @@ impl std::ops::DerefMut for ReachSlot {
 #[derive(Debug, Clone)]
 pub(crate) struct ParameterReachScope {
     observer: Arc<ReachObserver>,
-    /// The swept parameter: it carries itself in every scope that has it.
-    swept: String,
+    /// The parameters followed: each carries itself in every scope that has
+    /// it.
+    followed: Arc<HashSet<String>>,
     ordinary: HashSet<String>,
     global: HashSet<String>,
 }
@@ -295,7 +412,7 @@ impl ParameterReachScope {
         } else {
             &mut self.ordinary
         };
-        if carries || key == self.swept {
+        if carries || self.followed.contains(key) {
             set.insert(key.to_owned());
         } else {
             set.remove(key);
@@ -310,12 +427,108 @@ impl ParamContext {
         let key = name.to_uppercase();
         let mut scope = ParameterReachScope {
             observer: Arc::default(),
-            swept: key.clone(),
+            followed: Arc::new(HashSet::from([key.clone()])),
             ordinary: HashSet::new(),
             global: HashSet::new(),
         };
         scope.mark(&key, global, true);
         *self.reach = Some(Box::new(scope));
+    }
+
+    /// Start following every random value drawn in this scope and in those
+    /// derived from it, and the parameters `varied`, which a study draws
+    /// itself.
+    pub(crate) fn observe_random_values(&mut self, varied: impl IntoIterator<Item = String>) {
+        let followed: HashSet<String> =
+            varied.into_iter().map(|name| name.to_uppercase()).collect();
+        *self.reach = Some(Box::new(ParameterReachScope {
+            observer: Arc::new(ReachObserver {
+                draws: true,
+                ..ReachObserver::default()
+            }),
+            ordinary: followed
+                .iter()
+                .filter(|name| self.has_parameter_binding(name))
+                .cloned()
+                .collect(),
+            global: followed
+                .iter()
+                .filter(|name| self.has_global_binding_key(name))
+                .cloned()
+                .collect(),
+            followed: Arc::new(followed),
+        }));
+    }
+
+    /// Report a random value drawn in this scope.
+    #[track_caller]
+    pub(crate) fn reach_draw(&self) {
+        if let Some(reach) = &*self.reach
+            && reach.observer.draws
+        {
+            reach.observer.read("", std::panic::Location::caller());
+        }
+    }
+
+    /// Whether this scope is observed for random values.
+    pub(crate) fn follows_random_values(&self) -> bool {
+        self.reach
+            .as_ref()
+            .is_some_and(|reach| reach.observer.draws)
+    }
+
+    /// The names `carrying` picks that an expression left to the engine
+    /// reads, itself or through the functions it calls, and the empty name
+    /// where it draws a value itself.
+    pub fn random_values_in(
+        &self,
+        expression: &str,
+        carrying: impl Fn(&str) -> bool,
+    ) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut called = BTreeSet::new();
+        // A text no expression can be read from draws nothing a build could.
+        let _ = self.expression_reads_with_abort(
+            expression,
+            |name, is_call| {
+                let name = name.to_ascii_uppercase();
+                if is_call {
+                    called.insert(name);
+                } else if carrying(&name) {
+                    found.insert(name);
+                }
+                false
+            },
+            &crate::abort_signal::NoAbort,
+        );
+        let draws = called.iter().any(|name| draws_random_sample(name, 3))
+            // `rand`, `random` and `limit` draw by their number of arguments.
+            || called
+                .iter()
+                .any(|name| [0, 2].iter().any(|&argc| draws_random_sample(name, argc)))
+                && std::iter::once(expression)
+                    .chain(
+                        called
+                            .iter()
+                            .filter_map(|name| self.get_function(name))
+                            .map(|function| function.body.as_str()),
+                    )
+                    .any(expression_draws);
+        if draws {
+            found.insert(String::new());
+        }
+        found
+    }
+
+    /// Open a statement that only an observation of random values keeps
+    /// apart: one assignment among several, or one model card.
+    pub(crate) fn random_value_statement_begin(&self) -> Option<ReachStatement> {
+        let observer = &self.reach.as_ref()?.observer;
+        if observer.draws {
+            observer.begin()
+        } else {
+            None
+        }
     }
 
     /// Whether this scope's effective binding of `key` carries the parameter.
@@ -387,6 +600,9 @@ impl ParamContext {
     pub(super) fn reach_write(&mut self, key: &str, global: bool) {
         if let Some(reach) = self.open_reach() {
             let carries = reach.observer.carrying();
+            if carries && reach.observer.draws {
+                reach.observer.note_origins(key);
+            }
             reach.mark(key, global, carries);
         }
     }
@@ -413,7 +629,7 @@ impl ParamContext {
         {
             *self.reach = Some(Box::new(ParameterReachScope {
                 observer: reach.observer.clone(),
-                swept: reach.swept.clone(),
+                followed: reach.followed.clone(),
                 ordinary: HashSet::new(),
                 global: HashSet::new(),
             }));
@@ -466,6 +682,8 @@ impl ParamContext {
             sites: log.sites.clone(),
             unattributed: log.unattributed.iter().cloned().collect(),
             refusals: log.refusals.clone(),
+            made_from: log.made_from.clone(),
+            written_at: log.written_at.clone(),
         })
     }
 
@@ -481,6 +699,8 @@ impl ParamContext {
             sites: std::mem::take(&mut log.sites),
             unattributed: std::mem::take(&mut log.unattributed).into_iter().collect(),
             refusals: std::mem::take(&mut log.refusals),
+            made_from: std::mem::take(&mut log.made_from),
+            written_at: std::mem::take(&mut log.written_at),
         })
     }
 

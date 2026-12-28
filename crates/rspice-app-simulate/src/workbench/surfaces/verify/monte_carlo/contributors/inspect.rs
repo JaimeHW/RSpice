@@ -383,6 +383,7 @@ fn distribution_name(distribution: DrawDistribution) -> &'static str {
         DrawDistribution::Uniform => "Uniform",
         DrawDistribution::Lognormal => "Lognormal",
         DrawDistribution::TwoPoint => "Two-point",
+        DrawDistribution::Listed => "From the netlist",
     }
 }
 

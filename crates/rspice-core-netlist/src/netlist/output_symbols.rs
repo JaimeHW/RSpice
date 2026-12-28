@@ -1141,7 +1141,9 @@ fn output_only_function_arity(name: &str, xyce_dialect: bool) -> Option<(usize, 
         "DDX" if xyce_dialect => Some((2, 2)),
         "RAND" | "RANDOM" => Some((0, 0)),
         "UNIF" | "AUNIF" | "MC" => Some((2, 2)),
-        "GAUSS" | "AGAUSS" => Some((2, 3)),
+        "GAUSS" => Some((1, 3)),
+        "FLAT" => Some((1, 1)),
+        "AGAUSS" => Some((2, 3)),
         _ => None,
     }
 }

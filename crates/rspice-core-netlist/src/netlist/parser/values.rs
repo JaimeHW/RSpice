@@ -305,6 +305,7 @@ pub(super) struct ParsedModelParams {
     pub(super) real_vector: Vec<(String, Vec<Value>)>,
     pub(super) real_vector_expr: Vec<(String, Vec<String>)>,
     pub(super) integer_vector: Vec<(String, Vec<i64>)>,
+    pub(super) tolerances: Vec<crate::netlist::ModelTolerance>,
 }
 
 pub(super) fn strip_wrapping_string_literal(raw: &str) -> Option<&str> {
@@ -336,7 +337,8 @@ pub(super) fn parse_model_params(
     let mut real_vector_expr_params = Vec::new();
     let integer_vector_params = Vec::new();
     let mut bare_ident_deferrals: Vec<(String, String, usize)> = Vec::new();
-    let mut authored_names = Vec::new();
+    let mut authored_names: Vec<(String, String)> = Vec::new();
+    let mut tolerances = Vec::new();
 
     // The card ends a parenthesized list its line leaves open: QSPICE,
     // LTspice and the XSPICE code models all read `.model Q NPN(BF=50` so.
@@ -377,6 +379,46 @@ pub(super) fn parse_model_params(
             }
             TokenKind::Newline | TokenKind::Eof => break,
             _ => {}
+        }
+
+        // PSpice writes a parameter's spread after its value.
+        if let Some((_, parameter)) = authored_names.last()
+            && let Some(scope) = super::model_tolerances::tolerance_keyword(stream, model_type)
+        {
+            let tolerance = super::model_tolerances::parse_model_tolerance(
+                stream,
+                line_num,
+                params,
+                defer_expression_params,
+                scope,
+                super::model_tolerances::SpreadParameter {
+                    model_type,
+                    card: model_name,
+                    parameter,
+                },
+            )?;
+            let takes_a_number = numeric_params.iter().any(|(name, _)| name == parameter)
+                || expr_params.iter().any(|(name, _)| name == parameter);
+            let refuse = |reason: &str| ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "The {} spread of {parameter} in model {model_name} {reason}",
+                    scope.keyword()
+                ),
+            };
+            if !takes_a_number {
+                return Err(refuse("belongs to a parameter whose value is not a number"));
+            }
+            if tolerances
+                .iter()
+                .any(|other: &crate::netlist::ModelTolerance| {
+                    other.scope == scope && other.parameter == tolerance.parameter
+                })
+            {
+                return Err(refuse("is written twice"));
+            }
+            tolerances.push(tolerance);
+            continue;
         }
 
         // Look for NAME=VALUE
@@ -768,6 +810,7 @@ pub(super) fn parse_model_params(
         real_vector: real_vector_params,
         real_vector_expr: real_vector_expr_params,
         integer_vector: integer_vector_params,
+        tolerances,
         bare_ident_deferrals,
     })
 }

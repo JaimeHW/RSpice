@@ -5355,7 +5355,13 @@ impl<'a> Flattener<'a> {
             );
         };
 
-        if model_def.expr_params.is_empty() && model_def.real_vector_expr_params.is_empty() {
+        if model_def.expr_params.is_empty()
+            && model_def.real_vector_expr_params.is_empty()
+            && !model_def
+                .tolerances
+                .iter()
+                .any(|tolerance| matches!(tolerance.value, ParametricValue::Expression(_)))
+        {
             // A library card a subcircuit reaches joins the deck as written.
             if source_model_index.is_none() && !self.has_scoped_model(model_name) {
                 let card = model_def.clone();
@@ -5574,6 +5580,7 @@ impl<'a> Flattener<'a> {
         scoped_model.name = scoped_name;
         scoped_model.expr_params.clear();
         scoped_model.real_vector_expr_params.clear();
+        super::parser::resolve_tolerance_values(&mut scoped_model.tolerances, scope)?;
 
         for (name, expr) in &model_def.expr_params {
             if scope.expression_references_spectre_statistics(expr)

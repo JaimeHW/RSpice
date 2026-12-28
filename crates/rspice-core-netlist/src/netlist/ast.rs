@@ -40,7 +40,7 @@ pub const XYCE_DEFAULT_RESISTOR_VALUE_MARKER: &str = "__RSPICE_XYCE_DEFAULT_RESI
 /// // Expression to be evaluated later
 /// ParametricValue::Expression("2*W".to_string()) // 2 * W parameter
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ParametricValue {
     /// A resolved numeric value  
     Resolved(Value),
@@ -4541,6 +4541,10 @@ pub struct MonteCarloCommand {
     pub relative_spread: Value,
     /// Optional explicit parameter list (empty = all eligible parameters)
     pub params: Vec<String>,
+    /// Whether the card itself writes `DIST`, `SPREAD`, a law or `PARAMS`,
+    /// and so asks for the parameters to vary beside the spreads the circuit
+    /// writes.
+    pub states_spread: bool,
 }
 
 impl MonteCarloCommand {
@@ -4556,6 +4560,7 @@ impl MonteCarloCommand {
             distribution: MonteCarloDistribution::Gaussian,
             relative_spread: 0.01,
             params: Vec::new(),
+            states_spread: false,
         }
     }
 }
@@ -6584,6 +6589,11 @@ pub struct SimulationOptions {
     /// `.TOLERANCE` cards: parameters a Monte Carlo draws from each one's own
     /// stated spread. Every other analysis reads them at their nominal value.
     pub part_tolerances: Vec<PartTolerance>,
+    /// `.OPTIONS DISTRIBUTION`: the upper-case name of the law a `DEV` or
+    /// `LOT` spread follows that names none. `None` is PSpice's `UNIFORM`.
+    pub tolerance_distribution: Option<String>,
+    /// `.DISTRIBUTION` cards: the laws a `DEV` or `LOT` spread may name.
+    pub tolerance_distributions: Vec<super::ToleranceDistribution>,
     /// Maximum Newton-Raphson iterations (default: 150)
     pub itl1: Option<usize>,
     /// DC transfer curve iterations (default: 50)
@@ -7122,6 +7132,8 @@ pub struct ModelDef {
     pub real_vector_params: Vec<(String, Vec<Value>)>,
     pub real_vector_expr_params: Vec<(String, Vec<String>)>,
     pub integer_vector_params: Vec<(String, Vec<i64>)>,
+    /// PSpice's `DEV` and `LOT` spreads, which only a Monte Carlo run draws.
+    pub tolerances: Vec<super::ModelTolerance>,
 }
 
 /// How an N-port's nodes pair with its file's ports.

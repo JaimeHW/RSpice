@@ -794,6 +794,7 @@ fn clone_netlist_with_abort(
         spectre_statistics,
         bound_statistics: source.bound_statistics.clone(),
         spectre_statistical_coordinate,
+        tolerance_trial: source.tolerance_trial,
         spectre_mismatch_override,
         initial_conditions,
         device_initial_conditions,

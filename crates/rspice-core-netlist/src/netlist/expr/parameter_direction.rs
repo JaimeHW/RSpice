@@ -622,6 +622,7 @@ fn builtin_direction(
             }
         }
         "LIMIT" => d[0] + d[1] * draw.unwrap_or(0.0),
+        "GAUSS" | "FLAT" if a.len() == 1 => d[0] * draw.unwrap_or(0.0),
         "UNIF" | "AUNIF" | "GAUSS" | "AGAUSS" | "MC" => {
             if let Some(draw) = draw {
                 let relative = matches!(name, "UNIF" | "GAUSS" | "MC");

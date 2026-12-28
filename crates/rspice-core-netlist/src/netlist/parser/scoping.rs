@@ -392,6 +392,7 @@ pub(super) fn parse_model_definition(
             real_vector_params: Vec::new(),
             real_vector_expr_params: Vec::new(),
             integer_vector_params: Vec::new(),
+            tolerances: Vec::new(),
         });
     }
 
@@ -454,6 +455,7 @@ pub(super) fn parse_model_definition(
         real_vector_params: model_params.real_vector,
         real_vector_expr_params: model_params.real_vector_expr,
         integer_vector_params: model_params.integer_vector,
+        tolerances: model_params.tolerances,
     };
     let parameter_order = match (ako_base, visible_base) {
         (None, _) => authored_parameter_order,

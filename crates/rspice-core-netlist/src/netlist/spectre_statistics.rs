@@ -1475,6 +1475,26 @@ fn latent_draw(
     inverse_standard_normal_cdf(uniform)
 }
 
+/// The fraction, from zero up to one, that trial `run` of a study with `seed`
+/// draws under `key`, by the study's sampling method. It follows from these
+/// alone, so trials can be drawn in any order.
+pub(super) fn keyed_fraction(seed: u64, run: u64, sampling: SpectreSampling, key: &str) -> Value {
+    let identity = variation_identity(key);
+    match sampling {
+        SpectreSampling::Random => {
+            let trial = hash_combine(splitmix64(seed ^ 0x544F_4C45_5241_4E43), run);
+            uniform_from_bits(hash_combine(trial, identity))
+        }
+        SpectreSampling::LatinHypercube { strata } | SpectreSampling::LowDiscrepancy { strata } => {
+            sampling::latin_hypercube_uniform(
+                sampling::design_key(seed, SpectreVariationScope::Mismatch, Some(key), identity),
+                run,
+                strata,
+            )
+        }
+    }
+}
+
 fn keyed_standard_normal(stream: u64, identity: u64) -> Value {
     let first = splitmix64(stream ^ identity.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let second = splitmix64(stream ^ identity.wrapping_mul(0xD1B5_4A32_D192_ED03) ^ 1);
@@ -1498,7 +1518,7 @@ fn hash_bytes(mut state: u64, bytes: &[u8]) -> u64 {
     state
 }
 
-fn standard_normal_cdf(value: Value) -> Value {
+pub(super) fn standard_normal_cdf(value: Value) -> Value {
     // Abramowitz and Stegun 7.1.26.  The maximum absolute error is below
     // 7.5e-8, ample for transforming a 53-bit latent draw without distorting
     // statistical-property tolerances.
@@ -1513,7 +1533,7 @@ fn standard_normal_cdf(value: Value) -> Value {
     if value >= 0.0 { 1.0 - tail } else { tail }
 }
 
-fn inverse_standard_normal_cdf(probability: Value) -> Value {
+pub(super) fn inverse_standard_normal_cdf(probability: Value) -> Value {
     // Peter J. Acklam's rational approximation.  One Halley refinement gives
     // full double precision for the interior probabilities used here.
     const A: [Value; 6] = [

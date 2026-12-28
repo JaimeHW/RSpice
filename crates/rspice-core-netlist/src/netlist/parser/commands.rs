@@ -248,6 +248,14 @@ pub(super) fn parse_command(
                 .retain(|existing| existing.parameter != tolerance.parameter);
             options.part_tolerances.push(tolerance);
         }
+        ".DISTRIBUTION" => {
+            let distribution =
+                super::model_tolerances::parse_distribution_command(stream, line_num, params)?;
+            options
+                .tolerance_distributions
+                .retain(|existing| existing.name != distribution.name);
+            options.tolerance_distributions.push(distribution);
+        }
         ".FUNC" => {
             // Parse user-defined function: .FUNC name(arg1, arg2, ...) = expression
             parse_func_statement(stream, line_num, params, root_redefinitions)?;
@@ -6205,6 +6213,7 @@ fn parse_param_statement_cards(
         let error_policy = params.parameter_redefinition_diagnostic_policy()
             == ParameterRedefinitionDiagnosticPolicy::Error;
         if acceptance.authoritative && (acceptance.first_origin.is_none() || !error_policy) {
+            let apart = params.random_value_statement_begin();
             let parameter_override = overrides.iter().find(|parameter| {
                 parameter.global == retain_global_expression
                     && parameter.name.eq_ignore_ascii_case(&name)
@@ -6257,6 +6266,9 @@ fn parse_param_statement_cards(
                 pin.bind(&name, kind, params);
             }
             params.retain_expression_origin(&name, retain_global_expression, origin);
+            if let Some(apart) = apart {
+                apart.end_assignment(&name, origin);
+            }
             if parameter_override.is_some_and(|parameter| parameter.direction) {
                 params.seed_parameter_direction(&name, retain_global_expression);
             }

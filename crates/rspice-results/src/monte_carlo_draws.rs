@@ -65,6 +65,9 @@ pub enum DrawDistribution {
     Lognormal,
     /// Nominal plus or minus the spread, nothing between.
     TwoPoint,
+    /// A density the netlist lists with `.DISTRIBUTION`; the spread is the
+    /// deviation it calls 1.
+    Listed,
 }
 
 /// What a quantity's spread measures.
@@ -308,6 +311,7 @@ impl From<&rspice_core::statistical_draws::VariedQuantity> for DrawnQuantity {
                 core::DrawDistribution::Uniform => DrawDistribution::Uniform,
                 core::DrawDistribution::Lognormal => DrawDistribution::Lognormal,
                 core::DrawDistribution::TwoPoint => DrawDistribution::TwoPoint,
+                core::DrawDistribution::Listed => DrawDistribution::Listed,
             },
             spread_kind,
             spread,

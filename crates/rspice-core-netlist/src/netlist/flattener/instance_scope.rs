@@ -554,6 +554,15 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
 
     /// Give the name the expression `id` defines its value.
     fn evaluate(&mut self, id: usize) -> Result<(), ParseWithAbortError> {
+        let apart = self.scope.random_value_statement_begin();
+        let evaluated = self.evaluate_definition(id);
+        if let Some(apart) = apart {
+            apart.end_apart();
+        }
+        evaluated
+    }
+
+    fn evaluate_definition(&mut self, id: usize) -> Result<(), ParseWithAbortError> {
         let Definition {
             name, expression, ..
         } = self.definitions[id];

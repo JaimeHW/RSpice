@@ -425,6 +425,7 @@ impl ParseState {
             spectre_statistics: self.spectre_statistics,
             bound_statistics: None,
             spectre_statistical_coordinate: None,
+            tolerance_trial: None,
             spectre_mismatch_override: None,
             initial_conditions: self.initial_conditions,
             device_initial_conditions: self.device_initial_conditions,

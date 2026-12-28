@@ -1032,6 +1032,10 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     options.ramptime =
                         Some(parse_non_negative_real_option("RAMPTIME", value, line_num)?);
                 }
+                OptionId::ToleranceDistribution => {
+                    options.tolerance_distribution =
+                        Some(expect_ident(stream, line_num)?.to_ascii_uppercase());
+                }
                 OptionId::SteadyStateTolerance => {
                     let value = expect_value(stream, line_num, params)?;
                     if !(value.is_finite() && value > 0.0 && value < 1.0) {

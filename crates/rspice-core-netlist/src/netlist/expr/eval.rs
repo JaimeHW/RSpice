@@ -1091,7 +1091,7 @@ impl<'a> PreparedExpressionBuilder<'a> {
 /// Whether a builtin call draws from the deck's random stream, so that each
 /// evaluation of it is a new sample.
 pub(crate) fn draws_random_sample(name: &str, argc: usize) -> bool {
-    matches!(name, "GAUSS" | "AGAUSS" | "UNIF" | "AUNIF" | "MC")
+    matches!(name, "GAUSS" | "AGAUSS" | "UNIF" | "AUNIF" | "MC" | "FLAT")
         || (matches!(name, "RAND" | "RANDOM") && argc == 0)
         || (name == "LIMIT" && argc == 2)
 }
@@ -1117,6 +1117,7 @@ pub(crate) fn fixed_stream_steps(expression: &Expr) -> Option<u64> {
                         .iter()
                         .any(|normal| name.eq_ignore_ascii_case(normal));
                     let spread = match &args[..] {
+                        [Expr::Number(_)] => true,
                         [Expr::Number(_), Expr::Number(_)] => true,
                         [Expr::Number(_), Expr::Number(_), Expr::Number(sigma)] => *sigma != 0.0,
                         _ => false,
@@ -2156,6 +2157,7 @@ pub(super) fn eval_builtin_with_sample(
                 sample(sign);
                 let value = nom + avar * sign;
                 record_draw(
+                    ctx,
                     DrawDistribution::TwoPoint,
                     DrawSpread::HalfRange(avar.abs()),
                     nom,
@@ -2173,6 +2175,32 @@ pub(super) fn eval_builtin_with_sample(
             }
             _ => Err(ExprError::WrongArgCount("LIMIT".to_string())),
         },
+        // LTspice's forms: a deviation around zero that the expression adds to
+        // its nominal, `1k*(1+gauss(0.05))`. `gauss(x)` is normal with a sigma
+        // of x, `flat(x)` uniform over plus or minus x.
+        "GAUSS" | "FLAT" if args.len() == 1 => {
+            let spread = checked_real_arg(name, args, 0)?;
+            if ctx.statistical_mode() == StatisticalParamMode::Nominal {
+                return Ok(ComplexValue::from(0.0));
+            }
+            let (draw, distribution, stated) = if name == "GAUSS" {
+                (
+                    ctx.random().next_standard_normal(),
+                    DrawDistribution::Gaussian,
+                    DrawSpread::StandardDeviation(spread.abs()),
+                )
+            } else {
+                (
+                    ctx.random().next_symmetric(),
+                    DrawDistribution::Uniform,
+                    DrawSpread::HalfRange(spread.abs()),
+                )
+            };
+            sample(draw);
+            let value = spread * draw;
+            record_draw(ctx, distribution, stated, 0.0, value);
+            Ok(ComplexValue::from(value))
+        }
         "GAUSS" | "AGAUSS" => {
             if !(2..=3).contains(&args.len()) {
                 return Err(ExprError::WrongArgCount(name.to_string()));
@@ -2195,6 +2223,7 @@ pub(super) fn eval_builtin_with_sample(
             sample(draw);
             let value = nom + deviation / sigma * draw;
             record_draw(
+                ctx,
                 DrawDistribution::Gaussian,
                 DrawSpread::StandardDeviation((deviation / sigma).abs()),
                 nom,
@@ -2214,6 +2243,7 @@ pub(super) fn eval_builtin_with_sample(
             sample(draw);
             let value = nom + deviation * draw;
             record_draw(
+                ctx,
                 DrawDistribution::Uniform,
                 DrawSpread::HalfRange(deviation.abs()),
                 nom,
@@ -2351,6 +2381,7 @@ pub(super) fn eval_builtin_with_sample(
             let draw = ctx.random().next_uniform();
             sample(draw);
             record_draw(
+                ctx,
                 DrawDistribution::Uniform,
                 DrawSpread::HalfRange(0.5),
                 0.5,
@@ -2381,8 +2412,20 @@ pub(super) fn eval_builtin_with_sample(
     }
 }
 
-/// A statistical function's draw, for the trial that records what it drew.
-fn record_draw(distribution: DrawDistribution, spread: DrawSpread, nominal: Value, value: Value) {
+/// A statistical function's draw, for the trial that records what it drew and
+/// for the reading that follows where the circuit's random values go. A
+/// spread of zero draws nothing that varies.
+fn record_draw(
+    ctx: &ParamContext,
+    distribution: DrawDistribution,
+    spread: DrawSpread,
+    nominal: Value,
+    value: Value,
+) {
+    let (DrawSpread::StandardDeviation(width) | DrawSpread::HalfRange(width)) = spread;
+    if width != 0.0 {
+        ctx.reach_draw();
+    }
     rspice_core_base::statistical_draws::record_function_draw(distribution, spread, nominal, value);
 }
 

@@ -265,6 +265,7 @@ mod tests {
             real_vector_params: Vec::new(),
             real_vector_expr_params: Vec::new(),
             integer_vector_params: Vec::new(),
+            tolerances: Vec::new(),
         }
     }
 

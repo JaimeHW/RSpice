@@ -20,8 +20,8 @@ use super::{ParseWithAbortError, poll_parse_abort};
 use crate::abort_signal::AbortSignal;
 
 /// The functions that draw from the deck's random stream when evaluated.
-const DRAWING_FUNCTIONS: [&str; 8] = [
-    "gauss", "agauss", "unif", "aunif", "mc", "rand", "random", "limit",
+const DRAWING_FUNCTIONS: [&str; 9] = [
+    "gauss", "agauss", "unif", "aunif", "mc", "flat", "rand", "random", "limit",
 ];
 
 /// Lower-case names of the model cards no other card of a deck reaches.
@@ -42,6 +42,20 @@ impl UnreferencedModels {
     /// Scan the deck's physical lines from `body_start`. `None` when every
     /// model card is reachable, or the deck draws statistical values.
     pub(super) fn scan(
+        lines: &[&str],
+        body_start: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Self>, ParseWithAbortError> {
+        let unreached = Self::scan_every_deck(lines, body_start, abort)?;
+        if unreached.is_none() || draws_statistical_values(lines, body_start, abort)? {
+            return Ok(None);
+        }
+        Ok(unreached)
+    }
+
+    /// [`Self::scan`] for a reading whose random values nobody keeps, so a
+    /// card that is not read cannot move them.
+    pub(super) fn scan_every_deck(
         lines: &[&str],
         body_start: usize,
         abort: &dyn AbortSignal,
@@ -108,10 +122,7 @@ impl UnreferencedModels {
             .filter(|(_, reached)| !**reached)
             .filter_map(|(card, _)| card.model.clone())
             .collect();
-        if names.is_empty() || draws_statistical_values(lines, body_start, abort)? {
-            return Ok(None);
-        }
-        Ok(Some(Self { names }))
+        Ok((!names.is_empty()).then_some(Self { names }))
     }
 
     /// Whether the logical card `card` is a `.model` card nothing reaches.

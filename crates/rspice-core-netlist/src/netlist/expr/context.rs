@@ -1269,7 +1269,7 @@ impl ParamContext {
             .collect()
     }
 
-    pub(crate) fn expression_references_spectre_statistics(&self, expression: &str) -> bool {
+    pub fn expression_references_spectre_statistics(&self, expression: &str) -> bool {
         (!self.spectre_statistical_parameters.is_empty() || !self.statistical_captures.is_empty())
             && self.expression_references_parameters(expression, |identifier| {
                 let identifier = identifier.to_ascii_uppercase();

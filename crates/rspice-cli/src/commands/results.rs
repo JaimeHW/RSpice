@@ -112,6 +112,7 @@ fn check_tokens(body: &str, measurement: bool) -> Result<(), CliError> {
                                 | "UNIF"
                                 | "AUNIF"
                                 | "MC"
+                                | "FLAT"
                                 | "LIMIT"
                         )
                 {

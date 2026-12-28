@@ -51,6 +51,7 @@ pub mod measure;
 #[doc(hidden)]
 pub mod model_bin;
 mod model_resolution;
+mod model_tolerances;
 pub mod multi_run;
 mod multi_tone;
 pub use multi_tone::{MultiTone, SineTone};
@@ -148,6 +149,9 @@ pub use initcond::{
 pub use model_resolution::{
     UnresolvedDeviceModelReference, unresolved_device_model_references,
     unresolved_flattened_device_model_references,
+};
+pub use model_tolerances::{
+    ModelTolerance, ModelToleranceScope, ToleranceDistribution, ToleranceLaw, ToleranceTrial,
 };
 pub use mutual_inductor::validate_mutual_inductor_references;
 #[doc(hidden)]
@@ -1696,6 +1700,9 @@ pub struct Netlist {
     /// sampling at all, so a deck with variations must never reach the
     /// builder without one.
     pub spectre_statistical_coordinate: Option<SpectreStatisticalCoordinate>,
+    /// The Monte Carlo trial whose `DEV` and `LOT` spreads a build draws. A
+    /// build that finds none reads the model cards as if they stated none.
+    pub tolerance_trial: Option<ToleranceTrial>,
     /// Deterministic mismatch displacement replacing the sampler's draw.
     ///
     /// `.DCMATCH` sets it to linearize one instance's one variable; nothing
@@ -5026,6 +5033,7 @@ impl Default for Netlist {
             spectre_statistics: SpectreStatisticsPlan::default(),
             bound_statistics: None,
             spectre_statistical_coordinate: None,
+            tolerance_trial: None,
             spectre_mismatch_override: None,
             initial_conditions: Vec::new(),
             device_initial_conditions: None,
@@ -5767,6 +5775,7 @@ mod tests {
                 real_vector_params: Vec::new(),
                 real_vector_expr_params: Vec::new(),
                 integer_vector_params: Vec::new(),
+                tolerances: Vec::new(),
             });
         }
         let abort = crate::abort_signal::CountingAbort::new(8);

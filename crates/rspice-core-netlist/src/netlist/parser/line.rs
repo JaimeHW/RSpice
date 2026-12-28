@@ -594,6 +594,9 @@ pub(super) fn process_line_with_abort(
                     .def
                     .body
                     .declare_model(&frame.qualified_name, &model.name, &model.model_type);
+            for tolerance in &mut model.tolerances {
+                tolerance.card.clone_from(&model.name);
+            }
             models.push(model);
             return Ok(());
         }

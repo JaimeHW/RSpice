@@ -81,6 +81,9 @@ pub enum DrawDistribution {
     /// Nominal plus or minus the spread, nothing between: a worst-case
     /// study, or a two-argument `limit`.
     TwoPoint,
+    /// A density the deck draws itself with `.DISTRIBUTION`; the spread is
+    /// the deviation it calls 1.
+    Listed,
 }
 
 /// A quantity's spread in its own unit: a standard deviation, or the half
