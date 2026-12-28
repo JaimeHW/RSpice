@@ -150,6 +150,18 @@ fn plan_rules(model: &Model) -> &[RegressionToleranceRule] {
 /// The runs a reference commit accepts against the run read now, by their
 /// index in the retained runs, newest first.
 pub(super) fn reference_runs(model: &Model) -> Vec<usize> {
+    // None is accepted against a run that is itself no complete run of the
+    // plan. This is asked again at every analysis a run under way gains, so
+    // the others are not read whole for it.
+    let judged = model.sim_setup.analysis_plan.as_ref().is_some_and(|plan| {
+        model
+            .simulation
+            .active_run()
+            .is_some_and(|run| validate_regression_run_for_plan(run, plan.id()).is_ok())
+    });
+    if !judged {
+        return Vec::new();
+    }
     let runs = &model.simulation.retained.runs;
     let mut eligible = (0..runs.len())
         .filter(|index| regression_baseline_eligibility(model, runs[*index].run_id).is_ok())
