@@ -971,20 +971,22 @@ pub(super) fn breakpoints_between(
         }
         SourceSpec::Exp { timing_rule, .. } => {
             let (td1, tau1, td2, tau2) = exp_timing(spec, timing);
-            let mut edge = |clock, tau| {
-                if tau == 0.0 && *timing_rule != rspice_core::netlist::ExpTimingRule::Dialect {
-                    collector.step(clock);
-                } else {
-                    collector.corner(clock);
+            // Published EXP values at a jump are incoming. Include the
+            // first outgoing sample, even for a fall already in progress
+            // when the first delay opens the waveform.
+            let mut edge = |clock: f64, jump| {
+                collector.corner(clock);
+                if jump {
+                    collector.corner(clock.next_up());
                 }
             };
             if timing_rule.first_edge(td1, td2) < td1 {
-                edge(td2, tau2);
-                edge(td1, tau1);
+                edge(td2, tau2 == 0.0);
+                edge(td1, tau1 == 0.0);
             } else {
-                edge(td1, tau1);
+                edge(td1, tau1 == 0.0 || td2 < td1);
                 if timing_rule.schedules_fall(td1, td2) {
-                    edge(td2, tau2);
+                    edge(td2, tau2 == 0.0);
                 }
             }
         }
@@ -1893,6 +1895,30 @@ mod tests {
             [1.0, 1.002, 6.0, 1.002 + 5.0],
         );
         assert!((evaluate_at(train, 1.002 + 5.0, automatic) + (-1.0_f64).exp_m1()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn exp_preview_captures_the_outgoing_value_of_a_jump() {
+        use rspice_core::netlist::ExpTimingRule::{Ltspice, Qspice};
+        let timing = timing(5.0);
+        for (timing_rule, tau1, td2, outgoing) in [
+            (Ltspice, 1.0, -1.0, (-2.0_f64).exp_m1()),
+            (Qspice, 0.0, 2.0, 1.0),
+        ] {
+            let spec = SourceSpec::Exp {
+                v1: 0.0,
+                v2: 1.0,
+                td1: 1.0,
+                tau1,
+                td2,
+                tau2: 1.0,
+                timing_rule,
+            };
+            let clocks = breakpoints_between(&spec, timing, 0.0, 2.0, 2);
+            assert_eq!(clocks.times, [1.0, 1.0_f64.next_up()]);
+            assert_eq!(evaluate_at(&spec, clocks.times[0], timing), 0.0);
+            assert!((evaluate_at(&spec, clocks.times[1], timing) - outgoing).abs() < 1e-14);
+        }
     }
 
     #[test]
