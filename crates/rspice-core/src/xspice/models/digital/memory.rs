@@ -662,60 +662,78 @@ fn d_ram_program(ctx: &CmContext, shape: DMemoryShape) -> CmResult<Vec<i64>> {
         name: name.to_string(),
         message,
     };
+    let reserve = |name: &str, count: usize| -> CmResult<Vec<i64>> {
+        if count > shape.memory_bits {
+            return Err(invalid(
+                name,
+                format!(
+                    "gives {count} bits for the {} cells of {} words of {} bits",
+                    shape.memory_bits,
+                    shape.memory_bits / shape.word_width,
+                    shape.word_width
+                ),
+            ));
+        }
+        let mut program = Vec::new();
+        program
+            .try_reserve_exact(count)
+            .map_err(|err| invalid(name, format!("unable to reserve {count} cells: {err}")))?;
+        Ok(program)
+    };
     let path = ctx.string_param("init_file").unwrap_or("").trim();
-    let (name, program) = if path.is_empty() {
-        let program = ctx
+    if path.is_empty() {
+        let bits = ctx
             .string_param("init_data")
             .unwrap_or("")
             .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .map(|ch| match ch {
-                '0' => Ok(0),
-                '1' => Ok(1),
-                'X' | 'x' => Ok(2),
-                other => Err(invalid(
-                    "init_data",
-                    format!("'{other}' is not a bit; init_data takes 0, 1 and X"),
-                )),
-            })
-            .collect::<CmResult<Vec<_>>>()?;
-        ("init_data", program)
+            .filter(|ch| !ch.is_whitespace());
+        let mut program = reserve("init_data", bits.clone().count())?;
+        for bit in bits {
+            program.push(match bit {
+                '0' => 0,
+                '1' => 1,
+                'X' | 'x' => 2,
+                other => {
+                    return Err(invalid(
+                        "init_data",
+                        format!("'{other}' is not a bit; init_data takes 0, 1 and X"),
+                    ));
+                }
+            });
+        }
+        Ok(program)
     } else {
-        let text =
-            data_file::read_to_string_limited(path, ctx.resource_limits().max_external_data_bytes)
-                .map_err(|error| invalid("init_file", format!("cannot read '{path}': {error}")))?;
-        let bytes = d_ram_intel_hex_bytes(&text, shape.memory_bits.div_ceil(8))
-            .map_err(|message| invalid("init_file", format!("'{path}' {message}")))?;
-        let program = bytes
-            .iter()
-            .flat_map(|byte| {
+        let limits = ctx.resource_limits();
+        let text = data_file::read_to_string_limited(path, limits.max_external_data_bytes)
+            .map_err(|error| invalid("init_file", format!("cannot read '{path}': {error}")))?;
+        let bytes = d_ram_intel_hex_bytes(
+            &text,
+            shape.memory_bits.div_ceil(8),
+            limits.max_external_data_values,
+        )
+        .map_err(|message| invalid("init_file", format!("'{path}' {message}")))?;
+        // The decoder already checked the expanded length before filling gaps.
+        let mut program = reserve("init_file", bytes.len() * 8)?;
+        for byte in bytes {
+            program.extend(
                 (0..8)
                     .rev()
-                    .map(move |bit| byte.map_or(2, |byte| i64::from((byte >> bit) & 1)))
-            })
-            .collect();
-        ("init_file", program)
-    };
-    if program.len() > shape.memory_bits {
-        return Err(invalid(
-            name,
-            format!(
-                "gives {} bits for the {} cells of {} words of {} bits",
-                program.len(),
-                shape.memory_bits,
-                shape.memory_bits / shape.word_width,
-                shape.word_width
-            ),
-        ));
+                    .map(|bit| byte.map_or(2, |byte| i64::from((byte >> bit) & 1))),
+            );
+        }
+        Ok(program)
     }
-    Ok(program)
 }
 
 /// The bytes an Intel hex file sets, by address, up to `capacity`; `None`
 /// where it sets none. Data, end-of-file and the segment and linear
 /// extended-address records are read, start-address records skipped, and
 /// each record's checksum checked.
-fn d_ram_intel_hex_bytes(text: &str, capacity: usize) -> Result<Vec<Option<u8>>, String> {
+fn d_ram_intel_hex_bytes(
+    text: &str,
+    capacity: usize,
+    cell_limit: usize,
+) -> Result<Vec<Option<u8>>, String> {
     let mut bytes: Vec<Option<u8>> = Vec::new();
     let mut base = 0usize;
     for (index, raw) in text.lines().enumerate() {
@@ -727,6 +745,11 @@ fn d_ram_intel_hex_bytes(text: &str, capacity: usize) -> Result<Vec<Option<u8>>,
         let digits = line
             .strip_prefix(':')
             .ok_or_else(|| at("an Intel hex record starts with ':'".to_string()))?;
+        if digits.len() > 2 * (usize::from(u8::MAX) + 5) {
+            return Err(at(
+                "the record's length does not match its byte count".to_string()
+            ));
+        }
         let record = (0..digits.len())
             .step_by(2)
             .map(|start| {
@@ -748,9 +771,12 @@ fn d_ram_intel_hex_bytes(text: &str, capacity: usize) -> Result<Vec<Option<u8>>,
         let offset = usize::from(u16::from_be_bytes([record[1], record[2]]));
         let data = &record[4..4 + count];
         match (record[3], count) {
+            (0x00, 0) => {}
             (0x00, _) => {
-                let start = base + offset;
-                let end = start + count;
+                let end = base
+                    .checked_add(offset)
+                    .and_then(|start| start.checked_add(count))
+                    .ok_or_else(|| at("record address overflows usize".to_string()))?;
                 if end > capacity {
                     return Err(at(format!(
                         "sets byte {} of a memory of {capacity} bytes",
@@ -758,9 +784,22 @@ fn d_ram_intel_hex_bytes(text: &str, capacity: usize) -> Result<Vec<Option<u8>>,
                     )));
                 }
                 if bytes.len() < end {
+                    // Sparse gaps become unknown cells in the decoded program.
+                    let cells = end
+                        .checked_mul(8)
+                        .ok_or_else(|| at("cell count overflows usize".to_string()))?;
+                    crate::resource::ResourceLimitError::ensure(
+                        crate::resource::ResourceKind::ExternalDataValues,
+                        cells,
+                        cell_limit,
+                    )
+                    .map_err(|error| at(error.to_string()))?;
+                    bytes
+                        .try_reserve(end - bytes.len())
+                        .map_err(|err| at(format!("unable to reserve {end} bytes: {err}")))?;
                     bytes.resize(end, None);
                 }
-                for (slot, byte) in bytes[start..end].iter_mut().zip(data) {
+                for (slot, byte) in bytes[end - count..end].iter_mut().zip(data) {
                     *slot = Some(*byte);
                 }
             }
@@ -1595,17 +1634,45 @@ mod tests {
     #[test]
     fn d_ram_reads_intel_hex_bytes_msb_first() {
         assert_eq!(
-            d_ram_intel_hex_bytes(":020001001234B7\n:00000001FF\n:0100000099\n", 4),
+            d_ram_intel_hex_bytes(":020001001234B7\n:00000001FF\n:0100000099\n", 4, 24),
             Ok(vec![None, Some(0x12), Some(0x34)])
         );
         assert_eq!(
-            d_ram_intel_hex_bytes(":020001001234B8\n", 4),
+            d_ram_intel_hex_bytes(":020001001234B8\n", 4, 32),
             Err("line 1: the record's checksum does not match".to_string())
         );
         assert_eq!(
-            d_ram_intel_hex_bytes(":020003001234B5\n", 4),
+            d_ram_intel_hex_bytes(":020003001234B5\n", 4, 32),
             Err("line 1: sets byte 4 of a memory of 4 bytes".to_string())
         );
+        assert_eq!(d_ram_intel_hex_bytes(":00000100FF\n", 4, 0), Ok(vec![]));
+    }
+
+    #[test]
+    fn d_ram_charges_sparse_hex_programs_for_every_expanded_cell() {
+        let _guard = data_file::test_registry_guard();
+        let path = "d_ram_sparse_program.hex";
+        data_file::register_data_file(path, ":01000300A557\n:00000001FF\n").unwrap();
+        let mut ctx = ram_context();
+        ctx.set_port_width("address", 5);
+        ctx.set_string_param("init_file", path);
+        let mut limits = ctx.resource_limits();
+        limits.max_external_data_values = 31;
+        ctx.set_resource_limits(limits);
+        assert!(matches!(
+            DigitalRam.init(&mut ctx),
+            Err(CmError::InvalidParameter { name, message })
+                if name == "init_file" && message.contains("external_data_values")
+        ));
+        limits.max_external_data_values = 32;
+        ctx.set_resource_limits(limits);
+        DigitalRam.init(&mut ctx).unwrap();
+        let program = ctx
+            .resource::<DRamProgramResource>(D_RAM_PROGRAM_RESOURCE)
+            .unwrap();
+        assert_eq!(program[..24], [2; 24]);
+        assert_eq!(program[24..], [1, 0, 1, 0, 0, 1, 0, 1]);
+        data_file::unregister_data_file(path).unwrap();
     }
 
     /// PSpice mode: select gates only the outputs, a write lands as
