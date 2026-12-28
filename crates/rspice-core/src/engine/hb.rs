@@ -2413,6 +2413,32 @@ impl Engine {
         Ok(())
     }
 
+    /// The unknowns a harmonic balance of `circuit` solves for at each
+    /// frequency: its nodes and its branches, those a periodic solve adds
+    /// among them.
+    pub fn harmonic_balance_unknowns(circuit: &CircuitData) -> Result<usize, SimulationError> {
+        let periodic_branches = circuit
+            .num_branches()
+            .checked_add(Self::hb_periodic_extra_branch_count(circuit)?)
+            .and_then(|count| count.checked_add(circuit.behavioral_sources.integral_count()))
+            .and_then(|count| count.checked_add(circuit.capacitors.periodic_auxiliary_count()))
+            .and_then(|count| count.checked_add(Self::hb_device_auxiliary_count(circuit)))
+            .ok_or_else(|| {
+                SimulationError::Circuit(
+                    "HB canonical and distributed-network branch count overflows this platform"
+                        .to_string(),
+                )
+            })?;
+        circuit
+            .num_nodes()
+            .checked_add(periodic_branches)
+            .ok_or_else(|| {
+                SimulationError::Circuit(
+                    "HB node and canonical branch count overflows this platform".to_string(),
+                )
+            })
+    }
+
     /// Solve an already elaborated circuit. HB-specific clients use this
     /// boundary when they must authenticate a source transformation before
     /// the periodic solve; ordinary callers always enter through
@@ -2453,23 +2479,7 @@ impl Engine {
                 format!("exact HB MNA is unavailable because the circuit contains {summary}"),
             ));
         }
-        let periodic_branches = circuit
-            .num_branches()
-            .checked_add(Self::hb_periodic_extra_branch_count(&circuit)?)
-            .and_then(|count| count.checked_add(circuit.behavioral_sources.integral_count()))
-            .and_then(|count| count.checked_add(circuit.capacitors.periodic_auxiliary_count()))
-            .and_then(|count| count.checked_add(Self::hb_device_auxiliary_count(&circuit)))
-            .ok_or_else(|| {
-                SimulationError::Circuit(
-                    "HB canonical and distributed-network branch count overflows this platform"
-                        .to_string(),
-                )
-            })?;
-        let mna_unknowns = num_nodes.checked_add(periodic_branches).ok_or_else(|| {
-            SimulationError::Circuit(
-                "HB node and canonical branch count overflows this platform".to_string(),
-            )
-        })?;
+        let mna_unknowns = Self::harmonic_balance_unknowns(&circuit)?;
         let one_sided_scalar_coordinates = config
             .num_harmonics
             .checked_mul(2)

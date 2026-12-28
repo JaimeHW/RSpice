@@ -390,14 +390,17 @@ impl HbConfig {
 
         let mut config = Self::resolve_basis(tones, harmonic_orders, spelling)?;
         Self::apply_authored_controls(card, &mut config);
-        Self::widen_basis_to_mixing_order(card, &mut config)?;
+        if let Some(order) = card.max_mixing_order {
+            config = config.with_mixing_order(order)?;
+        }
         config.validate()?;
         Ok(config)
     }
 
-    /// Widen a multi-tone basis to the intermodulation order its card states.
+    /// State the highest intermodulation order to solve for, and widen a
+    /// multi-tone basis until it holds it.
     ///
-    /// Without `MAXMIXING=` the basis covers each tone's own order and
+    /// Without a stated order the basis covers each tone's own order and
     /// nothing else, which is what every deck written before the keyword
     /// existed resolves to. With it, the basis must also reach the highest
     /// mixing product the card asked to see: `MAXMIXING` copies of the
@@ -405,20 +408,15 @@ impl HbConfig {
     /// at harmonics 9 and 8 of a 100 MHz basis and need 27 of them; asking
     /// for fifth-order mixing needs 45.
     ///
-    /// One tone has nothing to mix with, so the keyword only reaches the
-    /// basis on a multi-tone card — it still reaches the Xyce APFT lattice
-    /// check through `max_mixing_order` either way.
-    fn widen_basis_to_mixing_order(
-        card: &crate::netlist::HbCard,
-        config: &mut Self,
-    ) -> Result<(), HbConfigError> {
-        let Some(mixing) = card.max_mixing_order else {
-            return Ok(());
-        };
-        if config.tones.len() < 2 {
-            return Ok(());
+    /// One tone has nothing to mix with, so the order only reaches the basis
+    /// of several — it still reaches the Xyce APFT lattice check through
+    /// `max_mixing_order` either way.
+    pub fn with_mixing_order(mut self, order: usize) -> Result<Self, HbConfigError> {
+        self.max_mixing_order = order;
+        if self.tones.len() < 2 {
+            return Ok(self);
         }
-        let basis = config.fundamental_freq;
+        let basis = self.fundamental_freq;
         if !basis.is_finite() || basis <= 0.0 {
             return Err(HbConfigError::new(
                 "fundamental_freq",
@@ -426,7 +424,7 @@ impl HbConfig {
             ));
         }
         let mut highest_index = 1usize;
-        for tone in &config.tones {
+        for tone in &self.tones {
             let index = (tone.frequency / basis).round();
             if !index.is_finite() || index < 1.0 || index > usize::MAX as Value {
                 return Err(HbConfigError::new(
@@ -440,14 +438,14 @@ impl HbConfig {
             }
             highest_index = highest_index.max(index as usize);
         }
-        let widened = mixing.checked_mul(highest_index).ok_or_else(|| {
+        let widened = order.checked_mul(highest_index).ok_or_else(|| {
             HbConfigError::new(
                 "max_mixing_order",
                 "and the tone placement overflow the addressable collocation grid",
             )
         })?;
-        config.num_harmonics = config.num_harmonics.max(widened);
-        Ok(())
+        self.num_harmonics = self.num_harmonics.max(widened);
+        Ok(self)
     }
 
     /// Place the card's tones on the basis the engine will solve them over.
@@ -518,9 +516,6 @@ impl HbConfig {
             config.collocation_points = None;
         } else if let Some(value) = card.collocation_points {
             config.collocation_points = Some(value);
-        }
-        if let Some(value) = card.max_mixing_order {
-            config.max_mixing_order = value;
         }
         if let Some(value) = card.reltol {
             config.tolerance = value;
@@ -612,7 +607,7 @@ impl HbConfig {
     /// public fields, so builder-method clamping is not an authentication
     /// boundary.  This method is the canonical contract used before FFT
     /// planning, solver construction, and retained-state reconstruction.
-    pub(crate) fn validate(&self) -> Result<(), HbConfigError> {
+    pub fn validate(&self) -> Result<(), HbConfigError> {
         if !self.fundamental_freq.is_finite() || self.fundamental_freq <= 0.0 {
             return Err(HbConfigError::new(
                 "fundamental_freq",
