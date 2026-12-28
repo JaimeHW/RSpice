@@ -1602,6 +1602,15 @@ impl Engine {
                     })
                     .sum::<Value>()
             };
+            // Bisect the interpolation used when the solver lands on the
+            // comparison clock. Even within a continuous ramp, the published
+            // and physical calculations can round to opposite sides of a
+            // strict threshold. Merging adjacent clocks retains the first.
+            let landing_side = if window.rules.dialect == SpiceDialect::BestAvailable {
+                SourceTimeSide::LeftLimit
+            } else {
+                SourceTimeSide::Published
+            };
             // The sorted union partitions the weighted sum into affine
             // segments. At a repeated seam or duplicate knot, the value
             // at the clock itself need not agree with either adjacent side.
@@ -1666,7 +1675,7 @@ impl Engine {
                         let guess = t0 + (t1 - t0) * ((level - lo) / (hi - lo));
                         for probe in [guess.next_down(), guess.next_up()] {
                             if probe > Value::from_bits(left) && probe < Value::from_bits(right) {
-                                if high(voltage(probe, SourceTimeSide::Published)) == high(lo) {
+                                if high(voltage(probe, landing_side)) == high(lo) {
                                     left = probe.to_bits();
                                 } else {
                                     right = probe.to_bits();
@@ -1675,9 +1684,7 @@ impl Engine {
                         }
                         while right - left > 1 {
                             let mid = left + (right - left) / 2;
-                            if high(voltage(Value::from_bits(mid), SourceTimeSide::Published))
-                                == high(lo)
-                            {
+                            if high(voltage(Value::from_bits(mid), landing_side)) == high(lo) {
                                 left = mid;
                             } else {
                                 right = mid;

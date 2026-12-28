@@ -1041,6 +1041,14 @@ fn magnitude_windows_keep_both_crossings_of_the_control() {
 
 #[test]
 fn affine_and_differential_pwl_drives_keep_short_pulses() {
+    // The published and physical ramp evaluations round to different
+    // sides of a strict comparison at the end of this 400 ns pulse.
+    check_pwl_windows(
+        "Vp p 0 PWL(0 .1 1m 1.1)",
+        "IF(V(p)>0.5001,IF(V(p)<0.5005,1,0),0)",
+        1e-3,
+        &[400.1e-6],
+    );
     for (drive, input) in [
         ("Vp p 0 PWL(0 0 1m 1.2)\nVn n 0 PWL(0 0 1m 0.2)", "V(p,n)"),
         // Large common mode makes the interpolated root miss by many
