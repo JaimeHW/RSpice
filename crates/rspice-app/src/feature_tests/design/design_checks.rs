@@ -4,6 +4,7 @@
 use crate::workbench::app_state::AppState;
 use rspice_app_design::workbench::app::actions::workspace::design_checks::*;
 use rspice_app_state::diagnostics::LogSeverity;
+use rspice_app_workbench::workbench::state::workbench_session::PromptPlace;
 use rspice_design::drc::DrcResult;
 use rspice_design::drc::{DrcLocation, DrcSeverity, DrcViolation, DrcViolationType};
 
@@ -71,11 +72,11 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
     assert!(state.workbench.toasts.queued().is_empty());
 }
 
-/// A check says what it found on the status line, as a run states its
-/// outcome there: a clean check, or one finding only what the live pass
-/// already marked, used to change nothing on screen at all.
+/// A clean check says so on the status line, as a run states its outcome
+/// there. Warnings are a notice: the bar stands right under the page that
+/// lists them, and counts them at its start already.
 #[test]
-fn a_check_says_what_it_found_on_the_status_line() {
+fn a_clean_check_answers_on_the_status_line_and_warnings_in_a_notice() {
     let mut state = AppState::default();
     report(
         &mut state.model,
@@ -84,15 +85,15 @@ fn a_check_says_what_it_found_on_the_status_line() {
         Ok(DrcResult::new()),
     );
     let said = |state: &AppState| {
-        state
-            .workbench
-            .prompt
-            .as_ref()
-            .map(|prompt| prompt.text.clone())
+        let prompt = state.workbench.prompt.as_ref().expect("the check answers");
+        (prompt.text.clone(), prompt.place)
     };
     assert_eq!(
-        said(&state).as_deref(),
-        Some("Cellview checks: 0 errors \u{b7} 0 warnings.")
+        said(&state),
+        (
+            "Cellview checks: 0 errors \u{b7} 0 warnings.".to_owned(),
+            PromptPlace::Bar
+        )
     );
     report(
         &mut state.model,
@@ -101,8 +102,11 @@ fn a_check_says_what_it_found_on_the_status_line() {
         Ok(finding(DrcSeverity::Warning)),
     );
     assert_eq!(
-        said(&state).as_deref(),
-        Some("Design checks: 0 errors \u{b7} 1 warning.")
+        said(&state),
+        (
+            "Design checks: 0 errors \u{b7} 1 warning.".to_owned(),
+            PromptPlace::Notice(rspice_ui_kit::widgets::Problem::Warning)
+        )
     );
 }
 

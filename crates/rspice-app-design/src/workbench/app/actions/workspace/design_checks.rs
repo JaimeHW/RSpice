@@ -73,25 +73,27 @@ fn run_design_check(
     outcome
 }
 
-/// Record what `check` found and say it: on the status line when it passed,
-/// as a run states its outcome there. One that found errors says so in a
-/// notice and takes the reader to them, the way a preflight that blocks a run
-/// does. A check that found nothing, or only what the live pass already
-/// marked, would otherwise change nothing on screen.
+/// Record what `check` found and say it: on the status line when it found
+/// nothing, as a run states its outcome there, and in a notice when it found
+/// something. One that found errors also takes the reader to them, the way a
+/// preflight that blocks a run does. A check that found nothing, or only what
+/// the live pass already marked, would otherwise change nothing on screen.
 pub fn report(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     check: &str,
     checked: Result<DrcResult, String>,
 ) {
-    if let Some((line, errors)) =
-        rspice_app_runs::workbench::preflight::record_design_check(model, check, checked)
-    {
-        if errors {
+    use rspice_app_runs::workbench::preflight::{CheckFound, record_design_check};
+    let Some((line, found)) = record_design_check(model, check, checked) else {
+        return;
+    };
+    match found {
+        CheckFound::Nothing => wb.prompt(line),
+        CheckFound::Warnings => wb.prompt_warning(line),
+        CheckFound::Errors => {
             wb.prompt_warning(line);
             wb.show_problem_findings();
-        } else {
-            wb.prompt(line);
         }
     }
 }

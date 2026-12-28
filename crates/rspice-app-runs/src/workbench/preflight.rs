@@ -64,25 +64,41 @@ pub fn check_design(host: &mut impl RunHost) -> Result<rspice_design::drc::DrcRe
 /// and say what it found, as the design feature's Check design does.
 pub fn check_design_and_record(host: &mut impl RunHost) {
     let checked = check_design(host);
-    if let Some((line, errors)) = record_design_check(host.model_mut(), "Design checks", checked) {
-        if errors {
+    let Some((line, found)) = record_design_check(host.model_mut(), "Design checks", checked)
+    else {
+        return;
+    };
+    match found {
+        CheckFound::Nothing => host.prompt(line),
+        CheckFound::Warnings => host.prompt_warning(line),
+        CheckFound::Errors => {
             host.prompt_warning(line);
             host.show_problem_findings();
-        } else {
-            host.prompt(line);
         }
     }
 }
 
+/// How bad the worst is that a design check found, which decides where its
+/// line is said: findings in a notice, and errors with the Problems page
+/// opened on them; a check that found none on the status line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckFound {
+    /// No error and no warning.
+    Nothing,
+    /// Warnings and no error.
+    Warnings,
+    /// At least one error.
+    Errors,
+}
+
 /// Record what `check` found as one Console line, or why it could not run.
-/// Gives the line, for the status line to say too, and whether the check
-/// found errors the reader is to be taken to; nothing when it could not
-/// run, which is reported as a failure.
+/// Gives the line, for the gesture's answer to say too, and how bad the worst
+/// it found is; nothing when it could not run, which is reported as a failure.
 pub fn record_design_check(
     model: &mut Model,
     check: &str,
     checked: Result<rspice_design::drc::DrcResult, String>,
-) -> Option<(String, bool)> {
+) -> Option<(String, CheckFound)> {
     let result = match checked {
         Ok(result) => result,
         Err(error) => {
@@ -91,7 +107,14 @@ pub fn record_design_check(
         }
     };
     let line = model.record_check_outcome(check, &result);
-    Some((line, !result.passed()))
+    let found = if !result.passed() {
+        CheckFound::Errors
+    } else if result.summary().warnings > 0 {
+        CheckFound::Warnings
+    } else {
+        CheckFound::Nothing
+    };
+    Some((line, found))
 }
 
 /// Check `subject` as far as `scope` reaches with the slots' facts, stating
