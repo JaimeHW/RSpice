@@ -153,7 +153,7 @@ impl<'a> NetlistGenerator<'a> {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty() && *value != "0")
         {
-            primary_params.insert("r".to_string(), value.to_string());
+            primary_params.insert("rser".to_string(), value.to_string());
         }
         if let Some(value) = params
             .get("icp")
@@ -169,7 +169,7 @@ impl<'a> NetlistGenerator<'a> {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty() && *value != "0")
         {
-            secondary_params.insert("r".to_string(), value.to_string());
+            secondary_params.insert("rser".to_string(), value.to_string());
         }
         if let Some(value) = params
             .get("ics")

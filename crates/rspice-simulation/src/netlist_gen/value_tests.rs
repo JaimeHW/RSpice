@@ -213,3 +213,20 @@ fn a_formula_is_solved_as_the_value_it_comes_to() {
     let primary = transformer.voltage("lp=1m n=4", "p");
     assert!(primary.abs() < 1e-6, "{primary} V across an ideal winding");
 }
+
+/// A transformer's windings have the resistance typed for them.
+#[test]
+fn a_transformers_winding_resistance_is_in_its_windings() {
+    let bench = Bench::default()
+        .place(ComponentType::CurrentSource, ["I1", "1m", ""], &["0", "p"])
+        .place(ComponentType::CurrentSource, ["I2", "1m", ""], &["0", "s"])
+        .place(
+            ComponentType::Transformer,
+            ["T1", "1m", "rp=5 rs=\"2 * r\""],
+            &["p", "0", "s", "0"],
+        );
+    for (net, ohms) in [("p", 5.0), ("s", 14.0)] {
+        let level = bench.voltage("r=7", net);
+        assert!((level - ohms * 1e-3).abs() < 1e-9, "{level} V at {net}");
+    }
+}
