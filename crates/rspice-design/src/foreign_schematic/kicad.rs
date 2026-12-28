@@ -24,6 +24,7 @@ mod tests;
 mod units;
 
 pub use units::KicadDesign;
+pub(super) use units::pin_name;
 
 /// KiCad's standard text height, 50 mil, as a percent of imported
 /// lettering's standard size.

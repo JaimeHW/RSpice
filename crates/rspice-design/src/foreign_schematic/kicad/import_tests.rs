@@ -1357,3 +1357,92 @@ fn the_lettering_of_a_turned_kicad_part_turns_with_it() {
     assert_eq!(reading(SymbolTextRotation::R0), SymbolTextRotation::R90);
     assert_eq!(reading(SymbolTextRotation::R90), SymbolTextRotation::R0);
 }
+
+/// The texts of `symbol`, each with its anchor, its size and whether it reads
+/// upward, in the order of their letters.
+fn symbol_texts(symbol: &crate::symbol::SymbolDocument) -> Vec<(&str, Point, f64, bool)> {
+    use rspice_design_model::symbol_geometry::{SymbolShape, SymbolTextRotation};
+
+    let mut texts = symbol
+        .body
+        .iter()
+        .filter_map(|shape| match shape {
+            SymbolShape::Text {
+                anchor,
+                text,
+                size,
+                rotation,
+                ..
+            } => Some((
+                text.as_str(),
+                *anchor,
+                f64::from(size.height()),
+                *rotation == SymbolTextRotation::R90,
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    texts.sort_by(|a, b| a.0.cmp(b.0).then(a.1.x.cmp(&b.1.x)));
+    texts
+}
+
+/// Names outside the body stand over a level lead and beside an upright one,
+/// each at its own size and as KiCad writes it, though two pins have it. A
+/// number stands across its lead from the name, and over it where there is
+/// none.
+#[test]
+fn pin_names_outside_the_body_and_numbers_stand_where_kicad_letters_them() {
+    let library = format!(
+        r#"(symbol "Test:TUBE" (pin_names (offset 0)) (symbol "TUBE_0_1" (rectangle (start -5.08 -5.08) (end 5.08 5.08) (stroke (width 0.254) (type default)) (fill (type none)))) (symbol "TUBE_1_1" {} {} {} {}))"#,
+        library_pin("0 7.62 270", "A", "1"),
+        library_pin("-7.62 0 0", "A", "2"),
+        library_pin("7.62 0 180", "~", "3"),
+        library_pin("0 -7.62 90", "K", "4").replacen("1.27 1.27", "0.762 0.762", 1),
+    );
+    let imported = import(&schematic_with(
+        &library,
+        &[placed("Test:TUBE", "V1", "TUBE", "101.6 101.6 0")],
+    ));
+    let symbol = &imported.cells[0].symbol;
+    let shown = symbol.pins.iter().filter(|pin| !pin.name_hidden);
+    let shown = shown.map(|pin| {
+        let at = pin.name_at.expect("the drawing places the name");
+        (pin.name.as_str(), at.offset, at.reach, at.upward)
+    });
+    // The upper lead is ten units long: the name stands beside its middle.
+    assert_eq!(
+        shown.collect::<Vec<_>>(),
+        [("A", Point::new(-1, 5), Point::new(-1, 0), true)]
+    );
+    assert_eq!(symbol.pin_name_size, Some(7));
+    assert_eq!(
+        symbol_texts(symbol),
+        [
+            ("1", Point::new(4, -25), 7.0, true),
+            ("2", Point::new(-25, 4), 7.0, false),
+            ("3", Point::new(25, -4), 7.0, false),
+            ("4", Point::new(4, 25), 7.0, true),
+            ("A", Point::new(-25, -5), 7.0, false),
+            ("K", Point::new(-3, 25), 4.0, true),
+        ]
+    );
+}
+
+/// A part RSpice has a component of its own for keeps that component's
+/// terminals, and letters the pin names KiCad shows.
+#[test]
+fn a_native_part_letters_the_pin_names_kicad_shows() {
+    let shown = schematic(&[placed("Device:R", "R1", "1k", "50.8 50.8 0")])
+        .replacen(
+            "(pin_names (offset 0) (hide yes))",
+            "(pin_names (offset 0))",
+            1,
+        )
+        .replacen("(name \"~\"", "(name \"A\"", 1);
+    let imported = import(&shown);
+    let part = &imported.document.components[0];
+    assert_eq!(part.kind, ComponentType::Resistor);
+    let symbol = part.source_symbol().expect("KiCad's own symbol").document();
+    let texts = symbol_texts(symbol).into_iter().map(|(text, ..)| text);
+    assert_eq!(texts.collect::<Vec<_>>(), ["A"]);
+}

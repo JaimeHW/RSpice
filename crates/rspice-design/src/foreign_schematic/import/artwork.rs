@@ -61,12 +61,13 @@ impl Builder<'_> {
         pin.style = source.decoration;
     }
 
-    /// The type size, in world units, of pin names lettered at the source
-    /// tool's standard size.
-    pub(super) fn pin_name_world(&self) -> u16 {
+    /// The type size, in world units, of pin names lettered at `percent` of
+    /// the source tool's standard size, or at that size.
+    pub(super) fn pin_name_world(&self, percent: Option<u16>) -> u16 {
         match self.drawing.tool {
             ForeignTool::Kicad => {
-                lettered_world(super::super::kicad::standard_text_percent()).round() as u16
+                let standard = super::super::kicad::standard_text_percent();
+                lettered_world(percent.unwrap_or(standard)).round() as u16
             }
             ForeignTool::Ltspice | ForeignTool::Qspice => IMPORTED_TEXT_WORLD,
         }

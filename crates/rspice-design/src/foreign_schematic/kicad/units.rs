@@ -582,6 +582,14 @@ fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Option<ForeignText>) {
     } else if lead != ForeignPoint::default() {
         shapes.push(ForeignShape::Line(pin.position, inner));
     }
+    (shapes, pin_name(pin))
+}
+
+/// The name a pin letters, as a text of its symbol; `None` where it letters
+/// none.
+pub fn pin_name(pin: &ForeignPin) -> Option<ForeignText> {
+    let lead = pin.lead.unwrap_or_default();
+    let run = ForeignPoint::new(lead.x.signum(), lead.y.signum());
     let edge = |step: i32| match step.signum() {
         1 => TextEdge::Start,
         -1 => TextEdge::End,
@@ -596,20 +604,25 @@ fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Option<ForeignText>) {
                 (edge(reach.x), edge(reach.y))
             },
         ),
-        (None, Some(offset)) => (step(pin.position, offset), (edge(run.x), TextEdge::Center)),
-        (None, None) => return (shapes, None),
+        (None, Some(offset)) => (
+            pin.position
+                .offset(ForeignPoint::new(run.x * offset, run.y * offset)),
+            (edge(run.x), TextEdge::Center),
+        ),
+        (None, None) => return None,
     };
-    let name = (!pin.name_hidden).then(|| ForeignText {
+    let standard = standard_text(justification);
+    (!pin.name_hidden).then(|| ForeignText {
         position: at,
         kind: ForeignTextKind::Comment,
         text: pin.name.clone(),
         line: 0,
         lettering: ForeignLettering {
             upward: pin.name_at.is_some() && pin.name_upward,
-            ..standard_text(justification)
+            size_percent: pin.name_size_percent.unwrap_or(standard.size_percent),
+            ..standard
         },
-    });
-    (shapes, name)
+    })
 }
 
 /// The room each symbol of the sheet takes, then every wire, label, text,

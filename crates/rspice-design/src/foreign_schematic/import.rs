@@ -21,6 +21,7 @@ use super::behaviour::qspice_behaviour;
 use super::directives::{defined_model_names, foreign_directive_cards, text_block_cards};
 use super::functional::{Functional, FunctionalPlan, SourceNets, ltspice_gate, ltspice_opamp};
 use super::kicad::drawing::{SHEET_FILE_FIELD, SHEET_PATH_FIELD, SIM_ENABLE_FIELD};
+use super::kicad::pin_name;
 use super::mapping::{
     LTSPICE_AWAITING_NATIVE_PARTS, NativeKind, NativeMapping, ltspice_builtin_definition,
     measurement_name_end, native_mapping, plain_numbers, qspice_refusal, source_value, spice_text,
@@ -1725,6 +1726,11 @@ impl<'a> Builder<'a> {
             self.draw_source_pin(pin, source);
         }
         document.body.extend(self.symbol_texts(&definition.texts));
+        // The part's terminals keep RSpice's names for them; the names KiCad
+        // letters at its pins are texts of the drawing.
+        let names = definition.pins.iter().filter(|pin| pin.lead.is_some());
+        let names = names.filter_map(pin_name).collect::<Vec<_>>();
+        document.body.extend(self.symbol_texts(&names));
         document.texts_turn = self.drawing.tool == ForeignTool::Kicad;
         component.set_source_symbol(document);
         true
@@ -2004,6 +2010,11 @@ impl<'a> Builder<'a> {
             .collect::<Vec<_>>();
         let lettering = self.symbol_lettering(symbol, definition);
         let mut spare = clearance::unconnected_pin_points(&drawn, &lettering);
+        // RSpice letters the pin names of a symbol in one size, and each name
+        // at one pin. A name that KiCad letters in another size, or at
+        // several pins, is a text of the drawing.
+        let name_size = common_name_size(definition);
+        let mut own_names = Vec::new();
         let mut unconnected = Vec::new();
         let mut gaps = Vec::new();
         let mut pins = Vec::new();
@@ -2019,6 +2030,10 @@ impl<'a> Builder<'a> {
                     shared.or_else(|| spare.next()).unwrap_or_default()
                 }
             };
+            let own_name = slot
+                .filter(|pin| pin.lead.is_some())
+                .filter(|pin| pin.name_size_percent != name_size || pin.name.trim() != port.name)
+                .and_then(pin_name);
             // A place the symbol draws no pin for letters no name either:
             // several share one point. Nor does a pin the symbol names
             // nothing: the port's name is made up for its place.
@@ -2028,7 +2043,8 @@ impl<'a> Builder<'a> {
             pins.push(
                 SymbolPin::new(port.name.clone(), port.direction, Some(position))
                     .with_name_hidden(
-                        slot.is_none_or(|pin| pin.name_hidden || pin.name.trim().is_empty()),
+                        own_name.is_some()
+                            || slot.is_none_or(|pin| pin.name_hidden || pin.name.trim().is_empty()),
                     )
                     .with_name_offset(name_offset)
                     .with_name_at(slot.and_then(|pin| {
@@ -2039,6 +2055,7 @@ impl<'a> Builder<'a> {
                         })
                     })),
             );
+            own_names.extend(own_name);
         }
         if !gaps.is_empty() && !device {
             self.notice(format!(
@@ -2049,7 +2066,7 @@ impl<'a> Builder<'a> {
         }
         let mut document = SymbolDocument {
             pins,
-            pin_name_size: Some(self.pin_name_world()),
+            pin_name_size: Some(self.pin_name_world(name_size)),
             texts_turn: self.drawing.tool == ForeignTool::Kicad,
             body: definition
                 .shapes
@@ -2067,6 +2084,7 @@ impl<'a> Builder<'a> {
             }
         }
         document.body.extend(self.symbol_texts(&definition.texts));
+        document.body.extend(self.symbol_texts(&own_names));
         // An LTspice pin names itself as RSpice letters a pin on the edge
         // its justification puts it on. A pin RSpice reads onto another
         // edge, one inside the box around a slanted or stepped body, keeps
@@ -3410,6 +3428,17 @@ fn spice_order_slots(definition: &ForeignSymbolDefinition) -> Vec<Option<&Foreig
         next = next.max(pin.spice_order + 1);
     }
     slots
+}
+
+/// The size in which most of the names that a symbol letters at its pins
+/// stand; `None` where the source tool states none.
+fn common_name_size(definition: &ForeignSymbolDefinition) -> Option<u16> {
+    let mut counts = BTreeMap::<u16, usize>::new();
+    for pin in definition.pins.iter().filter(|pin| !pin.name_hidden) {
+        *counts.entry(pin.name_size_percent?).or_default() += 1;
+    }
+    let most = counts.into_iter().max_by_key(|(_, count)| *count);
+    most.map(|(size, _)| size)
 }
 
 /// Ports in instance-line order, each with a name of its own; a place no

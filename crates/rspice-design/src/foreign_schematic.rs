@@ -215,6 +215,9 @@ pub struct ForeignPin {
     pub name_at: Option<(ForeignPoint, ForeignPoint)>,
     /// The source tool letters the name on its side, reading upward.
     pub name_upward: bool,
+    /// The name's size in hundredths of the tool's standard size, where the
+    /// source tool states each name's (KiCad).
+    pub name_size_percent: Option<u16>,
     /// The lead the source tool draws from the pin's tip to where it meets
     /// the body, when it draws pins itself (KiCad); `None` where the
     /// symbol's artwork draws them.

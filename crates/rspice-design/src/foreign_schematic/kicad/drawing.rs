@@ -1007,15 +1007,16 @@ fn name_offset(library: &LibSymbol) -> i32 {
 
 /// The numbers KiCad letters at a symbol's pins, as texts of the symbol: at
 /// the middle of each lead, over it (beside it, reading up, for a lead that
-/// runs up and down) when names stand inside the body, and under it (on its
-/// other side) when names stand outside.
+/// runs up and down), or under it (on its other side) when the pin's name
+/// stands there.
 fn pin_numbers<'a>(pins: impl Iterator<Item = &'a Pin>, library: &LibSymbol) -> Vec<ForeignText> {
-    let outside = name_offset(library) == 0;
+    let names_outside = name_offset(library) == 0 && !library.pin_names_hidden;
     pins.filter(|pin| !pin.hidden && !library.pin_numbers_hidden && !pin.number.is_empty())
         .map(|pin| {
             let height = pin.number_size.unwrap_or(STANDARD_TEXT);
             let lead = lead(pin);
             let across = lead.y == 0;
+            let outside = names_outside && !pin.name.trim().is_empty();
             let reach = (PIN_TEXT_GAP + height / 2) * if outside { 1 } else { -1 };
             let middle = ForeignPoint::new(pin.at.x + lead.x / 2, pin.at.y + lead.y / 2);
             ForeignText {
@@ -1071,12 +1072,13 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         (Some(pin.length + offset), None)
     } else {
         let middle = ForeignPoint::new(lead.x / 2, lead.y / 2);
-        let anchor = if lead.y == 0 {
-            ForeignPoint::new(middle.x, middle.y - PIN_TEXT_GAP)
+        let off = if lead.y == 0 {
+            ForeignPoint::new(0, -1)
         } else {
-            ForeignPoint::new(middle.x - PIN_TEXT_GAP, middle.y)
+            ForeignPoint::new(-1, 0)
         };
-        (None, Some((anchor, ForeignPoint::new(0, -1))))
+        let gap = ForeignPoint::new(off.x * PIN_TEXT_GAP, off.y * PIN_TEXT_GAP);
+        (None, Some((middle.offset(gap), off)))
     };
     let electrical = match pin.electrical {
         PinType::PowerIn | PinType::PowerOut => Some(SymbolElectricalType::Power),
@@ -1097,6 +1099,7 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         name_offset,
         name_at,
         name_upward: lead.y != 0,
+        name_size_percent: Some(size_percent(pin.name_size.unwrap_or(STANDARD_TEXT))),
         lead: Some(lead),
         decoration: match pin.shape {
             PinShape::Inverted | PinShape::InputLow | PinShape::OutputLow => {
