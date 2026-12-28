@@ -431,6 +431,56 @@ fn isolated_instance_terminals_are_open_not_bound_to_synthetic_nodes() {
     );
 }
 
+#[test]
+fn a_vector_terminal_shows_its_bus_once_and_a_rejected_join_stays_open() {
+    use crate::state::{Bus, BusDeclaration};
+    use rspice_design::schematic::port::PortSpec;
+    use rspice_design::symbol::SymbolDocument;
+    use rspice_design::symbol_generation::generate_symbol_with_roles;
+
+    let module = |id, x, pin: &str, direction| {
+        let ports = [PortSpec {
+            name: pin.to_owned(),
+            direction,
+        }];
+        let mut binding = LibraryCellInstance::new("work", "logic", "verilog");
+        binding.bind_interface(&ports);
+        let mut part = Component::new(id, ComponentType::CellInstance, Point::new(x, 0))
+            .with_library_cell(binding);
+        part.set_source_symbol(SymbolDocument::from_generated(generate_symbol_with_roles(
+            &ports,
+            &[],
+        )));
+        part
+    };
+    let tx = module(1, 0, "data[0:7]", PortDirection::Out);
+    let rx = module(3, 500, "rx[7:0]", PortDirection::In);
+    let narrow = module(2, 250, "nibble[3:0]", PortDirection::In);
+    let bus = Bus::segment(
+        4,
+        tx.terminal_positions()[0].1,
+        rx.terminal_positions()[0].1,
+        Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+    )
+    .unwrap();
+    assert!(bus.contains_point(narrow.terminal_positions()[0].1));
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.extend([tx, narrow, rx]);
+    document.buses.push(bus);
+    let sheet = sheet_connectivity(&state.model);
+    assert!(sheet.unresolved.is_none(), "{:?}", sheet.unresolved);
+    assert_eq!(
+        sheet.terminals[&1],
+        [("data[0:7]".into(), Some("RX[7:0]".into()))]
+    );
+    assert_eq!(
+        sheet.terminals[&3],
+        [("rx[7:0]".into(), Some("RX[7:0]".into()))]
+    );
+    assert_eq!(sheet.terminals[&2], [("nibble[3:0]".into(), None)]);
+}
+
 /// A pin is written as its symbol writes it: a negative pin ends in a minus
 /// sign, not the hyphen its netlist name is spelled with.
 #[test]

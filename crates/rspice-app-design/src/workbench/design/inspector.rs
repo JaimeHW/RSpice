@@ -525,6 +525,13 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
     let hierarchy =
         HierarchySource::from_design_projection(model.library_manager.catalog(), &projection);
     let nets = viewed_nets(model, &projection);
+    let bus_pins = (!model.schematic.document().buses.is_empty()).then(|| {
+        rspice_design::connectivity::summary::projection_bus_pins(
+            model.library_manager.catalog(),
+            &projection,
+            &model.workspace.content.active_view.key(),
+        )
+    });
 
     let mut bound: HashMap<(u64, &str), &str> = HashMap::new();
     for net in nets.iter() {
@@ -556,7 +563,15 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
             let mut pins: Vec<(String, Option<String>)> = component
                 .terminal_positions_resolved(resolved.as_ref())
                 .into_iter()
-                .map(|(pin, _position)| {
+                .map(|(pin, position)| {
+                    // The net list spells a vector pin as separate bits. The
+                    // component has one terminal for the entire matched bus.
+                    if let Some((port, bus)) = bus_pins
+                        .as_ref()
+                        .and_then(|pins| pins.at(component.id, position))
+                    {
+                        return (port.clone(), Some(bus.clone()));
+                    }
                     let net = bound
                         .get(&(component.id, pin.as_str()))
                         .map(|name| (*name).to_owned());

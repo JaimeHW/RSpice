@@ -787,7 +787,7 @@ fn bus_row(
 
 /// Select the bus drawn as `segments`, centred where the sheet in view draws
 /// it, or else on the sheet that does.
-fn select_navigator_bus(cx: &mut Cx<'_, DesignFeature>, segments: &[u64]) {
+pub(super) fn select_navigator_bus(cx: &mut Cx<'_, DesignFeature>, segments: &[u64]) {
     let drawn = cx
         .model
         .schematic

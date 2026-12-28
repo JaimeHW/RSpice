@@ -2345,9 +2345,21 @@ pub fn terminals_section(
         .clicked
         .and_then(|index| bindings.get(index))
         .and_then(|(_, net)| net.as_deref())
-        && let Some(net) = sheet.nets.iter().find(|net| net.name == name)
     {
-        select_net(cx, net);
+        if let Some(net) = sheet.nets.iter().find(|net| net.name == name) {
+            select_net(cx, net);
+        } else if let Some(declaration) = rspice_design::schematic::bus::declared_vector(name) {
+            let segments = cx
+                .model
+                .schematic
+                .document()
+                .buses
+                .iter()
+                .filter(|bus| bus.declaration.as_ref() == Some(&declaration))
+                .map(|bus| bus.id)
+                .collect::<Vec<_>>();
+            crate::workbench::design::navigator::select_navigator_bus(cx, &segments);
+        }
     }
 }
 
