@@ -172,7 +172,9 @@ pub(super) fn reconstruct(
                 .enumerate()
                 .map(|(contributor_index, power)| {
                     let percentage = match (power.unwrap().parts(), total.parts()) {
-                        (Some((a, e)), Some((b, f))) => libm::scalbn(100.0 * a / b, e - f),
+                        (Some((a, e)), Some((b, f))) => {
+                            libm::scalbn(100.0 * a / b, e - f).min(100.0)
+                        }
                         _ => 0.0,
                     };
                     QpnoiseContributorRank {

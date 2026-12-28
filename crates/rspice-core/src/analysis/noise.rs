@@ -1819,6 +1819,8 @@ impl ScaledPositiveSum {
         }
     }
 
+    /// This power's share of `total`, which holds it: at most 100 %, where the
+    /// quotient of two equal powers can round a hair above.
     fn percentage_of(self, total: Self) -> Value {
         let (Some((numerator, numerator_exponent)), Some((denominator, denominator_exponent))) =
             (self.parts(), total.parts())
@@ -1834,6 +1836,7 @@ impl ScaledPositiveSum {
             populated: true,
         }
         .value()
+        .min(100.0)
     }
 }
 
@@ -3049,6 +3052,24 @@ mod summary_tests {
             );
             let expected_share = 100.0 / (1.0 + small / large);
             assert!((summary[0].percentage - expected_share).abs() < 3e-14);
+        }
+    }
+
+    #[test]
+    fn a_lone_contributor_holds_exactly_the_whole() {
+        // Powers for which 100 x / x rounds above and below 100.
+        for step in 1..200 {
+            let density = 1e-18 * (1.0 + step as Value * 0.007);
+            let summary = IntegratedNoise::new(vec![
+                result_at(100.0, density, 0.0),
+                result_at(200.0, density, 0.0),
+            ])
+            .contribution_summary();
+            assert!(
+                summary[0].percentage <= 100.0 && summary[0].percentage > 100.0 - 1e-12,
+                "{density:e} V^2/Hz holds {} %",
+                summary[0].percentage
+            );
         }
     }
 
