@@ -737,7 +737,7 @@ struct ContextSetup {
     /// Complex parameters by name
     complex_params: HashMap<String, Complex64>,
     /// String parameters (paths, etc.)
-    string_params: HashMap<String, String>,
+    string_params: HashMap<String, Arc<str>>,
     /// Monotonic revisions for string parameters by canonical name.
     string_param_revisions: HashMap<String, u64>,
     /// String-vector parameters by name
@@ -2954,11 +2954,13 @@ impl CmContext {
 
     /// Get string parameter
     pub fn string_param(&self, name: &str) -> Option<&str> {
+        self.shared_string_param(name).map(AsRef::as_ref)
+    }
+
+    /// Hold a parameter while publishing outputs without copying its contents.
+    pub(crate) fn shared_string_param(&self, name: &str) -> Option<&Arc<str>> {
         let key = Self::canonical_param_lookup_key(name);
-        self.setup
-            .string_params
-            .get(key.as_ref())
-            .map(|s| s.as_str())
+        self.setup.string_params.get(key.as_ref())
     }
 
     /// Get the revision assigned when a string parameter was last set.
@@ -3049,7 +3051,7 @@ impl CmContext {
             self.next_string_param_revision = 1;
         }
         let setup = &mut *self.setup;
-        setup.string_params.insert(key.clone(), value.to_string());
+        setup.string_params.insert(key.clone(), Arc::from(value));
         setup.string_param_revisions.insert(key, revision);
     }
 

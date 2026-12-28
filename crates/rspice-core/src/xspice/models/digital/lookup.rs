@@ -5,8 +5,6 @@ use std::sync::Arc;
 
 const D_LUT_INITIAL_STATE: i64 = i64::MIN;
 const D_LOOKUP_DELAY_MIN: Value = 1.0e-12;
-const D_LUT_TABLE_RESOURCE: &str = "xspice.d_lut.parsed_table_values";
-const D_GENLUT_TABLE_RESOURCE: &str = "xspice.d_genlut.parsed_table_values";
 const D_GENLUT_DELAY_PLAN_RESOURCE: &str = "xspice.d_genlut.delay_plan";
 
 #[derive(Debug, Default)]
@@ -14,31 +12,6 @@ pub struct DigitalLookupTable;
 
 #[derive(Debug, Default)]
 pub struct DigitalGenericLookupTable;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DLutTableSignature {
-    table_revision: u64,
-    input_width: usize,
-}
-
-#[derive(Debug, Clone)]
-struct DLutTableStates {
-    signature: DLutTableSignature,
-    states: Arc<[DigitalState]>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DGenlutTableSignature {
-    table_revision: u64,
-    input_width: usize,
-    output_width: usize,
-}
-
-#[derive(Debug, Clone)]
-struct DGenlutTableValues {
-    signature: DGenlutTableSignature,
-    values: Arc<[DigitalValue]>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DGenlutDelaySignature {
@@ -74,7 +47,7 @@ fn d_lut_state_code(state: DigitalState) -> i64 {
 }
 
 /// Test-only inverse of `d_lut_state_code`; production decodes table bytes
-/// through `d_lut_table_state_from_byte`.
+/// through `d_lut_table_state`.
 #[cfg(test)]
 fn d_lut_state_from_code(code: i64) -> DigitalState {
     match code {
@@ -84,143 +57,23 @@ fn d_lut_state_from_code(code: i64) -> DigitalState {
     }
 }
 
-fn d_lut_table_signature(ctx: &CmContext, input_width: usize) -> DLutTableSignature {
-    DLutTableSignature {
-        table_revision: ctx.string_param_revision("table_values").unwrap_or(0),
-        input_width,
-    }
-}
-
-fn d_lut_table_len(input_width: usize) -> CmResult<usize> {
-    if input_width >= usize::BITS as usize {
-        return Err(d_lut_error(format!(
-            "input vector width {input_width} is too large"
-        )));
-    }
-    Ok(1usize << input_width)
-}
-
-fn d_lut_table_state_from_byte(byte: Option<u8>) -> DigitalState {
-    match byte {
+// Both tables are indexed by byte, including non-ASCII input. Read the
+// supplied string directly so a short table needs no 2^width padding.
+fn d_lut_table_state(table: &[u8], index: usize) -> DigitalState {
+    match table.get(index).copied() {
         Some(b'0') => DigitalState::Zero,
         Some(b'1') => DigitalState::One,
         _ => DigitalState::Unknown,
     }
 }
 
-fn reserve_d_lut_states(table_len: usize) -> CmResult<Vec<DigitalState>> {
-    let mut states = Vec::new();
-    states.try_reserve_exact(table_len).map_err(|err| {
-        d_lut_error(format!(
-            "unable to reserve storage for {table_len} lookup states: {err}"
-        ))
-    })?;
-    Ok(states)
-}
-
-fn d_lut_table_states(ctx: &mut CmContext, input_width: usize) -> CmResult<Arc<[DigitalState]>> {
-    let table = ctx
-        .string_param("table_values")
-        .ok_or_else(|| CmError::MissingParameter("table_values".to_string()))?;
-    let signature = d_lut_table_signature(ctx, input_width);
-    if let Some(resource) = ctx.resource::<DLutTableStates>(D_LUT_TABLE_RESOURCE)
-        && resource.signature == signature
-    {
-        return Ok(Arc::clone(&resource.states));
-    }
-
-    let table_len = d_lut_table_len(input_width)?;
-    let bytes = table.as_bytes();
-    let mut states = reserve_d_lut_states(table_len)?;
-    for index in 0..table_len {
-        states.push(d_lut_table_state_from_byte(bytes.get(index).copied()));
-    }
-    let states: Arc<[DigitalState]> = states.into();
-    ctx.set_resource(
-        D_LUT_TABLE_RESOURCE,
-        Arc::new(DLutTableStates {
-            signature,
-            states: Arc::clone(&states),
-        }),
-    );
-    Ok(states)
-}
-
-fn d_genlut_table_signature(
-    ctx: &CmContext,
-    input_width: usize,
-    output_width: usize,
-) -> DGenlutTableSignature {
-    DGenlutTableSignature {
-        table_revision: ctx.string_param_revision("table_values").unwrap_or(0),
-        input_width,
-        output_width,
-    }
-}
-
-fn d_genlut_table_len(input_width: usize, output_width: usize) -> CmResult<usize> {
-    if input_width >= usize::BITS as usize {
-        return Err(d_genlut_error(format!(
-            "input vector width {input_width} is too large"
-        )));
-    }
-    let entry_len = 1usize << input_width;
-    entry_len.checked_mul(output_width).ok_or_else(|| {
-        d_genlut_error(format!(
-            "lookup table shape {input_width} inputs x {output_width} outputs is too large"
-        ))
-    })
-}
-
-fn d_genlut_table_value_from_byte(byte: Option<u8>) -> DigitalValue {
-    match byte {
+fn d_genlut_lookup_value(table: &[u8], index: usize) -> DigitalValue {
+    match table.get(index).copied() {
         Some(b'0') => DigitalValue::new(DigitalState::Zero, DigitalStrength::Strong),
         Some(b'1') => DigitalValue::new(DigitalState::One, DigitalStrength::Strong),
         Some(b'z' | b'Z') => DigitalValue::new(DigitalState::Unknown, DigitalStrength::HighZ),
         _ => DigitalValue::new(DigitalState::Unknown, DigitalStrength::Undetermined),
     }
-}
-
-fn reserve_d_genlut_values(table_len: usize) -> CmResult<Vec<DigitalValue>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(table_len).map_err(|err| {
-        d_genlut_error(format!(
-            "unable to reserve storage for {table_len} lookup values: {err}"
-        ))
-    })?;
-    Ok(values)
-}
-
-fn d_genlut_table_values(
-    ctx: &mut CmContext,
-    input_width: usize,
-    output_width: usize,
-) -> CmResult<Arc<[DigitalValue]>> {
-    let table = ctx
-        .string_param("table_values")
-        .ok_or_else(|| CmError::MissingParameter("table_values".to_string()))?;
-    let signature = d_genlut_table_signature(ctx, input_width, output_width);
-    if let Some(resource) = ctx.resource::<DGenlutTableValues>(D_GENLUT_TABLE_RESOURCE)
-        && resource.signature == signature
-    {
-        return Ok(Arc::clone(&resource.values));
-    }
-
-    let table_len = d_genlut_table_len(input_width, output_width)?;
-    let bytes = table.as_bytes();
-    let mut values = reserve_d_genlut_values(table_len)?;
-    for index in 0..table_len {
-        values.push(d_genlut_table_value_from_byte(bytes.get(index).copied()));
-    }
-    let values: Arc<[DigitalValue]> = values.into();
-    ctx.set_resource(
-        D_GENLUT_TABLE_RESOURCE,
-        Arc::new(DGenlutTableValues {
-            signature,
-            values: Arc::clone(&values),
-        }),
-    );
-    Ok(values)
 }
 
 fn d_genlut_delay_signature(
@@ -285,13 +138,6 @@ fn d_genlut_delay_plan(
     Ok(plan)
 }
 
-/// Test-only indexing helper; production reads the byte once and calls
-/// `d_lut_table_state_from_byte`.
-#[cfg(test)]
-fn d_lut_table_state(table: &[u8], index: usize) -> DigitalState {
-    d_lut_table_state_from_byte(table.get(index).copied())
-}
-
 fn d_genlut_value_code(value: DigitalValue) -> (i64, i64) {
     let state = d_lut_state_code(value.state);
     let strength = match value.strength {
@@ -312,13 +158,6 @@ fn d_genlut_strength_from_code(code: i64) -> DigitalStrength {
         3 => DigitalStrength::Strong,
         _ => DigitalStrength::Undetermined,
     }
-}
-
-/// Test-only indexing helper; production reads the byte once and calls
-/// `d_genlut_table_value_from_byte`.
-#[cfg(test)]
-fn d_genlut_lookup_value(table: &[u8], index: usize) -> DigitalValue {
-    d_genlut_table_value_from_byte(table.get(index).copied())
 }
 
 fn d_genlut_unknown_value() -> DigitalValue {
@@ -647,10 +486,12 @@ impl CodeModel for DigitalLookupTable {
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let input_width = ctx.port_width("in");
-        let table = d_lut_table_states(ctx, input_width)?;
+        let table = ctx
+            .string_param("table_values")
+            .ok_or_else(|| CmError::MissingParameter("table_values".to_string()))?;
         let inputs = ctx.input_digital_vector_values("in").unwrap_or(&[]);
         let output_state = match d_lut_index_for_width(inputs, input_width)? {
-            Some(index) => table[index],
+            Some(index) => d_lut_table_state(table.as_bytes(), index),
             None => DigitalState::Unknown,
         };
         let output_code = d_lut_state_code(output_state);
@@ -737,7 +578,16 @@ impl CodeModel for DigitalGenericLookupTable {
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let (input_width, output_width) = d_genlut_shape(ctx)?;
-        let table = d_genlut_table_values(ctx, input_width, output_width)?;
+        let table = ctx
+            .shared_string_param("table_values")
+            .cloned()
+            .ok_or_else(|| CmError::MissingParameter("table_values".to_string()))?;
+        let entry_len = 1usize << input_width;
+        if entry_len.checked_mul(output_width).is_none() {
+            return Err(d_genlut_error(format!(
+                "lookup table shape {input_width} inputs x {output_width} outputs is too large"
+            )));
+        }
         let delay_plan = d_genlut_delay_plan(ctx, input_width, output_width)?;
         let layout = d_genlut_state_layout(input_width, output_width)?;
 
@@ -753,10 +603,11 @@ impl CodeModel for DigitalGenericLookupTable {
         };
         d_genlut_commit_input_scan(ctx, input_width, layout.input_start, scan);
 
-        let entry_len = 1usize << input_width;
         for output_index in 0..output_width {
             let value = match scan.index {
-                Some(index) => table[index + output_index * entry_len],
+                Some(index) => {
+                    d_genlut_lookup_value(table.as_bytes(), index + output_index * entry_len)
+                }
                 None => d_genlut_unknown_value(),
             };
             let (state_code, strength_code) = d_genlut_value_code(value);
@@ -1031,43 +882,59 @@ mod tests {
     }
 
     #[test]
-    fn d_lut_table_state_cache_reloads_when_table_param_or_width_changes() {
+    fn d_lut_reads_current_bytes_at_the_declared_width_without_padding() {
         let mut ctx = CmContext::new();
+        ctx.set_port_width("in", 1);
         ctx.set_string_param("table_values", "01");
-
-        let first = d_lut_table_states(&mut ctx, 1).expect("table state cache");
-        let reused = d_lut_table_states(&mut ctx, 1).expect("table state reuse");
-        assert!(Arc::ptr_eq(&first, &reused));
-        assert_eq!(first.as_ref(), &[DigitalState::Zero, DigitalState::One]);
-
-        ctx.set_string_param("other", "ignored");
-        let reused_after_unrelated_string_change = d_lut_table_states(&mut ctx, 1)
-            .expect("unrelated string params do not invalidate table states");
-        assert!(Arc::ptr_eq(&first, &reused_after_unrelated_string_change));
-
-        let wider = d_lut_table_states(&mut ctx, 2).expect("input width reloads table states");
-        assert!(!Arc::ptr_eq(&first, &wider));
-        assert_eq!(
-            wider.as_ref(),
-            &[
-                DigitalState::Zero,
-                DigitalState::One,
-                DigitalState::Unknown,
-                DigitalState::Unknown
-            ]
+        ctx.set_input(
+            "in",
+            InputValue::DigitalVector(vec![DigitalValue::zero(), DigitalValue::one()]),
         );
-
-        ctx.set_string_param("table_values", "10");
-        let updated = d_lut_table_states(&mut ctx, 2).expect("table states reload");
-        assert!(!Arc::ptr_eq(&wider, &updated));
+        DigitalLookupTable.init(&mut ctx).unwrap();
+        let evaluate = |ctx: &mut CmContext| {
+            DigitalLookupTable.evaluate(ctx).unwrap();
+            ctx.output_digital_vector_value("out", 0).unwrap()
+        };
+        assert_eq!(evaluate(&mut ctx), DigitalValue::zero());
+        ctx.set_string_param("other", "ignored");
+        assert_eq!(evaluate(&mut ctx), DigitalValue::zero());
+        ctx.set_port_width("in", usize::BITS as usize - 1);
         assert_eq!(
-            updated.as_ref(),
-            &[
-                DigitalState::One,
-                DigitalState::Zero,
-                DigitalState::Unknown,
-                DigitalState::Unknown
-            ]
+            evaluate(&mut ctx),
+            DigitalValue::new(DigitalState::Unknown, DigitalStrength::Strong)
+        );
+        ctx.set_string_param("table_values", "é1");
+        assert_eq!(evaluate(&mut ctx), DigitalValue::one());
+    }
+
+    #[test]
+    fn d_genlut_keeps_byte_offsets_and_missing_lane_strength_for_short_tables() {
+        let mut ctx = CmContext::new();
+        ctx.set_port_width("in", 1);
+        ctx.set_port_width("out", 3);
+        ctx.set_string_param("table_values", "é1Z");
+        let unknown = DigitalValue::new(DigitalState::Unknown, DigitalStrength::Undetermined);
+        let high_z = DigitalValue::new(DigitalState::Unknown, DigitalStrength::HighZ);
+        let evaluate = |ctx: &mut CmContext, bit| {
+            ctx.set_input("in", InputValue::DigitalVector(vec![bit]));
+            DigitalGenericLookupTable.evaluate(ctx).unwrap();
+            ctx.output_digital_vector("out")
+        };
+        DigitalGenericLookupTable.init(&mut ctx).unwrap();
+        assert_eq!(
+            evaluate(&mut ctx, DigitalValue::zero()),
+            [unknown, DigitalValue::one(), unknown]
+        );
+        assert_eq!(
+            evaluate(&mut ctx, DigitalValue::one()),
+            [unknown, high_z, unknown]
+        );
+        ctx.set_port_width("in", usize::BITS as usize - 2);
+        ctx.set_string_param("table_values", "01");
+        DigitalGenericLookupTable.init(&mut ctx).unwrap();
+        assert_eq!(
+            evaluate(&mut ctx, DigitalValue::one()),
+            [DigitalValue::one(), unknown, unknown]
         );
     }
 
