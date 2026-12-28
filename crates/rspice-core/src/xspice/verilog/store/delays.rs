@@ -405,9 +405,13 @@ impl DigitalSignalStore {
                 DigitalWriteSelect::Bit(_) => 1,
                 DigitalWriteSelect::Part { msb, lsb } => (msb.abs_diff(lsb) + 1) as u32,
             } + u32::from(self.slot_gate(slot).is_some());
-            self.contributions[slot].value = ContributionValue::FourState(Some(
-                FourStateValue::splat(width.max(1), FourStateBit::Unknown),
-            ));
+            let initial = if self.kinds[usize::from(signal)].is_two_state() {
+                FourStateBit::Zero
+            } else {
+                FourStateBit::Unknown
+            };
+            self.contributions[slot].value =
+                ContributionValue::FourState(Some(FourStateValue::splat(width.max(1), initial)));
             nets.insert(signal);
         }
         for signal in nets {
@@ -416,7 +420,11 @@ impl DigitalSignalStore {
         for (index, net) in tables.nets.iter().enumerate() {
             if (net.is_some() || tables.paths[index]) && self.spans[index].count > 0 {
                 let width = self.widths[index];
-                self.values[index] = FourStateValue::splat(width, FourStateBit::Unknown);
+                self.values[index] = if self.kinds[index].is_two_state() {
+                    FourStateValue::zero(width)
+                } else {
+                    FourStateValue::splat(width, FourStateBit::Unknown)
+                };
             }
         }
         // What starting this way changed is the initial state, not an event.

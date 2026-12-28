@@ -1669,6 +1669,15 @@ impl DigitalSignalStore {
                     {
                         return value.clone();
                     }
+                    // No contribution yet. A nettype starts at its data
+                    // type's default, distinct from an explicit drive of Z.
+                    if self.plan.signals[index].nettype {
+                        return if self.kinds[index].is_two_state() {
+                            FourStateValue::zero(width)
+                        } else {
+                            FourStateValue::splat(width, FourStateBit::Unknown)
+                        };
+                    }
                     resolve_bit
                 }
                 NetResolution::WiredAnd => |a, b| strength::wired_bit(true, a, b),
@@ -1906,10 +1915,7 @@ impl DigitalSignalStore {
             return;
         }
         self.note_ambiguous_charge(signal);
-        let mut resolved = self.resolve(signal);
-        if self.kinds[usize::from(signal)].is_two_state() {
-            resolved.coerce_two_state();
-        }
+        let resolved = self.resolve(signal);
         if self.hold_net(signal, &resolved) {
             return;
         }
@@ -2311,7 +2317,7 @@ impl DigitalEnvironment for DigitalSignalStore {
         }
     }
 
-    fn drive_signal(&mut self, drive: DigitalDrive) {
+    fn drive_signal(&mut self, mut drive: DigitalDrive) {
         let Some(slot) = self.contribution_slot(drive.driver) else {
             // A drive naming a driver the plan does not list. Dropping it is
             // the only thing that keeps the resolution honest — there is no
@@ -2320,6 +2326,11 @@ impl DigitalEnvironment for DigitalSignalStore {
             debug_assert!(false, "drive from a driver the plan does not declare");
             return;
         };
+        // The contribution is a value of the net's declared data type.
+        // Apply conversion before inertial filtering and checkpoint capture.
+        if self.kinds[usize::from(drive.driver.signal)].is_two_state() {
+            drive.value.coerce_two_state();
+        }
         // A delayed driver's value waits for the host (`store/delays.rs`).
         if self.hold_drive(slot, &drive) {
             return;

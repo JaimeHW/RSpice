@@ -251,6 +251,7 @@ impl DigitalSignalStore {
                     // A gated driver's enable rides above its data.
                     DigitalScalar::FourState(value)
                         if !signal.kind.is_real()
+                            && !(signal.kind.is_two_state() && value.has_unknown())
                             && value.width()
                                 == driver_width(signal, &driver.target.select)?
                                     + u32::from(restored.slot_gate(slot).is_some()) =>
@@ -336,7 +337,9 @@ impl DigitalSignalStore {
                 {
                     return Err("real net value differs from its driver resolution".into());
                 }
-            } else if self.spans[index].count != 0 && !self.delays_net(signal.id) {
+            } else if (signal.nettype || self.spans[index].count != 0)
+                && !self.delays_net(signal.id)
+            {
                 // A net delay's stage holds what the net shows apart from
                 // what its drivers resolve to (`store/delays.rs`).
                 let expected = self.overlay_forced(signal.id, self.resolve(signal.id));
@@ -418,6 +421,52 @@ mod tests {
         store.take_transitions();
         store.external_changes.clear();
         store.drain_traces(&mut Default::default());
+    }
+
+    #[test]
+    fn user_net_defaults_and_converted_driver_values_survive_restore() {
+        let mut original = store(
+            r#"`begin_keywords "1800-2017"
+module stored;
+  nettype bit [3:0] bits_t;
+  nettype logic [3:0] data_t;
+  bits_t now,later;
+  data_t four,open;
+  assign now=4'b10xz;
+  assign #3 later=4'b10xz;
+  assign four=4'b10xz;
+endmodule
+`end_keywords
+"#,
+        );
+        let now = signal(&original, "now");
+        let later = signal(&original, "later");
+        let four = signal(&original, "four");
+        let open = signal(&original, "open");
+        let initial = transport(&original.checkpoint().unwrap());
+        let fresh = restore(&original, &initial).unwrap();
+        assert_eq!(fresh.value(now).unwrap().spelling(), "0000");
+        assert_eq!(fresh.value(four).unwrap().spelling(), "xxxx");
+        run_drivers(&mut original);
+        let requests = original.take_delay_requests();
+        let [DelayRequest::Drive { driver, value }] = requests.as_slice() else {
+            panic!("one delayed user-defined net");
+        };
+        assert_eq!(driver.signal, later);
+        assert_eq!(value.spelling(), "1000");
+        drain(&mut original);
+        let image = transport(&original.checkpoint().unwrap());
+        let mut resumed = restore(&original, &image).unwrap();
+        assert_eq!(resumed.value(open).unwrap().spelling(), "xxxx");
+        assert_eq!(resumed.value(four).unwrap().spelling(), "10xz");
+        assert_eq!(resumed.value(now).unwrap().spelling(), "1000");
+        assert_eq!(resumed.value(later).unwrap().spelling(), "0000");
+        resumed.apply_drive(*driver, value.clone());
+        assert_eq!(resumed.value(later).unwrap().spelling(), "1000");
+        let mut malformed = image;
+        malformed.contributions[original.spans[usize::from(now)].start] =
+            malformed.contributions[original.spans[usize::from(four)].start].clone();
+        assert!(restore(&original, &malformed).is_err());
     }
 
     #[test]
