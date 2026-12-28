@@ -1611,6 +1611,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                     y,
                     height,
                     size,
+                    leading,
                     pad,
                     header,
                     cells,
@@ -1620,7 +1621,9 @@ impl<'a> SemanticSceneCompiler<'a> {
                     } else {
                         SceneFont::Monospace
                     };
-                    let baseline = y + height * 2 / 3;
+                    let lines = cells.iter().map(|cell| cell.lines.len()).max();
+                    let below = leading * lines.unwrap_or(0).saturating_sub(1) as u64;
+                    let baseline = y + (height - below) * 2 / 3;
                     for cell in cells {
                         let place = at(cell.x, *y);
                         self.primitives.push(ScenePrimitive::Rect {
@@ -1641,14 +1644,16 @@ impl<'a> SemanticSceneCompiler<'a> {
                         } else {
                             (cell.x + pad, TextAnchor::Start)
                         };
-                        self.add_text_placed(
-                            at(x, baseline),
-                            &cell.text,
-                            font,
-                            *size,
-                            stroke.color,
-                            (anchor, SceneTextRotation::Upright),
-                        )?;
+                        for (line, words) in cell.lines.iter().enumerate() {
+                            self.add_text_placed(
+                                at(x, baseline + leading * line as u64),
+                                words,
+                                font,
+                                *size,
+                                stroke.color,
+                                (anchor, SceneTextRotation::Upright),
+                            )?;
+                        }
                     }
                 }
             }

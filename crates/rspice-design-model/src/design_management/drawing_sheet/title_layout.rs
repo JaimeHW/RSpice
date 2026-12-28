@@ -768,26 +768,64 @@ fn wrap_title_text(text: &str, room: &Room<'_>, max_lines: usize) -> (Vec<String
             lines.push(elide_title_text(rest, room));
             return (lines, !room.holds(rest));
         }
-        // Break at the last space the line holds, or where it is full; a
-        // first cluster wider than the line still takes a line of its own.
-        let cuts = cut_points(rest);
-        let fitting = cuts.partition_point(|&at| room.holds(&rest[..at]));
-        let fits = fitting.checked_sub(1).map_or_else(
-            || cuts.first().copied().unwrap_or(rest.len()),
-            |last| cuts[last],
-        );
-        let head = &rest[..fits];
-        let next = &rest[fits..];
-        let (line, after) = if next.starts_with(' ') {
-            (head, next)
-        } else {
-            head.rfind(' ')
-                .map_or((head, next), |space| (&rest[..space], &rest[space..]))
-        };
-        lines.push(line.trim_end().to_owned());
-        rest = after.trim_start();
+        let (line, after) = first_line(rest, |line| room.holds(line));
+        lines.push(line.to_owned());
+        rest = after;
     }
     (lines, false)
+}
+
+/// The first line of `text` and what follows it: all of it where that fits,
+/// and else broken at the last space the line holds, or where it is full. A
+/// first cluster wider than the line still takes a line of its own.
+fn first_line(text: &str, holds: impl Fn(&str) -> bool) -> (&str, &str) {
+    // Twice as far is looked at until the line is full, so a long text is
+    // not measured whole for each of its lines.
+    let ends = text.grapheme_indices(true).skip(1).map(|(at, _)| at);
+    let mut ends = ends.chain([text.len()]);
+    let mut cuts = Vec::new();
+    loop {
+        let further = cuts.len().max(32);
+        cuts.extend(ends.by_ref().take(further));
+        let reached = cuts.last().copied().unwrap_or(0);
+        if !holds(&text[..reached]) {
+            break;
+        }
+        if reached == text.len() {
+            return (text, "");
+        }
+    }
+    let fitting = cuts.partition_point(|&at| holds(&text[..at]));
+    let fits = fitting.checked_sub(1).map_or_else(
+        || cuts.first().copied().unwrap_or(text.len()),
+        |last| cuts[last],
+    );
+    let (head, next) = text.split_at(fits);
+    let end = if next.starts_with(' ') {
+        fits
+    } else {
+        head.rfind(' ').unwrap_or(fits)
+    };
+    (text[..end].trim_end(), text[end..].trim_start())
+}
+
+/// `text` on as many lines as it takes: at each line break it has, and at
+/// its spaces wherever `holds` says a line has no room for more. Nothing of
+/// it is cut.
+pub fn wrapped_lines(text: &str, holds: impl Fn(&str) -> bool) -> Vec<&str> {
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut rest = paragraph.trim_end();
+        loop {
+            let (line, after) = first_line(rest, &holds);
+            lines.push(line);
+            if after.is_empty() {
+                break;
+            }
+            rest = after;
+        }
+    }
+    lines
 }
 
 /// The rules of `layout`'s cells: every edge that is not the outline of the

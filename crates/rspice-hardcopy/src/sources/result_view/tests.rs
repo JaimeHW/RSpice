@@ -484,7 +484,11 @@ fn words_on(pages: &[HardcopySemanticDocument]) -> Vec<&str> {
             LaidSummary::Title { text, .. } | LaidSummary::TableTitle { text, .. } => {
                 vec![text.as_str()]
             }
-            LaidSummary::Row { cells, .. } => cells.iter().map(|cell| cell.text.as_str()).collect(),
+            LaidSummary::Row { cells, .. } => cells
+                .iter()
+                .flat_map(|cell| &cell.lines)
+                .map(String::as_str)
+                .collect(),
         })
         .collect()
 }

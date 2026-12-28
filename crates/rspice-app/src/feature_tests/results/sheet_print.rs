@@ -92,7 +92,7 @@ fn read_tables(document: &HardcopySemanticDocument, tables: &mut Vec<SemanticTab
                 rows: Vec::new(),
             }),
             LaidSummary::Row { header, cells, .. } => {
-                let words: Vec<String> = cells.iter().map(|cell| cell.text.clone()).collect();
+                let words: Vec<String> = cells.iter().map(|cell| cell.lines.join(" ")).collect();
                 let table = tables.last_mut().expect("a table stands under its title");
                 if !header {
                     table.rows.push(words);
