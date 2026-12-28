@@ -929,9 +929,9 @@ pub fn publish_recovery_copy(
     let project = recovery_copy(summary, destination)?;
     let bytes = recovery_copy_text(&project)?;
     let expected = crate::io::durable_file::observe_expected_content(destination)
-        .map_err(|error| format!("recovery destination could not be inspected: {error}"))?;
+        .map_err(|error| format!("the chosen file could not be checked: {error}"))?;
     if !matches!(expected, crate::io::durable_file::ExpectedContent::Missing) {
-        return Err("recovery copies never overwrite an existing file".to_owned());
+        return Err("a file with that name is already there; choose another name".to_owned());
     }
     // The copy reads its results from beside it, as a saved project does.
     crate::io::result_segments::keep_segments_and_write(

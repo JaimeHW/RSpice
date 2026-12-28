@@ -833,7 +833,7 @@ impl ProjectSimulationRun {
             .dataset_content_digest_with_encoding(ResultDigestEncoding::CURRENT);
         if retained_digest != computed_digest {
             return Err(format!(
-                "runs[{run_idx}].dataset_content_digest does not match retained analysis content"
+                "runs[{run_idx}] its results do not match the checksum saved with them"
             ));
         }
         Ok(())

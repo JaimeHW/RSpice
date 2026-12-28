@@ -261,7 +261,7 @@ pub fn compile_saved_output_contracts<'a>(
         && output.origin != rspice_simulation_contract::saved_output::SavedOutputOrigin::Automatic
     {
         return Err(format!(
-            "saved output '{}' has no compatible enabled analysis",
+            "no analysis that is switched on saves output '{}'; choose one for it",
             output.name
         ));
     }
