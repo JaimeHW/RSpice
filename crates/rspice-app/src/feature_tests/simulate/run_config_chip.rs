@@ -158,15 +158,10 @@ fn a_stopped_run_is_the_one_the_chip_names() {
     );
 }
 
-/// The prompt the status line holds.
+/// What the last gesture was answered with.
 fn prompt(user: &User) -> String {
-    user.app
-        .state
-        .workbench
-        .prompt
-        .as_ref()
-        .map(|prompt| prompt.text.trim_end_matches('\u{a0}').to_owned())
-        .unwrap_or_default()
+    let said = user.app.state.prompt_text().unwrap_or_default();
+    said.trim_end_matches('\u{a0}').to_owned()
 }
 
 /// Type `text` into the reference temperature's field, then Enter.

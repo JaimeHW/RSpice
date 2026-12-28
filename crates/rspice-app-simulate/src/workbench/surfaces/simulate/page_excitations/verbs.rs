@@ -548,7 +548,7 @@ fn stimulus_list(
 }
 
 /// Make the open test drive `components` with `choice`, or as drawn, as one
-/// step of its Undo; a refusal says what to change on the status line.
+/// step of its Undo; a refusal says what to change in a notice.
 /// Returns whether the test took it.
 fn assign(
     cx: &mut Cx<'_, SimulateFeature>,
@@ -561,7 +561,7 @@ fn assign(
             true
         }
         Err(refusal) => {
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
             false
         }
     }

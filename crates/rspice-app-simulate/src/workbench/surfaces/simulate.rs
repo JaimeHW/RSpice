@@ -139,7 +139,7 @@ pub enum AskedPage {
 
 /// Open the page the navigator asked for, once the field being typed in has
 /// let go and its page has taken what it held. Text there that does not read
-/// keeps Simulate's page in front, and the status line says why.
+/// keeps Simulate's page in front, and a notice says why.
 pub(in crate::workbench) fn open_asked_page(cx: &mut Cx<'_, SimulateFeature>) {
     if cx.state.asked_page.is_none() || cx.wb.open_field.let_go() {
         return;

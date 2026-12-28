@@ -97,8 +97,13 @@ fn open_page(replay: &mut Replay, page: &str) {
 
 /// What the status line says.
 fn said(app: &RSpiceApp) -> String {
-    let prompt = app.state.workbench.prompt.as_ref();
-    prompt.map(|prompt| prompt.text.clone()).unwrap_or_default()
+    app.state.prompt_text().unwrap_or_default().to_owned()
+}
+
+/// Take away what the last gesture was answered with.
+fn forget_said(app: &mut RSpiceApp) {
+    app.state.workbench.prompt = None;
+    app.state.workbench.toasts = Default::default();
 }
 
 /// A save holds the value still being typed, and the caret stays where it
@@ -184,13 +189,13 @@ fn a_refused_value_is_named_by_every_run_and_save_until_it_is_put_right() {
         );
     };
     for _ in 0..2 {
-        replay.app.state.workbench.prompt = None;
+        forget_said(&mut replay.app);
         replay.key(Key::F5, Modifiers::NONE);
         assert!(!anything_ran(&replay.app), "nothing starts");
         named(&replay.app);
     }
 
-    replay.app.state.workbench.prompt = None;
+    forget_said(&mut replay.app);
     replay.app.state.model.sim_setup.run_set.monte_carlo.trials = 53;
     replay
         .app

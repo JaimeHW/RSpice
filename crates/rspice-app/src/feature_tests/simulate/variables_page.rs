@@ -293,7 +293,7 @@ fn sweep_on_the_bar_opens_corners_and_sweeps_on_the_new_axis() {
 
 /// Find in design on the bar selects the parts whose values read the
 /// selected variable; with no variable selected it is greyed, and pressed it
-/// says why on the status line.
+/// says why in a notice.
 #[test]
 fn find_in_design_on_the_bar_selects_the_parts_that_read_the_variable() {
     use rspice_app_state::state::{Component, ComponentType, Point};

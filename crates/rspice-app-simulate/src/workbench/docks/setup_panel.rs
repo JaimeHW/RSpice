@@ -947,7 +947,7 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, act: Act, variables: &[VariableRow]) 
         Act::CommitValue(open) => {
             commit_value(cx, open);
             if let Some(refused) = &cx.state.setup_panel.refused {
-                cx.wb.prompt(refused.reason.clone());
+                cx.wb.prompt_warning(refused.reason.clone());
             }
         }
         Act::CancelValue => {

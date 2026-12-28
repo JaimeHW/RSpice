@@ -39,8 +39,8 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
     let deck = controls.deck.take();
     match pressed {
         Some(RunPress::Command(key)) => cx.execute(key),
-        // A greyed run control pressed says why in the status bar.
-        Some(RunPress::Refused(reason)) => cx.wb.prompt(sentence(&reason)),
+        // A greyed run control pressed says why in a notice.
+        Some(RunPress::Refused(reason)) => cx.wb.prompt_warning(sentence(&reason)),
         Some(RunPress::RunSetup(run)) => {
             crate::workbench::surfaces::simulate::run_setup_view::open(cx, run);
         }
@@ -113,7 +113,7 @@ fn apply_run_chip_request(
             }
             Err(error) => {
                 cx.wb
-                    .prompt(format!("Nominal point was not changed: {error}"));
+                    .prompt_warning(format!("Nominal point was not changed: {error}"));
                 refuse_temperature(ctx, celsius, error);
             }
         },
@@ -124,8 +124,8 @@ fn apply_run_chip_request(
         ),
         RunChipRequest::Unreadable(why) => cx
             .wb
-            .prompt(format!("Nominal point was not changed: {why}")),
-        RunChipRequest::Refused(why) => cx.wb.prompt(sentence(&why)),
+            .prompt_warning(format!("Nominal point was not changed: {why}")),
+        RunChipRequest::Refused(why) => cx.wb.prompt_warning(sentence(&why)),
     }
 }
 

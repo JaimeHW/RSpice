@@ -252,12 +252,12 @@ impl CommandSet for SimulateCommand {
                 match RunHeld::of(cx.model, cx.runs) {
                     None => cx.runs.preflight.request_run_and_queue(),
                     Some(RunHeld::Waiting(_)) => {}
-                    Some(RunHeld::InProgress) => cx.wb.prompt(RUN_IN_PROGRESS),
+                    Some(RunHeld::InProgress) => cx.wb.prompt_warning(RUN_IN_PROGRESS),
                     Some(RunHeld::Refused(why)) => {
                         cx.model
                             .record(LogSeverity::Error, LogSource::Run, why.clone());
                         cx.model.simulation.execution.status = "Run blocked".to_owned();
-                        cx.wb.prompt(why);
+                        cx.wb.prompt_warning(why);
                     }
                 }
             }
@@ -291,7 +291,7 @@ impl CommandSet for SimulateCommand {
                 } else if cx.model.simulation.can_request_abort_active_run()
                     && let Err(error) = cx.model.simulation.request_abort_active_run()
                 {
-                    cx.wb.prompt(error);
+                    cx.wb.prompt_warning(error);
                 }
             }
             Self::RunEnabledTests => {
@@ -375,7 +375,7 @@ pub(in crate::workbench) fn invalidate_preflight(cx: &mut Cx<'_, SimulateFeature
 /// [`Model::record_plan_refusal`]: crate::workbench::app_state::Model::record_plan_refusal
 pub fn record_plan_refusal(cx: &mut Cx<'_, SimulateFeature>, message: impl Into<String>) {
     if let Some(prompt) = cx.model.record_plan_refusal(message) {
-        cx.wb.prompt(prompt);
+        cx.wb.prompt_warning(prompt);
     }
 }
 

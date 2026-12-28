@@ -36,7 +36,7 @@ const LEAST_WIDTH: f32 = 760.0;
 /// The dialog surface's border on either side, inside its width.
 const SURFACE_BORDER: f32 = 1.0;
 
-/// Open Setup of this run on the run `run`, or say on the status bar why
+/// Open Setup of this run on the run `run`, or say in a notice why
 /// it has none.
 pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>, run: RunId) {
     match cx.model.run_setup(run) {
@@ -47,7 +47,7 @@ pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>, run: RunId) {
                     all: false,
                 }));
         }
-        Err(refusal) => cx.wb.prompt(refusal),
+        Err(refusal) => cx.wb.prompt_warning(refusal),
     }
 }
 
@@ -158,7 +158,7 @@ pub(crate) fn run_setup_dialog(
         Err(refusal) => {
             // The run left the history while its view was open.
             cx.state.simulation_workflow = None;
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
             return;
         }
     };

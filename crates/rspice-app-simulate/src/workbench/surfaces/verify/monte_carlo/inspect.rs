@@ -249,7 +249,7 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         Some(Ok(sample)) => {
             let _ = crate::workbench::surfaces::simulate::page_runset::add_trial_corner(cx, sample);
         }
-        Some(Err(why)) => cx.wb.prompt(why),
+        Some(Err(why)) => cx.wb.prompt_warning(why),
         None => {}
     }
 }

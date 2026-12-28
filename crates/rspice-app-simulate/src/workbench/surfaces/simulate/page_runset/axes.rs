@@ -1558,7 +1558,7 @@ fn select_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
 
 /// Add a corner holding `sample`, switched on, as one step of Undo, and
 /// select it, saying so on the status line: "Added the corner Trial 8 of
-/// Run 3." Refused, on the status line too, where the run set refuses it.
+/// Run 3." Refused, in a notice too, where the run set refuses it.
 pub(crate) fn add_trial_corner(
     cx: &mut Cx<'_, SimulateFeature>,
     sample: MonteCarloSample,

@@ -884,7 +884,7 @@ fn prompt(app: &RSpiceApp) -> String {
         .to_owned()
 }
 
-/// A greyed command of the bar pressed says why in the status bar, as its
+/// A greyed command of the bar pressed says why in a notice, as its
 /// hover does, and does nothing else.
 #[test]
 fn a_greyed_bar_command_pressed_says_why() {

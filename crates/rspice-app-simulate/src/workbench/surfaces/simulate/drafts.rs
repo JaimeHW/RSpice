@@ -267,7 +267,7 @@ pub(crate) fn escape_pressed(ui: &Ui) -> bool {
     })
 }
 
-/// Where a field stands, as the status line sends the reader to it, and why
+/// Where a field stands, as the notice sends the reader to it, and why
 /// its text was refused.
 struct Refused {
     place: String,
@@ -308,7 +308,7 @@ pub fn commit_every_field(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String
         .map_err(|refused| state(cx, refused))
 }
 
-/// Say on the status line which field was refused, why, and where it stands.
+/// Say in a notice which field was refused, why, and where it stands.
 fn state(cx: &mut Cx<'_, SimulateFeature>, refused: Refused) -> String {
     cx.wb.prompt_refused_field(&refused.reason, &refused.place);
     refused.reason

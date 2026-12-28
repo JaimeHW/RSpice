@@ -89,14 +89,13 @@ fn a_committed_plan_command_leaves_one_plain_line_in_the_console() {
     );
 }
 
-/// A refused command leaves exactly one record, at `Warning`, one prompt and
-/// no toast.
+/// A refused command leaves exactly one record, at `Warning`, and one notice.
 ///
-/// The prompt answers the gesture wherever the user is, the Analyses
+/// The notice answers the gesture wherever the user is, the Analyses
 /// lifecycle line states the refusal on that route, and the Console keeps the
-/// record; a toast would be one more statement of one refusal.
+/// record.
 #[test]
-fn a_refused_plan_command_is_recorded_once_and_raises_no_toast() {
+fn a_refused_plan_command_is_recorded_once_and_raises_one_notice() {
     let mut app = RSpiceApp::test_instance();
 
     apply_analysis_action(
@@ -114,18 +113,11 @@ fn a_refused_plan_command_is_recorded_once_and_raises_no_toast() {
         app.state.model.analysis_lifecycle_status.message()
     );
     assert_eq!(
-        app.state
-            .workbench
-            .prompt
-            .as_ref()
-            .map(|prompt| prompt.text.as_str()),
+        app.state.prompt_text(),
         Some(entries[0].1.as_str()),
-        "the refusal answers the gesture on the status bar, wherever the user is"
+        "the refusal answers the gesture, wherever the user is"
     );
-    assert!(
-        app.state.workbench.toasts.queued().is_empty(),
-        "a refusal raises no toast and no notice"
-    );
+    assert_eq!(app.state.workbench.toasts.queued().len(), 1);
 }
 
 /// An outcome that is merely still true is not a second event.

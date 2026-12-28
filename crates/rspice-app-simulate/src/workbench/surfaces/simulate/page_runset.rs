@@ -511,7 +511,7 @@ impl RunSetEdit<'_> {
 
 /// Edit the run set by the actions `edit` applies, which returns the line
 /// the plan's log describes the change by, as one step of Undo. Nothing
-/// lands when any of them is refused; the refusal is said on the status line
+/// lands when any of them is refused; the refusal is said in a notice
 /// and returned.
 ///
 /// Every run-set mutation routes here so it moves the working revision,
@@ -658,7 +658,7 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
 /// Sweep `parameter` of the part `part` over the values `values` writes, as
 /// the canvas's Sweep value asks: the axis already setting it takes the new
 /// values, or a new axis named `name` is added for it. `None` removes that
-/// axis. One step of Undo either way; a refusal is said on the status line
+/// axis. One step of Undo either way; a refusal is said in a notice
 /// and returned.
 pub(crate) fn sweep_part(
     cx: &mut Cx<'_, SimulateFeature>,
@@ -776,7 +776,7 @@ pub fn open_point_in_family(
         return;
     };
     if !cx.model.simulation.select_analysis(analysis_index) {
-        cx.wb.prompt(
+        cx.wb.prompt_warning(
             "The retained analysis that holds the family could not be selected, so the family \
              view was left unchanged.",
         );
@@ -804,7 +804,7 @@ pub fn family_query_for_point(
     match family_query(cx.model, analysis_index, coordinates) {
         Ok(query) => Some(query),
         Err(why) => {
-            cx.wb.prompt(why);
+            cx.wb.prompt_warning(why);
             None
         }
     }

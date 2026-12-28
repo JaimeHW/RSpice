@@ -252,7 +252,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
         && let Err(error) = plan_configuration::commit_design_configuration(cx, design)
     {
         cx.wb
-            .prompt(format!("The configuration was not changed: {error}"));
+            .prompt_warning(format!("The configuration was not changed: {error}"));
     }
     if let Some(presses) = variables {
         page_variables::hold_presses(cx, presses);
