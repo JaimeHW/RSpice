@@ -104,11 +104,7 @@ fn a_plan_run_needing_more_than_is_free_waits_for_run_anyway() {
     let output = replay.frame(Vec::new());
     let status = format!("Warning: {}", warning.status());
     assert!(says(&output, &status), "the status line says {status:?}");
-    // The project has no file for an autosave to keep its work in.
-    assert!(
-        says(&output, &format!("{} Save first.", warning.numbers())),
-        "the band says it"
-    );
+    assert!(says(&output, &warning.numbers()), "the band says it");
     assert!(
         says_first(&output, "Stop the run waiting for memory"),
         "the run control is Stop"
@@ -136,10 +132,10 @@ fn a_plan_run_needing_more_than_is_free_waits_for_run_anyway() {
     forget_machine_memory_here();
 }
 
-/// Run anyway keeps the project's unsaved work as an autosave first, which a
-/// project with no file has nowhere to keep: while the plan's run waits, its
-/// band says to save first. Once the project is saved there is no unsaved
-/// work to lose, and the band says nothing of it.
+/// Run anyway keeps the project's unsaved work as an autosave first, whether
+/// or not it was ever saved. With autosave off nothing keeps it, and while the
+/// plan's run waits its band says to save first. Once the project is saved
+/// there is no unsaved work to lose, and the band says nothing of it.
 #[test]
 fn a_plan_run_held_for_memory_says_to_save_first_while_nothing_keeps_its_work() {
     let app = held_plan();
@@ -153,9 +149,12 @@ fn a_plan_run_held_for_memory_says_to_save_first_while_nothing_keeps_its_work() 
     let mut replay = Replay::of(app);
     replay.app.state.platform.autosave_minutes = 5;
     let output = replay.frame(Vec::new());
+    assert!(says(&output, &band), "an autosave keeps it");
+    replay.app.state.platform.autosave_minutes = 0;
+    let output = replay.frame(Vec::new());
     assert!(
         says(&output, &format!("{band} Save first.")),
-        "the project has no file: the band says to save first"
+        "autosave is off: the band says to save first"
     );
 
     let folder = unique_temp_dir("plan-held-unsaved-work");

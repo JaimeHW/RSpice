@@ -21,11 +21,18 @@ fn finding(severity: DrcSeverity) -> DrcResult {
     result
 }
 
-/// A check that found errors says so at Warning and takes the reader to
-/// the Problems page; a clean one is a record. Neither is toasted.
+/// A check that found errors says so in one notice and takes the reader to
+/// the Problems page. One that found warnings says so in a notice and leaves
+/// the page as it is.
 #[test]
 fn a_check_that_finds_errors_warns_and_opens_problems() {
     let ctx = egui::Context::default();
+    let notices = |state: &AppState| {
+        let queued = state.workbench.toasts.queued().iter();
+        queued
+            .map(|toast| toast.title().to_owned())
+            .collect::<Vec<_>>()
+    };
     let mut state = AppState::default();
     report(
         &mut state.model,
@@ -50,7 +57,10 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
         state.workbench.console_page,
         rspice_app_workbench::workbench::state::workbench_session::ConsolePage::Problems
     );
-    assert!(state.workbench.toasts.queued().is_empty());
+    assert_eq!(
+        notices(&state),
+        ["Design checks: 1 error \u{b7} 0 warnings."]
+    );
 
     let mut state = AppState::default();
     let page = state.workbench.console_page;
@@ -69,7 +79,10 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
         .expect("the check is recorded");
     assert_eq!(line.severity, LogSeverity::Info);
     assert_eq!(state.workbench.console_page, page);
-    assert!(state.workbench.toasts.queued().is_empty());
+    assert_eq!(
+        notices(&state),
+        ["Design checks: 0 errors \u{b7} 1 warning."]
+    );
 }
 
 /// A clean check says so on the status line, as a run states its outcome

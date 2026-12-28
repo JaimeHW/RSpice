@@ -125,9 +125,10 @@ fn a_render_path_refusal_restated_every_frame_is_one_event() {
 
     let outcome = &app.state.model.analysis_lifecycle_status;
     assert!(outcome.is_refusal(), "{}", outcome.message());
-    assert!(
-        app.state.workbench.toasts.queued().is_empty(),
-        "a refusal raises no notice"
+    assert_eq!(
+        app.state.workbench.toasts.queued().len(),
+        1,
+        "one notice, not one per frame"
     );
     assert_eq!(
         app.state

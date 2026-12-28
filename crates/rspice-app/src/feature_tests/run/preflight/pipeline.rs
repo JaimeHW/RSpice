@@ -474,17 +474,19 @@ impl RSpiceApp {
 
 const DESIGN_CHANGED: &str = "The design changed after it was checked; run again";
 
-/// What a refused dispatch leaves: no run, the stated reason, the input that
-/// moved named on the status bar, and no report left to queue it again.
-fn assert_refused_for(app: &RSpiceApp, moved: &str) {
+/// What a refused dispatch leaves: no run, the stated reason, a notice that
+/// names the input that moved, and no report left to queue it again.
+fn assert_refused_for(app: &mut RSpiceApp, moved: &str) {
     assert!(!app.state.model.simulation.execution.has_active_execution());
     assert!(app.state.model.simulation.retained.runs.is_empty());
     assert_eq!(app.state.model.simulation.execution.status, DESIGN_CHANGED);
     let stated = format!("{DESIGN_CHANGED} · {moved} changed");
+    let mut notices = app.state.raised_notices();
+    notices.retain(|(title, _)| title == "Run did not start");
     assert_eq!(
-        app.state.prompt_text(),
-        Some(stated.as_str()),
-        "the status bar names what moved"
+        notices,
+        [("Run did not start".to_owned(), stated)],
+        "one notice names what moved"
     );
     assert!(app.state.runs.preflight.report.is_none());
     assert!(app.simulation_controller.retained_run_deck().is_none());
@@ -539,10 +541,7 @@ fn an_edit_after_the_check_refuses_the_dispatch() {
         prepared.is_empty(),
         "the refusal prepares nothing: {prepared:?}"
     );
-    assert_refused_for(&app, "the design");
-    let notices = app.state.model.notices.take();
-    assert_eq!(notices.len(), 1, "one notice says the run did not start");
-    assert_eq!(notices[0].title, "Run did not start");
+    assert_refused_for(&mut app, "the design");
 }
 
 /// A change to either library after the check refuses the dispatch: the
@@ -558,7 +557,7 @@ fn a_library_change_after_the_check_refuses_the_dispatch() {
         .library_manager
         .add_library(rspice_design::library::Library::new("scratch"));
     assert!(cells.dispatch_frame().is_empty());
-    assert_refused_for(&cells, "the design");
+    assert_refused_for(&mut cells, "the design");
 
     let mut models = inverter_over_a_run_set();
     models.queued_by_its_check();
@@ -568,7 +567,7 @@ fn a_library_change_after_the_check_refuses_the_dispatch() {
         .model_library_manager
         .add_library(rspice_model_library::ModelLibrary::new("scratch"));
     assert!(models.dispatch_frame().is_empty());
-    assert_refused_for(&models, "the model library");
+    assert_refused_for(&mut models, "the model library");
 }
 
 /// The operating point reads the selection only for the devices it reports
@@ -640,7 +639,10 @@ fn selecting_a_device_refuses_a_run_with_an_operating_point() {
         .insert(pull_down);
 
     assert!(app.dispatch_frame().is_empty());
-    assert_refused_for(&app, "the devices or results the operating point reports");
+    assert_refused_for(
+        &mut app,
+        "the devices or results the operating point reports",
+    );
 }
 
 /// The RC lowpass example, its transient alone at the reference point: a run
@@ -869,7 +871,7 @@ fn each_input_edited_after_the_check_is_named_by_the_refused_dispatch() {
         edit(&mut app.state);
 
         assert!(app.dispatch_frame().is_empty(), "{moved}");
-        assert_refused_for(&app, moved);
+        assert_refused_for(&mut app, moved);
     }
 }
 
