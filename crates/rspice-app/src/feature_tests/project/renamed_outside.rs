@@ -233,8 +233,7 @@ fn a_project_renamed_while_open_is_not_written_at_its_old_name_and_loses_no_run(
 
         let words = save(&mut state).expect_err("the save is refused");
         assert!(
-            words.contains("is no longer there")
-                && words.contains("renamed, moved or deleted outside RSpice"),
+            words.contains("was moved, renamed or deleted") && words.contains("Nothing was saved"),
             "{words}"
         );
         assert_eq!(

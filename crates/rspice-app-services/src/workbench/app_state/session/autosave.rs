@@ -567,15 +567,17 @@ fn report_file_gone(model: &mut Model) {
     let Some(path) = &model.workspace.content.project.path else {
         return;
     };
-    let file = path.display().to_string();
-    model.report_warning(
-        "Project file not found",
-        format!(
-            "{file} is no longer there: it was moved, renamed or deleted. The unsaved changes are \
-             kept in an autosave. Save the project to write its file again, or save it under \
-             another name."
-        ),
+    let file = path
+        .file_name()
+        .map_or_else(|| path.to_string_lossy(), std::ffi::OsStr::to_string_lossy);
+    let folder = path.parent().map_or_else(String::new, |folder| {
+        format!(" It was in {}.", folder.display())
+    });
+    let detail = format!(
+        "\u{201c}{file}\u{201d} was moved, renamed or deleted. The unsaved changes are kept in an \
+         autosave. Save As writes the project to a file again.{folder}"
     );
+    model.report_warning("Project file not found", detail);
 }
 
 /// The open project is going away, closed or replaced, with its unsaved work

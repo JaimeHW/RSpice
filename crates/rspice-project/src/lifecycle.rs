@@ -60,11 +60,12 @@ pub enum ProjectLifecycleError {
     )]
     CopyDestinationIsCanonical,
     /// The open project's file is gone from where this window opened or last saved it: it was
-    /// renamed, moved or deleted outside RSpice. A save writes nothing there.
+    /// renamed, moved or deleted outside RSpice. A save writes nothing there. Named by the file's
+    /// name first, as [`Self::FileReadOnly`] is.
     #[cfg(not(target_arch = "wasm32"))]
     #[error(
-        "the project file {} is no longer there: it was renamed, moved or deleted outside RSpice. Nothing was saved; Save As keeps this work, or open the project from where it is now",
-        .0.display()
+        "\u{201c}{}\u{201d} was moved, renamed or deleted. Nothing was saved; Save As keeps this work, or open the project from where it is now. It was at {}",
+        file_name(.0), .0.display()
     )]
     FileGone(std::path::PathBuf),
     /// The file a save would replace is marked read-only, as the reader may mark it while the
