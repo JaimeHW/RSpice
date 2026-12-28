@@ -9,6 +9,18 @@
 use rspice_model_library::DatasheetCurve;
 use serde::{Deserialize, Serialize};
 
+/// One size bin of a transistor being edited: its card, where it was read
+/// from, and its text as it stands and as it was last saved.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SizeBinEdit {
+    /// The bin's own name, as `nmos_3p3.4`.
+    pub card: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<rspice_model_library::ModelEditSite>,
+    pub text: String,
+    pub saved: String,
+}
+
 /// A model edit with changes not saved.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UnsavedModelEdit {
@@ -17,9 +29,15 @@ pub struct UnsavedModelEdit {
     pub key: String,
     /// The model's name.
     pub name: String,
-    /// The card its curves are drawn from: its own name, or its first size
-    /// bin's.
+    /// The card its text is: its own name, or the open size bin's.
     pub card: String,
+    /// The size bins of a transistor written as several cards, by their
+    /// numbers; none for a model written as one card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bins: Vec<SizeBinEdit>,
+    /// Which of them is open: its text is the edit's own.
+    #[serde(default)]
+    pub bin: usize,
     /// The library the part was read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<String>,

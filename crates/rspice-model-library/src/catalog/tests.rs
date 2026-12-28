@@ -309,3 +309,69 @@ fn a_file_with_only_encrypted_definitions_is_refused_by_name() {
         "{error}"
     );
 }
+
+/// A transistor written as size bins is one library of the project's, every
+/// bin a card of it, and one bin is revised without touching the others.
+#[test]
+fn a_transistors_size_bins_are_kept_in_one_library() {
+    let bin = |name: &str, vth0: f64| {
+        let mut base = definition(vth0).base;
+        base.name = name.to_owned();
+        base.source_text = Some(format!("* {name}\n.model {name} NMOS (vth0={vth0})"));
+        let metadata = base.reconcile_metadata(None).expect("metadata");
+        ProjectModelRevisionDefinition::new(base, metadata)
+    };
+    let mut catalog = ModelCatalog::default();
+    let created = catalog
+        .create_project_size_bins(
+            "nch project",
+            "nch",
+            &[bin("nch.1", 0.4), bin("nch.2", 0.5)],
+        )
+        .expect("the bins are kept");
+    assert_eq!(created.model_name, "nch");
+    let family = created.after.bin_family("nch").expect("one family");
+    assert_eq!(
+        family
+            .bins
+            .iter()
+            .map(|bin| (bin.name.as_str(), bin.source_line, bin.parameters["vth0"]))
+            .collect::<Vec<_>>(),
+        [("nch.1", Some(2), 0.4), ("nch.2", Some(4), 0.5)]
+    );
+    created
+        .after
+        .validate_project_owned_retained_closure()
+        .expect("the library holds what it says");
+    let identities = catalog
+        .project_model_definition_identities()
+        .expect("a run can read both");
+    assert_eq!(identities.len(), 2);
+
+    let (source_id, _, revision, digest) = identities
+        .into_iter()
+        .find(|(_, name, ..)| name == "nch.2")
+        .expect("the second bin");
+    let commit = catalog
+        .replace_project_model_revision_in_library(
+            ProjectModelTarget {
+                library_name: "nch project",
+                source_id,
+                library_revision: revision,
+                model_revision: revision,
+                model_name: "nch.2",
+                model_digest: digest,
+            },
+            &bin("nch.2", 0.6),
+        )
+        .expect("one bin is revised");
+    assert_eq!(
+        commit.after.source_contents[0].text(),
+        "* nch.1\n.model nch.1 NMOS (vth0=0.4)\n* nch.2\n.model nch.2 NMOS (vth0=0.6)\n"
+    );
+
+    let twice = catalog
+        .create_project_size_bins("twice", "nch", &[bin("nch.1", 0.4), bin("nch.1", 0.5)])
+        .expect_err("two bins of one name are none a run can tell apart");
+    assert!(twice.contains("two models named 'nch.1'"), "{twice}");
+}

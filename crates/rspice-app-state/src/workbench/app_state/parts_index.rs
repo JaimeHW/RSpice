@@ -9,7 +9,7 @@
 //! it, and find them with the one search, [`Catalog::find`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rspice_core::library::definition_lines;
@@ -1669,22 +1669,25 @@ fn kept(library: &ModelLibrary) -> Kept {
     }
 }
 
-/// Every card and subcircuit a library holds, top-level cards first, then
-/// each section's, then its subcircuits.
-fn library_parts(
-    library: &ModelLibrary,
-    key: &SourceKey,
-    source_name: &str,
-    read: &[String],
-) -> Vec<PartRow> {
-    let texts = library
+/// The text of each file of `library` that `wanted` names.
+fn file_texts(library: &ModelLibrary, wanted: impl Fn(&Path) -> bool) -> BTreeMap<PathBuf, String> {
+    let wanted = library
         .source_contents
         .iter()
+        .filter(|content| wanted(&content.path));
+    wanted
         .map(|content| (content.path.clone(), content.text()))
-        .collect::<BTreeMap<_, _>>();
-    // Index once per member. Distinguish the defining section from
-    // the corner which includes it.
-    let members = texts
+        .collect()
+}
+
+/// A file's lines, and by the line each starts on the sections written in
+/// it: none from where one ends.
+type FileLines<'a> = (Vec<&'a str>, BTreeMap<usize, Option<String>>);
+
+/// The lines of each of `texts`. The section a line stands in is the one
+/// that writes it, not a corner that reads that section.
+fn file_lines(texts: &BTreeMap<PathBuf, String>) -> BTreeMap<&PathBuf, FileLines<'_>> {
+    texts
         .iter()
         .map(|(path, source)| {
             let lines = source.lines().collect::<Vec<_>>();
@@ -1703,26 +1706,118 @@ fn library_parts(
             }
             (path, (lines, sections))
         })
-        .collect::<BTreeMap<_, _>>();
-    let text_of =
-        |path: Option<&PathBuf>, name: &str, subcircuit: bool, source_line: Option<usize>| {
-            let path = path.or(library.root_path.as_ref())?;
-            let (lines, sections) = members.get(path)?;
-            let text = part_text_at(lines, name, subcircuit, source_line)?;
-            let site = library
-                .source_closure
-                .iter()
-                .find(|pin| pin.path == *path)
-                .map(|member| rspice_model_library::ModelEditSite {
-                    member: member.clone(),
-                    section: sections
-                        .range(..text.first_line)
-                        .next_back()
-                        .and_then(|(_, v)| v.clone()),
-                    first_line: text.first_line,
-                });
-            Some((Some(text), site))
-        };
+        .collect()
+}
+
+/// The text of the definition `name` of `library` that starts at
+/// `source_line` of the file `path`, and where it stands.
+fn text_in_file(
+    library: &ModelLibrary,
+    files: &BTreeMap<&PathBuf, FileLines<'_>>,
+    path: Option<&PathBuf>,
+    name: &str,
+    subcircuit: bool,
+    source_line: Option<usize>,
+) -> Option<(PartText, Option<rspice_model_library::ModelEditSite>)> {
+    let path = path.or(library.root_path.as_ref())?;
+    let (lines, sections) = files.get(path)?;
+    let text = part_text_at(lines, name, subcircuit, source_line)?;
+    let site = library
+        .source_closure
+        .iter()
+        .find(|pin| pin.path == *path)
+        .map(|member| rspice_model_library::ModelEditSite {
+            member: member.clone(),
+            section: sections
+                .range(..text.first_line)
+                .next_back()
+                .and_then(|(_, v)| v.clone()),
+            first_line: text.first_line,
+        });
+    Some((text, site))
+}
+
+/// The text of `card` of `library`, and where it stands: for a card the
+/// project wrote, as it was typed.
+fn card_in_file(
+    library: &ModelLibrary,
+    files: &BTreeMap<&PathBuf, FileLines<'_>>,
+    card: &DeviceModel,
+) -> Option<(PartText, Option<rspice_model_library::ModelEditSite>)> {
+    let path = card.file_path.as_ref();
+    let (mut text, site) = text_in_file(library, files, path, &card.name, false, card.source_line)?;
+    if library.source_authority.is_project_owned()
+        && let Some(typed) = library
+            .model_definition_metadata
+            .get(&card.name)
+            .and_then(|metadata| metadata.source_text.as_ref())
+    {
+        text.text.clone_from(typed);
+    }
+    Some((text, site))
+}
+
+/// One size bin of a transistor, as its file writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizeBin {
+    /// The bin's own name, as `nmos_3p3.4`.
+    pub card: String,
+    pub text: String,
+    pub site: Option<rspice_model_library::ModelEditSite>,
+}
+
+/// The size bins `part` is written as in `library`, by their numbers;
+/// nothing for a part written as one card.
+#[must_use]
+pub fn size_bins(library: &ModelLibrary, part: &PartRow) -> Vec<SizeBin> {
+    if part.form != PartForm::Card || part.card == part.name {
+        return Vec::new();
+    }
+    let held = match &part.section {
+        Some(section) => library.section_models.get(section),
+        None => Some(&library.top_level_models),
+    };
+    let number = |card: &DeviceModel| {
+        let (base, number) = card.name.rsplit_once('.')?;
+        (bin_base(&card.name).is_some() && base.eq_ignore_ascii_case(&part.name))
+            .then(|| number.parse::<u64>().unwrap_or(u64::MAX))
+    };
+    let mut cards = held
+        .filter(|cards| !cards.is_empty())
+        .unwrap_or(&library.models)
+        .values()
+        .filter_map(|card| Some((number(card)?, card)))
+        .collect::<Vec<_>>();
+    cards.sort_by(|(left, a), (right, b)| left.cmp(right).then_with(|| a.name.cmp(&b.name)));
+    let root = library.root_path.as_ref();
+    let texts = file_texts(library, |path| {
+        let mut files = cards
+            .iter()
+            .filter_map(|(_, card)| card.file_path.as_ref().or(root));
+        files.any(|file| file == path)
+    });
+    let files = file_lines(&texts);
+    let bins = cards.into_iter().filter_map(|(_, card)| {
+        let (text, site) = card_in_file(library, &files, card)?;
+        Some(SizeBin {
+            card: card.name.clone(),
+            text: text.text,
+            site,
+        })
+    });
+    bins.collect()
+}
+
+/// Every card and subcircuit a library holds, top-level cards first, then
+/// each section's, then its subcircuits.
+fn library_parts(
+    library: &ModelLibrary,
+    key: &SourceKey,
+    source_name: &str,
+    read: &[String],
+) -> Vec<PartRow> {
+    let texts = file_texts(library, |_| true);
+    let files = file_lines(&texts);
     let mut parts = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut cards = library
@@ -1813,18 +1908,8 @@ fn library_parts(
         if !seen.insert(name.to_ascii_uppercase()) {
             continue;
         }
-        let (mut text, site) =
-            text_of(card.file_path.as_ref(), &card.name, false, card.source_line)
-                .unwrap_or_default();
-        if library.source_authority.is_project_owned()
-            && let Some(typed) = library
-                .model_definition_metadata
-                .get(&card.name)
-                .and_then(|m| m.source_text.as_ref())
-            && let Some(text) = text.as_mut()
-        {
-            text.text.clone_from(typed);
-        }
+        let (text, site) = card_in_file(library, &files, card).unzip();
+        let site = site.flatten();
         let read = reads(&section);
         let datasheet = library.datasheet(&name).into();
         parts.push(PartRow {
@@ -1877,13 +1962,16 @@ fn library_parts(
         // One MOSFET, its leads on the pins: a vendor's power MOSFET, or a
         // kit's transistor with its bulk on a pin of its own.
         let mosfet = interface.power_mosfet.as_ref().filter(|_| !op_amp);
-        let (text, site) = text_of(
+        let (text, site) = text_in_file(
+            library,
+            &files,
             interface.file_path.as_ref(),
             &interface.name,
             true,
             interface.source_line,
         )
-        .unwrap_or_default();
+        .unzip();
+        let site = site.flatten();
         parts.push(PartRow {
             key: format!("{}\u{1f}{}", library.name, interface.name),
             card: interface.name.clone(),
@@ -2475,6 +2563,52 @@ mod tests {
             .find(|part| part.library.as_deref() == Some(library) && part.name == name)
             .map(|part| part.used_by.iter().map(PartUser::spoken).collect())
             .unwrap_or_else(|| panic!("{library} holds {name}"))
+    }
+
+    /// A transistor's size bins are read by their numbers from the section
+    /// the part is of, each with its place in the file.
+    #[test]
+    fn a_transistors_size_bins_are_read_by_their_numbers() {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        let text = ".lib tt\n.model nch.10 NMOS(VTO=0.1)\n.model nch.2 NMOS(\n+ VTO=0.2)\n\
+                    .model nch_25.1 NMOS(VTO=0.3)\n.endl tt\n\
+                    .lib ff\n.model nch.2 NMOS(VTO=0.4)\n.endl ff\n";
+        model
+            .model_library_manager
+            .load_library_bytes("kit.lib", text.as_bytes().to_vec(), None)
+            .expect("the kit reads");
+        let catalog = model.parts_index();
+        let part = catalog.part_named("kit", "nch").expect("the family");
+        let library = model
+            .model_library_manager
+            .get_library("kit")
+            .expect("the kit");
+        let bins = size_bins(library, part)
+            .into_iter()
+            .map(|bin| {
+                let site = bin.site.expect("the project keeps the file");
+                (bin.card, bin.text, site.section, site.first_line)
+            })
+            .collect::<Vec<_>>();
+        let tt = Some("tt".to_owned());
+        assert_eq!(
+            bins,
+            [
+                (
+                    "nch.2".to_owned(),
+                    ".model nch.2 NMOS(\n+ VTO=0.2)".to_owned(),
+                    tt.clone(),
+                    2
+                ),
+                (
+                    "nch.10".to_owned(),
+                    ".model nch.10 NMOS(VTO=0.1)".to_owned(),
+                    tt,
+                    1
+                ),
+            ]
+        );
     }
 
     /// A part's users go on the copy of its model a run reads: the copy in

@@ -585,6 +585,8 @@ fn a_recovered_edit_of_a_linked_part_is_saved_into_its_file() {
         site: None,
         name: "nch".to_owned(),
         card: "nch".to_owned(),
+        bins: Vec::new(),
+        bin: 0,
         library: Some(library),
         subcircuit: false,
         new: false,
@@ -717,4 +719,131 @@ fn recovered_corner_edit_changes_only_the_selected_nested_vendor_card() {
     engineer.replay.app = studio.app;
     engineer.top_sheet();
     crate::feature_tests::simulate::model_file::check_saved_diode(&mut engineer, 7e-12);
+}
+
+/// A transistor a foundry wrote as three size bins, and a card after them.
+const BINNED: &str = "* bins\n\
+                      .model nch.1 NMOS (LEVEL=1 VTO=0.71 LMIN=1u LMAX=2u WMIN=1u WMAX=9u)\n\
+                      .model nch.2 NMOS (LEVEL=1 VTO=0.72 LMIN=2u LMAX=3u WMIN=1u WMAX=9u)\n\
+                      .model nch.3 NMOS (LEVEL=1 VTO=0.73 LMIN=3u LMAX=4u WMIN=1u WMAX=9u)\n\
+                      .model other NMOS (LEVEL=1 VTO=0.5)\n";
+
+/// Open the size bin at `bin` of the model being edited.
+fn open_bin(studio: &mut ModelsStudio, bin: usize) {
+    let edit = studio.app.state.models.workspace.editing.as_mut();
+    edit.expect("a model is being edited").open_bin(bin);
+    studio.pass(Vec::new());
+}
+
+/// What the project's library `library` holds, card by card in its file's
+/// order, with each one's threshold.
+fn cards_of(studio: &ModelsStudio, library: &str) -> Vec<(String, f64)> {
+    let manager = &studio.app.state.model.model_library_manager;
+    let library = manager.get_library(library).expect("the library is held");
+    let mut cards = library.models.values().collect::<Vec<_>>();
+    cards.sort_by_key(|card| card.source_line);
+    let cards = cards.into_iter();
+    cards
+        .map(|card| (card.name.clone(), card.parameters["vto"]))
+        .collect()
+}
+
+fn held(cards: &[(&str, f64)]) -> Vec<(String, f64)> {
+    let cards = cards.iter();
+    cards
+        .map(|(name, vto)| ((*name).to_owned(), *vto))
+        .collect()
+}
+
+/// A copy of a transistor written as size bins holds every bin, so it takes
+/// the whole family's place in a run and leaves no size without a bin.
+#[test]
+fn a_copy_of_a_binned_transistor_keeps_every_size_bin() {
+    let folder = Folder::new();
+    let (app, _) = linked_project(&folder.0, "bins.lib", BINNED.as_bytes());
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit a copy in this project");
+    open_bin(&mut studio, 1);
+    type_text(
+        &mut studio,
+        ".model nch.2 NMOS (LEVEL=1 VTO=0.62 LMIN=2u LMAX=3u WMIN=1u WMAX=9u)",
+    );
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        said(&studio),
+        "Saved nch with its 3 size bins in the project's own models. Undo takes the save back."
+    );
+    assert!(saved_cleanly(&studio));
+    assert_eq!(
+        cards_of(&studio, "nch project"),
+        held(&[("nch.1", 0.71), ("nch.2", 0.62), ("nch.3", 0.73)])
+    );
+
+    // One bin of the copy saved again, then the transistor given another
+    // name by the text of one bin.
+    open_bin(&mut studio, 2);
+    type_text(&mut studio, ".model nch.3 NMOS (LEVEL=1 VTO=0.63)");
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        said(&studio),
+        "Saved nch.3 in the project's own models. Undo takes the save back."
+    );
+    type_text(&mut studio, ".model slow.3 NMOS (LEVEL=1 VTO=0.63)");
+    studio.click(|label| label == "Save");
+    assert_eq!(
+        said(&studio),
+        "Saved slow with its 3 size bins in the project's own models. Undo takes the save back."
+    );
+    assert_eq!(
+        cards_of(&studio, "nch project"),
+        held(&[("slow.1", 0.71), ("slow.2", 0.62), ("slow.3", 0.63)])
+    );
+    assert!(saved_cleanly(&studio));
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("bins.lib")).expect("the file reads"),
+        BINNED,
+        "the file it was copied from is as it was"
+    );
+}
+
+/// A size bin edited in its file is the one written, by its name, and two
+/// changed together are both written, one having grown by a line; Discard
+/// takes every bin back at once, and Undo that in one step.
+#[test]
+fn a_size_bin_is_saved_in_its_file_under_its_own_name() {
+    let folder = Folder::new();
+    let (app, _) = linked_project(&folder.0, "bins.lib", BINNED.as_bytes());
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    open_bin(&mut studio, 2);
+    type_text(&mut studio, ".model nch.3 NMOS (LEVEL=1 VTO=0.63)");
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nch.3 in bins.lib.");
+
+    open_bin(&mut studio, 0);
+    type_text(&mut studio, ".model nch.1 NMOS (LEVEL=1\n+ VTO=0.61)");
+    open_bin(&mut studio, 2);
+    type_text(&mut studio, ".model nch.3 NMOS (LEVEL=1 VTO=0.64)");
+    studio.click(|label| label == "Discard");
+    assert!(saved_cleanly(&studio), "Discard takes every bin back");
+    studio.click(|label| label == "Undo");
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nch.1 and nch.3 in bins.lib.");
+    assert!(saved_cleanly(&studio));
+
+    // The bin below the one that grew is written where it stands now.
+    open_bin(&mut studio, 1);
+    type_text(&mut studio, ".model nch.2 NMOS (LEVEL=1 VTO=0.62)");
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nch.2 in bins.lib.");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("bins.lib")).expect("the file reads"),
+        "* bins\n\
+         .model nch.1 NMOS (LEVEL=1\n+ VTO=0.61)\n\
+         .model nch.2 NMOS (LEVEL=1 VTO=0.62)\n\
+         .model nch.3 NMOS (LEVEL=1 VTO=0.64)\n\
+         .model other NMOS (LEVEL=1 VTO=0.5)\n"
+    );
 }

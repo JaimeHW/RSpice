@@ -227,7 +227,13 @@ pub(crate) fn edit_part_in_hand(cx: &mut Cx<'_, ModelsFeature>, copy: bool) {
             registry_name: model.registry_name,
         }),
         Some(_) => {}
-        None => editor::open_part(workspace, &catalog, part, copy),
+        None => editor::open_part(
+            workspace,
+            &catalog,
+            &cx.model.model_library_manager,
+            part,
+            copy,
+        ),
     }
 }
 
@@ -285,7 +291,13 @@ pub(crate) fn edit_from_design(
     workspace.scope = SourceKey::File(library.to_owned());
     unfiltered(workspace);
     workspace.selected = Some(part.key.clone());
-    editor::open_part(workspace, &catalog, part, false);
+    editor::open_part(
+        workspace,
+        &catalog,
+        &model.model_library_manager,
+        part,
+        false,
+    );
     workspace.back_to_design = true;
     true
 }

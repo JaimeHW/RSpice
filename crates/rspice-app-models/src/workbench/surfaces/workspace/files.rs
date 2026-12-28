@@ -107,7 +107,12 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
                     {
                         return;
                     }
-                    super::editor::go_on(workspace, catalog, switch);
+                    super::editor::go_on(
+                        workspace,
+                        catalog,
+                        &cx.model.model_library_manager,
+                        switch,
+                    );
                 }
                 // The changes stay, and so does the model, until it can be
                 // saved or its changes are let go.
@@ -121,7 +126,7 @@ fn save_first(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) 
             let workspace = &mut cx.state.workspace;
             workspace.editing = None;
             workspace.switching = None;
-            super::editor::go_on(workspace, catalog, switch);
+            super::editor::go_on(workspace, catalog, &cx.model.model_library_manager, switch);
         }
         DialogChoice::None => {}
         DialogChoice::Ghost | DialogChoice::Cancelled => cx.state.workspace.switching = None,

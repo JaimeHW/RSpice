@@ -387,7 +387,13 @@ fn table(
         if part.built_in_veriloga().is_some() || part.in_folder.is_some() {
             workspace.tab = super::DetailTab::Text;
         } else {
-            super::editor::open_part(workspace, catalog, part, false);
+            super::editor::open_part(
+                workspace,
+                catalog,
+                &cx.model.model_library_manager,
+                part,
+                false,
+            );
         }
     }
     // A right-click selected its row, so the menu acts on the part in hand.

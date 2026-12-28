@@ -76,7 +76,7 @@ pub use part_definition::{PartDefinition, definitions_on_sheet};
 pub use plan_model_files::PlanModelOrigin;
 pub use plan_outcome::AnalysisLifecycleOutcome;
 pub use redrawn_parts::UnfollowedParts;
-pub use rspice_project::UnsavedModelEdit;
+pub use rspice_project::{SizeBinEdit, UnsavedModelEdit};
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
 pub use schematic_sync::SheetSteps;

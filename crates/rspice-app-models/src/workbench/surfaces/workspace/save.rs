@@ -21,7 +21,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rspice_model_library::{DatasheetCurve, PartTextEdit, ProjectModelCommit, splice_part_text_at};
+use rspice_model_library::{
+    DatasheetCurve, PartTextEdit, ProjectModelCommit, model_bin_family, splice_part_text_at,
+};
 use sha2::{Digest as _, Sha256};
 
 use crate::product::ContentDigest;
@@ -30,9 +32,10 @@ use crate::state::model_library::{
     ProjectModelRevisionDefinition,
 };
 use crate::workbench::app_state::design_history::publish_model_library_candidate;
-use crate::workbench::app_state::{Model, PlatformState};
+use crate::workbench::app_state::{Model, PlatformState, SizeBinEdit};
 
 use super::ModelsWorkspace;
+use super::catalog::size_bins;
 use super::editor::ModelEdit;
 
 /// Save the model being edited. Returns what the status line says of it.
@@ -72,7 +75,8 @@ pub fn save_edit(
                 .to_owned(),
         );
     }
-    opened_whole(edit, model)?;
+    let save = Save::of(edit)?;
+    opened_whole(edit, model, &save)?;
     let held = edit
         .library
         .as_deref()
@@ -80,20 +84,21 @@ pub fn save_edit(
         .and_then(|name| model.model_library_manager.get_library(name))
         .cloned();
     let Some(held) = held else {
-        let (library, name) = if edit.subcircuit {
-            create_subcircuit(model, &edit.text.to_string(), &edit.points)?
+        let library = if edit.subcircuit {
+            create_subcircuit(model, &save.part, &edit.text.to_string(), &edit.points)?
         } else {
-            create(model, definition_of(&edit.text.to_string())?, &edit.points)?
+            create(model, &save.part, save.definitions()?, &edit.points)?
         };
-        saved(edit, &library, &name);
+        let said = save.said(edit);
+        saved(edit, &library, save);
         return Ok(format!(
-            "Saved {name} in the project's own models. Undo takes the save back.{left_out}"
+            "Saved {said} in the project's own models. Undo takes the save back.{left_out}"
         ));
     };
     let owned = held.source_authority.is_project_owned();
     // Only the points changed: the part keeps its text and its revision,
     // and the results drawn from it stay current.
-    if edit.text.equals_str(&edit.saved) {
+    if save.cards.is_empty() {
         model.publish_datasheet(&held.name, &edit.name, edit.points.to_vec())?;
         edit.saved_points = Arc::clone(&edit.points);
         return Ok(if owned {
@@ -109,118 +114,291 @@ pub fn save_edit(
         });
     }
     if owned && !edit.subcircuit {
-        let base = definition_of(&edit.text.to_string())?;
-        let (library, name) = revise(model, &held.name, &edit.card, base, &edit.points)?;
-        saved(edit, &library, &name);
+        revise(model, &held, &edit.name, &save, &edit.points)?;
+        let said = save.said(edit);
+        saved(edit, &held.name, save);
         return Ok(format!(
-            "Saved {name} in the project's own models. Undo takes the save back.{left_out}"
+            "Saved {said} in the project's own models. Undo takes the save back.{left_out}"
         ));
     }
-    let said = write_in_place(edit, model, &held)?;
+    let said = write_in_place(edit, model, &held, save)?;
     Ok(format!("{said}{left_out}"))
 }
 
-/// Write `edit` into the file of `held` it was read from, in place: the
-/// project's own text of a subcircuit, the project's copy of a model file,
-/// or a linked model file on disk. Returns what the status line says of it.
+/// What a save writes: the model's name by its text, and each card of it
+/// that changed.
+struct Save {
+    part: String,
+    cards: Vec<CardSave>,
+}
+
+/// One card a save writes.
+struct CardSave {
+    /// Its place among the model's cards.
+    at: usize,
+    /// The card as it was last saved, and where.
+    was: SizeBinEdit,
+    /// The name and the text it is written with.
+    name: String,
+    text: String,
+}
+
+impl Save {
+    /// The cards of `edit` a save writes: every one of a model never saved,
+    /// else those whose text changed. A transistor written as size bins is
+    /// one model: a bin whose text gives the transistor another name gives
+    /// it to every bin.
+    fn of(edit: &ModelEdit) -> Result<Self, String> {
+        let cards = edit.cards();
+        let mut writes = Vec::new();
+        for (at, was) in cards.iter().enumerate() {
+            if edit.new || was.text != was.saved {
+                writes.push(CardSave {
+                    at,
+                    name: one_definition(&was.text, edit.subcircuit)?,
+                    text: was.text.clone(),
+                    was: was.clone(),
+                });
+            }
+        }
+        if edit.bins.is_empty() {
+            let part = writes
+                .first()
+                .map_or_else(|| edit.name.clone(), |only| only.name.clone());
+            return Ok(Self {
+                part,
+                cards: writes,
+            });
+        }
+        let mut renamed: Option<String> = None;
+        for write in &writes {
+            let Some(name) = model_bin_family(&write.name) else {
+                return Err(format!(
+                    "{} is one size bin of {}, so its name must end in a point and a number. \
+                     Its text names it {}.",
+                    write.was.card, edit.name, write.name
+                ));
+            };
+            if name.eq_ignore_ascii_case(&edit.name) {
+                continue;
+            }
+            match &renamed {
+                Some(other) if !other.eq_ignore_ascii_case(name) => {
+                    return Err(format!(
+                        "The size bins of {} share one name, and their texts give both {other} \
+                         and {name}.",
+                        edit.name
+                    ));
+                }
+                Some(_) => {}
+                None => renamed = Some(name.to_owned()),
+            }
+        }
+        if let Some(part) = &renamed {
+            for (at, was) in cards.iter().enumerate() {
+                let written = writes.iter().position(|write| write.at == at);
+                let (name, text) = written.map_or((&was.card, &was.text), |write| {
+                    (&writes[write].name, &writes[write].text)
+                });
+                let Some(number) = name
+                    .rsplit_once('.')
+                    .filter(|_| {
+                        !model_bin_family(name)
+                            .is_some_and(|family| family.eq_ignore_ascii_case(part))
+                    })
+                    .map(|(_, number)| number)
+                else {
+                    continue;
+                };
+                let name = format!("{part}.{number}");
+                let place = super::card::written_definition(text, false).name_span;
+                let text = format!("{}{name}{}", &text[..place.start], &text[place.end..]);
+                match written {
+                    Some(write) => (writes[write].name, writes[write].text) = (name, text),
+                    None => writes.push(CardSave {
+                        at,
+                        was: was.clone(),
+                        name,
+                        text,
+                    }),
+                }
+            }
+            writes.sort_by_key(|write| write.at);
+        }
+        let mut names = std::collections::HashSet::new();
+        for (at, was) in cards.iter().enumerate() {
+            let written = writes.iter().find(|write| write.at == at);
+            let name = written.map_or(&was.card, |write| &write.name);
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(format!("Two size bins of {} are named {name}.", edit.name));
+            }
+        }
+        Ok(Self {
+            part: renamed.unwrap_or_else(|| edit.name.clone()),
+            cards: writes,
+        })
+    }
+
+    /// The cards as the project's own models keep them.
+    fn definitions(&self) -> Result<Vec<ProjectModelDefinition>, String> {
+        self.cards
+            .iter()
+            .map(|card| definition_of(&card.text))
+            .collect()
+    }
+
+    /// What the save writes, as the status line names it: the model, or of
+    /// a transistor's size bins the ones written.
+    fn said(&self, edit: &ModelEdit) -> String {
+        let part = &self.part;
+        match self.cards.as_slice() {
+            _ if edit.bins.is_empty() => part.clone(),
+            [only] => only.name.clone(),
+            all if all.len() == edit.bins.len() => {
+                format!("{part} with its {} size bins", all.len())
+            }
+            [first, second] => format!("{} and {}", first.name, second.name),
+            some => format!("{} size bins of {part}", some.len()),
+        }
+    }
+
+    /// The model's cards after the save, `places` giving each written one
+    /// the place it has now.
+    fn after(self, edit: &ModelEdit, mut places: impl FnMut(&mut SizeBinEdit)) -> Vec<SizeBinEdit> {
+        let mut cards = edit.cards();
+        for write in self.cards {
+            let card = &mut cards[write.at];
+            card.card = write.name;
+            card.saved.clone_from(&write.text);
+            card.text = write.text;
+        }
+        cards.iter_mut().for_each(&mut places);
+        cards
+    }
+}
+
+/// One file of a model file a save writes.
+struct FileSave {
+    path: PathBuf,
+    /// What the status line and a refusal call it.
+    name: String,
+    was: Vec<u8>,
+    now: Vec<u8>,
+}
+
+/// Write `save` into the files of `held` the model was read from, in place:
+/// the project's own text of a subcircuit, the project's copy of a model
+/// file, or a linked model file on disk. Returns what the status line says
+/// of it.
 fn write_in_place(
     edit: &mut ModelEdit,
     model: &mut Model,
     held: &ModelLibrary,
+    save: Save,
 ) -> Result<String, String> {
-    let text = edit.text.to_string();
-    let card = one_definition(&text, edit.subcircuit)?;
-    if let Some(site) = &edit.site {
-        let catalog = model.parts_index();
-        let current = catalog
-            .part_named(&held.name, &edit.name)
-            .and_then(|p| p.site.as_ref());
-        let prefix = edit
-            .saved
-            .lines()
-            .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('*'))
-            .count();
-        if edit.path.as_ref() != Some(&site.member.path)
-            || !current.is_some_and(|now| {
-                now.member == site.member
-                    && now.section == site.section
-                    && Some(now.first_line) == site.first_line.checked_add(prefix)
-            })
-        {
-            return Err(format!(
-                "The section or file for {} has changed. Open the model again before saving.",
-                edit.name
-            ));
-        }
-    }
-    let member = edit
-        .path
-        .as_ref()
-        .or(held.root_path.as_ref())
-        .filter(|path| held.source_contents.iter().any(|kept| kept.path == **path))
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "The project keeps no text of {}. Reload the model file, then save again.",
-                held.name
-            )
-        })?;
+    in_place_still(edit, model, held, &save)?;
     let linked = held.source_authority == ModelSourceAuthority::External;
     let owned = held.source_authority.is_project_owned();
-    let file = if owned {
-        held.name.clone()
-    } else {
-        member.file_name().map_or_else(
-            || held.name.clone(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-    };
-    let kept = held
-        .source_contents
+    let mut after = held.clone();
+    let mut files = Vec::<FileSave>::new();
+    // From the last line of a file up, so that the places of the cards above
+    // stay where they were read.
+    let mut writes = save.cards.iter().collect::<Vec<_>>();
+    writes.sort_by_key(|write| {
+        std::cmp::Reverse(write.was.site.as_ref().map(|site| site.first_line))
+    });
+    for write in writes {
+        let member = write
+            .was
+            .site
+            .as_ref()
+            .map(|site| &site.member.path)
+            .or(edit.path.as_ref())
+            .or(held.root_path.as_ref())
+            .filter(|path| held.source_contents.iter().any(|kept| kept.path == **path))
+            .ok_or_else(|| {
+                format!(
+                    "The project keeps no text of {}. Reload the model file, then save again.",
+                    held.name
+                )
+            })?;
+        let at = match files.iter().position(|file| file.path == *member) {
+            Some(at) => at,
+            None => {
+                let kept = held
+                    .source_contents
+                    .iter()
+                    .find(|content| content.path == *member)
+                    .map(|content| content.bytes.clone())
+                    .unwrap_or_default();
+                files.push(FileSave {
+                    path: member.clone(),
+                    name: member
+                        .file_name()
+                        .filter(|_| !owned)
+                        .map_or_else(|| held.name.clone(), |name| name.to_string_lossy().into()),
+                    was: kept.clone(),
+                    now: kept,
+                });
+                files.len() - 1
+            }
+        };
+        let file = &mut files[at];
+        // The file as the card before this one left it.
+        let site = write.was.site.clone().map(|mut site| {
+            if file.now != file.was {
+                site.member.digest = digest_of(&file.now);
+            }
+            site
+        });
+        file.now = splice_part_text_at(
+            &file.now,
+            &file.name,
+            PartTextEdit {
+                card: &write.was.card,
+                subcircuit: edit.subcircuit,
+                was: &write.was.saved,
+                text: &write.text,
+            },
+            site.as_ref(),
+        )?;
+    }
+    for file in &files {
+        after = after.with_member_bytes(&file.path, file.now.clone())?;
+    }
+    let names = files
         .iter()
-        .find(|content| content.path == member)
-        .map(|content| content.bytes.as_slice())
-        .unwrap_or_default();
-    let bytes = splice_part_text_at(
-        kept,
-        &file,
-        PartTextEdit {
-            card: &edit.card,
-            subcircuit: edit.subcircuit,
-            was: &edit.saved,
-            text: &text,
-        },
-        edit.site.as_ref(),
-    )?;
-    let mut after = held.with_member_bytes(&member, bytes.clone())?;
-    keeps_every_definition(held, &after, edit.subcircuit, &card, &file)?;
-    // The part goes on under the name its text gives it, its points with
-    // it; one size bin of a family keeps the family's name.
-    let part = if edit.name == edit.card {
-        card.clone()
-    } else {
-        edit.name.clone()
-    };
+        .map(|file| file.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    for write in &save.cards {
+        keeps_every_definition(held, &after, edit.subcircuit, &write.name, &names)?;
+    }
+    // The part goes on under the name its text gives it, its points with it.
+    let part = save.part.clone();
     if part != edit.name {
         after.set_datasheet(&edit.name, Vec::new());
     }
     after.set_datasheet(&part, edit.points.to_vec());
     let mut candidate = model.model_library_manager.clone();
     candidate.add_library(after.clone());
-    let updated = after
-        .source_closure
-        .iter()
-        .find(|pin| pin.path == member)
-        .cloned();
+    let pins = after.source_closure.clone();
     if linked {
-        let read = digest_read(held, &member, &file)?;
-        replace_linked_file(&member, &file, read, &bytes).map_err(|why| match why {
-            NotReplaced::Changed => format!(
-                "{file} changed on disk after the project read it. Read it again with Reload \
-                 model file, then save the model."
-            ),
-            NotReplaced::Failed(why) => why,
-        })?;
+        for (at, file) in files.iter().enumerate() {
+            let read = digest_read(held, &file.path, &file.name)?;
+            let written = replace_linked_file(&file.path, &file.name, read, &file.now);
+            if let Err(why) = written {
+                let why = match why {
+                    NotReplaced::Changed => format!(
+                        "{} changed on disk after the project read it. Read it again with Reload \
+                         model file, then save the model.",
+                        file.name
+                    ),
+                    NotReplaced::Failed(why) => why,
+                };
+                return Err(put_back(&files[..at], why));
+            }
+        }
     }
     let description = format!("save model {part}");
     let published = if owned {
@@ -238,32 +416,115 @@ fn write_in_place(
     if let Err(refusal) = published {
         // The project keeps the file as it was read, so the file goes
         // back to that too.
-        if linked {
-            let written = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
-            replace_linked_file(&member, &file, written, kept).map_err(|why| match why {
-                NotReplaced::Changed => {
-                    format!("{refusal} {file} changed during save. Its newer contents were kept.")
-                }
-                NotReplaced::Failed(why) => format!("{refusal} {why}"),
-            })?;
-        }
-        return Err(refusal);
+        return Err(if linked {
+            put_back(&files, refusal)
+        } else {
+            refusal
+        });
     }
+    let said = save.said(edit);
     edit.key = format!("{}\u{1f}{part}", held.name);
-    if let (Some(site), Some(pin)) = (&mut edit.site, updated) {
-        site.member = pin;
-    }
-    edit.name.clone_from(&part);
-    edit.card = card;
-    edit.saved = text;
+    edit.name = part;
+    // A card above a card grown or cut by lines moves it as far.
+    let moved = save
+        .cards
+        .iter()
+        .filter_map(|write| {
+            let site = write.was.site.as_ref()?;
+            let lines = |text: &str| text.trim_end_matches(['\r', '\n']).lines().count();
+            let by = lines(&write.text) as isize - lines(&write.was.saved) as isize;
+            Some((site.member.path.clone(), site.first_line, by))
+        })
+        .collect::<Vec<_>>();
+    let cards = save.after(edit, |card| {
+        let Some(site) = &mut card.site else {
+            return;
+        };
+        let above = moved
+            .iter()
+            .filter(|(path, line, _)| *path == site.member.path && *line < site.first_line)
+            .map(|(_, _, by)| *by)
+            .sum::<isize>();
+        site.first_line = site.first_line.saturating_add_signed(above);
+        if let Some(pin) = pins.iter().find(|pin| pin.path == site.member.path) {
+            site.member = pin.clone();
+        }
+    });
+    edit.set_cards(cards);
     edit.saved_points = Arc::clone(&edit.points);
     Ok(if linked {
-        format!("Saved {part} in {file}.")
+        format!("Saved {said} in {names}.")
     } else if owned {
-        format!("Saved {part} in the project's own models. Undo takes the save back.")
+        format!("Saved {said} in the project's own models. Undo takes the save back.")
     } else {
-        format!("Saved {part} in the project's copy of {file}. Undo takes the save back.")
+        format!("Saved {said} in the project's copy of {names}. Undo takes the save back.")
     })
+}
+
+/// Put back the linked files `files` a save wrote, which then failed for
+/// `refusal`; returns what to say of it.
+fn put_back(files: &[FileSave], mut refusal: String) -> String {
+    for file in files {
+        match replace_linked_file(&file.path, &file.name, digest_of(&file.now), &file.was) {
+            Ok(()) => {}
+            Err(NotReplaced::Changed) => {
+                refusal = format!(
+                    "{refusal} {} changed during save. Its newer contents were kept.",
+                    file.name
+                );
+            }
+            Err(NotReplaced::Failed(why)) => refusal = format!("{refusal} {why}"),
+        }
+    }
+    refusal
+}
+
+fn digest_of(bytes: &[u8]) -> ContentDigest {
+    ContentDigest::from_bytes(Sha256::digest(bytes).into())
+}
+
+/// Refuse to write a card of `save` whose place in the files of `held` is no
+/// longer the one the project lists it at.
+fn in_place_still(
+    edit: &ModelEdit,
+    model: &Model,
+    held: &ModelLibrary,
+    save: &Save,
+) -> Result<(), String> {
+    let catalog = model.parts_index();
+    let part = catalog.part_named(&held.name, &edit.name);
+    let bins = part.map_or_else(Vec::new, |part| size_bins(held, part));
+    for write in &save.cards {
+        let Some(site) = &write.was.site else {
+            continue;
+        };
+        let now = bins
+            .iter()
+            .find(|bin| bin.card == write.was.card)
+            .map_or_else(
+                || part.and_then(|part| part.site.as_ref()),
+                |bin| bin.site.as_ref(),
+            );
+        // The text may hold comment lines above the card, which the list
+        // leaves out of its place.
+        let above = write
+            .was
+            .saved
+            .lines()
+            .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with('*'))
+            .count();
+        if !now.is_some_and(|now| {
+            now.member == site.member
+                && now.section == site.section
+                && Some(now.first_line) == site.first_line.checked_add(above)
+        }) {
+            return Err(format!(
+                "The section or file for {} has changed. Open the model again before saving.",
+                write.was.card
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a save after which `file`, read again as `after`, would not define
@@ -313,13 +574,13 @@ fn keeps_every_definition(
     }
 }
 
-/// Refuse to save an edit whose text, as it was opened, does not read as the
+/// Refuse to save a card whose text, as it was opened, does not read as the
 /// card it was opened from: what was typed since went into a part of it.
-fn opened_whole(edit: &ModelEdit, model: &Model) -> Result<(), String> {
+fn opened_whole(edit: &ModelEdit, model: &Model, save: &Save) -> Result<(), String> {
     let catalog = model.parts_index();
     let Some((part, library)) = catalog
         .part(&edit.key)
-        .filter(|part| !edit.subcircuit && part.text.as_deref() == Some(edit.saved.as_str()))
+        .filter(|_| !edit.subcircuit)
         .and_then(|part| Some((part, part.file(&model.model_library_manager)?)))
         .filter(|(_, library)| !library.source_authority.is_project_owned())
     else {
@@ -329,26 +590,36 @@ fn opened_whole(edit: &ModelEdit, model: &Model) -> Result<(), String> {
         Some(section) => library.section_models.get(section),
         None => Some(&library.top_level_models),
     };
-    let Some(card) = cards.and_then(|cards| cards.get(&part.card)) else {
-        return Ok(());
-    };
-    let read = rspice_core::library::LibParser::new(PathBuf::new()).parse_string(&edit.saved);
-    let same = read.top_level_models.first().is_some_and(|opened| {
-        let opened = DeviceModel::from_parsed(opened, Path::new("model.lib"), None);
-        opened.spice_type == card.spice_type
-            && opened.spice_level == card.spice_level
-            && opened.parameters == card.parameters
-            && opened.string_parameters == card.string_parameters
-    });
-    if same {
-        Ok(())
-    } else {
-        Err(format!(
-            "The text opened for {} is not the whole of its model card in {}, so it cannot be \
-             saved.",
-            edit.name, part.source_name
-        ))
+    let bins = size_bins(library, part);
+    for write in &save.cards {
+        let now = bins
+            .iter()
+            .find(|bin| bin.card == write.was.card)
+            .map_or(part.text.as_deref(), |bin| Some(bin.text.as_str()));
+        if now != Some(write.was.saved.as_str()) {
+            continue;
+        }
+        let Some(card) = cards.and_then(|cards| cards.get(&write.was.card)) else {
+            continue;
+        };
+        let read =
+            rspice_core::library::LibParser::new(PathBuf::new()).parse_string(&write.was.saved);
+        let same = read.top_level_models.first().is_some_and(|opened| {
+            let opened = DeviceModel::from_parsed(opened, Path::new("model.lib"), None);
+            opened.spice_type == card.spice_type
+                && opened.spice_level == card.spice_level
+                && opened.parameters == card.parameters
+                && opened.string_parameters == card.string_parameters
+        });
+        if !same {
+            return Err(format!(
+                "The text opened for {} is not the whole of its model card in {}, so it cannot \
+                 be saved.",
+                write.was.card, part.source_name
+            ));
+        }
     }
+    Ok(())
 }
 
 /// The digest of the linked file `member` of `held`, named `file`, as the
@@ -505,21 +776,26 @@ fn definition_of(text: &str) -> Result<ProjectModelDefinition, String> {
     Ok(definition)
 }
 
-/// Write `base` as a new model in a library of its own, which every test
-/// reads, with the datasheet `points`. Returns the library and the model's
-/// name.
+/// Write the model `name`, its one card or its size bins `cards`, in a
+/// library of its own, which every test reads, with the datasheet `points`.
+/// Returns the library.
 fn create(
     model: &mut Model,
-    base: ProjectModelDefinition,
+    name: &str,
+    cards: Vec<ProjectModelDefinition>,
     points: &[DatasheetCurve],
-) -> Result<(String, String), String> {
-    let metadata = base.reconcile_metadata(None)?;
-    let definition = ProjectModelRevisionDefinition::new(base, metadata);
-    let library = library_name_for(&model.model_library_manager, &definition.base.name);
+) -> Result<String, String> {
+    let definitions = cards
+        .into_iter()
+        .map(|base| {
+            let metadata = base.reconcile_metadata(None)?;
+            Ok(ProjectModelRevisionDefinition::new(base, metadata))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let library = library_name_for(&model.model_library_manager, name);
     let mut candidate = model.model_library_manager.clone();
-    let mut commit = candidate.create_project_model_revision(&library, &definition)?;
-    let name = commit.model_name.clone();
-    keep_points(&mut candidate, &mut commit, &name, points);
+    let mut commit = candidate.create_project_size_bins(&library, name, &definitions)?;
+    keep_points(&mut candidate, &mut commit, name, points);
     model.publish_project_model_candidate(candidate, commit, format!("save model {name}"))?;
     if let Err(error) = read_by_the_test(model, &library) {
         model.record(
@@ -528,26 +804,26 @@ fn create(
             format!("The test does not read {library}: {error}"),
         );
     }
-    Ok((library, name))
+    Ok(library)
 }
 
-/// Write `text`, one subcircuit, as it is typed into a library of its own,
-/// which every test reads, with the datasheet `points`. Returns the library
-/// and the subcircuit's name.
+/// Write `text`, the subcircuit `name`, as it is typed into a library of its
+/// own, which every test reads, with the datasheet `points`. Returns the
+/// library.
 fn create_subcircuit(
     model: &mut Model,
+    name: &str,
     text: &str,
     points: &[DatasheetCurve],
-) -> Result<(String, String), String> {
-    let name = one_definition(text, true)?;
-    let library = library_name_for(&model.model_library_manager, &name);
+) -> Result<String, String> {
+    let library = library_name_for(&model.model_library_manager, name);
     let mut kept = ModelLibrary::project_text(&library, text)?;
-    kept.set_datasheet(&name, points.to_vec());
+    kept.set_datasheet(name, points.to_vec());
     let mut candidate = model.model_library_manager.clone();
     candidate.add_library(kept.clone());
     let commit = ProjectModelCommit {
         library_name: library.clone(),
-        model_name: name.clone(),
+        model_name: name.to_owned(),
         before: None,
         after: kept,
         affects_execution: true,
@@ -560,39 +836,47 @@ fn create_subcircuit(
             format!("The test does not read {library}: {error}"),
         );
     }
-    Ok((library, name))
+    Ok(library)
 }
 
-/// Write `base`, with the datasheet `points`, as the next revision of the
-/// model `card` of the project's library `library`.
+/// Write the cards of `save`, with the datasheet `points`, as the next
+/// revisions of theirs in the project's library `held`, which holds the
+/// model `was`.
 fn revise(
     model: &mut Model,
-    library: &str,
-    card: &str,
-    base: ProjectModelDefinition,
+    held: &ModelLibrary,
+    was: &str,
+    save: &Save,
     points: &[DatasheetCurve],
-) -> Result<(String, String), String> {
-    let held = model
-        .model_library_manager
-        .get_library(library)
-        .ok_or_else(|| format!("The project no longer holds {library}."))?;
-    let target = Target::of(held, card)?;
-    let metadata = base.reconcile_metadata(Some(&target.previous.metadata))?;
-    let definition = ProjectModelRevisionDefinition::new(base, metadata);
+) -> Result<(), String> {
     let mut candidate = model.model_library_manager.clone();
-    let mut commit = candidate.replace_project_model_revision_in_library(
-        library,
-        target.source_id,
-        target.library_revision,
-        target.model_revision,
-        card,
-        target.model_digest,
-        &definition,
-    )?;
-    let name = commit.model_name.clone();
-    keep_points(&mut candidate, &mut commit, card, points);
+    let mut commit = None;
+    for (card, base) in save.cards.iter().zip(save.definitions()?) {
+        let library = candidate
+            .get_library(&held.name)
+            .ok_or_else(|| format!("The project no longer holds {}.", held.name))?;
+        let target = Target::of(library, &card.was.card)?;
+        let metadata = base.reconcile_metadata(Some(&target.previous.metadata))?;
+        let definition = ProjectModelRevisionDefinition::new(base, metadata);
+        commit = Some(candidate.replace_project_model_revision_in_library(
+            &held.name,
+            target.source_id,
+            target.library_revision,
+            target.model_revision,
+            &card.was.card,
+            target.model_digest,
+            &definition,
+        )?);
+    }
+    let Some(mut commit) = commit else {
+        return Ok(());
+    };
+    commit.before = Some(held.clone());
+    commit.model_name.clone_from(&save.part);
+    keep_points(&mut candidate, &mut commit, was, points);
+    let name = &save.part;
     model.publish_project_model_candidate(candidate, commit, format!("save model {name}"))?;
-    Ok((library.to_owned(), name))
+    Ok(())
 }
 
 /// Write `points` into `commit`, for the model it writes in place of the one
@@ -660,20 +944,19 @@ impl Target {
     }
 }
 
-/// The edit as the save left it: the model's own now, under the library and
-/// name it was saved as. Its text stays as the engineer wrote it, and the
-/// project keeps the card as written.
-fn saved(edit: &mut ModelEdit, library: &str, name: &str) {
-    edit.key = format!("{library}\u{1f}{name}");
-    edit.name = name.to_owned();
-    edit.card = name.to_owned();
+/// The edit as `save` left it: the project's own now, under the library and
+/// the name it was saved as. Its text stays as the engineer wrote it, and
+/// the project keeps the card as written.
+fn saved(edit: &mut ModelEdit, library: &str, save: Save) {
+    edit.key = format!("{library}\u{1f}{}", save.part);
+    edit.name.clone_from(&save.part);
+    let cards = save.after(edit, |card| card.site = None);
+    edit.set_cards(cards);
     edit.library = Some(library.to_owned());
     edit.source_name = library.to_owned();
-    edit.site = None;
     edit.path = None;
     edit.new = false;
     edit.read_only = false;
-    edit.saved = edit.text.to_string();
     edit.saved_points = std::sync::Arc::clone(&edit.points);
 }
 

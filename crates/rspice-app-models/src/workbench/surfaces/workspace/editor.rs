@@ -14,7 +14,7 @@ use rspice_model_library::DatasheetCurve;
 use rspice_vocabulary::property::{deck_number_spelling, shown_number_spelling};
 
 use crate::state::TextSnapshot;
-use crate::state::model_library::LibraryPartKind;
+use crate::state::model_library::{LibraryPartKind, ModelLibraryManager};
 use crate::ui::palette::Palette;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -23,7 +23,9 @@ use crate::ui::widgets::{
     ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
     compact_page_bar_height,
 };
-use crate::workbench::app_state::{UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner};
+use crate::workbench::app_state::{
+    Model, SizeBinEdit, UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner,
+};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::StandardCommand;
 use crate::workbench::models::ModelsFeature;
@@ -35,7 +37,7 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
 
 use super::super::model_curves::{EditedText, RunReads, TextPart};
 use super::card::{self, ParameterRow};
-use super::catalog::{Catalog, Kept, PartForm, PartRow};
+use super::catalog::{Catalog, Kept, PartForm, PartRow, size_bins};
 use super::datasheet::{self, DatasheetView, Sheet};
 use super::{ModelsWorkspace, Switch};
 
@@ -50,9 +52,15 @@ pub struct ModelEdit {
     /// model written from nothing.
     pub key: String,
     pub name: String,
-    /// The card its curves are drawn from: its own name, or its first size
-    /// bin's.
+    /// The card its text is, which its curves are drawn from: its own name,
+    /// or the open size bin's.
     pub card: String,
+    /// The size bins of a transistor written as several cards, by their
+    /// numbers; none for a model written as one card. The open one stands in
+    /// the edit itself, and here as it was when it was opened.
+    pub bins: Vec<SizeBinEdit>,
+    /// Which size bin is open.
+    pub bin: usize,
     /// The library the part was read from.
     pub library: Option<String>,
     /// The file the model is written in, as the Text band names it; empty
@@ -105,7 +113,12 @@ pub(super) struct OpenValue {
 /// The model as it stood at one step of its editing.
 #[derive(Debug, Clone)]
 pub struct Step {
+    /// The size bin the text is.
+    bin: usize,
     text: String,
+    /// The text of every size bin, where the step sets more than the open
+    /// one's.
+    bins: Option<Vec<String>>,
     points: Arc<[DatasheetCurve]>,
     sheet: Option<Arc<Sheet>>,
 }
@@ -131,7 +144,74 @@ impl ModelEdit {
     /// Whether a save would write anything.
     pub(super) fn has_changes(&self) -> bool {
         self.points != self.saved_points
-            || !self.read_only && (self.new || !self.text.equals_str(&self.saved))
+            || !self.read_only
+                && (self.new
+                    || !self.text.equals_str(&self.saved)
+                    || self
+                        .closed_bins()
+                        .any(|(_, closed)| closed.text != closed.saved))
+    }
+
+    /// The size bins that are not open, with their places among the bins.
+    fn closed_bins(&self) -> impl Iterator<Item = (usize, &SizeBinEdit)> {
+        let bins = self.bins.iter().enumerate();
+        bins.filter(|(at, _)| *at != self.bin)
+    }
+
+    /// The card that is open, as it stands.
+    fn open_card(&self) -> SizeBinEdit {
+        SizeBinEdit {
+            card: self.card.clone(),
+            site: self.site.clone(),
+            text: self.text.to_string(),
+            saved: self.saved.clone(),
+        }
+    }
+
+    /// Every card of the model as it stands: the one it is written as, or
+    /// each of its size bins.
+    pub(super) fn cards(&self) -> Vec<SizeBinEdit> {
+        if self.bins.is_empty() {
+            return vec![self.open_card()];
+        }
+        let mut cards = self.bins.clone();
+        cards[self.bin] = self.open_card();
+        cards
+    }
+
+    /// Take `cards`, every card of the model, as a save leaves them.
+    pub(super) fn set_cards(&mut self, mut cards: Vec<SizeBinEdit>) {
+        let Some(open) = cards.get(self.bin).cloned() else {
+            return;
+        };
+        if self.bins.is_empty() {
+            cards.clear();
+        }
+        self.bins = cards;
+        self.take(open);
+    }
+
+    fn take(&mut self, open: SizeBinEdit) {
+        self.card = open.card;
+        self.site = open.site;
+        self.saved = open.saved;
+        if !self.text.equals_str(&open.text) {
+            self.text = TextSnapshot::from(open.text);
+        }
+    }
+
+    /// Open the size bin at `bin`; the one open until now keeps its changes.
+    pub fn open_bin(&mut self, bin: usize) {
+        if bin == self.bin {
+            return;
+        }
+        let Some(next) = self.bins.get(bin).cloned() else {
+            return;
+        };
+        self.bins[self.bin] = self.open_card();
+        self.bin = bin;
+        self.editing = None;
+        self.take(next);
     }
 
     /// Written here from nothing: the parts list has no row for it.
@@ -146,13 +226,36 @@ impl ModelEdit {
 
     fn step(&self) -> Step {
         Step {
+            bin: self.bin,
             text: self.text.to_string(),
+            bins: None,
             points: Arc::clone(&self.points),
             sheet: self.sheet.clone(),
         }
     }
 
+    /// The model as it stands, for a step that sets every size bin.
+    fn whole_step(&self) -> Step {
+        Step {
+            bins: Some(self.cards().into_iter().map(|card| card.text).collect()),
+            ..self.step()
+        }
+    }
+
+    /// The step that takes back a return to `step`, whose size bin it opens.
+    fn step_against(&mut self, step: &Step) -> Step {
+        self.open_bin(step.bin);
+        if step.bins.is_some() {
+            self.whole_step()
+        } else {
+            self.step()
+        }
+    }
+
     fn return_to(&mut self, step: Step) {
+        for (bin, text) in self.bins.iter_mut().zip(step.bins.into_iter().flatten()) {
+            bin.text = text;
+        }
         // A part that keeps its text keeps its place in it too.
         if !self.text.equals_str(&step.text) {
             self.text = TextSnapshot::from(step.text);
@@ -171,7 +274,8 @@ impl ModelEdit {
     /// Take back the last change, or with none do nothing.
     pub(super) fn undo(&mut self) {
         if let Some(step) = self.undo.pop() {
-            self.redo.push(self.step());
+            let back = self.step_against(&step);
+            self.redo.push(back);
             self.return_to(step);
         }
     }
@@ -179,7 +283,8 @@ impl ModelEdit {
     /// Make the change last taken back again, or with none do nothing.
     pub(super) fn redo(&mut self) {
         if let Some(step) = self.redo.pop() {
-            self.undo.push(self.step());
+            let back = self.step_against(&step);
+            self.undo.push(back);
             self.return_to(step);
         }
     }
@@ -187,8 +292,22 @@ impl ModelEdit {
     pub(super) fn replace_text(&mut self, text: String) {
         self.replace(Step {
             text,
-            points: Arc::clone(&self.points),
-            sheet: self.sheet.clone(),
+            ..self.step()
+        });
+    }
+
+    /// Set the model back to its saved text and points, every size bin of
+    /// it, which Undo takes back in one step.
+    fn discard(&mut self) {
+        self.undo.push(self.whole_step());
+        self.redo.clear();
+        let saved = self.cards().into_iter().map(|card| card.saved);
+        self.return_to(Step {
+            bin: self.bin,
+            text: self.saved.clone(),
+            bins: Some(saved.collect()),
+            points: Arc::clone(&self.saved_points),
+            sheet: None,
         });
     }
 
@@ -196,9 +315,9 @@ impl ModelEdit {
     /// takes back.
     pub(super) fn set_sheet(&mut self, sheet: Sheet) {
         self.replace(Step {
-            text: self.text.to_string(),
             points: Arc::clone(sheet.points()),
             sheet: Some(Arc::new(sheet)),
+            ..self.step()
         });
     }
 
@@ -274,7 +393,6 @@ impl ModelEdit {
     fn copy_into_project(&mut self) {
         self.read_only = false;
         self.new = true;
-        self.site = None;
         self.source_name.clear();
         self.path = None;
     }
@@ -300,6 +418,8 @@ impl ModelEdit {
             key: self.key.clone(),
             name: self.name.clone(),
             card: self.card.clone(),
+            bins: self.bins.clone(),
+            bin: self.bin,
             library: self.library.clone(),
             site: self.site.clone(),
             subcircuit: self.subcircuit,
@@ -317,6 +437,8 @@ impl ModelEdit {
             && kept.site == self.site
             && kept.name == self.name
             && kept.card == self.card
+            && kept.bin == self.bin
+            && kept.bins == self.bins
             && kept.library == self.library
             && kept.subcircuit == self.subcircuit
             && kept.new == self.new
@@ -352,6 +474,8 @@ pub(super) fn recover(
         key: recovered.key,
         name: recovered.name,
         card: recovered.card,
+        bins: recovered.bins,
+        bin: recovered.bin,
         library: recovered.library,
         source_name: part
             .map(|part| part.source_name.clone())
@@ -359,6 +483,7 @@ pub(super) fn recover(
         path: recovered
             .site
             .as_ref()
+            .filter(|_| !recovered.new)
             .map(|s| s.member.path.clone())
             .or_else(|| part.and_then(|p| p.path.clone())),
         site: recovered.site,
@@ -403,7 +528,24 @@ pub(super) fn writable(catalog: &Catalog, part: &PartRow) -> bool {
         })
 }
 
-fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
+fn edit_of(
+    catalog: &Catalog,
+    manager: &ModelLibraryManager,
+    part: &PartRow,
+    copy: bool,
+) -> ModelEdit {
+    let bins = part.file(manager).map(|library| size_bins(library, part));
+    let bins = bins.into_iter().flatten().map(|bin| SizeBinEdit {
+        card: bin.card,
+        site: bin.site,
+        text: bin.text.clone(),
+        saved: bin.text,
+    });
+    let bins = bins.collect::<Vec<_>>();
+    let bin = bins
+        .iter()
+        .position(|bin| bin.card == part.card)
+        .unwrap_or(0);
     let text = part.text.clone().unwrap_or_default();
     let owned = owned(catalog, part);
     let copied = copy && !owned;
@@ -411,13 +553,15 @@ fn edit_of(catalog: &Catalog, part: &PartRow, copy: bool) -> ModelEdit {
         key: part.key.clone(),
         name: part.name.clone(),
         card: part.card.clone(),
+        bins,
+        bin,
         library: part.library.clone(),
         source_name: if copied {
             String::new()
         } else {
             part.source_name.clone()
         },
-        site: if copied { None } else { part.site.clone() },
+        site: part.site.clone(),
         path: if copied { None } else { part.path.clone() },
         subcircuit: part.form == PartForm::Subcircuit,
         read_only: !copied && !writable(catalog, part),
@@ -444,6 +588,8 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         key: format!("{NEW_KEY}{name}"),
         name: name.to_owned(),
         card: name.to_owned(),
+        bins: Vec::new(),
+        bin: 0,
         library: None,
         source_name: String::new(),
         path: None,
@@ -469,10 +615,19 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
 /// Edit `part`: as a copy in this project when `copy`. Its own changes are
 /// picked up where they were left; another model's changes not saved are
 /// asked about first.
-pub fn open_part(workspace: &mut ModelsWorkspace, catalog: &Catalog, part: &PartRow, copy: bool) {
+pub fn open_part(
+    workspace: &mut ModelsWorkspace,
+    catalog: &Catalog,
+    manager: &ModelLibraryManager,
+    part: &PartRow,
+    copy: bool,
+) {
     if let Some(held) = workspace.editing.as_mut()
         && held.key == part.key
-        && (held.new || owned(catalog, part) || held.site == part.site)
+        && (held.new
+            || owned(catalog, part)
+            || held.site == part.site
+            || held.bins.iter().any(|bin| bin.site == part.site))
     {
         if copy && !held.new && !owned(catalog, part) {
             held.copy_into_project();
@@ -487,7 +642,7 @@ pub fn open_part(workspace: &mut ModelsWorkspace, catalog: &Catalog, part: &Part
         });
         return;
     }
-    workspace.editing = Some(edit_of(catalog, part, copy));
+    workspace.editing = Some(edit_of(catalog, manager, part, copy));
     workspace.editor_shown = true;
 }
 
@@ -506,11 +661,16 @@ pub fn open_new_card(workspace: &mut ModelsWorkspace, name: &str, spice_type: &s
 }
 
 /// Go on to `switch` once the model being edited is saved or let go.
-pub(super) fn go_on(workspace: &mut ModelsWorkspace, catalog: &Catalog, switch: Switch) {
+pub(super) fn go_on(
+    workspace: &mut ModelsWorkspace,
+    catalog: &Catalog,
+    manager: &ModelLibraryManager,
+    switch: Switch,
+) {
     match switch {
         Switch::Part { key, copy } => match catalog.part(&key) {
             Some(part) => {
-                workspace.editing = Some(edit_of(catalog, part, copy));
+                workspace.editing = Some(edit_of(catalog, manager, part, copy));
                 workspace.editor_shown = true;
             }
             None => workspace.editor_shown = false,
@@ -640,12 +800,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     };
     let card_name = edit.card.clone();
     // A copy is drawn where the part it copies stands, until it is saved.
-    let site = edit.site.clone().or_else(|| {
-        catalog
-            .part(&edit.key)
-            .filter(|part| part.text.as_deref() == Some(edit.saved.as_str()))
-            .and_then(|part| part.site.clone())
-    });
+    let site = edit.site.clone();
     let saved = edit.saved.clone();
     let drawn = EditedText {
         library,
@@ -848,12 +1003,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             workspace.editor_shown = false;
         }
         Some(EditorAction::Discard) => {
-            let saved = Step {
-                text: edit.saved.clone(),
-                points: Arc::clone(&edit.saved_points),
-                sheet: None,
-            };
-            edit.replace(saved);
+            edit.discard();
         }
         Some(EditorAction::Save) => {
             match super::save::save_edit(&mut cx.state.workspace, cx.model, cx.platform) {
@@ -962,7 +1112,7 @@ fn text_page(
     let mut snapshot = edit.text.clone();
     let output = show_virtual_text_editor(
         &mut page_ui,
-        egui::Id::new(("workbench.models.editor.text", &edit.key)),
+        egui::Id::new(("workbench.models.editor.text", &edit.key, edit.bin)),
         &mut snapshot,
         !edit.read_only,
         EditorSyntax::Spice,

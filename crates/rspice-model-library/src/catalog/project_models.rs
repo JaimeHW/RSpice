@@ -46,6 +46,22 @@ impl ModelCatalog {
         library_name: &str,
         definition: &ProjectModelRevisionDefinition,
     ) -> Result<ProjectModelCommit, String> {
+        self.create_project_size_bins(
+            library_name,
+            &definition.base.name,
+            std::slice::from_ref(definition),
+        )
+    }
+
+    /// Create one project-owned library holding the transistor `model_name`,
+    /// each of its size bins a revision of `definitions`: all of them, or
+    /// nothing.
+    pub fn create_project_size_bins(
+        &mut self,
+        library_name: &str,
+        model_name: &str,
+        definitions: &[ProjectModelRevisionDefinition],
+    ) -> Result<ProjectModelCommit, String> {
         validate_project_library_name(library_name)?;
         if let Some(existing) = self
             .libraries
@@ -65,13 +81,12 @@ impl ModelCatalog {
             source_id,
             revision,
             root,
-            definition,
+            definitions,
         )?;
-        let model_name = definition.base.name.clone();
         self.add_library(after.clone());
         Ok(ProjectModelCommit {
             library_name: library_name.to_owned(),
-            model_name,
+            model_name: model_name.to_owned(),
             before: None,
             after,
             affects_execution: true,
@@ -298,97 +313,87 @@ impl ModelCatalog {
         source_id: ModelSourceId,
         revision: ObjectRevision,
         root: PathBuf,
-        definition: &ProjectModelRevisionDefinition,
+        definitions: &[ProjectModelRevisionDefinition],
     ) -> Result<ModelLibrary, String> {
-        let bound = definition
-            .clone()
-            .bind_project_source_identity(source_id, revision, format!("{library_name}.model"))
-            .map_err(|error| format!("The model cannot be saved: {error}"))?;
-        let source = bound
-            .canonical_source()
-            .map_err(|error| format!("The model cannot be written as text: {error}"))?;
-        bound
-            .verify_source_round_trip(&source)
-            .map_err(|error| format!("The model cannot be written as text: {error}"))?;
-        let identity = bound
-            .project_source_identity()
-            .map_err(|error| format!("The model cannot be matched to its saved text: {error}"))?
-            .ok_or_else(|| "The model cannot be matched to its saved text".to_owned())?;
-        let bytes = source.into_bytes();
+        let mut library = ModelLibrary::new(library_name);
+        let mut bytes = Vec::new();
+        let mut lines = 0;
+        for definition in definitions {
+            let bound = definition
+                .clone()
+                .bind_project_source_identity(source_id, revision, format!("{library_name}.model"))
+                .map_err(|error| format!("The model cannot be saved: {error}"))?;
+            let source = bound
+                .canonical_source()
+                .map_err(|error| format!("The model cannot be written as text: {error}"))?;
+            bound
+                .verify_source_round_trip(&source)
+                .map_err(|error| format!("The model cannot be written as text: {error}"))?;
+            bound
+                .project_source_identity()
+                .map_err(|error| format!("The model cannot be matched to its saved text: {error}"))?
+                .ok_or_else(|| "The model cannot be matched to its saved text".to_owned())?;
 
-        let mut parser = rspice_core_netlist::library::LibParser::new(
-            root.parent().unwrap_or_else(|| Path::new("/")),
-        );
-        let parsed = parser.parse_string(
-            rspice_core_netlist::netlist::decode_source_bytes(&bytes)
-                .map_err(|error| format!("The model's text cannot be read back: {error}"))?
-                .as_str(),
-        );
-        if !parsed.is_ok() || parsed.top_level_models.len() != 1 {
-            let details = parsed
-                .errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(if details.is_empty() {
-                "The model's text does not read back as one model".to_owned()
-            } else {
-                format!("The model's text cannot be read back: {details}")
-            });
+            let mut parser = rspice_core_netlist::library::LibParser::new(
+                root.parent().unwrap_or_else(|| Path::new("/")),
+            );
+            let parsed = parser.parse_string(&source);
+            if !parsed.is_ok() || parsed.top_level_models.len() != 1 {
+                let details = parsed
+                    .errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(if details.is_empty() {
+                    "The model's text does not read back as one model".to_owned()
+                } else {
+                    format!("The model's text cannot be read back: {details}")
+                });
+            }
+            let mut device_model =
+                DeviceModel::from_parsed(&parsed.top_level_models[0], &root, None);
+            device_model.spice_type = Some(bound.base.spice_type.to_ascii_uppercase());
+            device_model.description = bound.base.description.clone();
+            device_model.source_line = parsed.top_level_models[0]
+                .source_line
+                .map(|line| lines + line);
+            if library.models.contains_key(&bound.base.name) {
+                return Err(format!(
+                    "'{library_name}' would hold two models named '{}'",
+                    bound.base.name
+                ));
+            }
+            library.add_model(device_model);
+            lines += source.matches('\n').count();
+            bytes.extend_from_slice(source.as_bytes());
+            for section in &bound.metadata.sections {
+                if library.declared_sections.contains(&section.name) {
+                    continue;
+                }
+                let mut corner = ProcessCorner::new(&section.name);
+                corner.file_path = Some(root.clone());
+                corner.is_default = library.declared_sections.is_empty();
+                library.corners.insert(section.name.clone(), corner);
+                library.declared_sections.push(section.name.clone());
+            }
+            library
+                .model_definition_metadata
+                .insert(bound.base.name.clone(), bound.metadata);
         }
 
-        let mut device_model = DeviceModel::from_parsed(&parsed.top_level_models[0], &root, None);
-        device_model.spice_type = Some(bound.base.spice_type.to_ascii_uppercase());
-        device_model.description = bound.base.description.clone();
-        device_model.source_line = Some(
-            bound
-                .base
-                .description
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .count()
-                + 1,
-        );
-
-        let mut library = ModelLibrary::new(library_name);
+        let digest = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
         library.root_path = Some(root.clone());
         library.source_authority = ModelSourceAuthority::ProjectOwned {
             source_id,
             revision,
-            digest: identity.content_digest,
+            digest,
         };
         library.source_closure = vec![ModelSourcePin {
             path: root.clone(),
-            digest: identity.content_digest,
+            digest,
         }];
-        library.source_contents = vec![ModelSourceContent {
-            path: root.clone(),
-            bytes,
-        }];
-        library.source_edges.clear();
-        library.models.clear();
-        library.top_level_models.clear();
-        library.section_models.clear();
-        library.add_model(device_model);
-        library.model_definition_metadata.clear();
-        library
-            .model_definition_metadata
-            .insert(bound.base.name.clone(), bound.metadata.clone());
-        library.corners.clear();
-        library.declared_sections = bound
-            .metadata
-            .sections
-            .iter()
-            .map(|section| section.name.clone())
-            .collect();
-        let first_section = library.declared_sections.first().cloned();
-        for section in &bound.metadata.sections {
-            let mut corner = ProcessCorner::new(&section.name);
-            corner.file_path = Some(root.clone());
-            corner.is_default = first_section.as_deref() == Some(section.name.as_str());
-            library.corners.insert(section.name.clone(), corner);
-        }
+        library.source_contents = vec![ModelSourceContent { path: root, bytes }];
         library.refresh_effective_model_projection();
         library.version = revision.get().to_string();
         Ok(library)

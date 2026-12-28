@@ -46,7 +46,7 @@ pub mod library_folder;
 mod unsaved_library_files;
 pub use unsaved_library_files::{LibraryRecord, UnsavedLibraryFile};
 mod unsaved_model_edit;
-pub use unsaved_model_edit::UnsavedModelEdit;
+pub use unsaved_model_edit::{SizeBinEdit, UnsavedModelEdit};
 pub mod lifecycle;
 pub mod persistence;
 

@@ -13,6 +13,16 @@ impl ModelLibraryManager {
             .create_project_model_revision(library_name, definition)
     }
 
+    pub fn create_project_size_bins(
+        &mut self,
+        library_name: &str,
+        model_name: &str,
+        definitions: &[ProjectModelRevisionDefinition],
+    ) -> Result<ProjectModelCommit, String> {
+        self.catalog
+            .create_project_size_bins(library_name, model_name, definitions)
+    }
+
     pub fn replace_project_model_revision_in_library(
         &mut self,
         library_name: &str,

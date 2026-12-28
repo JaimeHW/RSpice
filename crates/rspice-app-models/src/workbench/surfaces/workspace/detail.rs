@@ -568,10 +568,22 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         let _ = super::copy_part_in_hand_into_project(cx);
     }
     if edit {
-        super::editor::open_part(&mut cx.state.workspace, catalog, part, !writable);
+        super::editor::open_part(
+            &mut cx.state.workspace,
+            catalog,
+            &cx.model.model_library_manager,
+            part,
+            !writable,
+        );
     }
     if edit_copy {
-        super::editor::open_part(&mut cx.state.workspace, catalog, part, true);
+        super::editor::open_part(
+            &mut cx.state.workspace,
+            catalog,
+            &cx.model.model_library_manager,
+            part,
+            true,
+        );
     }
     if update {
         cx.state.workspace.updating = Some(part.key.clone());
