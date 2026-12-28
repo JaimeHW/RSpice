@@ -719,6 +719,37 @@ fn a_hierarchical_block_names_its_schematic_and_its_own_cell() {
     assert_eq!(binding.source_path, None);
 }
 
+/// A line, box, oval or arc on the sheet keeps the pattern it is drawn in.
+#[test]
+fn a_dashed_line_on_the_sheet_stays_dashed() {
+    use rspice_design_model::symbol_geometry::SymbolDash;
+
+    let drawing = parse_asc(
+        "Version 4\nLINE Normal 0 0 160 0\nLINE Normal 0 32 160 32 1\n\
+         CIRCLE Normal 0 64 160 128 2\nRECTANGLE Normal 0 160 160 224 3\n",
+    )
+    .unwrap();
+    let dashes = drawing.shapes.iter().map(|shape| match shape {
+        super::ForeignShape::Line(..) => SymbolDash::default(),
+        super::ForeignShape::Polyline(_, style)
+        | super::ForeignShape::Rectangle(_, _, style)
+        | super::ForeignShape::Ellipse(_, _, style)
+        | super::ForeignShape::Arc(_, style) => style.dash,
+    });
+    let dashes = dashes.collect::<Vec<_>>();
+    assert!(
+        dashes[1..]
+            .iter()
+            .all(|dash| *dash != SymbolDash::default())
+    );
+    let imported = import_foreign_schematic(&drawing, "work", &Library::default());
+    let shapes = imported.document.documentation_shapes.iter();
+    assert_eq!(
+        shapes.map(|shape| shape.style.dash).collect::<Vec<_>>(),
+        dashes
+    );
+}
+
 #[test]
 fn an_encrypted_model_file_is_named_and_left_unresolved() {
     let mut library = library();

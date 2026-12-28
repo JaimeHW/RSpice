@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rspice_design_model::Point;
 use rspice_design_model::port::{PortDirection, PortSpec};
-use rspice_design_model::symbol_geometry::SymbolFill;
+use rspice_design_model::symbol_geometry::{SymbolFill, SymbolStyle};
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 use super::behaviour::qspice_behaviour;
@@ -2936,6 +2936,13 @@ impl<'a> Builder<'a> {
     fn place_shapes(&mut self) {
         let mut skipped = 0;
         for shape in &self.drawing.shapes {
+            let style = match shape {
+                ForeignShape::Line(..) => SymbolStyle::default(),
+                ForeignShape::Polyline(_, style)
+                | ForeignShape::Rectangle(_, _, style)
+                | ForeignShape::Ellipse(_, _, style)
+                | ForeignShape::Arc(_, style) => self.symbol_style(style),
+            };
             let geometry = match shape {
                 ForeignShape::Line(a, b) => DocumentationShapeGeometry::Line {
                     start: self.scale(*a),
@@ -2960,7 +2967,10 @@ impl<'a> Builder<'a> {
                                 end: pair[1],
                             };
                             match DocumentationShape::new(id, line) {
-                                Ok(shape) => self.document.documentation_shapes.push(shape),
+                                Ok(shape) => {
+                                    let shape = shape.with_style(style);
+                                    self.document.documentation_shapes.push(shape);
+                                }
                                 Err(_) => skipped += 1,
                             }
                         }
@@ -3007,7 +3017,10 @@ impl<'a> Builder<'a> {
             };
             let id = self.id();
             match DocumentationShape::new(id, geometry) {
-                Ok(shape) => self.document.documentation_shapes.push(shape),
+                Ok(shape) => {
+                    let shape = shape.with_style(style);
+                    self.document.documentation_shapes.push(shape);
+                }
                 Err(_) => skipped += 1,
             }
         }
