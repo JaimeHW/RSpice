@@ -52,6 +52,34 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn differential_referral_keeps_the_imposed_voltage_and_thermal_noise() {
+    use rspice_core::config::NoiseReference;
+    // R2 || (R5 + R6) is 2e18/3 ohms. With R1, R3 and R4 in the loop,
+    // the unit current transfer is 1 / (2 + 5e18/3). The observed port
+    // resistance is R4 in parallel with the rest of that loop.
+    let deck = "Bridge\nI1 a b 0 AC 2\nR1 a b 1\nR2 a out 1e18\nR3 b ref 1e18\n\
+                VB out mid 0 AC 3e-19\nR4 mid ref 1\nR5 a 0 1e18\nR6 out 0 1e18\n.end\n";
+    let gain = 1. / (2. + 5e18 / 3.);
+    let resistance = 1. - gain;
+    let thermal = 4. * 1.380649e-23 * 300.15 * resistance;
+    for (noise_reference, expected) in [
+        (NoiseReference::UnitSource, gain),
+        (NoiseReference::AcOutput, 2. * gain - 3e-19 * resistance),
+    ] {
+        let engine = Engine::new(SimulationConfig {
+            noise_reference,
+            ..Default::default()
+        });
+        for point in noise(&engine, deck, "I1") {
+            relative(point.input_gain_magnitude, expected);
+            relative(point.output_noise_density, thermal);
+            relative(point.input_referred_density, thermal / expected / expected);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn unit_voltage_referral_ignores_authored_amplitudes_phases_and_other_drives() {
     for (dialect, boltzmann) in [
         (SpiceDialect::BestAvailable, 1.380649e-23),

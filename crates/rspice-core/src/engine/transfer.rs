@@ -333,14 +333,14 @@ impl SourceRows {
     }
 }
 
-/// Extra work only for a differential drive whose two adjoint voltages
-/// nearly cancel. Reuse the sweep's factors and buffers.
+/// Reuse factors and buffers when a differential drive or an output
+/// loses its voltage difference to common-mode rounding.
 #[derive(Default)]
 pub(super) struct DirectTransfer {
     rhs: Vec<Complex64>,
     solution: Vec<Complex64>,
     repeated: std::collections::HashMap<([usize; 2], u64), Complex64>,
-    output_path: Option<Vec<(usize, Complex64)>>,
+    pub(super) projection: OutputProjection,
 }
 
 pub(super) fn cancellation(a: Complex64, b: Complex64) -> bool {
@@ -350,7 +350,7 @@ pub(super) fn cancellation(a: Complex64, b: Complex64) -> bool {
 
 impl DirectTransfer {
     pub(super) fn begin_point(&mut self) {
-        self.output_path = None;
+        self.projection.path = None;
         self.repeated.clear();
     }
 
@@ -375,45 +375,80 @@ impl DirectTransfer {
         matrix
             .solve_into(&self.rhs, &mut self.solution)
             .map_err(SimulationError::Solver)?;
+        let response = self
+            .projection
+            .read(matrix, circuit, output, &self.solution, &self.rhs);
         self.rhs[p].re = 0.;
         self.rhs[n].re = 0.;
-        let [a, b] = output.map(|i| {
-            i.checked_sub(1)
-                .map_or(Complex64::default(), |row| self.solution[row])
-        });
-        let mut response = a - b;
-        if output[0] != output[1] && cancellation(a, b) {
-            // Both ports can lose their voltage difference. The branch
-            // currents still resolve small drops across series elements.
-            let path = self
-                .output_path
-                .get_or_insert_with(|| impedance_path(circuit, matrix, output));
-            if !path.is_empty() {
-                let mut drop = Complex64::default();
-                let mut scale = 0.;
-                for &(row, z) in path.iter() {
-                    let term = self.solution[row] * z;
-                    scale += term.re.abs().max(term.im.abs());
-                    drop += term;
-                }
-                if scale < a.re.abs().max(a.im.abs()) {
-                    response = drop;
-                }
-            }
-        }
         self.repeated.insert(key, response);
         Ok(response)
     }
 }
 
-/// Read a homogeneous branch equation of the form V(a) − V(b) = Z I.
+/// A path represents one observation for one stamped matrix. The same
+/// coefficients apply to the authored AC drive and each unit excitation.
+#[derive(Default)]
+pub(super) struct OutputProjection {
+    path: Option<Vec<BranchVoltage>>,
+}
+
+impl OutputProjection {
+    pub(super) fn read(
+        &mut self,
+        matrix: &ComplexMatrix,
+        circuit: &CircuitData,
+        output: [usize; 2],
+        solution: &[Complex64],
+        rhs: &[Complex64],
+    ) -> Complex64 {
+        let [a, b] = output.map(|i| {
+            i.checked_sub(1)
+                .map_or(Complex64::default(), |row| solution[row])
+        });
+        if output[0] != output[1] && cancellation(a, b) {
+            // Terminal voltages may coincide after rounding. Currents and
+            // imposed voltages retain small drops across series elements.
+            let path = self
+                .path
+                .get_or_insert_with(|| impedance_path(circuit, matrix, output));
+            let mut drop = Complex64::default();
+            let mut rest = Complex64::default();
+            let mut scale = 0.;
+            for &BranchVoltage {
+                row,
+                impedance,
+                sign,
+            } in path.iter()
+            {
+                for term in [solution[row] * impedance, rhs[row] * sign] {
+                    scale += term.re.abs().max(term.im.abs());
+                    crate::numerics::compensated_add(&mut drop.re, &mut rest.re, term.re);
+                    crate::numerics::compensated_add(&mut drop.im, &mut rest.im, term.im);
+                }
+            }
+            if !path.is_empty() && scale < a.re.abs().max(a.im.abs()) {
+                return drop + rest;
+            }
+        }
+        a - b
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BranchVoltage {
+    row: usize,
+    impedance: Complex64,
+    sign: Value,
+}
+
+/// Read a branch equation of the form V(a) − V(b) = Z I + drive.
 /// Any extra controls, coupling terms or other forms disqualify the row.
 fn impedance_step(
     matrix: &ComplexMatrix,
     nodes: usize,
     a: usize,
     row: usize,
-) -> Option<(usize, Complex64)> {
+) -> Option<(usize, BranchVoltage)> {
     let mut z = Complex64::default();
     let mut sign = 0.;
     let mut other = None;
@@ -432,7 +467,14 @@ fn impedance_step(
         }
     }
     let (b, coefficient) = other?;
-    (coefficient == Complex64::new(-sign, 0.)).then_some((b, z * sign))
+    (coefficient == Complex64::new(-sign, 0.)).then_some((
+        b,
+        BranchVoltage {
+            row,
+            impedance: z * sign,
+            sign,
+        },
+    ))
 }
 
 /// Walk incident branch rows only. Each sweep point shares one output
@@ -441,7 +483,7 @@ fn impedance_path(
     circuit: &CircuitData,
     matrix: &ComplexMatrix,
     output: [usize; 2],
-) -> Vec<(usize, Complex64)> {
+) -> Vec<BranchVoltage> {
     use std::collections::{HashMap, VecDeque};
     let nodes = circuit.num_nodes();
     let [Some(from), Some(to)] = output.map(|i| i.checked_sub(1)) else {
@@ -457,18 +499,18 @@ fn impedance_path(
             if !(nodes..nodes + circuit.num_branches()).contains(&row) {
                 continue;
             }
-            let Some((b, z)) = impedance_step(matrix, nodes, a, row) else {
+            let Some((b, voltage)) = impedance_step(matrix, nodes, a, row) else {
                 continue;
             };
             if b == from || previous.contains_key(&b) {
                 continue;
             }
-            previous.insert(b, (a, row, z));
+            previous.insert(b, (a, voltage));
             if b == to {
                 let mut path = Vec::new();
                 let mut node = to;
-                while let Some(&(parent, row, z)) = previous.get(&node) {
-                    path.push((row, z));
+                while let Some(&(parent, voltage)) = previous.get(&node) {
+                    path.push(voltage);
                     node = parent;
                 }
                 return path;

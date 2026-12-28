@@ -65,7 +65,11 @@ impl NoiseInputReference {
 
     /// With z=A^-T*c and unit input b, the gain c^T*A^-1*b is z^T*b.
     /// This uses the ordinary transpose, without conjugating the phasors.
-    pub(super) fn gain(&self, adjoint: &[Complex64]) -> Result<Complex64, SimulationError> {
+    pub(super) fn gain(
+        &self,
+        adjoint: &[Complex64],
+        direct: impl FnOnce([usize; 2]) -> Result<Complex64, SimulationError>,
+    ) -> Result<Complex64, SimulationError> {
         let value = |row: Option<usize>| -> Result<Complex64, SimulationError> {
             row.map_or(Ok(Complex64::new(0.0, 0.0)), |row| {
                 adjoint.get(row).copied().ok_or_else(|| {
@@ -73,6 +77,13 @@ impl NoiseInputReference {
                 })
             })
         };
-        Ok(value(self.positive_row)? - value(self.negative_row)?)
+        let (a, b) = (value(self.positive_row)?, value(self.negative_row)?);
+        if let (Some(p), Some(n)) = (self.positive_row, self.negative_row)
+            && p != n
+            && crate::engine::transfer::cancellation(a, b)
+        {
+            return direct([p, n]);
+        }
+        Ok(a - b)
     }
 }

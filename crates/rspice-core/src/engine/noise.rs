@@ -7,6 +7,7 @@ mod port;
 pub(super) use port::{PortNoiseWorkspace, PreparedPortNoise, validate_port_noise_frequencies};
 
 use super::data::{FrequencyDataOptions, FrequencyDataResult};
+use super::transfer::DirectTransfer;
 use super::{Engine, SimulationError};
 
 /// A probed noise-source set: one source per contribution, and the absolute
@@ -1128,25 +1129,6 @@ impl Engine {
         } else {
             voltages.get(node - 1).copied().unwrap_or(0.0)
         }
-    }
-
-    #[inline]
-    pub(in crate::engine) fn differential_noise_output_complex(
-        solution: &[Complex64],
-        output_pos: usize,
-        output_neg: Option<usize>,
-        num_nodes: usize,
-    ) -> Complex64 {
-        let v_pos = if output_pos > 0 && output_pos <= num_nodes {
-            solution[output_pos - 1]
-        } else {
-            Complex64::new(0.0, 0.0)
-        };
-        let v_neg = match output_neg {
-            Some(node) if node > 0 && node <= num_nodes => solution[node - 1],
-            _ => Complex64::new(0.0, 0.0),
-        };
-        v_pos - v_neg
     }
 
     #[inline]
@@ -4005,6 +3987,7 @@ impl Engine {
                                   rhs: &mut Vec<Complex64>,
                                   ac_solution: &mut Vec<Complex64>,
                                   transfer_solution: &mut Vec<Complex64>,
+                                  direct: &mut DirectTransfer,
                                   freq: Value,
                                   final_step: bool|
          -> Result<NoiseResult, SimulationError> {
@@ -4068,6 +4051,16 @@ impl Engine {
             ac_matrix
                 .solve_into(excitation, ac_solution)
                 .map_err(SimulationError::Solver)?;
+            direct.begin_point();
+            let output = [output_pos, output_neg.unwrap_or(0)];
+            // Read the actual drive before the adjoint reuses the RHS.
+            let driven = (has_input_source
+                && noise_reference == crate::config::NoiseReference::AcOutput)
+                .then(|| {
+                    direct
+                        .projection
+                        .read(ac_matrix, circuit, output, ac_solution, excitation)
+                });
 
             let mut total_noise_v2_hz = 0.0;
             let mut total_noise_compensation = 0.0;
@@ -4095,15 +4088,12 @@ impl Engine {
                 .map_err(SimulationError::Solver)?;
 
             let input_gain = if let Some(input) = &input_reference {
-                let gain = if noise_reference == crate::config::NoiseReference::AcOutput {
-                    Self::differential_noise_output_complex(
-                        ac_solution,
-                        output_pos,
-                        output_neg,
-                        num_nodes,
-                    )
+                let gain = if let Some(gain) = driven {
+                    gain
                 } else {
-                    input.gain(transfer_solution)?
+                    input.gain(transfer_solution, |rows| {
+                        direct.solve(ac_matrix, circuit, rows, output, 1., || Ok(()))
+                    })?
                 };
                 Self::noise_gain(
                     gain,
@@ -4413,6 +4403,7 @@ impl Engine {
             let mut rhs = vec![Complex64::new(0.0, 0.0); size];
             let mut ac_solution = Vec::with_capacity(size);
             let mut transfer_solution = Vec::with_capacity(size);
+            let mut direct = DirectTransfer::default();
             for (index, &frequency) in frequencies.iter().enumerate() {
                 let mut point_circuit = circuit.clone();
                 let point = Self::solve_accepted_frequency_point(
@@ -4432,6 +4423,7 @@ impl Engine {
                             &mut rhs,
                             &mut ac_solution,
                             &mut transfer_solution,
+                            &mut direct,
                             frequency,
                             final_step,
                         )
@@ -4466,6 +4458,7 @@ impl Engine {
             let mut ac_matrix = rspice_matrix::ComplexMatrix::from_real_structure(&matrix);
             let mut ac_solution = Vec::with_capacity(size);
             let mut transfer_solution = Vec::with_capacity(size);
+            let mut direct = DirectTransfer::default();
             let mut results = Vec::with_capacity(chunk.len());
             for block in chunk.chunks(block_len) {
                 ac_matrix.reset_numeric_history();
@@ -4476,6 +4469,7 @@ impl Engine {
                         &mut rhs,
                         &mut ac_solution,
                         &mut transfer_solution,
+                        &mut direct,
                         frequency,
                         chunk_start + results.len() + 1 == frequencies.len(),
                     )?;

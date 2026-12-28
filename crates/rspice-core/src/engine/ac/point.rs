@@ -23,6 +23,10 @@ pub(in crate::engine) struct AcExcitation {
 }
 
 impl AcExcitation {
+    pub(in crate::engine) fn rhs(&self) -> &[Complex64] {
+        &self.rhs
+    }
+
     /// Inject one ampere into `positive` and withdraw it from `negative`,
     /// with every independent voltage source held at zero small-signal drive.
     pub(in crate::engine) fn current_probe(

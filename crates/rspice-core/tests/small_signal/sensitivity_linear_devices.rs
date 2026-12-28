@@ -77,6 +77,26 @@ fn ac_source_fields_keep_their_direction_beside_a_dominant_drive() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn ac_differential_nominal_keeps_source_drive_and_branch_drop() {
+    let body = "Bridge\n.param amp=2\nI1 a b 0 AC {amp}\nR1 a b 1\nR2 a out 1e18\nR3 b ref 1e18\n\
+                VB out mid 0 AC 3e-19\nR4 mid ref 1\nR5 a 0 1e18\nR6 out 0 1e18\n";
+    for field in ["I1_AC_MAG", "PARAM:AMP"] {
+        let mut config = SimulationConfig::default();
+        // Nominal sweep, adjoint, and one forward drive.
+        config.resource_limits.max_batch_runs = 3;
+        let SensitivityCardResult::Ac(ac) =
+            run_with_config(body, "V(out,ref)", field, " AC LIN 1 1 1", config)
+        else {
+            unreachable!()
+        };
+        // The one-ohm output arm carries −6e−19 A per ampere.
+        close(ac.output_values[0], (-9e-19).into());
+        close(ac.get(field).unwrap().absolute[0], (-6e-19).into());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn differential_current_source_reuses_one_solve_for_magnitude_and_phase() {
     let body = "Weak transfer\n.param amp=2 phi=30\nI1 a b 0 AC {amp} {phi}\n\
                 R1 a b 1m\nR2 a 0 1e15\nR3 b x 1e15\nVS x 0 0\n";

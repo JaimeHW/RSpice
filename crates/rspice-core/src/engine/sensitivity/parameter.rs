@@ -938,7 +938,14 @@ impl Engine {
                 ))
             })
             .collect::<Vec<_>>();
-        if directions.is_empty() {
+        // A differential nominal may need the branch currents even if only
+        // design parameters were requested. Replace the usual nominal sweep.
+        let differential = matches!(
+            (frequencies, output),
+            (Some(_), AcSensitivityOutput::Voltage { positive, negative: Some(negative) })
+                if *positive != 0 && *negative != 0 && positive != negative
+        );
+        if directions.is_empty() && !differential {
             return Ok(None);
         }
         let engine = self.resolved_for_netlist(netlist);
@@ -1030,8 +1037,10 @@ impl Engine {
         runs: &mut usize,
         abort: &dyn AbortSignal,
     ) -> Result<LinearBatch, SimulationError> {
-        *runs = runs.saturating_add(1);
-        self.ensure_batch_runs(*runs)?;
+        if !directions.is_empty() {
+            *runs = runs.saturating_add(1);
+            self.ensure_batch_runs(*runs)?;
+        }
         let mut prepared = if let Some(frequencies) = frequencies {
             self.prepare_ac_circuit(
                 netlist,
@@ -1121,6 +1130,20 @@ impl Engine {
                     .map(|&value| Complex64::new(value, 0.0))
                     .collect()
             };
+            nominal.push(if frequencies.is_some() {
+                direct.projection.read(
+                    &matrix,
+                    &prepared.circuit,
+                    selector,
+                    &solution,
+                    prepared.excitation.rhs(),
+                )
+            } else {
+                solution.iter().zip(&observation).map(|(v, w)| v * w).sum()
+            });
+            if directions.is_empty() {
+                continue;
+            }
             matrix
                 .solve_transpose_into(&observation, &mut adjoint)
                 .map_err(SimulationError::Solver)?;
@@ -1268,13 +1291,6 @@ impl Engine {
                 }
                 trace.push(Complex64::new(result.re, result.im));
             }
-            nominal.push(
-                solution
-                    .iter()
-                    .zip(&observation)
-                    .map(|(value, weight)| value * weight)
-                    .sum(),
-            );
         }
         Ok(LinearBatch {
             nominal,
