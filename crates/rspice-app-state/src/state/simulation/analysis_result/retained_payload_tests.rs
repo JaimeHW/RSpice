@@ -167,12 +167,19 @@ fn retained_scalar_and_operating_point_evidence_is_finite_and_unambiguous() {
             .contains("non-finite")
     );
 
-    let invalid_measurement = AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
-        .with_measurements(vec![rspice_core::MeasureResult::success("gain", f64::NAN)]);
-    assert!(
-        invalid_measurement
+    // A measured value may have no number, as a ratio over nothing has none;
+    // the limit it is held to may not.
+    let measured = |measurement| {
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+            .with_measurements(vec![measurement])
             .validate_retained_evidence()
-            .expect_err("non-finite measurement evidence must fail closed")
+    };
+    let mut gain = rspice_core::MeasureResult::success("gain", f64::NAN);
+    assert_eq!(measured(gain.clone()), Ok(()));
+    gain.failure_limit = Some(f64::INFINITY);
+    assert!(
+        measured(gain)
+            .expect_err("a limit that is no number must fail closed")
             .contains("measurement")
     );
 }
