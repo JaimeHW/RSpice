@@ -90,6 +90,50 @@ fn passive_sensitivity_preserves_scale_before_the_copy_count() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn reactive_scale_sensitivity_retains_small_phase_rotations() {
+    // Both phasor components are large compared with the perturbation.
+    // Each filter has H = 1 / (1 + x), x = jwRC or jwL/R.
+    let input = ComplexValue::from_polar(1., std::f64::consts::FRAC_PI_4);
+    for (id, parts, factor, sign, current) in [
+        ("C1", "R1 in out 10m\nC1 out 0", 0.01 * 3. * 2., 1., 100.),
+        ("L1", "R1 out 0 1k\nL1 in out", 3. / 2. / 1e3, -1., -1e-3),
+    ] {
+        let body = format!("Scaled filter\n.temp 85\nV1 in 0 1 AC 1 45\n{parts} 1f SCALE=3 M=2\n");
+        let x = ComplexValue::new(0., std::f64::consts::TAU * 1e3 * 1e-15 * factor);
+        let slope = -input * x / (x + 1.).powi(2);
+        for (probe, scale) in [("V(out)", 1.), ("I(V1)", current)] {
+            let SensitivityCardResult::Ac(r) = run(&body, probe, id, " AC LIN 1 1k 1k") else {
+                unreachable!()
+            };
+            let d = |field: &str| r.get(&format!("{id}{field}")).unwrap().absolute[0];
+            close(d("") * 1e-15, slope * scale);
+            close(d("_SCALE") * 3., slope * scale);
+            close(d("_M") * 2., slope * scale * sign);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn capacitor_copy_sensitivity_includes_all_four_parasitics() {
+    let body = "Copied network\nV1 in 0 1 AC 1\nR1 in out 1k\n.subckt cell x\n\
+        C1 x 0 1u Lser=1m Rser=100 Rpar=1k Cpar=1u M=2\n.ends\nX1 out cell M=3\n";
+    let SensitivityCardResult::Ac(r) =
+        run(body, "V(out)", "X1.C1_M X1.LC1#SER_M", " AC LIN 1 1k 1k")
+    else {
+        unreachable!()
+    };
+    // H = 1 / (1 + M R Y) for the entire parallel load, M = 2 * 3.
+    let h = r.output_values[0];
+    close(r.get("X1.C1_M").unwrap().absolute[0] * 6., h * (h - 1.));
+    close(
+        r.get("X1.LC1#SER_M").unwrap().absolute[0],
+        ComplexValue::ZERO,
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn shunt_sensitivity_uses_the_resolved_drop_in_both_solves() {
     // At 1 kHz the parallel impedance per copy is (1-j)*0.5 mΩ.
     // The actual voltage drop is less than one ulp at the input.

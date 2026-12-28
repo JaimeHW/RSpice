@@ -27,16 +27,17 @@ enum Direction<'a> {
     },
 }
 
-/// A literal resistor whose complete stamp is R * SCALE / M. Keep model,
-/// temperature, duplicate and deferred fields on the construction replay.
+/// A literal passive with only instance scaling and, for a resistor,
+/// an optional AC value. Keep model, temperature, duplicate and deferred
+/// fields on the construction replay.
 #[derive(Default)]
-struct LiteralResistor {
+struct LiteralPassive {
     scale: Option<Value>,
     multiplier: Option<Value>,
     ac: Option<Value>,
 }
 
-impl LiteralResistor {
+impl LiteralPassive {
     fn fields(params: &[(String, Value)]) -> Option<Self> {
         let mut fields = Self::default();
         for (name, value) in params {
@@ -58,20 +59,21 @@ impl LiteralResistor {
         Some(fields)
     }
 
-    fn resistance(&self, raw: Value) -> Option<Value> {
-        let resistance = crate::netlist::PassiveScaleDirections::scaled_value(
+    fn scaled(&self, raw: Value, capacitive: bool) -> Option<Value> {
+        let value = crate::netlist::PassiveScaleDirections::scaled_value(
             raw,
             self.scale,
             self.multiplier,
-            false,
+            capacitive,
         );
-        (resistance.is_finite() && (raw == 0. || resistance != 0.)).then_some(resistance)
+        (value.is_finite() && (raw == 0. || value != 0.)).then_some(value)
     }
 
     fn direction(
         self,
         netlist: &Netlist,
         value: Value,
+        capacitive: bool,
         ac: bool,
         parameter: &str,
     ) -> Option<ElementParameterDirection> {
@@ -81,23 +83,29 @@ impl LiteralResistor {
         let scale = self.scale.unwrap_or(1.);
         let multiplier = self.multiplier.unwrap_or(1.);
         let raw = selected.unwrap_or(value);
-        let resistance = self.resistance(raw)?;
-        let unit = Derivative::from(scale) / multiplier;
+        let value = self.scaled(raw, capacitive)?;
+        // Parallel copies add capacitance and divide impedance. Retain
+        // the exponent of the direction until the final contraction.
+        let copies = |v: Value| {
+            if capacitive {
+                Derivative::from(v) * multiplier
+            } else {
+                Derivative::from(v) / multiplier
+            }
+        };
         let direction = match parameter {
-            "R" if selected.is_none() => unit,
-            "AC" if selected.is_some() => unit,
+            "C" | "L" | "R" if selected.is_none() => copies(scale),
+            "AC" if selected.is_some() => copies(scale),
             // AC=0 can select a different field than any neighboring
             // value. Leave this discontinuity to the refinement checks.
             "AC" if ac => return None,
             "AC" | "R" => Derivative::from(0.),
-            "SCALE" => Derivative::from(raw) / multiplier,
-            "M" | "MULT" => -Derivative::from(resistance) / multiplier,
+            "SCALE" => copies(raw),
+            "M" | "MULT" if capacitive => Derivative::from(raw) * scale,
+            "M" | "MULT" => -Derivative::from(value) / multiplier,
             _ => return None,
         };
-        Some(ElementParameterDirection::Passive {
-            value: resistance,
-            direction,
-        })
+        Some(ElementParameterDirection::Passive { value, direction })
     }
 }
 
@@ -128,14 +136,29 @@ fn helper_owner(elements: &[Element], index: usize) -> Option<&Element> {
     .then_some(parent)
 }
 
-fn resistor_multiplier(element: &Element) -> Option<Value> {
-    let ElementKind::Resistor {
-        instance_params, ..
-    } = &element.kind
-    else {
-        return None;
-    };
-    LiteralResistor::fields(instance_params)?.multiplier
+fn passive_fields(element: &Element) -> Option<(Value, LiteralPassive)> {
+    match &element.kind {
+        ElementKind::Resistor {
+            value,
+            instance_params,
+            ..
+        }
+        | ElementKind::Capacitor {
+            value,
+            instance_params,
+            ..
+        }
+        | ElementKind::Inductor {
+            value,
+            instance_params,
+            ..
+        } => Some((*value, LiteralPassive::fields(instance_params)?)),
+        _ => None,
+    }
+}
+
+fn passive_multiplier(element: &Element) -> Option<Value> {
+    passive_fields(element)?.1.multiplier
 }
 
 /// The builder copies the final owner M to each parasitic, overwriting
@@ -196,11 +219,7 @@ fn weighted(forcing: ComplexDirection, weight: Complex64) -> ComplexDirection {
 }
 
 fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
-    // Capacitor and inductor primitive directions still require unit
-    // scaling. Parameter replay captures the scale fields too.
-    let supported = |params: &[(String, Value)]| {
-        params.is_empty() || (parameter && crate::netlist::PassiveScaleDirections::supports(params))
-    };
+    let supported = crate::netlist::PassiveScaleDirections::supports;
     match kind {
         ElementKind::Resistor {
             value,
@@ -220,8 +239,8 @@ fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
                         && *value >= 0.
                         // DC skips the residual probe when this deck qualifies.
                         // AC can still refine a single refused field by itself.
-                        && LiteralResistor::fields(instance_params)
-                            .is_some_and(|fields| ac || fields.resistance(*value).is_some())
+                        && LiteralPassive::fields(instance_params)
+                            .is_some_and(|fields| ac || fields.scaled(*value, false).is_some())
                 }
         }
         ElementKind::Capacitor {
@@ -244,8 +263,18 @@ fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
                 && *value > 0.0
                 && value_expr.is_none()
                 && model.is_none()
-                && supported(instance_params)
                 && deferred_params.is_empty()
+                && if parameter {
+                    supported(instance_params)
+                } else {
+                    LiteralPassive::fields(instance_params).is_some_and(|fields| {
+                        fields.ac.is_none()
+                            && fields.multiplier.is_none_or(|m| m > 0.)
+                            && fields
+                                .scaled(*value, matches!(kind, ElementKind::Capacitor { .. }))
+                                .is_some()
+                    })
+                }
         }
         ElementKind::Vcvs { gain_expr, .. } | ElementKind::Cccs { gain_expr, .. } => {
             gain_expr.is_none()
@@ -867,7 +896,7 @@ impl Engine {
                 let element = &netlist.elements[index];
                 let mut copies = None;
                 let direction = if let Some(m) =
-                    helper_owner(&netlist.elements, index).and_then(resistor_multiplier)
+                    helper_owner(&netlist.elements, index).and_then(passive_multiplier)
                 {
                     copied_direction(element, m, Some(&target.parameter))?
                 } else {
@@ -880,26 +909,17 @@ impl Engine {
                             .take_while(|helper| generated_for(helper, &element.name))
                             .count();
                         if count != 0 {
-                            copies =
-                                Some((&before[index - count..], resistor_multiplier(element)?));
+                            copies = Some((&before[index - count..], passive_multiplier(element)?));
                         }
                     }
-                    match &element.kind {
-                        ElementKind::Resistor {
-                            value,
-                            instance_params,
-                            ..
-                        } => LiteralResistor::fields(instance_params)?.direction(
-                            netlist,
-                            *value,
-                            frequencies.is_some(),
-                            &target.parameter,
-                        )?,
-                        _ => ElementParameterDirection::Passive {
-                            value: target.nominal_value,
-                            direction: Derivative::from(1.),
-                        },
-                    }
+                    let (value, fields) = passive_fields(element)?;
+                    fields.direction(
+                        netlist,
+                        value,
+                        matches!(element.kind, ElementKind::Capacitor { .. }),
+                        frequencies.is_some(),
+                        &target.parameter,
+                    )?
                 };
                 Some((
                     row,
@@ -952,8 +972,14 @@ impl Engine {
                     | AcSensitivityElementField::InductorValue,
             } => Some(element_index),
             AcSensitivityLocation::ElementParameter { element_index, .. }
-                if target.element_type == ElementType::Resistor
-                    && matches!(target.parameter.as_str(), "M" | "MULT" | "SCALE" | "AC") =>
+                if matches!(
+                    (target.element_type, target.parameter.as_str()),
+                    (ElementType::Resistor, "AC")
+                        | (
+                            ElementType::Resistor | ElementType::Capacitor | ElementType::Inductor,
+                            "M" | "MULT" | "SCALE"
+                        )
+                ) =>
             {
                 Some(element_index)
             }
@@ -972,22 +998,18 @@ impl Engine {
             return false;
         }
         netlist.elements.iter().enumerate().all(|(index, element)| {
-            let ElementProvenance::GeneratedPassiveHelper { role, .. } = element.provenance else {
+            let ElementProvenance::GeneratedPassiveHelper { .. } = element.provenance else {
                 return linear_element(&element.kind, ac, false);
             };
             let Some(parent) = helper_owner(&netlist.elements, index) else {
                 return false;
             };
-            let Some(m) = resistor_multiplier(parent) else {
+            let Some(m) = passive_multiplier(parent) else {
                 return linear_element(&element.kind, ac, false);
             };
-            // A generated Cpar may carry an X-line M. Its complete scale
-            // comes from its resistor owner, as checked by copied_direction.
-            let scaled_capacitor = role
-                == crate::netlist::GeneratedPassiveHelperRole::ParallelCapacitance
-                && matches!(element.kind, ElementKind::Capacitor { .. });
-            linear_element(&element.kind, ac, scaled_capacitor)
-                && copied_direction(element, m, None).is_some()
+            // Every helper's final M comes from its owner, even when an
+            // X line supplied another multiplier to the helper itself.
+            linear_element(&element.kind, ac, false) && copied_direction(element, m, None).is_some()
         })
     }
 
