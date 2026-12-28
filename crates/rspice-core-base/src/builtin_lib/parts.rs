@@ -61,6 +61,7 @@ macro_rules! named_parts {
 }
 
 named_parts! {
+    "bipolar" / "2N3904",
     "bipolar" / "2N3906",
     "diodes" / "1N4148",
     "diodes" / "1N4733A",
