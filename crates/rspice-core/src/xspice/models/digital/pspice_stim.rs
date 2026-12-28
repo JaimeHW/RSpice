@@ -27,9 +27,8 @@
 //! count := iteration count; `-1` means forever
 //! ```
 //!
-//! The grammar is generated, never authored: every diagnostic below reports a
-//! front-end/back-end contract break, not a user mistake. User mistakes are
-//! rejected with typed parse errors before a program is ever emitted.
+//! A U-device supplies the compiled program. Direct code-model cards can
+//! also supply it, so the decoder checks its shape before playback.
 
 use super::sources::{
     D_SOURCE_EMITTED_ROW, D_SOURCE_NO_ROW, D_SOURCE_SCHEDULED_ROW, DSourceRow, DSourceRows,
@@ -56,8 +55,8 @@ const STIM_ROWS_RESOURCE: &str = "xspice.pspice_d_stim.rows";
 /// time is expanded and never reached, which costs one row.
 const STIM_TIME_EPSILON: Value = 1e-18;
 
-/// Bound control-only loops separately from the rows a program may emit.
-const STIM_CONTROL_BUDGET: usize = 4096;
+/// Extra jumps allowed in loops that emit no transitions.
+const STIM_CONTROL_SLACK: usize = 4096;
 
 //=============================================================================
 // Program representation
@@ -213,8 +212,39 @@ fn decode_program(program: &str) -> CmResult<StimProgram> {
     }
 
     let mut instructions = Vec::new();
+    // Each target must have the same enclosing REPEAT as the jump to it.
+    // Record the opening instruction plus one (zero outside any repeat).
+    // A jump across an entire block is fine. A jump through one end of a
+    // block would leak a frame or pop the wrong one.
+    let mut scopes = Vec::new();
+    let mut scope = 0;
     for token in tokens {
-        instructions.push(decode_instruction(token, width)?);
+        let instruction = decode_instruction(token, width)?;
+        scopes.push(scope);
+        match instruction {
+            StimInstruction::Repeat { .. } => scope = scopes.len(),
+            StimInstruction::EndRepeat => {
+                if scope == 0 {
+                    return Err(stim_program_error("ENDREPEAT has no matching REPEAT"));
+                }
+                scope = scopes[scope - 1];
+            }
+            StimInstruction::Goto { target, .. } => {
+                let target_scope = scopes.get(target).ok_or_else(|| {
+                    stim_program_error(format!("GOTO target {target} must name a previous label"))
+                })?;
+                if *target_scope != scope {
+                    return Err(stim_program_error(
+                        "GOTO cannot enter or leave a REPEAT block",
+                    ));
+                }
+            }
+            _ => {}
+        }
+        instructions.push(instruction);
+    }
+    if scope != 0 {
+        return Err(stim_program_error("REPEAT has no matching ENDREPEAT"));
     }
     // On a GOTO's first pass PSpice converts absolute times in the loop
     // into delays from the previous command. Mark the union of the loop
@@ -259,6 +289,7 @@ fn decode_instruction(token: &str, width: usize) -> CmResult<StimInstruction> {
             let count = fields
                 .next()
                 .and_then(|value| value.parse::<i64>().ok())
+                .filter(|&count| count >= -1)
                 .ok_or_else(malformed)?;
             StimInstruction::Goto {
                 time,
@@ -289,6 +320,7 @@ fn decode_instruction(token: &str, width: usize) -> CmResult<StimInstruction> {
             let count = fields
                 .next()
                 .and_then(|value| value.parse::<i64>().ok())
+                .filter(|&count| count == -1 || count > 0)
                 .ok_or_else(malformed)?;
             StimInstruction::Repeat { count }
         }
@@ -631,9 +663,13 @@ fn expand_program(
     let mut previous = None;
     let mut pc = 0usize;
     let mut repeat_stack: Vec<RepeatFrame> = Vec::new();
-    let mut control_steps = 0;
+    let mut silent_jumps = max_rows.saturating_add(STIM_CONTROL_SLACK);
+    let mut last_drive = None;
+    let mut forever_jump = None;
     let mut jumped = false;
     while let Some(instruction) = program.instructions.get_mut(pc) {
+        let current_pc = pc;
+        let emitted = rows.rows.len();
         if let Some(at) = instruction.time_mut() {
             let start = repeat_stack.last().map_or(0.0, |frame| frame.start);
             let next = at.resolve(previous, start, jumped)?;
@@ -644,21 +680,6 @@ fn expand_program(
         }
         jumped = false;
         let time = previous.unwrap_or_default();
-        if matches!(
-            instruction,
-            StimInstruction::Goto { .. }
-                | StimInstruction::Repeat { .. }
-                | StimInstruction::EndRepeat
-        ) {
-            control_steps += 1;
-            if control_steps > STIM_CONTROL_BUDGET {
-                return Err(stim_program_error(
-                    "stimulus exceeded its interpreter budget without emitting a transition",
-                ));
-            }
-        } else {
-            control_steps = 0;
-        }
         match instruction {
             StimInstruction::Drive { bits: pattern, .. } => {
                 bits.clone_from(pattern);
@@ -679,6 +700,10 @@ fn expand_program(
                 if *count != 0 {
                     if *count > 0 {
                         *count -= 1;
+                    } else if forever_jump.replace((pc, time)) == Some((pc, time)) {
+                        return Err(stim_program_error(
+                            "infinite GOTO loop does not advance time",
+                        ));
                     }
                     pc = *target;
                     jumped = true;
@@ -701,6 +726,8 @@ fn expand_program(
                 if frame.remaining < 0 || frame.remaining > 1 {
                     if frame.remaining > 1 {
                         frame.remaining -= 1;
+                    } else if frame.start == time {
+                        return Err(stim_program_error("REPEAT FOREVER does not advance time"));
                     }
                     frame.start = time;
                     pc = frame.first;
@@ -709,6 +736,19 @@ fn expand_program(
                     pc += 1;
                 }
             }
+        }
+        if rows.rows.len() != emitted {
+            last_drive = Some(current_pc);
+        } else if pc <= current_pc
+            && !last_drive.is_some_and(|drive| (pc..=current_pc).contains(&drive))
+        {
+            // A productive loop already consumes its row allowance. Bound
+            // backwards jumps in silent loops separately, including waits.
+            silent_jumps = silent_jumps.checked_sub(1).ok_or_else(|| {
+                stim_program_error(
+                    "stimulus exceeded its interpreter budget in a loop without transitions",
+                )
+            })?;
         }
     }
     Ok(rows)
@@ -1018,6 +1058,12 @@ mod tests {
             &rows,
             &[(0.0, "0"), (1.0, "1"), (2.0, "0"), (3.0, "1"), (4.0, "0")],
         );
+        // Explicit delays on both the jump and its target are additive.
+        let rows = expand("W1 V:A:0:0 V:R:1:1 V:R:1:0 G:R:1:1:1", 6.0);
+        assert_rows(
+            &rows,
+            &[(0.0, "0"), (1.0, "1"), (2.0, "0"), (4.0, "1"), (5.0, "0")],
+        );
     }
 
     #[test]
@@ -1111,19 +1157,21 @@ mod tests {
 
     #[test]
     fn a_loop_that_never_advances_time_is_refused_not_hung() {
-        let error = expand_program(
-            decode_program("W1 V:A:0.0:0 G:R:0.0:0:-1").expect("program decodes"),
-            1.0e-6,
-            8,
-        )
-        .expect_err("a zero-advance forever loop is refused");
-        let CmError::EvaluationError(message) = error else {
-            panic!("expected an evaluation error");
-        };
-        assert!(
-            message.contains("interpreter budget") || message.contains("resource limit"),
-            "unexpected diagnostic: {message}"
-        );
+        for program in [
+            "W1 V:A:0.0:0 G:R:0.0:0:-1",
+            "W1 P:-1 V:R:0:1 E",
+            "W1 V:A:0:0 V:R:0:1 G:R:0:0:-1",
+            "W1 V:A:1:0 P:-1 V:R:1e-30:1 E",
+        ] {
+            let error = expand_program(decode_program(program).unwrap(), 2.0, 8).unwrap_err();
+            assert!(
+                matches!(&error, CmError::EvaluationError(text) if text.contains("does not advance time")),
+                "{error}"
+            );
+        }
+        // A finite sequence at a single tick terminates.
+        let rows = expand("W1 P:3 V:R:0:0 E V:R:0:1 G:R:0:3:2", 0.0);
+        assert_eq!(rows.rows.len(), 6);
     }
 
     #[test]
@@ -1151,15 +1199,41 @@ mod tests {
             assert_eq!(rows.rows.len(), 5001);
             assert_eq!(rows.rows.last().unwrap().time, 5000.0);
         }
-        let silent = decode_program("W1 G:R:0:0:-1").unwrap();
+        let silent = decode_program("W1 G:R:0:0:10000").unwrap();
         let error = expand_program(silent, 1.0, 1).unwrap_err();
         assert!(error.to_string().contains("interpreter budget"), "{error}");
+        let waiting = decode_program("W1 V:A:0:0 G:R:1:1:4999 V:R:0:1").unwrap();
+        assert_rows(
+            &expand_program(waiting, 5000.0, 5000).unwrap(),
+            &[(0.0, "0"), (5000.0, "1")],
+        );
         let mut ctx = CmContext::new();
         let mut limits = ctx.resource_limits();
         limits.max_external_data_values = 0;
         ctx.set_resource_limits(limits);
         assert_eq!(stim_max_rows(&ctx), 0);
         assert!(expand_program(decode_program("W1 V:A:0:0").unwrap(), 1.0, 0).is_err());
+    }
+
+    #[test]
+    fn jumps_and_repeat_counts_are_checked_before_expansion() {
+        for program in [
+            "W1 P:0 E",
+            "W1 P:-2 E",
+            "W1 G:R:1:0:-2",
+            "W1 P:1",
+            "W1 E",
+            "W1 G:R:1:9:2",
+            "W1 G:R:1:1:2 V:A:1:0",
+            "W1 P:2 V:R:1:0 E G:R:1:1:1",
+            "W1 P:2 G:R:1:0:1 E",
+            "W1 P:2 V:R:1:0 E P:2 G:R:1:1:1 E",
+        ] {
+            assert!(decode_program(program).is_err(), "{program}");
+        }
+        for program in ["W1 P:1 V:R:1:0 G:R:0:1:1 E", "W1 P:1 V:R:1:0 E G:R:0:0:1"] {
+            assert_eq!(expand(program, 10.0).rows.len(), 2);
+        }
     }
 
     #[test]
