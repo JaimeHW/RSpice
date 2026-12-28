@@ -65,11 +65,12 @@ pub(super) struct StoredTransient {
     pub(super) receipt: TransientStoreReceipt,
 }
 
-/// The stop time, output step and largest step of the run.
-pub(super) struct StoreSpan {
+/// Time limits and startup mode for a stored run.
+pub(super) struct RunSettings {
     pub(super) tstop: f64,
     pub(super) tstep: f64,
     pub(super) max_step: f64,
+    pub(super) startup_mode: rspice_core::engine::TransientStartupMode,
 }
 
 impl EngineBridge {
@@ -80,8 +81,7 @@ impl EngineBridge {
         &self,
         engine: &rspice_core::Engine,
         netlist: &rspice_core::Netlist,
-        span: StoreSpan,
-        startup_mode: rspice_core::engine::TransientStartupMode,
+        settings: RunSettings,
         capture_times: &[f64],
         rows: &UnfinishedRows<'_>,
         abort: &dyn AbortSignal,
@@ -109,8 +109,8 @@ impl EngineBridge {
         let mut sink = WatchedSink::new(
             store,
             free,
-            span.tstop / span.max_step,
-            span.tstop / span.max_step.min(span.tstep),
+            settings.tstop / settings.max_step,
+            settings.tstop / settings.max_step.min(settings.tstep),
         )
         .with_space_warning(Box::new({
             let dir = dir.clone();
@@ -134,8 +134,8 @@ impl EngineBridge {
             engine
                 .run_tran_into_sink_with_abort(
                     netlist,
-                    span.tstop,
-                    span.max_step,
+                    settings.tstop,
+                    settings.max_step,
                     abort,
                     &mut engine_sink,
                 )
@@ -143,8 +143,8 @@ impl EngineBridge {
         } else {
             engine.run_tran_capturing_states_to_stop_into_sink(
                 netlist,
-                (span.tstop, span.max_step),
-                startup_mode,
+                (settings.tstop, settings.max_step),
+                settings.startup_mode,
                 capture_times,
                 abort,
                 &mut engine_sink,
@@ -282,7 +282,11 @@ impl EngineBridge {
             },
         );
         ensure_not_aborted(abort)?;
-        let (shell, targets, parameters) = read_shell(&run, shell, &path)?;
+        let StoredShell {
+            shell,
+            targets,
+            parameters,
+        } = read_shell(&run, shell, &path)?;
         let stopped = match stopped {
             Some(SinkStop::DiskFull { .. }) => Some(TransientStoreStop {
                 at: last_time(&run),
@@ -333,7 +337,7 @@ impl EngineBridge {
         ensure_not_aborted(abort)?;
         stored.read_rows(abort)?;
         engine
-            .finish_transient_from_rows(netlist, &mut stored.shell, span.tstop, abort)
+            .finish_transient_from_rows(netlist, &mut stored.shell, settings.tstop, abort)
             .map_err(|error| self.translate_error(error))?;
         Ok((StoredOutcome::ReadBack(stored.shell), states))
     }
@@ -735,6 +739,12 @@ fn open_segment(
     }
 }
 
+struct StoredShell {
+    shell: TransientResult,
+    targets: Vec<SlotTarget>,
+    parameters: Vec<(String, String)>,
+}
+
 /// `shell`, or for a run that ended with an error and returned none the one its segment names,
 /// with the run's impulses read, the column each slot of the segment fills, and the instance
 /// parameter each parameter column is.
@@ -742,7 +752,7 @@ fn read_shell(
     run: &StoredRun,
     shell: Option<TransientResult>,
     path: &std::path::Path,
-) -> Result<(TransientResult, Vec<SlotTarget>, Vec<(String, String)>), SimulationError> {
+) -> Result<StoredShell, SimulationError> {
     run.with_reader(|reader| {
         let mut shell = match shell {
             Some(shell) => shell,
@@ -756,7 +766,11 @@ fn read_shell(
         // The digital and real histories stay in the store: a view reads the window it shows,
         // and the outputs that read them whole read them back.
         fill_impulses(reader, &mut shell)?;
-        Ok((shell, targets, instance_parameters(reader)))
+        Ok(StoredShell {
+            shell,
+            targets,
+            parameters: instance_parameters(reader),
+        })
     })
     .map_err(|error| store_failure(path, error))
 }

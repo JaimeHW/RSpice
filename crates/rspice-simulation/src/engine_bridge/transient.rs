@@ -271,12 +271,14 @@ impl EngineBridge {
                 let (outcome, states) = self.run_transient_into_store(
                     &engine,
                     netlist,
-                    stored::StoreSpan {
+                    stored::RunSettings {
                         tstop: config.stop_time,
                         tstep: config.step_time,
                         max_step,
+                        startup_mode: rspice_core::engine::TransientStartupMode::from_uic(
+                            config.uic,
+                        ),
                     },
-                    rspice_core::engine::TransientStartupMode::from_uic(config.uic),
                     &capture_times,
                     &rows,
                     model_scope.signal(),

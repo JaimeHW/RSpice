@@ -125,7 +125,11 @@ impl<'a> UnfinishedRows<'a> {
         receipt: TransientStoreReceipt,
     ) -> Result<Option<SimulationResult>, SimulationError> {
         let abort = &self.host();
-        let (shell, targets, parameters) = read_shell(&run, None, &receipt.path)?;
+        let super::StoredShell {
+            shell,
+            targets,
+            parameters,
+        } = read_shell(&run, None, &receipt.path)?;
         let stored = StoredTransient {
             shell,
             run,
