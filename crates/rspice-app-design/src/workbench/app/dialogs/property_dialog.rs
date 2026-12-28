@@ -173,8 +173,6 @@ impl PropertyDialog<'_> {
                     Some(format!("The interface contract was not changed: {error}."));
                 return ComponentPropertyDialogResult::None;
             }
-            let changed_port_contract =
-                candidate.kind == crate::state::ComponentType::Port && &candidate != component;
             let expected = component.clone();
             // An edit that leaves a follower's drive as its stimulus has it
             // keeps it following; one that changes the drive or the Function
@@ -200,9 +198,9 @@ impl PropertyDialog<'_> {
                     "{reference} no longer follows {stimulus}: it holds its own values now."
                 ));
             }
-            if changed_port_contract {
-                sync_active_schematic(self.model, self.workbench);
-            }
+            // The project takes the change now, not on the next frame: the
+            // editor stays open on the source read below, which has to hold.
+            sync_active_schematic(self.model, self.workbench);
 
             // The mockup primary closes after the exact transaction completes.
             if close_after_commit {

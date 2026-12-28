@@ -7,7 +7,7 @@ use crate::state::{
     PropertyDefinition, PropertySheet, PropertyType, PropertyValue, SymbolSourceContract,
 };
 use crate::workbench::app::actions::workspace::{
-    commit_pending_inspector_edit, deny_read_only_edit,
+    commit_pending_inspector_edit, deny_read_only_edit, sync_active_schematic,
 };
 use crate::workbench::app::dialogs::object_properties::ObjectPropertiesDialogState;
 use crate::workbench::app_state::Model;
@@ -764,6 +764,9 @@ pub fn open_property_editor_in(
     if !commit_pending_inspector_edit(model, wb) {
         return;
     }
+    // An edit made in this frame reaches the project before the editor notes
+    // the source it opens on, or the next frame would end the session.
+    sync_active_schematic(model, wb);
     let Some(component) = model
         .schematic
         .document()

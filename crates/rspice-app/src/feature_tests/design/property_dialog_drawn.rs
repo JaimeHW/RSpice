@@ -1134,6 +1134,8 @@ impl Editor {
         let output = self.ctx.run_headless(dialog_input(events), |ctx| {
             render_property_dialog(ctx, state);
         });
+        // As the application does at the end of every frame.
+        let _ = state.model.sync_active_schematic_for_frame();
         self.controls.clear();
         if let Some(update) = output.platform_output.accesskit_update {
             for (_, node) in update.nodes {
@@ -1239,6 +1241,25 @@ fn a_function_chosen_in_properties_applies_with_ok_as_one_step() {
         before.components
     );
     assert!(!editor.state.model.schematic.can_undo(), "one step");
+}
+
+/// Apply leaves the editor open on what it wrote, so the next change can be
+/// applied too.
+#[test]
+fn apply_can_be_pressed_again_after_the_next_change() {
+    let (mut editor, id, _) = Editor::on_a_dc_source();
+    for resistance in ["75", "90"] {
+        let draft = &mut editor.state.design.tabbed_property_dialog.draft;
+        draft.set_value("rs", PropertyValue::Expression(resistance.to_owned()));
+        editor.pass(Vec::new());
+        editor.click("Apply");
+        let dialog = &editor.state.design.tabbed_property_dialog;
+        assert!(dialog.open);
+        assert_eq!(dialog.session_error, None, "after {resistance}");
+        assert!(!dialog.draft.has_modifications());
+        let params = rspice_app_state::state::parse_params_string(&editor.part(id).params);
+        assert_eq!(params.get("rs").map(String::as_str), Some(resistance));
+    }
 }
 
 /// Cancel leaves a function chosen in the dialog unapplied.
