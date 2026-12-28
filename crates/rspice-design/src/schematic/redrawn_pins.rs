@@ -36,6 +36,14 @@ fn named_pins(component: &Component) -> Vec<(String, Point)> {
     let binding = component.library_cell.as_ref();
     let block = binding.is_some_and(|binding| binding.is_builtin_nport());
     let mut pins = component.terminal_positions_resolved(None);
+    if component.source_symbol().is_none() {
+        // The pins of a block are counted there; its layout names them.
+        for ((name, _), (named, _)) in pins.iter_mut().zip(component.instance_pin_layout()) {
+            if let Some(named) = named {
+                *name = named;
+            }
+        }
+    }
     for (name, _) in &mut pins {
         if let Some(port) = name.strip_suffix('+').filter(|_| block) {
             *name = port.to_owned();
@@ -260,6 +268,50 @@ mod tests {
         assert_eq!(d0_wire.last(), Some(&pin(&redrawn, "D0")), "{d0_wire:?}");
         assert!(square, "{d0_wire:?}");
         assert_eq!(ends(2).0, vec![d7, away(d7)]);
+    }
+
+    /// The rows of a gate's inputs stand elsewhere for another number of
+    /// them; each signal stays on the input it was on, and the output's wire
+    /// on the output.
+    #[test]
+    fn a_gate_given_other_inputs_keeps_each_signal_on_its_input() {
+        use crate::schematic::document::SchematicDocument;
+        use crate::schematic::functional_catalog::{
+            conform_functional_inputs, functional_library_binding, functional_part,
+        };
+        use crate::schematic::net_label::NetLabel;
+        use crate::schematic::wire::Wire;
+        let part = functional_part("rspice.functional.and").expect("it ships");
+        let gate = |inputs: u32| {
+            let mut gate = Component::new(1, ComponentType::CellInstance, Default::default())
+                .with_library_cell(functional_library_binding(part));
+            gate.params = format!("INPUTS={inputs}");
+            conform_functional_inputs(&mut gate).expect("a count it takes");
+            gate
+        };
+        let kept_pins = |gate: &Component| {
+            let pins = named_pins(gate);
+            ["A", "B", "Y"].map(|name| {
+                let pin = pins.iter().find(|(pin, _)| pin == name);
+                pin.expect("the pin").1
+            })
+        };
+        for (stood, now) in [(gate(4), gate(2)), (gate(2), gate(3)), (gate(2), gate(5))] {
+            let [a, b, y] = kept_pins(&stood);
+            let (away, load) = (Point::new(b.x - 100, b.y), Point::new(y.x + 100, y.y));
+            let mut document = SchematicDocument {
+                net_labels: vec![NetLabel::new(11, a, "FIRST")],
+                wires: vec![Wire::new(12, vec![away, b]), Wire::new(13, vec![y, load])],
+                ..SchematicDocument::default()
+            };
+            redraw(&mut document, &stood, &now);
+            let [a, b, y] = kept_pins(&now);
+            assert_eq!(document.net_labels[0].pos, a, "{}", now.params);
+            let ends = [document.wires[0].start(), document.wires[0].end()];
+            assert_eq!(ends, [Some(away), Some(b)], "{}", now.params);
+            let ends = [document.wires[1].start(), document.wires[1].end()];
+            assert_eq!(ends, [Some(y), Some(load)], "{}", now.params);
+        }
     }
 
     /// A wire on port 2 stays on it when the block takes a return per port

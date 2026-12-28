@@ -2183,9 +2183,9 @@ fn drawn_artwork(
 /// Redraw a placement as its settings ask: a variable-input placement with
 /// as many inputs as its Inputs setting asks for (the part's fewest when it
 /// names none), and a placement whose setting draws its own artwork with
-/// that artwork and the pin names the setting gives. Wires stay where they
-/// are: the gate functions are symmetric in their inputs, so a wire that lands
-/// on another input pin still means the same circuit.
+/// that artwork and the pin names the setting gives. An input keeps its name
+/// at another place, where [`super::redrawn_pins::redrawn_parts`] has its
+/// wiring follow it.
 pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String> {
     let Some(binding) = component
         .library_cell
