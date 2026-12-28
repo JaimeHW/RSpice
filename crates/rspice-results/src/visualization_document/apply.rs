@@ -221,8 +221,6 @@ impl VisualizationDocument {
     }
 
     pub(super) fn create_pane(&mut self, pane: NewPane) -> Result<PaneId, VisualizationError> {
-        validate_label("pane.title", &pane.title)?;
-        self.validate_pane_source(&*self, pane.kind, &pane.viewer_id, pane.binding)?;
         let order = self.placement_order(pane.page_id, pane.placement, None)?;
         for existing in self
             .panes
@@ -233,6 +231,17 @@ impl VisualizationDocument {
                 .checked_add(1)
                 .ok_or(VisualizationError::IdentitySpaceExhausted)?;
         }
+        self.push_pane(pane, order)
+    }
+
+    /// Make `pane` the one at `order` on its page, which no other holds.
+    pub(super) fn push_pane(
+        &mut self,
+        pane: NewPane,
+        order: u32,
+    ) -> Result<PaneId, VisualizationError> {
+        validate_label("pane.title", &pane.title)?;
+        self.validate_pane_source(&*self, pane.kind, &pane.viewer_id, pane.binding)?;
         let id = PaneId::allocate(self.allocate_serial()?)?;
         self.panes.push(Pane {
             id,
@@ -280,7 +289,7 @@ impl VisualizationDocument {
 
     /// The kind of the analysis pane `pane_id` draws, as its run names it.
     fn pane_analysis_type(&self, pane_id: PaneId) -> Option<crate::analysis_type::AnalysisType> {
-        let binding = self.panes.iter().find(|pane| pane.id == pane_id)?.binding?;
+        let binding = self.pane(pane_id).ok()?.binding?;
         self.datasets
             .iter()
             .find(|dataset| dataset.binding == binding.dataset)?
@@ -322,12 +331,20 @@ impl VisualizationDocument {
             AxisScale::Linear
         };
 
-        let x_axis_id = if let Some(id) = self
-            .axes
-            .iter()
-            .find(|axis| axis.pane_id == pane_id && axis.orientation == AxisOrientation::Horizontal)
-            .map(|axis| axis.id)
-        {
+        // An axis is made after its pane, so what was made before the pane
+        // holds none of its axes.
+        let made_after = |axis: &Axis| axis.id.get() > pane_id.get();
+        let own = &self.axes[self.axes.partition_point(|axis| !made_after(axis))..];
+        let held = |orientation: AxisOrientation| {
+            own.iter()
+                .find(|axis| axis.pane_id == pane_id && axis.orientation == orientation)
+                .map(|axis| axis.id)
+        };
+        let (x_held, y_held) = (
+            held(AxisOrientation::Horizontal),
+            held(AxisOrientation::VerticalLeft),
+        );
+        let x_axis_id = if let Some(id) = x_held {
             id
         } else {
             let id = AxisId::allocate(self.allocate_serial()?)?;
@@ -343,14 +360,7 @@ impl VisualizationDocument {
             created.push(EntityRef::Axis(id));
             id
         };
-        let y_axis_id = if let Some(id) = self
-            .axes
-            .iter()
-            .find(|axis| {
-                axis.pane_id == pane_id && axis.orientation == AxisOrientation::VerticalLeft
-            })
-            .map(|axis| axis.id)
-        {
+        let y_axis_id = if let Some(id) = y_held {
             id
         } else {
             let id = AxisId::allocate(self.allocate_serial()?)?;
@@ -700,7 +710,9 @@ impl VisualizationDocument {
                 Ok(())
             }
             DocumentEdit::FollowRun { next, analyses } => self.follow_run(next, &analyses),
-            DocumentEdit::AddViewPane(pane) => self.add_view_pane(pane, created).map(|_| ()),
+            DocumentEdit::AddViewPanes { dataset, panes } => {
+                self.add_view_panes(dataset, panes, created)
+            }
             DocumentEdit::SetSignalsPlotted {
                 pane_id,
                 signals,

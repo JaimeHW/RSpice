@@ -690,30 +690,24 @@ fn a_run_that_solves_none_of_the_views_analyses_is_held_for_its_new_panes() {
         ac,
     } = two_analyses();
     let first = document.datasets()[0].binding();
-    let point = AnalysisInstanceId::new();
+    let points = [(); 3].map(|()| AnalysisInstanceId::new());
     let next = binding(4);
-    let page_id = document.pages()[0].id;
-    let anchor_pane_id = document.pane_of_analysis(ac).unwrap().id;
+    let solved = points.map(|point| (point, AnalysisType::Transient, &["V(out)"][..]));
+    let titles = ["27 \u{b0}C", "85 \u{b0}C", "125 \u{b0}C"];
+    let panes = points
+        .iter()
+        .zip(titles)
+        .map(|(point, title)| pane(title, *point, &[]))
+        .collect();
     document
         .transact(
             document.revision(),
             vec![
-                follow(
-                    &document,
-                    run(next, &[(point, AnalysisType::Transient, &["V(out)"])]),
-                ),
-                DocumentEdit::AddViewPane(NewPane {
-                    page_id,
-                    title: "Transient at 85 \u{b0}C".to_owned(),
-                    kind: PaneKind::Cartesian,
-                    viewer_id: "viewer-waveform".to_owned(),
-                    binding: Some(PaneDataBinding {
-                        analysis_id: point,
-                        dataset: next,
-                    }),
-                    placement: PanePlacement::Below { anchor_pane_id },
-                    plotted: Vec::new(),
-                }),
+                follow(&document, run(next, &solved)),
+                DocumentEdit::AddViewPanes {
+                    dataset: next,
+                    panes,
+                },
             ],
         )
         .expect("the view holds the run its new pane reads");
@@ -723,10 +717,20 @@ fn a_run_that_solves_none_of_the_views_analyses_is_held_for_its_new_panes() {
             .and_then(|pane| pane.binding)
             .map(|binding| binding.dataset)
     };
-    assert_eq!(reads(point), Some(next));
+    for point in points {
+        assert_eq!(reads(point), Some(next));
+    }
     assert_eq!(reads(tran), Some(first));
     assert_eq!(reads(ac), Some(first));
     assert_eq!(document.datasets().len(), 2);
+    // They stand below the panes the view had, in the run's order.
+    let mut stacked: Vec<&Pane> = document.panes().iter().collect();
+    stacked.sort_by_key(|pane| pane.order);
+    let stacked: Vec<_> = stacked
+        .iter()
+        .map(|pane| pane.binding.unwrap().analysis_id)
+        .collect();
+    assert_eq!(stacked, [tran, ac, points[0], points[1], points[2]]);
 }
 
 /// Saving a working view as a document copies the whole view: a hidden

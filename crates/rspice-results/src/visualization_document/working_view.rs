@@ -8,6 +8,7 @@
 //! answers to its own and each trace onto the signal of the same name there;
 //! a signal the new run lacks keeps its trace, marked missing.
 
+use super::lookup::Entities;
 use super::*;
 
 /// Whose working view a document is.
@@ -65,9 +66,9 @@ impl WorkingViewSource {
     }
 }
 
-/// One analysis of a new working view: the pane that draws it and the
-/// signals it plots to begin with.
-#[derive(Debug, Clone, PartialEq)]
+/// One analysis a working view gains: the pane that draws it and the signals
+/// it plots to begin with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkingPane {
     pub title: String,
     pub kind: PaneKind,
@@ -90,34 +91,10 @@ impl VisualizationDocument {
         let mut document = Self::new(source.title(), vec![dataset])?;
         document.working_view = Some(source);
         document.tracking = tracking;
-        let page_id = document.pages[0].id;
         // The generic constructor's unbound placeholder is not one of the
         // view's analyses.
         document.panes.retain(|_| false);
-        let mut created = Vec::new();
-        let mut previous = None;
-        for pane in panes {
-            let placement = previous.map_or(PanePlacement::Primary, |anchor_pane_id| {
-                PanePlacement::Below { anchor_pane_id }
-            });
-            let pane_id = document.add_view_pane(
-                NewPane {
-                    page_id,
-                    title: pane.title,
-                    kind: pane.kind,
-                    viewer_id: pane.viewer_id,
-                    binding: Some(PaneDataBinding {
-                        analysis_id: pane.analysis_id,
-                        dataset: binding,
-                    }),
-                    placement,
-                    plotted: Vec::new(),
-                },
-                &mut created,
-            )?;
-            document.set_signals_plotted(pane_id, &pane.plotted, true, &mut created)?;
-            previous = Some(pane_id);
-        }
+        document.add_view_panes(binding, panes, &mut Vec::new())?;
         document.validate()?;
         Ok(document)
     }
@@ -172,24 +149,50 @@ impl VisualizationDocument {
         self.panes.iter().find(|pane| pane.shown)
     }
 
-    /// A bound pane with its canonical axes and no traces: the reader
-    /// chooses what it plots.
-    pub(super) fn add_view_pane(
+    /// A pane with its canonical axes for each of `panes`, analyses of the
+    /// run `dataset`, plotting the signals it names. They go below the view's
+    /// last pane in their order; that pane is looked for once, for a run
+    /// solves an analysis at thousands of points and each has a pane.
+    pub(super) fn add_view_panes(
         &mut self,
-        pane: NewPane,
+        dataset: DatasetBinding,
+        panes: Vec<WorkingPane>,
         created: &mut Vec<EntityRef>,
-    ) -> Result<PaneId, VisualizationError> {
-        if pane.binding.is_none() {
-            return Err(VisualizationError::InvalidValue {
-                field: "pane.binding",
-                message: "a view pane draws one analysis of a run".to_owned(),
-            });
+    ) -> Result<(), VisualizationError> {
+        let page_id = self.pages[0].id;
+        let on_page = self.panes.iter().filter(|pane| pane.page_id == page_id);
+        let mut last = on_page
+            .max_by_key(|pane| pane.order)
+            .map(|pane| (pane.id, pane.order));
+        for pane in panes {
+            let (placement, order) = match last {
+                None => (PanePlacement::Primary, 0),
+                Some((anchor_pane_id, order)) => (
+                    PanePlacement::Below { anchor_pane_id },
+                    order
+                        .checked_add(1)
+                        .ok_or(VisualizationError::IdentitySpaceExhausted)?,
+                ),
+            };
+            let made = NewPane {
+                page_id,
+                title: pane.title,
+                kind: pane.kind,
+                viewer_id: pane.viewer_id.clone(),
+                binding: Some(PaneDataBinding {
+                    analysis_id: pane.analysis_id,
+                    dataset,
+                }),
+                placement,
+                plotted: Vec::new(),
+            };
+            let pane_id = self.push_pane(made, order)?;
+            created.push(EntityRef::Pane(pane_id));
+            self.provision_axes(pane_id, &pane.viewer_id, created)?;
+            self.set_signals_plotted(pane_id, &pane.plotted, true, created)?;
+            last = Some((pane_id, order));
         }
-        let viewer_id = pane.viewer_id.clone();
-        let pane_id = self.create_pane(pane)?;
-        created.push(EntityRef::Pane(pane_id));
-        self.provision_axes(pane_id, &viewer_id, created)?;
-        Ok(pane_id)
+        Ok(())
     }
 
     /// Plot or take off the signals `names` of the analysis `pane_id` draws.
@@ -204,11 +207,7 @@ impl VisualizationDocument {
         plotted: bool,
         created: &mut Vec<EntityRef>,
     ) -> Result<(), VisualizationError> {
-        let pane = self
-            .panes
-            .iter()
-            .find(|pane| pane.id == pane_id)
-            .ok_or(VisualizationError::EntityNotFound(EntityRef::Pane(pane_id)))?;
+        let pane = self.pane(pane_id)?;
         let (binding, viewer_id) = (pane.binding, pane.viewer_id.clone());
         for name in names {
             validate_label("trace.signal", name)?;
@@ -290,7 +289,7 @@ impl VisualizationDocument {
     /// run, whose traces are made from its table where it stands.
     #[must_use]
     pub fn plot_preparation(&self, pane_id: PaneId) -> Option<PlotPreparation> {
-        let binding = self.panes.iter().find(|pane| pane.id == pane_id)?.binding?;
+        let binding = self.pane(pane_id).ok()?.binding?;
         self.datasets
             .iter()
             .find(|dataset| dataset.binding == binding.dataset)?
@@ -324,11 +323,7 @@ impl VisualizationDocument {
             analysis_id,
             traces,
         } = prepared;
-        let pane = self
-            .panes
-            .iter()
-            .find(|pane| pane.id == pane_id)
-            .ok_or(VisualizationError::EntityNotFound(EntityRef::Pane(pane_id)))?;
+        let pane = self.pane(pane_id)?;
         if pane
             .binding
             .is_none_or(|bound| bound.dataset != binding || bound.analysis_id != analysis_id)

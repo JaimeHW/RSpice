@@ -1296,14 +1296,9 @@ fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocume
         .analyses
         .iter()
         .filter_map(|analysis| {
-            let viewer = super::create_document::view_pane_viewer(analysis)?;
-            Some(WorkingPane {
-                title: analysis.label.clone(),
-                kind: super::create_document::pane_kind(viewer.art),
-                viewer_id: viewer.id.to_owned(),
-                analysis_id: super::create_document::source_analysis_identity(run, analysis),
-                plotted: first_plotted(&state.results.session, run, analysis),
-            })
+            let mut pane = working_pane(run, analysis)?;
+            pane.plotted = first_plotted(&state.results.session, run, analysis);
+            Some(pane)
         })
         .collect();
     if panes.is_empty() {
@@ -1343,6 +1338,22 @@ fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocume
             None
         }
     }
+}
+
+/// The pane a view draws `analysis` of `run` in, plotting nothing yet; `None`
+/// for one no view draws.
+fn working_pane(
+    run: &SimulationRun,
+    analysis: &crate::state::AnalysisResult,
+) -> Option<WorkingPane> {
+    let viewer = super::create_document::view_pane_viewer(analysis)?;
+    Some(WorkingPane {
+        title: analysis.label.clone(),
+        kind: super::create_document::pane_kind(viewer.art),
+        viewer_id: viewer.id.to_owned(),
+        analysis_id: super::create_document::source_analysis_identity(run, analysis),
+        plotted: Vec::new(),
+    })
 }
 
 /// Plot on `view` the signals `run` plots (a plan's outputs marked Plot)
@@ -1761,22 +1772,13 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
     let answers = answers_in(state.results_reads(), document, run);
     let mut drawn = drawn_analyses(document, run);
     drawn.extend(answers.iter().map(|answer| answer.next));
-    let missing: Vec<_> = run
+    let panes: Vec<WorkingPane> = run
         .analyses
         .iter()
-        .filter(|analysis| {
-            !drawn.contains(&super::create_document::source_analysis_identity(
-                run, analysis,
-            ))
-        })
+        .filter_map(|analysis| working_pane(run, analysis))
+        .filter(|pane| !drawn.contains(&pane.analysis_id))
         .collect();
     let revision = document.revision();
-    let page_id = document.pages()[0].id;
-    let last_pane = document
-        .panes()
-        .iter()
-        .max_by_key(|pane| pane.order)
-        .map(|pane| pane.id);
     let Ok(next) = run_reference(run, digest) else {
         return;
     };
@@ -1785,33 +1787,11 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
         next,
         analyses: answers,
     }];
-    let mut anchor = last_pane;
-    for analysis in missing {
-        let Some(viewer) = super::create_document::view_pane_viewer(analysis) else {
-            continue;
-        };
-        edits.push(DocumentEdit::AddViewPane(
-            crate::results::visualization_document::NewPane {
-                page_id,
-                title: analysis.label.clone(),
-                kind: super::create_document::pane_kind(viewer.art),
-                viewer_id: viewer.id.to_owned(),
-                binding: Some(crate::results::visualization_document::PaneDataBinding {
-                    analysis_id: super::create_document::source_analysis_identity(run, analysis),
-                    dataset: binding,
-                }),
-                placement: anchor.map_or(
-                    crate::results::visualization_document::PanePlacement::Primary,
-                    |anchor_pane_id| crate::results::visualization_document::PanePlacement::Below {
-                        anchor_pane_id,
-                    },
-                ),
-                plotted: Vec::new(),
-            },
-        ));
-        // A pane added in this transaction has no identity to anchor the
-        // next one to yet; each new pane goes after the view's last.
-        anchor = last_pane;
+    if !panes.is_empty() {
+        edits.push(DocumentEdit::AddViewPanes {
+            dataset: binding,
+            panes,
+        });
     }
     let label = run.label.clone();
     match view_edits::apply(state, view, revision, edits) {

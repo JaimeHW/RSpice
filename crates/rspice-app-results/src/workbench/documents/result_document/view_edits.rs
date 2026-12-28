@@ -163,7 +163,7 @@ fn is_reader_edit(edit: &DocumentEdit) -> bool {
             | DocumentEdit::MoveCursor { .. }
             | DocumentEdit::AddCursor { .. }
             | DocumentEdit::FollowRun { .. }
-            | DocumentEdit::AddViewPane(_)
+            | DocumentEdit::AddViewPanes { .. }
             | DocumentEdit::SetTracking(_)
     )
 }
@@ -174,7 +174,7 @@ fn follows_alike(edit: &DocumentEdit) -> bool {
     !matches!(
         edit,
         DocumentEdit::FollowRun { .. }
-            | DocumentEdit::AddViewPane(_)
+            | DocumentEdit::AddViewPanes { .. }
             | DocumentEdit::SetTracking(_)
     )
 }

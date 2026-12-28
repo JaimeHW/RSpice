@@ -138,9 +138,13 @@ pub enum DocumentEdit {
         kind: PaneKind,
     },
     AddBoundPane(NewPane),
-    /// Add a bound pane with its axes and no traces: a view pane, which
-    /// plots only the signals the reader plots.
-    AddViewPane(NewPane),
+    /// Add a pane with its axes for each of `panes`, analyses of the run
+    /// `dataset`, below the view's last and in their order. Each plots only
+    /// the signals it names.
+    AddViewPanes {
+        dataset: DatasetBinding,
+        panes: Vec<super::WorkingPane>,
+    },
     /// Plot or take off any number of signals of the analysis a pane draws,
     /// as one edit: one tick, or a whole group ticked at once. Plotting shows
     /// each signal's trace, or adds one where the pane has none; taking off
