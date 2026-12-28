@@ -668,25 +668,19 @@ impl DecimationCache {
     /// the view, read without reading either column. The reader service
     /// reads it off the frame; until it has, a coarser tile it holds is drawn,
     /// and kept for no later frame, so the view sharpens as its own tile
-    /// arrives. Without a `trace_key` the tile is asked for every frame.
+    /// arrives. A curve that falls or turns round, which no tile holds, is
+    /// read whole there and reduced as [`Self::series`] reduces one in memory.
+    /// Without a `trace_key` the tile is asked for every frame.
     pub fn stored_series(
         &mut self,
         trace_key: Option<u64>,
         stored: super::spec::StoredSamples<'_>,
         view: TraceView,
+        parametric: bool,
+        shape: Option<&SweepShape>,
     ) -> Arc<[[f64; 2]]> {
-        let Some(trace_key) = trace_key else {
-            return stored_envelope(stored, view).0;
-        };
-        let key = EnvelopeKey::stored(trace_key, view).0;
-        if let Some(hit) = self.lookup(&key) {
-            return hit;
-        }
-        let (envelope, complete) = stored_envelope(stored, view);
-        if complete {
-            self.retain(key, &envelope);
-        }
-        envelope
+        self.stored_series_read(trace_key, stored, view, parametric, shape)
+            .0
     }
 
     /// [`Self::stored_series`], and whether the envelope is the view's own
@@ -696,15 +690,17 @@ impl DecimationCache {
         trace_key: Option<u64>,
         stored: super::spec::StoredSamples<'_>,
         view: TraceView,
+        parametric: bool,
+        shape: Option<&SweepShape>,
     ) -> (Arc<[[f64; 2]]>, bool) {
         let Some(trace_key) = trace_key else {
-            return stored_envelope(stored, view);
+            return stored_envelope(stored, view, parametric, shape);
         };
-        let key = EnvelopeKey::stored(trace_key, view).0;
+        let key = EnvelopeKey::stored(trace_key, view, parametric, shape).0;
         if let Some(hit) = self.lookup(&key) {
             return (hit, true);
         }
-        let (envelope, complete) = stored_envelope(stored, view);
+        let (envelope, complete) = stored_envelope(stored, view, parametric, shape);
         if complete {
             self.retain(key, &envelope);
         }
@@ -920,29 +916,45 @@ fn band_columns(members: &[BandMember<'_>], view: TraceView) -> (Vec<[f64; 2]>, 
     for member in members {
         // A stored member's tile holds each column's extremes; a view few
         // enough of its rows fall in is those rows, stroked as any member's.
-        let tile_rows;
+        // One no tile holds is read whole, off the frame, and stroked too.
+        let (tile_rows, whole);
         let mut member = *member;
         if let Some(stored) = member.stored {
             let log = view.x_scale == XScale::Log10;
-            let tile = match stored
-                .y
-                .fetch_tile(stored.x, log, view.x0, view.x1, columns)
-            {
-                Fetched::Ready(tile) => tile,
+            let tile = if drawn_from_tiles(member.parametric, member.shape) {
+                stored
+                    .y
+                    .fetch_tile(stored.x, log, view.x0, view.x1, columns)
+            } else {
+                Fetched::Refused(String::new())
+            };
+            let tile = match tile {
+                Fetched::Ready(tile) => Some(tile),
                 Fetched::Pending => {
                     complete = false;
                     continue;
                 }
-                // Samples the store cannot tile are not folded: reading them
-                // would read the column whole.
-                Fetched::Refused(_) => continue,
+                Fetched::Refused(_) => {
+                    match (stored.x.fetch_whole(), stored.y.fetch_whole()) {
+                        (Fetched::Ready(x), Fetched::Ready(y)) => whole = (x, y),
+                        (Fetched::Pending, _) | (_, Fetched::Pending) => {
+                            complete = false;
+                            continue;
+                        }
+                        _ => continue,
+                    }
+                    member.x = &whole.0;
+                    member.y = &whole.1;
+                    None
+                }
             };
-            complete &= tile.exact;
-            match tile.tile.as_ref() {
-                ColumnTile::Envelope { min, max, touched } => {
+            complete &= tile.as_ref().is_none_or(|tile| tile.exact);
+            match tile.as_ref().map(|tile| (tile, tile.tile.as_ref())) {
+                None => {}
+                Some((tile, ColumnTile::Envelope { min, max, touched })) => {
                     let pixels = min.len();
                     for pixel in (0..pixels).filter(|&pixel| touched[pixel]) {
-                        for column in tile_columns(&tile, pixel, pixels, view)
+                        for column in tile_columns(tile, pixel, pixels, view)
                             .into_iter()
                             .flatten()
                         {
@@ -955,12 +967,15 @@ fn band_columns(members: &[BandMember<'_>], view: TraceView) -> (Vec<[f64; 2]>, 
                     }
                     continue;
                 }
-                ColumnTile::Samples {
-                    x,
-                    y,
-                    before,
-                    after,
-                } => {
+                Some((
+                    _,
+                    ColumnTile::Samples {
+                        x,
+                        y,
+                        before,
+                        after,
+                    },
+                )) => {
                     let rows: Vec<(f64, f64)> = before
                         .iter()
                         .copied()
@@ -1060,8 +1075,17 @@ impl EnvelopeKey {
     }
 
     /// The key [`DecimationCache::stored_series`] keeps this stored trace's
-    /// envelope at `view` under.
-    pub(super) fn stored(trace_key: u64, view: TraceView) -> Self {
+    /// envelope at `view` under: the one [`DecimationCache::series`] has for
+    /// a curve no tile holds.
+    pub(super) fn stored(
+        trace_key: u64,
+        view: TraceView,
+        parametric: bool,
+        shape: Option<&SweepShape>,
+    ) -> Self {
+        if !drawn_from_tiles(parametric, shape) {
+            return Self::series(trace_key, view, parametric, shape);
+        }
         Self(CacheKey {
             trace: trace_key,
             columns: view.columns as u32,
@@ -1107,6 +1131,12 @@ pub(super) fn reduce(
     .into()
 }
 
+/// Whether a stored curve is drawn from its store's tiles: a tile holds each
+/// column's least and greatest value of an axis that ascends.
+pub(super) fn drawn_from_tiles(parametric: bool, shape: Option<&SweepShape>) -> bool {
+    reduction_for(parametric, shape) == Reduction::Ordered
+}
+
 /// The envelope of stored samples at `view`, waited for: off the frame, a
 /// picture waits for the view's own tile rather than drawing a coarser one.
 /// Whether it is the view's own tile comes with it. Unused on the web, which
@@ -1115,15 +1145,17 @@ pub(super) fn reduce(
 pub(super) fn stored_envelope_waiting(
     stored: super::spec::StoredSamples<'_>,
     view: TraceView,
+    parametric: bool,
+    shape: Option<&SweepShape>,
 ) -> (Arc<[[f64; 2]]>, bool) {
-    let first = stored_envelope(stored, view);
+    let first = stored_envelope(stored, view, parametric, shape);
     if first.1 {
         return first;
     }
     match rspice_results::waveform::read_service() {
         Some(service) => {
             service.settle();
-            stored_envelope(stored, view)
+            stored_envelope(stored, view, parametric, shape)
         }
         None => first,
     }
@@ -1297,12 +1329,14 @@ pub fn decimate_minmax(
 /// the order that strokes it, evenly in log10 x on a decade axis. Only the tile's pixels that
 /// reach the view are drawn, with one either side so the stroke enters and leaves the plot where
 /// the data does. A tile not yet read draws the coarser one standing in for it, or nothing.
-/// Samples the store cannot tile (an axis that does not ascend, or a decade view reaching zero)
-/// are reduced as [`decimate_minmax`] reduces them when the loaded results may hold them whole,
-/// read off the frame, and are not drawn when they may not.
+/// A curve no tile holds (one whose axis does not ascend, or a decade view reaching zero) is
+/// reduced as one in memory is when the loaded results may hold it whole, read off the frame,
+/// and is not drawn when they may not.
 fn stored_envelope(
     stored: super::spec::StoredSamples<'_>,
     view: TraceView,
+    parametric: bool,
+    shape: Option<&SweepShape>,
 ) -> (Arc<[[f64; 2]]>, bool) {
     if view.columns == 0
         || !matches!(
@@ -1312,6 +1346,14 @@ fn stored_envelope(
     {
         return (Arc::from([]), true);
     }
+    let whole = || match (stored.x.fetch_whole(), stored.y.fetch_whole()) {
+        (Fetched::Ready(x), Fetched::Ready(y)) => (reduce(&x, &y, view, parametric, shape), true),
+        (Fetched::Pending, _) | (_, Fetched::Pending) => (Arc::from([]), false),
+        _ => (Arc::from([]), true),
+    };
+    if !drawn_from_tiles(parametric, shape) {
+        return whole();
+    }
     let log = view.x_scale == XScale::Log10;
     let tile = match stored
         .y
@@ -1319,25 +1361,7 @@ fn stored_envelope(
     {
         Fetched::Ready(tile) => tile,
         Fetched::Pending => return (Arc::from([]), false),
-        Fetched::Refused(_) => {
-            return match (stored.x.fetch_whole(), stored.y.fetch_whole()) {
-                (Fetched::Ready(x), Fetched::Ready(y)) => (
-                    decimate_minmax(
-                        &x,
-                        &y,
-                        view.x0,
-                        view.x1,
-                        view.x_scale,
-                        view.columns,
-                        XOrientation::Ascending,
-                    )
-                    .into(),
-                    true,
-                ),
-                (Fetched::Pending, _) | (_, Fetched::Pending) => (Arc::from([]), false),
-                _ => (Arc::from([]), true),
-            };
-        }
+        Fetched::Refused(_) => return whole(),
     };
     let envelope = match tile.tile.as_ref() {
         ColumnTile::Samples {
@@ -1895,7 +1919,7 @@ mod tests {
         let (mut first, mut second) = (Kept::default(), Kept::default());
         for trace in 0..1_000 {
             let run = if trace < 600 { &mut first } else { &mut second };
-            run.keep(EnvelopeKey::stored(trace, view), &own(trace));
+            run.keep(EnvelopeKey::stored(trace, view, false, None), &own(trace));
         }
         first.fit();
         second.fit();
@@ -1908,7 +1932,7 @@ mod tests {
         );
         let kept = Arc::new(first);
         for trace in [0, 599, 600, 999] {
-            let read = Kept::get(&kept, EnvelopeKey::stored(trace, view));
+            let read = Kept::get(&kept, EnvelopeKey::stored(trace, view, false, None));
             assert_eq!(read.as_deref(), Some(envelope(trace).as_slice()));
         }
     }
@@ -1923,7 +1947,7 @@ mod tests {
         for trace in 0..1_000 {
             let points: Vec<[f64; 2]> = (0..1_000).map(|point| [point as f64, 0.0]).collect();
             before.keep(
-                EnvelopeKey::stored(trace, view),
+                EnvelopeKey::stored(trace, view, false, None),
                 &Envelope::Own(Arc::from(points)),
             );
         }
@@ -1932,7 +1956,7 @@ mod tests {
         let again = |traces: std::ops::Range<u64>| {
             let mut kept = Kept::default();
             for trace in traces {
-                let key = EnvelopeKey::stored(trace, view);
+                let key = EnvelopeKey::stored(trace, view, false, None);
                 if let Some(envelope) = Kept::get(&before, key) {
                     kept.keep(key, &envelope);
                 }
@@ -1956,7 +1980,7 @@ mod tests {
         let few = again(0..10);
         assert_eq!(shares(&few), 0);
         let few = Arc::new(few);
-        let read = Kept::get(&few, EnvelopeKey::stored(9, view));
+        let read = Kept::get(&few, EnvelopeKey::stored(9, view, false, None));
         assert_eq!(read.map(|envelope| envelope.len()), Some(1_000));
     }
 
@@ -2329,7 +2353,7 @@ mod tests {
         }
 
         fn ascending(&self) -> bool {
-            self.axis
+            self.axis && self.x.is_sorted()
         }
 
         fn tile(
@@ -2362,12 +2386,24 @@ mod tests {
         rspice_results::waveform::WaveformValues,
         rspice_results::waveform::WaveformValues,
     ) {
-        use rspice_results::waveform::{StoredWindow, WaveformValues, WindowLead};
-        let x: Arc<Vec<f64>> = Arc::new((0..rows).map(|row| row as f64).collect());
+        let x: Vec<f64> = (0..rows).map(|row| row as f64).collect();
         let y: Vec<f64> = x.iter().map(|at| (at * 0.01).sin()).collect();
+        tiled(&x, y)
+    }
+
+    /// `y` against `x` as a results store keeps them.
+    fn tiled(
+        x: &[f64],
+        y: Vec<f64>,
+    ) -> (
+        rspice_results::waveform::WaveformValues,
+        rspice_results::waveform::WaveformValues,
+    ) {
+        use rspice_results::waveform::{StoredWindow, WaveformValues, WindowLead};
+        let x = Arc::new(x.to_vec());
         let window = StoredWindow {
             first: 0,
-            rows: rows as u64,
+            rows: x.len() as u64,
             lead: WindowLead::None,
         };
         let stored = |y: Vec<f64>, axis: bool| {
@@ -2441,6 +2477,55 @@ mod tests {
         }
     }
 
+    /// A stored sweep that falls, or turns round, is drawn as the same
+    /// samples in memory are at every zoom, both branches of it, alone and in
+    /// a band.
+    #[test]
+    fn a_stored_sweep_that_falls_or_turns_round_is_drawn_as_one_in_memory() {
+        for x in [
+            vec![5.0, 4.0, 3.0, 2.0, 1.0, 0.0],
+            vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0],
+        ] {
+            let y: Vec<f64> = (0..x.len()).map(|row| row as f64).collect();
+            let shape = SweepShape::of(&x);
+            let (stored_x, stored_y) = tiled(&x, y.clone());
+            let stored = super::super::spec::StoredSamples {
+                x: &stored_x,
+                y: &stored_y,
+            };
+            for view in [sweep_view(0.0, 5.0), sweep_view(3.2, 4.2)] {
+                let mut cache = DecimationCache::default();
+                cache.ensure_version(1);
+                let drawn = cache.stored_series(Some(1), stored, view, false, Some(&shape));
+                let held = cache.series(2, &x, &y, view, false, Some(&shape));
+                assert!(!held.is_empty());
+                assert_eq!(drawn, held, "{x:?} at {view:?}");
+
+                let member = BandMember {
+                    x: &x,
+                    y: &y,
+                    parametric: false,
+                    shape: Some(&shape),
+                    stored: None,
+                };
+                let kept = BandMember {
+                    x: &[],
+                    y: &[],
+                    stored: Some(stored),
+                    ..member
+                };
+                let columns = |member: BandMember<'_>| {
+                    let columns = band_columns(&[member], view).0;
+                    columns
+                        .iter()
+                        .map(|c| c.map(f64::to_bits))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(columns(kept), columns(member), "{x:?} at {view:?}");
+            }
+        }
+    }
+
     /// A stored trace is drawn from what the reader holds: nothing before its
     /// first tile arrives, then that tile, kept; zoomed in, the coarser tile
     /// it already holds stands in, kept for no later frame, until the view's
@@ -2455,13 +2540,15 @@ mod tests {
         rspice_results::waveform::read_through(reader, || {
             let whole = sweep_view(0.0, 99_999.0);
             assert!(
-                cache.stored_series(Some(1), stored, whole).is_empty(),
+                cache
+                    .stored_series(Some(1), stored, whole, false, None)
+                    .is_empty(),
                 "nothing is drawn before a tile arrives"
             );
             reader.arrive();
-            let first = cache.stored_series(Some(1), stored, whole);
+            let first = cache.stored_series(Some(1), stored, whole, false, None);
             assert!(!first.is_empty(), "the arrived tile is drawn");
-            let again = cache.stored_series(Some(1), stored, whole);
+            let again = cache.stored_series(Some(1), stored, whole, false, None);
             assert!(Arc::ptr_eq(&first, &again), "the view's own tile is kept");
 
             let zoomed = sweep_view(10_000.0, 22_500.0);
@@ -2471,23 +2558,23 @@ mod tests {
                     .filter(|point| (zoomed.x0..=zoomed.x1).contains(&point[0]))
                     .count()
             };
-            let standing_in = cache.stored_series(Some(1), stored, zoomed);
+            let standing_in = cache.stored_series(Some(1), stored, zoomed, false, None);
             assert!(
                 in_view(&standing_in) > 0,
                 "the coarser tile draws the zoomed view"
             );
-            let still = cache.stored_series(Some(1), stored, zoomed);
+            let still = cache.stored_series(Some(1), stored, zoomed, false, None);
             assert!(!Arc::ptr_eq(&standing_in, &still), "a stand-in is not kept");
 
             reader.arrive();
-            let refined = cache.stored_series(Some(1), stored, zoomed);
+            let refined = cache.stored_series(Some(1), stored, zoomed, false, None);
             assert!(
                 in_view(&refined) >= zoomed.columns,
                 "the view's own tile has a pixel in every column: {} points",
                 in_view(&refined)
             );
             assert!(in_view(&refined) > 4 * in_view(&standing_in));
-            let kept = cache.stored_series(Some(1), stored, zoomed);
+            let kept = cache.stored_series(Some(1), stored, zoomed, false, None);
             assert!(Arc::ptr_eq(&refined, &kept), "the refined envelope is kept");
         });
     }

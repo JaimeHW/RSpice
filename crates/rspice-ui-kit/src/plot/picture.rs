@@ -272,6 +272,8 @@ pub(super) enum Source {
         key: u64,
         x: WaveformValues,
         y: WaveformValues,
+        parametric: bool,
+        shape: Option<SweepShape>,
     },
 }
 
@@ -612,15 +614,19 @@ fn show_picture<'s, 'a: 's>(
             };
             let view = geometry.view(look.y);
             let envelope_key = match trace.stored {
-                Some(_) => EnvelopeKey::stored(trace_key, view),
+                Some(_) => EnvelopeKey::stored(trace_key, view, trace.parametric, trace.shape),
                 None => EnvelopeKey::series(trace_key, view, trace.parametric, trace.shape),
             };
             let held = cache.held(envelope_key);
             let (cost, drawn) = match (&held, trace.stored) {
                 (Some(envelope), _) => (envelope.len(), envelope.len()),
-                (None, Some(_)) => (2 * geometry.columns, 2 * geometry.columns),
-                (None, None) => {
-                    let samples = trace.x.len().min(trace.y.len());
+                (None, Some(_)) if decimate::drawn_from_tiles(trace.parametric, trace.shape) => {
+                    (2 * geometry.columns, 2 * geometry.columns)
+                }
+                (None, stored) => {
+                    let samples = stored.map_or(trace.x.len().min(trace.y.len()), |stored| {
+                        stored.x.len().min(stored.y.len())
+                    });
                     let drawn = samples.min(2 * geometry.columns);
                     (drawn + samples / 16, drawn)
                 }
@@ -761,6 +767,8 @@ fn owned_source(trace: &Trace<'_>) -> Option<Source> {
             key,
             x: stored.x.clone(),
             y: stored.y.clone(),
+            parametric: trace.parametric,
+            shape: trace.shape.cloned(),
         });
     }
     let shared = trace
@@ -800,7 +808,7 @@ impl MadeOffFrame {
                     .cache_key
                     .map(u64::from)
                     .map(|key| match trace.stored {
-                        Some(_) => EnvelopeKey::stored(key, view),
+                        Some(_) => EnvelopeKey::stored(key, view, trace.parametric, trace.shape),
                         None => EnvelopeKey::series(key, view, trace.parametric, trace.shape),
                     });
                 let held = key
@@ -859,8 +867,13 @@ fn build_on_frame(
         let envelope = match (held.map(|(_, envelope)| envelope), trace.stored) {
             (Some(envelope), _) => Some(envelope),
             (None, Some(stored)) => {
-                let (envelope, done) =
-                    cache.stored_series_read(trace.cache_key.map(u64::from), stored, view);
+                let (envelope, done) = cache.stored_series_read(
+                    trace.cache_key.map(u64::from),
+                    stored,
+                    view,
+                    trace.parametric,
+                    trace.shape,
+                );
                 complete &= done;
                 Some(envelope.into())
             }
@@ -1093,13 +1106,24 @@ fn draw_run(
                 ),
                 _ => (Envelope::Own(Arc::from([])), true, None),
             },
-            Source::Stored { key, x, y } => {
-                let (envelope, done) =
-                    decimate::stored_envelope_waiting(StoredSamples { x, y }, view);
+            Source::Stored {
+                key,
+                x,
+                y,
+                parametric,
+                shape,
+            } => {
+                let shape = shape.as_ref();
+                let (envelope, done) = decimate::stored_envelope_waiting(
+                    StoredSamples { x, y },
+                    view,
+                    *parametric,
+                    shape,
+                );
                 (
                     envelope.into(),
                     done,
-                    done.then(|| EnvelopeKey::stored(*key, view)),
+                    done.then(|| EnvelopeKey::stored(*key, view, *parametric, shape)),
                 )
             }
         };
