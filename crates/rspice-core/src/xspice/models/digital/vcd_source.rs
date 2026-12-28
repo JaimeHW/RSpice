@@ -1003,6 +1003,7 @@ mod tests {
 
     #[test]
     fn aliases_share_changes_but_each_port_drives_its_own_events() {
+        let _guard = data_file::test_registry_guard();
         let path = "d_vcd_aliases_share_changes.vcd";
         data_file::register_data_file(
             path,
