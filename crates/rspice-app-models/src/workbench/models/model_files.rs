@@ -287,7 +287,7 @@ impl ModelsFeature {
         } else {
             return false;
         };
-        cx.wb.prompt(refusal);
+        cx.wb.prompt_warning(refusal);
         true
     }
 

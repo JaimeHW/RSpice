@@ -416,7 +416,6 @@ impl CommandSet for ModelsCommand {
                     // A refusal stays in the corner, with why, until it is
                     // dismissed, as any failure of something asked for does.
                     Err(refusal) => {
-                        cx.wb.prompt("The model was not saved.");
                         cx.model.report_failure("Model not saved", refusal);
                     }
                 }

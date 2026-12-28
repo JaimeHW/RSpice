@@ -158,7 +158,7 @@ pub(crate) fn place_part_in_hand(cx: &mut Cx<'_, ModelsFeature>) {
         match part.placement(&cx.model.model_library_manager) {
             Some(Ok(copy)) => placement = copy,
             Some(Err(reason)) => {
-                cx.wb.prompt(reason);
+                cx.wb.prompt_warning(reason);
                 return;
             }
             None => return,
@@ -186,7 +186,7 @@ pub(crate) fn copy_part_in_hand_into_project(cx: &mut Cx<'_, ModelsFeature>) -> 
         Err(refusal) => {
             cx.model
                 .record(LogSeverity::Warning, LogSource::Studio, refusal.clone());
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
             None
         }
     }

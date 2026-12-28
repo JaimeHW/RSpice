@@ -11,7 +11,7 @@ use rspice_app_state::workbench::app_state::model::Model;
 /// about the gesture, so it is prompted, never logged.
 pub fn select_library_or_prompt(model: &mut Model, workbench: &mut WorkbenchSession, name: &str) {
     if let Err(refusal) = model.model_library_manager.select_library(name) {
-        workbench.prompt(refusal);
+        workbench.prompt_warning(refusal);
     }
 }
 

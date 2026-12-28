@@ -339,7 +339,7 @@ pub(super) fn show(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Cata
                 )),
                 Err(refusal) => cx
                     .wb
-                    .prompt(format!("{} was not updated. {refusal}", part.name)),
+                    .prompt_warning(format!("{} was not updated. {refusal}", part.name)),
             }
             cx.state.workspace.updating = None;
         }

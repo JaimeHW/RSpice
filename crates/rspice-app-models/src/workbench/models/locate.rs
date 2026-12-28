@@ -97,14 +97,15 @@ impl ModelsFeature {
     /// the status bar.
     pub fn locate_model_file(cx: &mut Cx<'_, ModelsFeature>, library: &str) {
         if let Some(refusal) = cx.model.model_file_locate_refusal(library) {
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
             return;
         }
         if cx.state.locate.is_reading()
             || cx.state.models_view.model_import_in_progress
             || cx.state.model_files.is_open()
         {
-            cx.wb.prompt(super::pdk_workflow::MODEL_OPERATION_RUNNING);
+            cx.wb
+                .prompt_warning(super::pdk_workflow::MODEL_OPERATION_RUNNING);
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]

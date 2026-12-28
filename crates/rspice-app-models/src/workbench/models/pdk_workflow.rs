@@ -69,20 +69,20 @@ pub fn configured_root(label: &str, file_name: &str, model_name: &str) -> std::p
 impl ModelsFeature {
     /// Read the project's model file `library` from its disk again, off the
     /// interface thread: the library changes as one step of Undo once it is
-    /// in. Why it cannot be read is said on the status bar.
+    /// in. Why it cannot be read is said in a notice.
     pub(in crate::workbench) fn reload_model_file(
         cx: &mut Cx<'_, ModelsFeature>,
         ctx: &Context,
         library: String,
     ) {
         if let Some(refusal) = cx.model.model_file_reload_refusal(&library) {
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             if cx.state.reading_model_files() {
-                cx.wb.prompt(MODEL_OPERATION_RUNNING);
+                cx.wb.prompt_warning(MODEL_OPERATION_RUNNING);
                 return;
             }
             let Some(root) = cx
