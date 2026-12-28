@@ -561,7 +561,7 @@ pub(super) fn artwork(
 }
 
 /// The lead and the name a pin draws, as KiCad draws them.
-fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Option<ForeignText>) {
+pub(super) fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Option<ForeignText>) {
     let lead = pin.lead.unwrap_or_default();
     let run = ForeignPoint::new(lead.x.signum(), lead.y.signum());
     let inner = pin.position.offset(lead);

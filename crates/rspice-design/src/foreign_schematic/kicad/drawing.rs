@@ -713,7 +713,8 @@ fn sheet_pin_outline(pin: &SheetPin, at: ForeignPoint) -> Vec<ForeignPoint> {
 }
 
 /// `symbol` with the pins and artwork of the units at `places`, in its own
-/// frame.
+/// frame. A pin that every unit draws is the part's at one of them, and
+/// artwork at the others.
 pub(super) fn foreign_symbol(
     symbol: &Symbol,
     library: &LibSymbol,
@@ -729,11 +730,19 @@ pub(super) fn foreign_symbol(
             .filter(|unit| place.holds(unit.unit, unit.body_style))
             .collect::<Vec<_>>();
         let drawn = units.iter().flat_map(|unit| &unit.pins);
-        pins.extend(
-            drawn
-                .filter(|pin| !place.shown_elsewhere.contains(&pin.number))
-                .map(|pin| place.pin(pin)),
-        );
+        for pin in drawn {
+            let placed = place.pin(pin);
+            if !place.shown_elsewhere.contains(&pin.number) {
+                pins.push(placed);
+            } else if !pin.hidden {
+                let (lead, name) = units::pin_artwork(&foreign_pin(&placed, library));
+                definition.shapes.extend(lead);
+                definition.texts.extend(name);
+                definition
+                    .texts
+                    .extend(pin_numbers([&placed].into_iter(), library));
+            }
+        }
         for graphic in units.iter().flat_map(|unit| &unit.graphics) {
             if let Graphic::Text(text) = graphic {
                 definition.texts.push(ForeignText {

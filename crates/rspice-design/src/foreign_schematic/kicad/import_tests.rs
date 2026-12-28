@@ -171,6 +171,28 @@ fn a_pin_every_unit_draws_is_joined_where_the_drawing_connects_it() {
         "{:#?}",
         imported.notices
     );
+    // KiCad draws both pins at both units: at the one that is not joined, the
+    // lead, the name and the number are artwork.
+    let symbol = &imported.cells[0].symbol;
+    for lead in [
+        [Point::new(0, -20), Point::new(0, -10)],
+        [Point::new(200, 20), Point::new(200, 10)],
+    ] {
+        assert!(
+            symbol.body.iter().any(|shape| matches!(
+                shape,
+                rspice_design_model::symbol_geometry::SymbolShape::Polyline { points, .. }
+                    if *points == lead
+            )),
+            "{lead:?}: {:?}",
+            symbol.body
+        );
+    }
+    let texts = symbol_texts(symbol).into_iter().map(|(text, ..)| text);
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        ["1", "2", "4", "4", "8", "8", "P4", "P8", "Unit B"]
+    );
 }
 
 /// A SPICE text goes to ngspice as it is typed, which reads `10MHz` as 10
