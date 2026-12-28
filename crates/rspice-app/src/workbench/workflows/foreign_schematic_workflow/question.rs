@@ -83,7 +83,7 @@ pub(in crate::workbench) fn render(app: &mut RSpiceApp, ctx: &Context) {
     let Some(form) = app.state.shell.import_form.as_mut() else {
         return;
     };
-    let title = format!("Import {} Schematic", form.tool.label());
+    let title = format!("Import {} schematic", form.tool.label());
     let labels = form
         .questions
         .iter()

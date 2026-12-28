@@ -63,7 +63,7 @@ use sheet::{OwnSheet, StatedSheet, drawing_centre, sheet_for};
 const fn picker(tool: ForeignTool) -> (&'static str, &'static str, &'static str) {
     match tool {
         ForeignTool::Ltspice => ("LTspice schematic", "asc", "Import LTspice schematic"),
-        ForeignTool::Qspice => ("QSPICE Schematic", "qsch", "Import QSPICE Schematic"),
+        ForeignTool::Qspice => ("QSPICE schematic", "qsch", "Import QSPICE schematic"),
         ForeignTool::Kicad => ("KiCad schematic", "kicad_sch", "Import KiCad schematic"),
     }
 }
