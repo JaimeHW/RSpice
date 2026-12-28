@@ -187,6 +187,50 @@ fn a_sources_data_file_and_pattern_bits_name_no_variable() {
     assert_eq!(names_read_by(&bits), ["VHI"]);
 }
 
+/// A word that is a setting names no variable: an interface pin's direction,
+/// a chosen model and its file, a random source's distribution and a
+/// tolerance's. A bare name in a number's field does, and `s` in a transfer
+/// function is its frequency.
+#[test]
+fn only_a_number_or_an_expression_reads_a_bare_name() {
+    use rspice_design::schematic::tolerance::{DISTRIBUTION_KEY, TOLERANCE_KEY};
+
+    let random = part(
+        1,
+        ComponentType::VoltageSourceRandom,
+        "V1",
+        "",
+        "type=gaussian ts=TSTEP",
+    );
+    let tolerance = format!("{TOLERANCE_KEY}=5 {DISTRIBUTION_KEY}=gaussian");
+    let parts = vec![
+        random.clone(),
+        part(
+            2,
+            ComponentType::Port,
+            "PIN1",
+            "OUT",
+            "dir=out signal_type=analog discipline=electrical",
+        ),
+        part(
+            3,
+            ComponentType::Nmos,
+            "M1",
+            "",
+            "model=nch model_library=my-models w=W1",
+        ),
+        part(4, ComponentType::Resistor, "R1", "RLOAD", &tolerance),
+        part(5, ComponentType::Vcvs, "E1", "1", "laplace=1/(1+s*TAU)"),
+    ];
+    let uses = Design::new(drawing(parts, ""), &[]).uses();
+
+    assert_eq!(
+        uses.names().collect::<Vec<_>>(),
+        ["RLOAD", "TAU", "TSTEP", "W1"]
+    );
+    assert_eq!(names_read_by(&random), ["TSTEP"]);
+}
+
 #[test]
 fn the_design_is_walked_once_for_one_projection() {
     let root = drawing(

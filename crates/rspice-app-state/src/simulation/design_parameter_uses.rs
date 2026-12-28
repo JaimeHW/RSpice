@@ -12,11 +12,10 @@
 //!
 //! - an expression in braces or single quotes anywhere in a value, a
 //!   parameter or a directive card;
-//! - a whole value of a part whose value is a number the engine reads, a
-//!   passive's or a source's, which may be a bare name (`RLOAD`): a part whose
-//!   value names a model (a diode, a transistor) names no parameter there;
-//! - a whole parameter value (`W=W1`), but not a source's data file or
-//!   pattern bits, which are a file's name and a bit string;
+//! - a whole value or parameter of a part whose sheet has a number or an
+//!   expression there, which may be a bare name (`RLOAD`, `W=W1`). A choice,
+//!   a text, a model's name and a file's name are words of their own: there
+//!   only an expression in braces or quotes reads a name;
 //! - the right-hand side of a `.param` card.
 //!
 //! A source is read as it drives in the test: one that follows a stimulus,
@@ -39,7 +38,12 @@ use std::sync::{Arc, Weak};
 
 use rspice_design::library::metadata::cell_parameter_contract;
 use rspice_design::parameters::parameter_entries;
+use rspice_design::properties::component::{get_primary_property_name, parameter_field};
+use rspice_design::properties::{PropertyCatalog, PropertyDefinition, PropertyType};
+use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::design_note::DesignNoteKind;
+use rspice_design::schematic::functional_catalog::validate_builtin_functional_binding;
+use rspice_design::schematic::transfer::LAPLACE_FIELD;
 use rspice_design::stimulus_library::test_choice::TestStimuli;
 use rspice_design_model::stimulus::StimulusChoice;
 use rspice_simulation::netlist_gen::{defined_parameters, directive_cards};
@@ -235,7 +239,12 @@ fn walk(
                 );
             }
         };
-        for component in &document.components {
+        // An interface pin has a name and settings, and no number.
+        let parts = document
+            .components
+            .iter()
+            .filter(|component| component.kind != ComponentType::Port);
+        for component in parts {
             // A source reads what drives it in the test: a stimulus it
             // follows, or one the test chooses for it, gives it its fields.
             let driven = stimuli.driven(Some(master), component);
@@ -249,7 +258,7 @@ fn walk(
                 let Some(text) = entry.value else {
                     continue;
                 };
-                for name in names_in(text, reads_a_whole_parameter(component, entry.key)) {
+                for name in names_in_parameter(component, entry.key, text) {
                     found(
                         name,
                         Some(component.id),
@@ -278,26 +287,60 @@ thread_local! {
     pub static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether a part's whole value is a number the engine reads, which may be a
-/// bare name, rather than a model's name.
+/// Whether a part's whole value is an expression the engine reads, which may
+/// be a bare name, as its sheet has it. A behavioral source's sheet has a
+/// text there, `V=` or `I=` and an expression.
 fn reads_a_number(component: &Component) -> bool {
-    use crate::state::ComponentType;
-    component.kind.is_source()
-        || matches!(
-            component.kind,
-            ComponentType::Resistor | ComponentType::Capacitor | ComponentType::Inductor
-        )
+    component.kind == ComponentType::BehavioralSource
+        || sheet_field(component.kind, get_primary_property_name(component.kind))
+            .is_some_and(holds_an_expression)
+}
+
+/// The names the parameter `key` of a part reads. In a transfer function
+/// `s` is the frequency.
+fn names_in_parameter(component: &Component, key: &str, text: &str) -> Vec<String> {
+    let mut names = names_in(text, reads_a_whole_parameter(component, key));
+    if key.eq_ignore_ascii_case(LAPLACE_FIELD) {
+        names.retain(|name| !name.eq_ignore_ascii_case("s"));
+    }
+    names
 }
 
 /// Whether a part's whole parameter value is an expression the engine reads,
-/// which may be a bare name (`W=W1`). A source's data file names a file and
-/// its pattern's bits are a bit string, so there only an expression in braces
-/// or quotes reads a name.
+/// which may be a bare name (`W=W1`), as its sheet has it. What no sheet
+/// declares, such as a value a cell instance passes, is read as one; the
+/// record of the library a model came from and the name of the preset a
+/// functional part was filled in from are not written at all.
 fn reads_a_whole_parameter(component: &Component, key: &str) -> bool {
-    !(component.kind.is_source()
-        && ["file", "data"]
-            .iter()
-            .any(|text| key.eq_ignore_ascii_case(text)))
+    if let Some(definition) = sheet_field(component.kind, parameter_field(component.kind, key)) {
+        return holds_an_expression(definition) || definition.name == LAPLACE_FIELD;
+    }
+    let is_the_preset = || {
+        component
+            .library_cell
+            .as_ref()
+            .filter(|binding| binding.is_builtin_functional())
+            .and_then(|binding| validate_builtin_functional_binding(binding).ok())
+            .and_then(|part| part.preset)
+            .is_some_and(|preset| preset.name.eq_ignore_ascii_case(key))
+    };
+    !key.eq_ignore_ascii_case("model_library") && !is_the_preset()
+}
+
+fn holds_an_expression(definition: &PropertyDefinition) -> bool {
+    matches!(
+        definition.prop_type,
+        PropertyType::Number | PropertyType::Expression
+    )
+}
+
+/// The field of the sheet of a part of `kind` that is named `field`.
+/// Parameter text reads without regard to case.
+fn sheet_field(kind: ComponentType, field: &str) -> Option<&'static PropertyDefinition> {
+    PropertyCatalog::shared()
+        .get(kind)?
+        .iter()
+        .find(|definition| definition.name.eq_ignore_ascii_case(field))
 }
 
 /// The names `text` reads: those of each expression in braces or single
@@ -388,7 +431,7 @@ pub fn names_read_by(component: &Component) -> Vec<String> {
     for entry in parameter_entries(&component.params).map_while(Result::ok) {
         for name in entry
             .value
-            .map(|text| names_in(text, reads_a_whole_parameter(component, entry.key)))
+            .map(|text| names_in_parameter(component, entry.key, text))
             .unwrap_or_default()
         {
             take(name);
