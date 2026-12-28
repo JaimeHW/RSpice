@@ -1101,6 +1101,7 @@ impl Engine {
         let meters = MeteredRows::new(circuit);
         let mut direct = DirectTransfer::default();
         let mut charged = HashSet::new();
+        let mut charged_retry = false;
         for (point, &frequency) in points.iter().enumerate() {
             direct.begin_point();
             if abort.is_aborted() {
@@ -1144,9 +1145,27 @@ impl Engine {
             if directions.is_empty() {
                 continue;
             }
-            matrix
-                .solve_transpose_into(&observation, &mut adjoint)
-                .map_err(SimulationError::Solver)?;
+            direct.projection.solve_adjoint(
+                &mut matrix,
+                &prepared.circuit,
+                selector,
+                &mut observation,
+                &mut adjoint,
+                || {
+                    if abort.is_aborted() {
+                        return Err(SimulationError::Aborted);
+                    }
+                    if !charged_retry {
+                        charged_retry = true;
+                        *runs = runs.saturating_add(1);
+                        self.ensure_batch_runs(*runs)?;
+                    }
+                    if let Some(timings) = self.phase_timings() {
+                        timings.record(|record| record.linear_sensitivity_transpose_solves += 1);
+                    }
+                    Ok(())
+                },
+            )?;
             if let Some(timings) = self.phase_timings() {
                 timings.record(|record| record.linear_sensitivity_transpose_solves += 1);
             }
@@ -1262,9 +1281,9 @@ impl Engine {
                     let transfer = direct.solve(
                         &mut matrix,
                         &prepared.circuit,
-                        [p, n],
+                        &adjoint,
+                        ([p, n], 1.),
                         selector,
-                        1.,
                         || {
                             if charged.insert([p, n]) {
                                 *runs = runs.saturating_add(1);

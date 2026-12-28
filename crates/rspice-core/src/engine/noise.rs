@@ -2449,8 +2449,8 @@ impl Engine {
     /// share one unit train, so their transfers add before squaring (LRM 2.4
     /// §4.6.4.6).
     #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
-    fn collected_process_transfer_from_adjoint(
-        adjoint: &[Complex64],
+    fn collected_process_transfer(
+        response: impl Fn(usize, usize) -> Complex64,
         process: &CollectedNoiseProcess,
         frequency: Value,
     ) -> Result<Complex64, SimulationError> {
@@ -2458,8 +2458,7 @@ impl Engine {
         for injection in &process.injections {
             Self::add_complex_bin(
                 &mut transfer_sum,
-                Self::noise_transfer_from_adjoint(adjoint, injection.node_pos, injection.node_neg)
-                    * injection.gain,
+                response(injection.node_pos, injection.node_neg) * injection.gain,
                 &process.mechanism,
                 frequency,
             )?;
@@ -4083,16 +4082,34 @@ impl Engine {
             {
                 rhs[node - 1] -= Complex64::new(1.0, 0.0);
             }
-            ac_matrix
-                .solve_transpose_into(rhs, transfer_solution)
-                .map_err(SimulationError::Solver)?;
+            direct.projection.solve_adjoint(
+                ac_matrix,
+                circuit,
+                output,
+                rhs,
+                transfer_solution,
+                || {
+                    if abort.is_aborted() {
+                        Err(SimulationError::Aborted)
+                    } else {
+                        Ok(())
+                    }
+                },
+            )?;
 
             let input_gain = if let Some(input) = &input_reference {
                 let gain = if let Some(gain) = driven {
                     gain
                 } else {
                     input.gain(transfer_solution, |rows| {
-                        direct.solve(ac_matrix, circuit, rows, output, 1., || Ok(()))
+                        direct.solve(
+                            ac_matrix,
+                            circuit,
+                            transfer_solution,
+                            (rows, 1.),
+                            output,
+                            || Ok(()),
+                        )
                     })?
                 };
                 Self::noise_gain(
@@ -4114,6 +4131,22 @@ impl Engine {
                 )?;
                 transfer_solution.extend_from_slice(&recovered);
             }
+
+            // Recover a Norton source from physical branch equations or
+            // the selected input transfer. Private BJT rows are virtual.
+            let response = |circuit: &CircuitData, positive: usize, negative: usize| {
+                if let [Some(p), Some(n)] = [positive, negative].map(|i| i.checked_sub(1))
+                    && p != n
+                    && p < num_nodes
+                    && n < num_nodes
+                    && super::transfer::cancellation(transfer_solution[p], transfer_solution[n])
+                    && let Some(value) =
+                        direct.recovered(ac_matrix, circuit, transfer_solution, [p, n], 1.)
+                {
+                    return value;
+                }
+                Self::noise_transfer_from_adjoint(transfer_solution, positive, negative)
+            };
 
             // Ordinarily refer the compensated output total once. If an
             // individual output loses precision, start summing the referred
@@ -4163,7 +4196,12 @@ impl Engine {
                     source_temperature,
                 )?;
                 let density = if si > 0.0 {
-                    let transfer = Self::elementary_noise_transfer(transfer_solution, source);
+                    let transfer =
+                        if matches!(source.ac_resistor, Some(ResistorAcNoise::Series(..))) {
+                            Self::elementary_noise_transfer(transfer_solution, source)
+                        } else {
+                            response(circuit, source.node_pos, source.node_neg)
+                        };
                     Self::transferred_noise_density(
                         &source.identity,
                         si,
@@ -4256,8 +4294,8 @@ impl Engine {
                 }
                 let device = converter_names.device(&process.instance);
                 let density = Self::collected_process_density(process, freq)?;
-                let transfer = Self::collected_process_transfer_from_adjoint(
-                    transfer_solution,
+                let transfer = Self::collected_process_transfer(
+                    |p, n| response(circuit, p, n),
                     process,
                     freq,
                 )?;
@@ -4291,16 +4329,8 @@ impl Engine {
                     continue;
                 };
 
-                let first_gain = Self::noise_transfer_from_adjoint(
-                    transfer_solution,
-                    source.first.node_pos,
-                    source.first.node_neg,
-                );
-                let second_gain = Self::noise_transfer_from_adjoint(
-                    transfer_solution,
-                    source.second.node_pos,
-                    source.second.node_neg,
-                );
+                let first_gain = response(circuit, source.first.node_pos, source.first.node_neg);
+                let second_gain = response(circuit, source.second.node_pos, source.second.node_neg);
 
                 let density = Self::correlated_transferred_noise_density(
                     &source.identity,
@@ -4658,22 +4688,21 @@ mod tests {
     #[test]
     fn process_transfer_is_coherent_and_same_label_processes_stay_independent() {
         let adjoint = [crate::Complex64::new(1.0, 0.0)];
+        let response = |p, n| Engine::noise_transfer_from_adjoint(&adjoint, p, n);
         let reused = collected_process(&[
             crate::Complex64::new(1.0, 0.0),
             crate::Complex64::new(1.0, 0.0),
         ]);
-        let reused_transfer =
-            Engine::collected_process_transfer_from_adjoint(&adjoint, &reused, 1.0)
-                .expect("coherent reused process transfer");
+        let reused_transfer = Engine::collected_process_transfer(response, &reused, 1.0)
+            .expect("coherent reused process transfer");
         assert_eq!(reused_transfer.norm_sqr(), 4.0);
 
         let cancelled = collected_process(&[
             crate::Complex64::new(1.0, 0.0),
             crate::Complex64::new(-1.0, 0.0),
         ]);
-        let cancelled_transfer =
-            Engine::collected_process_transfer_from_adjoint(&adjoint, &cancelled, 1.0)
-                .expect("opposite injections cancel");
+        let cancelled_transfer = Engine::collected_process_transfer(response, &cancelled, 1.0)
+            .expect("opposite injections cancel");
         assert_eq!(cancelled_transfer, crate::Complex64::new(0.0, 0.0));
 
         let first = collected_process(&[crate::Complex64::new(1.0, 0.0)]);
@@ -4681,7 +4710,7 @@ mod tests {
         let independent_total = [&first, &second]
             .into_iter()
             .map(|process| {
-                Engine::collected_process_transfer_from_adjoint(&adjoint, process, 1.0)
+                Engine::collected_process_transfer(response, process, 1.0)
                     .expect("independent process transfer")
                     .norm_sqr()
             })

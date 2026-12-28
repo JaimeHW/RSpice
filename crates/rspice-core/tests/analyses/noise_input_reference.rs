@@ -80,6 +80,31 @@ fn differential_referral_keeps_the_imposed_voltage_and_thermal_noise() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn differential_noise_keeps_series_and_shunt_power() {
+    // Isolate the source arm. R4's much larger thermal power would hide
+    // a lost input contribution in the total. F1 doubles the current of
+    // R1 including its fluctuations, quadrupling the equivalent PSD.
+    for (arm, resistance, density) in [
+        ("R1 a b 1", 1., 1.),
+        ("R1 a b 1\nF1 a b R1 1", 0.5, 4.),
+        ("R1 a b 1 noiseless\nR01 a b 1e9", 1. / (1. + 1e-9), 1e-9),
+    ] {
+        let deck = format!(
+            "Bridge\nI1 a b 0 AC 1\n{arm}\nR2 a out 1e18 noiseless\nR3 b ref 1e18 noiseless\n\
+             R4 out ref 1 noiseless\nR5 a 0 1e18 noiseless\nR6 out 0 1e18 noiseless\n.end\n"
+        );
+        let gain = resistance / (1. + resistance + 5e18 / 3.);
+        let input = 4. * 1.380649e-23 * 300.15 * density;
+        for point in noise(&Engine::default(), &deck, "I1") {
+            relative(point.input_gain_magnitude, gain);
+            relative(point.output_noise_density, input * gain * gain);
+            relative(point.input_referred_density, input);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn unit_voltage_referral_ignores_authored_amplitudes_phases_and_other_drives() {
     for (dialect, boltzmann) in [
         (SpiceDialect::BestAvailable, 1.380649e-23),

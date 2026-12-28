@@ -82,8 +82,8 @@ fn ac_differential_nominal_keeps_source_drive_and_branch_drop() {
                 VB out mid 0 AC 3e-19\nR4 mid ref 1\nR5 a 0 1e18\nR6 out 0 1e18\n";
     for field in ["I1_AC_MAG", "PARAM:AMP"] {
         let mut config = SimulationConfig::default();
-        // Nominal sweep, adjoint, and one forward drive.
-        config.resource_limits.max_batch_runs = 3;
+        // Nominal sweep and a single adjoint on the measured branch.
+        config.resource_limits.max_batch_runs = 2;
         let SensitivityCardResult::Ac(ac) =
             run_with_config(body, "V(out,ref)", field, " AC LIN 1 1 1", config)
         else {
@@ -92,6 +92,33 @@ fn ac_differential_nominal_keeps_source_drive_and_branch_drop() {
         // The one-ohm output arm carries −6e−19 A per ampere.
         close(ac.output_values[0], (-9e-19).into());
         close(ac.get(field).unwrap().absolute[0], (-6e-19).into());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn ac_differential_adjoint_retry_charges_one_sweep_for_active_loading() {
+    // At the port G1 looks weak, but E1 makes it a 1e10 S load.
+    // Restoring the branch feedthrough would subtract nearly equal terms.
+    let deck = Netlist::parse(
+        "Active port\nI1 a b 0 AC 1\nR1 a b 1\nR2 a 0 1e10\nR3 b 0 1e10\n\
+         E1 x 0 a b 1e19\nG1 a b x 0 1e-9\n.sens V(a,b) I1_AC_MAG AC LIN 2 1 4\n.end\n",
+    )
+    .unwrap();
+    let run = |budget| {
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_batch_runs = budget;
+        Engine::try_new(config)
+            .unwrap()
+            .run_sensitivity_from_card_with_abort(&deck, &deck.analyses[0], &NoAbort)
+    };
+    assert!(matches!(run(2), Err(SimulationError::ResourceLimit(limit))
+        if limit.resource == ResourceKind::BatchRuns && limit.requested == 3));
+    let SensitivityCardResult::Ac(ac) = run(3).unwrap() else {
+        unreachable!()
+    };
+    for &slope in &ac.get("I1_AC_MAG").unwrap().absolute {
+        close(slope, (-1. / (1. + 1e10)).into());
     }
 }
 

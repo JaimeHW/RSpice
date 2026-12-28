@@ -348,6 +348,22 @@ fn swept_transfer_keeps_a_tiny_signal_when_both_ports_ride_on_common_mode() {
 }
 
 #[test]
+fn xf_floating_voltage_source_keeps_weak_branch_transfer() {
+    let deck = Netlist::parse(
+        "Floating source\nV1 a m 0\nR1 m b 1\nR2 a c 1e18\nR3 b d 1e18\n\
+         R4 c d 1\nR5 a 0 1e18\nR6 c 0 1e18\n.end\n",
+    )
+    .unwrap();
+    for (p, n, sign) in [("c", "d", 1.), ("d", "c", -1.)] {
+        let result = Engine::default()
+            .run_swept_transfer_function_with_abort(&deck, p, Some(n), false, &[1.], &NoAbort)
+            .unwrap();
+        let gain = sign / (2. + 5e18 / 3.);
+        assert!((result.sources[0].transfer[0] / gain - 1.).norm() < 1e-10);
+    }
+}
+
+#[test]
 fn swept_current_source_rejects_a_nonfinite_unit_response() {
     let netlist = Netlist::parse("overflow\nI1 0 out 0 M=1e308\nR1 out 0 1k\n.end\n").unwrap();
     let error = Engine::default()

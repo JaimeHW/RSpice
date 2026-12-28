@@ -366,21 +366,44 @@ pub(super) fn cancellation(a: Complex64, b: Complex64) -> bool {
 
 impl DirectTransfer {
     pub(super) fn begin_point(&mut self) {
-        self.projection.path = None;
+        self.projection = OutputProjection::default();
         self.repeated.clear();
+    }
+
+    /// Reuse a unit transfer in either orientation. Noise can have many
+    /// exactly quiet source pairs, so this lookup never launches a solve.
+    pub(super) fn recovered(
+        &self,
+        matrix: &ComplexMatrix,
+        circuit: &CircuitData,
+        adjoint: &[Complex64],
+        [p, n]: [usize; 2],
+        drive: Value,
+    ) -> Option<Complex64> {
+        let key = drive.to_bits();
+        if let Some(&value) = self.repeated.get(&([p, n], key)) {
+            return Some(value);
+        }
+        if let Some(&value) = self.repeated.get(&([n, p], key)) {
+            return Some(-value);
+        }
+        if !self.projection.branch_selector {
+            return None;
+        }
+        let response = adjoint_branch_drop(matrix, circuit, [p, n], adjoint)? * drive;
+        response.is_finite().then_some(response)
     }
 
     pub(super) fn solve(
         &mut self,
         matrix: &mut ComplexMatrix,
         circuit: &CircuitData,
-        input: [usize; 2],
+        adjoint: &[Complex64],
+        (input, drive): ([usize; 2], Value),
         output: [usize; 2],
-        drive: Value,
         admit: impl FnOnce() -> Result<(), SimulationError>,
     ) -> Result<Complex64, SimulationError> {
-        let key = (input, drive.to_bits());
-        if let Some(&value) = self.repeated.get(&key) {
+        if let Some(value) = self.recovered(matrix, circuit, adjoint, input, drive) {
             return Ok(value);
         }
         admit()?;
@@ -396,7 +419,7 @@ impl DirectTransfer {
             .read(matrix, circuit, output, &self.solution, &self.rhs);
         self.rhs[p].re = 0.;
         self.rhs[n].re = 0.;
-        self.repeated.insert(key, response);
+        self.repeated.insert((input, drive.to_bits()), response);
         Ok(response)
     }
 }
@@ -406,9 +429,68 @@ impl DirectTransfer {
 #[derive(Default)]
 pub(super) struct OutputProjection {
     path: Option<Vec<BranchVoltage>>,
+    branch_selector: bool,
 }
 
 impl OutputProjection {
+    /// For a weakly loaded differential port, driving one ampere into
+    /// the adjoint can send nearly all of it down the measured branch.
+    /// The remainder is then lost in KCL. For a path of branch rows s,
+    /// cᵀ x = sum(Z I) + sᵀ rhs. Solve Aᵀ y = sum(Z e_I) and restore s.
+    pub(super) fn solve_adjoint(
+        &mut self,
+        matrix: &mut ComplexMatrix,
+        circuit: &CircuitData,
+        output: [usize; 2],
+        selector: &mut [Complex64],
+        adjoint: &mut Vec<Complex64>,
+        retry: impl FnOnce() -> Result<(), SimulationError>,
+    ) -> Result<(), SimulationError> {
+        if let [Some(p), Some(n)] = output.map(|i| i.checked_sub(1))
+            && p != n
+            && let Some((first, g)) = terminal_branch(matrix, circuit, p)
+            && let Some((last, h)) = terminal_branch(matrix, circuit, n)
+        {
+            let path = self
+                .path
+                .get_or_insert_with(|| impedance_path(circuit, matrix, output));
+            let z: Value = path.iter().map(|step| step.impedance.norm()).sum();
+            if path.last().is_some_and(|step| step.row == first)
+                && path.first().is_some_and(|step| step.row == last)
+                && (g + h) * z < 1e-7
+            {
+                selector[p].re = 0.;
+                selector[n].re = 0.;
+                for step in path.iter() {
+                    selector[step.row] = step.impedance;
+                }
+                let solved = matrix.solve_transpose_into(selector, adjoint);
+                for step in path.iter() {
+                    selector[step.row] = Complex64::default();
+                }
+                selector[p].re = 1.;
+                selector[n].re = -1.;
+                // A dependent path can defeat the local impedance estimate.
+                // Protect a small transfer at the measured branch itself.
+                if solved.is_ok()
+                    && !path
+                        .iter()
+                        .any(|step| cancellation(adjoint[step.row], Complex64::new(-step.sign, 0.)))
+                {
+                    for step in path.iter() {
+                        adjoint[step.row].re += step.sign;
+                    }
+                    self.branch_selector = true;
+                    return Ok(());
+                }
+                retry()?;
+            }
+        }
+        matrix
+            .solve_transpose_into(selector, adjoint)
+            .map_err(SimulationError::Solver)
+    }
+
     pub(super) fn read(
         &mut self,
         matrix: &ComplexMatrix,
@@ -455,6 +537,78 @@ struct BranchVoltage {
     row: usize,
     impedance: Complex64,
     sign: Value,
+}
+
+/// A unique incident branch and the total absolute nodal coefficients
+/// loading the terminal. Reject other branch controls at this endpoint.
+fn terminal_branch(
+    matrix: &ComplexMatrix,
+    circuit: &CircuitData,
+    node: usize,
+) -> Option<(usize, Value)> {
+    let mut branch = None;
+    let mut loading = 0.;
+    let nodes = circuit.num_nodes();
+    for (column, value) in matrix.row_entries(node).ok()? {
+        if value == Complex64::default() {
+            continue;
+        }
+        if column < nodes {
+            loading += value.norm();
+        } else if column < nodes + circuit.num_branches()
+            && value.im == 0.
+            && value.re.abs() == 1.
+            && branch.is_none()
+        {
+            branch = Some(column);
+        } else {
+            return None;
+        }
+    }
+    Some((branch?, loading))
+}
+
+/// For a voltage observation the original transpose RHS is zero in
+/// every branch row. A column with opposite terminal coefficients gives
+/// their adjoint difference directly, including any F/H control terms.
+fn adjoint_branch_drop(
+    matrix: &ComplexMatrix,
+    circuit: &CircuitData,
+    [p, n]: [usize; 2],
+    adjoint: &[Complex64],
+) -> Option<Complex64> {
+    let nodes = circuit.num_nodes();
+    let a = matrix.row_entries(p).ok()?;
+    let b = matrix.row_entries(n).ok()?;
+    for (row, value) in if a.len() <= b.len() { a } else { b } {
+        if value.im != 0.
+            || value.re == 0.
+            || !(nodes..nodes + circuit.num_branches()).contains(&row)
+        {
+            continue;
+        }
+        let mut plus = Complex64::default();
+        let mut minus = Complex64::default();
+        let mut sum = Complex64::default();
+        let mut rest = Complex64::default();
+        let mut scale = 0.;
+        for (i, coefficient) in matrix.column_entries(row).ok()? {
+            if i == p {
+                plus = coefficient;
+            } else if i == n {
+                minus = coefficient;
+            } else {
+                let term = coefficient * adjoint[i];
+                scale += term.re.abs().max(term.im.abs());
+                crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
+                crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
+            }
+        }
+        if plus == -minus && scale < plus.re.abs() * adjoint[p].re.abs().max(adjoint[p].im.abs()) {
+            return Some(-(sum + rest) / plus.re);
+        }
+    }
+    None
 }
 
 /// Read a branch equation of the form V(a) − V(b) = Z I + drive.
@@ -642,15 +796,26 @@ impl Engine {
                 final_step,
                 abort,
             )?;
+            direct.begin_point();
             if size > 0 {
-                workspace
-                    .solve_transpose_into(&selector, &mut adjoint)
-                    .map_err(SimulationError::Solver)?;
+                direct.projection.solve_adjoint(
+                    &mut workspace,
+                    circuit,
+                    [selector_positive, selector_negative],
+                    &mut selector,
+                    &mut adjoint,
+                    || {
+                        if abort.is_aborted() {
+                            Err(SimulationError::Aborted)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )?;
             }
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            direct.begin_point();
             sources
                 .iter()
                 .map(|source| {
@@ -661,9 +826,9 @@ impl Engine {
                         direct.solve(
                             &mut workspace,
                             circuit,
-                            input,
+                            &adjoint,
+                            (input, scale),
                             [selector_positive, selector_negative],
-                            scale,
                             || Ok(()),
                         )
                     })
