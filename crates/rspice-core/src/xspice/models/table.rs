@@ -1933,7 +1933,7 @@ fn table3d_eval_signature(
 
 fn scale_table2d_eval(raw: TableEval2D, offset: Value, gain: Value) -> TableEval2D {
     TableEval2D {
-        value: offset + gain * raw.value,
+        value: gain.mul_add(raw.value, offset),
         dx: gain * raw.dx,
         dy: gain * raw.dy,
     }
@@ -2020,7 +2020,7 @@ fn scaled_table2d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval2D> {
 
 fn scale_table3d_eval(raw: TableEval3D, offset: Value, gain: Value) -> TableEval3D {
     TableEval3D {
-        value: offset + gain * raw.value,
+        value: gain.mul_add(raw.value, offset),
         dx: gain * raw.dx,
         dy: gain * raw.dy,
         dz: gain * raw.dz,
@@ -3095,6 +3095,28 @@ mod tests {
         assert_ne!(changed_gain, sentinel);
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn table_scaling_rounds_after_applying_the_offset() {
+        let x = 1.0_f64.next_up();
+        let eps = Value::EPSILON;
+        let raw = TableEval2D {
+            value: x,
+            dx: 0.0,
+            dy: 0.0,
+        };
+        assert_eq!(
+            scale_table2d_eval(raw, -(1.0 + 2.0 * eps), x).value,
+            eps * eps
+        );
+        let raw = TableEval3D {
+            value: 1e308,
+            dx: 0.0,
+            dy: 0.0,
+            dz: 0.0,
+        };
+        assert_eq!(scale_table3d_eval(raw, -1e308, 2.0).value, 1e308);
     }
 
     #[test]

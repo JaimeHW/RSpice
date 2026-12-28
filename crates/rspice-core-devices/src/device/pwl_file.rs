@@ -432,28 +432,35 @@ impl PwlWaveform {
         self.raw_component::<DERIVATIVE>((time - self.time_offset) / self.time_scale)
     }
 
+    fn scale_value(&self, value: Value) -> Value {
+        if self.value_offset == 0.0 {
+            value * self.value_scale
+        } else {
+            value.mul_add(self.value_scale, self.value_offset)
+        }
+    }
+
     fn raw_component<const DERIVATIVE: bool>(&self, t: Value) -> Value {
-        let scaled_start = self.values[0] * self.value_scale + self.value_offset;
-        let scaled_end = self.values.last().copied().unwrap_or(self.values[0]) * self.value_scale
-            + self.value_offset;
+        let scaled_start = || self.scale_value(self.values[0]);
+        let scaled_end = || self.scale_value(self.values[self.values.len() - 1]);
         if !t.is_finite() {
             return if DERIVATIVE {
                 0.0
             } else if t.is_sign_positive() {
-                scaled_end
+                scaled_end()
             } else {
-                scaled_start
+                scaled_start()
             };
         }
 
         // Handle edge cases
         if t < self.times[0] || (t == self.times[0] && (!DERIVATIVE || self.time_scale < 0.0)) {
-            return if DERIVATIVE { 0.0 } else { scaled_start };
+            return if DERIVATIVE { 0.0 } else { scaled_start() };
         }
         if t > *self.times.last().unwrap()
             || (t == *self.times.last().unwrap() && (!DERIVATIVE || self.time_scale > 0.0))
         {
-            return if DERIVATIVE { 0.0 } else { scaled_end };
+            return if DERIVATIVE { 0.0 } else { scaled_end() };
         }
 
         // Binary search for the interval
@@ -474,28 +481,21 @@ impl PwlWaveform {
     /// Evaluate an authored raw-clock knot without a lossy forward/inverse
     /// time-scaling round trip at an event boundary.
     fn scaled_raw_value(&self, t: Value) -> Value {
-        match self.times.binary_search_by(|probe| probe.total_cmp(&t)) {
-            Ok(idx) => {
-                // Exact match
-                self.values[idx] * self.value_scale + self.value_offset
-            }
+        let value = match self.times.binary_search_by(|probe| probe.total_cmp(&t)) {
+            Ok(idx) => self.values[idx],
+            Err(0) => self.values[0],
+            Err(idx) if idx == self.times.len() => self.values[idx - 1],
             Err(idx) => {
-                if idx == 0 {
-                    return self.values[0] * self.value_scale + self.value_offset;
-                }
-                if idx == self.times.len() {
-                    return self.values[idx - 1] * self.value_scale + self.value_offset;
-                }
                 // Interpolate between idx-1 and idx
                 let t0 = self.times[idx - 1];
                 let t1 = self.times[idx];
                 let v0 = self.values[idx - 1];
                 let v1 = self.values[idx];
 
-                let v = crate::numerics::interpolate_segment((t0, v0), (t1, v1), t);
-                v * self.value_scale + self.value_offset
+                crate::numerics::interpolate_segment((t0, v0), (t1, v1), t)
             }
-        }
+        };
+        self.scale_value(value)
     }
 
     /// Get number of data points
@@ -571,12 +571,10 @@ impl PwlWaveform {
     /// need the unrounded intervals and their actual knot values.
     #[doc(hidden)]
     pub fn unshifted_points(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
-        self.times.iter().zip(&self.values).map(|(&time, &value)| {
-            (
-                time * self.time_scale,
-                value * self.value_scale + self.value_offset,
-            )
-        })
+        self.times
+            .iter()
+            .zip(&self.values)
+            .map(|(&time, &value)| (time * self.time_scale, self.scale_value(value)))
     }
 
     #[doc(hidden)]
@@ -922,6 +920,24 @@ pub fn registered_table(path: &str) -> Option<RegisteredTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pwl_amplitudes_keep_offsets_that_cancel_the_scaled_value() {
+        let x = 1.0_f64.next_up();
+        let eps = Value::EPSILON;
+        for (raw, scale, offset, expected) in [
+            (x, x, -(1.0 + 2.0 * eps), eps * eps),
+            (1e308, 2.0, -1e308, 1e308),
+        ] {
+            let wave = PwlWaveform::new(vec![(0.0, raw), (1.0, raw)])
+                .unwrap()
+                .with_scaling(1.0, scale, 0.0, offset);
+            for time in [-1.0, 0.0, 0.5, 1.0, 2.0] {
+                assert_eq!(wave.value_at(time), expected);
+            }
+            assert!(wave.unshifted_points().all(|(_, v)| v == expected));
+        }
+    }
 
     #[test]
     fn pwl_file_segment_values_and_slopes_survive_extreme_scaling() {

@@ -814,7 +814,7 @@ fn transform_rows<P: RowParams + ?Sized>(
             let index = row_column - 1;
             let scale = amplscale.get(index).copied().unwrap_or(1.0);
             let offset = amploffset.get(index).copied().unwrap_or(0.0);
-            raw.value * scale + offset
+            raw.value.mul_add(scale, offset)
         };
 
         if row_column == 0 {
@@ -1369,6 +1369,18 @@ mod tests {
             .expect_err("nonfinite timerelative must fail during breakpoint generation");
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn filesource_scales_each_amplitude_before_rounding_against_its_offset() {
+        let file = "amplitudes";
+        let fields = parse_filesource_contents(file, 2, "0 1e308 1.0000000000000002\n").unwrap();
+        let mut ctx = filesource_context(file);
+        let eps = Value::EPSILON;
+        ctx.set_real_vector_param("amplscale", vec![2.0, 1.0 + eps]);
+        ctx.set_real_vector_param("amploffset", vec![-1e308, -(1.0 + 2.0 * eps)]);
+        let rows = transform_rows(&ctx, &fields, 2).unwrap();
+        assert_eq!(rows.row_values(0), &[1e308, eps * eps]);
     }
 
     #[test]
