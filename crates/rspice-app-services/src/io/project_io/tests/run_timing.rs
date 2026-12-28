@@ -69,15 +69,15 @@ fn restored_interrupted_run_timing_does_not_count_time_since_the_old_timestamp()
 }
 
 #[test]
-fn negative_run_timing_is_rejected_before_project_publication() {
+fn a_run_of_negative_duration_is_left_out_of_the_history() {
     let mut libraries = LibraryManager::with_primitives();
     let workspace = ProjectWorkspace::new_bootstrapped(&mut libraries);
     let mut project =
         ProjectSnapshot::new_with_simulation_results(workspace, libraries, timed_results());
     serialize_project_file(&project).unwrap();
     project.file.simulation_results.runs[0].elapsed_time = -0.125;
-    assert!(
-        serialize_project_file(&project).is_err(),
-        "a negative run duration cannot be published as valid evidence"
-    );
+    let json = serialize_project_file(&project).expect("the project saves all the same");
+    let opened = load_project_text(&json, None).expect("the project opens");
+    let runs = &opened.file.simulation_results.runs;
+    assert_eq!((runs.len(), runs.left_out.len()), (0, 1));
 }

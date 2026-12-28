@@ -348,8 +348,21 @@ fn every_truncation_of_a_multi_point_run_is_a_valid_prefix() {
     }
 }
 
+/// Why `project`, saved and opened again, leaves its one run out of the
+/// history. The save goes ahead, so that the file still holds the run.
+fn why_left_out(project: &ProjectSnapshot) -> String {
+    let json = serialize_project_file(project).expect("the project saves");
+    let opened = load_project_text(&json, None).expect("the project opens");
+    let runs = &opened.file.simulation_results.runs;
+    assert_eq!((runs.len(), runs.left_out.len()), (0, 1));
+    opened
+        .file
+        .simulation_results_warning
+        .expect("the run left out is named")
+}
+
 #[test]
-fn a_receipt_naming_a_never_authored_instance_is_still_refused() {
+fn a_run_whose_receipt_names_a_never_authored_instance_is_left_out() {
     let mut project = project_with_execution_context();
     let (_, source_revision, plan_id) = authored_ac(&project);
     let forged = AnalysisInstanceId::new();
@@ -361,19 +374,17 @@ fn a_receipt_naming_a_never_authored_instance_is_still_refused() {
         1,
     );
 
-    let error = serialize_project_file(&project)
-        .expect_err("an instance the plan never authored is refused")
-        .to_string();
+    let warning = why_left_out(&project);
     assert!(
-        error.contains(&format!(
-            "runs[0].prepared_receipt.tasks[0].source_instance_id {forged} is absent from the persisted plan and its tombstones"
+        warning.contains(&format!(
+            "prepared_receipt.tasks[0].source_instance_id {forged} is absent from the persisted plan and its tombstones"
         )),
-        "{error}"
+        "{warning}"
     );
 }
 
 #[test]
-fn a_derived_task_whose_producer_was_never_authored_is_refused() {
+fn a_run_with_a_derived_task_whose_producer_was_never_authored_is_left_out() {
     let mut project = project_with_execution_context();
     let (_, source_revision, plan_id) = authored_ac(&project);
     let stranger = AnalysisInstanceId::new();
@@ -387,14 +398,12 @@ fn a_derived_task_whose_producer_was_never_authored_is_refused() {
         1,
     );
 
-    let error = serialize_project_file(&project)
-        .expect_err("a derivation from an unauthored producer is refused")
-        .to_string();
+    let warning = why_left_out(&project);
     assert!(
-        error.contains(&format!(
-            "runs[0].prepared_receipt.tasks[0].source_instance_id {stranger} is absent from the persisted plan and its tombstones"
+        warning.contains(&format!(
+            "prepared_receipt.tasks[0].source_instance_id {stranger} is absent from the persisted plan and its tombstones"
         )),
-        "{error}"
+        "{warning}"
     );
 }
 

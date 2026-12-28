@@ -98,16 +98,11 @@ fn sampled_pnoise_studio_results_round_trip_and_reject_changed_geometry() {
             "{path}"
         );
     }
+    // A run is judged by today's rules, whatever version wrote it.
     let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
     old["simulation_results"]["schema_version"] = serde_json::json!(39);
-    assert!(
-        load_project_text(&old.to_string(), None)
-            .unwrap()
-            .file
-            .simulation_results
-            .runs
-            .is_empty()
-    );
+    let old = load_project_text(&old.to_string(), None).unwrap();
+    assert_eq!(old.file.simulation_results.runs.len(), 1);
 }
 
 #[test]

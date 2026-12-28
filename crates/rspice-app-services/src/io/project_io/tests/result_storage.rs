@@ -218,7 +218,7 @@ fn a_saved_file_refuses_samples_held_in_memory_and_other_writers_keep_them() {
 
 /// A snapshot for a reader in another memory, as a browser's hardcopy worker is, carries each
 /// stored window's rows beside the window it names: it restores without the segment, with every
-/// sample and the run's digest as they were. A saved file that carries rows is refused.
+/// sample and the run's digest as they were. A run of a saved file that carries rows is left out.
 #[test]
 fn a_snapshot_for_another_memory_carries_the_rows_of_its_stored_windows() {
     use rspice_formats::project_results::{ProjectSimulationResults, carrying_rows};
@@ -253,12 +253,11 @@ fn a_snapshot_for_another_memory_carries_the_rows_of_its_stored_windows() {
         }
     }
 
-    let refused = serde_json::from_str::<ProjectSimulationResults>(&carried)
-        .expect_err("a saved file carries no rows");
-    assert!(
-        refused.to_string().contains("carries none of their rows"),
-        "{refused}"
-    );
+    let saved = serde_json::from_str::<ProjectSimulationResults>(&carried)
+        .expect("the other runs of the file would be read");
+    assert!(saved.runs.is_empty());
+    let reason = &saved.runs.left_out[0].reason;
+    assert!(reason.contains("carries none of their rows"), "{reason}");
 }
 
 /// Each sample of each waveform of `run`'s first analysis, bit for bit.

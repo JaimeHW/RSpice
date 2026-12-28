@@ -1279,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn app_state_session_omits_invalid_result_history() {
+    fn a_run_a_session_cannot_hold_does_not_keep_the_session_from_being_stored() {
         let mut state = AppState::default();
         let waveform = rspice_app_state::state::RetainedTrace::new(
             "V(out)",
@@ -1304,8 +1304,9 @@ mod tests {
         let json = serde_json::to_string(&state).expect("session serializes");
         let restored: AppState = serde_json::from_str(&json).expect("session deserializes");
 
-        assert!(!json.contains("simulation_results"));
-        assert_eq!(restored.model.simulation.retained.run_count(), 0);
+        let retained = &restored.model.simulation.retained;
+        assert_eq!(retained.run_count(), 0);
+        assert_eq!(retained.next_run_id, 3, "its number is not given again");
     }
 
     #[test]
@@ -1335,7 +1336,7 @@ mod tests {
     }
 
     #[test]
-    fn app_state_session_drops_invalid_result_history_on_load() {
+    fn a_run_a_session_of_another_version_wrote_is_judged_by_todays_rules() {
         let mut state = AppState::default();
         let mut run = rspice_app_state::state::SimulationRun::new(3);
         run.add_analysis(rspice_app_state::state::AnalysisResult::new(
@@ -1343,6 +1344,10 @@ mod tests {
             rspice_app_state::state::AnalysisType::Transient,
             "TRAN",
         ));
+        run.restore_provenance(
+            rspice_app_state::state::SimulationRunProvenance::LegacyUnattributed,
+        )
+        .expect("the run seals");
         state.model.simulation.retained.runs = vec![run].into();
         state.model.simulation.retained.next_run_id = 3;
         state.model.simulation.view.active_run_idx = Some(0);
@@ -1353,13 +1358,8 @@ mod tests {
 
         let restored: AppState = serde_json::from_str(&json).expect("session deserializes");
 
-        assert_eq!(restored.model.simulation.retained.run_count(), 0);
-        assert!(restored.model.simulation.view.waveforms.is_empty());
-        assert!(restored.model.log_buffer.entries().any(|entry| {
-            entry
-                .message
-                .contains("Simulation results were not restored")
-        }));
+        let retained = &restored.model.simulation.retained;
+        assert_eq!((retained.run_count(), retained.left_out_runs.len()), (1, 0));
     }
 
     #[test]
