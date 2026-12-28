@@ -9,7 +9,7 @@
 //! selection; over a project result document it is the document's, projected
 //! in before the frame and kept after it.
 use super::*;
-use crate::ui::plot::CursorPair;
+use crate::ui::plot::{CursorId, CursorPair};
 use rspice_results_ui::waves::lanes::{self, EventLaneLayout};
 use rspice_results_ui::waves::logic::{self, LaneProbe, LaneStackInput};
 use rspice_results_ui::waves::stack::EventLaneFrame;
@@ -99,6 +99,25 @@ pub(super) fn show_lanes(
     }
     if let Some(width) = response.resize_name {
         session.lane_name_width = Some(rspice_results_ui::waves::stack::clamp_name_width(width));
+    }
+    // Lane selection and cross-probing still happen when another instrument
+    // owns the pointer. An edge step moves a cursor, a click places a free one.
+    if let Some(time) = response.clicked_time
+        && session.cursor_placement_enabled()
+        && !session.trace_pick.is_armed()
+        && !session.marker_tool.is_armed()
+    {
+        if !owns_cursors {
+            session.clear_cursors();
+            session.cursor_strip = Some(model.analysis_index);
+        }
+        if let Some(placed) = session.cursors.place(time) {
+            if placed == CursorId::A {
+                session.cursor_a_anchor = None;
+            }
+            session.stepping_cursor = placed;
+            ui.ctx().request_repaint();
+        }
     }
     let requests = lanes::apply_response(&mut layout, &specs, response);
     store_layout(session, model.analysis_key, layout);

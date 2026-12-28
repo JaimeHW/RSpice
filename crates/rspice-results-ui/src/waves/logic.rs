@@ -179,6 +179,9 @@ pub struct LaneStackInput<'a> {
 pub struct LaneStackResponse {
     /// Select a row; `true` adds it to the selection instead.
     pub select: Option<(usize, bool)>,
+    /// Primary click on the time axis, including empty space between edges.
+    /// The host applies its active tool and the same A/B rule as a value pane.
+    pub clicked_time: Option<f64>,
     /// Move the stepping cursor (B once placed, A before) to this exact
     /// event instant: the selected lane's previous or next edge (Left and
     /// Right while the lanes have focus).
@@ -631,6 +634,14 @@ pub fn show_spaced_lanes(
             if !extend {
                 output.probe = lane_signal(&input.rows[index], member)
                     .map(|signal| LaneProbe::SelectNet { signal });
+                if lane_clip.contains(pointer)
+                    && map.right > map.left
+                    && map.t1 > map.t0
+                    && !(input.source_probes && response.double_clicked())
+                {
+                    let time = map.t(pointer.x);
+                    output.clicked_time = time.is_finite().then_some(time);
+                }
             }
         }
         // Focus is what routes Left and Right here; a pointer press takes it
