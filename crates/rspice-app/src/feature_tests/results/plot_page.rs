@@ -208,6 +208,11 @@ fn the_page_shows_the_runs_lead_analysis() {
         "one analysis is plotted: {:?}",
         on_page(&user)
     );
+    assert!(
+        texts(&user).iter().any(|(text, _)| text == "Run 1"),
+        "the page names the run it plots: {:?}",
+        texts(&user)
+    );
 }
 
 /// The band's select names both analyses as the data browser does, and

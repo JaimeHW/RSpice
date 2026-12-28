@@ -78,8 +78,8 @@ pub fn show_plot_page(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
-/// The Plot page's band: the result's state when it is not complete, the
-/// analysis when the run has more than one with something plotted, the
+/// The Plot page's band: the run it plots, the result's state when it is
+/// not complete, the analysis when the run has more than one with something plotted, the
 /// sheet when the analysis has more than one to plot on, the cursor tools,
 /// box zoom and pan, + Trace and log X, and at its right end what the
 /// cursors read, Zoom in, Zoom out and Fit, and Open in Results, as the
@@ -122,6 +122,10 @@ fn band(
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    if let Some(run) = state.model.simulation.active_run() {
+                        run_name(ui, run);
+                        instrument::separator(ui);
+                    }
                     if operational_state::show_status_mark(ui, state) {
                         instrument::separator(ui);
                     }
@@ -201,6 +205,22 @@ fn move_plot(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 
 /// The gap between two items of the Plot page's band.
 const PLOT_BAND_GAP: f32 = 6.0;
+
+/// The most of the band a run's name takes before it is cut short.
+const PLOT_BAND_RUN_WIDTH: f32 = 140.0;
+
+/// The name of the run the page plots, so that no curve stands without it.
+/// Under the pointer it is whole, with the time the run started.
+fn run_name(ui: &mut Ui, run: &SimulationRun) {
+    let font = crate::ui::theme::mono(
+        crate::ui::tokens::FS_0,
+        crate::ui::theme::FontWeight::Regular,
+    );
+    let name = rspice_ui_kit::panels::elide_text(ui, run.name(), &font, PLOT_BAND_RUN_WIDTH);
+    let color = Tokens::get(ui.ctx()).color.text_dim;
+    ui.label(egui::RichText::new(name).font(font).color(color))
+        .on_hover_text(&run.label);
+}
 
 /// The select that picks the analysis the page plots, each named as the data
 /// browser names it.
