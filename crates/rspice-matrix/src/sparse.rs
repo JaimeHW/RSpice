@@ -1037,7 +1037,7 @@ impl VoltageDrop {
         if [rhs[self.positive], -rhs[self.negative]]
             .into_iter()
             .any(|drive| {
-                drive != 0. && (drive - current).abs() < 32. * Value::EPSILON.sqrt() * drive.abs()
+                drive != 0. && (drive - current).abs() < Value::EPSILON.sqrt().sqrt() * drive.abs()
             })
         {
             return true;
@@ -4864,6 +4864,19 @@ impl StaticMatrix {
         self.holds_exact_sums &= self.tracks_remainders();
         let solved =
             self.solve_many_sparse_into(rhs, rhs_count, solution, operation, factorization);
+        // Some factorizations fail before their columns can be
+        // checked for small differential signals. Recover all columns
+        // or propagate the original failure.
+        if matches!(
+            solved,
+            Err(SolverError::InaccurateSolution(_)
+                | SolverError::Overflow
+                | SolverError::SingularMatrix)
+        ) && n != 0
+            && self.retry_differential_columns(rhs, operation, solution)
+        {
+            return Ok(());
+        }
         if !self.extends_unsettled_solves() || !self.holds_exact_sums {
             return solved;
         }
@@ -5441,7 +5454,10 @@ impl StaticMatrix {
         {
             return false;
         }
-        let unresolved = |row| {
+        // Look for a differential current injection or a drive in a
+        // branch equation while examining the cached voltage drops.
+        let mut weak = false;
+        let driven = |row| {
             let eq = match operation {
                 RealSolveOp::Normal => {
                     VoltageDrop::normal(row, &self.residual_layout, &self.values)
@@ -5452,13 +5468,33 @@ impl StaticMatrix {
                     })
                 }
             };
-            eq.is_some_and(|eq| eq.unresolved(solution, rhs))
+            eq.is_some_and(|eq| {
+                weak |= eq.unresolved(solution, rhs);
+                // A voltage drive on a weakly returned branch supplies only
+                // a small current. Exclude ordinary loads before visiting
+                // all the nonzeros on their terminals.
+                ((rhs[eq.positive] != 0. && rhs[eq.positive] == -rhs[eq.negative])
+                    || (rhs[eq.row] != 0.
+                        && solution[eq.row].abs()
+                            <= 32. * Value::EPSILON.sqrt() * rhs[eq.row].abs()))
+                    && weak_terminal_return(
+                        (&self.csc, &self.residual_layout, &self.values),
+                        operation.into(),
+                        eq.positive,
+                        eq.negative,
+                    )
+            })
         };
-        let weak = if klu && operation == RealSolveOp::Normal {
-            self.klu_voltage_drops.iter().copied().any(unresolved)
+        let driven = if klu && operation == RealSolveOp::Normal {
+            self.klu_voltage_drops.iter().copied().any(driven)
         } else {
-            (0..rhs.len()).any(unresolved)
+            (0..rhs.len()).any(driven)
         };
+        if driven && let Some(new) = self.solve_real_differences(rhs, operation) {
+            solution.copy_from_slice(&new);
+            self.keep_differential_remainders();
+            return true;
+        }
         if !weak {
             return false;
         }
@@ -5605,7 +5641,21 @@ impl StaticMatrix {
     ) -> Result<(), SolverError> {
         let settled = match solved {
             Ok(()) => certified && self.unsettled_correction.is_empty(),
-            Err(SolverError::SingularMatrix | SolverError::InaccurateSolution(_)) => false,
+            Err(
+                SolverError::SingularMatrix
+                | SolverError::InaccurateSolution(_)
+                | SolverError::Overflow,
+            ) => {
+                if let Some(new) = self.solve_real_differences(rhs, operation) {
+                    *solution = new;
+                    self.keep_differential_remainders();
+                    return Ok(());
+                }
+                if matches!(solved, Err(SolverError::Overflow)) {
+                    return solved;
+                }
+                false
+            }
             Err(_) => return solved,
         };
         if settled || !self.extends_unsettled_solves() || !self.holds_exact_sums {
@@ -5620,6 +5670,72 @@ impl StaticMatrix {
         }
         self.unsettled_correction.clear();
         Ok(())
+    }
+
+    fn keep_differential_remainders(&mut self) {
+        // An incremental stamp or a transpose solve can follow a batch.
+        // A later pivot retry must not clear the return we just used.
+        self.unsettled_correction.clear();
+        if matches!(
+            self.remainders,
+            RemainderTracking::Off | RemainderTracking::Measured
+        ) {
+            self.remainders = RemainderTracking::Latched;
+        }
+    }
+
+    #[cold]
+    fn retry_differential_columns(
+        &mut self,
+        rhs: &[Value],
+        operation: RealSolveOp,
+        solution: &mut Vec<Value>,
+    ) -> bool {
+        let mut recovered = Vec::with_capacity(rhs.len());
+        for drive in rhs.chunks_exact(self.nrows) {
+            let Some(column) = self.solve_real_differences(drive, operation) else {
+                return false;
+            };
+            recovered.extend(column);
+        }
+        *solution = recovered;
+        self.keep_differential_remainders();
+        true
+    }
+
+    #[cold]
+    fn solve_real_differences(&self, rhs: &[Value], operation: RealSolveOp) -> Option<Vec<Value>> {
+        if self.solver_options.circuit_lu_robustness != CircuitLuRobustness::Enhanced
+            || rhs.len() != self.nrows
+            || self.nrows != self.ncols
+        {
+            return None;
+        }
+        self.check_stamping_error().ok()?;
+        // Even when the ordinary factors only measured stamp errors,
+        // a local return path can be entirely in those low parts.
+        let low = self.values_lo.as_slice();
+        let solution = solve_folded(
+            (&self.csc, &self.residual_layout, &self.values),
+            rhs,
+            operation.into(),
+            (low, &[]),
+        )?;
+        let candidate = solution.into_iter().map(|x| x.re).collect::<Vec<_>>();
+        let error = componentwise_backward_error_with_layout(
+            &self.csc,
+            &self.residual_layout,
+            &self.values,
+            &candidate,
+            rhs,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            operation,
+        )
+        .ok()?;
+        error.accepted().then_some(candidate)
     }
 
     /// Solve for each column of `rhs` in extended precision, on the stamps'
@@ -5644,15 +5760,21 @@ impl StaticMatrix {
             RealSolveOp::Normal => Side::Normal,
             RealSolveOp::Transpose => Side::Transpose,
         };
-        let factors = match &mut self.extended {
-            Some(factors) => factors,
-            none => none.insert(Box::new(ExtendedLu::new(
-                n,
-                self.csc.col_ptr(),
-                self.csc.row_idx(),
-            )?)),
-        };
         for (rhs, solution) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
+            if self.holds_exact_sums
+                && let Some(x) = self.solve_real_differences(rhs, operation)
+            {
+                solution.copy_from_slice(&x);
+                continue;
+            }
+            let factors = match &mut self.extended {
+                Some(factors) => factors,
+                none => none.insert(Box::new(ExtendedLu::new(
+                    n,
+                    self.csc.col_ptr(),
+                    self.csc.row_idx(),
+                )?)),
+            };
             factors.solve(sums, rhs, side, solution)?;
         }
         log::debug!(
@@ -7444,74 +7566,102 @@ impl RealEquivalentFactors {
     }
 }
 
+impl From<RealSolveOp> for ComplexSolveOp {
+    fn from(operation: RealSolveOp) -> Self {
+        match operation {
+            RealSolveOp::Normal => Self::Normal,
+            RealSolveOp::Transpose => Self::Transpose,
+        }
+    }
+}
+
+fn system_column<'a>(
+    csc: &'a SymbolicSparseColMat<usize>,
+    layout: &'a ResidualLayout,
+    operation: ComplexSolveOp,
+    j: usize,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let offsets = match operation {
+        ComplexSolveOp::Normal => csc.col_ptr(),
+        ComplexSolveOp::Transpose => &layout.row_ptr,
+    };
+    (offsets[j]..offsets[j + 1]).map(move |k| match operation {
+        ComplexSolveOp::Normal => (csc.row_idx()[k], k),
+        ComplexSolveOp::Transpose => (layout.col_idx[k], layout.csc_idx[k]),
+    })
+}
+
+fn weak_terminal_return<T: Copy + Into<Complex64>>(
+    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[T]),
+    operation: ComplexSolveOp,
+    a: usize,
+    b: usize,
+) -> bool {
+    let n = csc.ncols();
+    let entries = |j| system_column(csc, layout, operation, j);
+    // Test the response to moving both terminals together. A large
+    // impedance on a branch diagonal makes its incidence weak too.
+    let mut left = entries(a).peekable();
+    let mut right = entries(b).peekable();
+    while left.peek().is_some() || right.peek().is_some() {
+        let row = left
+            .peek()
+            .map_or(n, |x| x.0)
+            .min(right.peek().map_or(n, |x| x.0));
+        let at_row = |entry: &(usize, usize)| entry.0 == row;
+        let stamp = |(_, k): (usize, usize)| -> Complex64 { values[k].into() };
+        let x = left.next_if(at_row).map_or_else(Complex64::default, stamp);
+        let y = right.next_if(at_row).map_or_else(Complex64::default, stamp);
+        let sum = complex_abs1(x + y);
+        let threshold = 32. * Value::EPSILON.sqrt();
+        if sum > threshold * 1_f64.max(complex_abs1(x)).max(complex_abs1(y))
+            && !find_csc_offset(csc, row, row)
+                .is_some_and(|k| sum < threshold * complex_abs1(values[k].into()))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Recover a differential signal on a pair of nearly floating terminals.
 /// A parallel admittance can dwarf both returns. Even a certified solve
 /// then leaves the common voltage, and hence the return current, arbitrary.
 /// Change coordinates only where the two voltage columns nearly cancel,
 /// and check the result in the original equations before using it.
 #[cold]
-fn solve_in_differences(
-    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
-    rhs: &[Complex64],
+fn solve_folded<T: Copy + Into<Complex64>>(
+    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[T]),
+    rhs: &[T],
     operation: ComplexSolveOp,
     (real_lo, imag_lo): (&[Value], &[Value]),
 ) -> Option<Vec<Complex64>> {
     let n = rhs.len();
-    let entries = |j: usize| {
-        let offsets = match operation {
-            ComplexSolveOp::Normal => csc.col_ptr(),
-            ComplexSolveOp::Transpose => &layout.row_ptr,
-        };
-        (offsets[j]..offsets[j + 1]).map(move |k| match operation {
-            ComplexSolveOp::Normal => (csc.row_idx()[k], k),
-            ComplexSolveOp::Transpose => (layout.col_idx[k], layout.csc_idx[k]),
-        })
-    };
-    // Test the response to moving both terminals together. A large
-    // impedance on a branch diagonal makes its incidence weak too.
-    let weak_return = |a, b| {
-        let mut left = entries(a).peekable();
-        let mut right = entries(b).peekable();
-        while left.peek().is_some() || right.peek().is_some() {
-            let row = left
-                .peek()
-                .map_or(n, |x| x.0)
-                .min(right.peek().map_or(n, |x| x.0));
-            let at_row = |entry: &(usize, usize)| entry.0 == row;
-            let stamp = |(_, k)| values[k];
-            let x = left.next_if(at_row).map_or_else(Complex64::default, stamp);
-            let y = right.next_if(at_row).map_or_else(Complex64::default, stamp);
-            let sum = complex_abs1(x + y);
-            let threshold = 32. * Value::EPSILON.sqrt();
-            if sum > threshold * 1_f64.max(complex_abs1(x)).max(complex_abs1(y))
-                && !find_csc_offset(csc, row, row)
-                    .is_some_and(|k| sum < threshold * complex_abs1(values[k]))
-            {
-                return false;
-            }
-        }
-        true
-    };
+    let entries = |j| system_column(csc, layout, operation, j);
     // Each terminal participates at most once, even at a high fan-out
     // node. Branch currents have two opposite off-diagonal incidences.
     let mut pairs = Vec::new();
     let mut used = vec![false; n];
     for j in 0..n {
         let mut off_diagonal =
-            entries(j).filter(|&(i, k)| i != j && values[k] != Complex64::default());
+            entries(j).filter(|&(i, k)| i != j && values[k].into() != Complex64::default());
         if let (Some((a, p)), Some((b, q)), None) = (
             off_diagonal.next(),
             off_diagonal.next(),
             off_diagonal.next(),
-        ) && values[p].im == 0.
-            && values[p] == -values[q]
+        ) && values[p].into().im == 0.
+            && values[p].into() == -values[q].into()
             && !used[a]
             && !used[b]
-            && weak_return(a, b)
+            && weak_terminal_return((csc, layout, values), operation, a, b)
         {
             used[a] = true;
             used[b] = true;
-            pairs.push(if values[p].re > 0. { (a, b) } else { (b, a) });
+            pairs.push(if values[p].into().re > 0. {
+                (a, b)
+            } else {
+                (b, a)
+            });
         }
     }
     if pairs.is_empty() {
@@ -7519,12 +7669,12 @@ fn solve_in_differences(
     }
     // Solve for (Va - Vb, Vb). If the source delivers a differential
     // current, sum its two KCL rows to cancel the drive exactly as well.
-    let mut drive = rhs.to_vec();
+    let mut drive: Vec<Complex64> = rhs.iter().copied().map(Into::into).collect();
     let mut add_row = vec![None; n];
     let mut add_column = vec![None; n];
     for &(a, b) in &pairs {
         add_column[b] = Some(a);
-        if rhs[a] != Complex64::default() && rhs[a] == -rhs[b] {
+        if drive[a] != Complex64::default() && drive[a] == -drive[b] {
             drive[b] = Complex64::default();
             add_row[a] = Some(b);
         }
@@ -7548,8 +7698,9 @@ fn solve_in_differences(
             let mut re = LongSum::default();
             let mut im = LongSum::default();
             for &(_, k) in group {
-                re.add(values[k].re);
-                im.add(values[k].im);
+                let value = values[k].into();
+                re.add(value.re);
+                im.add(value.im);
                 if let Some(&term) = real_lo.get(k) {
                     re.add(term);
                 }
@@ -7573,21 +7724,50 @@ fn solve_in_differences(
     }
     let pattern = SymbolicSparseColMat::new_checked(n, n, col_ptr, None, rows);
     let mut candidate = vec![Complex64::default(); n];
-    let mut solver = ExtendedEquivalent::new(&pattern).ok()?;
-    solver.factors.resolve_small_currents = true;
-    solver
-        .solve(
-            &pattern,
-            &folded,
-            &drive,
-            &mut candidate,
-            ComplexSolveOp::Normal,
-        )
-        .ok()?;
+    // Real systems need only the original order, even when reached
+    // through the complex AC interface.
+    if folded.iter().all(|v| v.im == 0.) && drive.iter().all(|v| v.im == 0.) {
+        let mut solver = ExtendedLu::new(n, pattern.col_ptr(), pattern.row_idx()).ok()?;
+        solver.resolve_small_currents = true;
+        let mut out = vec![0.; n];
+        let real_rhs = drive.iter().map(|x| x.re).collect::<Vec<_>>();
+        let system = folded.iter().map(|x| x.re).collect::<Vec<_>>();
+        solver
+            .solve((&system, &[]), &real_rhs, Side::Normal, &mut out)
+            .ok()?;
+        if solver.is_open_to_rounding(Side::Normal) {
+            return None;
+        }
+        for (x, value) in candidate.iter_mut().zip(out) {
+            x.re = value;
+        }
+    } else {
+        let mut solver = ExtendedEquivalent::new(&pattern).ok()?;
+        solver.factors.resolve_small_currents = true;
+        solver
+            .solve(
+                &pattern,
+                &folded,
+                &drive,
+                &mut candidate,
+                ComplexSolveOp::Normal,
+            )
+            .ok()?;
+    }
     for (a, b) in pairs {
         let common = candidate[b];
         candidate[a] += common;
     }
+    Some(candidate)
+}
+
+fn solve_in_differences(
+    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
+    rhs: &[Complex64],
+    operation: ComplexSolveOp,
+    (real_lo, imag_lo): (&[Value], &[Value]),
+) -> Option<Vec<Complex64>> {
+    let candidate = solve_folded((csc, layout, values), rhs, operation, (real_lo, imag_lo))?;
     let error = complex_componentwise_backward_error(
         csc,
         values,
@@ -14156,9 +14336,11 @@ mod tests {
                 .iter()
                 .map(|&(i, j, _)| (i, j, 0.))
                 .collect::<Vec<_>>();
-            let pattern = StaticMatrix::from_triplets(size, size, &entries).unwrap();
+            let mut pattern = StaticMatrix::from_triplets(size, size, &entries).unwrap();
             let mut matrix = ComplexMatrix::from_real_structure(&pattern);
-            for (i, j, x) in stamps {
+            pattern.clear_values();
+            for &(i, j, x) in &stamps {
+                pattern.add(i, j, x.re);
                 matrix.add(i, j, x);
             }
 
@@ -14171,6 +14353,34 @@ mod tests {
             for (column, sign) in rhs.chunks_exact_mut(size).zip([1., -1.]) {
                 column[a].re = sign;
                 column[b].re = -sign;
+            }
+            if z.im == 0. {
+                let excitation = rhs.iter().map(|x| x.re).collect::<Vec<_>>();
+                let mut adjoint = vec![0.; 2 * size];
+                adjoint[output] = 1.;
+                adjoint[size + output] = -1.;
+                let mut batch = Vec::new();
+                for extend in [false, true] {
+                    if extend {
+                        pattern.extend_unsettled_solves();
+                        pattern.clear_values();
+                        for &(i, j, x) in &stamps {
+                            pattern.add(i, j, x.re);
+                        }
+                    }
+                    pattern.solve_many_into(&excitation, 2, &mut batch).unwrap();
+                    let single = pattern.solve(&excitation[..size]).unwrap();
+                    assert!((single[output] / transfer.re - 1.).abs() < 1e-10);
+                    for (col, sign) in batch.chunks_exact(size).zip([1., -1.]) {
+                        assert!((col[output] / transfer.re - sign).abs() < 1e-10);
+                    }
+                    pattern
+                        .solve_many_transpose_into(&adjoint, 2, &mut batch)
+                        .unwrap();
+                    for (col, sign) in batch.chunks_exact(size).zip([1., -1.]) {
+                        assert!((col[input] * r / transfer.re - sign).abs() < 1e-10);
+                    }
+                }
             }
             matrix.solve_many_into(&rhs, 2, &mut x).unwrap();
             for (column, sign) in x.chunks_exact(size).zip([1., -1.]) {
@@ -14190,6 +14400,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_floating_branch_without_a_return_stays_singular() {
+        let entries = [
+            (0, 2, 1.),
+            (2, 0, 1.),
+            (1, 2, -1.),
+            (2, 1, -1.),
+            (2, 2, -1.),
+            (0, 0, 1e-3),
+            (0, 1, -1e-3),
+            (1, 0, -1e-3),
+            (1, 1, 1e-3),
+        ];
+        let mut matrix = StaticMatrix::from_triplets(3, 3, &entries).unwrap();
+        let mut ac = ComplexMatrix::from_real_structure(&matrix);
+        matrix.extend_unsettled_solves();
+        matrix.clear_values();
+        for (i, j, x) in entries {
+            matrix.add(i, j, x);
+            ac.add(i, j, x.into());
+        }
+        let rhs = [1., -1., 0.];
+        let batch = [rhs, rhs].concat();
+        let mut x = Vec::new();
+        assert!(matrix.solve(&rhs).is_err());
+        assert!(matrix.solve_many_transpose_into(&batch, 2, &mut x).is_err());
+        assert!(ac.solve(&rhs.map(Complex64::from)).is_err());
     }
 
     #[test]
