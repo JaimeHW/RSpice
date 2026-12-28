@@ -4127,6 +4127,7 @@ impl XspiceInstance {
     /// Process digital events scheduled by this instance
     #[doc(hidden)]
     pub fn schedule_events(&mut self, event_queue: &mut XspiceEventScheduler, current_time: Value) {
+        let current_time = self.context.output_time_origin(current_time);
         let mut moved_keys = Vec::new();
         for PendingDigitalEvent {
             port_name,

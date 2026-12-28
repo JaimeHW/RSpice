@@ -369,6 +369,41 @@ fn a_stop_inside_a_dense_burst_keeps_later_edges_for_resume() {
     }
 }
 
+/// A resumed step can cross this 1 ns burst and end much later. At that
+/// clock, adding a signed delay cannot reconstruct each change's low bits.
+#[test]
+fn crossed_digital_and_real_changes_keep_their_exact_timestamp() {
+    let scratch = Scratch::new("crossed");
+    scratch.write(
+        "edges.vcd",
+        "$timescale 1fs $end\n$var wire 2 ! clk [1:0] $end\n$var real 64 % v $end\n\
+         $enddefinitions $end\n#0\nb00 !\nr1 %\n#3\nb10 !\nr2 %\n#6\nb00 !\nr3 %\n#9\nb10 !\nr4 %\n",
+    );
+    let netlist = scratch.deck(
+        "* Dense mixed stimulus\na1 [clk spare] [r] vs\n\
+         .model vs d_vcd (file=\"edges.vcd\" signals=\"clk v\" toffset=1e-9)\n.end\n",
+    );
+    let engine = Engine::default();
+    let (start, step) = (1e-9, 1e-3);
+    let (_, checkpoint) = engine
+        .run_tran_checkpointed_with_abort(&netlist, start, step, &rspice_core::NoAbort)
+        .unwrap();
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(
+            &netlist,
+            &checkpoint.into_checkpoint().unwrap(),
+            step,
+            step,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    let expected = [3, 6, 9].map(|tick| start + f64::from(tick) * 1e-15);
+    let digital = resumed.digital_trace_named("clk").unwrap();
+    let real = resumed.real_trace_named("r").unwrap();
+    assert!(digital.iter().skip(1).map(|p| p.time).eq(expected));
+    assert!(real.iter().skip(1).map(|p| p.time).eq(expected));
+}
+
 #[cfg(feature = "veriloga")]
 mod mixed {
     use super::*;

@@ -608,6 +608,7 @@ impl CodeModel for DigitalVcdSource {
 
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
         let now = ctx.time;
+        let origin = ctx.stimulus_time_origin();
         let digital = ctx.port_width(DIGITAL_PORT);
         let mut drives = Vec::new();
         let mut cursors = Vec::new();
@@ -637,9 +638,9 @@ impl CodeModel for DigitalVcdSource {
                                 && driven < index as i64
                                 && at(edge) > ctx.time_prev;
                             let delay = if at(edge) > now || crossed {
-                                delay_landing_on(now, at(edge)).unwrap_or(at(edge) - now)
+                                delay_landing_on(origin, at(edge)).unwrap_or(at(edge) - origin)
                             } else {
-                                0.0
+                                now - origin
                             };
                             drives.push(Drive {
                                 element,
@@ -655,7 +656,7 @@ impl CodeModel for DigitalVcdSource {
                             drives.push(Drive {
                                 element,
                                 value: i64::from(DigitalValue::unknown().event_code()),
-                                delay: 0.0,
+                                delay: now - origin,
                             });
                         }
                         cursors.push((2 * element, BEFORE_FIRST));
@@ -668,7 +669,7 @@ impl CodeModel for DigitalVcdSource {
                         // A change no delay reaches from here is not queued:
                         // its breakpoint brings the clock to it, and it is
                         // driven there as the change in force.
-                        if let Some(delay) = delay_landing_on(now, at) {
+                        if let Some(delay) = delay_landing_on(origin, at) {
                             drives.push(Drive {
                                 element,
                                 value: values[index],

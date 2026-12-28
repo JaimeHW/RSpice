@@ -679,6 +679,7 @@ pub(super) fn d_source_play_rows(
     let emitted_row = ctx.int_state(D_SOURCE_EMITTED_ROW);
     let scheduled_row = ctx.int_state(D_SOURCE_SCHEDULED_ROW);
     let (active_idx, next_idx) = d_source_row_indices(&rows.rows, ctx, emitted_row);
+    let origin = ctx.stimulus_time_origin();
 
     if let Some(idx) = active_idx {
         if emitted_row != idx as i64 {
@@ -687,11 +688,7 @@ pub(super) fn d_source_play_rows(
                 if edge as i64 != scheduled_row
                     || ctx.evaluation_phase() == EvaluationPhase::RollbackableProbe
                 {
-                    d_source_set_output(
-                        ctx,
-                        rows.row_values(edge),
-                        rows.rows[edge].time - ctx.time,
-                    );
+                    d_source_set_output(ctx, rows.row_values(edge), rows.rows[edge].time - origin);
                 }
             }
             d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, idx as i64);
@@ -705,7 +702,7 @@ pub(super) fn d_source_play_rows(
     if let Some(idx) = next_idx {
         if scheduled_row != idx as i64 {
             let row = &rows.rows[idx];
-            d_source_set_output(ctx, rows.row_values(idx), row.time - ctx.time);
+            d_source_set_output(ctx, rows.row_values(idx), row.time - origin);
             d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, idx as i64);
             scheduled = Some(idx);
         }
@@ -729,7 +726,8 @@ fn d_source_set_row_state(ctx: &mut CmContext, index: usize, value: i64) {
 
 fn d_source_set_unknown_output(ctx: &mut CmContext, width: usize) -> CmResult<()> {
     let value = DigitalValue::new(DigitalState::Unknown, DigitalStrength::Undetermined);
-    ctx.set_output_digital_vector_from_context_fn("out", width, 0.0, |_, _| value)
+    let delay = ctx.time - ctx.stimulus_time_origin();
+    ctx.set_output_digital_vector_from_context_fn("out", width, delay, |_, _| value)
 }
 
 fn d_source_input_file(ctx: &CmContext) -> &str {

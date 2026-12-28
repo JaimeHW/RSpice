@@ -252,7 +252,7 @@ pub(crate) struct PendingDigitalEvent {
     pub start_index: usize,
     /// One or more values emitted by the port.
     pub values: Vec<DigitalValue>,
-    /// Delay relative to the current evaluation time.
+    /// Delay from the output batch's time origin.
     pub delay: Value,
 }
 
@@ -265,7 +265,7 @@ pub(crate) struct PendingRealEvent {
     pub start_index: usize,
     /// One or more values emitted by the port.
     pub values: Vec<Value>,
-    /// Delay relative to the current evaluation time.
+    /// Delay from the output batch's time origin.
     pub delay: Value,
 }
 
@@ -674,6 +674,8 @@ pub struct CmContext {
     pending_events: Vec<PendingDigitalEvent>,
     /// Scheduled real-valued output events.
     pending_real_events: Vec<PendingRealEvent>,
+    /// The pending batch carries exact stimulus timestamps measured from zero.
+    absolute_stimulus_times: bool,
     /// Per-output inertial-delay state for digital code models.
     inertial_outputs: CopyOnWrite<HashMap<String, InertialOutputState>>,
     /// Absolute transient times requested by analog code models.
@@ -889,6 +891,7 @@ impl CmContext {
             resources: CopyOnWrite::default(),
             pending_events: Vec::new(),
             pending_real_events: Vec::new(),
+            absolute_stimulus_times: false,
             inertial_outputs: CopyOnWrite::default(),
             requested_breakpoints: Vec::new(),
             requested_landings: Vec::new(),
@@ -898,6 +901,24 @@ impl CmContext {
             rhs: Vec::new(),
             static_stamps: Vec::new(),
             static_rhs: Vec::new(),
+        }
+    }
+
+    /// Choose an origin for a file stimulus's entire output batch. The
+    /// uncoupled transient scheduler supplies a finite event stop and can
+    /// take absolute dates. Recovering an early edge by adding a negative
+    /// delay to a much later clock would otherwise lose low timestamp bits.
+    /// Coupled runs need the evaluation clock for lattice alignment.
+    pub(crate) fn stimulus_time_origin(&mut self) -> Value {
+        self.absolute_stimulus_times = self.event_stop.is_finite();
+        self.output_time_origin(self.time)
+    }
+
+    pub(crate) fn output_time_origin(&self, evaluation_time: Value) -> Value {
+        if self.absolute_stimulus_times {
+            0.0
+        } else {
+            evaluation_time
         }
     }
 
@@ -2815,6 +2836,7 @@ impl CmContext {
             resources,
             pending_events,
             pending_real_events,
+            absolute_stimulus_times,
             inertial_outputs,
             requested_breakpoints,
             requested_edge_completions,
@@ -2878,6 +2900,7 @@ impl CmContext {
         self.resources.clone_from(resources);
         self.pending_events.clone_from(pending_events);
         self.pending_real_events.clone_from(pending_real_events);
+        self.absolute_stimulus_times = *absolute_stimulus_times;
         self.inertial_outputs.clone_from(inertial_outputs);
         self.requested_breakpoints.clone_from(requested_breakpoints);
         self.requested_edge_completions
