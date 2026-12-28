@@ -106,8 +106,13 @@ use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_mo
 /// three HiSIM-HV versions, and remove 12 in EKV3. The Win64 release
 /// run split 2,932,219 conditionals and ran 1,706,625 programs with
 /// three fills. Both forms agreed with no select-only failures.
+///
+/// The postfix filter at 6ad3236bd5 skipped 129,498 comparisons on
+/// programs with shared values. Filtering the lifted instructions restores
+/// them. Checked scalar operations add 4,911 more comparisons. The same
+/// 1,942,750 programs now include 1,708,478 run at three operating points.
 const CENSUS_PROGRAMS: usize = 1_942_750;
-const CENSUS_EXECUTIONS: usize = 5_119_875;
+const CENSUS_EXECUTIONS: usize = 5_125_434;
 use crate::jit::expr::{NativeOp, NativeProgram};
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::jit::plan_program::PlanProgram;
@@ -124,10 +129,12 @@ use crate::native::x64::codegen::{
 /// Analog operator state, filter banks, delay buffers and noise all index
 /// runtime structures a bare context cannot stand up, so those programs are
 /// compiled and verified but not run.
-fn is_executable_here(program: &NativeProgram) -> bool {
-    program.ops().iter().all(|op| {
+fn is_executable_here(program: &Program) -> bool {
+    // Check the operations that will actually be emitted. SaveTop and
+    // Recall become SSA value references and need no runtime storage.
+    program.instructions().iter().all(|instruction| {
         matches!(
-            op,
+            instruction.op(),
             NativeOp::Const(_)
                 | NativeOp::LoadParam(_)
                 | NativeOp::LoadParamGiven(_)
@@ -137,6 +144,7 @@ fn is_executable_here(program: &NativeProgram) -> bool {
                 | NativeOp::LoadPriorCurrent(_)
                 | NativeOp::LoadInternalVoltage(_)
                 | NativeOp::LoadVariable(_)
+                | NativeOp::LoadFixedGuard(_)
                 | NativeOp::LoadVariableDyn { .. }
                 | NativeOp::LoadDiscreteVariableDyn { .. }
                 | NativeOp::LoadPackedVariableDyn { .. }
@@ -158,6 +166,10 @@ fn is_executable_here(program: &NativeProgram) -> bool {
                 | NativeOp::SumProductsDiv(_)
                 | NativeOp::TangentProduct(_)
                 | NativeOp::TangentCompare(_)
+                | NativeOp::CheckedValue
+                | NativeOp::CheckedTangent
+                | NativeOp::DiscreteValue
+                | NativeOp::CheckedArrayIndex { .. }
                 | NativeOp::AddConst(_)
                 | NativeOp::SubConst(_)
                 | NativeOp::MulConst(_)
@@ -424,7 +436,7 @@ fn compare_program(
     let branch = compile_value_function_artifact_from_ssa(&branch_ssa)
         .unwrap_or_else(|error| panic!("{name} program {index}: branch codegen: {error}"));
 
-    if !is_executable_here(program) {
+    if !is_executable_here(&select_ssa) {
         return;
     }
     tally.executed += 1;
@@ -493,8 +505,37 @@ fn scaled_derivatives_are_executable_in_the_branch_census() {
         vec![],
         vec![],
     );
-    assert!(is_executable_here(&program));
-    assert!(Program::lower(&program).is_ok());
+    assert!(is_executable_here(&Program::lower(&program).unwrap()));
+}
+
+#[test]
+fn branch_census_runs_shared_checked_values_but_requires_storage_for_history() {
+    use NativeOp::*;
+    let eligible = |ops, depth| {
+        let program = NativeProgram::from_ops_for_test(ops, depth, vec![], vec![]);
+        is_executable_here(&Program::lower(&program).unwrap())
+    };
+    assert!(eligible(
+        vec![
+            LoadFixedGuard(0),
+            SaveTop,
+            Const(1.),
+            Recall(1),
+            CheckedTangent,
+            Const(1.),
+            Const(0.),
+            CheckedArrayIndex { len: 2, lower: 0 },
+            DiscreteValue,
+            IfElse,
+            Const(2.),
+            CheckedValue,
+        ],
+        4
+    ));
+    assert!(!eligible(
+        vec![Const(1.), SaveTop, Recall(1), DdtState(0), Add],
+        2
+    ));
 }
 
 #[test]
