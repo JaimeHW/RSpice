@@ -697,12 +697,20 @@ impl CircuitData {
                 contacts[n] |= CURRENT_LOAD;
             }
         }
-        // A winding's initial current also flows before the first step.
+        // Before a winding builds up current, its series link can have
+        // an arbitrarily small drop even at full drive. A nonzero initial
+        // current also supplies the network before the first step.
         let coils = &self.inductors;
         for (i, &ic) in coils.ic.iter().enumerate() {
-            if ic.is_some_and(|v| v != 0.) && coils.node_pos[i] != coils.node_neg[i] {
-                contacts[coils.node_pos[i]] |= CURRENT_LOAD;
-                contacts[coils.node_neg[i]] |= CURRENT_LOAD;
+            let (p, n) = (coils.node_pos[i], coils.node_neg[i]);
+            if p != n {
+                let kind = if ic.is_some_and(|v| v != 0.) {
+                    CURRENT_LOAD
+                } else {
+                    PASSIVE_LOAD
+                };
+                contacts[p] |= kind;
+                contacts[n] |= kind;
             }
         }
         for source in &self.behavioral_sources.voltage_sources {

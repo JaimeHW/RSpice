@@ -232,6 +232,56 @@ fn passive_voltage_bounds_stop_at_their_own_supply() {
 }
 
 #[test]
+fn a_ramp_preserves_each_link_current_as_a_winding_starts_conducting() {
+    use rspice_core::engine::TransientStartupMode;
+    use rspice_core::numerics::integration::IntegrationMethod;
+    use rspice_core::{NoAbort, SimulationConfig};
+    use std::sync::Arc;
+
+    let step = 1e-9;
+    let engine = Engine::new(SimulationConfig {
+        integration_method: IntegrationMethod::BackwardEuler,
+        locked_time_grid: Some(Arc::new((0..=12).map(|n| f64::from(n) * step).collect())),
+        max_timestep: step,
+        ..SimulationConfig::default()
+    });
+    // The 1 H winding gains k/12 nA on step k. At 1 V the 10 nΩ
+    // drop is below one ulp, even with all the current in one link.
+    for (links, initial, probes) in [
+        ("R1 rail z 10n", " IC=0", &[("R1", 1.)][..]),
+        ("R1 z rail 1u", "", &[("R1", -1.)][..]),
+        (
+            "R1 rail z 10n\nR2 rail z 10n",
+            "",
+            &[("R1", 0.5), ("R2", 0.5)][..],
+        ),
+        ("G1 rail z rail z 100Meg", "", &[("G1", 1.)][..]),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "winding ramp\nV1 rail 0 PWL(0 0 12n 1)\n{links}\nL1 z 0 1{initial}\n.ic V(z)=0\n.end"
+        ))
+        .unwrap();
+        let trace = engine
+            .run_tran_with_startup_mode_and_abort(
+                &deck,
+                12. * step,
+                step,
+                TransientStartupMode::Uic,
+                &NoAbort,
+            )
+            .unwrap();
+        for &(name, fraction) in probes.iter().chain(&[("L1", 1.), ("V1", -1.)]) {
+            let current = trace.try_branch_current_waveform_named(name).unwrap();
+            let end = current.last().unwrap();
+            assert!(
+                (end - fraction * 6.5e-9).abs() < 1e-14,
+                "{links} {name} {end:e}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_small_ramp_preserves_displacement_current_above_abstol() {
     // 1 V/ms into 1.2 fF draws 1.2 pA. At 0.9 V the 250 micro-ohm
     // drop is 3e-16 V. Subtracting rounded nodal voltages loses 11%.
