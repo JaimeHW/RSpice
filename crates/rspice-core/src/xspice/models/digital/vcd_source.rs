@@ -151,9 +151,16 @@ impl<'a> Selection<'a> {
             exact.entry(request).or_default();
             bases.entry(split_range(request).0).or_default();
         }
+        // A single requested base rules out unrelated names without two
+        // hash lookups per declaration, even for literal bracketed names.
+        let sole_base = (bases.len() == 1).then(|| split_range(requests[0]).0);
         for (index, signal) in document.signals.iter().enumerate() {
             for variable in 0..signal.variables.len() {
                 let name = compact_name(signal, variable);
+                let base = split_range(&name).0;
+                if sole_base.is_some_and(|selected| selected != base) {
+                    continue;
+                }
                 let record = |found: &mut Matches| {
                     // All aliases of an identifier are visited together.
                     if found.last().is_none_or(|(seen, _)| *seen != index) {
@@ -163,7 +170,7 @@ impl<'a> Selection<'a> {
                 if let Some(found) = exact.get_mut(name.as_str()) {
                     record(found);
                 }
-                if let Some(found) = bases.get_mut(split_range(&name).0) {
+                if let Some(found) = bases.get_mut(base) {
                     record(found);
                 }
             }
