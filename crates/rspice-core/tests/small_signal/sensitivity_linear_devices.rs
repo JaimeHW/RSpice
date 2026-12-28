@@ -4,6 +4,16 @@ use rspice_core::resource::ResourceKind;
 use rspice_core::{ComplexValue, Engine, Netlist, NoAbort, SimulationConfig, SimulationError};
 
 fn run(body: &str, probe: &str, filters: &str, sweep: &str) -> SensitivityCardResult {
+    run_with_config(body, probe, filters, sweep, SimulationConfig::default())
+}
+
+fn run_with_config(
+    body: &str,
+    probe: &str,
+    filters: &str,
+    sweep: &str,
+    mut config: SimulationConfig,
+) -> SensitivityCardResult {
     let netlist = Netlist::parse(&format!("{body}.sens {probe} {filters}{sweep}\n.end\n")).unwrap();
     let card = netlist
         .analyses
@@ -15,7 +25,6 @@ fn run(body: &str, probe: &str, filters: &str, sweep: &str) -> SensitivityCardRe
             )
         })
         .unwrap();
-    let mut config = SimulationConfig::default();
     // Closed forms describe the authored circuit with no conditioning shunts.
     config.convergence_config.gmin_target = 0.0;
     config.convergence_config.junction_gmin_target = 0.0;
@@ -100,6 +109,39 @@ fn shunt_sensitivity_uses_the_resolved_drop_in_both_solves() {
         close(result.get("CR1#PAR").unwrap().absolute[0], dc * scale);
         close(result.get("R1_M").unwrap().absolute[0], dm * scale);
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn shunt_sensitivity_includes_only_the_physical_branch_controls() {
+    let body = "Controlled shunt\nV1 a 0 1 AC 1\nR1 a out 1m M=6 Cpar=0.15915494309189535\nR2 out 0 1e12\n\
+        F1 y 0 R1 2\nR3 y 0 1k\nH1 z 0 R1 2k\n";
+    // At 1 kHz the intrinsic current is Iload/(1+j), while the lead
+    // current equals Iload. V(y,z) = -4000 times the controlling current.
+    let sweep = " AC LIN 1 1k 1k";
+    let xyce = SimulationConfig {
+        spice_dialect: rspice_core::SpiceDialect::Xyce,
+        ..SimulationConfig::default()
+    };
+    let SensitivityCardResult::Ac(result) = run_with_config(body, "V(y,z)", "CR1#PAR", sweep, xyce)
+    else {
+        unreachable!()
+    };
+    close(result.output_values[0], ComplexValue::new(-2e-9, 2e-9));
+    close(
+        result.get("CR1#PAR").unwrap().absolute[0],
+        (std::f64::consts::TAU * 2e-9).into(),
+    );
+    // Native control sources observe the lead meter, leaving the
+    // physical branch column untouched.
+    let SensitivityCardResult::Ac(result) = run(body, "V(y,z)", "CR1#PAR", sweep) else {
+        unreachable!()
+    };
+    close(result.output_values[0], (-4e-9).into());
+    close(
+        result.get("CR1#PAR").unwrap().absolute[0],
+        (-std::f64::consts::TAU * 1e-24 / 3.).into(),
+    );
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

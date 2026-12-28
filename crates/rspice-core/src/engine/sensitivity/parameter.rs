@@ -308,6 +308,9 @@ pub(super) struct MeteredRows {
     ac_capacitors: HashMap<String, (usize, Value)>,
     nodes: HashMap<String, [Option<usize>; 2]>,
     ordered_resistors: bool,
+    // Nonlocal terms in resistor current columns, sorted by controlling row.
+    // Each entry is (control, equation, coefficient).
+    controls: Vec<(usize, usize, Value)>,
 }
 
 impl MeteredRows {
@@ -316,6 +319,37 @@ impl MeteredRows {
             ordered_resistors: circuit.resistor_branches.branch_indices.is_sorted(),
             ..Self::default()
         };
+        let links = &circuit.resistor_branches.branch_indices;
+        if !links.is_empty() {
+            let mut record = |control, equation, coefficient| {
+                if control != 0
+                    && equation != 0
+                    && (!rows.ordered_resistors || links.binary_search(&control).is_ok())
+                {
+                    rows.controls.push((
+                        circuit.get_branch_matrix_index(control) - 1,
+                        equation - 1,
+                        coefficient,
+                    ));
+                }
+            };
+            let f = &circuit.cccs;
+            for (i, &control) in f.ctrl_branch.iter().enumerate() {
+                record(control, f.node_pos[i], f.gains[i]);
+                record(control, f.node_neg[i], -f.gains[i]);
+            }
+            let h = &circuit.ccvs;
+            for (i, &control) in h.ctrl_branch.iter().enumerate() {
+                if h.branch_indices[i] != 0 {
+                    record(
+                        control,
+                        circuit.get_branch_matrix_index(h.branch_indices[i]),
+                        -h.transresistances[i],
+                    );
+                }
+            }
+            rows.controls.sort_unstable_by_key(|entry| entry.0);
+        }
         for (i, &row) in circuit.capacitors.ac_current_rows.iter().enumerate() {
             if let Some(row) = row {
                 rows.ac_capacitors
@@ -387,12 +421,7 @@ impl MeteredRows {
         let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance else {
             return None;
         };
-        // A current-controlled source may add terms to the transpose
-        // equation of this branch. Keep the general stamp in that case.
-        if !matches!(role, Role::ParallelCapacitance | Role::ParallelResistance)
-            || !circuit.cccs.ctrl_branch.is_empty()
-            || !circuit.ccvs.ctrl_branch.is_empty()
-        {
+        if !matches!(role, Role::ParallelCapacitance | Role::ParallelResistance) {
             return None;
         }
         let ElementParameterDirection::Passive { value, direction } = field else {
@@ -1105,11 +1134,19 @@ impl Engine {
                                 &solution,
                                 frequencies.map(|_| frequency),
                             ) {
-                                // The transpose equation gives w+ - w- = R wI + cI.
-                                // Keep the direct cI term when observing this very branch.
+                                // A^T w = c gives w+ - w- = R wI + cI - sum(A[k,I] w[k]).
+                                // Include both direct observations and F/H controls.
                                 derivative = derivative
                                     - weighted(forcing * r, adjoint[row])
                                     - weighted(forcing, observation[row]);
+                                let first = meters.controls.partition_point(|entry| entry.0 < row);
+                                for &(control, equation, coefficient) in &meters.controls[first..] {
+                                    if control != row {
+                                        break;
+                                    }
+                                    derivative = derivative
+                                        + weighted(forcing * coefficient, adjoint[equation]);
+                                }
                                 return Ok(());
                             }
                             add_element_direction(
