@@ -1469,7 +1469,7 @@ mod tests {
                  $var wire 2 ! bus [1:0] $end\n$comment {header} $end\n\
                  $upscope $end\n$enddefinitions $end\n#0\nb10 !\n"
             );
-            assert_eq!(parse(&text).unwrap().words, [word.clone()]);
+            assert_eq!(parse(&text).unwrap().words, std::slice::from_ref(&word));
         }
     }
 
