@@ -19,7 +19,74 @@ pub(super) struct LinearBatch {
 
 enum Direction<'a> {
     Parameter(&'a crate::netlist::ParameterDirectionCapture, &'a str),
-    Device(&'a Element, &'a AcSensitivityTarget),
+    Device(&'a Element, &'a str, ElementParameterDirection),
+}
+
+/// A literal resistor whose complete stamp is R * SCALE / M. Keep model,
+/// temperature, duplicate and deferred fields on the construction replay.
+#[derive(Default)]
+struct LiteralResistor {
+    scale: Option<Value>,
+    multiplier: Option<Value>,
+    ac: Option<Value>,
+}
+
+impl LiteralResistor {
+    fn fields(params: &[(String, Value)]) -> Option<Self> {
+        let mut fields = Self::default();
+        for (name, value) in params {
+            let slot = if name.eq_ignore_ascii_case("SCALE") && *value > 0. {
+                &mut fields.scale
+            } else if (name.eq_ignore_ascii_case("M") || name.eq_ignore_ascii_case("MULT"))
+                && *value != 0.
+            {
+                &mut fields.multiplier
+            } else if name.eq_ignore_ascii_case("AC") {
+                &mut fields.ac
+            } else {
+                return None;
+            };
+            if !value.is_finite() || slot.replace(*value).is_some() {
+                return None;
+            }
+        }
+        Some(fields)
+    }
+
+    fn direction(
+        self,
+        netlist: &Netlist,
+        value: Value,
+        ac: bool,
+        parameter: &str,
+    ) -> Option<ElementParameterDirection> {
+        let selected = self
+            .ac
+            .filter(|&r| ac && Engine::uses_resistor_ac_override(netlist, r));
+        let scale = self.scale.unwrap_or(1.);
+        let multiplier = self.multiplier.unwrap_or(1.);
+        let raw = selected.unwrap_or(value);
+        let resistance = raw * scale / multiplier;
+        if !resistance.is_finite() || (raw != 0. && resistance == 0.) {
+            return None;
+        }
+        let unit = Derivative::from(scale) / multiplier;
+        let direction = match parameter {
+            "R" if selected.is_none() => unit,
+            "AC" if selected.is_some() => unit,
+            // AC=0 can select a different field than any neighboring
+            // value. Leave this discontinuity to the refinement checks.
+            "AC" if ac => return None,
+            "AC" | "R" => Derivative::from(0.),
+            "SCALE" => Derivative::from(raw) / multiplier,
+            "M" | "MULT" => -Derivative::from(resistance) / multiplier,
+            _ => return None,
+        };
+        Some(ElementParameterDirection::Passive {
+            value: resistance,
+            direction,
+        })
+    }
 }
 
 fn weighted(forcing: ComplexDirection, weight: Complex64) -> ComplexDirection {
@@ -30,8 +97,8 @@ fn weighted(forcing: ComplexDirection, weight: Complex64) -> ComplexDirection {
 }
 
 fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
-    // A primitive-value target has unit direction at the stamp only on
-    // an unscaled card. Parameter replay captures the scale fields too.
+    // Capacitor and inductor primitive directions still require unit
+    // scaling. Parameter replay captures the scale fields too.
     let supported = |params: &[(String, Value)]| {
         params.is_empty() || (parameter && crate::netlist::PassiveScaleDirections::supports(params))
     };
@@ -43,10 +110,17 @@ fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
             instance_params,
             deferred_params,
         } => {
-            (value_expr.is_some() || (value.is_finite() && *value > 0.0))
-                && model.is_none()
-                && supported(instance_params)
+            model.is_none()
                 && deferred_params.is_empty()
+                && if parameter {
+                    (value_expr.is_some() || (value.is_finite() && *value > 0.))
+                        && supported(instance_params)
+                } else {
+                    value_expr.is_none()
+                        && value.is_finite()
+                        && *value >= 0.
+                        && LiteralResistor::fields(instance_params).is_some()
+                }
         }
         ElementKind::Capacitor {
             value,
@@ -565,7 +639,27 @@ impl Engine {
         let directions = targets
             .filter_map(|(row, target)| {
                 let index = Self::linear_device_index(target)?;
-                Some((row, Direction::Device(&netlist.elements[index], target)))
+                let element = &netlist.elements[index];
+                let direction = match &element.kind {
+                    ElementKind::Resistor {
+                        value,
+                        instance_params,
+                        ..
+                    } => LiteralResistor::fields(instance_params)?.direction(
+                        netlist,
+                        *value,
+                        frequencies.is_some(),
+                        &target.parameter,
+                    )?,
+                    _ => ElementParameterDirection::Passive {
+                        value: target.nominal_value,
+                        direction: Derivative::from(1.),
+                    },
+                };
+                Some((
+                    row,
+                    Direction::Device(element, &target.vector_name, direction),
+                ))
             })
             .collect::<Vec<_>>();
         if directions.is_empty() {
@@ -607,6 +701,12 @@ impl Engine {
                     | AcSensitivityElementField::CapacitorValue
                     | AcSensitivityElementField::InductorValue,
             } => Some(element_index),
+            AcSensitivityLocation::ElementParameter { element_index, .. }
+                if target.element_type == ElementType::Resistor
+                    && matches!(target.parameter.as_str(), "M" | "MULT" | "SCALE" | "AC") =>
+            {
+                Some(element_index)
+            }
             _ => None,
         }
     }
@@ -618,16 +718,7 @@ impl Engine {
             // constructed-circuit refinement path, as design replay does.
             && !netlist.options.topology_supernode.unwrap_or(false)
             && netlist.ast_overlay().terminal_current_probes.is_empty()
-            && netlist.elements.iter().all(|element| {
-                linear_element(&element.kind, ac, false)
-                    && !matches!(
-                        &element.kind,
-                        ElementKind::Resistor {
-                            value_expr: Some(_),
-                            ..
-                        }
-                    )
-            })
+            && netlist.elements.iter().all(|element| linear_element(&element.kind, ac, false))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -756,7 +847,7 @@ impl Engine {
                         }
                         *name
                     }
-                    Direction::Device(element, target) => {
+                    Direction::Device(element, name, direction) => {
                         // One primitive touches at most two rows. Contract
                         // those terms as they are emitted, without allocating
                         // or scanning a separate matrix-sized forcing vector.
@@ -767,14 +858,11 @@ impl Engine {
                             &prepared.circuit,
                             &meters,
                             element,
-                            ElementParameterDirection::Passive {
-                                value: target.nominal_value,
-                                direction: Derivative::from(1.),
-                            },
+                            *direction,
                             &solution,
                             frequencies.map(|_| frequency),
                         )?;
-                        &target.vector_name
+                        *name
                     }
                 };
                 let result = derivative.binary64();

@@ -1156,23 +1156,16 @@ pub(in crate::engine::builder) fn resolve_behavioral_resistor_policy(
     })
 }
 
-/// LTspice and QSPICE use AC=0 to select the ordinary resistance. Check
-/// the resolved card value before scaling or choosing the branch topology.
+/// Check the resolved card value before scaling or choosing the branch topology.
 fn resistor_ac_override(
     netlist: &Netlist,
     element_name: &str,
     instance_params: &[(String, f64)],
 ) -> Result<Option<f64>, SimulationError> {
-    use crate::netlist::SpiceInputProfile;
     let Some(ac) = instance_param(instance_params, &["AC"]) else {
         return Ok(None);
     };
-    if ac == 0.
-        && matches!(
-            netlist.ast_overlay().input_profile,
-            SpiceInputProfile::Ltspice | SpiceInputProfile::Qspice
-        )
-    {
+    if !Engine::uses_resistor_ac_override(netlist, ac) {
         return Ok(None);
     }
     apply_resistor_instance_scaling(element_name, "small-signal resistance", ac, instance_params)

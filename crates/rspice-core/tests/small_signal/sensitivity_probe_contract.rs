@@ -33,6 +33,79 @@ fn authored_voltage_sensitivity_retains_physical_names_in_both_domains() {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sensitivity_of_an_ideal_resistor_branch_uses_its_current_and_signed_scale() {
+    let engine = Engine::default();
+    let y = ComplexValue::new(1e-6, std::f64::consts::TAU * 1e-6);
+    for (card, field, scale) in [
+        ("0", "R1", 1.),
+        ("1k AC=0", "R1_AC", 1.),
+        ("1k AC=0 M=-2 SCALE=3", "R1_AC", -1.5),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Short\nV1 a 0 1 AC 1 90\nR1 a out {card}\nR2 out 0 1meg\nC1 out 0 1n\n.end"
+        ))
+        .unwrap();
+        let positive = engine
+            .build_circuit(&deck)
+            .unwrap()
+            .get_node_by_name("out")
+            .unwrap();
+        // Vout = j / (1 + R_eff Y). I(R1) = -I(V1) = Y Vout.
+        let dv = ComplexValue::new(0., -scale) * y;
+        for (output, expected) in [
+            (
+                AcSensitivityOutput::Voltage {
+                    positive,
+                    negative: None,
+                },
+                dv,
+            ),
+            (AcSensitivityOutput::BranchCurrent("R1".into()), y * dv),
+            (AcSensitivityOutput::BranchCurrent("V1".into()), -y * dv),
+        ] {
+            let result = engine
+                .run_sensitivity_ac_complete(&deck, output, &[1e3], &[field.into()])
+                .unwrap();
+            close(result.get(field).unwrap().absolute[0], expected);
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn resistor_sensitivity_uses_the_active_ac_field() {
+    let engine = Engine::default();
+    for (options, card, field, expected) in [
+        ("", "1k AC=0", "R1", 0.),
+        (".options rspice_dialect=ltspice", "1k AC=0", "R1", -2.5e-4),
+        (".options rspice_dialect=qspice", "1k AC=0", "R1", -2.5e-4),
+        ("", "1k M=2 SCALE=3 AC=2k", "R1", 0.),
+        ("", "1k M=2 SCALE=3 AC=2k", "R1_AC", -9.375e-5),
+        ("", "1k M=2 SCALE=3 AC=2k", "R1_M", 0.09375),
+        ("", "1k M=2 SCALE=3 AC=2k", "R1_SCALE", -0.0625),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Divider\n{options}\nV1 a 0 1 AC 1\nR1 a out {card}\nR2 out 0 1k\n.end"
+        ))
+        .unwrap();
+        let filter = if field == "R1" { "R1:R" } else { field };
+        let result = engine
+            .run_sensitivity_ac_complete(
+                &deck,
+                AcSensitivityOutput::BranchCurrent("V1".into()),
+                &[1e3],
+                &[filter.into()],
+            )
+            .unwrap();
+        close(
+            result.get(field).unwrap().absolute[0],
+            (-expected / 1000.).into(),
+        );
+    }
+}
+
 /// A BJT model row is the slope of the operating point at the bias it solved
 /// to. The circuit rebuilt to difference the equations still owed its first
 /// Newton load, so `IS` read the junction at its critical voltage: a collector

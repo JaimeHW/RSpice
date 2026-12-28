@@ -6675,6 +6675,17 @@ impl Engine {
         })
     }
 
+    /// LTspice and QSPICE use AC=0 to select the ordinary resistance.
+    /// Device construction and sensitivity must select the same field.
+    pub(in crate::engine) fn uses_resistor_ac_override(netlist: &Netlist, ac: Value) -> bool {
+        use crate::netlist::SpiceInputProfile;
+        ac != 0.
+            || !matches!(
+                netlist.ast_overlay().input_profile,
+                SpiceInputProfile::Ltspice | SpiceInputProfile::Qspice
+            )
+    }
+
     /// Effective resistor parameters after parameter substitution.
     ///
     /// Answers "what values did this device actually receive?" once `.PARAM`
