@@ -339,14 +339,14 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             // Such a value passes no FAILVALUE limit, and a goal or a tolerance that is no
             // number is met by none.
             let unbounded = |value: Option<f64>| value.is_some_and(|value| !value.is_finite());
-            let contract_holds = !unbounded(measurement.expected)
-                && !unbounded(measurement.tolerance)
-                && measurement.tolerance.is_none_or(|value| value >= 0.0)
-                && !(measurement.failure_limit.is_some() && unbounded(measurement.raw_value));
+            let contract_fails = unbounded(measurement.expected)
+                || unbounded(measurement.tolerance)
+                || measurement.tolerance.is_some_and(|value| value < 0.0)
+                || (measurement.failure_limit.is_some() && unbounded(measurement.raw_value));
             if unbounded(measurement.failure_limit)
                 || unbounded(measurement.event_axis)
                 || (measurement.passed
-                    && (!contract_holds
+                    && (contract_fails
                         || measurement.value.is_none()
                         || measurement.error.is_some()))
             {
