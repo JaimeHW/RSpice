@@ -131,7 +131,7 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 236](src/canonical_ir/metadata.rs) and
+[canonical IR 237](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 28, emitter 94](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
