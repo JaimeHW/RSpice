@@ -562,21 +562,22 @@ mod tests {
             part.params = params.to_owned();
             part
         };
-        let mut document = SchematicDocument::default();
-        document.components = vec![
-            part(
-                1,
-                ComponentType::BehavioralSource,
-                "B1",
-                "V=I(V1)*2-I(Vsense)+V(xamp.V1)",
-                "tc1=\"1m * I(V1)\"",
-            ),
-            part(2, ComponentType::GenericSwitch, "S1", "V(a,V1)-I( v1 )", ""),
-            part(3, ComponentType::VoltageSource, "V1", "5", ""),
-            part(4, ComponentType::VoltageSource, "sense", "0", ""),
-            part(5, ComponentType::CellInstance, "amp", "", ""),
-        ];
-        document
+        SchematicDocument {
+            components: vec![
+                part(
+                    1,
+                    ComponentType::BehavioralSource,
+                    "B1",
+                    "V=I(V1)*2-I(Vsense)+V(xamp.V1)",
+                    "tc1=\"1m * I(V1)\"",
+                ),
+                part(2, ComponentType::GenericSwitch, "S1", "V(a,V1)-I( v1 )", ""),
+                part(3, ComponentType::VoltageSource, "V1", "5", ""),
+                part(4, ComponentType::VoltageSource, "sense", "0", ""),
+                part(5, ComponentType::CellInstance, "amp", "", ""),
+            ],
+            ..SchematicDocument::default()
+        }
     }
 
     fn texts(components: &[Component]) -> [String; 3] {

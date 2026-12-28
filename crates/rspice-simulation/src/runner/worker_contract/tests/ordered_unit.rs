@@ -201,8 +201,7 @@ fn reopened_project_exposes_concrete_interface_words_through_the_worker() {
         .replace_file_content("defs.sv", sources[0].1.replace("output data", "input data"))
         .unwrap();
     let errors = compile_project_bundle_receipt(project, &reopened, Some("top"))
-        .err()
-        .expect("input is read-only");
+        .expect_err("input is read-only");
     assert!(
         errors
             .iter()

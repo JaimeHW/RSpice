@@ -908,7 +908,7 @@ mod tests {
         let metadata = HashMap::from([(PARAMETER_CONTRACT_KEY.to_owned(), encoded)]);
         assert_eq!(
             metadata_parameter_contract(&metadata).unwrap(),
-            [gain.clone()]
+            std::slice::from_ref(&gain)
         );
         let again = CellParameter {
             name: "AV".to_owned(),
