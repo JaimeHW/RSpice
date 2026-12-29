@@ -52,6 +52,45 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn parallel_metered_paths_keep_the_differential_transfer_and_noise_reference() {
+    let engine = Engine::default();
+    for (feed, count, drive, load) in [
+        ("G1 0 out in 0 1u", 3, 1e-6, 0.),
+        ("RL in out 1Meg", 5, 0.5e-6, 0.5e-6),
+        ("RL in out 1Meg\nV2 ref 0 0", 5, 1e-6, 1e-6),
+    ] {
+        let links = (0..count)
+            .map(|i| format!("R{i} out z{i} 1n\nRB{i} z{i} ref 1n\n"))
+            .collect::<String>();
+        let deck = format!("Parallel paths\nV1 in 0 AC 1\n{feed}\nR0ref ref 0 1Meg\n{links}.end");
+        // The feed's Norton equivalent at the port gives the current
+        // per input volt and its shunt conductance.
+        let path = 2e-9 / count as f64;
+        let resistance = path / (1. + path * load);
+        let gain = resistance * drive;
+        let thermal = 4. * 1.380649e-23 * 300.15 * resistance;
+        for point in noise(&engine, &deck, "V1") {
+            relative(point.input_gain_magnitude, gain);
+            relative(point.output_noise_density, thermal);
+            relative(point.input_referred_density, thermal / gain / gain);
+        }
+        let netlist = Netlist::parse(&deck).unwrap();
+        let xf = engine
+            .run_swept_transfer_function_with_abort(
+                &netlist,
+                "ref",
+                Some("out"),
+                false,
+                &[1e3],
+                &NoAbort,
+            )
+            .unwrap();
+        relative(xf.sources[0].transfer[0].re, -gain);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn parallel_feeds_keep_the_grounded_voltage_under_a_differential_drive() {
     // The net drive into the grounded load is zero. The three parallel
     // paths drop one millivolt and their combined resistance still adds

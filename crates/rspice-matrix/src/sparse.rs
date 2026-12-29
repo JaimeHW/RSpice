@@ -5840,6 +5840,7 @@ impl StaticMatrix {
             operation.into(),
             (low, &[]),
             reference,
+            &[],
         )?;
         let candidate = solution.into_iter().map(|x| x.re).collect::<Vec<_>>();
         let error = componentwise_backward_error_with_layout(
@@ -7770,6 +7771,115 @@ fn weak_lead_return(diagonal: Value, conductance: Value) -> bool {
     (diagonal - conductance).abs() < 32.0 * Value::EPSILON.sqrt() * conductance
 }
 
+// A differential drive can divide across several metered paths. Its
+// net current is zero, but the rounding of each path can exceed the
+// return current. Group the connected, weakly loaded voltage nodes only.
+fn driven_branch_component(
+    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
+    rhs: &[Complex64],
+    operation: ComplexSolveOp,
+    solution: &[Complex64],
+) -> Option<(CommonVoltage, Vec<bool>)> {
+    let mut drives = rhs
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, x)| *x != Complex64::default());
+    let (Some((start, p)), Some((end, q)), None) = (drives.next(), drives.next(), drives.next())
+    else {
+        return None;
+    };
+    if p != -q {
+        return None;
+    }
+    let rows = match operation {
+        ComplexSolveOp::Normal => ComplexSolveOp::Transpose,
+        ComplexSolveOp::Transpose => ComplexSolveOp::Normal,
+    };
+    let entries = |op, j| {
+        system_column(csc, layout, op, j)
+            .map(|(i, k)| (i, values[k]))
+            .filter(|(_, x)| *x != Complex64::default())
+    };
+    let diagonal = |i| {
+        find_csc_offset(csc, i, i)
+            .map(|k| values[k])
+            .unwrap_or_default()
+    };
+    let mut root = None;
+    let mut largest = 0.;
+    // Internal branch currents cancel in the sum of the component's
+    // KCL equations. A well-balanced external current needs no retry.
+    let mut sum = Complex64::default();
+    let mut scale = 0.;
+    let mut count_load = |j: usize, x: Complex64| {
+        let term = solution[j] * x;
+        sum += term;
+        scale += complex_abs1(term);
+    };
+    let mut used = vec![false; rhs.len()];
+    let mut pending = vec![start];
+    used[start] = true;
+    while let Some(node) = pending.pop() {
+        let mut load = 0.;
+        let mut strong: Value = 0.;
+        for (j, x) in entries(rows, node) {
+            if node == j && complex_abs1(x) > largest {
+                root = Some(node);
+                largest = complex_abs1(x);
+            }
+            if node == j || x.re.abs() != 1. || x.im != 0. {
+                load += complex_abs1(x);
+                count_load(j, x);
+                continue;
+            }
+            let z = diagonal(j);
+            if z.re >= 0. || z.im != 0. {
+                if z == Complex64::default() {
+                    return None;
+                }
+                load += 1.;
+                count_load(j, x);
+                continue;
+            }
+            // A branch has opposite unit incidences in both its row and
+            // column. Dependent controls and coupled equations disqualify it.
+            let mut other = None;
+            let mut mirror = entries(operation, j);
+            for (i, y) in entries(rows, j) {
+                if mirror.next() != Some((i, y)) {
+                    return None;
+                }
+                if i != j && i != node && (y != -x || other.replace(i).is_some()) {
+                    return None;
+                }
+            }
+            if mirror.next().is_some() {
+                return None;
+            }
+            let next = other?;
+            strong = strong.max(-z.re.recip());
+            if !used[next] {
+                used[next] = true;
+                pending.push(next);
+            }
+        }
+        if load >= 32. * Value::EPSILON.sqrt() * strong {
+            return None;
+        }
+    }
+    if scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale {
+        return None;
+    }
+    used[end].then_some((
+        CommonVoltage {
+            root: root?,
+            nodes: rhs.len(),
+        },
+        used,
+    ))
+}
+
 /// Recover a differential signal on a pair of nearly floating terminals.
 /// A parallel admittance can dwarf both returns. Even a certified solve
 /// then leaves the common voltage, and hence the return current, arbitrary.
@@ -7782,6 +7892,7 @@ fn solve_folded<T: Copy + Into<Complex64>>(
     operation: ComplexSolveOp,
     (real_lo, imag_lo): (&[Value], &[Value]),
     weak_reference: Option<CommonVoltage>,
+    subset: &[bool],
 ) -> Option<Vec<Complex64>> {
     let n = rhs.len();
     let entries = |j| system_column(csc, layout, operation, j);
@@ -7825,8 +7936,11 @@ fn solve_folded<T: Copy + Into<Complex64>>(
     // Each terminal participates at most once, even at a high fan-out
     // node. Branch currents have two opposite off-diagonal incidences.
     let mut pairs = Vec::new();
-    let mut used = vec![false; n];
-    for j in 0..n {
+    // A selected component supplies one common reference. Pairwise
+    // changes elsewhere must not replace or overlap that transform.
+    let candidates = if subset.is_empty() { n } else { 0 };
+    let mut used = vec![false; candidates];
+    for j in 0..candidates {
         let mut off_diagonal =
             entries(j).filter(|&(i, k)| i != j && values[k].into() != Complex64::default());
         let terms = (
@@ -7882,6 +7996,9 @@ fn solve_folded<T: Copy + Into<Complex64>>(
         let mut re = LongSum::default();
         let mut im = LongSum::default();
         for (i, x) in drive[..nodes].iter().enumerate() {
+            if !subset.is_empty() && !subset[i] {
+                continue;
+            }
             re.add(x.re);
             im.add(x.im);
             if i != root {
@@ -7912,7 +8029,11 @@ fn solve_folded<T: Copy + Into<Complex64>>(
         } else {
             j..j + 1
         };
-        for (i, k) in cols.chain(extra).flat_map(entries) {
+        for (i, k) in cols
+            .filter(|&i| i == j || subset.is_empty() || subset[i])
+            .chain(extra)
+            .flat_map(entries)
+        {
             terms.push((i, k));
             if let Some(b) = add_row[i] {
                 terms.push((b, k));
@@ -7987,7 +8108,7 @@ fn solve_folded<T: Copy + Into<Complex64>>(
     if let Some(CommonVoltage { root, nodes }) = common {
         let base = candidate[root];
         for (j, x) in candidate[..nodes].iter_mut().enumerate() {
-            if j != root {
+            if j != root && (subset.is_empty() || subset[j]) {
                 *x += base;
             }
         }
@@ -8163,6 +8284,7 @@ fn solve_in_differences(
     operation: ComplexSolveOp,
     (real_lo, imag_lo): (&[Value], &[Value]),
     weak_reference: Option<CommonVoltage>,
+    subset: &[bool],
 ) -> Option<Vec<Complex64>> {
     let candidate = solve_folded(
         (csc, layout, values),
@@ -8170,6 +8292,7 @@ fn solve_in_differences(
         operation,
         (real_lo, imag_lo),
         weak_reference,
+        subset,
     )?;
     let error = complex_componentwise_backward_error(
         csc,
@@ -8284,6 +8407,7 @@ impl ComplexFactors {
 /// Reusable complex sparse-LU workspace (see [`LuWorkspace`]).
 struct ComplexLuWorkspace {
     factors: ComplexFactors,
+    has_metered_paths: bool,
     /// Columns at risk of losing a small in-phase or quadrature term.
     reactive_columns: Vec<usize>,
     weak_reference: Option<CommonVoltage>,
@@ -8425,6 +8549,22 @@ impl ComplexLuWorkspace {
                 && complex_abs1(x) * impedance * scale
                     < 32.0 * Value::EPSILON.sqrt() * self.denominator[j])
         });
+        // Only a demonstrably unbalanced return needs stronger refinement.
+        // A failed certificate falls through to the ordinary residual solve.
+        let unresolved_split = |solution: &mut [Complex64]| {
+            let Some((reference, subset)) =
+                driven_branch_component(system, rhs, operation, solution)
+            else {
+                return false;
+            };
+            let Some(candidate) =
+                solve_in_differences(system, rhs, operation, low, Some(reference), &subset)
+            else {
+                return true;
+            };
+            solution.copy_from_slice(&candidate);
+            false
+        };
         // A winding current can also enter other windings' flux
         // equations or control another source. Those extra terms
         // leave its unit incidence in KCL intact. Its small in-phase
@@ -8459,6 +8599,7 @@ impl ComplexLuWorkspace {
                                     > 0.25 * self.denominator[i]))
                 })
             })
+            && (!self.has_metered_paths || !unresolved_split(solution))
         {
             return;
         }
@@ -8471,6 +8612,7 @@ impl ComplexLuWorkspace {
             operation,
             low,
             self.weak_reference,
+            &[],
         ) {
             solution.copy_from_slice(&candidate);
             return;
@@ -8599,6 +8741,9 @@ impl ComplexLuWorkspace {
             } else {
                 retry_candidate = true;
             }
+        }
+        if self.has_metered_paths {
+            unresolved_split(solution);
         }
     }
 
@@ -8730,6 +8875,7 @@ fn equilibrate_complex_matrix(
     row_scale: &mut Vec<Value>,
     col_scale: &mut Vec<Value>,
     reactive_columns: &mut Vec<usize>,
+    has_metered_paths: &mut bool,
 ) -> Result<Option<CommonVoltage>, SolverError> {
     let nrows = csc.nrows();
     let ncols = csc.ncols();
@@ -8742,6 +8888,7 @@ fn equilibrate_complex_matrix(
     scaled_values.resize(values.len(), Complex64::new(0.0, 0.0));
     reactive_columns.clear();
     let mut reactive_count = 0;
+    let mut resistive_branches = 0;
     row_scale.resize(nrows, 1.0);
     col_scale.resize(ncols, 1.0);
 
@@ -8768,6 +8915,8 @@ fn equilibrate_complex_matrix(
                 {
                     reactive_columns.push(col);
                 }
+            } else if row == col && value.re < 0. {
+                resistive_branches += 1;
             }
             if !complex_is_finite(value) {
                 return Err(SolverError::Overflow);
@@ -8801,6 +8950,7 @@ fn equilibrate_complex_matrix(
             return Err(SolverError::Overflow);
         }
     }
+    *has_metered_paths = real_tails.is_some() && resistive_branches >= 2;
     if reactive_count == 1 || (reactive_count == 0 && real_tails.is_some()) {
         grounded_rc_reference(csc, layout, values, real_tails)
     } else {
@@ -9576,6 +9726,7 @@ impl ComplexMatrix {
         };
         self.lu = Some(ComplexLuWorkspace {
             factors,
+            has_metered_paths: false,
             reactive_columns: Vec::new(),
             weak_reference: None,
             rhs: Mat::zeros(self.nrows, 1),
@@ -10195,7 +10346,9 @@ impl ComplexMatrix {
                     &mut ws.row_scale,
                     &mut ws.col_scale,
                     &mut ws.reactive_columns,
+                    &mut ws.has_metered_paths,
                 )?;
+                ws.has_metered_paths &= self.solver_options.absolute_pivot_tolerance == 0.;
                 if let Err(error) = ws.factors.factor(csc, &ws.scaled_values) {
                     // Scalar retries can recover a weak pivot lost before the batch solve.
                     if matches!(error, SolverError::SingularMatrix)
@@ -10330,6 +10483,7 @@ impl ComplexMatrix {
                     (self.solver_options.circuit_lu_robustness == CircuitLuRobustness::Enhanced)
                         .then_some((&self.real_lo, &self.imag_lo)),
                 )?,
+                &[],
             )
         {
             *solution = candidate;
@@ -10551,7 +10705,9 @@ impl ComplexMatrix {
                 &mut ws.row_scale,
                 &mut ws.col_scale,
                 &mut ws.reactive_columns,
+                &mut ws.has_metered_paths,
             )?;
+            ws.has_metered_paths &= self.solver_options.absolute_pivot_tolerance == 0.;
             ws.factors.factor(csc, &ws.scaled_values)?;
             *factorization_valid = true;
         }
@@ -15123,6 +15279,53 @@ mod tests {
         let answer = matrix.solve(&rhs).unwrap();
         assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
         assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
+    }
+
+    #[test]
+    fn differential_drive_preserves_the_return_of_a_metered_branch_network() {
+        // Three two-section paths connect nodes 1 and 2. Only node 2
+        // returns to ground. A separate controlled source probes the
+        // common voltage error without loading these paths.
+        let mut entries = vec![(0, 6, 1.), (6, 0, 1.), (2, 2, 1e-6), (1, 0, -1e-6)];
+        for k in 0..3 {
+            for (p, n, j) in [(1, 3 + k, 7 + 2 * k), (3 + k, 2, 8 + 2 * k)] {
+                entries.extend([
+                    (p, j, 1.),
+                    (n, j, -1.),
+                    (j, p, 1.),
+                    (j, n, -1.),
+                    (j, j, -1e-9),
+                ]);
+            }
+        }
+        for transpose in [true, false] {
+            let real = StaticMatrix::from_triplets(13, 13, &entries).unwrap();
+            let mut matrix = ComplexMatrix::from_real_structure(&real);
+            for &(i, j, x) in &entries {
+                matrix.add_real(i, j, x);
+            }
+            let mut rhs = [Complex64::ZERO; 26];
+            let mut out = Vec::new();
+            rhs[1] = Complex64::ONE;
+            rhs[2] = -rhs[1];
+            rhs[14] = Complex64::new(-0.37, 0.61);
+            rhs[15] = -rhs[14];
+            if transpose {
+                matrix.solve_many_transpose_into(&rhs, 2, &mut out)
+            } else {
+                matrix.solve_many_into(&rhs, 2, &mut out)
+            }
+            .unwrap();
+            for j in [0, 13] {
+                let v = rhs[j + 1] * (2e-9 / 3.);
+                assert!((out[j + 1] / v - 1.).norm() < 1e-11);
+                assert!(out[j + 2].norm() < 1e-11 * v.norm());
+                assert!((out[j + 6] / (1e-6 * v) - 1.).norm() < 1e-11);
+            }
+            for (i, j, _) in &mut entries {
+                std::mem::swap(i, j);
+            }
+        }
     }
 
     #[test]
