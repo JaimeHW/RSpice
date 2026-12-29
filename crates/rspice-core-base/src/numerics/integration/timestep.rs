@@ -220,7 +220,14 @@ impl TimestepController {
         preferred_min_dt: Value,
         max_dt: Value,
     ) -> Self {
-        let hard_min_dt = hard_min_dt.max(1e-30).min(max_dt);
+        // A resolved clock floor can be much smaller than the fallback
+        // for an unspecified minimum, even in an attosecond analysis.
+        let hard_min_dt = if hard_min_dt > 0.0 {
+            hard_min_dt
+        } else {
+            1e-30
+        }
+        .min(max_dt);
         let preferred_min_dt = preferred_min_dt.max(hard_min_dt).min(max_dt);
         Self {
             current_dt: initial_dt.clamp(hard_min_dt, max_dt),
@@ -263,8 +270,8 @@ impl TimestepController {
     /// precision, so it changes as a transient advances. Dialects with a
     /// fixed floor simply never call this method after construction.
     pub fn set_hard_min_dt(&mut self, hard_min_dt: Value) {
-        let hard_min_dt = if hard_min_dt.is_finite() && hard_min_dt >= 0.0 {
-            hard_min_dt.max(1e-30).min(self.max_dt)
+        let hard_min_dt = if hard_min_dt.is_finite() && hard_min_dt > 0.0 {
+            hard_min_dt.min(self.max_dt)
         } else {
             1e-30_f64.min(self.max_dt)
         };
@@ -424,6 +431,19 @@ mod timestep_controller_tests {
         );
         assert_eq!(restored.max_dt().to_bits(), saved_effective_max.to_bits());
         assert_eq!(restored.dt().to_bits(), saved_proposal.to_bits());
+    }
+
+    #[test]
+    fn a_positive_recovery_floor_tracks_sub_attosecond_clock_spacing() {
+        let mut controller = TimestepController::new_with_preferred_min(2e-32, 1e-33, 1e-20, 1e-19);
+        assert_eq!(controller.dt(), 2e-32);
+        assert_eq!(controller.hard_min_dt(), 1e-33);
+        controller.set_hard_min_dt(3e-32);
+        assert_eq!(controller.dt(), 3e-32);
+        controller.force_step(1e-32);
+        assert_eq!(controller.dt(), 3e-32);
+        controller.set_hard_min_dt(0.);
+        assert_eq!(controller.hard_min_dt(), 1e-30);
     }
 
     #[test]

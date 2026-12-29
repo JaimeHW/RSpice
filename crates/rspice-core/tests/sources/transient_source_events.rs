@@ -717,6 +717,31 @@ fn pat_cycles_share_one_seam_clock_and_keep_the_finite_endpoint() {
 }
 
 #[test]
+fn native_physical_events_preserve_a_resolvable_attosecond_tail() {
+    // A separate voltage source across a capacitor selects the physical
+    // event lane. This cannot move the current step onto the stop time.
+    let start = 1e-18;
+    let stop = start + 5e-31;
+    let width = stop - start;
+    for driver in ["DC 0", "PWL(0 0 0 1 1e-18 1) TD=1e-18"] {
+        let deck = Netlist::parse(&format!(
+            "pulse\nI1 0 v PWL(0 0 0 1 1e-18 1) TD=1e-18\n\
+            C1 v 0 {width:e}\nR1 v 0 1e18\nVx x 0 {driver}\nCx x 0 1p\n.end"
+        ))
+        .unwrap();
+        let trace = Engine::default().run_tran(&deck, stop, start / 8.).unwrap();
+        assert!(trace.time.contains(&start));
+        assert_eq!(trace.time.last(), Some(&stop));
+        let end = trace
+            .try_voltage_waveform_named("v")
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!((end - 1.).abs() < 1e-12, "{driver} gave {end:e} V");
+    }
+}
+
+#[test]
 fn native_stop_uses_each_coalesced_sources_incoming_clock() {
     use rspice_core::engine::TransientStartupMode;
 

@@ -6774,9 +6774,19 @@ impl Engine {
                 "Verilog-A transient maximum timestep {effective_max_dt:e}s is below the supported integration minimum {model_min_dt:e}s"
             )));
         }
+        // Reference controllers retain their historical absolute bound.
+        // Native event fitting and the breakpoint table must use the
+        // same floor, including on a very short time axis.
+        let controller_floor = |floor: Value| {
+            if numerical.timestep == TimestepPolicy::Native {
+                floor
+            } else {
+                floor.max(1e-30)
+            }
+        };
         let mut timestep = TimestepController::new_with_preferred_min(
             initial_step,
-            hard_min_dt,
+            controller_floor(hard_min_dt),
             preferred_min_dt,
             startup_controller_max_dt,
         );
@@ -13681,7 +13691,7 @@ impl Engine {
                         policy_min_dt = xyce_floor_on_accept(t, hinted_max_step, &mut timestep);
                     }
                     raise_floor_to_accepted_clock(
-                        policy_min_dt.max(model_min_dt),
+                        controller_floor(policy_min_dt.max(model_min_dt)),
                         t,
                         &mut timestep,
                         &mut circuit,
@@ -14741,7 +14751,7 @@ impl Engine {
                 policy_min_dt = xyce_floor_on_accept(t, hinted_max_step, &mut timestep);
             }
             raise_floor_to_accepted_clock(
-                policy_min_dt.max(model_min_dt),
+                controller_floor(policy_min_dt.max(model_min_dt)),
                 t,
                 &mut timestep,
                 &mut circuit,
