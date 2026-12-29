@@ -25,7 +25,9 @@ pub(super) fn capture_fields(types: &mut SvTypes, layouts: &BTreeMap<SmolStr, La
                     .as_ref()
                     .map(|_| (child.bounds.msb, child.bounds.lsb)),
             });
-            visit(child, Some(index), offset, aliases, fields);
+            if child.packed.is_none() {
+                visit(child, Some(index), offset, aliases, fields);
+            }
         }
     }
 

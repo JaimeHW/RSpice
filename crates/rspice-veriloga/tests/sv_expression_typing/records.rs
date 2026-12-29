@@ -246,6 +246,8 @@ fn invalid_package_layouts_are_checked_even_if_not_imported() {
         "typedef union packed {logic [6:0] a; logic [7:0] b;} u;",
         "typedef struct packed {logic a,b;} rec; localparam rec P='{a:1};",
         "typedef struct packed {unknown member;} rec;",
+        "typedef struct packed {logic [999:0][999:0] big;} rec;",
+        "typedef union packed {logic [1:0][3:0] a;logic [8:0] b;} u;",
     ] {
         let source = format!("package p; {decl} endpackage module m; endmodule");
         assert!(
@@ -678,4 +680,78 @@ fn two_state_member_bit_selects_convert_on_read_and_write() {
         end
     endmodule"#;
     assert_eq!(execute(source, ["observed", "pkt"]), ["000", "x1xx0x"]);
+}
+
+#[test]
+fn packed_array_members_retain_declared_dimensions_and_element_signs() {
+    let source = r#"package cells;
+        localparam K=4;
+        typedef logic signed [K-1:0] word_t;
+    endpackage
+    package memory;
+        localparam K=3;
+        typedef struct packed {
+            cells::word_t [K-1:0] data;
+            logic signed [1:0][3:0] raw;
+            logic [2:3][7:4][3:1] cube;
+            logic valid;
+        } packet_t;
+    endpackage
+    module m;
+        memory::packet_t p;
+        int i,j;
+        logic [11:0] checks;
+        initial begin
+            p='0; i=2; j=6;
+            p.data[i]=4'hf; p.raw[1]=4'hf;
+            p.cube[3][j][3:2]=2'b11; p.cube[i][5]=3'b100;
+            checks={
+                $bits(p)==45, $size(p.data)==3, $size(p.data,2)==4,
+                p.data[i]<0, p.raw[1]>0, p.raw<0, $bits(p.cube[3][4])==3,
+                $dimensions(p.cube)==3, $left(p.cube)==2,
+                $left(p.cube[i])==7, $right(p.cube[i][j])==1,
+                p.cube==24'h020180};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["111111111111"]);
+}
+
+#[test]
+fn packed_array_member_selections_clip_without_touching_adjacent_fields() {
+    let source = r#"module m;
+        typedef struct packed {
+            logic [3:0] head;
+            logic [1:0][3:0] lanes;
+            logic [3:0] tail;
+        } word_t;
+        word_t slots[2];
+        integer r, c;
+        logic [7:0] high, unknown;
+        logic [2:0] inner;
+        logic [15:0] data, untouched;
+        initial begin
+            slots[0]='1; slots[1]='{head:9, lanes:8'h12, tail:8};
+            r=0; c=2;
+            slots[1].lanes[r]=4'hf;
+            slots[1].lanes[r][c+:3]='0;
+            inner=slots[1].lanes[r][c+:3];
+            r=1; slots[1].lanes[r+:2]=8'hde;
+            high=slots[1].lanes[r+:2];
+            r=-1; slots[1].lanes[r]='0;
+            r=2; slots[1].lanes[r]='1;
+            r='x; slots[1].lanes[r][c]='1;
+            unknown={slots[1].lanes[r],slots[1].lanes[-1]};
+            data=slots[1]; untouched=slots[0];
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["data", "untouched", "inner", "high", "unknown"]),
+        [
+            "1001111000111000",
+            "1111111111111111",
+            "x00",
+            "xxxx1110",
+            "xxxxxxxx"
+        ]
+    );
 }

@@ -265,6 +265,8 @@ pub struct SvAggregate {
 #[derive(Debug, Clone)]
 pub struct SvField {
     pub name: SmolStr,
+    /// Packed axes written before the member name, outside its named type.
+    pub packed: Vec<VectorRange>,
     pub ty: SvTypeSpec,
     pub span: Span,
 }
@@ -2198,13 +2200,17 @@ pub struct IndexedPartMember {
 #[derive(Debug, Clone)]
 pub enum IndexedPartOrigin {
     Fixed(u32),
-    Dynamic(Box<Expression>),
+    Dynamic {
+        expr: Box<Expression>,
+        /// Bit offset and extent of a packed member containing the rows.
+        field: Option<(u32, u32)>,
+    },
 }
 
 impl IndexedPartSelectExpr {
     pub(crate) fn dynamic_origin(&self) -> Option<&Expression> {
         match &self.member.as_deref()?.offset {
-            IndexedPartOrigin::Dynamic(expr) => Some(expr),
+            IndexedPartOrigin::Dynamic { expr, .. } => Some(expr),
             IndexedPartOrigin::Fixed(_) => None,
         }
     }
@@ -2219,7 +2225,7 @@ impl IndexedPartSelectExpr {
     pub fn children_mut(&mut self) -> Vec<&mut Expression> {
         let mut children: Vec<&mut Expression> = self.indices.iter_mut().collect();
         if let Some(member) = self.member.as_deref_mut()
-            && let IndexedPartOrigin::Dynamic(expr) = &mut member.offset
+            && let IndexedPartOrigin::Dynamic { expr, .. } = &mut member.offset
         {
             children.push(expr.as_mut());
         }

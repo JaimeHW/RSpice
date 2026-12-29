@@ -312,6 +312,14 @@ pub(super) fn write_prefix(
             ascending,
             origin,
         } => {
+            if let super::digital::IndexedOrigin::Field { offset, width, .. } = origin {
+                return Some(WritePrefix {
+                    first: signal,
+                    last: signal,
+                    low: offset,
+                    high: offset.checked_add(width.checked_sub(1)?)?,
+                });
+            }
             if let super::digital::IndexedOrigin::Dynamic(_) = origin {
                 return WritePrefix::packed(
                     signal,

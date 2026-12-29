@@ -303,6 +303,13 @@ impl Closing<'_> {
             let mut bits = true;
             for field in &mut group.fields {
                 write!(key, "{}:{}", field.name.len(), field.name).unwrap();
+                for range in &mut field.packed {
+                    let left = self.bound(&range.msb)?;
+                    let right = self.bound(&range.lsb)?;
+                    write!(key, "[{left}:{right}]").unwrap();
+                    range.msb = super::aggregates::number(left, range.msb.span());
+                    range.lsb = super::aggregates::number(right, range.lsb.span());
+                }
                 let closed = self.close(&field.ty, key, labels, depth + 1, field.span)?;
                 bits &= closed.integral.is_two_state();
                 field.ty = SvTypeSpec::Integral(Box::new(closed));

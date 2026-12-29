@@ -334,17 +334,35 @@ fn packed_type_arguments_keep_each_axis_and_close_at_the_call_site() {
 }
 
 #[test]
+fn packed_members_use_specialized_type_dimensions_and_layout() {
+    let source = "module leaf #(type T=logic)();
+        typedef struct packed {T x; logic tag;} pair;
+        pair p;
+        initial p.x[0]='1;
+    endmodule
+    module top;
+        leaf #(logic[1:0][3:0]) a();
+        leaf #(logic[2:0][2:0]) b();
+    endmodule";
+    let plan = compile(source).unwrap();
+    for (name, width) in [("a.p", 9), ("b.p", 10)] {
+        let p = signal(&plan, name);
+        assert_eq!(p.width, width);
+        let fields = &p.sv_layout.as_ref().unwrap().fields;
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[0].offset, 1);
+        assert_eq!(fields[0].range, Some((i64::from(width) - 2, 0)));
+        assert_eq!(fields[1].offset, 0);
+    }
+}
+
+#[test]
 fn packed_type_arguments_reject_invalid_bounds_and_flat_only_uses() {
     for (ty, body, expected) in [
         ("logic[1:0][q:0]", "", "constant integer bounds"),
         ("bit[999:0][999:0]", "", "vector width limit"),
         ("int[2:0][3:0]", "", "integer atoms"),
         ("bit[1:0][3:0]", "localparam T P='1;", "flat element type"),
-        (
-            "logic[1:0][3:0]",
-            "typedef struct packed {T x; logic tag;} pair;pair p;",
-            "flat element type",
-        ),
     ] {
         let source = format!(
             "module leaf #(type T=logic)(); {body} endmodule
@@ -402,14 +420,14 @@ fn generated_packed_typedefs_keep_their_specialized_shapes() {
 }
 
 #[test]
-fn imported_fields_cannot_drop_inner_packed_dimensions() {
+fn imported_fields_preserve_inner_packed_dimensions() {
     let src = "package p;
         typedef logic [1:0][3:0] lanes;
         typedef struct packed {lanes data;logic valid;} word_t;
     endpackage
     module top; p::word_t q; endmodule";
-    let error = compile(src).unwrap_err().to_string();
-    assert!(error.contains("flat element type"), "{error}");
+    let packed = compile(src).unwrap();
+    assert_eq!(signal(&packed, "q").width, 9);
     let flat = compile(&src.replace("[1:0][3:0]", "[7:0]")).unwrap();
     assert_eq!(signal(&flat, "q").width, 9);
 }

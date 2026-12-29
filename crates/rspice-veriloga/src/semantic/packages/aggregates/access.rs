@@ -12,6 +12,7 @@ pub(super) struct Field<'a> {
     array_index: Option<Expression>,
 }
 pub(crate) struct Access<'a> {
+    pub(super) arrays: HashMap<SmolStr, usize>,
     pub(super) objects: BTreeMap<SmolStr, &'a Layout>,
     pub(super) fields: BTreeMap<SmolStr, Field<'a>>,
     pub(super) methods: BTreeMap<SmolStr, enum_methods::Method>,
@@ -27,6 +28,7 @@ impl<'a> Access<'a> {
             layouts,
             methods: Default::default(),
             objects: Default::default(),
+            arrays: Default::default(),
             fields: Default::default(),
             failure: Default::default(),
         }
@@ -62,6 +64,12 @@ impl<'a> Access<'a> {
         };
         let mut coerce = false;
         for segment in &r.source.segments[1..] {
+            if layout.packed.is_some() {
+                return Err(error(
+                    "a packed array requires an element before member access".into(),
+                    segment.span,
+                ));
+            }
             if segment.index.is_some() {
                 return Err(error(
                     "a packed member may only have a final bit or part select".into(),
@@ -123,9 +131,23 @@ impl<'a> Access<'a> {
         if let DigitalLValue::Identifier { name, .. } = target {
             self.initializer(name, value);
         } else if let DigitalLValue::BitSelect { name, .. } = target
-            && self.fields.get(name).is_some_and(|f| f.coerce)
+            && self
+                .fields
+                .get(name)
+                .is_some_and(|f| f.coerce && f.layout.packed.is_none())
         {
             *value = IntegralCastTarget::Integral(SvIntegralType::Bit).apply(value.clone());
+        } else if matches!(value, Expression::ArrayLiteral(lit) if lit.assignment_pattern) {
+            let (name, rank) = match target {
+                DigitalLValue::BitSelect { name, .. } => (name, 1),
+                DigitalLValue::ArraySelect(s) if matches!(s.select, PackedSelect::Bit(_)) => {
+                    (&s.name, 2 + s.additional_indices.len())
+                }
+                _ => return,
+            };
+            if self.arrays.get(name) == Some(&rank) {
+                self.initializer(name, value);
+            }
         }
     }
     pub(crate) fn initializer(&self, name: &SmolStr, value: &mut Expression) {
@@ -154,9 +176,32 @@ impl<'a> Access<'a> {
         if function.is_object_query()
             && let Some(Expression::Identifier(id)) = function.args.first_mut()
             && let Some(member) = self.fields.get(&id.name)
+            && (member.layout.packed.is_none() || ArrayQuery::from_name(&function.name).is_none())
         {
             id.name = member.layout.key.clone();
         }
+    }
+
+    pub(crate) fn packed_members(
+        &self,
+    ) -> impl Iterator<Item = (SmolStr, crate::parser::PackedShape)> + '_ {
+        self.fields.iter().filter_map(|(symbol, field)| {
+            let shape = field.layout.packed.as_ref()?;
+            Some((symbol.clone(), shape.clone()))
+        })
+    }
+
+    pub(crate) fn member_origin(
+        &self,
+        symbol: &SmolStr,
+    ) -> Option<crate::parser::MemberOrigin<'_>> {
+        let field = self.fields.get(symbol)?;
+        Some(crate::parser::MemberOrigin {
+            name: &field.name,
+            offset: field.offset,
+            coerce: field.coerce,
+            index: field.array_index.as_ref(),
+        })
     }
 
     pub(crate) fn has_enum_methods(&self) -> bool {

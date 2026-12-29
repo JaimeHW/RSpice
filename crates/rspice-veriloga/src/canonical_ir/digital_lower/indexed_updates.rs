@@ -185,7 +185,8 @@ impl ProcessLowerer<'_> {
                     visit(index);
                 }
                 if let Some(member) = select.member.as_deref_mut()
-                    && let crate::ast::IndexedPartOrigin::Dynamic(origin) = &mut member.offset
+                    && let crate::ast::IndexedPartOrigin::Dynamic { expr: origin, .. } =
+                        &mut member.offset
                 {
                     visit(origin);
                 }

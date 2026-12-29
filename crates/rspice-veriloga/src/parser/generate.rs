@@ -40,7 +40,7 @@ mod calls;
 pub(crate) use calls::bind_routine_calls;
 pub(super) use calls::{bind_before_generate, default_read};
 mod hierarchy;
-mod packed;
+pub(super) mod packed;
 mod scope;
 
 use super::Parser;
@@ -622,11 +622,12 @@ pub(crate) fn rewrite_aggregate_accesses(
     let mut id = 0;
     let mut resolver = Unroller::for_bindings(&mut id);
     resolver.aggregates = Some(bindings);
-    if !rows.is_empty() {
-        resolver.packed = rows
-            .into_iter()
-            .map(|(name, (rows, columns))| (name, packed::Shape::pair(rows, columns)))
-            .collect();
+    resolver.packed = rows
+        .into_iter()
+        .map(|(name, (rows, columns))| (name, packed::Shape::pair(rows, columns)))
+        .chain(bindings.packed_members())
+        .collect();
+    if !resolver.packed.is_empty() {
         resolver.time_scale = module.time_scale;
         resolver.constants = module_constants(module);
     }
@@ -1127,6 +1128,10 @@ impl Unroller<'_> {
             }
             if let Some(group) = &mut ty.aggregate {
                 for field in &mut std::sync::Arc::make_mut(group).fields {
+                    for range in &mut field.packed {
+                        self.substitute(&mut range.msb);
+                        self.substitute(&mut range.lsb);
+                    }
                     self.substitute_type(&mut field.ty);
                 }
             }

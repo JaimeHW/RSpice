@@ -1139,6 +1139,66 @@ fn dynamic_packed_rows_capture_the_clipped_slice_in_a_memory_nba() {
 }
 
 #[test]
+fn dynamic_rows_are_aligned_to_the_field_and_survive_deferred_restore() {
+    use rspice_veriloga::canonical_ir::{cfg::CfgValueKind, digital::IndexedOrigin};
+    let mut h = fixture(
+        "typedef struct packed {
+            logic [2:0] head;
+            logic [0:1][7:4] lanes;
+            logic [1:0] tail;
+         } packet_t;
+         packet_t word;
+         logic [3:0] sample;
+         integer i,j;
+         initial begin
+            word={3'b110,8'h00,2'b01};
+            i=0; j=3;
+            sample=word.lanes[i][j+:4];
+            word.lanes[i][j+:4]<=4'b1zx1;
+            i=1; j=9;
+            word.lanes[i][j-:4]<=4'b1110;
+            i='x; j=4;
+            word.lanes[i][j+:4]<='1;
+         end",
+    );
+    h.plan = serde_json::from_slice(&serde_json::to_vec(&h.plan).unwrap()).unwrap();
+    h.plan.validate().unwrap();
+    expect_finished(h.run());
+    assert_eq!(h.get("sample"), "000x");
+    assert_eq!(h.deferred_count(), 2);
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    for update in &mut h.store.deferred {
+        let image = DigitalDeferredCheckpoint::capture(&h.plan, update);
+        *update = reader.restore_deferred(&image).unwrap();
+    }
+    drop(reader);
+    h.flush_nonblocking();
+    assert_eq!(h.get("word"), "11001zx100001");
+    // A row must fit entirely in the field, even when the storage
+    // word could accommodate more bits.
+    let mut bad = h.plan.clone();
+    let width = bad.processes[0]
+        .function
+        .values
+        .iter_mut()
+        .find_map(|v| match &mut v.kind {
+            CfgValueKind::DigitalIndexedPartSelect {
+                origin:
+                    IndexedOrigin::Field {
+                        offset: 2, width, ..
+                    },
+                ..
+            } => Some(width),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(*width, 8);
+    *width = 9;
+    assert!(bad.validate().is_err());
+}
+
+#[test]
 fn dynamic_packed_members_bound_sensitivity_and_writer_prefixes() {
     let mut h = fixture(
         "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;

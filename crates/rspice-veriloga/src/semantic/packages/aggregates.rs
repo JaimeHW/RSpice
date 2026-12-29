@@ -83,6 +83,12 @@ impl<'u> Parameters<'u> {
         let data = Arc::make_mut(aggregate);
         let mut bits = true;
         for field in &mut data.fields {
+            // Axes on the member and axes inside its typedef can use
+            // identically named constants from different packages.
+            for range in &mut field.packed {
+                self.bind_constant(scope, &mut range.msb)?;
+                self.bind_constant(scope, &mut range.lsb)?;
+            }
             let owner = match &field.ty {
                 SvTypeSpec::Alias(target) => {
                     let (scope, alias) = self.lookup_type(scope, target)?;
@@ -96,7 +102,7 @@ impl<'u> Parameters<'u> {
                 unreachable!()
             };
             self.bind_fields(owner, member, depth + 1)?;
-            if let Some(range) = &mut member.range {
+            for range in member.range.iter_mut().chain(&mut member.inner) {
                 self.bind_constant(owner, &mut range.msb)?;
                 self.bind_constant(owner, &mut range.lsb)?;
             }
@@ -235,6 +241,7 @@ impl Shapes {
 
 struct Layout {
     key: SmolStr,
+    packed: Option<crate::parser::PackedShape>,
     bounds: VectorBounds,
     signed: bool,
     two_state: bool,
@@ -274,7 +281,7 @@ impl Shapes {
                 };
                 // Both package imports and locally bound fields reach this
                 // layout. Never size a multidimensional field by its first axis.
-                if !field_type.inner.is_empty() || !field_type.unpacked.is_empty() {
+                if !field_type.unpacked.is_empty() {
                     return Err(error(
                         "a packed field requires a flat element type".into(),
                         field.span,
@@ -290,8 +297,42 @@ impl Shapes {
                 // The space is not a source identifier character. A field
                 // cast uses the exact same conversion as a named type cast.
                 let name: SmolStr = format!("{key} {}", field.name).into();
-                let child =
+                let mut child =
                     self.layout(name.clone(), &mut inner, aliases, depth + 1, field.span)?;
+                if !field.packed.is_empty() || !inner.inner.is_empty() {
+                    let mut axes = Vec::with_capacity(field.packed.len() + inner.inner.len() + 1);
+                    for range in &field.packed {
+                        axes.push(self.bounds(range)?);
+                    }
+                    if inner.range.is_some() {
+                        axes.push(child.bounds);
+                    }
+                    for range in &inner.inner {
+                        axes.push(self.bounds(range)?);
+                    }
+                    let (shape, width) = crate::parser::PackedShape::member(
+                        axes,
+                        child.two_state,
+                        child.signed.then_some(field.packed.len()),
+                    )
+                    .ok_or_else(|| {
+                        error(
+                            "packed field exceeds the vector width limit".into(),
+                            field.span,
+                        )
+                    })?;
+                    child.packed = Some(shape);
+                    child.bounds = VectorBounds {
+                        msb: i64::from(width - 1),
+                        lsb: 0,
+                    };
+                    // Expose a single contiguous word for casts and traces. A
+                    // member of the element type is not a member of the array.
+                    inner.range = Some(vector(width, field.span));
+                    inner.inner.clear();
+                    inner.aggregate = None;
+                    inner.enumeration = None;
+                }
                 aliases.insert(name, inner);
                 let size = child.bounds.width();
                 let offset = if union { 0 } else { width };
@@ -332,6 +373,7 @@ impl Shapes {
         };
         Ok(Layout {
             key,
+            packed: None,
             bounds,
             signed: ty.signedness.is_signed(),
             two_state: ty.integral.is_two_state(),
@@ -468,6 +510,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             port.range = Some(bounds);
         }
     }
+    let mut bindings = access::Access::new(shapes, &layouts);
     for (items, range_slot) in module
         .digital_nets
         .iter_mut()
@@ -481,9 +524,13 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
     {
         if let Some(bounds) = items.first().and_then(|i| range(&i.name)) {
             *range_slot = Some(bounds);
+            for item in items.iter().filter(|i| !i.dimensions.is_empty()) {
+                bindings
+                    .arrays
+                    .insert(item.name.clone(), item.dimensions.len());
+            }
         }
     }
-    let mut bindings = access::Access::new(shapes, &layouts);
     types.aliases.extend(methods.aliases);
     for name in methods.sites.keys() {
         module.pending_hierarchical_references.remove(name);

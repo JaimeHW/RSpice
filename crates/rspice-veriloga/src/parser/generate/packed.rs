@@ -13,13 +13,49 @@ struct Axis {
 }
 
 #[derive(Clone)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     axes: std::sync::Arc<[Axis]>,
     unpacked: usize,
     two_state: bool,
+    signed_element: Option<usize>,
+}
+
+pub(crate) struct MemberOrigin<'a> {
+    pub name: &'a SmolStr,
+    pub offset: u32,
+    pub coerce: bool,
+    pub index: Option<&'a Expression>,
 }
 
 impl Shape {
+    pub(crate) fn member(
+        ranges: Vec<VectorBounds>,
+        two_state: bool,
+        signed_element: Option<usize>,
+    ) -> Option<(Self, u32)> {
+        let mut axes = Vec::with_capacity(ranges.len());
+        let mut width = 1u32;
+        for range in ranges.into_iter().rev() {
+            axes.push(Axis {
+                range,
+                stride: width,
+            });
+            width = width
+                .checked_mul(range.width())
+                .filter(|&w| w <= MAX_DIGITAL_VECTOR_WIDTH)?;
+        }
+        axes.reverse();
+        Some((
+            Self {
+                axes: axes.into(),
+                unpacked: 0,
+                two_state,
+                signed_element,
+            },
+            width,
+        ))
+    }
+
     pub(super) fn pair(rows: VectorBounds, columns: VectorBounds) -> Self {
         Self {
             axes: [
@@ -35,6 +71,7 @@ impl Shape {
             .into(),
             unpacked: 0,
             two_state: false,
+            signed_element: None,
         }
     }
 }
@@ -138,6 +175,7 @@ pub(super) fn flatten(
                     axes: axes.clone(),
                     unpacked: item.dimensions.len(),
                     two_state,
+                    signed_element: None,
                 },
             );
         }
@@ -195,6 +233,13 @@ impl Unroller<'_> {
             return;
         };
         let (name, depth) = match &*operand {
+            Expression::Identifier(id)
+                if self
+                    .aggregates
+                    .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
+            {
+                (&id.name, 0)
+            }
             Expression::ArrayAccess(a) => (&a.array, 1),
             Expression::Digital(DigitalExpr::ArraySelect(a))
                 if matches!(a.select, PackedSelect::Bit(_)) =>
@@ -206,7 +251,7 @@ impl Unroller<'_> {
         let Some(shape) = self.packed.get(name) else {
             return;
         };
-        if depth <= shape.unpacked {
+        if depth != 0 && depth <= shape.unpacked {
             return;
         }
         let Some(rest) = shape.axes.get(depth - shape.unpacked..) else {
@@ -247,18 +292,16 @@ impl Unroller<'_> {
             let shape = &self.packed[name];
             // A single coordinate selects one element, which can itself
             // be a packed array. A part select retains X padding instead.
-            let element = shape.two_state && selection.single();
-            let read = Parser::lvalue_as_expression(&target);
-            *expression = if element {
-                Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-                    target: IntegralCastTarget::TwoStateElement,
-                    signing: None,
-                    operand: Box::new(read),
-                    span,
-                }))
-            } else {
-                read
-            };
+            let mut read = Parser::lvalue_as_expression(&target);
+            if selection.single() {
+                if shape.two_state {
+                    read = IntegralCastTarget::TwoStateElement.apply(read);
+                }
+                if shape.signed_element == Some(selection.depth()) {
+                    read = IntegralCastTarget::SignedMember.apply(read);
+                }
+            }
+            *expression = read;
         }
     }
 
@@ -301,7 +344,10 @@ impl Unroller<'_> {
             }
             bound(value, &self.constants, self.time_scale)
         };
-        match shape.selection(name, selection, span, bound) {
+        let origin = self
+            .aggregates
+            .and_then(|access| access.member_origin(name));
+        match shape.selection(name, selection, span, origin, bound) {
             Ok(value) => Some(value),
             Err(error) => {
                 self.packed_error.borrow_mut().get_or_insert(error);
@@ -383,6 +429,7 @@ impl Shape {
         name: &SmolStr,
         selection: Selection<'_>,
         span: Span,
+        origin: Option<MemberOrigin<'_>>,
         bound: impl Fn(&Expression) -> Result<i64, ParseError>,
     ) -> Result<DigitalLValue, ParseError> {
         let mut coordinates = Vec::new();
@@ -411,7 +458,7 @@ impl Shape {
         let Some(&axis) = self.axes.get(packed.len()) else {
             return Err(error(span, "too many packed coordinates"));
         };
-        let indices = coordinates[..self.unpacked]
+        let mut indices = coordinates[..self.unpacked]
             .iter()
             .map(|x| (*x).clone())
             .collect::<Vec<_>>();
@@ -435,6 +482,18 @@ impl Shape {
             .filter(|n| (1..=i64::from(MAX_DIGITAL_VECTOR_WIDTH)).contains(n))
             .ok_or_else(|| error(span, "invalid width of a packed slice"))?;
         let mut fixed = 0i64;
+        let field = origin.as_ref().map(|field| {
+            let outer = self.axes[0];
+            (field.offset, outer.range.width() * outer.stride)
+        });
+        let coerce = origin.as_ref().is_some_and(|field| field.coerce);
+        let name = if let Some(field) = &origin {
+            indices.extend(field.index.cloned());
+            fixed = i64::from(field.offset);
+            field.name
+        } else {
+            name
+        };
         let mut terms = Vec::new();
         for (&coordinate, &dim) in packed.iter().zip(self.axes.iter()) {
             if let Ok(n) = bound(coordinate)
@@ -488,21 +547,27 @@ impl Shape {
         } else {
             // A varying inner slice is clipped to this contiguous subarray.
             // Its base remains signed so negative indices can overlap bit zero.
-            if !packed.is_empty() {
+            if !packed.is_empty() || origin.is_some() {
                 member = Some(Box::new(IndexedPartMember {
                     bounds: (extent - 1, 0),
                     offset: match dynamic.take() {
                         None => IndexedPartOrigin::Fixed(fixed as u32),
                         Some(origin) => {
+                            if let Some((offset, _)) = field {
+                                fixed -= i64::from(offset);
+                            }
                             let origin = if fixed == 0 {
                                 origin
                             } else {
                                 binary(BinaryOp::Add, origin, integer(fixed, span), span)
                             };
-                            IndexedPartOrigin::Dynamic(Box::new(origin))
+                            IndexedPartOrigin::Dynamic {
+                                expr: Box::new(origin),
+                                field,
+                            }
                         }
                     },
-                    coerce: false,
+                    coerce,
                 }));
                 fixed = 0;
             }
@@ -526,7 +591,18 @@ impl Shape {
         }
 
         // Static selectors remain constants for the net-driver planner.
-        if dynamic.is_none() && indices.is_empty() {
+        if member.is_none()
+            && (coerce || dynamic.is_some())
+            && let Some((offset, bits)) = field
+        {
+            member = Some(Box::new(IndexedPartMember {
+                bounds: (i64::from(bits) - 1, 0),
+                offset: IndexedPartOrigin::Fixed(offset),
+                coerce,
+            }));
+            fixed -= i64::from(offset);
+        }
+        if member.is_none() && dynamic.is_none() && indices.is_empty() {
             return Ok(DigitalLValue::PartSelect {
                 name: name.clone(),
                 msb: Box::new(integer(fixed + width - 1, span)),

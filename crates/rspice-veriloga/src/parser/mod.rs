@@ -38,6 +38,7 @@ mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
+pub(crate) use generate::packed::{MemberOrigin, Shape as PackedShape};
 pub(crate) use generate::{
     bind_package_routine, bind_routine_calls, flatten_typed_objects, rewrite_aggregate_accesses,
     rewrite_record_accesses, rewrite_record_routine,

@@ -29,7 +29,13 @@ impl Parser<'_> {
                     "real members require unpacked struct data".into(),
                 )));
             }
-            let ty = self.parse_named_data_type()?;
+            let ty = self.parse_packed_data_type()?;
+            let mut packed = Vec::new();
+            if matches!(ty, SvTypeSpec::Alias(_)) {
+                while let Some(axis) = self.parse_optional_vector_range()? {
+                    packed.push(axis);
+                }
+            }
             loop {
                 let span = self.current_span();
                 let name: SmolStr = self.expect_identifier("packed member name")?.into();
@@ -42,6 +48,7 @@ impl Parser<'_> {
                 fields.push(SvField {
                     name,
                     ty: ty.clone(),
+                    packed: packed.clone(),
                     span,
                 });
                 if !self.match_token(TokenKind::Comma) {

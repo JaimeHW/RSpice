@@ -3601,7 +3601,13 @@ impl IndexedPartSelectExpr {
         match self.member.as_ref().map(|m| &m.offset) {
             None => IndexedOrigin::Whole,
             Some(IndexedPartOrigin::Fixed(offset)) => IndexedOrigin::Fixed(*offset),
-            Some(IndexedPartOrigin::Dynamic(expr)) => IndexedOrigin::Dynamic(lower(expr)),
+            Some(IndexedPartOrigin::Dynamic { expr, field }) => {
+                let row = lower(expr);
+                match *field {
+                    None => IndexedOrigin::Dynamic(row),
+                    Some((offset, width)) => IndexedOrigin::Field { row, offset, width },
+                }
+            }
         }
     }
 }

@@ -949,18 +949,25 @@ pub enum IndexedOrigin {
     Whole,
     Fixed(u32),
     Dynamic(ValueId),
+    /// The row displacement is relative to a field, which need not
+    /// start at a multiple of the row width in the enclosing word.
+    Field {
+        row: ValueId,
+        offset: u32,
+        width: u32,
+    },
 }
 
 impl IndexedOrigin {
     pub(crate) fn operand(self) -> Option<ValueId> {
-        if let Self::Dynamic(id) = self {
+        if let Self::Dynamic(id) | Self::Field { row: id, .. } = self {
             Some(id)
         } else {
             None
         }
     }
     pub(crate) fn map_operand(&mut self, map: &mut impl FnMut(ValueId) -> ValueId) {
-        if let Self::Dynamic(id) = self {
+        if let Self::Dynamic(id) | Self::Field { row: id, .. } = self {
             *id = map(*id);
         }
     }

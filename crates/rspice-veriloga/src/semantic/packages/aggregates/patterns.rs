@@ -28,6 +28,12 @@ impl Layout {
             return Ok(());
         }
         let span = literal.span;
+        if self.packed.is_some() {
+            return Err(error(
+                "nested packed array field pattern requires an explicit value".into(),
+                span,
+            ));
+        }
         let mut values = Vec::with_capacity(literal.elements.len());
         for item in std::mem::take(&mut literal.elements) {
             let ArrayLiteralElement::Value(v) = item else {

@@ -46,6 +46,16 @@ fn fits_storage(
         IndexedOrigin::Fixed(offset) => width
             .checked_sub(offset)
             .is_some_and(|room| size <= u64::from(room)),
+        IndexedOrigin::Field {
+            row,
+            offset,
+            width: bits,
+        } => {
+            offset.checked_add(bits).is_some_and(|end| end <= width)
+                && size <= u64::from(bits)
+                && u64::from(bits).is_multiple_of(size)
+                && function.value(row).value_type == (CfgValueType::FourState { width: 64 })
+        }
         IndexedOrigin::Dynamic(id) => {
             size <= u64::from(width)
                 && u64::from(width).is_multiple_of(size)

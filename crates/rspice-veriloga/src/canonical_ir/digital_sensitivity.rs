@@ -328,7 +328,10 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, (i64, i64)> {
                 if let super::digital::IndexedOrigin::Dynamic(_) = origin {
                     continue;
                 }
-                if let super::digital::IndexedOrigin::Fixed(offset) = origin {
+                if let super::digital::IndexedOrigin::Field { offset, width, .. } = origin {
+                    let low = i64::from(offset);
+                    (input, (low + i64::from(width) - 1, low))
+                } else if let super::digital::IndexedOrigin::Fixed(offset) = origin {
                     if let Some(base) = constant_index(function, base, signed) {
                         let Some(slice) =
                             super::digital::indexed_slice(bounds, base, width, ascending, offset)
