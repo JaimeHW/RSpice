@@ -531,13 +531,6 @@ pub fn draw_content(
         }
         let selected = view.editor.selection.has_net_label(label.id)
             || band_labels.is_some_and(|band| band.takes_bounds(min, max));
-        // The attachment diamond follows the junction precedence; the text
-        // keeps its own colour.
-        let attachment = if selected {
-            ConductorInk::Selected
-        } else {
-            incident_ink(view, cache, &inked_wires, label.pos)
-        };
         draw_net_label_attached(
             painter,
             viewport,
@@ -546,7 +539,6 @@ pub fn draw_content(
                 selected,
                 hovered: view.hover == Some(PointerTarget::NetLabel(label.id)),
                 preview: false,
-                attachment: (attachment != ConductorInk::Plain).then_some(attachment),
                 partners: overlays
                     .off_sheet_references
                     .get(&label.id)
@@ -913,6 +905,16 @@ mod hover_tests {
         hover: Option<PointerTarget>,
         open_pins: &HashMap<u64, Vec<Point>>,
     ) -> Vec<egui::Shape> {
+        paint_with_overlays(document, editor, hover, open_pins, HashMap::new())
+    }
+
+    fn paint_with_overlays(
+        document: &SchematicDocument,
+        editor: &EditorSession,
+        hover: Option<PointerTarget>,
+        open_pins: &HashMap<u64, Vec<Point>>,
+        wire_traces: HashMap<u64, (egui::Color32, bool)>,
+    ) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
         // Instance labels lay out text, which needs the fonts a first pass
         // loads.
@@ -960,7 +962,7 @@ mod hover_tests {
                 operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
-                wire_traces: HashMap::new(),
+                wire_traces,
                 probe_trace: &|_| None,
                 open_pins,
                 stale_instances: &HashSet::new(),
@@ -973,6 +975,50 @@ mod hover_tests {
         let mut shapes = Vec::new();
         painter.for_each_shape(|shape| shapes.push(shape.shape.clone()));
         shapes
+    }
+
+    #[test]
+    fn scalar_label_diamond_keeps_its_ink_above_the_plotted_wire() {
+        use rspice_design::schematic::{net_label::NetLabel, wire::Wire};
+        let document = SchematicDocument {
+            wires: vec![Wire::segment(1, Point::origin(), Point::new(200, 0))],
+            net_labels: vec![NetLabel::new(2, Point::new(100, 0), "SCLK")],
+            ..Default::default()
+        };
+        let trace = egui::Color32::from_rgb(31, 174, 255);
+        let gold = Tokens::default().color.net_label;
+        for (lit, selected) in [(false, false), (true, false), (true, true)] {
+            let mut editor = EditorSession::default();
+            if selected {
+                editor.selection.select_net_label(2);
+            }
+            let shapes = paint_with_overlays(
+                &document,
+                &editor,
+                None,
+                &HashMap::new(),
+                HashMap::from([(1, (trace, lit))]),
+            );
+            let mut visible = false;
+            let mut traced = false;
+            for shape in shapes {
+                let egui::Shape::Path(path) = shape else {
+                    continue;
+                };
+                if path.stroke.color == egui::epaint::ColorMode::Solid(trace) {
+                    traced = true;
+                    visible = false;
+                } else if path.closed
+                    && path.points.len() == 4
+                    && path.fill == gold
+                    && Rect::from_points(&path.points).center() == egui::pos2(150.0, 100.0)
+                {
+                    visible = true;
+                }
+            }
+            assert!(traced, "the wire keeps the trace colour");
+            assert!(visible, "the gold diamond is on top of the trace");
+        }
     }
 
     fn resistor() -> SchematicDocument {

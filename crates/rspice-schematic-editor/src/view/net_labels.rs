@@ -28,7 +28,7 @@ use rspice_ui_kit::palette::Palette;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::Tokens;
 
-use super::drawing::{ConductorInk, draw_hover_outline, layout_pos, upward_rect};
+use super::drawing::{draw_hover_outline, layout_pos, upward_rect};
 use super::lod::{self, TextClass, TextLod};
 use super::viewport::Viewport;
 
@@ -432,7 +432,6 @@ pub fn draw_net_label(
             selected,
             hovered,
             preview,
-            attachment: None,
             partners: None,
         },
         palette,
@@ -446,10 +445,6 @@ pub struct NetLabelPaint<'a> {
     pub hovered: bool,
     /// A ghost of a label being placed or moved.
     pub preview: bool,
-    /// The ink of the conductor the label attaches to, when it is drawn
-    /// other than plain: the attachment diamond takes it, as a junction
-    /// would. The text keeps its own colour.
-    pub attachment: Option<ConductorInk>,
     /// Where an off-sheet connector's partners stand, such as `[p2 B3]`,
     /// lettered after its tab. It names other sheets, not this label, so it
     /// takes no part in selection; a click on it follows the connector
@@ -471,7 +466,6 @@ pub fn draw_net_label_attached(
         selected,
         hovered,
         preview,
-        attachment,
         partners,
     } = paint;
     // Text never takes the selection colour: a selected label keeps its
@@ -501,17 +495,15 @@ pub fn draw_net_label_attached(
         draw_hover_outline(painter, layout.decoration_rect.shrink(POINTER_SLOP));
     }
 
-    let diamond = match attachment {
-        Some(ink) if !preview => ink.colour(palette),
-        Some(_) | None => text_color,
-    };
     match label.drawing {
         NetLabelDrawing::Native => {
+            // As on a bus, keep the diamond in the label's ink above the
+            // conductor. Matching the trace colour would hide the attachment.
             draw_name_anchor(
                 painter,
                 layout.attachment,
                 layout.attachment_radius,
-                diamond,
+                text_color,
             );
         }
         NetLabelDrawing::Lettered { .. }
