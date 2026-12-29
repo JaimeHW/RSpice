@@ -1206,11 +1206,9 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .filter(|sheet| sheet.points.len() > 1)
     else {
         let text = if points == 1 {
-            "This run solved one point. Add model section, supply or temperature rows on \
-             Corners & sweeps to verify across corners."
+            "This run solved one point. Add rows on Corners & sweeps to verify across corners."
         } else {
-            "No run to verify across corners. Add model section, supply or temperature rows on \
-             Corners & sweeps, then run the test."
+            "No run to verify across corners. Add rows on Corners & sweeps, then run the test."
         };
         if empty_line(ui, text, Some("Open Corners & sweeps")) {
             cx.execute(SimulateCommand::Page(crate::state::SimulationPage::RunSet).key());
