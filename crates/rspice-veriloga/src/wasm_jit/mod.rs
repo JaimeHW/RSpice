@@ -4941,6 +4941,38 @@ endmodule
     }
 
     #[test]
+    fn wasm_transition_scales_a_direction_before_the_unit_gain_underflows() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = "module scaled(p,n); inout p,n; electrical p,n;
+            analog I(p,n)<+transition(1e308*V(p,n),0,1e308,1e308); endmodule";
+        for postfix in [false, true] {
+            let mut h = FusedKernelHarness::for_source_with_plan(source, "scaled", postfix);
+            h.reset();
+            let value = h.stamp_value_export(0);
+            let gain = h.jacobian_export(0, 0);
+            for (time, input) in [(0., 0.), (1e-18, 1.)] {
+                let ctx = h.store.data_mut().context_mut();
+                ctx.analysis_type = 2;
+                ctx.time = time;
+                ctx.set_timestep(1e-18);
+                ctx.set_transition_input_step_origin(Some(0.));
+                ctx.begin_stateful_evaluation();
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize, input);
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.);
+                h.call_assignments();
+                h.call_prelude();
+                assert_eq!(h.call(&value), 0);
+                assert!((h.read_f64(FRAME_RESULT_OFFSET as usize) - time).abs() < 1e-33);
+                if input != 0. {
+                    assert_eq!(h.call(&gain), 0);
+                    assert!((h.read_f64(FRAME_RESULT_OFFSET as usize) - time).abs() < 1e-33);
+                }
+                h.store.data_mut().context_mut().advance_state().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn wasm_absdelay_keeps_the_control_residue_below_a_time_ulp() {
         use super::abi::FRAME_RESULT_OFFSET;
         let source = "module tiny(p,n); inout p,n; electrical p,n; real x;

@@ -78,6 +78,30 @@ fn restarting_a_device_drops_the_previous_trials_discrete_step() {
 }
 
 #[test]
+fn transition_stamp_keeps_a_finite_slope_when_the_unit_gain_underflows() {
+    let fixture = DeviceFixture::compile(
+        "module scaled(p); inout p; electrical p;
+         analog I(p)<+transition(1e308*V(p),0,1e308,1e308); endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    #[cfg(feature = "native")]
+    assert!(device.is_using_native());
+    device.set_analysis_type(2);
+    assert_eq!(trial(&mut device, 0., 0.), 0.);
+    device.advance_state();
+    device.set_transition_input_step_origin(Some(0.));
+    // The edge weight is 1e-326, but the input direction is 1e308.
+    device.set_timestep(1e-18);
+    device.set_time(1e-18);
+    let (mut gain, mut rhs) = (0., 0.);
+    device
+        .try_stamp(&[1.], |_, _, g| gain += g, |_, i| rhs += i)
+        .unwrap();
+    assert!((gain - 1e-18).abs() < 1e-33, "{gain}");
+    assert!(rhs.abs() < 1e-33, "{rhs}");
+}
+
+#[test]
 fn delayed_reversal_stamps_only_the_slope_since_the_new_edge() {
     let fixture = DeviceFixture::compile(
         "module ramp(p); inout p; electrical p; analog I(p)<+transition(V(p),0.25,1,0.5); endmodule",
