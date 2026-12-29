@@ -920,6 +920,22 @@ fn a_window_end_outside_the_record_is_refused_by_name() {
         .expect("TO at the record's own end is the record's end");
 }
 
+#[test]
+fn a_fourier_record_requires_aligned_chunks_even_outside_the_window() {
+    let analysis = analyzer(1., 1);
+    for (time, values) in [(&[0.][..], &[][..]), (&[][..], &[0.][..])] {
+        let mut record = FourierRecord::new();
+        record.push(time, values);
+        record.push(&[0., 0.5, 1.], &[0., 1., 0.]);
+        record.push(values, time);
+        assert!(matches!(
+            analysis.record_window(&record),
+            Err(FourierError::LengthMismatch { time_points, values: count })
+                if time_points == time.len() && count == values.len()
+        ));
+    }
+}
+
 /// What the whole-record and record-plus-window paths give for one waveform: the window rows run
 /// from the last sample before the record's window through the first one after it, and the
 /// record is gathered over the samples in uneven spans, as a store's chunks give them.
@@ -1037,6 +1053,26 @@ fn a_record_and_the_rows_around_its_window_give_the_whole_record_s_spectrum() {
         .expect("v(out)");
     let values = result.voltages[out].clone();
     let last = *result.time.last().expect("rows");
+
+    let mut record = FourierRecord::new();
+    record.push(&result.time, &values);
+    let mut short = result.clone();
+    let analysis = analyzer(1_000., 3);
+    short.time.pop();
+    assert!(matches!(
+        analysis.analyze_transient_record_with_abort(
+            &record,
+            &short,
+            &values[..short.time.len()],
+            &NoAbort
+        ),
+        Err(FourierError::InsufficientDuration { .. })
+    ));
+    short.time.push(f64::NAN);
+    assert!(matches!(
+        analysis.analyze_transient_record_with_abort(&record, &short, &values, &NoAbort),
+        Err(FourierError::NonFiniteTime { .. })
+    ));
 
     let mut configs = Vec::new();
     for method in [

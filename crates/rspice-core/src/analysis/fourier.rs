@@ -471,6 +471,9 @@ impl FourierAnalysis {
     /// `start` through the first one after `stop`.
     pub fn record_window(&self, record: &FourierRecord) -> Result<(Value, Value), FourierError> {
         self.validate_configuration()?;
+        if let Some(error @ FourierError::LengthMismatch { .. }) = &record.error {
+            return Err(error.clone());
+        }
         // As [`Self::analyze_transient_output_with_abort`] reads it: the window over the
         // record's time, and then the record's samples.
         let bounds = if record.count == 0 {
@@ -498,10 +501,16 @@ impl FourierAnalysis {
             return Err(FourierError::Aborted);
         }
         let bounds = self.record_window(record)?;
-        if window.time.len() != values.len() {
-            return Err(FourierError::LengthMismatch {
-                time_points: window.time.len(),
-                values: values.len(),
+        // These rows can be read separately from the qualifying pass.
+        // Validate them before binary search and never integrate a shorter
+        // window as though it covered the requested number of periods.
+        validate_waveform(&window.time, values, abort)?;
+        let first = window.time[0];
+        let last = window.time[window.time.len() - 1];
+        if first > bounds.0 || last < bounds.1 {
+            return Err(FourierError::InsufficientDuration {
+                available: (last.min(bounds.1) - first.max(bounds.0)).max(0.0),
+                required: bounds.1 - bounds.0,
             });
         }
         if window.voltage_impulses.is_some() || window.current_impulses.is_some() {
@@ -1638,8 +1647,19 @@ impl FourierRecord {
         }
     }
 
-    /// The record's next samples.
+    /// The record's next aligned samples. A mismatch reports the lengths
+    /// of the first malformed chunk, even if later chunks compensate.
     pub fn push(&mut self, time: &[Value], values: &[Value]) {
+        if matches!(self.error, Some(FourierError::LengthMismatch { .. })) {
+            return;
+        }
+        if time.len() != values.len() {
+            self.error = Some(FourierError::LengthMismatch {
+                time_points: time.len(),
+                values: values.len(),
+            });
+            return;
+        }
         for (&sample_time, &sample_value) in time.iter().zip(values) {
             let index = self.count;
             self.count += 1;
