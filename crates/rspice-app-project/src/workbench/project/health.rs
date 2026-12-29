@@ -312,9 +312,7 @@ pub fn verification_words(model: &Model) -> Option<String> {
     if counts.error > 0 {
         parts.push(counted(counts.error, "error", "errors"));
     }
-    if counts.not_measured > 0 {
-        parts.push(format!("{} not measured", counts.not_measured));
-    }
+    parts.extend(sheet.unmeasured_words());
     if let Some(points) = sheet.summary.points_ran {
         parts.push(points.words());
     }

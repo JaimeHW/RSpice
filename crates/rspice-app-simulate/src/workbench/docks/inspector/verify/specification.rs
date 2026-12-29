@@ -507,7 +507,12 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
             RowStatus::Near | RowStatus::NotMeasured => Some(Problem::Warning),
             RowStatus::Pass | RowStatus::Waived | RowStatus::Tracked => None,
         };
-        let _ = property_row_problem(ui, "Status", status_word(status), problem);
+        let word = if row.is_part_measured() {
+            "Not fully measured"
+        } else {
+            status_word(status)
+        };
+        let _ = property_row_problem(ui, "Status", word, problem);
     }
     let _ = property_row(ui, "Points judged", &points_judged(sheet, row));
     if let Some(at) = row.worst.as_ref().and_then(|worst| sheet.worst_at(worst)) {
@@ -568,9 +573,13 @@ fn points_judged(sheet: &Sheet, row: &Row) -> String {
         })
         .count();
     if judged == sheet.points.len() {
-        judged.to_string()
+        grouped_count(judged)
     } else {
-        format!("{judged} of {}", sheet.points.len())
+        format!(
+            "{} of {}",
+            grouped_count(judged),
+            grouped_count(sheet.points.len())
+        )
     }
 }
 

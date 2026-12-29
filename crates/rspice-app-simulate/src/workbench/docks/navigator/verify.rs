@@ -425,7 +425,13 @@ fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPr
     let result = if counts.fail + counts.error > 0 {
         format!("{} of {total} fail", counts.fail + counts.error)
     } else if counts.not_measured > 0 {
-        format!("{} of {total} not measured", counts.not_measured)
+        let part = sheet.rows.iter().filter(|row| row.is_part_measured());
+        let words = if part.count() == counts.not_measured {
+            "not fully measured"
+        } else {
+            "not measured"
+        };
+        format!("{} of {total} {words}", counts.not_measured)
     } else {
         format!("{total} pass")
     };
@@ -443,8 +449,8 @@ fn corners_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentat
     };
     let points = sheet.points.len();
     let result = match failing_points(sheet) {
-        0 => format!("{points} points"),
-        failing => format!("{failing} of {points} fail"),
+        0 => sheet.points_words(),
+        failing => format!("{} of {} fail", grouped_count(failing), grouped_count(points)),
     };
     let mark = match counts_problem(sheet) {
         Some(problem) => FlowMark::Problem(problem),

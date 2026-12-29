@@ -363,13 +363,12 @@ pub(crate) fn specification_facts(model: &Model) -> Vec<FactSection> {
         .map(|row| {
             let mut rows = Vec::new();
             if let Some(value) = row.worst.as_ref().and_then(|worst| worst.value) {
-                let at = worst_point(sheet, row)
-                    .map(|name| format!(" at {name}"))
-                    .unwrap_or_default();
-                rows.push((
-                    "Worst".to_owned(),
-                    format!("{}{at}", format_value(value, &row.unit)),
-                ));
+                rows.push(("Worst".to_owned(), format_value(value, &row.unit)));
+                // On a row of its own: a point named by several values is
+                // longer than the room beside a reading.
+                if let Some(name) = worst_point(sheet, row) {
+                    rows.push(("Worst at".to_owned(), name));
+                }
             }
             let judged = row
                 .cells
@@ -383,7 +382,11 @@ pub(crate) fn specification_facts(model: &Model) -> Vec<FactSection> {
                     .count();
                 rows.push((
                     "Passing".to_owned(),
-                    format!("{passing} of {}", judged.len()),
+                    format!(
+                        "{} of {}",
+                        grouped_count(passing),
+                        grouped_count(judged.len())
+                    ),
                 ));
             }
             FactSection {

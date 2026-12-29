@@ -129,6 +129,18 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether the run read the row at some of its points and ended, or has
+    /// yet to come to, the rest: it is not judged, but it holds values.
+    #[must_use]
+    pub fn is_part_measured(&self) -> bool {
+        self.status == Some(RowStatus::NotMeasured)
+            && self.points_ran.is_some()
+            && self
+                .worst
+                .as_ref()
+                .is_some_and(|worst| worst.value.is_some())
+    }
+
     /// The least and greatest values the run gave the specification: across
     /// its Monte Carlo trials when trials answered it, else across the
     /// values its points gave. `None` when nothing gave a value.
@@ -238,6 +250,20 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// How many of [`Self::points`] the run has solved for every row.
+    #[must_use]
+    pub fn points_run(&self) -> usize {
+        (0..self.points.len())
+            .filter(|point| {
+                self.rows.iter().all(|row| {
+                    row.cells
+                        .get(*point)
+                        .is_none_or(|cell| cell.status != CellStatus::NotRun)
+                })
+            })
+            .count()
+    }
+
     /// Judge one run's retained evidence against a plan's specifications and
     /// policy, as they stand now.
     ///

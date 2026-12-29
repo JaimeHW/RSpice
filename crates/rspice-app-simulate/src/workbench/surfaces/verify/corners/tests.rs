@@ -1113,11 +1113,9 @@ fn with_no_point_selected_the_inspector_states_each_specification() {
         [
             (
                 "Worst".to_owned(),
-                format!(
-                    "{} at SS 1.62 V 125 \u{00b0}C",
-                    format_value(worst.value.expect("a value"), &gain.unit)
-                )
+                format_value(worst.value.expect("a value"), &gain.unit)
             ),
+            ("Worst at".to_owned(), "SS 1.62 V 125 \u{00b0}C".to_owned()),
             ("Passing".to_owned(), "17 of 18".to_owned()),
         ]
     );

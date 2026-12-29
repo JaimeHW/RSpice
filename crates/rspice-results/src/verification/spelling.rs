@@ -17,10 +17,49 @@ use crate::number_format::{
 use crate::run::PointsRan;
 use crate::specification::SpecificationComparison;
 
+use super::sheet::Sheet;
+
 /// Whether [`format_value`] prints `value` with an SI prefix: `1.160 mA` is,
 /// `12.60 V` and `12.60` are not.
 fn prefixed(value: f64, unit: &str) -> bool {
     unit_takes_prefix(unit) && !format_value(value, unit).ends_with(&format!(" {unit}"))
+}
+
+impl Sheet {
+    /// The rows a run holds no verdict on for want of values: `1 not
+    /// measured`, or `1 not fully measured` where it was read at some of its
+    /// points. `None` when every row was measured.
+    #[must_use]
+    pub fn unmeasured_words(&self) -> Option<String> {
+        let part = self
+            .rows
+            .iter()
+            .filter(|row| row.is_part_measured())
+            .count();
+        let none = self.summary.counts.not_measured.saturating_sub(part);
+        let words = [(none, "not measured"), (part, "not fully measured")]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, words)| format!("{} {words}", grouped_count(count)))
+            .collect::<Vec<_>>();
+        (!words.is_empty()).then(|| words.join(" \u{b7} "))
+    }
+
+    /// The run's points in words: `7 points`, or `252 of 1,201 points run`
+    /// while some of them are not.
+    #[must_use]
+    pub fn points_words(&self) -> String {
+        let (run, points) = (self.points_run(), self.points.len());
+        if run < points {
+            format!(
+                "{} of {} points run",
+                grouped_count(run),
+                grouped_count(points)
+            )
+        } else {
+            format!("{} points", grouped_count(points))
+        }
+    }
 }
 
 impl PointsRan {

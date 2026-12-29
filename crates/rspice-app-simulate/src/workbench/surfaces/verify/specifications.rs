@@ -1139,9 +1139,7 @@ pub fn counts_line(sheet: &Sheet) -> String {
                 if counts.error == 1 { "" } else { "s" }
             ));
         }
-        if counts.not_measured > 0 {
-            parts.push(format!("{} not measured", counts.not_measured));
-        }
+        parts.extend(sheet.unmeasured_words());
         if counts.waived > 0 {
             parts.push(format!("{} waived", counts.waived));
         }

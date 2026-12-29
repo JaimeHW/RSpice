@@ -18,6 +18,7 @@
 //! sheet, so all of them fill this view.
 
 use rspice_results::family_projection::FamilyManifest;
+use rspice_results::number_format::grouped_count;
 use rspice_results::verification::{
     Cell as SheetCell, CellStatus, Evidence, Point, PointAxis, Row, RowStatus, Sheet,
 };
@@ -536,7 +537,7 @@ pub(super) fn corners_summary(sheet: &Sheet) -> Summary {
 /// waived. The counts are those of Specifications.
 pub(crate) fn corners_line(sheet: &Sheet) -> String {
     let counts = sheet.summary.counts;
-    let mut parts = vec![format!("{} points", sheet.points.len())];
+    let mut parts = vec![sheet.points_words()];
     let failing = counts.fail + counts.error;
     if failing > 0 {
         let verb = if failing == 1 { "fails" } else { "fail" };
@@ -544,7 +545,10 @@ pub(crate) fn corners_line(sheet: &Sheet) -> String {
             // A yield under its limit is of no one point.
             [] => format!("{failing} {verb}"),
             [point] => format!("{failing} {verb} at {}", point_name(&sheet.points[*point])),
-            several => format!("{failing} {verb} at {} points", several.len()),
+            several => format!(
+                "{failing} {verb} at {} points",
+                grouped_count(several.len())
+            ),
         });
     } else if counts.near > 0 {
         parts.push(format!("{} near the limit", counts.near));
@@ -555,9 +559,7 @@ pub(crate) fn corners_line(sheet: &Sheet) -> String {
             format!("{} specifications pass", counts.pass)
         });
     }
-    if counts.not_measured > 0 {
-        parts.push(format!("{} not measured", counts.not_measured));
-    }
+    parts.extend(sheet.unmeasured_words());
     if counts.waived > 0 {
         parts.push(format!("{} waived", counts.waived));
     }
@@ -1161,7 +1163,7 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     };
     let summary = sheet.filter(|_| points > 1).map(|sheet| {
         let summary = if sheet.rows.is_empty() {
-            Summary::plain(format!("{points} points"))
+            Summary::plain(sheet.points_words())
         } else {
             corners_summary(sheet)
         };
