@@ -579,10 +579,97 @@ impl TransitionFilter {
             .map_err(|error| format!("transition ramp is not representable: {error:?}"))
     }
 
+    /// Round the new trailing corner once. Rounding the duration first
+    /// can move a corner across the tick used for a later interruption.
+    #[inline]
+    fn adjusted_end_time(
+        time: f64,
+        at: f64,
+        target: f64,
+        reference: f64,
+        width: f64,
+    ) -> Result<f64, String> {
+        const SAFE_MIN: f64 = f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILON);
+        let span = target - reference;
+        let product = width * (target - at);
+        let remaining = product / span;
+        // The two differences, product and quotient contribute at most
+        // four rounding errors. If the endpoints of a conservative
+        // interval land on the same tick there is no rounding ambiguity.
+        if remaining < time * 0.125
+            && product.is_normal()
+            && remaining.is_normal()
+            && span.is_finite()
+        {
+            let bound = 4.0 * f64::EPSILON * remaining;
+            let below = time + (remaining - bound);
+            if below == time + (remaining + bound) {
+                return Ok(below);
+            }
+        }
+        // Correct the estimate using the residual in the original units.
+        // The subtraction errors are exact for finite ordered magnitudes.
+        let estimate = time + remaining;
+        if estimate > SAFE_MIN
+            && estimate.is_finite()
+            && product.abs() > SAFE_MIN
+            && product.abs() < f64::MAX * 0.5
+            && span.is_finite()
+            && remaining.is_normal()
+        {
+            fn low_difference(x: f64, y: f64, diff: f64) -> f64 {
+                if x.abs() >= y.abs() {
+                    (x - diff) - y
+                } else {
+                    x - (diff + y)
+                }
+            }
+            let elapsed = estimate - time;
+            let lo_elapsed = (estimate - elapsed) - time;
+            let lo_span = low_difference(target, reference, span);
+            let distance = target - at;
+            let lo_distance = low_difference(target, at, distance);
+            let remainder = (-elapsed).mul_add(span, product);
+            let product_error = width.mul_add(distance, -product);
+            if product_error == 0.0
+                && remainder == 0.0
+                && lo_distance == 0.0
+                && lo_span == 0.0
+                && lo_elapsed == 0.0
+            {
+                return Ok(estimate);
+            }
+            let remainder = remainder + product_error + (lo_distance * width - lo_span * elapsed)
+                - lo_elapsed * span;
+            let correction = remainder / span;
+            // Each retained low term has size O(epsilon * estimate)
+            // in time units. Allow for rounding the products, the four
+            // additions and the final division, plus the omitted product
+            // of the low terms in elapsed and span.
+            let bound = (32.0 * f64::EPSILON * f64::EPSILON) * estimate;
+            let low = estimate + (correction - bound);
+            if low == estimate + (correction + bound) {
+                return Ok(low);
+            }
+        }
+        crate::arithmetic::sum_products_ratio(
+            [
+                (time, target),
+                (-time, reference),
+                (width, target),
+                (-width, at),
+            ]
+            .into_iter(),
+            [(target, 1.), (reference, -1.)].into_iter(),
+        )
+        .map_err(|error| format!("transition corner is not representable: {error:?}"))
+    }
+
     /// Apply the prescribed slope at the interruption itself (VAMS 4.5.8).
     /// The rounded trailing corner is a scheduling boundary. Recomputing a
     /// slope from its distance to a rounded virtual origin can change the
     /// output by a large fraction of a short transition.
+    #[inline]
     fn adjusted_output(
         start_time: f64,
         start: f64,
@@ -654,6 +741,7 @@ impl TransitionFilter {
     /// the original destination. The resulting line is shifted through the
     /// interruption point so repeated interruptions retain the required
     /// effective origin. Return the local gain at the requested trial time.
+    #[inline]
     fn apply_transition(
         state: &mut TransitionState,
         event: PendingTransitionCheckpoint,
@@ -723,18 +811,13 @@ impl TransitionFilter {
         let mut end_time = if adjustment.is_none() {
             event.start_time + transition_time
         } else {
-            // The interrupted value lies between reference and target.
-            // The remaining fraction is bounded even when the slope would
-            // overflow. Scale opposite extreme endpoints before subtracting.
-            let mut from = reference;
-            let mut at = output;
-            let mut to = event.destination;
-            if !(to - from).is_finite() {
-                from *= 0.5;
-                at *= 0.5;
-                to *= 0.5;
-            }
-            event.start_time + crate::arithmetic::product_div(transition_time, to - at, to - from)
+            Self::adjusted_end_time(
+                event.start_time,
+                output,
+                event.destination,
+                reference,
+                transition_time,
+            )?
         };
         if end_time == event.start_time {
             end_time = event.start_time.next_up();
@@ -2029,6 +2112,21 @@ mod tests {
             filter.eval(-f64::MAX, 1.75, 0., 1., 1.),
             Ok(-0.5 * f64::MAX)
         );
+    }
+
+    #[test]
+    fn interrupted_corner_rounds_the_absolute_time_only_once() {
+        let mut filter = seeded_transition(0.);
+        filter.eval(1., 0., 0., 1., 1.).unwrap();
+        filter.commit();
+        filter.eval(0.75, 0.25, 0., 0.5, 0.5).unwrap();
+        filter.commit();
+        // The remaining duration is one third. Rounding that duration
+        // before adding a quarter lands one tick too early.
+        let end = 7.0_f64 / 12.;
+        assert_eq!(filter.next_event_time(0.25), Some(end));
+        assert!(filter.eval(0.75, end.next_down(), 0., 0.5, 0.5).unwrap() < 0.75);
+        assert_eq!(filter.eval(0.75, end, 0., 0.5, 0.5), Ok(0.75));
     }
 
     #[test]
