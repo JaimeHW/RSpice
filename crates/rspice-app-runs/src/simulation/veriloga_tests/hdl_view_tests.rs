@@ -805,7 +805,8 @@ fn ordered_unit_reopens_and_cancelling_a_rerun_preserves_the_first_result() {
     controller.preflight_run_set(&state).unwrap();
     controller.start_simulation(&mut state);
     wait_until_settled(&controller);
-    let cancelled = state.model.simulation.request_abort_active_run().unwrap();
+    state.model.simulation.request_abort_active_run().unwrap();
+    let cancelled = state.model.simulation.execution.abort_request.unwrap();
     controller.update(&mut state, &MockExportWorkflowIo::default());
     let history = &state.model.simulation.retained;
     let aborted = history.run_by_stable_id(cancelled.run_id).unwrap();
