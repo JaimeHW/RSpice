@@ -72,7 +72,9 @@ impl SimulationController {
     }
 
     /// Say the stored samples that could not be read since the last frame: in the log and
-    /// findings of each kept run they are samples of, and on the status bar.
+    /// findings of each kept run they are samples of, and in a notice. A run that can read none
+    /// of its samples gets no notice here: opening its project, or the check of its results
+    /// store, said so in one that tells what to do.
     pub(super) fn report_unreadable_columns(&self, state: &mut impl RunHost) {
         let failures = rspice_results::waveform::take_column_read_failures();
         Self::report_column_failures(state, &failures);
@@ -86,10 +88,12 @@ impl SimulationController {
         let model = state.model_mut();
         // The samples of kept runs that could not be read, by run, and whether Problems says why.
         let mut unread: Vec<(String, Vec<String>)> = Vec::new();
+        let mut of_no_run = false;
         let mut listed = true;
         for failure in failures {
             let owners = owners_of(&model.simulation.retained.runs, failure);
             if owners.is_empty() {
+                of_no_run = true;
                 listed = false;
                 model.record(
                     LogSeverity::Error,
@@ -108,13 +112,21 @@ impl SimulationController {
                         owner.analysis, failure.cause
                     ),
                 );
-                listed &= model.publish_unreadable_samples(
+                let in_problems = model.publish_unreadable_samples(
                     &owner.analysis,
                     owner.signal.as_deref(),
                     failure,
                     owner.run_sequence,
                     facts,
                 );
+                let run = model
+                    .simulation
+                    .retained
+                    .run_by_sequence(owner.run_sequence);
+                if run.is_some_and(|run| run.unread_results().as_ref() == Some(&failure.cause)) {
+                    continue;
+                }
+                listed &= in_problems;
                 let run = match unread.iter_mut().find(|(run, _)| *run == owner.run) {
                     Some((_, run)) => run,
                     None => {
@@ -126,6 +138,9 @@ impl SimulationController {
                     run.push(samples);
                 }
             }
+        }
+        if unread.is_empty() && !of_no_run {
+            return;
         }
         let why = if listed {
             "Problems says why."

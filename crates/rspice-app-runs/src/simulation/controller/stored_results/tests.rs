@@ -216,11 +216,15 @@ fn a_transient_its_store_kept_whole_says_nothing_of_its_store() {
 }
 
 /// A column of the run's store at `SEGMENT` whose rows cannot be read.
-struct Damaged(&'static str);
+struct Damaged {
+    name: &'static str,
+    /// Whether the store was found damaged whole, so it refuses every read.
+    whole: bool,
+}
 
 impl rspice_results::waveform::ColumnSource for Damaged {
     fn name(&self) -> &str {
-        self.0
+        self.name
     }
 
     fn store(&self) -> String {
@@ -231,7 +235,10 @@ impl rspice_results::waveform::ColumnSource for Damaged {
         3
     }
 
-    fn read(&self, _first: u64, _out: &mut [f64]) -> Result<(), String> {
+    fn read(&self, _first: u64, out: &mut [f64]) -> Result<(), String> {
+        if out.is_empty() && !self.whole {
+            return Ok(());
+        }
         Err("chunk 4's checksum does not match".to_owned())
     }
 }
@@ -245,9 +252,9 @@ fn stored_samples_that_cannot_be_read_are_one_finding_of_the_run_they_are_of() {
     let (mut state, run_sequence) = running(&mut controller);
     let export_io = super::super::test_execution::MockExportWorkflowIo::default();
     controller.accept_completion(&mut state, &export_io, Ok(stored_transient(None)));
-    let damaged = |name| {
+    let damaged = |name, whole| {
         rspice_results::waveform::WaveformValues::stored(
-            std::sync::Arc::new(Damaged(name)),
+            std::sync::Arc::new(Damaged { name, whole }),
             rspice_results::waveform::StoredWindow {
                 first: 0,
                 rows: 3,
@@ -263,8 +270,8 @@ fn stored_samples_that_cannot_be_read_are_one_finding_of_the_run_they_are_of() {
         .run_by_sequence_mut(run_sequence)
         .expect("the run is kept");
     let waveform = &mut run.data.analyses[0].data.waveforms[0].data;
-    waveform.x = damaged("column 0 of a results store");
-    waveform.y = damaged("column 1 of a results store");
+    waveform.x = damaged("column 0 of a results store", false);
+    waveform.y = damaged("column 1 of a results store", false);
     let (x, y) = (waveform.x.clone(), waveform.y.clone());
     let unreadable = |state: &RunTestHost| {
         state
@@ -319,6 +326,24 @@ fn stored_samples_that_cannot_be_read_are_one_finding_of_the_run_they_are_of() {
         .run_by_sequence(run_sequence)
         .expect("the run is kept");
     assert_eq!(run.log.count(LogSeverity::Error), 2);
+
+    // A run whose whole store is damaged had its notice when that was found.
+    let noticed = state.warnings.len();
+    let run = state
+        .model
+        .simulation
+        .retained
+        .run_by_sequence_mut(run_sequence)
+        .expect("the run is kept");
+    let waveform = &mut run.data.analyses[0].data.waveforms[0].data;
+    waveform.y = damaged("column 1 of a results store", true);
+    let of_store = waveform
+        .y
+        .read_range(0..3)
+        .expect_err("the store is damaged");
+    SimulationController::report_column_failures(&mut state, &[of_store]);
+    assert_eq!(unreadable(&state).len(), 1);
+    assert_eq!(state.warnings.len(), noticed, "no second notice");
 
     // A store no kept run reads is said in the session's log alone.
     SimulationController::report_column_failures(
