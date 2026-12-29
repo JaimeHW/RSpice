@@ -775,6 +775,12 @@ mode used for each group.
   nibble from the left. The same bounds apply to `$bits` and `$dimensions`
   in each instance. Use flat element types for routine signatures, value
   parameters, packed fields and user-defined nettypes.
+* [Enum methods](tests/sv_expression_typing.rs) use declaration order.
+  With `typedef enum {IDLE=3, RUN=0, DONE=1} state_t; state_t s;`,
+  `s.first()` gives `IDLE`, `s.last()` gives `DONE` and `s.num()` gives 3.
+  These calls work on scalar enum objects even before assignment.
+  `logic flags[s.num()];` has indices 0 through 2. An encoding such as
+  `IDLE` can fall outside that range.
 * [Real casts](tests/sv_expression_typing.rs) convert an expression at
   its own width and signedness. For example, `real'(32'hffffffff)` gives
   4294967295.0, `real'(3)/2` gives 1.5 and `real'(3/2)` gives 1.0.
