@@ -74,7 +74,7 @@ impl ControlCircuit {
             return Ok(());
         };
         let (output, input) =
-            crate::analysis::IntegratedNoise::new(points.to_vec()).spice_band_totals();
+            crate::analysis::IntegratedNoise::from_slice(points).spice_band_totals();
         let input_unit = match points.first().and_then(|point| point.input_quantity) {
             Some(NoiseInputQuantity::Current) => SignalUnit::Ampere,
             _ => SignalUnit::Volt,
