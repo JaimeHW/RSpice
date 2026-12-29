@@ -78,6 +78,16 @@ pub(crate) enum SteadyDrive {
 }
 
 impl SteadyDrive {
+    // AM and ngspice SFFM publish zero through TD. A silent carrier
+    // still applies the offset on the outgoing side.
+    fn delayed_offset(offset: Value, delay: Value) -> Self {
+        if delay >= 0.0 && offset != 0.0 {
+            Self::Settles { at: delay }
+        } else {
+            Self::Constant
+        }
+    }
+
     fn periodic(periods: impl IntoIterator<Item = Value>, from: Value) -> Self {
         let periods: Vec<Value> = periods
             .into_iter()
@@ -171,10 +181,9 @@ impl VoltageSources {
                 let delay = if delay.is_finite() { *delay } else { 0.0 };
                 let stop = Self::sin_burst_duration(*cycles, frequency, *timing_rule)
                     .map(|age| delay + age.max(0.0));
-                if *amplitude == 0.0
-                    || !frequency.is_finite()
-                    || (frequency == 0.0 && (*damping == 0.0 || phase.sin() == 0.0))
-                {
+                if Self::sine_is_constant(*amplitude, frequency, *damping, *phase) {
+                    SteadyDrive::Constant
+                } else if !frequency.is_finite() {
                     SteadyDrive::Settles { at: delay }
                 } else if let Some(at) = stop
                     && (*damping == 0.0 || *timing_rule == crate::netlist::SinTimingRule::Ltspice)
@@ -197,7 +206,7 @@ impl VoltageSources {
                     .map(|tone| 1.0 / tone.frequency)
                     .collect();
                 if periods.is_empty() {
-                    SteadyDrive::Settles { at: source.delay }
+                    SteadyDrive::Constant
                 } else if source.damping > 0.0 {
                     SteadyDrive::Decays { from: source.delay }
                 } else if source.damping < 0.0 {
@@ -322,6 +331,7 @@ impl VoltageSources {
                 None => SteadyDrive::Aperiodic,
             },
             SourceSpec::Sffm {
+                offset,
                 amplitude,
                 carrier_freq,
                 signal_freq,
@@ -330,7 +340,11 @@ impl VoltageSources {
                 ..
             } => {
                 if *amplitude == 0.0 {
-                    return SteadyDrive::Constant;
+                    return if Self::sffm_reads_delay(context) {
+                        SteadyDrive::delayed_offset(*offset, *delay)
+                    } else {
+                        SteadyDrive::Constant
+                    };
                 }
                 let (carrier, signal, index) =
                     Self::sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, context);
@@ -349,16 +363,30 @@ impl VoltageSources {
                 )
             }
             SourceSpec::Am {
+                offset,
+                modulation_offset,
+                modulation_amplitude,
                 modulating_freq,
                 carrier_freq,
                 delay,
                 ..
             } => {
+                if *modulation_offset == 0.0 && *modulation_amplitude == 0.0 {
+                    return SteadyDrive::delayed_offset(*offset, *delay);
+                }
                 let (modulating, carrier) =
                     Self::am_frequencies(*modulating_freq, *carrier_freq, context);
-                SteadyDrive::periodic([1.0 / modulating.abs(), 1.0 / carrier.abs()], *delay)
+                if *modulation_amplitude == 0.0 {
+                    SteadyDrive::periodic([1.0 / carrier.abs()], *delay)
+                } else {
+                    SteadyDrive::periodic([1.0 / modulating.abs(), 1.0 / carrier.abs()], *delay)
+                }
             }
         }
+    }
+
+    fn sine_is_constant(amplitude: Value, frequency: Value, damping: Value, phase: Value) -> bool {
+        amplitude == 0.0 || (frequency == 0.0 && (damping == 0.0 || phase.sin() == 0.0))
     }
 
     /// A PAT whose bits differ at the seam uses half the difference
@@ -637,11 +665,16 @@ impl VoltageSources {
                 frequency,
                 delay,
                 damping,
+                phase,
                 ..
             } => {
-                *amplitude == 0.0
-                    || *delay > period
-                    || (*damping == 0.0 && Self::resolve_sin_frequency(*frequency, context) == 0.0)
+                *delay > period
+                    || Self::sine_is_constant(
+                        *amplitude,
+                        Self::resolve_sin_frequency(*frequency, context),
+                        *damping,
+                        *phase,
+                    )
             }
             SourceSpec::MultiTone(source) => {
                 source.sounding_tones().next().is_none() || source.delay > period
@@ -709,11 +742,17 @@ impl VoltageSources {
                 offset,
                 amplitude,
                 delay,
+                carrier_freq,
+                modulation_index,
+                signal_freq,
                 ..
             } => {
                 let delayed = Self::sffm_reads_delay(context);
+                let (fc, fm, index) =
+                    Self::sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, context);
                 (delayed && *delay > period)
                     || (*amplitude == 0.0 && (!delayed || *delay < 0.0 || *offset == 0.0))
+                    || (!delayed && fc == 0.0 && (index == 0.0 || fm == 0.0))
             }
             SourceSpec::Am {
                 offset,
@@ -867,15 +906,16 @@ impl VoltageSources {
                 frequency,
                 delay,
                 damping,
+                phase,
                 cycles,
                 ..
             } => {
                 let frequency = Self::resolve_sin_frequency(*frequency, context);
-                *amplitude == 0.0
+                Self::sine_is_constant(*amplitude, frequency, *damping, *phase)
                     || (*damping == 0.0
                         && cycles.is_none()
-                        && (frequency == 0.0
-                            || (*delay <= 0.0 && integral_cycles(frequency.abs() * period))))
+                        && *delay <= 0.0
+                        && integral_cycles(frequency.abs() * period))
             }
             SourceSpec::MultiTone(source) => {
                 source.sounding_tones().next().is_none()
@@ -981,23 +1021,30 @@ impl VoltageSources {
                 delay,
                 ..
             } => {
+                if *amplitude == 0.0 {
+                    return Self::steady_drive(spec, context, pwl) == SteadyDrive::Constant;
+                }
                 let (fc, fm, mdi) =
                     Self::sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, context);
                 (!Self::sffm_reads_delay(context) || *delay <= 0.0)
                     && Self::source_time_component::<true>(spec, 0.0, context, pwl).is_finite()
-                    && (*amplitude == 0.0
-                        || ((fc == 0.0 || integral_cycles(fc.abs() * period))
-                            && (mdi == 0.0 || fm == 0.0 || integral_cycles(fm.abs() * period))))
+                    && (fc == 0.0 || integral_cycles(fc.abs() * period))
+                    && (mdi == 0.0 || fm == 0.0 || integral_cycles(fm.abs() * period))
             }
             SourceSpec::Am {
+                modulation_offset,
+                modulation_amplitude,
                 modulating_freq,
                 carrier_freq,
                 delay,
                 ..
             } => {
+                if *modulation_offset == 0.0 && *modulation_amplitude == 0.0 {
+                    return Self::steady_drive(spec, context, pwl) == SteadyDrive::Constant;
+                }
                 let (fm, fc) = Self::am_frequencies(*modulating_freq, *carrier_freq, context);
                 *delay <= 0.0
-                    && integral_cycles(fm.abs() * period)
+                    && (*modulation_amplitude == 0.0 || integral_cycles(fm.abs() * period))
                     && integral_cycles(fc.abs() * period)
                     && Self::source_time_component::<true>(spec, 0.0, context, pwl).is_finite()
             }
@@ -1366,6 +1413,62 @@ mod tests {
                 SteadyDrive::Constant
             );
             assert!(!rejected(&constant, 10.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn silent_tones_drop_their_clocks_but_keep_delayed_offsets() {
+        use crate::config::SpiceDialect::{BestAvailable, Ngspice, Xyce};
+        use SteadyDrive::{Constant, Decays, Settles};
+
+        let step = Settles { at: 4.0 };
+        let one = SteadyDrive::periodic([1.0], 0.0);
+        let both = SteadyDrive::periodic([0.8, 1.0], 0.0);
+        for (dialect, card, drive, regular) in [
+            (BestAvailable, "SIN(0.5 0 1 4)", Constant, true),
+            (BestAvailable, "SIN(0.5 0 1 4) TONE(0 2)", Constant, true),
+            (BestAvailable, "SIN(0.5 1 0 4 0 90)", Constant, true),
+            (
+                BestAvailable,
+                "SIN(0.5 1 0 4 1 90)",
+                Decays { from: 4.0 },
+                false,
+            ),
+            (Ngspice, "SFFM(0.5 0 1 0.3 1 4)", step.clone(), false),
+            (Ngspice, "SFFM(0 0 1 0.3 1 4)", Constant, true),
+            (BestAvailable, "SFFM(0.5 0 1 0.3 1 4)", Constant, true),
+            (Xyce, "SFFM(0 1 0 0 1 4 30 60)", Constant, true),
+            (Xyce, "SFFM(0 1 0 0.3 1 4 30 60)", one.clone(), true),
+            (BestAvailable, "AM(0.5 0 0 1.25 1 4)", step, false),
+            (BestAvailable, "AM(0 0 0 1.25 1 4)", Constant, true),
+            (BestAvailable, "AM(0 1 0 1.25 1 0 90)", one, true),
+            (BestAvailable, "AM(0 1 1 1.25 1)", both, false),
+        ] {
+            let mut sources = super::super::tests::current_source_with_waveform(card);
+            sources.set_transient_context_with_dialect(0.01, 10.0, dialect);
+            let spec = sources.source_specs[0].as_ref().unwrap();
+            let context = sources.transient_context;
+            let pwl = PwlSnapshot::default();
+            assert_eq!(
+                VoltageSources::steady_drive(spec, context, pwl),
+                drive,
+                "{card}"
+            );
+            assert_eq!(
+                sources.has_regular_periodic_waveform(0, 1.0),
+                regular,
+                "{card}"
+            );
+            assert_eq!(
+                VoltageSources::constant_waveform_over_orbit(spec, 6.0, context, pwl),
+                drive == Constant,
+                "{card}"
+            );
+            let initial = sources.value_at_time(0, 0.0);
+            let moves = [0.25, 4.25, 5.0]
+                .into_iter()
+                .any(|time| (sources.value_at_time(0, time) - initial).abs() > 1e-12);
+            assert_eq!(moves, drive != Constant, "{card}");
         }
     }
 
