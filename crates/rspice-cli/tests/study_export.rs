@@ -207,7 +207,7 @@ fn noise_exports_preserve_sweep_scale_and_nondefault_deck_temperature() {
     for (sweep, log) in [("octave", true), ("linear", false)] {
         let mut task = tasks()[3].take();
         task["analysis"]["Noise"]["sweep"] = json!(sweep);
-        let doc = generate_with_card(&root, 3, json!([task]), "", ".temp 85");
+        let doc = generate_with_card(&root, 3, json!([task]), "", ".options TEMP=85");
         assert_eq!(
             doc["preparation"]["tasks"][0]["noise_temperature_kelvin"],
             358.15
