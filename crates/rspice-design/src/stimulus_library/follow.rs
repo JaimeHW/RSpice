@@ -12,13 +12,17 @@
 //! through it; none of them reads a follower's fields directly.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use rspice_design_model::Point;
 
 use super::definition::{StimulusDefinition, StimulusDefinitionError, StimulusId, StoredDataFile};
 use super::library::StimulusLibrary;
 use super::ownership::{self, Owner};
-use crate::schematic::{component::Component, component_type::ComponentType};
+use crate::schematic::{
+    component::Component, component_type::ComponentType, document::SchematicDocument,
+    owned::Schematic,
+};
 
 /// Where a placed source's drive comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +83,45 @@ impl StimulusLibrary {
             Drive::Follows(stimulus) => Cow::Owned(stimulus.drive_onto(component)),
             Drive::Local | Drive::Missing(_) => Cow::Borrowed(component),
         }
+    }
+
+    /// The drawing as a page letters it: each source that follows a stimulus
+    /// is lettered as the stimulus drives it, through the same resolver the
+    /// canvas and the netlist read. A follower's own fields hold no drive, so
+    /// drawn from them it reads as a source with no waveform.
+    #[must_use]
+    pub fn lettered<'c>(&self, schematic: &'c Schematic) -> Cow<'c, Schematic> {
+        let follows = |component: &Component| component.follows.is_some();
+        if !schematic.document().components.iter().any(follows) {
+            return Cow::Borrowed(schematic);
+        }
+        let mut document = schematic.clone().into_document();
+        for component in &mut document.components {
+            if component.follows.is_some() {
+                *component = self.driven(component).into_owned();
+            }
+        }
+        Cow::Owned(Schematic::from_document(document))
+    }
+
+    /// What each follower on a drawing letters under its values, as the
+    /// canvas letters it: the name of the stimulus it follows, or that the
+    /// stimulus was deleted, so a page never shows a follower as a bare
+    /// source.
+    #[must_use]
+    pub fn marks(&self, document: &SchematicDocument) -> BTreeMap<u64, String> {
+        document
+            .components
+            .iter()
+            .filter_map(|component| {
+                let mark = match self.drive_of(component) {
+                    Drive::Local => return None,
+                    Drive::Follows(stimulus) => stimulus.name().to_owned(),
+                    Drive::Missing(_) => "deleted stimulus".to_owned(),
+                };
+                Some((component.id, mark))
+            })
+            .collect()
     }
 
     /// The stored bytes a file source reads when its named file cannot be

@@ -690,10 +690,13 @@ fn prepare_schematic_resolution(
     all_sheets: bool,
     scope: HardcopyScope,
 ) -> Result<PreparedRetainedHardcopyResolution, HardcopySourceError> {
+    let stimuli = &reads.model.workspace.content.stimulus_library;
     PreparedRetainedHardcopyResolution::try_capture(RetainedHardcopySourceInput::Schematic {
         project_id: reads.model.workspace.content.project.id(),
         identity,
-        schematic: printed_schematic(reads.model),
+        schematic: stimuli
+            .lettered(reads.model.schematic.editor_ref().design)
+            .into_owned(),
         selection: reads.model.schematic.session.editor.selection.clone(),
         library_manager: reads.model.library_manager.clone(),
         schematic_buffers: reads.model.workspace.content.schematic_buffers.clone(),
@@ -726,54 +729,8 @@ fn prepare_schematic_resolution(
         all_sheets,
         scope,
         parameter_labels: reads.parameter_labels,
-        stimulus_marks: stimulus_marks(reads.model),
+        stimulus_marks: stimuli.marks(reads.model.schematic.document()),
     })
-}
-
-/// What each follower on the drawing letters under its values, as the canvas
-/// letters it: the name of the stimulus it follows, or that the stimulus was
-/// deleted, so a page never shows a follower as a bare source.
-fn stimulus_marks(model: &Model) -> std::collections::BTreeMap<u64, String> {
-    use crate::state::stimulus_library::follow::Drive;
-    let library = &model.workspace.content.stimulus_library;
-    model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .filter_map(|component| {
-            let mark = match library.drive_of(component) {
-                Drive::Local => return None,
-                Drive::Follows(stimulus) => stimulus.name().to_owned(),
-                Drive::Missing(_) => "deleted stimulus".to_owned(),
-            };
-            Some((component.id, mark))
-        })
-        .collect()
-}
-
-/// The drawing on screen as a page letters it: each source that follows a
-/// stimulus is lettered as the stimulus drives it, through the same resolver
-/// the canvas and the netlist read. A follower's own fields hold no drive, so
-/// printed from them it read as a source with no waveform.
-fn printed_schematic(model: &Model) -> rspice_design::schematic::owned::Schematic {
-    let design = model.schematic.editor_ref().design;
-    if !design
-        .document()
-        .components
-        .iter()
-        .any(|component| component.follows.is_some())
-    {
-        return design.clone();
-    }
-    let stimuli = &model.workspace.content.stimulus_library;
-    let mut document = design.clone().into_document();
-    for component in &mut document.components {
-        if component.follows.is_some() {
-            *component = stimuli.driven(component).into_owned();
-        }
-    }
-    rspice_design::schematic::owned::Schematic::from_document(document)
 }
 
 fn capture_hardcopy_run(run: SimulationRun) -> HardcopyRun {
