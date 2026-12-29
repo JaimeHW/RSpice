@@ -397,15 +397,12 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
         &*self.results
     }
 
-    fn sheet_reader(
-        &self,
-        model: Model,
-    ) -> Option<Box<dyn rspice_results_ui::sheet_view::SheetReader>> {
-        Some(Box::new(
-            crate::workbench::documents::result_document::sheet_reader::OffscreenResults::new(
-                self, model,
-            ),
-        ))
+    fn open_sheets(&self, model: Model) -> Option<rspice_results_ui::sheet_view::OpenSheets> {
+        use crate::workbench::documents::result_document::sheet_reader::OffscreenResults;
+        let session = self.results.session.clone();
+        Some(Box::new(move || {
+            Box::new(OffscreenResults::new(session, model))
+        }))
     }
 
     fn frozen(&self) -> Box<dyn crate::workbench::framework::ports::ResultsPeer> {

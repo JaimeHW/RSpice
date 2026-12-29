@@ -917,6 +917,29 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
+/// The distribution the sheet draws and what is read off it.
+pub(super) fn drawn(
+    state: &mut ResultsParts<'_>,
+) -> Result<rspice_results_ui::sheet_view::HistogramSheet, String> {
+    resolve_population(state);
+    take_kept_reading(state);
+    let name = selected_histogram_name(state.results_reads())
+        .ok_or("The run measured nothing that has a distribution.")?;
+    let plan = hist_plan(state.results_reads(), &name);
+    Ok(rspice_results_ui::sheet_view::HistogramSheet {
+        histogram: plan
+            .histogram
+            .clone()
+            .ok_or("The range of the histogram holds nothing.")?,
+        display: plan.display.clone()?,
+        unit: plan.unit.clone(),
+        moments: plan.moments,
+        limits: plan.limits,
+        yield_count: plan.yield_count,
+        method: plan.method,
+    })
+}
+
 /// Render the qualified facts beside the sheet, and keep the range and the
 /// limits the reader set there.
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {

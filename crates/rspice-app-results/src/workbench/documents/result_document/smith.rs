@@ -607,6 +607,54 @@ fn prepare<'a>(
     }
 }
 
+/// The traces the chart draws, each with the samples the reader marked.
+pub(super) fn drawn(state: &mut ResultsParts<'_>) -> Vec<rspice_results_ui::sheet_view::Locus> {
+    let owner = owner_key(state);
+    let stored = stored_markers(state.results_reads());
+    let analysis = state.model.simulation.active_analysis();
+    let session = &mut state.results.session;
+    let prepared = prepare(
+        &state.analysis.smith_chart_state,
+        &session.smith,
+        &mut session.derived,
+        analysis,
+        owner,
+        None,
+        &stored,
+    );
+    let inks = rspice_results::smith::smith_trace_inks(
+        prepared
+            .traces
+            .iter()
+            .map(|trace| (trace.name, trace.visible)),
+    );
+    let marked = |slot: usize| {
+        prepared
+            .markers
+            .iter()
+            .filter(|marker| marker.0 == slot)
+            .map(|marker| marker.1)
+            .collect()
+    };
+    prepared
+        .traces
+        .iter()
+        .zip(inks)
+        .enumerate()
+        .filter_map(|(slot, (trace, ink))| {
+            Some(rspice_results_ui::sheet_view::Locus {
+                name: trace.name.to_owned(),
+                unit: String::new(),
+                ink: ink?,
+                frequencies: trace.frequencies.clone(),
+                real: trace.real.clone(),
+                imaginary: trace.imaginary.clone(),
+                marked: marked(slot),
+            })
+        })
+        .collect()
+}
+
 /// Present the qualified traces and apply local viewer outcomes.
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let quantity_policy = state.model.preferences.quantity_presentation_policy();

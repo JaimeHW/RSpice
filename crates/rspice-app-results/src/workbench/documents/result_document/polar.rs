@@ -44,6 +44,22 @@ fn seed(context: &mut SheetContext<'_>) {
     }
 }
 
+/// The curves the sheet draws: the quantity it shows, then those laid over
+/// it, each in the trace colour of its place.
+pub(super) fn drawn(context: &mut SheetContext<'_>) -> Vec<rspice_results_ui::sheet_view::Locus> {
+    seed(context);
+    let Some(analysis) = context.simulation.active_analysis() else {
+        return Vec::new();
+    };
+    let sheet = &context.results.session.polar;
+    view::resolve_locus(analysis, sheet)
+        .into_iter()
+        .chain(view::resolve_overlays(analysis, sheet))
+        .enumerate()
+        .map(|(ink, locus)| locus.drawn_in(ink))
+        .collect()
+}
+
 pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     seed(context);
     let locus = active_locus(context);

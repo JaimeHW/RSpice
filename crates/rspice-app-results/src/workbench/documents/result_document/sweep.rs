@@ -102,6 +102,17 @@ fn drawn_values(
     }
 }
 
+/// The family the sheet shows, and each row's value of the output it draws.
+pub(super) fn drawn(context: &mut SheetContext<'_>) -> Option<(SweepTable, Vec<Option<f64>>)> {
+    let plan = plan(context)?;
+    let values = drawn_values(
+        context.simulation,
+        &plan.table,
+        &context.results.session.sweep,
+    );
+    Some((plan.table.clone(), values))
+}
+
 pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     let plan = plan(context);
     let values = plan.as_ref().map_or_else(Vec::new, |plan| {

@@ -32,7 +32,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 /// Gives every non-coefficient column of the run's networks a hidden
 /// visibility, unless the reader has already chosen one, so the browser
 /// and the strip agree on what is drawn.
-fn untick_noise_columns(state: &mut ResultsParts<'_>) {
+pub(super) fn untick_noise_columns(state: &mut ResultsParts<'_>) {
     let Some(run) = state.model.simulation.active_run() else {
         return;
     };

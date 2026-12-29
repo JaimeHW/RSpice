@@ -180,6 +180,18 @@ fn read_locus(state: ResultsReads<'_>, source: LoopGainSource) -> Locus {
     Locus::Ready(derived)
 }
 
+/// The locus the sheet draws and the margins read off it.
+pub(super) fn drawn(
+    state: &mut ResultsParts<'_>,
+) -> Result<(Arc<NyquistData>, NyquistStability), String> {
+    match locus(state) {
+        Locus::Ready(derived) => Ok((derived.drawn, derived.stability)),
+        Locus::Refused(reason) => Err(reason),
+        Locus::Reading => Err(rspice_results::waveform::BEING_READ.to_owned()),
+        Locus::Absent => Err(NEEDS_LOOP_GAIN.to_owned()),
+    }
+}
+
 /// The reader's significant digits, which the stability figures read at.
 fn significant_digits(state: ResultsReads<'_>) -> usize {
     usize::from(

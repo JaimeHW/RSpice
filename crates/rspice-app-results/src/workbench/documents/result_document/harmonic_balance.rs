@@ -16,7 +16,9 @@ use std::sync::Arc;
 /// The settings the view that keeps the sheet holds for it: the reader's,
 /// or the sheet's defaults until they change one. No pane when no view
 /// keeps the sheet.
-fn kept_settings(state: ResultsReads<'_>) -> (Option<PersistentPaneContext>, CoefficientSettings) {
+pub(super) fn kept_settings(
+    state: ResultsReads<'_>,
+) -> (Option<PersistentPaneContext>, CoefficientSettings) {
     let Some(pane) = super::fft::sheet_pane(state) else {
         return (None, CoefficientSettings::default());
     };
@@ -139,7 +141,10 @@ fn selected_hb_analysis(state: ResultsReads<'_>) -> Option<&AnalysisResult> {
         })
 }
 
-fn build_model(state: ResultsReads<'_>, tokens: &Tokens) -> Option<HarmonicBalanceModel> {
+pub(super) fn build_model(
+    state: ResultsReads<'_>,
+    tokens: &Tokens,
+) -> Option<HarmonicBalanceModel> {
     let analysis = selected_hb_analysis(state)?;
 
     let palette = &tokens.color.traces;

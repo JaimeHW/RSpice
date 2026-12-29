@@ -62,7 +62,7 @@ pub(super) fn analysis_is_renderable(analysis: &AnalysisResult) -> bool {
 
 /// The analysis the sheet reads: the one shown when it holds a spectrum,
 /// else the run's first that does.
-fn data(state: ResultsReads<'_>) -> Option<view::FloquetData> {
+pub(super) fn data(state: ResultsReads<'_>) -> Option<view::FloquetData> {
     let run = state.model.simulation.active_run()?;
     state
         .model

@@ -38,7 +38,7 @@ fn mask_open_id() -> egui::Id {
 
 /// Take in the settings kept for the result shown, so its levels, error rate
 /// and mask are the ones the reader left.
-fn adopt_settings(state: &mut ResultsParts<'_>) {
+pub(super) fn adopt_settings(state: &mut ResultsParts<'_>) {
     let Some(owner) = state.model.active_specialized_viewer_cache_provenance() else {
         return;
     };

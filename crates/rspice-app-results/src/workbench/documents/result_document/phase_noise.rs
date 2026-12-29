@@ -290,6 +290,28 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
+/// The curves the sheet draws and what it reads off them.
+pub(super) fn curves(
+    state: ResultsReads<'_>,
+) -> Option<(
+    Vec<rspice_results_ui::sheet_view::PhaseNoiseCurve>,
+    view::PhaseNoiseSettings,
+)> {
+    let model = build_model(state)?;
+    let settings = settings(state, model.sweep());
+    let curves = model
+        .sources
+        .into_iter()
+        .map(|source| rspice_results_ui::sheet_view::PhaseNoiseCurve {
+            label: source.label,
+            carrier_frequency_hz: source.carrier_frequency_hz,
+            offset_hz: source.offset_hz,
+            level_dbc_per_hz: source.level_dbc_per_hz,
+        })
+        .collect();
+    Some((curves, settings))
+}
+
 /// The inspector: the carrier, the spots, the band's figures and the
 /// selected analysis' device shares.
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {

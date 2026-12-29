@@ -304,6 +304,19 @@ pub(super) fn domain_bar(ui: &mut Ui, context: &mut SheetContext<'_>) -> bool {
     true
 }
 
+/// Binds the sheet to the shown network at the frequency, form and format
+/// the view keeps, as drawing its bar does.
+pub(super) fn settle(context: &mut SheetContext<'_>) {
+    let Ok((analysis, matrix)) = bound(context) else {
+        return;
+    };
+    let block = context.results.network_matrix.controls.block;
+    if let Some(grid) = shown_grid(analysis, &matrix, block) {
+        follow_pin(context, analysis, &grid);
+    }
+    follow_reading(context, analysis);
+}
+
 pub(super) fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
     let (analysis, matrix) = match bound(context) {
         Ok(bound) => bound,

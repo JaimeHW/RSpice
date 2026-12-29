@@ -9,7 +9,7 @@ use egui::Ui;
 use rspice_results::pole_zero::data::{ComplexRoot, PoleZeroData};
 use rspice_results_ui::pole_zero as view;
 
-fn active_data(state: ResultsReads<'_>) -> Option<PoleZeroData> {
+pub(super) fn active_data(state: ResultsReads<'_>) -> Option<PoleZeroData> {
     let analysis = state.model.simulation.active_analysis()?;
     if !analysis.success || analysis.analysis_type != AnalysisType::PoleZero {
         return None;
