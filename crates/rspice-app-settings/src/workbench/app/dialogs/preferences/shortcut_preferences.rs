@@ -476,6 +476,8 @@ fn editor_toolbar(ui: &mut Ui, editor: &mut ShortcutEditorState, registry: &Regi
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            // The band is as wide as the table under it.
+            ui.set_min_width(ui.available_width());
             let narrow = ui.available_width() <= RESPONSIVE_TABLE_BREAKPOINT;
             if narrow {
                 ui.vertical(|ui| toolbar_controls(ui, editor, true, registry));
