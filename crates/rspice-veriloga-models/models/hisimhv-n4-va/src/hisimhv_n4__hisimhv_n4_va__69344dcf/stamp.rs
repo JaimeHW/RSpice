@@ -5733,6 +5733,7 @@ impl Instance {
 	let Ofh;
 	let Ofi;
 	if A6{
+	let Some((Ls6,LtB,LtJ,LtN,Ltp,Ltu,Lt3,Lvd,Lvh,Lvo,Lvw,MZ8,MbI,McI,McO,McW,Mig,Mis,Mi2,MtU,MtV,MtW,MtX,MtY,MtZ,Mta,Mtb,Mtc,Mtd,Mte,Mtf,Mtg,Mth,Ofj,Ofk,Ofl,Ofm,Ofn,Ofo,Ofp,Ofq,Ofr,Ofs,Oft,Ofu,Ofv,Ofw,Ofx,Ofy,Ofz,Of0,Of1,Of2,Of3,Of4,Of5,Of6,Of7,Of8,Of9,OgA,OgB,OgC,OgD,))=(||{
 	let Ls6;
 	let LtB;
 	let LtJ;
@@ -5873,7 +5874,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C31=(AZ*(D-BS2)).sqrt();let Fz1=Bc-Ae;let Kzj=!((C31>Fz1));
 	let Kzl=if Kzj{
 	D
@@ -5935,7 +5936,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Kzy=Fz4.sqrt();
 	let Kzz=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Fz3, B));
 	Fz3=Kzz;Fz4=Kzy;
@@ -6017,7 +6018,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let K0P=Fz8.sqrt();
 	let K0Q=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, Fz7, B));
 	Fz7=K0Q;Fz8=K0P;
@@ -6322,7 +6323,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Ju6=BHB+BHC;let Nsi=GbL+GbN;let QAw=I6A+I6C;let Nsj=GbM+GbO;let QAx=I6B+I6D;
 	let Bsr=(NP+NQ)-Bc;let BS7=AU/BZ;let C4F=BS7/NP;let E6S=C4F.abs()<C;
 	let HoP=BS7.abs()<(T*NP.abs());let CMF=if HoP{R}else{B};let Dq5=BS7*(if HoP{Q}else{B});
@@ -6564,7 +6565,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Jum=BHG+BHH;let Nsc=GbR+GbT;let QAT=I6H+I6J;let Nsd=GbS+GbU;let QAU=I6I+I6K;
 	let Bsz=(NS+NT)-Bc;let BTC=AU/BZ;let C4M=BTC/NS;let E5z=C4M.abs()<C;
 	let Hnb=BTC.abs()<(T*NS.abs());let CL1=if Hnb{R}else{B};let Dqg=BTC*(if Hnb{Q}else{B});
@@ -6686,7 +6687,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Cxu=L5([BX[0],BX[1],0.0,BX[2],BX[3]]);let Cxv=L5([Bx[0],Bx[1],0.0,Bx[2],Bx[3]]);
 	let Cxw=L5([By[0],By[1],0.0,By[2],By[3]]);let KhV=L5([Rr,0.0,0.0,0.0,0.0]);
 	let ADg=Df*(((A8*Wb)+Ar)-B0);let AbU=(((AH5*A8)+Cxu)-KhV)*Df;let Ahv=((AGD*A8)+Al)*Df;
@@ -6782,7 +6783,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4Q=F0c.sqrt();let Ki7=I6N/(S*C4Q);let BGz=G*C4Q;let Ki8=Ki7*G;let ELU=DO9/BGz;
 	let Fts=ELU.abs()<C;
 	let RJI=I6O.dot2q(A,(Ki8*(if Fts{F}else{A})),(-(if Fts{((DO9*(if Fts{E}else{A}))/BGz)}else{ELU})),BGz);
@@ -6951,7 +6952,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4S=F0f.sqrt();let Ki5=I6S/(S*C4S);let BGy=G*C4S;let Ki6=Ki5*G;let ELS=DPD/BGy;
 	let Ftq=ELS.abs()<C;
 	let RJG=I6T.dot2q(A,(Ki6*(if Ftq{F}else{A})),(-(if Ftq{((DPD*(if Ftq{E}else{A}))/BGy)}else{ELS})),BGy);
@@ -7287,7 +7288,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4V=F0q.sqrt();let Ki3=I6X/(S*C4V);let BGx=G*C4V;let Ki4=Ki3*G;let ELQ=DPF/BGx;
 	let Fto=ELQ.abs()<C;
 	let RJE=I6Y.dot2q(A,(Ki4*(if Fto{F}else{A})),(-(if Fto{((DPF*(if Fto{E}else{A}))/BGx)}else{ELQ})),BGx);
@@ -7581,7 +7582,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4c=F0u.sqrt();let KhT=I6a/(S*C4c);let BGp=G*C4c;let KhU=KhT*G;let EKG=DPH/BGp;
 	let FsA=EKG.abs()<C;
 	let RHs=I6b.dot2q(A,(KhU*(if FsA{F}else{A})),(-(if FsA{((DPH*(if FsA{E}else{A}))/BGp)}else{EKG})),BGp);
@@ -7795,7 +7796,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4e=F0z.sqrt();let KhR=I6p/(S*C4e);let BGo=G*C4e;let KhS=KhR*G;let EKE=DPL/BGo;
 	let Fr8=EKE.abs()<C;
 	let RHq=I6q.dot2q(A,(KhS*(if Fr8{F}else{A})),(-(if Fr8{((DPL*(if Fr8{E}else{A}))/BGo)}else{EKE})),BGo);
@@ -8028,7 +8029,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4g=F09.sqrt();let JwS=I6s/(S*C4g);let BBa=G*C4g;let JwT=JwS*G;let DsG=DPN/BBa;
 	let E7o=DsG.abs()<C;
 	let QCR=I6t.dot2q(A,(JwT*(if E7o{F}else{A})),(-(if E7o{((DPN*(if E7o{E}else{A}))/BBa)}else{DsG})),BBa);
@@ -8179,7 +8180,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4h=F1C.sqrt();let JwQ=I6v/(S*C4h);let BBZ=G*C4h;let JwR=JwQ*G;let DsE=DPP/BBZ;
 	let E7m=DsE.abs()<C;
 	let QCP=I6w.dot2q(A,(JwR*(if E7m{F}else{A})),(-(if E7m{((DPP*(if E7m{E}else{A}))/BBZ)}else{DsE})),BBZ);
@@ -8342,7 +8343,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4j=F1E.sqrt();let KhP=I6y/(S*C4j);let BGn=G*C4j;let KhQ=KhP*G;let EKC=DPR/BGn;
 	let Fr6=EKC.abs()<C;
 	let RHo=I6z.dot2q(A,(KhQ*(if Fr6{F}else{A})),(-(if Fr6{((DPR*(if Fr6{E}else{A}))/BGn)}else{EKC})),BGn);
@@ -8493,7 +8494,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4k=F1G.sqrt();let KhN=I63/(S*C4k);let BGm=G*C4k;let KhO=KhN*G;let EKA=DPV/BGm;
 	let Fr4=EKA.abs()<C;
 	let RHm=I64.dot2q(A,(KhO*(if Fr4{F}else{A})),(-(if Fr4{((DPV*(if Fr4{E}else{A}))/BGm)}else{EKA})),BGm);
@@ -8641,7 +8642,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4m=F1I.sqrt();let KhL=I66/(S*C4m);let BGl=G*C4m;let KhM=KhL*G;let EJ8=DPX/BGl;
 	let Fr2=EJ8.abs()<C;
 	let RHk=I67.dot2q(A,(KhM*(if Fr2{F}else{A})),(-(if Fr2{((DPX*(if Fr2{E}else{A}))/BGl)}else{EJ8})),BGl);
@@ -8795,7 +8796,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4o=F1K.sqrt();let KhJ=I69/(S*C4o);let BGk=G*C4o;let KhK=KhJ*G;let EJ6=DPZ/BGk;
 	let Fr0=EJ6.abs()<C;
 	let RHi=I7A.dot2q(A,(KhK*(if Fr0{F}else{A})),(-(if Fr0{((DPZ*(if Fr0{E}else{A}))/BGk)}else{EJ6})),BGk);
@@ -8955,7 +8956,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4p=F1M.sqrt();let KhH=I7C/(S*C4p);let BGj=G*C4p;let KhI=KhH*G;let EJ4=DPb/BGj;
 	let Fry=EJ4.abs()<C;
 	let RHg=I7D.dot2q(A,(KhI*(if Fry{F}else{A})),(-(if Fry{((DPb*(if Fry{E}else{A}))/BGj)}else{EJ4})),BGj);
@@ -9103,7 +9104,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4r=F1O.sqrt();let Jxw=I7F/(S*C4r);let BBn=G*C4r;let Jxx=Jxw*G;let DtU=DPd/BBn;
 	let E9S=DtU.abs()<C;
 	let QDK=I7G.dot2q(A,(Jxx*(if E9S{F}else{A})),(-(if E9S{((DPd*(if E9S{E}else{A}))/BBn)}else{DtU})),BBn);
@@ -9262,7 +9263,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4s=F1S.sqrt();let KhF=I7I/(S*C4s);let BGi=G*C4s;let KhG=KhF*G;let EJ2=DPf/BGi;
 	let Frw=EJ2.abs()<C;
 	let RHe=I7J.dot2q(A,(KhG*(if Frw{F}else{A})),(-(if Frw{((DPf*(if Frw{E}else{A}))/BGi)}else{EJ2})),BGi);
@@ -9456,7 +9457,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4w=F1Z.sqrt();let KhD=I7L/(S*C4w);let BGh=G*C4w;let KhE=KhD*G;let EJ0=DPh/BGh;
 	let Fru=EJ0.abs()<C;
 	let RHc=I7M.dot2q(A,(KhE*(if Fru{F}else{A})),(-(if Fru{((DPh*(if Fru{E}else{A}))/BGh)}else{EJ0})),BGh);
@@ -9610,7 +9611,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C4z=F1b.sqrt();let KhB=I7O/(S*C4z);let BGg=G*C4z;let KhC=KhB*G;let EJy=DPj/BGg;
 	let Frs=EJy.abs()<C;
 	let RHa=I7P.dot2q(A,(KhC*(if Frs{F}else{A})),(-(if Frs{((DPj*(if Frs{E}else{A}))/BGg)}else{EJy})),BGg);
@@ -9852,7 +9853,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C40=F1d.sqrt();let Kg9=I7R/(S*C40);let BGf=G*C40;let KhA=Kg9*G;let EJw=DPn/BGf;
 	let Frq=EJw.abs()<C;
 	let RHY=I7S.dot2q(A,(KhA*(if Frq{F}else{A})),(-(if Frq{((DPn*(if Frq{E}else{A}))/BGf)}else{EJw})),BGf);
@@ -10005,7 +10006,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C42=F1g.sqrt();let Kg7=I7U/(S*C42);let BGe=G*C42;let Kg8=Kg7*G;let EJu=DPp/BGe;
 	let Fro=EJu.abs()<C;
 	let RHW=I7V.dot2q(A,(Kg8*(if Fro{F}else{A})),(-(if Fro{((DPp*(if Fro{E}else{A}))/BGe)}else{EJu})),BGe);
@@ -10073,6 +10074,7 @@ impl Instance {
 	I7=Ac;McP=Ac;AMj=Bf;AMk=Bg;APY=Cm;APZ=J;APa=J;
 	}
 	let K93=I7<=D;
+	let Some((F2z,LFw,LGM,LIc,LIf,LIi,LIk,LIn,Mv4,Mv5,Mv6,Mv7,Mv8,Mv9,MwA,MwB,MwC,MwD,MwE,MwF,MwG,MwH,MwI,MwJ,I7X,Ojc,Ojd,Oje,Ojf,Ojg,Ojh,Oji,Ojj,Ojk,Ojl,Ojm,Ojn,Ojo,Ojp,Ojq,Ojr,Ojs,Ojt,Oju,Ojv,Ojw,Ojx,Ojy,))=(||{
 	let F2z;
 	let LFw;
 	let LGM;
@@ -10179,7 +10181,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C44=(AZ*(I7-BTO)).sqrt();let K97=!((C44>AFX));
 	let K99=if K97{
 	D
@@ -10241,7 +10243,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LAM=F1q.sqrt();
 	let LAN=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F1p, B));
 	F1p=LAN;F1q=LAM;
@@ -10323,7 +10325,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LAn=F1u.sqrt();
 	let LAo=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F1t, B));
 	F1t=LAo;F1u=LAn;
@@ -10621,7 +10623,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let J0I=BHO+BHP;let Nv2=Gbp+Gbr;let QEn=I7e+I7g;let Nv3=Gbq+Gbs;let QEo=I7f+I7h;
 	let BtV=(Ns+Nt)-Bc;let BTT=AU/BZ;let C5I=BTT/Ns;let FB6=C5I.abs()<C;
 	let Hyr=BTT.abs()<(T*Ns.abs());let COY=if Hyr{R}else{B};let DvF=BTT*(if Hyr{Q}else{B});
@@ -10803,7 +10805,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let ADh=Df*(((A8*W2)+Ar)-B0);let AaX=(((AH8*A8)+Kk)-AE4)*Df;let Ag9=((AGF*A8)+Al)*Df;
 	let BM9=((AH9*A8)+HT)*Df;let AhA=((AGG*A8)+Am)*Df;let BNA=((AIA*A8)+HU)*Df;let I8=Df*A8;
 	let C5O=W2-ADh;let J2I=AH8-AaX;let H20=AGF-Ag9;let J2J=AH9-BM9;let H21=AGG-AhA;let J2K=AIA-BNA;
@@ -10897,7 +10899,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5P=F2L.sqrt();let J3w=I7n/(S*C5P);let BCX=G*C5P;let J3x=J3w*G;let DyF=DPv/BCX;
 	let FFu=DyF.abs()<C;
 	let QIC=I7o.dot2q(A,(J3x*(if FFu{F}else{A})),(-(if FFu{((DPv*(if FFu{E}else{A}))/BCX)}else{DyF})),BCX);
@@ -11066,7 +11068,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5R=F2N.sqrt();let J3u=I7s/(S*C5R);let BCW=G*C5R;let J3v=J3u*G;let DyD=DPz/BCW;
 	let FFs=DyD.abs()<C;
 	let QIA=I7t.dot2q(A,(J3v*(if FFs{F}else{A})),(-(if FFs{((DPz*(if FFs{E}else{A}))/BCW)}else{DyD})),BCW);
@@ -11402,7 +11404,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5V=F2Z.sqrt();let J3s=I7x/(S*C5V);let BCV=G*C5V;let J3t=J3s*G;let DyB=DP1/BCV;
 	let FFq=DyB.abs()<C;
 	let QH8=I7y.dot2q(A,(J3t*(if FFq{F}else{A})),(-(if FFq{((DP1*(if FFq{E}else{A}))/BCV)}else{DyB})),BCV);
@@ -11694,7 +11696,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5a=F2e.sqrt();let J2G=I70/(S*C5a);let BCN=G*C5a;let J2H=J2G*G;let Dw1=DP3/BCN;
 	let FEC=Dw1.abs()<C;
 	let QGm=I71.dot2q(A,(J2H*(if FEC{F}else{A})),(-(if FEC{((DP3*(if FEC{E}else{A}))/BCN)}else{Dw1})),BCN);
@@ -11905,7 +11907,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5c=F2i.sqrt();let J2E=I73/(S*C5c);let BCM=G*C5c;let J2F=J2E*G;let Dwz=DP5/BCM;
 	let FEA=Dwz.abs()<C;
 	let QGk=I74.dot2q(A,(J2F*(if FEA{F}else{A})),(-(if FEA{((DP5*(if FEA{E}else{A}))/BCM)}else{Dwz})),BCM);
@@ -12138,7 +12140,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5e=F2s.sqrt();let J1e=I76/(S*C5e);let BCG=G*C5e;let J1f=J1e*G;let DwQ=DP7/BCG;
 	let FDR=DwQ.abs()<C;
 	let QGC=I77.dot2q(A,(J1f*(if FDR{F}else{A})),(-(if FDR{((DP7*(if FDR{E}else{A}))/BCG)}else{DwQ})),BCG);
@@ -12289,7 +12291,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5f=F2u.sqrt();let J1c=I79/(S*C5f);let BCF=G*C5f;let J1d=J1c*G;let DwO=DP9/BCF;
 	let FDP=DwO.abs()<C;
 	let QGA=I8A.dot2q(A,(J1d*(if FDP{F}else{A})),(-(if FDP{((DP9*(if FDP{E}else{A}))/BCF)}else{DwO})),BCF);
@@ -12451,7 +12453,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5h=F2w.sqrt();let J2C=I8C/(S*C5h);let BCL=G*C5h;let J2D=J2C*G;let Dwx=DQB/BCL;
 	let FD8=Dwx.abs()<C;
 	let QGi=I8D.dot2q(A,(J2D*(if FD8{F}else{A})),(-(if FD8{((DQB*(if FD8{E}else{A}))/BCL)}else{Dwx})),BCL);
@@ -12536,6 +12538,8 @@ impl Instance {
 	Ojj=Jz;Ojk=J0;Ojl=OlT;Ojm=OlU;Ojn=QGg;Ojo=QGh;Ojp=OlV;Ojq=OlW;
 	Ojr=OlX;Ojs=OlY;Ojt=OlZ;Oju=Ola;Ojv=Olb;Ojw=Olc;Ojx=Old;Ojy=Ole;
 	}
+	Some((F2z,LFw,LGM,LIc,LIf,LIi,LIk,LIn,Mv4,Mv5,Mv6,Mv7,Mv8,Mv9,MwA,MwB,MwC,MwD,MwE,MwF,MwG,MwH,MwI,MwJ,I7X,Ojc,Ojd,Oje,Ojf,Ojg,Ojh,Oji,Ojj,Ojk,Ojl,Ojm,Ojn,Ojo,Ojp,Ojq,Ojr,Ojs,Ojt,Oju,Ojv,Ojw,Ojx,Ojy,))
+	})()else{return None;};
 	let Kt=F2z-CE;let AQl=I7X-CV;let AX0=Mv4-DK;let Boc=Ojj-EI;let AX1=Mv5-DL;let Bod=Ojk-EJ;
 	let C5i=-(LFv+LFw);let J3y=(Ohf+Ojc)*H;let H6e=(Muk+Mv6)*M;let J3z=(Ohg+Ojl)*M;
 	let H6f=(Mul+Mv7)*M;let J30=(Ohh+Ojm)*M;let C5j=D+Wu;let LFy=!((C5i<C5j));
@@ -12625,7 +12629,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5k=F21.sqrt();let Kg5=I8F/(S*C5k);let BGd=G*C5k;let Kg6=Kg5*G;let EJs=DQD/BGd;
 	let Frm=EJs.abs()<C;
 	let RHU=I8G.dot2q(A,(Kg6*(if Frm{F}else{A})),(-(if Frm{((DQD*(if Frm{E}else{A}))/BGd)}else{EJs})),BGd);
@@ -13130,7 +13134,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5r=F29.sqrt();let Kg3=I8I/(S*C5r);let BGc=G*C5r;let Kg4=Kg3*G;let EJq=DQF/BGc;
 	let Frk=EJq.abs()<C;
 	let RHS=I8J.dot2q(A,(Kg4*(if Frk{F}else{A})),(-(if Frk{((DQF*(if Frk{E}else{A}))/BGc)}else{EJq})),BGc);
@@ -13286,7 +13290,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C5v=F3B.sqrt();let Kg1=I8L/(S*C5v);let BGb=G*C5v;let Kg2=Kg1*G;let EJo=DQH/BGb;
 	let Fri=EJo.abs()<C;
 	let RHQ=I8M.dot2q(A,(Kg2*(if Fri{F}else{A})),(-(if Fri{((DQH*(if Fri{E}else{A}))/BGb)}else{EJo})),BGb);
@@ -14065,6 +14069,7 @@ impl Instance {
 	}else{
 	let C6C=Cs==G;
 	oC6C=C6C;
+	let Some((Ls7,LtC,LtK,LtO,Ltq,Ltw,Lt4,Lve,Lvi,Lvq,Lvx,MZ9,MbL,McJ,McQ,McX,Mih,Mit,Mi3,MyS,MyT,MyU,MyV,MyW,MyX,MyY,MyZ,Mya,Myb,Myc,Myd,Mye,Myf,OnR,OnS,OnT,OnU,OnV,OnW,OnX,OnY,OnZ,Ona,Onb,Onc,Ond,One,Onf,Ong,Onh,Oni,Onj,Onk,Onl,Onm,Onn,Ono,Onp,Onq,Onr,Ons,Ont,Onu,Onv,))=(||{
 	let Ls7;
 	let LtC;
 	let LtK;
@@ -14236,7 +14241,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6E=F3Y.sqrt();let JuP=I8W/(S*C6E);let BBM=G*C6E;let JuQ=JuP*G;let DqH=DQJ/BBM;
 	let E5I=DqH.abs()<C;
 	let QAA=I8X.dot2q(A,(JuQ*(if E5I{F}else{A})),(-(if E5I{((DQJ*(if E5I{E}else{A}))/BBM)}else{DqH})),BBM);
@@ -14449,7 +14454,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let CpI=L5([BX[0],BX[1],0.0,BX[2],BX[3]]);let Jr2=L5([Rr,0.0,0.0,0.0,0.0]);
 	let F3b=OZ*(((MK*ADj)+Ar)-B0);let Jr3=(((APb*MK)+CpI)-Jr2)*OZ;let Hhx=((AMl*MK)+Al)*OZ;
 	let Jr4=((APc*MK)+Ki)*OZ;let Hhy=((AMm*MK)+Am)*OZ;let Jr5=((APd*MK)+Kj)*OZ;let TH=OZ*MK;
@@ -14544,7 +14549,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6N=F3d.sqrt();let JuN=I8i/(S*C6N);let BBL=G*C6N;let JuO=JuN*G;let DqF=DQL/BBL;
 	let E5G=DqF.abs()<C;
 	let P98=I8j.dot2q(A,(JuO*(if E5G{F}else{A})),(-(if E5G{((DQL*(if E5G{E}else{A}))/BBL)}else{DqF})),BBL);
@@ -14716,7 +14721,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6P=F3g.sqrt();let JuL=I8n/(S*C6P);let BBK=G*C6P;let JuM=JuL*G;let DqD=DQN/BBK;
 	let E5E=DqD.abs()<C;
 	let P96=I8o.dot2q(A,(JuM*(if E5E{F}else{A})),(-(if E5E{((DQN*(if E5E{E}else{A}))/BBK)}else{DqD})),BBK);
@@ -14957,7 +14962,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6S=F3k.sqrt();let JuJ=I8s/(S*C6S);let BBJ=G*C6S;let JuK=JuJ*G;let DqB=DQR/BBJ;
 	let E5C=DqB.abs()<C;
 	let P94=I8t.dot2q(A,(JuK*(if E5C{F}else{A})),(-(if E5C{((DQR*(if E5C{E}else{A}))/BBJ)}else{DqB})),BBJ);
@@ -15127,7 +15132,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6V=F3m.sqrt();let JuH=I8v/(S*C6V);let BBI=G*C6V;let JuI=JuH*G;let Dp9=DQT/BBI;
 	let E5A=Dp9.abs()<C;
 	let P92=I8w.dot2q(A,(JuI*(if E5A{F}else{A})),(-(if E5A{((DQT*(if E5A{E}else{A}))/BBI)}else{Dp9})),BBI);
@@ -15647,7 +15652,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6b=F38.sqrt();let Jr0=I86/(S*C6b);let BA8=G*C6b;let Jr1=Jr0*G;let Dor=DQX/BA8;
 	let E21=Dor.abs()<C;
 	let P8O=I87.dot2q(A,(Jr1*(if E21{F}else{A})),(-(if E21{((DQX*(if E21{E}else{A}))/BA8)}else{Dor})),BA8);
@@ -15830,7 +15835,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6e=F4E.sqrt();let Jry=I89/(S*C6e);let BA7=G*C6e;let Jrz=Jry*G;let Dop=DQZ/BA7;
 	let E2z=Dop.abs()<C;
 	let P8M=I9A.dot2q(A,(Jrz*(if E2z{F}else{A})),(-(if E2z{((DQZ*(if E2z{E}else{A}))/BA7)}else{Dop})),BA7);
@@ -15981,7 +15986,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6h=F4G.sqrt();let Jrw=I9C/(S*C6h);let BA6=G*C6h;let Jrx=Jrw*G;let Don=DQb/BA6;
 	let E2x=Don.abs()<C;
 	let P8K=I9D.dot2q(A,(Jrx*(if E2x{F}else{A})),(-(if E2x{((DQb*(if E2x{E}else{A}))/BA6)}else{Don})),BA6);
@@ -16278,7 +16283,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Cng=L5([BX[0],BX[1],0.0,BX[2],BX[3]]);let JjX=L5([Rr,0.0,0.0,0.0,0.0]);
 	let F4L=OZ*(((MK*ADk)+Ar)-B0);let JjY=(((APf*MK)+Cng)-JjX)*OZ;let HSS=((AMn*MK)+Al)*OZ;
 	let JjZ=((APg*MK)+Ki)*OZ;let HST=((AMo*MK)+Am)*OZ;let Jja=((APh*MK)+Kj)*OZ;let TR=OZ*MK;
@@ -16373,7 +16378,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6o=F4N.sqrt();let Jls=I9J/(S*C6o);let BAQ=G*C6o;let Jlt=Jls*G;let Dk5=DQd/BAQ;
 	let EwM=Dk5.abs()<C;
 	let P4T=I9K.dot2q(A,(Jlt*(if EwM{F}else{A})),(-(if EwM{((DQd*(if EwM{E}else{A}))/BAQ)}else{Dk5})),BAQ);
@@ -16545,7 +16550,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6q=F4Q.sqrt();let Jlq=I9O/(S*C6q);let BAP=G*C6q;let Jlr=Jlq*G;let Dk3=DQf/BAP;
 	let EwK=Dk3.abs()<C;
 	let P4R=I9P.dot2q(A,(Jlr*(if EwK{F}else{A})),(-(if EwK{((DQf*(if EwK{E}else{A}))/BAP)}else{Dk3})),BAP);
@@ -16787,7 +16792,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6t=F4U.sqrt();let Jlo=I9W/(S*C6t);let BAO=G*C6t;let Jlp=Jlo*G;let Dk1=DQj/BAO;
 	let EwI=Dk1.abs()<C;
 	let P4P=I9X.dot2q(A,(Jlp*(if EwI{F}else{A})),(-(if EwI{((DQj*(if EwI{E}else{A}))/BAO)}else{Dk1})),BAO);
@@ -16956,7 +16961,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C6w=F4W.sqrt();let Jlm=I9Z/(S*C6w);let BAN=G*C6w;let Jln=Jlm*G;let Dkz=DQl/BAN;
 	let EwG=Dkz.abs()<C;
 	let P4N=I9a.dot2q(A,(Jln*(if EwG{F}else{A})),(-(if EwG{((DQl*(if EwG{E}else{A}))/BAN)}else{Dkz})),BAN);
@@ -17474,7 +17479,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C63=F4s.sqrt();let JjV=I9h/(S*C63);let BAD=G*C63;let JjW=JjV*G;let Djh=DQn/BAD;
 	let Et6=Djh.abs()<C;
 	let P2j=I9i.dot2q(A,(JjW*(if Et6{F}else{A})),(-(if Et6{((DQn*(if Et6{E}else{A}))/BAD)}else{Djh})),BAD);
@@ -17667,7 +17672,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C64=F4x.sqrt();let Jru=I9k/(S*C64);let BA5=G*C64;let Jrv=Jru*G;let Dol=DQp/BA5;
 	let E2v=Dol.abs()<C;
 	let P8I=I9l.dot2q(A,(Jrv*(if E2v{F}else{A})),(-(if E2v{((DQp*(if E2v{E}else{A}))/BA5)}else{Dol})),BA5);
@@ -17816,7 +17821,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C66=F4z.sqrt();let Jrs=I9n/(S*C66);let BA4=G*C66;let Jrt=Jrs*G;let Doj=DQr/BA4;
 	let E2t=Doj.abs()<C;
 	let P8G=I9o.dot2q(A,(Jrt*(if E2t{F}else{A})),(-(if E2t{((DQr*(if E2t{E}else{A}))/BA4)}else{Doj})),BA4);
@@ -17936,7 +17941,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LQY=Acb*Ark;let P5p=AEm.dot2q(Ark,Ew6,Acb,A);let NqM=dot2q(BZM,Ark,HYk,Acb,B);
 	let P5q=L5(lanesq(&[(&EMa.0,Ark),(&Ew6.0,BZM),(&P4s.0,Acb),(&AEm.0,HYk)],B));
 	let NqN=dot2q(BZN,Ark,HYl,Acb,B);
@@ -18007,7 +18012,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C67=F45.sqrt();let Jno=I9q/(S*C67);let BAh=G*C67;let Jnp=Jno*G;let DmM=DQt/BAh;
 	let EyH=DmM.abs()<C;
 	let P5n=I9r.dot2q(A,(Jnp*(if EyH{F}else{A})),(-(if EyH{((DQt*(if EyH{E}else{A}))/BAh)}else{DmM})),BAh);
@@ -18107,7 +18112,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LQ0=Acd*Arm;let P5j=CgC.dot2q(Arm,ExK,Acd,A);let NqK=dot2q(BZO,Arm,HZE,Acd,B);
 	let P5k=L5(lanesq(&[(&EMc.0,Arm),(&ExK.0,BZO),(&P40.0,Acd),(&CgC.0,HZE)],B));
 	let NqL=dot2q(BZP,Arm,HZF,Acd,B);
@@ -18179,7 +18184,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C7A=F5A.sqrt();let Jnm=I9u/(S*C7A);let BAg=G*C7A;let Jnn=Jnm*G;let DmK=DQv/BAg;
 	let EyF=DmK.abs()<C;
 	let P5h=I9v.dot2q(A,(Jnn*(if EyF{F}else{A})),(-(if EyF{((DQv*(if EyF{E}else{A}))/BAg)}else{DmK})),BAg);
@@ -18256,7 +18261,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Acf=L*AS8;let CoP=Bu.dot2q(AS8,BHg,L,A);let Dl2=AgF*L;let Exx=BHh.dot2q(L,Bu,AgF,A);
 	let Dl3=AgG*L;let Exy=BHi.dot2q(L,Bu,AgG,A);let Acg=Acf.va_exp();
 	let CoQ=(CoP*(if (Acf<W){V}else{A}))*(if Acf< -709.0{(Acf+709.0).va_exp()}else{Acg});
@@ -19042,7 +19047,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C7O=F5X.sqrt();let Jrq=I91/(S*C7O);let BA3=G*C7O;let Jrr=Jrq*G;let Doh=DQ1/BA3;
 	let E2r=Doh.abs()<C;
 	let P8E=I92.dot2q(A,(Jrr*(if E2r{F}else{A})),(-(if E2r{((DQ1*(if E2r{E}else{A}))/BA3)}else{Doh})),BA3);
@@ -19195,7 +19200,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C7S=F5Z.sqrt();let Jro=I94/(S*C7S);let BA2=G*C7S;let Jrp=Jro*G;let Dof=DQ3/BA2;
 	let E2p=Dof.abs()<C;
 	let P8C=I95.dot2q(A,(Jrp*(if E2p{F}else{A})),(-(if E2p{((DQ3*(if E2p{E}else{A}))/BA2)}else{Dof})),BA2);
@@ -19442,7 +19447,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C7V=F5b.sqrt();let Jrm=I98/(S*C7V);let BA1=G*C7V;let Jrn=Jrm*G;let Dod=DQ5/BA1;
 	let E2n=Dod.abs()<C;
 	let P8A=I99.dot2q(A,(Jrn*(if E2n{F}else{A})),(-(if E2n{((DQ5*(if E2n{E}else{A}))/BA1)}else{Dod})),BA1);
@@ -19977,6 +19982,7 @@ impl Instance {
 	}else{
 	let C7j=Cs==Y;
 	oC7j=C7j;
+	let Some((Ls8,LtD,LtL,LtP,Ltr,Lty,Lt5,Lvf,Lvj,Lvs,Lvy,MaA,MbO,McK,McS,McY,Mii,Miu,Mi4,M16,M17,M18,M19,M2A,M2B,M2C,M2D,M2E,M2F,M2G,M2H,M2I,M2J,OtK,OtL,OtM,OtN,OtO,JAJ,OtP,OtQ,OtR,OtS,OtT,JAK,OtU,OtV,OtW,OtX,OtY,OtZ,Ota,Otb,Otc,Otd,Ote,Otf,Otg,JAL,JAM,Oth,Oti,Otj,Otk,))=(||{
 	let Ls8;
 	let LtD;
 	let LtL;
@@ -20125,7 +20131,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LUf=F5x.sqrt();
 	let LUg=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F5w, B));
 	F5w=LUg;F5x=LUf;
@@ -20272,7 +20278,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C7p=F50.sqrt();let Jg4=JAQ/(S*C7p);let A9n=G*C7p;let Jg5=Jg4*G;let Dhi=DQ7/A9n;
 	let ErB=Dhi.abs()<C;
 	let P0U=JAR.dot2q(A,(Jg5*(if ErB{F}else{A})),(-(if ErB{((DQ7*(if ErB{E}else{A}))/A9n)}else{Dhi})),A9n);
@@ -20405,7 +20411,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F53=F52.sqrt();let P0T=JAT/(S*F53);
 	let LVc=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F51, B));
 	F51=LVc;F52=F53;JAT=P0T;
@@ -20565,7 +20571,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C70=F58.sqrt();let Jg2=JAU/(S*C70);let A9m=G*C70;let Jg3=Jg2*G;let Dhg=DQ9/A9m;
 	let Eq9=Dhg.abs()<C;
 	let P0R=JAV.dot2q(A,(Jg3*(if Eq9{F}else{A})),(-(if Eq9{((DQ9*(if Eq9{E}else{A}))/A9m)}else{Dhg})),A9m);
@@ -20708,7 +20714,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C72=F6A.sqrt();let Jg0=JAX/(S*C72);let A9l=G*C72;let Jg1=Jg0*G;let Dhe=DRB/A9l;
 	let Eq7=Dhe.abs()<C;
 	let P0P=JAY.dot2q(A,(Jg1*(if Eq7{F}else{A})),(-(if Eq7{((DRB*(if Eq7{E}else{A}))/A9l)}else{Dhe})),A9l);
@@ -20810,7 +20816,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C74=AKx-(Ga*(((PX*AKx)+Ar)-B0));
 	let Jei=APj-((((APj*PX)+L5([BX[0],BX[1],0.0,BX[2],BX[3]]))-L5([Rr,0.0,0.0,0.0,0.0]))*Ga);
 	let HJa=AMp-(((AMp*PX)+Al)*Ga);let Jej=APk-(((APk*PX)+BJV)*Ga);let HJb=AMq-(((AMq*PX)+Am)*Ga);
@@ -20904,7 +20910,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C75=F6F.sqrt();let Jgy=JAa/(S*C75);let A9k=G*C75;let Jgz=Jgy*G;let Dhc=DRD/A9k;
 	let Eq5=Dhc.abs()<C;
 	let P0N=JAb.dot2q(A,(Jgz*(if Eq5{F}else{A})),(-(if Eq5{((DRD*(if Eq5{E}else{A}))/A9k)}else{Dhc})),A9k);
@@ -21076,7 +21082,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C77=F6I.sqrt();let Jgw=JAd/(S*C77);let A9j=G*C77;let Jgx=Jgw*G;let Dha=DRF/A9j;
 	let Eq3=Dha.abs()<C;
 	let P0L=JAe.dot2q(A,(Jgx*(if Eq3{F}else{A})),(-(if Eq3{((DRF*(if Eq3{E}else{A}))/A9j)}else{Dha})),A9j);
@@ -21270,7 +21276,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8A=F6M.sqrt();let Jgu=JAi/(S*C8A);let A9i=G*C8A;let Jgv=Jgu*G;let DhY=DRJ/A9i;
 	let Eq1=DhY.abs()<C;
 	let P0J=JAj.dot2q(A,(Jgv*(if Eq1{F}else{A})),(-(if Eq1{((DRJ*(if Eq1{E}else{A}))/A9i)}else{DhY})),A9i);
@@ -21878,7 +21884,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8L=F6k.sqrt();let Jeg=JAv/(S*C8L);let A9W=G*C8L;let Jeh=Jeg*G;let DgV=DRN/A9W;
 	let EpC=DgV.abs()<C;
 	let Px9=JAw.dot2q(A,(Jeh*(if EpC{F}else{A})),(-(if EpC{((DRN*(if EpC{E}else{A}))/A9W)}else{DgV})),A9W);
@@ -22020,7 +22026,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Acy=-L;let Acz=Acy*JJ;let Eoy=L5([(AL*H),0.0,0.0,0.0,0.0]);let Eoz=Eoy.dot2q(JJ,AEo,Acy,A);
 	let HI9=AGH*Acy;let JeM=Ah8.dot2q(Acy,Eoy,AGH,A);let HJA=AGI*Acy;
 	let JeN=Ah9.dot2q(Acy,Eoy,AGI,A);let C8N=Acz.va_exp();
@@ -22250,7 +22256,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8T=F6v.sqrt();let JUG=JA0/(S*C8T);let A8a=G*C8T;let JUH=JUG*G;let Dah=DRP/A8a;
 	let Ee0=Dah.abs()<C;
 	let Pol=JA1.dot2q(A,(JUH*(if Ee0{F}else{A})),(-(if Ee0{((DRP*(if Ee0{E}else{A}))/A8a)}else{Dah})),A8a);
@@ -22404,7 +22410,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8X=F6y.sqrt();let JUE=JA3/(S*C8X);let A8Z=G*C8X;let JUF=JUE*G;let Daf=DRR/A8Z;
 	let Eey=Daf.abs()<C;
 	let Poj=JA4.dot2q(A,(JUF*(if Eey{F}else{A})),(-(if Eey{((DRR*(if Eey{E}else{A}))/A8Z)}else{Daf})),A8Z);
@@ -22663,7 +22669,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8c=AK7-(Ga*(((PX*AK7)+Ar)-B0));
 	let JVF=AYp-((((AYp*PX)+L5([BX[0],BX[1],0.0,BX[2],BX[3]]))-L5([Rr,0.0,0.0,0.0,0.0]))*Ga);
 	let G5D=AWY-(((AWY*PX)+Al)*Ga);let JVG=AYq-(((AYq*PX)+BJV)*Ga);let G5E=AWZ-(((AWZ*PX)+Am)*Ga);
@@ -22757,7 +22763,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8d=F62.sqrt();let JXY=JBC/(S*C8d);let A8s=G*C8d;let JXZ=JXY*G;let Dcg=DRT/A8s;
 	let EiH=Dcg.abs()<C;
 	let Prx=JBD.dot2q(A,(JXZ*(if EiH{F}else{A})),(-(if EiH{((DRT*(if EiH{E}else{A}))/A8s)}else{Dcg})),A8s);
@@ -22929,7 +22935,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8f=F65.sqrt();let JXW=JBF/(S*C8f);let A8r=G*C8f;let JXX=JXW*G;let Dce=DRV/A8r;
 	let EiF=Dce.abs()<C;
 	let Prv=JBG.dot2q(A,(JXX*(if EiF{F}else{A})),(-(if EiF{((DRV*(if EiF{E}else{A}))/A8r)}else{Dce})),A8r);
@@ -23124,7 +23130,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8i=F69.sqrt();let JXU=JBK/(S*C8i);let A8q=G*C8i;let JXV=JXU*G;let Dcc=DRZ/A8q;
 	let EiD=Dcc.abs()<C;
 	let Prt=JBL.dot2q(A,(JXV*(if EiD{F}else{A})),(-(if EiD{((DRZ*(if EiD{E}else{A}))/A8q)}else{Dcc})),A8q);
@@ -23731,7 +23737,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C8u=F7Y.sqrt();let JVD=JBX/(S*C8u);let A8g=G*C8u;let JVE=JVD*G;let DbZ=DRd/A8g;
 	let EgN=DbZ.abs()<C;
 	let Ppj=JBY.dot2q(A,(JVE*(if EgN{F}else{A})),(-(if EgN{((DRd*(if EgN{E}else{A}))/A8g)}else{DbZ})),A8g);
@@ -23890,7 +23896,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F7j=F7i.sqrt();let Pxs=JBa/(S*F7j);
 	let Lcp=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F7h, B));
 	F7h=Lcp;F7i=F7j;JBa=Pxs;
@@ -23983,7 +23989,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F7s=F7r.sqrt();let Pxr=JBb/(S*F7s);
 	let LdE=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F7q, B));
 	F7q=LdE;F7r=F7s;JBb=Pxr;
@@ -24116,7 +24122,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F71=F70.sqrt();let Pxq=JBc/(S*F71);
 	let Ldk=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F7z, B));
 	F7z=Ldk;F70=F71;JBc=Pxq;
@@ -24212,7 +24218,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F76=F75.sqrt();let PsK=JBd/(S*F76);
 	let Ld8=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F74, B));
 	F74=Ld8;F75=F76;JBd=PsK;
@@ -24309,7 +24315,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F8B=F8A.sqrt();let PsJ=JBf/(S*F8B);
 	let LeX=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F79, B));
 	F79=LeX;F8A=F8B;JBf=PsJ;
@@ -24569,7 +24575,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let AdA=L*YE;let Cl4=Bt.dot2q(YE,APq,L,A);let Dd5=AgJ*L;let Ek7=BHq.dot2q(L,Bt,AgJ,A);
 	let Dd6=AgK*L;let Ek8=BHr.dot2q(L,Bt,AgK,A);let AdB=AdA.va_exp();
 	let Cl5=(Cl4*(if (AdA<W){V}else{A}))*(if AdA< -709.0{(AdA+709.0).va_exp()}else{AdB});
@@ -24799,7 +24805,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F8l=F8k.sqrt();let Psg=JBk/(S*F8l);
 	let Lft=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F8j, B));
 	F8j=Lft;F8k=F8l;JBk=Psg;
@@ -24855,7 +24861,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Lf8=C9T*F8p;let Pu9=EM2.dot2q(F8p,Psh,C9T,A);let Lf9=F8r*Lf6;
 	let LgA=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F8q, B));
 	F8q=LgA;C9T=Lf8;F8r=Lf9;EM2=Pu9;
@@ -24914,7 +24920,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F8u=F8t.sqrt();let Pu8=JBl/(S*F8u);
 	let LgN=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F8s, B));
 	F8s=LgN;F8t=F8u;JBl=Pu8;
@@ -24992,7 +24998,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Lgf=C9Y*AdF;let Lgg=BUq-Bo;
 	let edge0=Lgg;
 	let edge1=Lgf;
@@ -25126,7 +25132,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let F9N=F9M.sqrt();let Pu7=JBo/(S*F9N);
 	let LhA=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, F9L, B));
 	F9L=LhA;F9M=F9N;JBo=Pu7;
@@ -25211,7 +25217,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let AdG=L*ADq;let Cl0=Bt.dot2q(ADq,AYt,L,A);let Ddn=AMr*L;let Ekp=AYu.dot2q(L,Bt,AMr,A);
 	let Ddo=AMs*L;let Ekq=AYv.dot2q(L,Bt,AMs,A);let AdH=AdG.va_exp();
 	let Cl1=(Cl0*(if (AdG<W){V}else{A}))*(if AdG< -709.0{(AdG+709.0).va_exp()}else{AdH});
@@ -25459,7 +25465,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C9i=F9X.sqrt();let JYo=JBp/(S*C9i);let A8w=G*C9i;let JYp=JYo*G;let Dcu=DRj/A8w;
 	let Ejf=Dcu.abs()<C;
 	let PtW=JBq.dot2q(A,(JYp*(if Ejf{F}else{A})),(-(if Ejf{((DRj*(if Ejf{E}else{A}))/A8w)}else{Dcu})),A8w);
@@ -25561,7 +25567,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LiF=AdJ*AuM;let Pup=AEp.dot2q(AuM,Ejh,AdJ,A);let Ncv=dot2q(BZW,AuM,G9y,AdJ,B);
 	let Puq=L5(lanesq(&[(&EM6.0,AuM),(&Ejh.0,BZW),(&PtY.0,AdJ),(&AEp.0,G9y)],B));
 	let Ncw=dot2q(BZX,AuM,G9z,AdJ,B);
@@ -25631,7 +25637,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C9k=F9c.sqrt();let JZk=JBs/(S*C9k);let A86=G*C9k;let JZl=JZk*G;let Ddl=DRl/A86;
 	let Ekn=Ddl.abs()<C;
 	let Pun=JBt.dot2q(A,(JZl*(if Ekn{F}else{A})),(-(if Ekn{((DRl*(if Ekn{E}else{A}))/A86)}else{Ddl})),A86);
@@ -25811,7 +25817,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Lim=AdM*AdF;let Lin=AdL-Bo;
 	let edge0=Lin;
 	let edge1=Lim;
@@ -26052,7 +26058,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C9p=F9m.sqrt();let JZi=JB0/(S*C9p);let A85=G*C9p;let JZj=JZi*G;let Ddj=DRp/A85;
 	let Ekl=Ddj.abs()<C;
 	let Pul=JB1.dot2q(A,(JZj*(if Ekl{F}else{A})),(-(if Ekl{((DRp*(if Ekl{E}else{A}))/A85)}else{Ddj})),A85);
@@ -26230,7 +26236,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C9s=F9p.sqrt();let JeK=JB5/(S*C9s);let A9V=G*C9s;let JeL=JeK*G;let DgK=DRr/A9V;
 	let Eow=DgK.abs()<C;
 	let Pxo=JB6.dot2q(A,(JeL*(if Eow{F}else{A})),(-(if Eow{((DRr*(if Eow{E}else{A}))/A9V)}else{DgK})),A9V);
@@ -26384,7 +26390,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C9w=F9s.sqrt();let JeI=JB8/(S*C9w);let A9U=G*C9w;let JeJ=JeI*G;let DgI=DRt/A9U;
 	let Eou=DgI.abs()<C;
 	let Pxm=JB9.dot2q(A,(JeJ*(if Eou{F}else{A})),(-(if Eou{((DRt*(if Eou{E}else{A}))/A9U)}else{DgI})),A9U);
@@ -26496,7 +26502,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let AdS=Bp*JN;let ElY=GQ.dot2q(JN,AEq,Bp,A);let HDl=AGL*Bp;let Jat=AiB.dot2q(Bp,GQ,AGL,A);
 	let HDm=AGM*Bp;let Jau=AiC.dot2q(Bp,GQ,AGM,A);let C90=AdS.va_exp();
 	let Jav=(ElY*(if (AdS<W){V}else{A}))*(if AdS< -709.0{(AdS+709.0).va_exp()}else{C90});
@@ -26802,7 +26808,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let C94=F92.sqrt();let JeG=JCD/(S*C94);let A9T=G*C94;let JeH=JeG*G;let DgG=DRv/A9T;
 	let Eos=DgG.abs()<C;
 	let Pxk=JCE.dot2q(A,(JeH*(if Eos{F}else{A})),(-(if Eos{((DRv*(if Eos{E}else{A}))/A9T)}else{DgG})),A9T);
@@ -27415,6 +27421,8 @@ impl Instance {
 	OtX=J;OtY=J;OtZ=J;Ota=J;Otb=J;Otc=J;Otd=J;Ote=J;
 	Otf=J;Otg=J;JAL=I5p;JAM=I5q;Oth=J;Oti=J;Otj=J;Otk=J;
 	}
+	Some((Ls8,LtD,LtL,LtP,Ltr,Lty,Lt5,Lvf,Lvj,Lvs,Lvy,MaA,MbO,McK,McS,McY,Mii,Miu,Mi4,M16,M17,M18,M19,M2A,M2B,M2C,M2D,M2E,M2F,M2G,M2H,M2I,M2J,OtK,OtL,OtM,OtN,OtO,JAJ,OtP,OtQ,OtR,OtS,OtT,JAK,OtU,OtV,OtW,OtX,OtY,OtZ,Ota,Otb,Otc,Otd,Ote,Otf,Otg,JAL,JAM,Oth,Oti,Otj,Otk,))
+	})()else{return None;};
 	let Pxg=L7([0.0,0.0,JAJ[0],JAJ[1],JAJ[2],JAJ[3],JAJ[4]]);
 	let Pxh=L7([0.0,0.0,JAK[0],JAK[1],JAK[2],JAK[3],JAK[4]]);
 	let Pxi=L7([0.0,0.0,JAL[0],JAL[1],JAL[2],JAL[3],JAL[4]]);
@@ -27428,6 +27436,8 @@ impl Instance {
 	Ong=OtX;Onh=OtY;Oni=OtZ;Onj=Ota;Onk=Otb;Onl=Otc;Onm=Otd;Onn=Ote;
 	Ono=Otf;Onp=Otg;Onq=Pxi;Onr=Pxj;Ons=Oth;Ont=Oti;Onu=Otj;Onv=Otk;
 	}
+	Some((Ls7,LtC,LtK,LtO,Ltq,Ltw,Lt4,Lve,Lvi,Lvq,Lvx,MZ9,MbL,McJ,McQ,McX,Mih,Mit,Mi3,MyS,MyT,MyU,MyV,MyW,MyX,MyY,MyZ,Mya,Myb,Myc,Myd,Mye,Myf,OnR,OnS,OnT,OnU,OnV,OnW,OnX,OnY,OnZ,Ona,Onb,Onc,Ond,One,Onf,Ong,Onh,Oni,Onj,Onk,Onl,Onm,Onn,Ono,Onp,Onq,Onr,Ons,Ont,Onu,Onv,))
+	})()else{return None;};
 	Ls6=Ls7;LtB=LtC;LtJ=LtK;LtN=LtO;Ltp=Ltq;Ltu=Ltw;Lt3=Lt4;Lvd=Lve;
 	Lvh=Lvi;Lvo=Lvq;Lvw=Lvx;MZ8=MZ9;MbI=MbL;McI=McJ;McO=McQ;McW=McX;
 	Mig=Mih;Mis=Mit;Mi2=Mi3;MtU=MyS;MtV=MyT;MtW=MyU;MtX=MyV;MtY=MyW;
@@ -27437,6 +27447,8 @@ impl Instance {
 	Ofy=Ong;Ofz=Onh;Of0=Oni;Of1=Onj;Of2=Onk;Of3=Onl;Of4=Onm;Of5=Onn;
 	Of6=Ono;Of7=Onp;Of8=Onq;Of9=Onr;OgA=Ons;OgB=Ont;OgC=Onu;OgD=Onv;
 	}
+	Some((Ls6,LtB,LtJ,LtN,Ltp,Ltu,Lt3,Lvd,Lvh,Lvo,Lvw,MZ8,MbI,McI,McO,McW,Mig,Mis,Mi2,MtU,MtV,MtW,MtX,MtY,MtZ,Mta,Mtb,Mtc,Mtd,Mte,Mtf,Mtg,Mth,Ofj,Ofk,Ofl,Ofm,Ofn,Ofo,Ofp,Ofq,Ofr,Ofs,Oft,Ofu,Ofv,Ofw,Ofx,Ofy,Ofz,Of0,Of1,Of2,Of3,Of4,Of5,Of6,Of7,Of8,Of9,OgA,OgB,OgC,OgD,))
+	})()else{return;};
 	Ls5=Ls6;LtA=LtB;ADu=N;LtI=LtJ;LtM=LtN;Adr=Ltp;Ltt=Ltu;GEt=Lt3;
 	K4=D;DC2=D;DC3=D;GFX=D;GFY=D;Lva=D;GFc=D;GFf=Lvd;
 	JS=Lvh;Axv=Lvo;Lvv=Lvw;DET=D;B1Q=MZ8;GSM=MbI;BYQ=McI;McN=McO;
@@ -27632,6 +27644,7 @@ impl Instance {
 	}
 	let DAZ=Ll5==D;
 	oDAZ=DAZ;
+	let Some((DBi,DBj,DBk,DBl,LrL,GEd,Ls9,Es,LtQ,LvV,LvW,LvY,LvZ,Lvb,Lvg,Lvk,Lvz,L2p,MaB,DKk,McL,McT,McZ,Mij,Mix,Mi5,MjI,MjK,MjU,MjW,MjY,M6W,M6X,M6Y,M6Z,M6a,M6b,M6c,M6d,M6e,M6f,M6g,M6h,DRz,DR0,M6i,M6j,M6k,M6l,O0r,O0s,O0t,O0u,JCR,O0v,O0w,O0x,O0y,O0z,O00,O01,O02,O03,O04,O05,O06,O07,ENL,O08,O09,O1A,O1B,O1C,O1D,O1E,O1F,O1G,O1H,O1I,O1J,O1K,O1L,O1M,O1N,O1O,O1P,O1Q,O1R,O1S,ENM,ENN,O1T,O1U,O1V,O1W,))=(||{
 	let DBi;
 	let DBj;
 	let DBk;
@@ -28005,7 +28018,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LmP=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, BwA, B));
 	let GAw=FN-Ar;let GyM=KN-Al;let GyN=KO-Am;let Ap=L*GAw;let Bz=BV.dot2q(GAw,(J2-AZO),L,A);
 	let DU=GyM*L;let J7=(KY-AZP).dot2q(L,BV,GyM,A);let DV=GyN*L;let J8=(KZ-AZQ).dot2q(L,BV,GyN,A);
@@ -28749,7 +28762,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LnO=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, BwL, B));
 	let GBG=K1-Ar;let GxF=AGN-Al;let GxG=AGO-Am;let Aw=L*GBG;let B8=BV.dot2q(GBG,(Vk-AZO),L,A);
 	let DY=GxF*L;let Ke=(AIJ-AZP).dot2q(L,BV,GxF,A);let DZ=GxG*L;let Kf=(AIK-AZQ).dot2q(L,BV,GxG,A);
@@ -29203,7 +29216,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let GBW=GBV.sqrt();let Plv=JCm/(S*GBW);
 	let LoE=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, GBU, B));
 	GBU=LoE;GBV=GBW;JCm=Plv;
@@ -29342,7 +29355,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DA5=GBa.sqrt();let JNd=JCo/(S*DA5);let A7q=G*DA5;let JNe=JNd*G;let DW3=DR5/A7q;
 	let EW4=DW3.abs()<C;
 	let PiD=JCp.dot2q(A,(JNe*(if EW4{F}else{A})),(-(if EW4{((DR5*(if EW4{E}else{A}))/A7q)}else{DW3})),A7q);
@@ -29548,7 +29561,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DA7=GBg.sqrt();let JRP=JCr/(S*DA7);let A78=G*DA7;let JRQ=JRP*G;let DYu=DR7/A78;
 	let EbV=DYu.abs()<C;
 	let Plt=JCs.dot2q(A,(JRQ*(if EbV{F}else{A})),(-(if EbV{((DR7*(if EbV{E}else{A}))/A78)}else{DYu})),A78);
@@ -29693,7 +29706,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DA8=GBi.sqrt();let JRN=JCu/(S*DA8);let A77=G*DA8;let JRO=JRN*G;let DYs=DR9/A77;
 	let EbT=DYs.abs()<C;
 	let Plr=JCv.dot2q(A,(JRO*(if EbT{F}else{A})),(-(if EbT{((DR9*(if EbT{E}else{A}))/A77)}else{DYs})),A77);
@@ -30633,7 +30646,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let GCV=GCU.sqrt();let Plq=JC7/(S*GCV);
 	let Lqy=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Add, GCT, B));
 	GCT=Lqy;GCU=GCV;JC7=Plq;
@@ -30754,6 +30767,8 @@ impl Instance {
 	O1K=O0o;O1L=J;O1M=J;O1N=ENJ;O1O=ENK;O1P=J;O1Q=J;O1R=J;
 	O1S=J;ENM=Pf5;ENN=Pf6;O1T=J;O1U=J;O1V=J;O1W=J;
 	}
+	Some((DBi,DBj,DBk,DBl,LrL,GEd,Ls9,Es,LtQ,LvV,LvW,LvY,LvZ,Lvb,Lvg,Lvk,Lvz,L2p,MaB,DKk,McL,McT,McZ,Mij,Mix,Mi5,MjI,MjK,MjU,MjW,MjY,M6W,M6X,M6Y,M6Z,M6a,M6b,M6c,M6d,M6e,M6f,M6g,M6h,DRz,DR0,M6i,M6j,M6k,M6l,O0r,O0s,O0t,O0u,JCR,O0v,O0w,O0x,O0y,O0z,O00,O01,O02,O03,O04,O05,O06,O07,ENL,O08,O09,O1A,O1B,O1C,O1D,O1E,O1F,O1G,O1H,O1I,O1J,O1K,O1L,O1M,O1N,O1O,O1P,O1Q,O1R,O1S,ENM,ENN,O1T,O1U,O1V,O1W,))
+	})()else{return;};
 	oDBi=DBi;
 	oDBj=DBj;
 	oDBk=DBk;
@@ -32816,6 +32831,7 @@ impl Instance {
 	AiG=O6T;Bki=O6U;AIO=O6V;AIP=O6W;Bkj=O6X;Bkk=O6Y;FM4=QNv;Bo4=QPk;
 	Bo9=QQZ;FRI=QUJ;FRL=QUs;
 	}
+	let Some((DFV,DFu,BzB,B1Z,B2W,B2Z,GXS,B2c,GXX,BYn,DNG,BYq,DNJ,BYz,B2y,B3M,DSH,DSI,DSJ,DSK,B4D,B4E,B4F,B4G,ENh,ENi,Cgk,Cgl,Cgm,Cgn,JDn,Cgo,JDo,Bkl,ENj,Bkm,ENk,Bkn,Cgp,ENl,ENm,ENn,ENo,Cgq,Cgr,Cgs,Cgt,))=(||{
 	let DFV;
 	let DFu;
 	let BzB;
@@ -33004,7 +33020,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let LyR=Adu*AdF;let LyS=Adt-Bo;
 	let edge0=LyS;
 	let edge1=LyR;
@@ -33136,7 +33152,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DDe=GG8.sqrt();let Kgz=JDs/(S*DDe);let BGa=G*DDe;let Kg0=Kgz*G;let EJm=DSL/BGa;
 	let Frg=EJm.abs()<C;
 	let RHM=JDt.dot2q(A,(Kg0*(if Frg{F}else{A})),(-(if Frg{((DSL*(if Frg{E}else{A}))/BGa)}else{EJm})),BGa);
@@ -33687,7 +33703,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DDy=GHo.sqrt();let KDN=JD1/(S*DDy);let BDN=G*DDy;let KDO=KDN*G;let D30=DSN/BDN;
 	let FQT=D30.abs()<C;
 	let QSS=JD2.dot2q(A,(KDO*(if FQT{F}else{A})),(-(if FQT{((DSN*(if FQT{E}else{A}))/BDN)}else{D30})),BDN);
@@ -34079,7 +34095,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DD5=GH3.sqrt();let KDL=JD6/(S*DD5);let BDM=G*DD5;let KDM=KDL*G;let D3y=DSP/BDM;
 	let FQR=D3y.abs()<C;
 	let QSQ=JD7.dot2q(A,(KDM*(if FQR{F}else{A})),(-(if FQR{((DSP*(if FQR{E}else{A}))/BDM)}else{D3y})),BDM);
@@ -34282,7 +34298,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DD6=GH7.sqrt();let KDJ=JD9/(S*DD6);let BDL=G*DD6;let KDK=KDJ*G;let D3w=DST/BDL;
 	let FQP=D3w.abs()<C;
 	let QSO=JEA.dot2q(A,(KDK*(if FQP{F}else{A})),(-(if FQP{((DST*(if FQP{E}else{A}))/BDL)}else{D3w})),BDL);
@@ -34591,7 +34607,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msa=if L1n{
 	let L1o=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DEC, B));
 	L1o
@@ -35359,7 +35375,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msb=if L3O{
 	let L3P=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DEc, B));
 	L3P
@@ -36140,6 +36156,8 @@ impl Instance {
 	JDo=U;Bkl=U;ENj=U;Bkm=U;ENk=U;Bkn=U;Cgp=U;ENl=Au;
 	ENm=Au;ENn=QMf;ENo=QMg;Cgq=QMh;Cgr=QMi;Cgs=Cgg;Cgt=Cgh;
 	}
+	Some((DFV,DFu,BzB,B1Z,B2W,B2Z,GXS,B2c,GXX,BYn,DNG,BYq,DNJ,BYz,B2y,B3M,DSH,DSI,DSJ,DSK,B4D,B4E,B4F,B4G,ENh,ENi,Cgk,Cgl,Cgm,Cgn,JDn,Cgo,JDo,Bkl,ENj,Bkm,ENk,Bkn,Cgp,ENl,ENm,ENn,ENo,Cgq,Cgr,Cgs,Cgt,))
+	})()else{return;};
 	let DEx;
 	let ALr;
 	let AU5;
@@ -36782,6 +36800,7 @@ impl Instance {
 	AiX=PCF;EN9=PCG;AIS=PCH;AIT=PCI;EOA=PCJ;EOB=PCK;FSL=QW1;BpT=QYv;
 	BpY=QZk;FWZ=QdE;FWc=Qdi;
 	}
+	let Some((DGw,DHL,Bzy,B1Y,B2V,B2Y,GXR,B2b,GXW,BYm,DNF,BYp,DNI,BYy,B2x,B3L,DSb,DSc,DSd,DSe,B4T,B4U,B4V,B4W,EOC,EOD,Cg3,Cg4,Cg5,Cg6,JEf,Cg7,JEg,Bk3,EOE,Bk4,EOF,Bk5,Cg8,EOG,EOH,EOI,EOJ,Cg9,ChA,ChB,ChC,))=(||{
 	let DGw;
 	let DHL;
 	let Bzy;
@@ -36970,7 +36989,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let L7R=AeG*AdF;let L7S=AeF-Bo;
 	let edge0=L7S;
 	let edge1=L7R;
@@ -37102,7 +37121,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DE5=GJF.sqrt();let Kfq=JEk/(S*DE5);let BGX=G*DE5;let Kfr=Kfq*G;let EJL=DSf/BGX;
 	let Fqx=EJL.abs()<C;
 	let RF4=JEl.dot2q(A,(Kfr*(if Fqx{F}else{A})),(-(if Fqx{((DSf*(if Fqx{E}else{A}))/BGX)}else{EJL})),BGX);
@@ -37651,7 +37670,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DFP=GJv.sqrt();let KIa=JEt/(S*DFP);let BD8=G*DFP;let KIb=KIa*G;let D7b=DSh/BD8;
 	let FVk=D7b.abs()<C;
 	let Qbe=JEu.dot2q(A,(KIb*(if FVk{F}else{A})),(-(if FVk{((DSh*(if FVk{E}else{A}))/BD8)}else{D7b})),BD8);
@@ -38040,7 +38059,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DFW=GJ9.sqrt();let KIY=JEy/(S*DFW);let BD7=G*DFW;let KIZ=KIY*G;let D7Z=DSj/BD7;
 	let FVi=D7Z.abs()<C;
 	let Qbc=JEz.dot2q(A,(KIZ*(if FVi{F}else{A})),(-(if FVi{((DSj*(if FVi{E}else{A}))/BD7)}else{D7Z})),BD7);
@@ -38243,7 +38262,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DFX=GKD.sqrt();let KIW=JE1/(S*DFX);let BD6=G*DFX;let KIX=KIW*G;let D7X=DSn/BD6;
 	let FVg=D7X.abs()<C;
 	let Qba=JE2.dot2q(A,(KIX*(if FVg{F}else{A})),(-(if FVg{((DSn*(if FVg{E}else{A}))/BD6)}else{D7X})),BD6);
@@ -38553,7 +38572,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msd=if MBD{
 	let MBE=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DFd, B));
 	MBE
@@ -39321,7 +39340,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Mse=if MCU{
 	let MCV=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DF3, B));
 	MCV
@@ -40085,6 +40104,8 @@ impl Instance {
 	JEg=JDo;Bk3=Bkl;EOE=ENj;Bk4=Bkm;EOF=ENk;Bk5=Bkn;Cg8=Cgp;EOG=ENl;
 	EOH=ENm;EOI=ENn;EOJ=ENo;Cg9=EOA;ChA=EOB;ChB=Cgs;ChC=Cgt;
 	}
+	Some((DGw,DHL,Bzy,B1Y,B2V,B2Y,GXR,B2b,GXW,BYm,DNF,BYp,DNI,BYy,B2x,B3L,DSb,DSc,DSd,DSe,B4T,B4U,B4V,B4W,EOC,EOD,Cg3,Cg4,Cg5,Cg6,JEf,Cg7,JEg,Bk3,EOE,Bk4,EOF,Bk5,Cg8,EOG,EOH,EOI,EOJ,Cg9,ChA,ChB,ChC,))
+	})()else{return;};
 	let DGO;
 	let AL3;
 	let AVP;
@@ -40727,6 +40748,7 @@ impl Instance {
 	Aio=PIC;EOe=PID;AIW=PIE;AIX=PIF;EOf=PIG;EOg=PIH;FXX=Qfr;Bps=Qhl;
 	Bpx=Qia;Fbk=Ql4;Fbn=QmY;
 	}
+	let Some((DIO,DIn,B0k,B1X,B2U,B2X,GXQ,B2a,GXV,BYl,DNE,BYo,DNH,BYx,B2w,B3K,DSv,DSw,DSx,DSy,B4j,B4k,B4l,B4m,EOh,EOi,ChM,ChN,ChO,ChP,JFU,ChQ,JFV,BlL,EOj,BlM,EOk,BlN,ChR,EOl,EOm,EOn,EOo,ChS,ChT,ChU,ChV,))=(||{
 	let DIO;
 	let DIn;
 	let B0k;
@@ -40915,7 +40937,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let MFt=Aec*AdF;let MFu=Aeb-Bo;
 	let edge0=MFu;
 	let edge1=MFt;
@@ -41047,7 +41069,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DGW=GLK.sqrt();let Keh=JFZ/(S*DGW);let BGU=G*DGW;let Kei=Keh*G;let EIu=DSz/BGU;
 	let FqE=EIu.abs()<C;
 	let REm=JFa.dot2q(A,(Kei*(if FqE{F}else{A})),(-(if FqE{((DSz*(if FqE{E}else{A}))/BGU)}else{EIu})),BGU);
@@ -41596,7 +41618,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DGq=GL0.sqrt();let KNp=JFi/(S*DGq);let BEt=G*DGq;let KNq=KNp*G;let EBC=DS1/BEt;
 	let Fav=EBC.abs()<C;
 	let QkU=JFj.dot2q(A,(KNq*(if Fav{F}else{A})),(-(if Fav{((DS1*(if Fav{E}else{A}))/BEt)}else{EBC})),BEt);
@@ -41985,7 +42007,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DGx=GME.sqrt();let KNn=JFn/(S*DGx);let BEs=G*DGx;let KNo=KNn*G;let EBA=DS3/BEs;
 	let Fat=EBA.abs()<C;
 	let QkS=JFo.dot2q(A,(KNo*(if Fat{F}else{A})),(-(if Fat{((DS3*(if Fat{E}else{A}))/BEs)}else{EBA})),BEs);
@@ -42188,7 +42210,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DGy=GMI.sqrt();let KNl=JFq/(S*DGy);let BEr=G*DGy;let KNm=KNl*G;let EA8=DS7/BEr;
 	let Far=EA8.abs()<C;
 	let QkQ=JFr.dot2q(A,(KNm*(if Far{F}else{A})),(-(if Far{((DS7*(if Far{E}else{A}))/BEr)}else{EA8})),BEr);
@@ -42498,7 +42520,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msg=if MJB{
 	let MJC=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DG4, B));
 	MJC
@@ -43266,7 +43288,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msh=if MKS{
 	let MKT=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DHU, B));
 	MKT
@@ -44030,6 +44052,8 @@ impl Instance {
 	JFV=JEg;BlL=Bk3;EOj=EOE;BlM=Bk4;EOk=EOF;BlN=Bk5;ChR=Cg8;EOl=EOG;
 	EOm=EOH;EOn=EOI;EOo=EOJ;ChS=EOf;ChT=EOg;ChU=ChB;ChV=ChC;
 	}
+	Some((DIO,DIn,B0k,B1X,B2U,B2X,GXQ,B2a,GXV,BYl,DNE,BYo,DNH,BYx,B2w,B3K,DSv,DSw,DSx,DSy,B4j,B4k,B4l,B4m,EOh,EOi,ChM,ChN,ChO,ChP,JFU,ChQ,JFV,BlL,EOj,BlM,EOk,BlN,ChR,EOl,EOm,EOn,EOo,ChS,ChT,ChU,ChV,))
+	})()else{return;};
 	let DHp;
 	let BXa;
 	let DHr;
@@ -44672,6 +44696,7 @@ impl Instance {
 	EO9=POA;JGF=POB;Ble=POC;Blf=POD;JGG=POE;JGH=POF;Qog=Qoi;Fd4=Qqc;
 	Fep=QrR;Quu=Quw;QvP=QvR;
 	}
+	let Some((MWL,MYd,BYN,GXN,GXP,Mj7,MkG,MkU,Mki,Mkz,Mk9,MlQ,GYi,Moo,BZF,NJT,NJU,NJV,NJW,BaH,BaI,POv,POw,Blg,JGM,Chf,JGN,JGO,POx,POy,POz,PO0,PO1,JGP,PO2,PO3,PO4,PO5,PO6,Blh,Bli,))=(||{
 	let MWL;
 	let MYd;
 	let BYN;
@@ -44854,7 +44879,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let MNs=Aey*AdF;let MNt=Aex-Bo;
 	let edge0=MNt;
 	let edge1=MNs;
@@ -44986,7 +45011,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DHy=GNP.sqrt();let KdY=JGT/(S*DHy);let BGR=G*DHy;let KdZ=KdY*G;let EIT=DTF/BGR;
 	let FpV=EIT.abs()<C;
 	let RDU=JGU.dot2q(A,(KdZ*(if FpV{F}else{A})),(-(if FpV{((DTF*(if FpV{E}else{A}))/BGR)}else{EIT})),BGR);
@@ -45535,7 +45560,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DII=GN5.sqrt();let KS4=JGc/(S*DII);let BFe=G*DII;let KS5=KS4*G;let EEl=DTH/BFe;
 	let Ff7=EEl.abs()<C;
 	let QtL=JGd.dot2q(A,(KS5*(if Ff7{F}else{A})),(-(if Ff7{((DTH*(if Ff7{E}else{A}))/BFe)}else{EEl})),BFe);
@@ -45924,7 +45949,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DIP=GOJ.sqrt();let KS2=JGh/(S*DIP);let BFd=G*DIP;let KS3=KS2*G;let EEj=DTJ/BFd;
 	let Ff5=EEj.abs()<C;
 	let QtJ=JGi.dot2q(A,(KS3*(if Ff5{F}else{A})),(-(if Ff5{((DTJ*(if Ff5{E}else{A}))/BFd)}else{EEj})),BFd);
@@ -46127,7 +46152,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DIQ=GON.sqrt();let KS0=JGk/(S*DIQ);let BFc=G*DIQ;let KS1=KS0*G;let EEh=DTN/BFc;
 	let Ff3=EEh.abs()<C;
 	let QtH=JGl.dot2q(A,(KS1*(if Ff3{F}else{A})),(-(if Ff3{((DTN*(if Ff3{E}else{A}))/BFc)}else{EEh})),BFc);
@@ -46437,7 +46462,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msj=if MRA{
 	let MRB=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DIW, B));
 	MRB
@@ -47205,7 +47230,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msk=if MSR{
 	let MSS=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DIw, B));
 	MSS
@@ -47969,6 +47994,8 @@ impl Instance {
 	PO1=EOk;JGP=BlN;PO2=ChR;PO3=EOl;PO4=EOm;PO5=EOn;PO6=EOo;Blh=ChU;
 	Bli=ChV;
 	}
+	Some((MWL,MYd,BYN,GXN,GXP,Mj7,MkG,MkU,Mki,Mkz,Mk9,MlQ,GYi,Moo,BZF,NJT,NJU,NJV,NJW,BaH,BaI,POv,POw,Blg,JGM,Chf,JGN,JGO,POx,POy,POz,PO0,PO1,JGP,PO2,PO3,PO4,PO5,PO6,Blh,Bli,))
+	})()else{return;};
 	let DJG=AbX>D;
 	let Mau;
 	let Mny;
@@ -47994,6 +48021,7 @@ impl Instance {
 	DJH=MUC;
 	}
 	oDJH=DJH;
+	let Some((Mav,Mnz,NMJ,NMK,PUB,PUC,PUD,PUE,))=(||{
 	let Mav;
 	let Mnz;
 	let NMJ;
@@ -48139,7 +48167,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let MUW=AfJ*AdF;let MUX=AfI-Bo;
 	let edge0=MUX;
 	let edge1=MUW;
@@ -48270,7 +48298,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DJP=GPR.sqrt();let KcP=JHC/(S*DJP);let BGO=G*DJP;let KcQ=KcP*G;let EH2=DTT/BGO;
 	let Fom=EH2.abs()<C;
 	let RCC=JHD.dot2q(A,(KcQ*(if Fom{F}else{A})),(-(if Fom{((DTT*(if Fom{E}else{A}))/BGO)}else{EH2})),BGO);
@@ -48727,7 +48755,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DJl=GQC.sqrt();let KXk=JHL/(S*DJl);let BGN=G*DJl;let KXl=KXk*G;let EHx=DTV/BGN;
 	let Fkh=EHx.abs()<C;
 	let Q1V=JHM.dot2q(A,(KXl*(if Fkh{F}else{A})),(-(if Fkh{((DTV*(if Fkh{E}else{A}))/BGN)}else{EHx})),BGN);
@@ -49115,7 +49143,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DJr=GQQ.sqrt();let KXi=JHQ/(S*DJr);let BGM=G*DJr;let KXj=KXi*G;let EHv=DTX/BGM;
 	let Fkf=EHv.abs()<C;
 	let Q1T=JHR.dot2q(A,(KXj*(if Fkf{F}else{A})),(-(if Fkf{((DTX*(if Fkf{E}else{A}))/BGM)}else{EHv})),BGM);
@@ -49327,7 +49355,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let DJs=GQU.sqrt();let KXg=JHU/(S*DJs);let BGL=G*DJs;let KXh=KXg*G;let EHt=DTZ/BGL;
 	let Fkd=EHt.abs()<C;
 	let Q1R=JHV.dot2q(A,(KXh*(if Fkd{F}else{A})),(-(if Fkd{((DTZ*(if Fkd{E}else{A}))/BGL)}else{EHt})),BGL);
@@ -49628,7 +49656,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msm=if MXl{
 	let MXm=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DJy, B));
 	MXm
@@ -50253,7 +50281,7 @@ impl Instance {
 	break;
 	}
 	loop_trips=loop_trips.wrapping_add(1);
-	if ctx.analog_loop_aborted("analog",loop_trips){return;}
+	if ctx.analog_loop_aborted("analog",loop_trips){return None;}
 	let Msn=if MY1{
 	let MY2=ctx.integer_result(integer::integer_arithmetic(integer::IntegerArithmeticOperation::Sub, DKK, B));
 	MY2
@@ -50493,6 +50521,8 @@ impl Instance {
 	}else{
 	Mav=BYN;Mnz=GYi;NMJ=BaH;NMK=BaI;PUB=Blg;PUC=JGP;PUD=Blh;PUE=Bli;
 	}
+	Some((Mav,Mnz,NMJ,NMK,PUB,PUC,PUD,PUE,))
+	})()else{return;};
 	Mau=Mav;Mny=Mnz;NMH=NMJ;NMI=NMK;PT7=PUB;PT8=PUC;PT9=PUD;PUA=PUE;
 	}else{
 	Mau=BYN;Mny=GYi;NMH=BaH;NMI=BaI;PT7=Blg;PT8=JGP;PT9=Blh;PUA=Bli;

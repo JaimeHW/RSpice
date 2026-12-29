@@ -2,11 +2,11 @@
 {
   "schema_version": 7,
   "source_tree_digest": "fcbcec84b1ce17419f0e9c6a63d8a6e2a5ca86d5242712d7d23afd3d0fc5ca46",
-  "generator_digest": "06b753fc8d3113c6d897a877aaa21a8d27eb8784b889e6e00eb5d67f9dea9299",
-  "bundle_digest": "4788b14d8b1c1e6d2299fd274aaa23825429cfe1ab8ab672db211819450a55c4",
+  "generator_digest": "e2c62266cb867ec51ed13c2ecfdca932f31f378afca7a10702d2994ac3f51d76",
+  "bundle_digest": "108d2837c91d9439de2e27ac90957a7509117ddc99a5b305020350d5224d70c7",
   "device_count": 60,
   "file_count": 544,
-  "source_bytes": 53084668,
+  "source_bytes": 53100967,
   "devices": [
     {
       "module_name": "DIODE_CMC",
@@ -1191,7 +1191,7 @@
       "feature_name": "veriloga-model-hisimhv-n4-va",
       "package_name": "rspice-veriloga-model-hisimhv-n4-va",
       "file_count": 6,
-      "source_bytes": 3651468,
+      "source_bytes": 3656901,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1219,7 +1219,7 @@
       "feature_name": "veriloga-model-hisimhv-n5-va",
       "package_name": "rspice-veriloga-model-hisimhv-n5-va",
       "file_count": 6,
-      "source_bytes": 3689335,
+      "source_bytes": 3694768,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -1247,7 +1247,7 @@
       "feature_name": "veriloga-model-hisimhv-va",
       "package_name": "rspice-veriloga-model-hisimhv-va",
       "file_count": 6,
-      "source_bytes": 3689665,
+      "source_bytes": 3695098,
       "noise_reads": [],
       "workspace": {
         "abi_version": 3,
@@ -3037,8 +3037,8 @@
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/stamp.rs",
-      "bytes": 2468415,
-      "blake3": "29a975910cab7f513b7542015fc362333add9a79b2d6f8464cc66f3205c913ff"
+      "bytes": 2473848,
+      "blake3": "6431c3f7535ab0482d68327393acd2237f0013a860210d2cb9da171f9159541e"
     },
     {
       "relative_path": "models/hisimhv-n4-va/src/hisimhv_n4__hisimhv_n4_va__69344dcf/state.rs",
@@ -3082,8 +3082,8 @@
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/stamp.rs",
-      "bytes": 2491132,
-      "blake3": "6030a514ce2a8c5e2eea105d17d8e3df75545d6a9cfc19fb4a85b8349415b3a9"
+      "bytes": 2496565,
+      "blake3": "960f08e0ac8856e2de4937e7ac0d8c77bb3f24adbaaa8f141a79e365333457a8"
     },
     {
       "relative_path": "models/hisimhv-n5-va/src/hisimhv_n5__hisimhv_n5_va__89bf8539/state.rs",
@@ -3127,8 +3127,8 @@
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/stamp.rs",
-      "bytes": 2491183,
-      "blake3": "b8f128ce365f1172c7e40f5b58e889254e80e57294f4ad8ab745894210dde3f7"
+      "bytes": 2496616,
+      "blake3": "36e6a19021431a74fd5f1bfe634533dc712e83077f9443b60c744bb46471d7a5"
     },
     {
       "relative_path": "models/hisimhv-va/src/hisimhv__hisimhv_va__57d0ff0e/state.rs",
