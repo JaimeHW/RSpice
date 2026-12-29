@@ -299,12 +299,12 @@ impl ExpTrain {
                 })
     }
 
-    /// Last onset of a finite train with no further bursts. Only
-    /// decaying tails remain after this clock.
+    /// Last uncanceled onset, if any. Only decaying tails remain after
+    /// this clock, even for a repeated train whose interior steps cancel.
     #[doc(hidden)]
     pub fn last_edge(&self) -> Option<Value> {
         if self.burst.is_some() || self.pulses.is_none() {
-            return None;
+            return self.joins_ltspice_steps().then(|| self.first_edge());
         }
         let active = self.advanced_playback(0.0);
         let train = active.as_ref().unwrap_or(self);
@@ -394,7 +394,7 @@ impl ExpTrain {
     /// Value and slope at `time`; `left` asks for the limit from the left.
     #[doc(hidden)]
     pub fn value_and_slope(&self, time: Value, left: bool) -> (Value, Value) {
-        if let Some(active) = self.advanced_playback(time) {
+        if let Some(active) = self.effective_playback(time) {
             return active.playback_value_and_slope(time, left);
         }
         self.playback_value_and_slope(time, left)
@@ -504,6 +504,65 @@ impl ExpTrain {
         let pulse = if index >= 1 { self.pulse_shift } else { 0.0 };
         let burst = if train >= 1 { self.burst_shift } else { 0.0 };
         pulse + burst
+    }
+
+    // Equal and opposite LTspice steps one period apart cancel at
+    // every interior seam. Only merge exact timings. A negative delay
+    // starts with a precharged tail and short bursts add extra copies.
+    fn joins_ltspice_steps(&self) -> bool {
+        if self.dialect != ExpTrainDialect::Ltspice
+            || self.tau1 != self.tau2
+            || self.tau1 <= 0.0
+            || self.period <= 0.0
+            || self.td1 < 0.0
+            || self.td2 <= 0.0
+        {
+            return false;
+        }
+        let first = self.td1.min(self.td2);
+        let last = self.td1.max(self.td2);
+        // Check both subtractions. Rounding can make just one of them
+        // agree for onsets that are one representable time apart.
+        if last - first != self.period || last - self.period != first {
+            return false;
+        }
+        match (self.pulses, self.burst) {
+            (count, None) => count != Some(1),
+            (Some(count), Some(spacing)) => {
+                count <= 1 << 53
+                    && (count as Value).mul_add(self.period, -spacing) == 0.0
+                    && self.short_gap().is_none()
+            }
+            _ => false,
+        }
+    }
+
+    fn effective_playback(&self, from: Value) -> Option<Self> {
+        if self.dialect == ExpTrainDialect::Qspice {
+            return self.advanced_playback(from);
+        }
+        if !self.joins_ltspice_steps() {
+            return None;
+        }
+        let mut run = self.clone();
+        // An unbounded train has no return, just like a held EXP step.
+        let end = if self.burst.is_some() {
+            Value::INFINITY
+        } else {
+            self.pulses.map_or(Value::INFINITY, |count| {
+                let [rise, fall] = self.pulse_edges(0, count - 1);
+                rise.max(fall)
+            })
+        };
+        if self.td1 < self.td2 {
+            run.td2 = end;
+        } else {
+            run.td1 = end;
+        }
+        run.period = 0.0;
+        run.pulses = Some(1);
+        run.burst = None;
+        Some(run)
     }
 
     // Only QSPICE can start a repeat before t=0. Keep two earlier
@@ -917,8 +976,9 @@ impl ExpTrain {
         // when each ratio to its time constant is small. Keep headroom
         // for those differences by changing the time unit exactly.
         time > Value::MAX / 4.0
-            || (time - self.td1).is_infinite()
-            || (time - self.td2).is_infinite()
+            // A held step's absent return has age negative infinity.
+            || time - self.td1 == Value::INFINITY
+            || time - self.td2 == Value::INFINITY
     }
 
     fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
@@ -1022,7 +1082,7 @@ impl ExpTrain {
     /// tails, so the newest rise and fall can belong to different pulses.
     #[doc(hidden)]
     pub fn recent_edges(&self, time: Value) -> [Option<Value>; 2] {
-        if let Some(active) = self.advanced_playback(time) {
+        if let Some(active) = self.effective_playback(time) {
             return active.recent_playback_edges(time);
         }
         self.recent_playback_edges(time)
@@ -1061,7 +1121,7 @@ impl ExpTrain {
     /// Count either the burst starts or one pulse sequence, never both.
     #[doc(hidden)]
     pub fn complete_cycles_between(&self, from: Value, stop: Value) -> Value {
-        if self.period <= 0.0 || stop <= from {
+        if self.period <= 0.0 || stop <= from || self.joins_ltspice_steps() {
             return 0.0;
         }
         let starts = |origin: Value| {
@@ -1092,7 +1152,7 @@ impl ExpTrain {
     /// Physical events in an inclusive window, without visiting expired
     /// trains or scanning between widely separated rising and falling edges.
     pub fn edges_between(&self, from: Value, stop: Value) -> impl Iterator<Item = Value> + '_ {
-        let advanced = self.advanced_playback(from);
+        let advanced = self.effective_playback(from);
         let active = advanced.as_ref().unwrap_or(self);
         let grid = active.grid();
         let gap = active.short_gap();
@@ -1316,6 +1376,69 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn ltspice_coincident_opposite_steps_cancel_throughout_the_train() {
+        let train = |timing, count, burst| {
+            ExpTrain::new(ExpTrainDialect::Ltspice, [1e16, 1.], timing, count, burst).unwrap()
+        };
+        let joined = [1., 5., 2., 5., 1.];
+        for t in [
+            train(joined, None, None),
+            train(joined, Some(10), Some(10.)),
+        ] {
+            assert_eq!(t.last_edge(), Some(1.));
+            assert_eq!(t.complete_cycles_between(0., 1e30), 0.);
+            assert_eq!(t.edges_until(1e30).take(3).collect::<Vec<_>>(), [1.]);
+            for time in [201_f64.next_down(), 201., 201_f64.next_up(), 201.4] {
+                let tail = 1e16 * (-(time - 1.) / 5.).exp();
+                for left in [true, false] {
+                    let (value, rate) = t.value_and_slope(time, left);
+                    assert!((value - (1. + tail)).abs() < 1e-14);
+                    assert!((rate + tail / 5.).abs() < 1e-15);
+                    assert!(
+                        (t.higher_derivative(time, left, 2).unwrap() - tail / 25.).abs() < 1e-15
+                    );
+                }
+            }
+        }
+        // Nearby clocks and a non-contiguous burst still have interior edges.
+        for t in [
+            train([1_f64.next_down(), 5., 2., 5., 1.], None, None),
+            train([1., 5., 2., 5_f64.next_up(), 1.], None, None),
+            train(joined, Some(10), Some(10_f64.next_up())),
+        ] {
+            assert_eq!(t.last_edge(), None);
+            assert!(t.edges_until(20.).count() > 1);
+        }
+    }
+
+    #[test]
+    fn ltspice_joined_train_keeps_the_last_played_onset() {
+        let p = 1e-9;
+        let end = 2. * p + 1023. * p;
+        assert_ne!(end, p + 1024. * p);
+        for (td1, td2, sign) in [(p, 2. * p, 1.), (2. * p, p, -1.)] {
+            let t = ExpTrain::new(
+                ExpTrainDialect::Ltspice,
+                [0., 1.],
+                [td1, 5. * p, td2, 5. * p, p],
+                Some(1024),
+                None,
+            )
+            .unwrap();
+            assert_eq!(t.last_edge(), Some(end));
+            assert!(!t.recent_edges(end.next_down()).contains(&Some(end)));
+            assert!(t.recent_edges(end).contains(&Some(end)));
+            assert_eq!(
+                t.edges_between(end.next_down(), end.next_up())
+                    .collect::<Vec<_>>(),
+                [end]
+            );
+            assert!(sign * t.value_and_slope(end, true).1 > 0.);
+            assert!(sign * t.value_and_slope(end, false).1 < 0.);
+        }
     }
 
     #[test]
