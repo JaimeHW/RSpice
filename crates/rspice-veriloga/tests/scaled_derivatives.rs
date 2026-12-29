@@ -128,6 +128,35 @@ fn repeated_squares_share_their_derivative_in_assignments_and_direct_stamps() {
 }
 
 #[test]
+fn powers_of_a_derivative_do_not_expand_dead_scale_guards() {
+    use support::collect_stamps;
+
+    let powers = "**2.0".repeat(6);
+    let fixture = DeviceFixture::compile(&format!(
+        "module slope(p); inout p; electrical p; analog I(p)<+ddt(V(p)){powers}; endmodule"
+    ));
+    for entry in &fixture.model.stamp_programs[0].jacobian_programs {
+        assert!(entry.program.instructions.len() < 500);
+    }
+    let mut device = fixture.device("X", &[1]);
+    device.update_voltages(&[0.0]);
+    assert_eq!(device.try_evaluate().unwrap()[0], 0.0);
+    device.try_advance_state().unwrap();
+    device.try_set_analysis_type(2).unwrap();
+    device.set_time(0.125);
+    device.set_timestep(0.125);
+    for x in [-0.125_f64, 0.12, 0.125] {
+        device.update_voltages(&[x]);
+        let value = device.try_evaluate().unwrap()[0];
+        let (matrix, _) = collect_stamps(&mut device, &[x]);
+        let expected = (x * 8.0).powi(64);
+        let slope = 512.0 * (x * 8.0).powi(63);
+        assert!(close(value, expected, expected));
+        assert!(close(matrix[&(0, 0)], slope, slope.abs()));
+    }
+}
+
+#[test]
 fn shared_slopes_next_to_charge_keep_rejected_trials_out_of_history() {
     use rspice_veriloga::codegen::AssignmentStep;
     use support::collect_stamps;

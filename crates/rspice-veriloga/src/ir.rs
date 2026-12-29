@@ -5921,6 +5921,20 @@ pub mod autodiff {
                                 let factor = binary!(BinaryOp::Mul, right, power);
                                 arena.push_call(IrFunction::SumProductsDiv, &[dl, factor, base])
                             }
+                            Node::Const(c) if c <= 2.0 => {
+                                // With 1 < c <= 2 the first power factor is
+                                // exactly one, so the scale guard is always
+                                // false. Emitting it would copy the tangent
+                                // into each test, including stateful operands.
+                                let power = if c == 2.0 {
+                                    left
+                                } else {
+                                    let reduced = constant!(c - 1.0);
+                                    binary!(BinaryOp::Pow, left, reduced)
+                                };
+                                let gain = binary!(BinaryOp::Mul, right, power);
+                                binary!(BinaryOp::Mul, dl, gain)
+                            }
                             Node::Const(c) => {
                                 let base = power_rule_base_term_base(arena, left, right);
                                 let reduced_exponent = constant!(c - 1.0);
