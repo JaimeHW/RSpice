@@ -457,11 +457,11 @@ impl PointTable {
             .collect()
     }
 
-    /// Whether the table has a Corner column: only where the run set names
-    /// corners. Read off every row, not the rows shown, so a filter does not
-    /// take it away.
+    /// Whether the table has a Corner column: where the run set names corners,
+    /// or a point is said to be the nominal one. Read off every row, not the
+    /// rows shown, so a filter does not take it away.
     fn has_corners(&self) -> bool {
-        self.rows.iter().any(|row| row.corner.is_some())
+        self.rows.iter().any(|row| row.corner_words().is_some())
     }
 
     /// Whether the table says the trials each point runs: only in a Monte
@@ -471,8 +471,8 @@ impl PointTable {
     }
 
     /// The table's columns, at the widths their words take: the Point
-    /// column, which holds each row's box, the Corner column where corners
-    /// make points, then one per axis, each as wide as its words and the
+    /// column, which holds each row's box, the Corner column where a row has
+    /// a name for it, then one per axis, each as wide as its words and the
     /// last taking the rest. A last axis of numbers keeps its width beside
     /// the others, and a blank column takes the rest, which in a Monte Carlo
     /// run says the trials each point runs. With `sortable`, a head click
@@ -1013,6 +1013,14 @@ mod tests {
         assert_eq!(table.rows[swept[0]].corner_words(), Some("Nominal"));
         assert_eq!(table.rows[swept[1]].corner_words(), None);
         assert_eq!(table.matching("nominal"), [swept[0]]);
+
+        // A sweep with no corner says it too.
+        let swept = PointTable::of(&two_hundred_points());
+        assert!(!swept.has_corners());
+        let nominal = swept.rows[1].key.clone();
+        let swept = swept.with_nominal(Some(&nominal));
+        assert!(swept.has_corners());
+        assert_eq!(swept.matching("nominal"), [1]);
     }
 
     /// A named corner's points show its name, the swept points show none,
