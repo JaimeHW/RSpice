@@ -591,15 +591,22 @@ impl ExpTrain {
             return None;
         }
         let mut local = self.clone();
+        let mut history = 2.0;
         if self.burst.is_none()
             && let Some(count) = self.pulses
         {
             if skip as u64 >= count {
                 return None;
             }
-            local.pulses = Some(count - skip as u64);
+            // A lone surviving replacement still uses the repeat shift.
+            // Keep its predecessor so it cannot become the first pulse.
+            let remaining = count - skip as u64;
+            if remaining == 1 {
+                history += 1.0;
+            }
+            local.pulses = Some(remaining.max(2));
         }
-        local.td1 = -2.0 * spacing + if aligned { 0.0 } else { origin % spacing };
+        local.td1 = -history * spacing + if aligned { 0.0 } else { origin % spacing };
         Some(local)
     }
 
@@ -1774,6 +1781,35 @@ mod tests {
         let copies = tiny.active_gap(at, false, gap).unwrap();
         assert!(tiny.long_ltspice_history(copies.grid, at));
         assert!(tiny.value_and_slope(at, false).0.is_finite());
+    }
+
+    #[test]
+    fn finite_advanced_qspice_train_keeps_the_final_replacement_shift() {
+        let make = |start, count| {
+            ExpTrain::new(
+                ExpTrainDialect::Qspice,
+                [0., 1.],
+                [start, 1., 5., 2., 7.],
+                Some(count),
+                None,
+            )
+            .unwrap()
+        };
+        for count in [2, 3, 4, 1_000_000] {
+            let t = make(-7. * (count + 1) as Value, count);
+            let unshifted = make(0., 2);
+            assert!((t.published_value(0.) - 0.008838161838091607).abs() < 1e-15);
+            for time in [0., 0.5, 2.] {
+                assert_eq!(
+                    t.value_and_slope(time, false),
+                    unshifted.value_and_slope(21. + time, false)
+                );
+                assert_eq!(
+                    t.higher_derivative(time, false, 2),
+                    unshifted.higher_derivative(21. + time, false, 2)
+                );
+            }
+        }
     }
 
     #[test]
