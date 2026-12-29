@@ -750,8 +750,6 @@ pub struct SemanticAnalyzer {
     noise_file_error: Option<Box<(String, Span)>>,
     /// Every text each string variable can hold.
     string_texts: string_values::StringTexts,
-    /// The string variables that can hold the name of the instance.
-    instance_named_strings: std::collections::BTreeSet<SmolStr>,
     /// The string variables that can hold a text only the run knows.
     run_time_strings: std::collections::BTreeSet<SmolStr>,
     /// Every string the module's string variables can hold. A string
@@ -935,7 +933,6 @@ impl SemanticAnalyzer {
             noise_resources: None,
             noise_file_error: None,
             string_texts: Default::default(),
-            instance_named_strings: Default::default(),
             run_time_strings: Default::default(),
             string_table: vec![SmolStr::default()],
             instance_string_slot: None,

@@ -409,6 +409,7 @@ impl SemanticAnalyzer {
                 Some(_) => Ok(StringArgument::Variable),
                 None => Err(refused()),
             },
+            text if self.is_string_operand(text) => Ok(StringArgument::Variable),
             _ => Err(refused()),
         }
     }

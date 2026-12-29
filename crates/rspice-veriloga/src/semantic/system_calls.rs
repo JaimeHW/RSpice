@@ -488,9 +488,11 @@ impl SemanticAnalyzer {
             StringArgument::Variable => {
                 texts.variables.push(texts.text.len());
                 texts.text.push(String::new());
+                let argument = self.settle_run_time_string(argument, module, sink)?;
+                let index = self.string_variable_value(&argument)?;
                 texts
                     .operands
-                    .push(self.materialize_output_function_calls(argument, module, sink)?);
+                    .push(self.materialize_output_function_calls(&index, module, sink)?);
             }
         }
         Ok(())

@@ -900,6 +900,26 @@ fn a_resumed_run_reads_on_from_the_line_it_stopped_at() {
     assert_eq!(lines("reads_resumed", Some(2.5e-9)), whole);
 }
 
+/// A file is named by a number and an instance only the run knows, written
+/// straight into the `$fopen` or through a variable.
+#[test]
+fn a_file_is_named_by_a_number_and_by_its_instance() {
+    let directory = scratch("numbered");
+    read_at_first_step(
+        &directory,
+        "integer fd, n; string name;",
+        "for (n = 1; n <= 3; n = n + 1) begin\n\
+         fd = $fopen($sformatf(\"out_%0d.txt\", n), \"w\"); $fdisplay(fd, \"%0d\", n); $fclose(fd); end\n\
+         name = {$simparam$str(\"instance\"), \".log\"};\n\
+         fd = $fopen(name, \"w\"); $fdisplay(fd, \"log\"); $fclose(fd);",
+    );
+    let read = |file: &str| std::fs::read_to_string(directory.join(file)).unwrap();
+    for n in 1..=3 {
+        assert_eq!(read(&format!("out_{n}.txt")), format!("{n}\n"));
+    }
+    assert_eq!(read("xa.log"), "log\n");
+}
+
 /// The analog context has no `$fgetc`, `$ungetc` or `$fread` (LRM 2.4 table
 /// 9-2).
 #[test]

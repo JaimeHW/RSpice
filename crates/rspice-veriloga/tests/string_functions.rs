@@ -97,22 +97,80 @@ fn a_string_built_from_its_own_value_is_refused() {
     );
 }
 
+/// A number an instance can change, or one known only during the run, is
+/// formatted by the run, as `$strobe` prints it.
 #[test]
-fn formatting_a_run_time_value_is_refused_with_the_alternative() {
-    let error = rspice_veriloga::VerilogACompiler::default()
-        .compile_runtime(
-            "`include \"disciplines.vams\"\nmodule m(a, o); inout a, o; electrical a, o; string s;\n\
-             analog begin s = $sformatf(\"%g\", V(a)); I(o) <+ s.len(); end\nendmodule\n",
-            None,
-        )
-        .map(|_| ())
-        .expect_err("a run-time value refuses");
-    assert!(
-        error
-            .to_string()
-            .contains("with $strobe or $display instead"),
-        "{error}"
+fn a_value_known_only_during_the_run_is_formatted() {
+    let holds = |analog: &str| {
+        let fixture = DeviceFixture::compile(&format!(
+            "`include \"disciplines.vams\"\nmodule m(a, o); inout a, o; electrical a, o;\n\
+             parameter string p = \"xy\"; parameter integer w = 7;\n\
+             string s, t, u, d = $sformatf(\"d%0d\", w); integer n;\n\
+             analog begin n = (V(a) > 0.5) ? 1 : 3; u = \"ab\";\n{analog} ? 1 : 0;\nend\nendmodule\n"
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.update_voltages(&[0.0, 0.0]);
+        let current = device.try_evaluate().expect("the module evaluates")[0];
+        assert_eq!(current, 1.0, "{analog}");
+    };
+    holds("s = $sformatf(\"out_%0d.txt\", n); I(o) <+ (s == \"out_3.txt\")");
+    holds("$sformat(s, \"w=%0d %s\", w, p); I(o) <+ (s == \"w=7 xy\")");
+    holds("$swrite(s, \"v=\", V(a) + 0.25); $swrite(t, \"v=\", 0.25); I(o) <+ (s == t)");
+    holds("I(o) <+ ($sformatf(\"%5.2f|\", V(a) + 1.5) == \" 1.50|\")");
+    // A declaration sets such a string before the analog block runs.
+    holds("s = d; I(o) <+ (s == \"d7\")");
+    // `%d` pads an integer to its natural width, as it does a constant.
+    holds("s = $sformatf(\"%d\", n); I(o) <+ (s.len() == 11)");
+    // The format itself can be a text only the run knows.
+    holds(
+        "t = {\"%\", $sformatf(\"%0d\", n), \"d\"}; I(o) <+ ($sformatf(t, 7) == $sformatf(\"%3d\", 7))",
     );
+    // So can how often a string repeats and where a part of it lies.
+    holds("s = {n{\"a\"}}; I(o) <+ (s == \"aaa\")");
+    holds("I(o) <+ (p.substr(n - 2, n - 2) == \"y\")");
+    // An ordinary variable inside a string the run builds.
+    holds("s = {$sformatf(\"%0d\", n), {2{u}}}; I(o) <+ (s == \"3abab\")");
+    holds("s = $sformatf(\"%0d%s\", n, {u, \"z\"}); I(o) <+ (s == \"3abz\")");
+    // A numeric choice that measures such a string.
+    holds("s = $sformatf(\"%0d\", 10 * n); I(o) <+ (((n > 1) ? s.len() : 9) == 2)");
+}
+
+/// The instance's name builds a string as any other text does.
+#[test]
+fn a_string_is_built_from_the_instances_name() {
+    let name = "$simparam$str(\"instance\")";
+    for analog in [
+        format!("s = $sformatf(\"%s.log\", {name}); I(o) <+ (s == \"X.log\") ? 1 : 0;"),
+        format!("s = {name}; t = {{s, \"_\", p}}; I(o) <+ (t == \"X_xy\") ? 1 : 0;"),
+        format!("s = {name}; I(o) <+ s.len();"),
+    ] {
+        assert_eq!(current(&analog), 1.0, "{analog}");
+    }
+}
+
+/// A string made of constants is fixed when the module is compiled and costs
+/// the run nothing.
+#[test]
+fn a_string_of_constants_needs_no_call_during_the_run() {
+    let calls = |value: &str| {
+        rspice_veriloga::VerilogACompiler::default()
+            .compile_runtime(
+                &format!(
+                    "`include \"disciplines.vams\"\nmodule m(o); inout o; electrical o; string s, t;\n\
+                     localparam integer w = 5; integer n;\n\
+                     analog begin n = 2; t = \"ab\"; s = {value}; I(o) <+ (s == \"x\") ? 1 : 0; end\n\
+                     endmodule\n"
+                ),
+                None,
+            )
+            .expect("the module compiles")
+            .model
+            .analog_system_calls
+            .len()
+    };
+    assert_eq!(calls("$sformatf(\"w=%0d %s\", w, {t, \"c\"})"), 0);
+    assert_eq!(calls("{2{t}}"), 0);
+    assert_eq!(calls("$sformatf(\"n=%0d\", n)"), 1);
 }
 
 fn refusal(declarations: &str, analog: &str) -> String {
@@ -129,16 +187,20 @@ fn refusal(declarations: &str, analog: &str) -> String {
         .to_string()
 }
 
-/// The text is fixed when the module is compiled, before an instance gives
-/// its parameters, so a localparam of constants formats and a parameter
-/// does not.
+/// A parameter's own value is needed before the run starts, so a text it
+/// reads is made of constants.
 #[test]
-fn only_a_value_no_instance_changes_is_formatted() {
-    let error = refusal("parameter integer w = 1;", "s = $sformatf(\"w=%0d\", w);");
-    assert!(
-        error.contains("Print a parameter an instance can change"),
-        "{error}"
-    );
+fn a_text_a_parameter_needs_is_made_of_constants() {
+    for value in [
+        "($sformatf(\"%0d\", w) == \"1\") ? 1 : 0",
+        "({w{\"a\"}} == \"a\") ? 1 : 0",
+    ] {
+        let error = refusal(
+            &format!("parameter integer w = 1; localparam integer q = {value};"),
+            "s = $sformatf(\"%0d\", q);",
+        );
+        assert!(error.contains("needed before the run starts"), "{error}");
+    }
     let fixture = DeviceFixture::compile(
         "`include \"disciplines.vams\"\nmodule m(o); inout o; electrical o; string s;\n\
          localparam integer w = 5;\n\
