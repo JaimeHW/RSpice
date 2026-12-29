@@ -141,11 +141,23 @@ impl HierarchyElaborator<'_> {
         indices.sort_unstable();
         let mut values = Vec::new();
         let mut key = Vec::new();
+        let mut types = crate::semantic::packages::type_parameters::close(
+            instance,
+            Some(parent),
+            &constants,
+            source,
+            &mut key,
+        )?;
+        let typed = crate::semantic::packages::type_parameters::pattern_target(
+            source,
+            &mut types,
+            overrides.values(),
+        )?;
         for index in indices {
             let declaration = &source.parameters[index];
             let expression = &overrides[&index];
             let value = crate::semantic::instance_parameters::close_instance_override(
-                source,
+                typed.as_ref().unwrap_or(source),
                 index,
                 &values,
                 expression.clone(),
@@ -169,18 +181,14 @@ impl HierarchyElaborator<'_> {
             key.push((index, identity));
             values.push((index, value));
         }
-        let types = crate::semantic::packages::type_parameters::close(
-            instance,
-            Some(parent),
-            &constants,
-            source,
-            &mut key,
-        )?;
         let key = (source.name.clone(), key);
         if let Some(specialized) = self.specializations.get(&key) {
             return Ok((key, Some(specialized.clone())));
         }
-        let mut source = crate::semantic::packages::type_parameters::instantiate(source, types)?;
+        let mut source = match typed {
+            Some(typed) => typed,
+            None => crate::semantic::packages::type_parameters::instantiate(source, types)?,
+        };
         for (index, value) in values {
             source.parameters[index].default = Some(value);
             source.parameters[index].is_given = true;

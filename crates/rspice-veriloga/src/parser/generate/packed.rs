@@ -4,8 +4,8 @@
 //! existing four-state arithmetic, including X/Z rows and dynamic writes.
 
 mod pattern;
-pub(crate) use pattern::size_packed_override;
-pub(in crate::parser) use pattern::{has_pattern, vector_pattern_default};
+pub(in crate::parser) use pattern::vector_pattern_default;
+pub(crate) use pattern::{has_pattern, size_packed_override};
 
 use super::*;
 use crate::semantic::{DigitalConstants, MAX_DIGITAL_VECTOR_WIDTH, VectorBounds};
@@ -178,6 +178,16 @@ pub(in crate::parser) fn has_parameters(module: &Module) -> bool {
             .any(|p| module.packed_rows.contains_key(&p.name))
 }
 
+/// Named patterns have to wait for package and compilation-unit bindings.
+pub(crate) fn patterns_need_types(module: &Module) -> bool {
+    !module.packed_rows.is_empty()
+        && module
+            .parameters
+            .iter()
+            .chain(&module.localparams)
+            .any(|p| p.sv_type.is_some() && module.packed_rows.contains_key(&p.name))
+}
+
 /// A generate condition, a later parameter or a signal bound can select
 /// a row of a packed parameter. Normalize these before the first use,
 /// with the current instance's overrides. Signal ranges wait until after
@@ -199,7 +209,20 @@ pub(super) fn prepare_parameters(
         .enumerate()
     {
         let inner = module.packed_rows.remove(&parameter.name);
-        prepare_one(&mut resolver, slot, parameter, inner)?;
+        let key = prepare_declared(
+            &mut resolver,
+            slot,
+            parameter,
+            inner,
+            module.sv_types.as_deref(),
+        )?;
+        if let Some(key) = key
+            && let Some(types) = &mut module.sv_types
+        {
+            std::sync::Arc::make_mut(types)
+                .objects
+                .insert(parameter.name.clone(), key);
+        }
     }
     for range in module.packed_rows.values_mut().flatten() {
         resolver.substitute(&mut range.msb);
@@ -207,9 +230,72 @@ pub(super) fn prepare_parameters(
     }
     resolver.rewrite_items(module);
     if let Some(error) = resolver.packed_error.into_inner() {
-        return Err(error);
+        record_error(module, error)?;
     }
     Ok(resolver.packed)
+}
+
+pub(super) fn record_error(module: &mut Module, error: ParseError) -> Result<(), ParseError> {
+    // The initial generic type can differ from every active instance.
+    // Its template predates this rewrite, so each specialization starts
+    // with the original expression and checks its own shape.
+    if module.type_template.is_none() {
+        return Err(error);
+    }
+    module
+        .typed_packed_error
+        .get_or_insert_with(|| Box::new((error.span, error.to_string())));
+    Ok(())
+}
+
+// Resolve an integral alias once. The aggregate pass must not interpret a
+// flattened bit select as another select of the original outer dimension.
+fn prepare_declared(
+    resolver: &mut Unroller<'_>,
+    slot: usize,
+    parameter: &mut ParameterDecl,
+    mut inner: Option<Vec<VectorRange>>,
+    types: Option<&SvTypes>,
+) -> Result<Option<SmolStr>, ParseError> {
+    let mut key = None;
+    if inner.is_some()
+        && let Some(target) = &parameter.sv_type
+    {
+        let name: SmolStr = target.written().into();
+        inner = types
+            .and_then(|types| types.aliases.get(&name))
+            .filter(|ty| {
+                ty.aggregate.is_none()
+                    && ty.record.is_none()
+                    && ty.enumeration.is_none()
+                    && ty.unpacked.is_empty()
+                    && ty.inner.is_empty()
+            })
+            .map(|ty| {
+                key = Some(name);
+                parameter.sv_type = None;
+                let ranges = if parameter.packed_range.is_some() {
+                    parameter.sv_integral = Some(if ty.integral.is_two_state() {
+                        SvIntegralType::Bit
+                    } else {
+                        SvIntegralType::Logic
+                    });
+                    parameter.signedness = Some(Signedness::Unsigned);
+                    ty.range.iter().cloned().collect()
+                } else {
+                    parameter.sv_integral = Some(ty.integral);
+                    parameter.signedness = Some(ty.signedness);
+                    parameter.packed_range = Some(ty.range.clone().unwrap_or_else(|| {
+                        crate::parser::digital_routines::fixed_range(0, parameter.span)
+                    }));
+                    Vec::new()
+                };
+                resolver.constants.definitions[slot] = parameter.clone();
+                ranges
+            });
+    }
+    prepare_one(resolver, slot, parameter, inner)?;
+    Ok(key)
 }
 
 fn prepare_one(
@@ -231,7 +317,13 @@ fn prepare_one(
     let Some(mut inner) = inner else {
         return Ok(());
     };
-    let Some(outer) = &mut parameter.packed_range else {
+    let mut integer_range;
+    let outer = if let Some(outer) = &mut parameter.packed_range {
+        outer
+    } else if parameter.type_is_explicit && parameter.param_type == ParamType::Integer {
+        integer_range = crate::parser::digital_routines::fixed_range(31, parameter.span);
+        &mut integer_range
+    } else {
         return Err(error(parameter.span, "missing outer packed range"));
     };
     for range in std::iter::once(&mut *outer).chain(&mut inner) {

@@ -448,6 +448,20 @@ pub(crate) fn close(
     Ok(Some(closed))
 }
 
+/// A pattern needs the instantiated parameter type before its value can be
+/// folded in the caller. For all other arguments defer cloning the module
+/// until a specialization actually misses the cache.
+pub(crate) fn pattern_target<'a>(
+    source: &Module,
+    types: &mut Option<Bindings>,
+    mut values: impl Iterator<Item = &'a Expression>,
+) -> Result<Option<Module>, SemanticError> {
+    if types.is_some() && values.any(crate::parser::assignment_pattern) {
+        return instantiate(source, types.take()).map(Some);
+    }
+    Ok(None)
+}
+
 pub(crate) fn instantiate(
     source: &Module,
     bindings: Option<Bindings>,

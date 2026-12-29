@@ -62,11 +62,16 @@ impl Parser<'_> {
 }
 
 fn vector_formal(p: &ParameterDecl) -> bool {
-    p.dimensions.is_empty() && p.sv_type.is_none() && p.packed_range.is_some()
+    p.dimensions.is_empty()
+        && (p.sv_type.is_some()
+            || p.packed_range.is_some()
+            || (p.type_is_explicit && p.param_type == ParamType::Integer))
 }
 
 pub(in crate::parser) fn vector_pattern_default(p: &ParameterDecl) -> bool {
-    p.default.as_ref().is_some_and(has_pattern) && vector_formal(p)
+    (p.default.as_ref().is_some_and(has_pattern)
+        || (p.sv_type.is_some() && p.packed_range.is_some()))
+        && vector_formal(p)
 }
 
 impl Unroller<'_> {
@@ -310,7 +315,7 @@ impl Unroller<'_> {
     }
 }
 
-pub(in crate::parser) fn has_pattern(value: &Expression) -> bool {
+pub(crate) fn has_pattern(value: &Expression) -> bool {
     match value {
         Expression::ArrayLiteral(lit) => lit.assignment_pattern,
         Expression::Conditional(branch) => {
@@ -399,19 +404,27 @@ pub(crate) fn size_packed_override(
         receiver.constants.definitions[*index].default = Some(closed.clone());
     }
     for index in 0..=slot {
-        let mut parameter = receiver.constants.definitions[index].clone();
+        let mut parameter = raw.parameters[index].clone();
+        parameter.default = receiver.constants.definitions[index].default.clone();
         let mut inner = raw.packed_rows.get(&parameter.name).cloned();
         if index == slot {
             parameter.default = None;
             inner.get_or_insert_with(Vec::new);
         }
-        prepare_one(&mut receiver, index, &mut parameter, inner)?;
+        prepare_declared(
+            &mut receiver,
+            index,
+            &mut parameter,
+            inner,
+            raw.sv_types.as_deref(),
+        )?;
     }
     if let Some(e) = receiver.packed_error.into_inner() {
         return Err(e);
     }
     let Some(shape) = receiver.packed.get(name) else {
-        return Err(error(value.span(), "missing packed parameter shape"));
+        // The record layout pass owns named fields.
+        return Ok(());
     };
     let mut id = 0;
     let mut caller = Unroller::for_bindings(&mut id);

@@ -38,7 +38,10 @@ mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
-pub(crate) use generate::packed::{MemberOrigin, Shape as PackedShape, size_packed_override};
+pub(crate) use generate::packed::{
+    MemberOrigin, Shape as PackedShape, has_pattern as assignment_pattern, patterns_need_types,
+    size_packed_override,
+};
 pub(crate) use generate::{
     bind_package_routine, bind_routine_calls, flatten_typed_objects, rewrite_aggregate_accesses,
     rewrite_record_accesses, rewrite_record_routine,
@@ -1197,7 +1200,7 @@ impl<'a> Parser<'a> {
         scope_rules::reject_block_name_collisions(module)?;
         // A type-dependent generate (for example $bits(T)) cannot be
         // evaluated before the lexical type declarations are bound.
-        if needs_template && module.type_parameters.is_empty() {
+        if needs_template && module.type_parameters.is_empty() && !patterns_need_types(module) {
             generate::expand(module, &mut self.next_process_id)?;
         }
         module.generate_template = template;

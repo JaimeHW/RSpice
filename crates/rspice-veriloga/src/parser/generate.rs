@@ -603,13 +603,7 @@ impl Unroller<'_> {
         self.scoped_names.clear();
         self.rewrite_items(module);
         if let Some(error) = self.packed_error.take() {
-            // A generic declaration is checked again with concrete arguments
-            // if its default failed. The template predates this rewrite, so
-            // a specialization always sizes its own patterns from scratch.
-            if module.type_template.is_none() {
-                return Err(error);
-            }
-            module.typed_packed_error = Some(Box::new((error.span, error.to_string())));
+            packed::record_error(module, error)?;
         }
         Ok(())
     }

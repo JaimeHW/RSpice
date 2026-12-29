@@ -1477,11 +1477,19 @@ pub(super) fn specialize_module(
     overrides.sort_by_key(|(index, _)| *index);
     let mut values = Vec::new();
     let mut key = Vec::new();
+    let mut types = crate::semantic::packages::type_parameters::close(
+        instance, parent, constants, source, &mut key,
+    )?;
+    let typed = crate::semantic::packages::type_parameters::pattern_target(
+        source,
+        &mut types,
+        overrides.iter().map(|(_, value)| value),
+    )?;
     for (index, expression) in overrides {
         let declaration = &source.parameters[index];
         let span = expression.span();
         let value = super::instance_parameters::close_instance_override(
-            source,
+            typed.as_ref().unwrap_or(source),
             index,
             &values,
             expression.clone(),
@@ -1508,9 +1516,6 @@ pub(super) fn specialize_module(
         key.push((index, identity));
         values.push((index, value));
     }
-    let types = crate::semantic::packages::type_parameters::close(
-        instance, parent, constants, source, &mut key,
-    )?;
     let key = SpecializationKey {
         module: instance.module.clone(),
         overrides: key,
@@ -1520,7 +1525,7 @@ pub(super) fn specialize_module(
         return Ok((key, Some(specialized.clone())));
     }
     let has_occurrence = occurrence.is_some();
-    let mut source = match occurrence {
+    let mut source = match occurrence.or(typed) {
         Some(concrete) => concrete,
         None => crate::semantic::packages::type_parameters::instantiate(source, types)?,
     };
