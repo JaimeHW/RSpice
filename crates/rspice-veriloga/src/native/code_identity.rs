@@ -630,8 +630,16 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// both ASM-ESD variants, ekv_va and VBIC. System V emission on
 /// Windows reproduced 36e04895… before these changes and now totals
 /// 455,111,644 bytes and 812,017 helper calls.
+///
+/// 9a676534… reflects reuse of saved noise gains and ddx tangents,
+/// narrower derivative dependencies and removal of inactive power
+/// guards. The two Angelov models, BSIM-CMG 108, BSIM-SOI 4.6.1/4.7.0,
+/// ekv3_rf, the three HiSIM-HV and three HiSIM-SOI variants, HiSIM-SOTB
+/// and the four VBIC 1.3 variants changed. The other 43 images are
+/// byte-identical. The total fell to 448,436,140 bytes and 801,565
+/// helper calls.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "028e2a7995dc113e1fb0b130d339b2f64c7f812fb25aabc5fe523fbecfc08109";
+    "9a676534ec20f5e4f85d03ae33f0f59c7813a46eccf7eeb4d4319374f22ef0ae";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
