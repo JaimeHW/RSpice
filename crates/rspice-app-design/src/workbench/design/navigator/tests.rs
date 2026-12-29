@@ -81,6 +81,62 @@ pub fn painted_panel(ctx: &egui::Context, mut contents: impl FnMut(&mut Ui)) -> 
 }
 
 #[test]
+fn selecting_a_bus_bit_preserves_its_identity_without_selecting_instances_or_siblings() {
+    use crate::state::{Bus, BusDeclaration};
+    use rspice_design::connectivity::summary::{NetClass, NetTerminal};
+    let mut model = Model::session_start();
+    let document = model.schematic.document_mut_for_test();
+    for (id, name) in [(10, "RX[7:0]"), (11, "TX[7:0]"), (12, "RX[15:8]")] {
+        document.buses.push(
+            Bus::segment(
+                id,
+                Point::new(20, 60),
+                Point::new(80, 60),
+                Some(BusDeclaration::parse(name).unwrap()),
+            )
+            .unwrap(),
+        );
+    }
+    let mut bit = DesignNet {
+        name: "rx#3".to_owned(),
+        authored_name: true,
+        other_names: Vec::new(),
+        class: NetClass::Signal,
+        terminals: [2, 3]
+            .into_iter()
+            .map(|component_id| NetTerminal {
+                component_id,
+                reference: format!("X{component_id}"),
+                pin: "RX[7:0]".to_owned(),
+            })
+            .collect(),
+        port: None,
+        wire_ids: Vec::new(),
+        domain: Default::default(),
+    };
+    let selection = navigator_net_selection(&model, &[&bit.name], &[], [2, 3]);
+    assert_eq!(selection.single_bus(), Some(10));
+    assert!(selection.components.is_empty());
+    assert_eq!(
+        net_place(&model, &[&bit.name], &selection),
+        Some((Point::new(20, 60), None))
+    );
+    model.schematic.session.editor.selection = selection;
+    model
+        .schematic
+        .session
+        .editor
+        .net_highlight
+        .highlight_named_wires(&bit.name, HashSet::new());
+    assert!(navigator_net_selection_matches(&model, &bit));
+    bit.name = "RX#2".to_owned();
+    assert!(!navigator_net_selection_matches(&model, &bit));
+    let tapped = navigator_net_selection(&model, &[&bit.name], &[13], [2, 3]);
+    assert!(tapped.has_wire(13));
+    assert!(tapped.buses.is_empty() && tapped.components.is_empty());
+}
+
+#[test]
 fn navigator_path_names_the_occurrence_and_the_master_bound_there() {
     let mut workspace = crate::state::ProjectWorkspace::default();
     let (occurrence, master, can_ascend) = navigator_path(&workspace);

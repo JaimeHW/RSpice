@@ -36,6 +36,7 @@ use rspice_design::connectivity::summary::DesignNet;
 use rspice_design::connectivity::{deck_bit_name, display_bit_name};
 use rspice_design::schematic::bus::BusNotation;
 use rspice_design::schematic::selection::Selection;
+use rspice_schematic_editor::view::cross_probe::bus_bit_segments;
 use rspice_vocabulary::natural_order::natural_cmp;
 
 use crate::simulation::placed_sources::Following;
@@ -746,8 +747,10 @@ fn bus_row(
     bus: &DeclaredBus,
     bits: impl Iterator<Item = DesignNet>,
 ) {
-    let selection = &cx.model.schematic.session.editor.selection;
-    let selected = selection.count() == bus.segments.len()
+    let editor = &cx.model.schematic.session.editor;
+    let selection = &editor.selection;
+    let selected = editor.net_highlight.selected_net_name.is_none()
+        && selection.count() == bus.segments.len()
         && bus.segments.iter().all(|id| selection.has_bus(*id));
     let fold = ui.make_persistent_id(("navigator-bus", bus.label.to_ascii_lowercase()));
     let unfolded = ui.data_mut(|data| data.get_persisted::<bool>(fold).unwrap_or(false));
@@ -826,26 +829,16 @@ fn net_row(
     level: usize,
     label: Option<&str>,
 ) {
-    let selected = if navigator_net_selection_matches(cx.model, &net) {
-        true
+    let editor = &cx.model.schematic.session.editor;
+    let selected = if editor.net_highlight.selected_net_name.is_some() {
+        navigator_net_selection_matches(cx.model, &net)
     } else if net.wire_ids.is_empty() {
-        net.terminals.iter().any(|terminal| {
-            cx.model
-                .schematic
-                .session
-                .editor
-                .selection
-                .has_component(terminal.component_id)
-        })
+        net.terminals
+            .iter()
+            .any(|terminal| editor.selection.has_component(terminal.component_id))
     } else {
         net.wire_ids.iter().copied().collect::<HashSet<_>>()
-            == cx
-                .model
-                .schematic
-                .session
-                .editor
-                .net_highlight
-                .highlighted_wires
+            == editor.net_highlight.highlighted_wires
     };
     let connection_count = net.pin_count().to_string();
     let ground = net.class == rspice_design::connectivity::summary::NetClass::Ground;
@@ -928,15 +921,14 @@ fn net_row(
     );
 }
 
-/// Where a net row takes the reader: the first of the net's labels, wires
-/// and pins that the sheet in view draws, or else the first another sheet
+/// Where a net row takes the reader: the first of the net's labels, wires,
+/// buses or pins that the sheet in view draws, or else the first another sheet
 /// draws, with that sheet. A net that crosses sheets stays on the sheet in
 /// view where it is drawn there.
 fn net_place(
     model: &Model,
     names: &[&str],
-    wire_ids: &[u64],
-    component_ids: &[u64],
+    selection: &Selection,
 ) -> Option<(Point, Option<SheetId>)> {
     let document = model.schematic.document();
     let labels = document
@@ -951,14 +943,23 @@ fn net_place(
     let wires = document
         .wires
         .iter()
-        .filter(|wire| wire_ids.contains(&wire.id))
+        .filter(|wire| selection.has_wire(wire.id))
         .filter_map(|wire| Some((wire.id, wire.start()?)));
+    let buses = document
+        .buses
+        .iter()
+        .filter(|bus| selection.has_bus(bus.id))
+        .filter_map(|bus| Some((bus.id, *bus.points.first()?)));
     let pins = document
         .components
         .iter()
-        .filter(|component| component_ids.contains(&component.id))
+        .filter(|component| selection.has_component(component.id))
         .map(|component| (component.id, component.pos));
-    let candidates = labels.chain(wires).chain(pins).collect::<Vec<_>>();
+    let candidates = labels
+        .chain(wires)
+        .chain(buses)
+        .chain(pins)
+        .collect::<Vec<_>>();
     if let Some(&(_, point)) = candidates
         .iter()
         .find(|(id, _)| sheet_visibility::object_is_on_active_sheet(model, *id))
@@ -2083,26 +2084,44 @@ fn select_navigator_design_net(cx: &mut Cx<'_, DesignFeature>, net: &DesignNet) 
     select_navigator_net(cx, &[net.name.as_str()], &net.wire_ids, &component_ids);
 }
 
-/// Select the nets `names` name, on the sheet that draws them, and light
-/// them: their wires, or their pins where they have no wire. One net is lit
-/// as that net, so the rails can tell its row; a difference of two is lit
-/// as the wires alone.
+/// Prefer a scalar tap's wire, then the bus carrying a projected bit.
+/// Selecting the attached instances would also select every other bit.
+fn navigator_net_selection(
+    model: &Model,
+    names: &[&str],
+    wire_ids: &[u64],
+    component_ids: impl IntoIterator<Item = u64>,
+) -> Selection {
+    let mut selection = Selection::default();
+    for wire_id in wire_ids {
+        selection.select_wire(*wire_id);
+    }
+    if wire_ids.is_empty() {
+        for name in names {
+            for bus in bus_bit_segments(model.schematic.document(), name) {
+                selection.select_bus(bus.id);
+            }
+        }
+        if selection.buses.is_empty() && !names.iter().any(|name| name.contains('#')) {
+            for component_id in component_ids {
+                selection.select_component(component_id);
+            }
+        }
+    }
+    selection
+}
+
+/// Select the nets on the sheet that draws them. Preserve the exact name
+/// for a single net, including one bit sharing bus geometry with its peers.
 fn select_navigator_net(
     cx: &mut Cx<'_, DesignFeature>,
     names: &[&str],
     wire_ids: &[u64],
     component_ids: &[u64],
 ) {
-    let mut selection = Selection::default();
-    for wire_id in wire_ids {
-        selection.select_wire(*wire_id);
-    }
-    if wire_ids.is_empty() {
-        for component_id in component_ids {
-            selection.select_component(*component_id);
-        }
-    }
-    match net_place(cx.model, names, wire_ids, component_ids) {
+    let selection =
+        navigator_net_selection(cx.model, names, wire_ids, component_ids.iter().copied());
+    match net_place(cx.model, names, &selection) {
         Some((point, sheet)) => {
             if !show_on_canvas(cx, sheet, point, selection) {
                 return;
@@ -2131,45 +2150,23 @@ fn sorted_unique(values: impl IntoIterator<Item = u64>) -> Vec<u64> {
 }
 
 pub fn navigator_net_selection_matches(model: &Model, net: &DesignNet) -> bool {
-    if !model
-        .schematic
-        .session
-        .editor
+    let editor = &model.schematic.session.editor;
+    if !editor
         .net_highlight
         .selected_net_name
         .as_deref()
         .is_some_and(|name| name.eq_ignore_ascii_case(&net.name))
-        || model
-            .schematic
-            .session
-            .editor
-            .net_highlight
-            .highlighted_wires
-            != net.wire_ids.iter().copied().collect()
     {
         return false;
     }
 
-    let wire_ids = sorted_unique(net.wire_ids.iter().copied());
-    let component_ids = sorted_unique(net.terminals.iter().map(|terminal| terminal.component_id));
-    let concrete = &model.schematic.session.editor.selection;
-    let no_other_classes = concrete.wire_segments.is_empty()
-        && concrete.wire_vertices.is_empty()
-        && concrete.junctions.is_empty()
-        && concrete.buses.is_empty()
-        && concrete.bus_taps.is_empty()
-        && concrete.net_labels.is_empty()
-        && concrete.design_notes.is_empty()
-        && concrete.documentation_shapes.is_empty();
-    no_other_classes
-        && concrete.wires.iter().copied().collect::<HashSet<_>>()
-            == wire_ids.iter().copied().collect()
-        && if wire_ids.is_empty() {
-            concrete.components.iter().copied().collect::<HashSet<_>>()
-                == component_ids.iter().copied().collect()
-        } else {
-            concrete.components.is_empty()
-        }
+    let expected = navigator_net_selection(
+        model,
+        &[&net.name],
+        &net.wire_ids,
+        net.terminals.iter().map(|pin| pin.component_id),
+    );
+    editor.net_highlight.highlighted_wires == expected.wires && editor.selection == expected
 }
 
 /// Whether the navigator may draw a row's menu this pass: one is open, or

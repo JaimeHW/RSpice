@@ -194,46 +194,7 @@ fn navigator_selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<Stri
     let net = nets
         .iter()
         .find(|net| net.name.eq_ignore_ascii_case(authority))?;
-    let mut wire_ids = net.wire_ids.clone();
-    wire_ids.sort_unstable();
-    wire_ids.dedup();
-    let mut component_ids = net
-        .terminals
-        .iter()
-        .map(|terminal| terminal.component_id)
-        .collect::<Vec<_>>();
-    component_ids.sort_unstable();
-    component_ids.dedup();
-    if model
-        .schematic
-        .session
-        .editor
-        .net_highlight
-        .highlighted_wires
-        != wire_ids.iter().copied().collect()
-    {
-        return None;
-    }
-
-    let selection = &model.schematic.session.editor.selection;
-    let no_other_classes = selection.wire_segments.is_empty()
-        && selection.wire_vertices.is_empty()
-        && selection.junctions.is_empty()
-        && selection.buses.is_empty()
-        && selection.bus_taps.is_empty()
-        && selection.net_labels.is_empty()
-        && selection.design_notes.is_empty()
-        && selection.documentation_shapes.is_empty()
-        && selection.probes.is_empty();
-    let exact_wires = selection.wires.iter().copied().collect::<HashSet<_>>()
-        == wire_ids.iter().copied().collect();
-    let exact_components = if wire_ids.is_empty() {
-        selection.components.iter().copied().collect::<HashSet<_>>()
-            == component_ids.iter().copied().collect()
-    } else {
-        selection.components.is_empty()
-    };
-    (no_other_classes && exact_wires && exact_components).then(|| net.name.clone())
+    super::navigator::navigator_net_selection_matches(model, net).then(|| net.name.clone())
 }
 
 /// The single net a conductor selection resolves to, or `None` when the

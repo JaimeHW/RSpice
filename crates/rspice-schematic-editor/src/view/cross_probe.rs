@@ -2,6 +2,7 @@
 
 use super::design_view::object_is_on_active_sheet;
 use crate::session::EditorSession;
+use rspice_design::schematic::bus::Bus;
 use rspice_design::schematic::component::{Component, component_for_engine_device};
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design_model::Point;
@@ -204,6 +205,24 @@ impl LocateSignalError {
     }
 }
 
+/// The drawn segments carrying a projected bit. A bit without a scalar tap
+/// has no wire points of its own, even when it connects several instances.
+pub fn bus_bit_segments<'a>(
+    document: &'a SchematicDocument,
+    name: &'a str,
+) -> impl Iterator<Item = &'a Bus> {
+    name.rsplit_once('#')
+        .and_then(|(base, index)| Some((base, index.parse::<u32>().ok()?)))
+        .into_iter()
+        .flat_map(move |(base, index)| {
+            document.buses.iter().filter(move |bus| {
+                bus.declaration.as_ref().is_some_and(|declaration| {
+                    declaration.name.eq_ignore_ascii_case(base) && declaration.contains_index(index)
+                })
+            })
+        })
+}
+
 /// Select the conductor a result signal names, closing the probe loop from
 /// the results workspace back to the drawing.
 ///
@@ -221,21 +240,43 @@ pub fn select_signal_conductor(
     editor: &mut EditorSession,
     signal: &str,
 ) -> Result<String, LocateSignalError> {
-    let (net, points) = locate_signal_conductor(view, signal)?;
+    let (net, points) = signal_geometry(view, signal)?;
+    if points.is_empty() {
+        let mut buses = bus_bit_segments(view.document, net)
+            .filter(|bus| object_is_on_active_sheet(view.sheet_catalog, bus.id));
+        let first = buses
+            .next()
+            .ok_or_else(|| LocateSignalError::UnknownNet(net.to_owned()))?;
+        editor.selection.select_only_bus(first.id);
+        for bus in buses {
+            editor.selection.select_bus(bus.id);
+        }
+        editor.center_request = first.points.first().copied();
+        editor
+            .net_highlight
+            .highlight_named_wires(net, Default::default());
+        return Ok(net.to_owned());
+    }
 
-    let wires: Vec<u64> = wires_touching(view, &points);
+    let wires = wires_touching(view, points);
     editor.selection.clear();
     for wire in &wires {
         editor.selection.select_wire(*wire);
     }
-    editor
-        .net_highlight
-        .highlight_wires(wires.into_iter().collect());
+    if net.contains('#') {
+        editor
+            .net_highlight
+            .highlight_named_wires(net, wires.into_iter().collect());
+    } else {
+        editor
+            .net_highlight
+            .highlight_wires(wires.into_iter().collect());
+    }
     editor.center_request = points
         .iter()
         .copied()
         .min_by_key(|point| (point.y, point.x));
-    Ok(net)
+    Ok(net.to_owned())
 }
 
 /// Select the part a current flows through, on the sheet in view, and
@@ -286,6 +327,19 @@ fn borrow_signal_conductor<'a>(
     view: &CrossProbeView<'a>,
     signal: &str,
 ) -> Result<(&'a str, &'a [Point]), LocateSignalError> {
+    let (net, points) = signal_geometry(view, signal)?;
+    if points.is_empty() {
+        return Err(LocateSignalError::UnknownNet(net.to_owned()));
+    }
+    Ok((net, points))
+}
+
+/// The retained map includes projected bus members with no scalar points.
+/// Only the signal picker can use them. Failure sites still require points.
+fn signal_geometry<'a>(
+    view: &CrossProbeView<'a>,
+    signal: &str,
+) -> Result<(&'a str, &'a [Point]), LocateSignalError> {
     // A node voltage and a digital lane both name their net; selecting either
     // highlights the same conductor.
     let (wrapped, _) = probed_net(signal).ok_or(LocateSignalError::NotANet)?;
@@ -303,7 +357,7 @@ fn borrow_signal_conductor<'a>(
     // Report the net as the design spells it, not as the trace happened to.
     net_to_points
         .iter()
-        .find(|(name, points)| name.eq_ignore_ascii_case(&target.leaf) && !points.is_empty())
+        .find(|(name, _)| name.eq_ignore_ascii_case(&target.leaf))
         .map(|(name, points)| (name.as_str(), points.as_slice()))
         .ok_or(LocateSignalError::UnknownNet(target.leaf.clone()))
 }
@@ -497,6 +551,43 @@ mod tests {
         assert!(editor.selection.wires.contains(&1));
         assert!(editor.net_highlight.is_wire_highlighted(1));
         assert_eq!(editor.center_request, Some(Point::new(0, 0)));
+    }
+
+    #[test]
+    fn a_wireless_digital_bit_selects_only_its_bus_and_names_the_member() {
+        use rspice_design::schematic::bus::BusDeclaration;
+        let (mut document, mut points, mut editor) = fixture();
+        let start = Point::new(0, 20);
+        document.buses.push(
+            Bus::segment(
+                4,
+                start,
+                Point::new(60, 20),
+                Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+            )
+            .unwrap(),
+        );
+        points.insert("RX#3".to_owned(), Vec::new());
+        let view = CrossProbeView {
+            document: &document,
+            sheet_catalog: None,
+            occurrence: &InstancePath::root(),
+            net_to_points: Some(&points),
+        };
+        editor.selection.select_component(2);
+        editor.selection.select_component(3);
+        assert_eq!(
+            select_signal_conductor(&view, &mut editor, "D(rx#3)").unwrap(),
+            "RX#3"
+        );
+        assert_eq!(editor.selection.single_bus(), Some(4));
+        assert!(editor.selection.components.is_empty());
+        assert_eq!(editor.center_request, Some(start));
+        assert_eq!(
+            editor.net_highlight.selected_net_name.as_deref(),
+            Some("RX#3")
+        );
+        assert!(select_signal_conductor(&view, &mut editor, "D(rx#4)").is_err());
     }
 
     #[test]
