@@ -325,6 +325,12 @@ fn plane(page: &Page, at: &str, content: &Plane, values: usize) -> Checked {
     axis(at, &content.x)?;
     axis(at, &content.y)?;
     text(at, &content.about, MAX_NAME)?;
+    if content
+        .reference
+        .is_some_and(|ohms| !(ohms.is_finite() && ohms > 0.0))
+    {
+        return invalid(at, "a reference impedance is not an impedance");
+    }
     all_data(page, at, &content.data)?;
     network(at, content.network.as_ref(), &content.data)?;
     many(at, content.curves.len(), MAX_LIST)?;

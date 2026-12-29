@@ -580,6 +580,10 @@ pub struct Plane {
     /// One unit is as long on both axes.
     #[serde(default, skip_serializing_if = "is_false")]
     pub equal: bool,
+    /// The impedance in the middle of a Smith chart, in ohms. The page needs it
+    /// to give an impedance for a reflection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub data: Vec<Data>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
