@@ -1555,6 +1555,75 @@ fn expression_updates_commit_now_and_capture_the_old_value_for_nbas() {
     assert_eq!(h.get("b"), "1111");
 }
 
+// IEEE 1800-2017 6.21. Slang and Verilator give automatic block
+// variables their default on each entry. Icarus 13 retains uninitialized
+// locals between iterations as it would in a static function.
+#[test]
+fn automatic_block_locals_start_fresh_on_each_entry() {
+    let mut h = fixture(
+        "logic [7:0] live, folded, retained;
+         function automatic integer f();
+             integer y;
+             y=0;
+             repeat (3) begin : body
+                 bit [3:0] count;
+                 bit [3:0] pair[2];
+                 real r;
+                 logic [3:0] fresh;
+                 logic [3:0] words[-5:10];
+                 count++;
+                 r=r+1.0;
+                 if (fresh===4'bx && words[4]===4'bx)
+                     y=10*y+count+pair[1]+$rtoi(r)-1;
+                 else y=0;
+                 pair[1]=5; fresh=1; words[4]=1;
+             end
+             return y;
+         endfunction
+         function static integer keep();
+             integer y;
+             y=0;
+             repeat (3) begin : body
+                 bit [3:0] count;
+                 count++;
+                 y=10*y+count;
+             end
+             return y;
+         endfunction
+         localparam integer F=f();
+         initial begin live=f(); folded=F; retained=keep(); end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("live"), "01101111"); // 111
+    assert_eq!(h.get("folded"), h.get("live"));
+    assert_eq!(h.get("retained"), "01111011"); // 123
+}
+
+#[test]
+fn an_automatic_block_resets_on_entry_but_not_after_a_delay() {
+    let mut h = fixture(
+        "logic [7:0] q;
+         task automatic run();
+             repeat(2) begin : body
+                 bit [3:0] count;
+                 count++;
+                 #1;
+                 q=q*10+count;
+             end
+         endtask
+         initial begin q=0; run(); end",
+    );
+    let first = expect_suspended(h.run());
+    let second = expect_suspended(h.resume(0, first.resume_state()));
+    assert_eq!(h.get("q"), "00000001");
+    let image = DigitalResumeCheckpoint::capture(second.resume_state());
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    let restored = reader.restore_thread_resume(&image, false).unwrap();
+    expect_finished(h.resume(0, &restored));
+    assert_eq!(h.get("q"), "00001011");
+}
+
 #[test]
 fn explicit_static_block_locals_initialize_once_across_loop_iterations() {
     let mut h = fixture(

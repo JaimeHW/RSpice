@@ -806,6 +806,7 @@ pub(super) fn lower_routine(
     lowerer.calls.threads.routine = Some(super::disable::RoutineExit {
         routine: signature.id,
         function: routine.is_function(),
+        automatic_blocks: routine.automatic && routine.language == SourceLanguage::SystemVerilog,
         result: result_local,
         exit: None,
     });
@@ -943,8 +944,7 @@ impl ProcessLowerer<'_> {
             self.invariant("fork block has no prepared declaration scope", fork.span);
             return block;
         };
-        self.scopes.push(scope);
-        self.initialize_block_locals(block, fork, true);
+        let block = self.enter_block_locals(block, fork, scope);
         let named = fork.name.as_ref().map(|name| {
             let scope = self.enter_scope(name, DigitalScopeKind::Block);
             (scope.is_some(), self.open_unwind(scope, name, true))

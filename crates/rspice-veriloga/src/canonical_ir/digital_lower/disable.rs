@@ -43,6 +43,14 @@ pub(super) struct ThreadTables {
 }
 
 impl ThreadTables {
+    pub(super) fn repeated_automatic_block(&self) -> bool {
+        (!self.loops.is_empty() || self.in_fork)
+            && self
+                .routine
+                .as_ref()
+                .is_some_and(|routine| routine.automatic_blocks)
+    }
+
     pub fn new(disabled: Arc<HashSet<SmolStr>>) -> Self {
         Self {
             disabled,
@@ -65,6 +73,7 @@ pub(super) struct UnwindScope {
 pub(super) struct RoutineExit {
     pub routine: DigitalRoutineId,
     pub function: bool,
+    pub automatic_blocks: bool,
     pub result: Option<DigitalLocalId>,
     pub exit: Option<BlockId>,
 }

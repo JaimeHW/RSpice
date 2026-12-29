@@ -87,6 +87,72 @@ impl ProcessLowerer<'_> {
         Some(self.lower_array_value(block, name, *span, &assign.value))
     }
 
+    /// Reset a contiguous frame range without generating one instruction
+    /// per element. Offsets address slots directly, independent of the
+    /// array's signed source indices and declared dimension order.
+    pub(super) fn reset_frame_array(
+        &mut self,
+        block: BlockId,
+        slot: u32,
+        len: u32,
+        value: ValueId,
+        span: Span,
+    ) -> BlockId {
+        let count = self.builder.push_leaf(
+            CfgValueType::FourState { width: 32 },
+            CfgValueKind::FourStateConstant(FourStateValue::from_u64(32, u64::from(len))),
+        );
+        self.scopes.push(Vec::new());
+        let counter = self.declare_local(
+            block,
+            None,
+            routines::RoutineShape::bits(INTEGER_BOUNDS, false, false),
+            span,
+            Some(count),
+        );
+        let body = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.set_terminator(
+            block,
+            CfgTerminator::Jump {
+                target: body,
+                args: Vec::new(),
+            },
+        );
+        self.decrement(body, counter);
+        let offset = self.read_local(body, counter);
+        let index = super::super::cfg::DigitalSlotIndex {
+            value: offset,
+            signed: false,
+            lower: 0,
+            len,
+        };
+        self.builder.push(
+            body,
+            CfgValueType::Effect,
+            CfgValueKind::FrameSlotWrite {
+                slot,
+                index: Some(index),
+                value,
+            },
+        );
+        let condition = self.truth_value(body, offset);
+        self.builder.set_terminator(
+            body,
+            CfgTerminator::Branch {
+                condition,
+                then_target: body,
+                then_args: Vec::new(),
+                else_target: exit,
+                else_args: Vec::new(),
+            },
+        );
+        self.builder.seal_block(body);
+        self.builder.seal_block(exit);
+        self.scopes.pop();
+        exit
+    }
+
     // A declaration initializer in an automatic subroutine is an assignment
     // on each invocation. Reuse the same capture-before-write path as `a=b`.
     pub(super) fn initialize_frame_array(

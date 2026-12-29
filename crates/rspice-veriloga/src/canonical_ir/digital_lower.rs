@@ -3845,23 +3845,29 @@ impl ProcessLowerer<'_> {
             .declare_variable(variable, CfgValueType::FourState { width });
         let initial = match initial {
             Some(value) => self.resize(block, value, width, false),
-            None => self.builder.push_leaf(
-                CfgValueType::FourState { width },
-                CfgValueKind::FourStateConstant(FourStateValue::splat(
-                    width,
-                    if shape.two_state {
-                        FourStateBit::Zero
-                    } else {
-                        FourStateBit::Unknown
-                    },
-                )),
-            ),
+            None => self.default_local_value(shape),
         };
         self.builder.write_variable(variable, block, initial);
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(id);
         }
         id
+    }
+
+    fn default_local_value(&mut self, shape: routines::RoutineShape) -> ValueId {
+        if shape.real {
+            return self.real_constant(0.0);
+        }
+        let width = shape.width();
+        let bit = if shape.two_state {
+            FourStateBit::Zero
+        } else {
+            FourStateBit::Unknown
+        };
+        self.builder.push_leaf(
+            CfgValueType::FourState { width },
+            CfgValueKind::FourStateConstant(FourStateValue::splat(width, bit)),
+        )
     }
 
     /// Declare a process-local `real` and give it its initial value in `block`.
@@ -4292,6 +4298,47 @@ impl ProcessLowerer<'_> {
         }
     }
 
+    // IEEE 1800-2017 6.21. An automatic routine already receives a fresh
+    // frame on each call. A block inside a loop can enter again within
+    // that same call, so reset its own slots before running initializers.
+    fn enter_block_locals(
+        &mut self,
+        mut block: BlockId,
+        inner: &crate::ast::DigitalBlock,
+        scope: Vec<DigitalLocalId>,
+    ) -> BlockId {
+        if self.calls.threads.repeated_automatic_block() {
+            for &id in &scope {
+                let local = &self.locals[usize::from(id)];
+                let Some(slot) = local.slot else { continue };
+                let len = local
+                    .frame_array
+                    .as_ref()
+                    .map_or(1, |a| a.layout.len() as u32);
+                let span = local.span;
+                let initial = self.default_local_value(local.routine_shape());
+                if len > 8 {
+                    block = self.reset_frame_array(block, slot, len, initial, span);
+                } else {
+                    for slot in slot..slot + len {
+                        self.builder.push(
+                            block,
+                            CfgValueType::Effect,
+                            CfgValueKind::FrameSlotWrite {
+                                slot,
+                                index: None,
+                                value: initial,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        self.scopes.push(scope);
+        self.initialize_block_locals(block, inner, true);
+        block
+    }
+
     /// A routine has to install its slots (including arguments) or shared
     /// storage before evaluating any declaration assignments.
     fn initialize_block_locals(
@@ -4396,8 +4443,7 @@ impl ProcessLowerer<'_> {
                     );
                     return block;
                 };
-                self.scopes.push(scope);
-                self.initialize_block_locals(block, inner, true);
+                let block = self.enter_block_locals(block, inner, scope);
                 let named = inner.name.as_ref().map(|name| {
                     let scope = self.enter_scope(name, DigitalScopeKind::Block);
                     let forks = inner.statements.iter().any(local_storage::contains_fork);
