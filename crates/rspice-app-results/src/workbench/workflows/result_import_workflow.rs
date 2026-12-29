@@ -1119,8 +1119,15 @@ impl ImportedAnalysis {
             (None, AnalysisType::DcSweep) => format!("Imported DC sweep · {coordinate_name}"),
             (None, _) => format!("Imported S-parameters · {coordinate_name}"),
         };
+        // A file names none of its signals as an output, so its run opens as
+        // the run of a deck that names none does: every signal waits in the
+        // data browser to be ticked, one or a chip's thousands.
+        let mut waveforms = self.waveforms;
+        for waveform in &mut waveforms {
+            waveform.visible = false;
+        }
         let mut analysis =
-            AnalysisResult::new(1, self.analysis_type, label).with_waveforms(self.waveforms);
+            AnalysisResult::new(1, self.analysis_type, label).with_waveforms(waveforms);
         // The exact event history goes in whole. It is not a projection of the
         // columns above and is not narrowed by the signal selection: a bus
         // declaration over a member the reader had unticked would name a trace

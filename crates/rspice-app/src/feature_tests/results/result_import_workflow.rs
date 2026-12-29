@@ -718,6 +718,10 @@ fn commit_imports_only_explicitly_selected_signals() {
         .expect("active import");
     assert_eq!(analysis.waveforms.len(), 1);
     assert_eq!(analysis.waveforms[0].name, "V(out)");
+    assert!(
+        !analysis.waveforms[0].visible,
+        "a file names no output, so its run plots nothing until a signal is ticked"
+    );
     assert!(!state.results.result_import.open);
 }
 
