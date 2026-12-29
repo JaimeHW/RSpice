@@ -174,12 +174,32 @@ impl<'a> Access<'a> {
     /// the backing vector is normalized to [width-1:0]. The selector of an
     /// unpacked element isn't evaluated by an object query.
     pub(crate) fn query(&self, function: &mut SystemFunction) {
-        if function.is_object_query()
-            && let Some(Expression::Identifier(id)) = function.args.first_mut()
+        if !function.is_object_query() {
+            return;
+        }
+        let dimensions = ArrayQuery::from_name(&function.name).is_some();
+        let Some(arg) = function.args.first_mut() else {
+            return;
+        };
+        let inherited = dimensions && arg.dimension_operand().is_some();
+        let source = if inherited {
+            arg.dimension_source_mut()
+        } else {
+            arg
+        };
+        if let Expression::Identifier(id) = source
             && let Some(member) = self.fields.get(&id.name)
-            && (member.layout.packed.is_none() || ArrayQuery::from_name(&function.name).is_none())
+            && (member.layout.packed.is_none() || !dimensions)
         {
-            id.name = member.layout.key.clone();
+            if inherited {
+                // Operators require an expression, so preserve the read
+                // with a cast to the field's declared packed type.
+                let span = id.span;
+                let read = std::mem::replace(source, number(0, span));
+                *source = member.layout.cast(read);
+            } else {
+                id.name = member.layout.key.clone();
+            }
         }
     }
 

@@ -36,6 +36,39 @@ impl ArrayQuery {
     }
 }
 
+impl Expression {
+    /// Unary arithmetic, bitwise complement, shifts and integral powers
+    /// take the packed dimensions of their operand or left operand.
+    pub(crate) fn dimension_operand(&self) -> Option<&Self> {
+        use super::{BinaryOp, UnaryOp};
+        match self {
+            Self::Unary(op) if matches!(op.op, UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot) => {
+                Some(&op.operand)
+            }
+            Self::Binary(op) if matches!(op.op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Pow) => {
+                Some(&op.left)
+            }
+            Self::Digital(DigitalExpr::ArithmeticShiftRight(op)) => Some(&op.left),
+            _ => None,
+        }
+    }
+
+    // Preserve only the selected source's type during flattening. Keep
+    // the enclosing operators and other operands for normal type checks.
+    pub(crate) fn dimension_source_mut(&mut self) -> &mut Self {
+        let mut source = self;
+        while source.dimension_operand().is_some() {
+            source = match source {
+                Self::Unary(op) => &mut op.operand,
+                Self::Binary(op) => &mut op.left,
+                Self::Digital(DigitalExpr::ArithmeticShiftRight(op)) => &mut op.left,
+                _ => break,
+            };
+        }
+        source
+    }
+}
+
 impl SystemFunction {
     pub(crate) fn is_object_query(&self) -> bool {
         matches!(

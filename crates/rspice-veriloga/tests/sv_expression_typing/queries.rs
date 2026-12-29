@@ -201,6 +201,52 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn integral_unary_and_shift_queries_keep_the_operand_axes() {
+    let source = r#"module m;
+        typedef logic [4:7] word;
+        word x, words[0:1];
+        logic [2:1][7:4] y;
+        bit [9:9] one;
+        int index, calls;
+        function automatic int step(); calls++; return 1; endfunction
+        function automatic logic [8:5] f(); return x; endfunction
+        localparam int FIRST=$left(~x);
+        logic [11:0] result;
+        initial begin
+            index=1;
+            calls=0;
+            result={FIRST===4, $right(+x)===7, $increment(-x)===-1,
+                    $dimensions(y<<index)===2, $left(y>>>index,2)===7,
+                    $right(y[index]<<<index)===4, $left(words[index]>>index)===4,
+                    $left(one**index)===9, $right(~f())===5,
+                    $left(word'(index)<<step())===4, $dimensions(!x)===0, calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["111111111111"]);
+    let bad = source.replace("<<step()", "<<missing");
+    assert!(
+        VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .is_err()
+    );
+}
+
+#[test]
+fn dimension_queries_keep_declared_member_axes_under_integral_operators() {
+    let source = r#"module m;
+        typedef struct packed {logic [4:7] data; logic [1:0][5:2] matrix;} packet_t;
+        typedef struct {bit [9:9] flag;} header_t;
+        packet_t packet;
+        header_t header;
+        logic [3:0] result;
+        initial result={$left(~packet.data)===4,$size(packet.matrix<<1,2)===4,
+             $left(packet.matrix**2,2)===5,$right(+header.flag)===9};
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111"]);
+}
+
+#[test]
 fn named_cast_queries_keep_all_target_axes() {
     let source = r#"module m;
         typedef logic [1:2][5:4] word;

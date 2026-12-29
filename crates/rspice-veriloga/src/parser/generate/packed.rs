@@ -675,6 +675,8 @@ impl Unroller<'_> {
         // Queries run before their operands are rewritten into bit selects.
         // Consult the active generate scope without renaming the operand yet.
         let lookup = |name: &SmolStr| self.packed.get(self.scoped_names.get(name).unwrap_or(name));
+        let inherited = operand.dimension_operand().is_some();
+        let operand = operand.dimension_source_mut();
         let (name, depth, slice) = match &*operand {
             Expression::Identifier(id)
                 if lookup(&id.name).is_some_and(|shape| {
@@ -705,6 +707,10 @@ impl Unroller<'_> {
         let Some(shape) = lookup(name) else {
             return;
         };
+        // A part-select in a larger expression already has normalized bounds.
+        if inherited && slice.is_some() {
+            return;
+        }
         // Query operands have not been renamed yet. A declaration in a
         // generated scope takes precedence over a module parameter.
         if shape.usage == ShapeUse::PatternOnly {

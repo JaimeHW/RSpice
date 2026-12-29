@@ -310,6 +310,11 @@ impl RecordAccess {
         let Some(arg) = call.args.first_mut() else {
             return;
         };
+        let arg = if dimensions {
+            arg.dimension_source_mut()
+        } else {
+            arg
+        };
         let Expression::Identifier(id) = arg else {
             return;
         };

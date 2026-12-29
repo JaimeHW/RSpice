@@ -28,26 +28,37 @@ fn bounds(
     shapes: &Shapes,
     operand: &Expression,
 ) -> Option<Dimensions> {
-    // A packed subarray records only the packed axes. Check its source
-    // expression as a query operand so partial unpacked indices and slices
-    // keep their remaining bounds without evaluating the indices.
-    let (source, axes) = match operand {
+    // Only the packed axes are stored in the marker. Its source may
+    // still have unpacked axes, including a partially indexed local.
+    // Validate other operands in full, including shifts and exponents.
+    let checked = match operand {
         Expression::SystemFunction(call) if call.name == crate::ast::PACKED_SUBARRAY => {
-            let (source, axes) = call.args.split_first()?;
-            (source, Some(axes))
+            call.args.first()?
         }
-        Expression::SystemFunction(call) if call.name == BITS_TYPE => {
-            (operand, Some(call.args.as_slice()))
-        }
-        _ => (operand, None),
+        _ => operand,
     };
-    let target = query_operand(lowerer, shapes, source)?;
+    let mut target = query_operand(lowerer, shapes, checked)?;
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
+    let mut source = operand;
+    while let Some(inner) = source.dimension_operand() {
+        source = inner;
+    }
+    if !std::ptr::eq(source, operand) {
+        target.object = object(source);
+        if target.is_array(lowerer) {
+            return None;
+        }
+    }
+    let operand = source;
     let mut dims = Dimensions::default();
     dims.ranges.extend(target.first);
-    if let Some(axes) = axes {
+    if let Expression::SystemFunction(ty) = operand
+        && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
+    {
+        let skip = usize::from(ty.name == crate::ast::PACKED_SUBARRAY);
+        let axes = ty.args.get(skip..)?;
         if let Some((name, consumed)) = target.object
             && lowerer.lookup_local(name).is_some()
         {
@@ -103,7 +114,7 @@ fn bounds(
         && result.packed
     {
         // A call retains its declared result type, including a one-bit
-        // vector. An operator on that result gets a normalized range below.
+        // vector. Other expression results use a normalized range below.
         dims.ranges.push(result.bounds);
     } else if !shape.real && shape.width > 1 {
         dims.ranges.push(VectorBounds {
