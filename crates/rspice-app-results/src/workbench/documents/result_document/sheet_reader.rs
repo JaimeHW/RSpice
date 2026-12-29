@@ -22,7 +22,7 @@ use crate::workbench::state::WorkbenchSession;
 static NO_COMMANDS: LazyLock<Registry> = LazyLock::new(|| Registry::new(&[], Vec::new()));
 
 /// The results workspace of one project, without a window.
-pub struct OffscreenResults {
+pub(crate) struct OffscreenResults {
     model: Model,
     results: Box<ResultsState>,
     workbench: Box<WorkbenchSession>,

@@ -130,4 +130,4 @@ pub trait SheetReader {
 
 /// Opens the results of a project for reading. It is made where the project
 /// is open and run where the reading is done, which can be another thread.
-pub type OpenSheets = Box<dyn FnOnce() -> Box<dyn SheetReader> + Send>;
+pub type OpenSheets = Box<dyn Fn() -> Box<dyn SheetReader> + Send>;

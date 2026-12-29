@@ -44,7 +44,7 @@ mod retained_memo;
 mod s_parameters;
 mod scatter;
 mod sensitivity;
-pub mod sheet_reader;
+mod sheet_reader;
 mod sheet_settings;
 pub(crate) mod signal_sets;
 pub mod smith;
@@ -77,6 +77,7 @@ pub use optimization::apply_best_to_design;
 pub(crate) use optimization::export_csv as export_optimization_csv;
 pub(crate) use plot_page::plots_nothing;
 pub use plot_page::{plot_page_status, show_on_plot_page, show_plot_page};
+pub(crate) use sheet_reader::OffscreenResults;
 pub use trace_style::{TraceKept, rename_trace, set_trace_style, trace_look_refusal};
 pub(crate) use view_history::{
     zoom_next, zoom_next_available, zoom_previous, zoom_previous_available,

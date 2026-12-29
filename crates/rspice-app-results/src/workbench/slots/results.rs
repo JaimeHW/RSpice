@@ -398,10 +398,10 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
     }
 
     fn open_sheets(&self, model: Model) -> Option<rspice_results_ui::sheet_view::OpenSheets> {
-        use crate::workbench::documents::result_document::sheet_reader::OffscreenResults;
+        use crate::workbench::documents::result_document::OffscreenResults;
         let session = self.results.session.clone();
         Some(Box::new(move || {
-            Box::new(OffscreenResults::new(session, model))
+            Box::new(OffscreenResults::new(session.clone(), model.clone()))
         }))
     }
 
