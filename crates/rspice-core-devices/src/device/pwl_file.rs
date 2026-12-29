@@ -448,12 +448,47 @@ impl PwlWaveform {
             };
             let entering = phase > 0.0 || (phase == 0.0 && t == start);
             let cycle = cycle + if entering { 1.0 } else { 0.0 };
-            let anchor = if entering { start } else { last };
-            let terms = [
-                (anchor, self.time_scale),
-                (phase, self.time_scale.signum()),
-                (0.0, 0.0),
-            ];
+            // Keep exact event levels on the represented seam. Away from
+            // it, undo all authored shifts before interpolating the ramp.
+            // A folded clock has already reduced its advance modulo period.
+            let (t, terms) =
+                if phase != 0.0 && !folded && !DERIVATIVE && cycle < 1.0 / Value::EPSILON {
+                    let local = crate::numerics::pwl_cycle_time(
+                        time,
+                        source_delay,
+                        self.time_offset,
+                        period,
+                        cycle,
+                        self.time_scale,
+                    );
+                    if local < start {
+                        (
+                            start,
+                            [(start, self.time_scale), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)],
+                        )
+                    } else {
+                        (
+                            local,
+                            [
+                                (time, 1.0),
+                                (-source_delay, 1.0),
+                                (-self.time_offset, 1.0),
+                                (-period, cycle),
+                            ],
+                        )
+                    }
+                } else {
+                    let anchor = if entering { start } else { last };
+                    (
+                        t,
+                        [
+                            (anchor, self.time_scale),
+                            (phase, self.time_scale.signum()),
+                            (0.0, 0.0),
+                            (0.0, 0.0),
+                        ],
+                    )
+                };
             return self.raw_component::<DERIVATIVE>(
                 t,
                 (phase != 0.0 || DERIVATIVE || right.is_some()).then_some((time, &terms)),
@@ -492,7 +527,12 @@ impl PwlWaveform {
                 self.time_scale,
             )
         };
-        let terms = [(time, 1.0), (-source_delay, 1.0), (-self.time_offset, 1.0)];
+        let terms = [
+            (time, 1.0),
+            (-source_delay, 1.0),
+            (-self.time_offset, 1.0),
+            (0.0, 0.0),
+        ];
         self.raw_component::<DERIVATIVE>(t, Some((time, &terms)), right, |raw| {
             self.project_time(raw, source_delay)
         })
@@ -510,7 +550,7 @@ impl PwlWaveform {
     fn raw_component<const DERIVATIVE: bool>(
         &self,
         t: Value,
-        query: Option<(Value, &[(Value, Value); 3])>,
+        query: Option<(Value, &[(Value, Value); 4])>,
         right: Option<bool>,
         project: impl Fn(Value) -> Value,
     ) -> Value {

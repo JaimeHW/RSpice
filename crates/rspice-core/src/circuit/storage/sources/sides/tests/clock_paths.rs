@@ -140,9 +140,11 @@ fn physical_source_clock_paths_preserve_shifted_fractional_pwl_repeat_ramps() {
     let end = 0.0009;
     let start = 0.0001;
     let period = end - start;
+    let points = vec![(0.0, 0.0), (0.0003, 3.0), (end, 9.0)];
+    let file = crate::device::pwl_file::PwlWaveform::new(points.clone()).unwrap();
     let pair = sources(
         SourceSpec::Pwl {
-            points: vec![(0.0, 0.0), (0.0003, 3.0), (end, 9.0)],
+            points: points.clone(),
             delay,
             repeat_from: Some(start),
         },
@@ -152,6 +154,16 @@ fn physical_source_clock_paths_preserve_shifted_fractional_pwl_repeat_ramps() {
     let expected = ((time - delay) - period) / 0.0003 * 3.0;
     for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
         for actual in [
+            VoltageSources::pwl_time_component::<false>(
+                &points,
+                time,
+                delay,
+                Some(start),
+                true,
+                true,
+            ),
+            file.published_at_repeating::<false>(time, Some(start), delay),
+            file.limit_at_repeating(time, Some(start), side == SourceTimeSide::RightLimit, delay),
             pair.0.transient_value_at_on_side(0, time, side),
             pair.1.value_at_time_on_side(0, time, side),
         ] {

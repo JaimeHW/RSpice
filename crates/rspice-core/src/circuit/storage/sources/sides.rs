@@ -318,6 +318,23 @@ impl VoltageSources {
             // Absolute event clocks choose the side, but rounding a large
             // delay into those clocks must not change the authored slope.
             segment_component::<DERIVATIVE>(time, (t0, v0), (t1, v1))
+        } else if let Some((start, period)) = active
+            && time != base
+            && cycle < 1.0 / Value::EPSILON
+        {
+            let local = crate::numerics::pwl_cycle_time(time, delay, 0.0, period, cycle, 1.0);
+            if local < start {
+                segment_component::<false>(start, (t0, v0), (t1, v1))
+            } else if crate::numerics::near_segment_knot(t0, t1, local) {
+                crate::numerics::interpolate_projected_segment(
+                    (t0, v0),
+                    (t1, v1),
+                    1.0,
+                    [(time, 1.0), (-delay, 1.0), (-period, cycle)],
+                )
+            } else {
+                crate::numerics::interpolate_segment((t0, v0), (t1, v1), local)
+            }
         } else {
             shifted_segment_value(
                 time,

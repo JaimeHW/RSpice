@@ -273,6 +273,41 @@ fn fractional_pwl_repeat_keeps_the_authored_slope_through_duplicate_knots() {
 }
 
 #[test]
+fn repeated_pwl_sides_use_authored_ramps_without_extrapolating() {
+    use crate::device::pwl_file::PwlWaveform;
+    use SourceTimeSide::{LeftLimit, RightLimit};
+    let simple = [(0.0, 0.0), (1e-12, 1.0), (1e-9, 0.0)];
+    let narrow = [(0.0, 2.0), (0.168, 3.0), (0.16800000007, 10.0), (0.7, 4.0)];
+    for (points, delay, cycle) in [(&simple[..], 1000.0, 1.0), (&narrow[..], 0.31, 1e5)] {
+        let file = PwlWaveform::new(points.to_vec()).unwrap();
+        let (end, level) = *points.last().unwrap();
+        let (peak, high) = points[points.len() - 2];
+        let start = (end + delay) + end * (cycle - 1.0);
+        let at: Value = (peak + delay) + end * cycle;
+        let repeat = Some(0.0);
+        let limit =
+            |t, side| VoltageSources::pwl_limit::<false>(points, t, delay, repeat, side, false);
+        assert_eq!(limit(start, LeftLimit), level);
+        assert_eq!(limit(start, RightLimit), points[0].1);
+        for time in [at.next_down(), at, at.next_up()] {
+            let value = file.published_at_repeating::<false>(time, repeat, delay);
+            assert!(value <= high);
+            if time < at && cycle == 1.0 {
+                assert_eq!(value, ((time - delay) - end) / peak);
+            }
+            for side in [LeftLimit, RightLimit] {
+                assert_eq!(limit(time, side), value);
+                let slope =
+                    VoltageSources::pwl_limit::<true>(points, time, delay, repeat, side, false);
+                let expected =
+                    file.derivative_limit_at_repeating(time, repeat, side == RightLimit, delay);
+                assert!((slope - expected).abs() <= expected.abs() * 2.0 * Value::EPSILON);
+            }
+        }
+    }
+}
+
+#[test]
 fn physical_source_sides_preserve_file_scaling_and_reversed_repeat_orientation() {
     use crate::device::pwl_file::PwlWaveform;
     for (scale, time, expected) in [(1.0, 12.0, [23.0, 5.0]), (-1.0, 8.0, [5.0, 23.0])] {

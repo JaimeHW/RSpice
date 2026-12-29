@@ -548,7 +548,9 @@ fn exact_segment((x0, y0): (Value, Value), (x1, y1): (Value, Value), x: Value) -
 #[doc(hidden)]
 #[inline]
 pub fn near_segment_knot(left: Value, right: Value, time: Value) -> bool {
-    let margin = (right - left) * Value::EPSILON.sqrt();
+    // A short segment far from zero can lose significant bits even
+    // between its knots when subtracting two nearly equal local clocks.
+    let margin = (right - left).max(left.abs()) * Value::EPSILON.sqrt();
     time - left <= margin || right - time <= margin
 }
 
@@ -556,22 +558,35 @@ pub fn near_segment_knot(left: Value, right: Value, time: Value) -> bool {
 /// by a scale. Keep each term separate through the final value ratio.
 #[doc(hidden)]
 #[cold]
-pub fn interpolate_projected_segment(
+pub fn interpolate_projected_segment<const N: usize>(
     (x0, y0): (Value, Value),
     (x1, y1): (Value, Value),
     scale: Value,
-    clock: [(Value, Value); 3],
+    clock: [(Value, Value); N],
 ) -> Value {
     let numerator = [[x1, scale, y0], [-x0, scale, y1]].into_iter().chain(
         clock
             .into_iter()
             .flat_map(|(a, b)| [[a, b, y1], [-a, b, y0]]),
     );
-    rspice_veriloga_runtime::arithmetic::sum_triple_products_ratio(
+    // The scheduled endpoint clocks already selected this ramp. When
+    // their rounding differs from a repeat seam's, the inverse clock
+    // can fall outside that interval. Do not extrapolate a new peak.
+    let (low, high) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
+    match rspice_veriloga_runtime::arithmetic::sum_triple_products_ratio(
         numerator,
         [[x1, scale, 1.0], [-x0, scale, 1.0]],
-    )
-    .unwrap_or(Value::NAN)
+    ) {
+        Ok(value) if low <= high => value.clamp(low, high),
+        Err(rspice_veriloga_runtime::arithmetic::ArithmeticError::Overflow { negative }) => {
+            if negative {
+                low
+            } else {
+                high
+            }
+        }
+        _ => Value::NAN,
+    }
 }
 
 /// Interpolate or extrapolate a single finite segment.
@@ -650,6 +665,41 @@ pub fn pwl_repeated_time_with_delay(
     pwl_repeated_time_and_offset(time, first, last, repeat_from, delay).0
 }
 
+/// Invert a selected repeat interval without rounding its origin onto
+/// the event grid. The scheduler chooses the cycle, while samples inside
+/// a ramp still see the authored delay, time offset and period.
+#[inline]
+#[doc(hidden)]
+pub fn pwl_cycle_time(
+    time: Value,
+    delay: Value,
+    offset: Value,
+    period: Value,
+    cycle: Value,
+    scale: Value,
+) -> Value {
+    let mut shifted = time;
+    let mut correction = 0.0;
+    if delay != 0.0 {
+        compensated_add(&mut shifted, &mut correction, -delay);
+    }
+    if offset != 0.0 {
+        compensated_add(&mut shifted, &mut correction, -offset);
+    }
+    let residual = (-period).mul_add(cycle, shifted);
+    let local = residual + correction;
+    if local.is_normal() && local.abs() > correction.abs() * Value::EPSILON.sqrt() {
+        return local / scale;
+    }
+    // Cancellation and subnormal raw times can require applying the
+    // scale before the first rounding.
+    rspice_veriloga_runtime::arithmetic::sum_products_ratio(
+        [(time, 1.0), (-delay, 1.0), (-offset, 1.0), (-period, cycle)].into_iter(),
+        [(scale, 1.0)].into_iter(),
+    )
+    .unwrap_or(local / scale)
+}
+
 /// The local table time and the scheduled cycle offset. Keep the selected
 /// cycle instead of reconstructing it from an already rounded local time.
 #[doc(hidden)]
@@ -666,11 +716,21 @@ pub fn pwl_repeated_time_and_offset(
     let Some((phase, cycle)) = pwl_repeat_phase_and_cycle(time, last + delay, period) else {
         return (time - delay, 0.0);
     };
-    if phase > 0.0 {
-        (start + phase, period * (cycle + 1.0))
+    let cycle = if phase > 0.0 { cycle + 1.0 } else { cycle };
+    let local = if phase == 0.0 {
+        last
+    } else if cycle >= 1.0 / Value::EPSILON {
+        // Past consecutive representable cycles only the reduced phase
+        // distinguishes points in the repeated tail.
+        if phase > 0.0 {
+            start + phase
+        } else {
+            last + phase
+        }
     } else {
-        (last + phase, period * cycle)
-    }
+        pwl_cycle_time(time, delay, 0.0, period, cycle, 1.0).clamp(start, last)
+    };
+    (local, period * cycle)
 }
 
 /// Distance in seconds from the nearest represented repeat seam, positive
