@@ -386,6 +386,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
             .collect(),
         genvars,
         constants,
+        queries_bits: module.queries_bits,
         time_scale: module.time_scale,
         bindings: HashMap::new(),
         strings: HashMap::new(),
@@ -521,6 +522,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
         genvars: Vec::new(),
         genvar_names: HashMap::new(),
         constants: module_constants(module),
+        queries_bits: false,
         time_scale: module.time_scale,
         bindings: HashMap::new(),
         strings: values,
@@ -668,6 +670,7 @@ impl<'a> Unroller<'a> {
             genvars: Vec::new(),
             genvar_names: HashMap::new(),
             constants: Default::default(),
+            queries_bits: false,
             time_scale: Default::default(),
             bindings: HashMap::new(),
             strings: HashMap::new(),
@@ -694,6 +697,7 @@ struct Unroller<'a> {
     genvars: Vec<SmolStr>,
     genvar_names: HashMap<SmolStr, SmolStr>,
     constants: crate::semantic::DigitalConstants,
+    queries_bits: bool,
     time_scale: crate::time_scale::ModuleTimeScale,
     /// The genvars currently bound, innermost loop last.
     bindings: HashMap<SmolStr, i64>,
@@ -965,8 +969,30 @@ impl Unroller<'_> {
             .collect::<Vec<_>>();
         self.expand_items(&block.items, out, true);
 
+        // A nested condition can query the type of a generated object or
+        // function. Use the qualified declarations with this iteration's
+        // bindings. The generated path still prohibits a constant call.
+        let queries = self.queries_bits && !block.nested.is_empty();
+        let functions_len = self.constants.functions.len();
+        if queries {
+            self.constants.objects.add_objects(out, true);
+            std::sync::Arc::make_mut(&mut self.constants.functions).extend(
+                out.digital_routines.iter().filter(|routine| {
+                    matches!(&routine.kind, crate::ast::DigitalRoutineKind::Function(result)
+                        if result.named.is_none() && routine.arguments.iter().all(|arg| arg.ty.named.is_none()))
+                }).cloned(),
+            );
+        }
         for nested in &block.nested {
             self.construct(nested, prefix, out)?;
+        }
+        if queries {
+            std::sync::Arc::make_mut(&mut self.constants.functions).truncate(functions_len);
+            self.constants.objects.remove_generated(
+                shadows
+                    .iter()
+                    .filter_map(|(name, _)| self.scoped_names.get(name)),
+            );
         }
         scope::sort_analog_items(out);
         absorb(target, expanded);

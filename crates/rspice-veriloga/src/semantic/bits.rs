@@ -61,6 +61,14 @@ impl ObjectTypes {
                 Self(Some(Arc::new(types)))
             };
         }
+        let mut scope = Self(Some(Arc::new(types)));
+        scope.add_objects(module, false);
+        scope
+    }
+
+    pub(crate) fn add_objects(&mut self, module: &Module, generated: bool) {
+        let Some(types) = &mut self.0 else { return };
+        let types = Arc::make_mut(types);
         // Packed rows are a single vector in signal storage. Preserve each
         // declared range for dimension queries, including after specialization.
         let mut rows = HashMap::new();
@@ -156,6 +164,10 @@ impl ObjectTypes {
             }
         }
         for net in &module.digital_nets {
+            // A generated named declaration still awaits type binding.
+            if generated && net.nettype.is_some() {
+                continue;
+            }
             for item in &net.items {
                 add(
                     &item.name,
@@ -225,6 +237,16 @@ impl ObjectTypes {
                 types.insert(input.storage.clone(), object);
             }
         }
-        Self(Some(Arc::new(types)))
+    }
+
+    // register_scope allocates unique concrete names, even in the presence
+    // of escaped identifiers. Removing them restores the outer object table.
+    pub(crate) fn remove_generated<'a>(&mut self, names: impl Iterator<Item = &'a SmolStr>) {
+        if let Some(types) = &mut self.0 {
+            let types = Arc::make_mut(types);
+            for name in names {
+                types.remove(name);
+            }
+        }
     }
 }

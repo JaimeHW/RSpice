@@ -233,6 +233,55 @@ fn circular_function_bounds_fail_without_reentering_elaboration() {
 }
 
 #[test]
+fn nested_generate_queries_use_each_enclosing_declaration() {
+    let source = r#"module m;
+        logic [12:0] word;
+        function automatic logic [11:0] f(); return word; endfunction
+        logic [4:0] result;
+        for (genvar w=1; w<=2; w++) begin : row
+            logic [w-1:0] word;
+            logic [w:0] words[1:w];
+            function automatic logic [w+2:3] f(); return word; endfunction
+            localparam int C=$bits(f());
+            if ($bits(word)==w && $left(f())==w+2 && C==w
+                && $size(words)==w && $bits(words)==w*(w+1)) begin : outer
+                localparam bit ok=1;
+            end else begin : outer
+                localparam bit ok=0;
+            end
+            if (1) begin : inner
+                logic [4:0] word;
+                if ($bits(word)==5 && $size(f())==w) begin : check
+                    localparam bit ok=1;
+                end else begin : check
+                    localparam bit ok=0;
+                end
+            end
+        end
+        if ($bits(word)==13 && $size(f())==12)
+            initial result={1'b1, row[1].outer.ok, row[2].outer.ok,
+                            row[1].inner.check.ok, row[2].inner.check.ok};
+        else initial result=0;
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111"]);
+}
+
+#[test]
+fn querying_a_generated_function_does_not_permit_its_constant_execution() {
+    let source = r#"module m;
+        int result;
+        if(1) begin : row
+            function automatic int f(); return 1; endfunction
+            if ($bits(f())==32 && f()) initial result=1;
+        end
+    endmodule"#;
+    let result = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("bad.sv".into(), source.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")));
+    assert!(result.is_err());
+}
+
+#[test]
 fn repeated_function_bounds_bind_calls_in_each_expression() {
     // child is the only routine on the left and the second on the right.
     let source = r#"module m;
