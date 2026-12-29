@@ -9,6 +9,12 @@ use super::*;
 use crate::sources::set_width;
 use rspice_fonts::Role;
 
+/// The name under an axis: the values' ink eased toward the paper.
+pub(in crate::render) const CAPTION_INK: Rgb8 = Rgb8::new(106, 116, 125);
+/// The sheet inks a second family of guides in its orange trace hue at a third of its strength,
+/// as a printed Z-Y chart inks its admittance grid apart from its impedance grid.
+pub(in crate::render) const SECOND_GRID_INK: Rgb8 = Rgb8::new(236, 199, 173);
+
 /// A value's lettering.
 pub(super) const VALUE_TEXT_UM: u64 = 2_300;
 /// The room left of a frame a value can take: the inset, less the space
@@ -73,13 +79,8 @@ impl SemanticSceneCompiler<'_> {
                     None,
                 )?
             } else if guide.second {
-                // The sheet inks a second family in its orange trace hue at
-                // a third of its strength, as a printed Z-Y chart inks its
-                // admittance grid apart from its impedance grid.
-                let [red, green, blue] = crate::sources::TRACE_PRINT_INKS[5];
-                let faint = |ink: u8| (255.0 - (255.0 - f64::from(ink)) * 0.32).round() as u8;
                 StrokeStyle::try_new(
-                    SemanticColor::Exact(Rgb8::new(faint(red), faint(green), faint(blue))),
+                    SemanticColor::Exact(SECOND_GRID_INK),
                     Length::from_micrometres(120),
                     StrokePattern::Solid,
                     None,

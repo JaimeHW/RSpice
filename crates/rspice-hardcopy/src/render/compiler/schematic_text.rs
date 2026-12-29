@@ -25,7 +25,7 @@ pub(in crate::render) const VALUE_INK: Rgb8 = Rgb8::new(0x53, 0x59, 0x5D);
 pub(in crate::render) const NET_INK: Rgb8 = Rgb8::new(0x7D, 0x52, 0x00);
 
 /// The values a run solved: the canvas's ink for them on a light ground.
-const SOLVED_INK: Rgb8 = Rgb8::new(0x3D, 0x72, 0xA8);
+pub(in crate::render) const SOLVED_INK: Rgb8 = Rgb8::new(0x3D, 0x72, 0xA8);
 
 /// A world-unit coordinate in exact micrometres.
 fn world_um(value: f32) -> i64 {

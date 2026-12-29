@@ -392,22 +392,82 @@ pub(super) fn base_semantic_color(color: SemanticColor) -> Rgb8 {
     }
 }
 
+/// The ground of a page printed on the workspace's background: the canvas's own in the dark
+/// theme, whichever theme is on.
+const WORKSPACE_GROUND: Rgb8 = Rgb8::new(7, 12, 16);
+
+/// What the canvas draws in the dark theme where a white page takes the ink beside it.
+const WORKSPACE_INKS: [(Rgb8, Rgb8); 13] = {
+    use crate::render::compiler::{plot_grid, schematic_marks, schematic_text};
+    let text = Rgb8::new(215, 219, 222);
+    let dim = Rgb8::new(147, 153, 158);
+    [
+        (schematic_marks::WIRE_INK, Rgb8::new(74, 110, 110)),
+        (schematic_marks::SYMBOL_INK, Rgb8::new(203, 210, 215)),
+        (schematic_text::NAME_INK, text),
+        (schematic_text::VALUE_INK, dim),
+        (schematic_text::NET_INK, Rgb8::new(220, 177, 85)),
+        (schematic_text::SOLVED_INK, Rgb8::new(124, 184, 232)),
+        (plot_grid::CAPTION_INK, Rgb8::new(136, 143, 148)),
+        // The second grid is its trace hue at a third of its strength here too.
+        (plot_grid::SECOND_GRID_INK, Rgb8::new(59, 78, 26)),
+        // The black of the drawing's form and of what is placed on a plot, and the grey a layer
+        // takes that has no ink of its own.
+        (Rgb8::new(0, 0, 0), text),
+        (Rgb8::new(102, 102, 102), dim),
+        (Rgb8::new(196, 139, 0), Rgb8::new(242, 184, 36)),
+        (Rgb8::new(190, 67, 54), Rgb8::new(239, 128, 111)),
+        (Rgb8::new(0, 125, 82), Rgb8::new(101, 214, 138)),
+    ]
+};
+
+/// The sheet's seven trace colours on a dark ground, in the order of
+/// [`crate::sources::TRACE_PRINT_INKS`].
+const WORKSPACE_TRACE_INKS: [[u8; 3]; 7] = [
+    [118, 173, 255],
+    [255, 47, 0],
+    [150, 96, 255],
+    [20, 235, 252],
+    [181, 98, 178],
+    [171, 218, 46],
+    [255, 128, 173],
+];
+
+/// `ink` on the workspace's background. A colour that is none of the page's own is one the
+/// reader gave the object, and stays.
+fn workspace_ink(ink: Rgb8) -> Rgb8 {
+    let own = WORKSPACE_INKS.iter().find(|(printed, _)| *printed == ink);
+    own.map(|(_, canvas)| *canvas)
+        .or_else(|| {
+            let printed = [ink.red, ink.green, ink.blue];
+            let slot = crate::sources::TRACE_PRINT_INKS
+                .iter()
+                .position(|trace| *trace == printed)?;
+            let [red, green, blue] = WORKSPACE_TRACE_INKS[slot];
+            Some(Rgb8::new(red, green, blue))
+        })
+        .unwrap_or(ink)
+}
+
 pub(super) fn resolve_color(plan: &HardcopyPlan, color: SemanticColor) -> Rgb8 {
     if let SemanticColor::Faded(ink) = color {
         return laid_over_page(plan, resolve_color(plan, SemanticColor::Exact(ink)), 0.5);
     }
-    let source = if plan.setup().render().background() == BackgroundMode::WorkspaceBackground {
+    let workspace = plan.setup().render().background() == BackgroundMode::WorkspaceBackground;
+    let source = if workspace {
         match color {
             SemanticColor::Foreground => Rgb8::new(224, 230, 234),
             SemanticColor::Secondary => Rgb8::new(166, 176, 184),
             SemanticColor::Grid => Rgb8::new(66, 78, 86),
-            _ => base_semantic_color(color),
+            _ => workspace_ink(base_semantic_color(color)),
         }
     } else {
         base_semantic_color(color)
     };
     match plan.setup().render().color_mapping() {
         ColorMapping::ScreenColors => source,
+        // Ink is held back from a white page's brightness, which a dark page has none of.
+        ColorMapping::PrintSafeEngineeringPalette if workspace => source,
         ColorMapping::PrintSafeEngineeringPalette => print_safe(source),
         ColorMapping::GrayscaleWithDashMarkerRedundancy => {
             let luminance = ((u32::from(source.red) * 54
@@ -416,6 +476,7 @@ pub(super) fn resolve_color(plan: &HardcopyPlan, color: SemanticColor) -> Rgb8 {
                 / 256) as u8;
             Rgb8::new(luminance, luminance, luminance)
         }
+        ColorMapping::Monochrome if workspace => Rgb8::new(255, 255, 255),
         ColorMapping::Monochrome => Rgb8::new(0, 0, 0),
     }
 }
@@ -465,7 +526,7 @@ pub(super) fn print_safe(color: Rgb8) -> Rgb8 {
 pub(super) fn background_color(plan: &HardcopyPlan) -> Option<Rgb8> {
     match plan.setup().render().background() {
         BackgroundMode::White => Some(Rgb8::new(255, 255, 255)),
-        BackgroundMode::WorkspaceBackground => Some(Rgb8::new(17, 24, 28)),
+        BackgroundMode::WorkspaceBackground => Some(WORKSPACE_GROUND),
         BackgroundMode::Transparent => None,
     }
 }

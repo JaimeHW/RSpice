@@ -1492,7 +1492,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                     TextAnchor::End,
                     SceneFont::Monospace,
                     10 * crate::sources::AXIS_PIXEL_UM.unsigned_abs(),
-                    SemanticColor::Exact(Rgb8::new(106, 116, 125)),
+                    SemanticColor::Exact(plot_grid::CAPTION_INK),
                 ),
                 SemanticCaptionAnchor::Ordinate | SemanticCaptionAnchor::Row => (
                     TextAnchor::End,
@@ -1669,9 +1669,9 @@ fn outside_span(start: i64, end: i64, cut: Option<(i64, i64)>) -> impl Iterator<
     pieces.into_iter().filter(|(from, to)| from < to)
 }
 
-mod plot_grid;
-mod schematic_marks;
-pub(in crate::render) mod schematic_text;
+pub(super) mod plot_grid;
+pub(super) mod schematic_marks;
+pub(super) mod schematic_text;
 mod sheet_frame;
 mod symbol_document;
 mod title_block;

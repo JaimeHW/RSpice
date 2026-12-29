@@ -703,6 +703,68 @@ fn a_background_tint_prints_in_every_palette_and_format() {
     decoder.read_info().unwrap();
 }
 
+/// A page on the workspace's background takes the canvas's dark inks for its own, white where it
+/// has no colour, and leaves a colour the reader gave an object as it is.
+#[test]
+fn a_page_on_the_workspaces_background_is_inked_to_be_read_on_it() {
+    use super::compiler::schematic_marks::WIRE_INK;
+    let content = extent(100_000, 60_000);
+    let chosen = Rgb8::new(12, 200, 90);
+    let point = |x, y| ScenePoint::new(Length::from_micrometres(x), Length::from_micrometres(y));
+    let line = |at: u64, ink: Rgb8| ScenePrimitive::Line {
+        from: point(10_000, at),
+        to: point(60_000, at),
+        stroke: StrokeStyle::try_new(
+            SemanticColor::Exact(ink),
+            Length::from_micrometres(300),
+            StrokePattern::Solid,
+            None,
+        )
+        .unwrap(),
+    };
+    let scene = HardcopyScene::try_new(
+        content,
+        HardcopySceneMetadata::try_new("dark page", "RSpice").unwrap(),
+        vec![line(10_000, WIRE_INK), line(20_000, chosen)],
+        Vec::new(),
+    )
+    .unwrap();
+    let inks = |mapping: ColorMapping| -> Vec<String> {
+        let base = setup(OutputFormat::SvgVector, false);
+        let setup = HardcopySetup::try_new(
+            base.physical_page().clone(),
+            base.scale(),
+            RenderSetup::try_new(
+                RenderTarget::ExportArtifact,
+                OutputFormat::SvgVector,
+                mapping,
+                BackgroundMode::WorkspaceBackground,
+                FontPolicy::new(true, true),
+                true,
+            )
+            .unwrap(),
+            base.decorations().clone(),
+            base.print_mapping().clone(),
+        )
+        .unwrap();
+        let publication =
+            HardcopyRenderer::render(&plan_from_setup(setup, content), &scene).unwrap();
+        let svg = std::str::from_utf8(publication.single_part().unwrap().bytes()).unwrap();
+        assert!(svg.contains("#070c10"), "the canvas's own ground");
+        svg.split('<')
+            .filter(|element| element.starts_with("line "))
+            .filter_map(|element| element.split_once("stroke=\"")?.1.get(..7))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(inks(ColorMapping::ScreenColors), ["#4a6e6e", "#0cc85a"]);
+    assert_eq!(
+        inks(ColorMapping::PrintSafeEngineeringPalette),
+        ["#4a6e6e", "#0cc85a"]
+    );
+    assert_eq!(inks(ColorMapping::Monochrome), ["#ffffff", "#ffffff"]);
+}
+
 /// A printed symbol lays a shaded shape down before the rest of its body,
 /// so the tint lies under every line the symbol keeps before it, and fills
 /// it with a tint of the body's ink where a solid inside takes the ink.
