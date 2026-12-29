@@ -1,8 +1,8 @@
 //! The application's cloud feature.
 //!
-//! The RSpice Cloud account (sign-in and the stored session), web publication, and the live session with its presence, together with the
-//! feature's commands, its state slot and its registration. It works on the
-//! shared model in `rspice-app-state`, uses the platform services of
+//! The RSpice Cloud account (sign-in and the stored session), web publication,
+//! and the live session with its presence, together with the feature's
+//! commands, its state slot and its registration. It works on the shared model in `rspice-app-state`, uses the platform services of
 //! `rspice-app-services` and the run tier of `rspice-app-runs`, and registers
 //! with the workbench framework of `rspice-app-workbench`. It is the only
 //! application crate that names the network stack (the HTTP and WebSocket

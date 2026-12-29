@@ -40,7 +40,7 @@ rspice-schematic-editor.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["sync", "macros", "time", "rt-multi-thread"] }
-# Live-session relay socket (ADR 0082). rustls + webpki roots keep the
+# Live-session relay socket. rustls + webpki roots keep the
 # banned native-tls/openssl stacks out and share reqwest's TLS provider;
 # futures-util supplies the Stream/Sink adapters the socket pump drives.
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }

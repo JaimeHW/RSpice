@@ -254,7 +254,7 @@ async fn pump(
 }
 
 /// Read the relay's close into the executor's vocabulary. Deliberate session
-/// endings arrive as normal closures with a fixed reason phrase (ADR 0082);
+/// endings arrive as normal closures with a fixed reason phrase;
 /// policy-class codes mean this client broke the frame contract.
 fn closure_from_close(frame: Option<&CloseFrame>) -> LiveRelayClosure {
     let Some(frame) = frame else {

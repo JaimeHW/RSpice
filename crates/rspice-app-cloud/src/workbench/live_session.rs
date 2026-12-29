@@ -189,9 +189,9 @@ struct PendingRunRequest {
 }
 
 /// What the cloud feature runs, held by the application beside its state:
-/// the account session boundary (sign-in and entitlements) and
-/// the live-session engine that drains it each frame (document sync, write
-/// leases and presence over the relay port the account hands out).
+/// the account session boundary (sign-in and entitlements) and the live-session
+/// engine that drains it each frame (document sync, write leases and presence
+/// over the relay port the account hands out).
 pub struct CloudHandles {
     pub account: CloudAccountService,
     pub live_session: LiveSessionEngine,

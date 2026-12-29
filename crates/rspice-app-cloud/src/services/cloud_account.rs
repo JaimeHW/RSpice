@@ -2,10 +2,10 @@
 //!
 //! This service owns everything the typed cloud client deliberately does not:
 //! the OIDC authorization-code + PKCE sign-in, token refresh, protected
-//! at-rest storage of the refresh token, and the startup/bootstrap sequence from `docs/client-integration.md` in
-//! RSpice-Cloud. All network work runs on one background executor thread; the
-//! UI reads an owned [`CloudSessionSnapshot`] and never sees a token, a cloud
-//! crate type, or a partially validated response.
+//! at-rest storage of the refresh token, and reading the account at the start.
+//! All network work runs on one background executor thread; the UI reads an
+//! owned [`CloudSessionSnapshot`] and never sees a token, a cloud crate type,
+//! or a partially validated response.
 //!
 //! Availability is explicit and fails closed:
 //! - a build without release-pinned cloud endpoints reports

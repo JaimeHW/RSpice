@@ -60,7 +60,7 @@ enum LiveDialogAction {
 }
 
 /// Open `dialog` against the session state `account` holds. No-op unless
-/// this build reaches the cloud and the seat carries the entitlement.
+/// this build reaches the cloud and the account's plan includes it.
 pub(crate) fn open_live_session_dialog(
     dialog: &mut LiveSessionDialogState,
     account: &mut CloudAccountService,
@@ -401,7 +401,7 @@ fn render_start(
     );
 
     ui.add_space(tokens::SP_4);
-    license_banner(ui);
+    plan_banner(ui);
 }
 
 /// The host's live controls: code, roster, and policy.
@@ -498,7 +498,7 @@ fn render_hosting(
     });
 
     ui.add_space(tokens::SP_4);
-    license_banner(ui);
+    plan_banner(ui);
 }
 
 /// The guest's session view: mirror adoption, facts, roster, run status.
@@ -611,7 +611,7 @@ fn render_participating(
     }
 
     ui.add_space(tokens::SP_4);
-    license_banner(ui);
+    plan_banner(ui);
 }
 
 /// One host-side roster row: identity, admission, capability controls.
@@ -752,13 +752,13 @@ fn render_policy_fields(ui: &mut egui::Ui, draft: &mut LiveSessionPolicySummary,
         });
 }
 
-fn license_banner(ui: &mut egui::Ui) {
+fn plan_banner(ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     note(
         ui,
-        "Every participant signs in with a named-user seat licensed for live \
-         collaboration — host and guests alike. The join code never admits a free \
-         account; free users read published pages instead.",
+        "Everyone in a live session, the host included, needs an account whose \
+         plan includes live collaboration. A join code does not let in a free \
+         account. Free users can read published pages instead.",
         t.color.text_faint,
     );
 }

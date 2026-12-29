@@ -232,7 +232,7 @@ impl CommandSet for CloudCommand {
     }
 
     /// Publishing needs the desktop application and a plan that includes it;
-    /// a live session needs a seat licensed for live collaboration, from the
+    /// a live session needs a plan that includes live collaboration, from the
     /// desktop or the browser. The account window opens from anywhere.
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let account = &reads.own.account;
@@ -275,7 +275,7 @@ impl CommandSet for CloudCommand {
                     if account.snapshot().signed_in() =>
                 {
                     CommandAvailability::Disabled(
-                        "the signed-in seat is not licensed for live collaboration",
+                        "the signed-in plan does not include live collaboration",
                     )
                 }
                 CloudAccountAvailability::Native | CloudAccountAvailability::Browser => {
