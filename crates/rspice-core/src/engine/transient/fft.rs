@@ -192,6 +192,7 @@ pub struct TransientFftStream {
 
 /// One card of a [`TransientFftStream`].
 struct FftCard {
+    analysis: FftAnalysis,
     status: TransientFftStatus,
     /// The operand's column name and physical type, once a span has given them.
     output: Option<(String, &'static str)>,
@@ -232,6 +233,7 @@ impl Engine {
         {
             return Ok(None);
         }
+        preflight(&engine, netlist, transient_stop, &crate::NoAbort)?;
         let prefix = history::matching(prefix, netlist, transient_stop, history.0)?;
         let history = if prefix.is_some() {
             (0.0, history.1)
@@ -244,11 +246,11 @@ impl Engine {
             .try_reserve_exact(netlist.fft_analyses.len())
             .map_err(|_| allocation_error("result list"))?;
         for (index, analysis) in netlist.fft_analyses.iter().enumerate() {
-            validate_request(index, analysis, transient_stop)?;
             let status = record_status(analysis, transient_stop, history);
             let mut record = UniformRecord::new(index, analysis, mode, transient_stop, &status)?;
             record.seed(prefix.map(|p| p.samples[index].as_slice()));
             cards.push(FftCard {
+                analysis: analysis.clone(),
                 status,
                 output: None,
                 record,
@@ -267,6 +269,24 @@ impl Engine {
 }
 
 impl TransientFftStream {
+    // The record, its budget and the transform must describe the same
+    // cards. A shorter list otherwise silently drops finished records.
+    fn check_requests(&self, netlist: &Netlist) -> Result<(), SimulationError> {
+        if netlist
+            .fft_analyses
+            .iter()
+            .ne(self.cards.iter().map(|card| &card.analysis))
+            || self.mode != netlist.options.fft_mode.unwrap_or_default()
+            || self.accurate_sampling != uses_accurate_sampling(netlist)
+            || self.emit_metrics != netlist.options.fft_output_metrics.unwrap_or(false)
+        {
+            return Err(SimulationError::Circuit(
+                ".FFT requests changed while streaming the transient record".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Sample the rows `span` holds, which follow the ones given before, onto each card's record.
     pub fn rows(
         &mut self,
@@ -274,6 +294,7 @@ impl TransientFftStream {
         span: &TransientResult,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
+        self.check_requests(netlist)?;
         for &time in &span.time {
             if !time.is_finite() || self.last_time.is_some_and(|last| time <= last) {
                 return Err(SimulationError::Circuit(
@@ -325,6 +346,7 @@ impl TransientFftStream {
         netlist: &Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<TransientFftResult>, SimulationError> {
+        self.check_requests(netlist)?;
         if self.last_time.is_none() {
             return Err(SimulationError::Circuit(
                 ".FFT requires at least one retained transient sample".to_string(),

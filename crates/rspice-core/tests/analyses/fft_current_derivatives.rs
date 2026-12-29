@@ -59,6 +59,35 @@ fn fft_window_derivatives_combine_with_samples_charge_and_affine_weights() {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn fft_stream_checks_the_same_budget_and_cards_through_finalization() {
+    let mut rows = fixture(0., 1., 0.5, 1, 1.);
+    rows.current_impulses = None;
+    let deck = deck("rect", 3, 1, 0., 1.);
+    let open = |engine: &Engine| engine.transient_fft_stream(&deck, &rows, 1., (0., 1.));
+    let mut limits = ResourceLimits::default();
+    limits.max_result_values = 2;
+    assert!(matches!(
+        open(&engine(limits)),
+        Err(SimulationError::ResourceLimit(_))
+    ));
+
+    let engine = Engine::default();
+    for change in 0..3 {
+        let mut changed = deck.clone();
+        match change {
+            0 => changed.fft_analyses.clear(),
+            1 => changed.fft_analyses[0].points *= 2,
+            _ => changed.options.fft_output_metrics = Some(true),
+        }
+        let mut pass = open(&engine).unwrap().unwrap();
+        assert!(pass.rows(&changed, &rows, &NoAbort).is_err());
+        pass.rows(&deck, &rows, &NoAbort).unwrap();
+        assert!(pass.finish(&changed, &NoAbort).is_err());
+    }
+}
+
 fn fixture(
     start: f64,
     duration: f64,
