@@ -438,6 +438,26 @@ r1 out 0 1k
 .end
 ";
 
+#[test]
+fn a_spot_noise_spectrum_has_no_integrated_raw_plot() {
+    let dir = test_dir("noise_spot");
+    let deck = NOISE_DECK.replace("dec 1 10 1k", "lin 1 1k 1k");
+    for format in ["raw", "ascii"] {
+        let raw = simulate(&dir, &deck, format, &format!("spot.{format}.raw"));
+        let file = rspice_core::io::ltspice_raw::parse_raw_plots_bytes_with_limits(
+            &std::fs::read(raw).unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(file.plots.len(), 1);
+        assert_eq!(
+            file.plots[0].header.plotname,
+            "Noise Spectral Density Curves"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// ngspice writes a noise spectrum followed by a one-point "Integrated Noise"
 /// plot of its band totals. Without `--section` a conversion reads the
 /// spectrum; the totals are their own section.

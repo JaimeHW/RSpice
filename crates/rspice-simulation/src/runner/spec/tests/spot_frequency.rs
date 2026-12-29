@@ -50,12 +50,15 @@ fn single_frequency_noise_stb_and_disto_execute_and_publish_one_point() {
             frequencies,
             output_noise,
             input_noise,
+            summary: Some(summary),
             ..
         } = noise
         else {
             panic!("expected noise result");
         };
         assert_eq!(frequencies, [1000.0]);
+        assert!(summary.rows.is_empty());
+        assert_eq!((summary.total_rms, summary.input_rms), (None, None));
         let expected = 4.0 * rspice_core::constants::K_BOLTZMANN * 300.0 * 500.0;
         assert!((output_noise[0] / expected - 1.0).abs() < 1e-9);
         assert!((input_noise.unwrap()[0] / (expected * 4.0) - 1.0).abs() < 1e-9);

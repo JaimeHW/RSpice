@@ -319,7 +319,9 @@ impl EngineBridge {
             &noise_results,
             abort,
         )?;
-        Self::noise_result(config, &noise_results, measurements, true, abort)
+        let integrate =
+            rspice_core::analysis::IntegratedNoise::from_slice(&noise_results).spans_band();
+        Self::noise_result(config, &noise_results, measurements, integrate, abort)
     }
 
     fn noise_result(

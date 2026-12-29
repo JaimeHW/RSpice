@@ -1524,7 +1524,8 @@ pub(super) fn run_noise(
         && ctx.netlist.saves.is_empty()
         && ctx.netlist.measurements.is_empty()
         && ctx.netlist.control_script.is_none();
-    let needs_band = ctx.output.is_some() && raw_format(ctx.format).is_some();
+    let needs_band =
+        frequencies.len() > 1 && ctx.output.is_some() && raw_format(ctx.format).is_some();
     let (results, operating_point, band) = if totals_only && !needs_band {
         let points = ctx
             .engine
@@ -1701,6 +1702,7 @@ fn finish_noise_projected(
     }
 
     let band = rspice_core::analysis::IntegratedNoise::from_slice(results);
+    let integrate = integrate && (coordinates.is_some() || band.spans_band());
     let measurements = match coordinates {
         Some(table) => rspice_core::analysis::evaluate_noise_table_measurements_with_abort(
             ctx.netlist,
@@ -1769,7 +1771,7 @@ fn finish_noise_projected(
 
         if integrate {
             print_noise_contribution_summary(&band, ctx.verbose)?;
-        } else {
+        } else if coordinates.is_some() {
             crate::console::line(format_args!(
                 "  Total-noise integration unavailable: DATA requires at least two strictly increasing frequencies with every other coordinate constant"
             ))?;

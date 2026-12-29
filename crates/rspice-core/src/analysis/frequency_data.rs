@@ -82,11 +82,7 @@ impl FrequencyDataResult<NoiseResult> {
     /// A band integral needs a rising frequency axis at one operating
     /// condition. A DATA table may instead describe unrelated rows.
     pub fn supports_band_integration(&self) -> bool {
-        self.points.len() >= 2
-            && self
-                .points
-                .windows(2)
-                .all(|pair| pair[1].frequency > pair[0].frequency)
+        super::IntegratedNoise::from_slice(&self.points).spans_band()
             && self.columns.iter().all(|column| {
                 column.target == FrequencyDataTarget::Frequency
                     || column.values.windows(2).all(|pair| pair[0] == pair[1])

@@ -2148,6 +2148,17 @@ impl IntegratedNoise {
 }
 
 impl<R: std::ops::Deref<Target = [NoiseResult]>> IntegratedNoise<R> {
+    /// Integration needs a strictly increasing frequency axis with at
+    /// least two samples. A spot measurement has no bandwidth.
+    pub fn spans_band(&self) -> bool {
+        self.results.len() >= 2
+            && self.results[0].frequency >= 0.
+            && self
+                .results
+                .windows(2)
+                .all(|pair| pair[1].frequency.is_finite() && pair[1].frequency > pair[0].frequency)
+    }
+
     /// Calculate total integrated output noise over the frequency band (V RMS)
     ///
     /// Each source's output density is integrated over every step on its own

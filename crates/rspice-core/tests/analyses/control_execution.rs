@@ -1732,6 +1732,17 @@ fn a_pre_command_does_not_reach_the_circuits_options() {
     assert_eq!(presented.len(), 1);
 }
 
+#[test]
+fn spot_noise_keeps_the_spectrum_current_and_leaves_the_next_plot_number_free() {
+    let (presented, error) = run_until_error(
+        "spot noise\nV1 in 0 dc 0 ac 1\nR1 in out 1k\nR2 out 0 1k\n.control\n\
+         noise v(out) v1 lin 1 1k 1k\necho $curplot\n\
+         noise v(out) v1 dec 2 1k 10k\necho $curplot\n.endc\n.end\n",
+    );
+    assert_eq!(error, None);
+    assert_eq!(texts(&presented), ["noise1", "noise3"]);
+}
+
 /// ngspice's noise makes the spectrum plot and the integrated-noise plot
 /// (`noise2`), which becomes current (spicelib/analysis/noisean.c:285);
 /// each source's density is integrated as a power law between frequencies
