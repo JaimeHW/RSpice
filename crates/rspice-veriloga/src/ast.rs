@@ -456,6 +456,10 @@ pub struct DefaultDisciplineDirective {
     pub span: Span,
 }
 
+/// Per-instance packed dimensions for type queries after signal flattening.
+/// Declarations sharing the same ranges share the resolved axes as well.
+pub(crate) type PackedQueryAxes = std::collections::HashMap<SmolStr, std::sync::Arc<[(i64, i64)]>>;
+
 /// Module definition
 #[derive(Debug, Clone)]
 pub struct Module {
@@ -566,6 +570,7 @@ pub struct Module {
     /// Inner packed ranges of module-scope multidimensional digital
     /// declarations. The outer range remains on the net or reg.
     pub(crate) packed_rows: std::collections::HashMap<SmolStr, Vec<VectorRange>>,
+    pub(crate) packed_query_axes: Option<std::sync::Arc<PackedQueryAxes>>,
     /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
     /// Named assignment patterns must be resolved against a destination
@@ -835,6 +840,7 @@ impl Module {
             escaped_cell_names: Default::default(),
             empty_ports: Vec::new(),
             packed_rows: Default::default(),
+            packed_query_axes: None,
             queries_bits: false,
             named_patterns: false,
             noise_resources: None,

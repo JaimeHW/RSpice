@@ -360,6 +360,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     {
         return expand_instance_arrays(module);
     }
+    let parameter_shapes = packed::prepare_parameters(module)?;
     let hierarchy = hierarchy::Bindings::new(module);
     let constructs = std::mem::take(&mut module.generates);
     let genvars: Vec<SmolStr> = module
@@ -374,7 +375,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
         records: None,
         calls: None,
         package_name: None,
-        packed: Default::default(),
+        packed: parameter_shapes,
         packed_error: Default::default(),
         genvar_names: genvars
             .iter()
@@ -396,6 +397,11 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     for construct in &constructs {
         unroller.construct(construct, "", &mut expanded)?;
     }
+    if let Some(error) = unroller.packed_error.take() {
+        return Err(error);
+    }
+    // Generated bodies have already had parameter reads rewritten.
+    unroller.packed.clear();
     absorb(module, expanded);
     expand_instance_arrays(module)?;
     if !unroller.hierarchy.authored.is_empty() {

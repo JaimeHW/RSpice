@@ -1495,11 +1495,11 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::Semicolon)?;
             }
             TokenKind::Parameter => {
-                let params = self.parse_parameter(&attributes)?;
+                let params = self.parse_parameter_items(&attributes, false, Some(module))?;
                 module.parameters.extend(params);
             }
             TokenKind::Localparam => {
-                let params = self.parse_parameter(&attributes)?;
+                let params = self.parse_parameter_items(&attributes, false, Some(module))?;
                 module.localparams.extend(params);
             }
             TokenKind::Aliasparam => {
@@ -2800,7 +2800,7 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            let declarations = self.parse_parameter_items(&attributes, true)?;
+            let declarations = self.parse_parameter_items(&attributes, true, Some(module))?;
             if let Some(declaration) = declarations
                 .iter()
                 .find(|declaration| declaration.default.is_none())
@@ -2833,7 +2833,7 @@ impl<'a> Parser<'a> {
         &mut self,
         attributes: &[Attribute],
     ) -> Result<Vec<ParameterDecl>, ParseError> {
-        self.parse_parameter_items(attributes, false)
+        self.parse_parameter_items(attributes, false, None)
     }
 
     /// One `parameter` or `localparam` declaration. In a parameter port list
@@ -2843,6 +2843,7 @@ impl<'a> Parser<'a> {
         &mut self,
         attributes: &[Attribute],
         in_port_list: bool,
+        module: Option<&mut Module>,
     ) -> Result<Vec<ParameterDecl>, ParseError> {
         let start = self.current_span();
         if !in_port_list
@@ -2928,6 +2929,10 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        let vector_type = !type_is_explicit
+            && time_range.is_none()
+            && sv_type.is_none()
+            && sv_integral.map_or(packed.is_none(), |ty| ty.atom_width().is_none());
         let packed_range = if let Some((_, range)) = packed {
             Some(range)
         } else if type_is_explicit || time_range.is_some() {
@@ -2937,6 +2942,12 @@ impl<'a> Parser<'a> {
         };
 
         // Pull desc/units out of any preceding attribute instance
+        let inner =
+            if sv && vector_type && packed_range.is_some() && self.check(TokenKind::LBracket) {
+                self.parse_inner_packed_range(module.as_deref())?
+            } else {
+                Vec::new()
+            };
         let (description, units) = Self::extract_param_attributes(attributes);
 
         let mut decls = Vec::new();
@@ -3061,6 +3072,23 @@ impl<'a> Parser<'a> {
 
         if !in_port_list {
             self.expect(TokenKind::Semicolon)?;
+        }
+        if !inner.is_empty()
+            && let Some(module) = module
+        {
+            for parameter in &decls {
+                if !parameter.dimensions.is_empty() {
+                    return Err(ParseError::new(
+                        ParseErrorKind::SvRefused(
+                            "an unpacked parameter array with multiple packed dimensions".into(),
+                        ),
+                        parameter.span,
+                    ));
+                }
+                module
+                    .packed_rows
+                    .insert(parameter.name.clone(), inner.clone());
+            }
         }
         Ok(decls)
     }
@@ -6919,7 +6947,18 @@ pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error:
         return Ok(());
     };
     let mut expanded = template.module.clone();
-    expanded.parameters = module.parameters.clone();
+    if generate::packed::has_parameters(&expanded) {
+        // Only explicit overrides survive a new specialization. Reuse the
+        // authored dimensions and defaults, never the previous flat width.
+        for (decl, actual) in expanded.parameters.iter_mut().zip(&module.parameters) {
+            if actual.is_given {
+                decl.default = actual.default.clone();
+                decl.is_given = true;
+            }
+        }
+    } else {
+        expanded.parameters = module.parameters.clone();
+    }
     expanded.type_template = module.type_template.clone();
     expanded.reference_sources = module.reference_sources.clone();
     expanded.reference_context = module.reference_context.clone();

@@ -5,7 +5,7 @@ use super::expressions::{Shape, Shapes};
 use super::*;
 use crate::ast::{BITS_TYPE, DigitalExpr, RangeSelection, SystemFunction};
 use crate::numeric_literal::NumericLiteralValue::Integer;
-use crate::semantic::bits::Object;
+use crate::semantic::bits::{Object, PackedRanges};
 
 mod dimensions;
 pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
@@ -24,7 +24,11 @@ fn extent(left: i64, right: i64) -> Option<u32> {
 
 impl Object {
     pub(super) fn bounds(&self) -> impl Iterator<Item = &Expression> {
-        self.packed
+        let ranges: &[crate::ast::VectorRange] = match &self.packed {
+            PackedRanges::Declared(ranges) => ranges,
+            PackedRanges::Resolved(_) => &[],
+        };
+        ranges
             .iter()
             .flat_map(|range| [&range.msb, &range.lsb])
             .chain(self.unpacked.iter().flat_map(|d| [&d.start, &d.end]))
@@ -40,16 +44,24 @@ impl Object {
             _ => None,
         };
         let mut width = self.width;
-        let mut packed = Vec::with_capacity(self.packed.len());
+        let count = match &self.packed {
+            PackedRanges::Declared(ranges) => ranges.len(),
+            PackedRanges::Resolved(axes) => axes.len(),
+        };
+        let mut packed = Vec::with_capacity(count);
         if width > 1 && !self.real {
             packed.push(VectorBounds {
                 msb: i64::from(width) - 1,
                 lsb: 0,
             });
         }
-        for range in &self.packed {
-            let msb = bound(&range.msb)?;
-            let lsb = bound(&range.lsb)?;
+        for index in 0..count {
+            let (msb, lsb) = match &self.packed {
+                PackedRanges::Declared(ranges) => {
+                    (bound(&ranges[index].msb)?, bound(&ranges[index].lsb)?)
+                }
+                PackedRanges::Resolved(axes) => axes[index],
+            };
             width = width.checked_mul(extent(msb, lsb)?)?;
             packed.push(VectorBounds { msb, lsb });
             if width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {

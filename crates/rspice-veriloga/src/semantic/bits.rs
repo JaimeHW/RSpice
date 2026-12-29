@@ -13,9 +13,15 @@ pub(crate) struct Object {
     pub width: u32,
     pub signed: bool,
     pub real: bool,
-    pub packed: Vec<VectorRange>,
+    pub packed: PackedRanges,
     pub unpacked: Vec<ArrayDimension>,
     pub span: crate::source::Span,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PackedRanges {
+    Declared(Vec<VectorRange>),
+    Resolved(Arc<[(i64, i64)]>),
 }
 
 impl ObjectTypes {
@@ -37,7 +43,9 @@ impl ObjectTypes {
                         width: 1,
                         signed: data.signedness.is_signed(),
                         real: false,
-                        packed: data.range.iter().chain(&data.inner).cloned().collect(),
+                        packed: PackedRanges::Declared(
+                            data.range.iter().chain(&data.inner).cloned().collect(),
+                        ),
                         unpacked: data.unpacked.clone(),
                         span: module.span,
                     },
@@ -58,7 +66,7 @@ impl ObjectTypes {
             .generate_template
             .as_ref()
             .map_or(module, |t| &t.module);
-        if !original.packed_rows.is_empty() {
+        if module.packed_query_axes.is_none() && !original.packed_rows.is_empty() {
             let nets = original.digital_nets.iter().map(|d| (&d.items, &d.range));
             let vars = original
                 .digital_variables
@@ -92,12 +100,20 @@ impl ObjectTypes {
                        signed,
                        real,
                        span| {
-            let packed = match rows.get(name) {
-                Some((outer, inner)) => std::iter::once(*outer)
-                    .chain(inner.iter())
-                    .cloned()
-                    .collect(),
-                None => range.into_iter().cloned().collect(),
+            let packed = if let Some(axes) = module
+                .packed_query_axes
+                .as_ref()
+                .and_then(|rows| rows.get(name))
+            {
+                PackedRanges::Resolved(Arc::clone(axes))
+            } else {
+                PackedRanges::Declared(match rows.get(name) {
+                    Some((outer, inner)) => std::iter::once(*outer)
+                        .chain(inner.iter())
+                        .cloned()
+                        .collect(),
+                    None => range.into_iter().cloned().collect(),
+                })
             };
             types.insert(
                 name.clone(),

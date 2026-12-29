@@ -17,6 +17,7 @@ pub(crate) struct Shape {
     axes: std::sync::Arc<[Axis]>,
     unpacked: usize,
     two_state: bool,
+    parameter: bool,
     signed_element: Option<usize>,
 }
 
@@ -50,6 +51,7 @@ impl Shape {
                 axes: axes.into(),
                 unpacked: 0,
                 two_state,
+                parameter: false,
                 signed_element,
             },
             width,
@@ -71,6 +73,7 @@ impl Shape {
             .into(),
             unpacked: 0,
             two_state: false,
+            parameter: false,
             signed_element: None,
         }
     }
@@ -117,15 +120,15 @@ fn bound(
     }
 }
 
-pub(super) fn flatten(
-    module: &mut Module,
+fn flatten_range(
+    outer: &mut VectorRange,
+    inner: &[VectorRange],
     constants: &DigitalConstants,
-) -> Result<HashMap<SmolStr, Shape>, ParseError> {
-    let packed = std::mem::take(&mut module.packed_rows);
-    let mut shapes = HashMap::new();
+    time: crate::time_scale::ModuleTimeScale,
+) -> Result<std::sync::Arc<[Axis]>, ParseError> {
     let bounds = |range: &VectorRange| -> Result<_, ParseError> {
-        let msb = bound(&range.msb, constants, module.time_scale)?;
-        let lsb = bound(&range.lsb, constants, module.time_scale)?;
+        let msb = bound(&range.msb, constants, time)?;
+        let lsb = bound(&range.lsb, constants, time)?;
         if msb.abs_diff(lsb) >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
             return Err(error(
                 range.span,
@@ -134,6 +137,104 @@ pub(super) fn flatten(
         }
         Ok(VectorBounds { msb, lsb })
     };
+    let mut axes = Vec::with_capacity(inner.len() + 1);
+    let mut width = 1u32;
+    for dim in inner.iter().rev().chain(std::iter::once(&*outer)) {
+        let range = bounds(dim)?;
+        axes.push(Axis {
+            range,
+            stride: width,
+        });
+        width = width
+            .checked_mul(range.width())
+            .filter(|&w| w <= MAX_DIGITAL_VECTOR_WIDTH)
+            .ok_or_else(|| error(dim.span, "packed dimensions exceed the vector width limit"))?;
+    }
+    axes.reverse();
+    outer.msb = integer(i64::from(width) - 1, outer.span);
+    outer.lsb = integer(0, outer.span);
+    Ok(axes.into())
+}
+
+pub(in crate::parser) fn has_parameters(module: &Module) -> bool {
+    !module.packed_rows.is_empty()
+        && module
+            .parameters
+            .iter()
+            .chain(&module.localparams)
+            .any(|p| module.packed_rows.contains_key(&p.name))
+}
+
+/// A generate condition, a later parameter or a signal bound can select
+/// a row of a packed parameter. Normalize these before the first use,
+/// with the current instance's overrides. Signal ranges wait until after
+/// generation, as they can depend on generated names.
+pub(super) fn prepare_parameters(
+    module: &mut Module,
+) -> Result<HashMap<SmolStr, Shape>, ParseError> {
+    if !has_parameters(module) {
+        return Ok(HashMap::new());
+    }
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.time_scale = module.time_scale;
+    resolver.constants = super::module_constants(module);
+    for (slot, parameter) in module
+        .parameters
+        .iter_mut()
+        .chain(&mut module.localparams)
+        .enumerate()
+    {
+        // Fold bounds against the processed prefix. Leave default expressions
+        // in the source tree untouched until the single rewrite below.
+        if !resolver.packed.is_empty() {
+            let mut definition = resolver.constants.definitions[slot].clone();
+            resolver.substitute_range(&mut definition.packed_range);
+            if let Some(value) = &mut definition.default {
+                resolver.substitute(value);
+            }
+            resolver.constants.definitions[slot] = definition;
+        }
+        let Some(mut inner) = module.packed_rows.remove(&parameter.name) else {
+            continue;
+        };
+        let Some(outer) = &mut parameter.packed_range else {
+            return Err(error(inner[0].span, "missing outer packed range"));
+        };
+        for range in std::iter::once(&mut *outer).chain(&mut inner) {
+            resolver.substitute(&mut range.msb);
+            resolver.substitute(&mut range.lsb);
+        }
+        let axes = flatten_range(outer, &inner, &resolver.constants, module.time_scale)?;
+        resolver.constants.definitions[slot].packed_range = Some(outer.clone());
+        resolver.packed.insert(
+            parameter.name.clone(),
+            Shape {
+                axes,
+                unpacked: 0,
+                two_state: parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
+                parameter: true,
+                signed_element: None,
+            },
+        );
+    }
+    for range in module.packed_rows.values_mut().flatten() {
+        resolver.substitute(&mut range.msb);
+        resolver.substitute(&mut range.lsb);
+    }
+    resolver.rewrite_items(module);
+    if let Some(error) = resolver.packed_error.into_inner() {
+        return Err(error);
+    }
+    Ok(resolver.packed)
+}
+
+pub(super) fn flatten(
+    module: &mut Module,
+    constants: &DigitalConstants,
+) -> Result<HashMap<SmolStr, Shape>, ParseError> {
+    let packed = std::mem::take(&mut module.packed_rows);
+    let mut shapes = HashMap::new();
     let nets = module
         .digital_nets
         .iter_mut()
@@ -149,25 +250,21 @@ pub(super) fn flatten(
         let Some(outer) = range else {
             return Err(error(inner[0].span, "missing outer packed range"));
         };
-        let mut axes = Vec::with_capacity(inner.len() + 1);
-        let mut width = 1u32;
-        for dim in inner.iter().rev().chain(std::iter::once(&*outer)) {
-            let range = bounds(dim)?;
-            axes.push(Axis {
-                range,
-                stride: width,
-            });
-            width = width
-                .checked_mul(range.width())
-                .filter(|&w| w <= MAX_DIGITAL_VECTOR_WIDTH)
-                .ok_or_else(|| {
-                    error(dim.span, "packed dimensions exceed the vector width limit")
-                })?;
+        let axes = flatten_range(outer, inner, constants, module.time_scale)?;
+        if module.queries_bits {
+            let table = std::sync::Arc::make_mut(
+                module
+                    .packed_query_axes
+                    .get_or_insert_with(Default::default),
+            );
+            let bounds: std::sync::Arc<[(i64, i64)]> = axes
+                .iter()
+                .map(|axis| (axis.range.msb, axis.range.lsb))
+                .collect();
+            for item in items {
+                table.insert(item.name.clone(), bounds.clone());
+            }
         }
-        axes.reverse();
-        let axes: std::sync::Arc<[Axis]> = axes.into();
-        outer.msb = integer(i64::from(width) - 1, outer.span);
-        outer.lsb = integer(0, outer.span);
         for item in items {
             shapes.insert(
                 item.name.clone(),
@@ -175,6 +272,7 @@ pub(super) fn flatten(
                     axes: axes.clone(),
                     unpacked: item.dimensions.len(),
                     two_state,
+                    parameter: false,
                     signed_element: None,
                 },
             );
@@ -251,8 +349,12 @@ impl Unroller<'_> {
         let (name, depth, slice) = match &*operand {
             Expression::Identifier(id)
                 if self
-                    .aggregates
-                    .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
+                    .packed
+                    .get(&id.name)
+                    .is_some_and(|shape| shape.parameter)
+                    || self
+                        .aggregates
+                        .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
             {
                 (&id.name, 0, None)
             }
@@ -276,6 +378,13 @@ impl Unroller<'_> {
         let Some(shape) = self.packed.get(name) else {
             return;
         };
+        // Query operands have not been renamed yet. A declaration in a
+        // generated scope takes precedence over a module parameter.
+        if shape.parameter
+            && (self.scoped_names.contains_key(name) || self.bindings.contains_key(name))
+        {
+            return;
+        }
         let Some(consumed) = depth.checked_sub(shape.unpacked) else {
             return;
         };

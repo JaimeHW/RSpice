@@ -362,7 +362,8 @@ impl Unroller<'_> {
         // A task or function body names other scopes as a process body does
         // (IEEE 1364-2005 section 12.5); it is declared only at module level,
         // so it is rewritten in place.
-        if self.calls.is_some() {
+        if self.calls.is_some() || !self.packed.is_empty() {
+            // These expressions can use rows of packed parameters too.
             replace!(net_delays, gate_arrays);
             for (original, bound) in module.defparams.iter_mut().zip(rewritten.defparams) {
                 original.indices = bound.indices;
