@@ -22,6 +22,54 @@ fn host(source: &str) -> DigitalHost {
 }
 
 #[test]
+fn sparse_edges_inspect_only_listeners_on_the_changed_net() {
+    // Keep debug elaboration short. Release tests also exercise large banks.
+    let sizes: &[usize] = if cfg!(debug_assertions) {
+        &[10, 100]
+    } else {
+        &[10, 100, 1_000, 10_000]
+    };
+    for &count in sizes {
+        let mut h = host(&format!(
+            "module tb;
+               bit clk, shared, rose, fell;
+               bit [5:0] hits;
+               always_ff @(posedge clk) hits <= hits + 1;
+               always_ff @(posedge shared) rose <= 1;
+               always_ff @(negedge shared) fell <= 1;
+               for (genvar i=3; i<{count}; i++) begin : idle
+                   bit pin, q;
+                   always_ff @(posedge pin) q <= ~q;
+               end
+               initial begin
+                   #1;
+                   repeat (64) #1 clk = ~clk;
+                   #1 shared = 1;
+                   #1 shared = 0;
+               end
+             endmodule"
+        ));
+        h.start().unwrap();
+        assert_eq!(h.waiters.iter().map(Vec::len).sum::<usize>(), count);
+        let before = h.single_wakes.unwrap().inspected;
+        h.advance_to(1).unwrap();
+        assert_eq!(h.single_wakes.unwrap().inspected, before);
+        h.advance_to(65).unwrap();
+        assert_eq!(h.single_wakes.unwrap().inspected - before, 64);
+        assert_eq!(
+            h.read(h.signal("hits").unwrap()).unwrap().to_u64(),
+            Some(32)
+        );
+        // Two listeners on the same net take the batch path for both polarities.
+        h.advance_to(67).unwrap();
+        assert_eq!(h.single_wakes.unwrap().inspected - before, 68);
+        for name in ["rose", "fell"] {
+            assert_eq!(h.read(h.signal(name).unwrap()).unwrap().to_u64(), Some(1));
+        }
+    }
+}
+
+#[test]
 fn single_change_dispatch_keeps_forces_waves_and_event_limits() {
     let mut fast = host(
         "module rx(input wire pin);

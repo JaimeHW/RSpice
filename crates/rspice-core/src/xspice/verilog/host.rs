@@ -524,6 +524,8 @@ struct ProcessSlot {
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
 struct SingleWakes {
+    /// Sensitivity candidates inspected by either dispatch path, even on a missed edge.
+    inspected: u64,
     dispatched: u64,
     #[cfg(digital_kernels)]
     copies: u64,
@@ -2856,6 +2858,10 @@ impl DigitalHost {
         };
         #[cfg(test)]
         self.trace_transition(tick, change);
+        #[cfg(test)]
+        if waiter.is_some() {
+            self.single_wakes.as_mut().unwrap().inspected += 1;
+        }
         let ready = waiter.filter(|&index| {
             change.sequence > self.slots[index].wait_after_sequence
                 && self.wait_satisfied(index, change)
@@ -2978,6 +2984,10 @@ impl DigitalHost {
                         offset
                     };
                     let index = self.waiters[net][position];
+                    #[cfg(test)]
+                    if let Some(stats) = &mut self.single_wakes {
+                        stats.inspected += 1;
+                    }
                     if transition.sequence <= self.slots[index].wait_after_sequence
                         || !self.wait_satisfied(index, transition)
                         || !self.slots[index].remaining_events.consume()
