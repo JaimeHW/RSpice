@@ -733,7 +733,11 @@ fn run_strip(
                         action = Some(RunStripAction::OpenInResults(projection.run_id));
                     }
                     let deck = messages.text(MessageId::NetlistRunStripOpenDeck);
-                    if band_button(ui, &deck, None).clicked() {
+                    let hint = messages.format(
+                        MessageId::NetlistRunStripOpenDeckTooltip,
+                        &[("id", &run_id)],
+                    );
+                    if band_button(ui, &deck, Some(&hint)).clicked() {
                         action = Some(RunStripAction::OpenDeckSnapshot(projection.run_id));
                     }
                     if let Some(next) = task_deck_hop(&projection)
