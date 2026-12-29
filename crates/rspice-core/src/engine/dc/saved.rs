@@ -301,27 +301,6 @@ mod tests {
     }
 
     #[test]
-    fn compact_dc_export_maps_corrected_pairs_to_the_saved_nodes() {
-        let netlist = Netlist::parse(
-            "compact\nVx unused 0 2\nV1 c d 1\nV2 d 0 1e18\nR1 c d 1\n.save V(d,c)\n.end\n",
-        )
-        .unwrap();
-        let sweep = Engine::default()
-            .run_nested_dc_export_with_abort(
-                &netlist,
-                "v1",
-                &DcSweepSpec::linear(-1., 1., 1.),
-                &[],
-                &NoAbort,
-            )
-            .unwrap();
-        let series = crate::execution::dc_sweep_observable_series(&sweep.points);
-        let lookup = crate::execution::observable_lookup(&series);
-        assert_eq!(lookup["V(D,C)"], [1., 0., -1.]);
-        assert_eq!(sweep.points[0].result.node_names.len(), 3);
-    }
-
-    #[test]
     fn voltage_saves_do_not_hide_measurement_inputs() {
         let netlist = Netlist::parse("measure\nV1 in 0 0\nR1 in out 1k\nR2 out 0 1k\n.save V(out)\n.meas dc top MAX V(in)\n.end\n").unwrap();
         let result = Engine::default()

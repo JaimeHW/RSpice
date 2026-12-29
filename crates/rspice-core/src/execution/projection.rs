@@ -2188,6 +2188,29 @@ mod tests {
     }
 
     #[test]
+    fn compact_dc_export_maps_corrected_pairs_to_the_saved_nodes() {
+        use crate::NoAbort;
+        use crate::engine::Engine;
+        use crate::netlist::DcSweepSpec;
+
+        let netlist =
+            parse("compact\nVx unused 0 2\nV1 c d 1\nV2 d 0 1e18\nR1 c d 1\n.save V(d,c)\n.end\n");
+        let sweep = Engine::default()
+            .run_nested_dc_export_with_abort(
+                &netlist,
+                "v1",
+                &DcSweepSpec::linear(-1., 1., 1.),
+                &[],
+                &NoAbort,
+            )
+            .unwrap();
+        let series = dc_sweep_observable_series(&sweep.points);
+        let lookup = observable_lookup(&series);
+        assert_eq!(lookup["V(D,C)"], [1., 0., -1.]);
+        assert_eq!(sweep.points[0].result.node_names.len(), 3);
+    }
+
+    #[test]
     fn an_absent_sample_stays_absent_and_the_schema_describes_the_selection() {
         let netlist =
             parse("partial retention\nV1 out 0 1\nR1 out 0 1k\n.TRAN 1u 10u\n.SAVE V(out)\n.END\n");
