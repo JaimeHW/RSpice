@@ -3,7 +3,7 @@ use crate::ast::*;
 use crate::error::{ParseError, ParseErrorKind};
 use crate::source::Span;
 use smol_str::SmolStr;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 type Defaults = [(u32, Option<DigitalNetKind>)];
 
@@ -41,16 +41,91 @@ fn refused(name: &str, span: Span) -> ParseError {
     )
 }
 
-pub(super) fn declare(module: &mut Module, defaults: &Defaults) -> Result<(), ParseError> {
+/// Only names that could otherwise turn into implicit wires are needed here.
+/// Full import resolution, including conflicts, remains in semantic analysis.
+#[derive(Default)]
+pub(super) struct ExternalValues {
+    unit: HashMap<SmolStr, u32>,
+    imports: Vec<ImportDecl>,
+    packages: HashMap<SmolStr, HashSet<SmolStr>>,
+}
+
+impl ExternalValues {
+    pub(super) fn collect(items: &[Item]) -> Self {
+        let mut values = Self::default();
+        for item in items {
+            match item {
+                Item::UnitItem(UnitItem::Import(import)) => values.imports.push(import.clone()),
+                Item::UnitItem(UnitItem::Parameter(p)) => {
+                    values.unit.insert(p.name.clone(), p.span.start);
+                }
+                Item::UnitItem(UnitItem::Const(decl)) => {
+                    for item in &decl.items {
+                        values.unit.insert(item.name.clone(), item.span.start);
+                    }
+                }
+                Item::Package(pkg) => {
+                    let names = pkg
+                        .parameters
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .chain(
+                            pkg.constants
+                                .iter()
+                                .flat_map(|decl| &decl.items)
+                                .map(|item| item.name.clone()),
+                        )
+                        .collect();
+                    values.packages.insert(pkg.name.clone(), names);
+                }
+                _ => {}
+            }
+        }
+        values
+    }
+
+    fn visible(&self, name: &SmolStr, span: Span, imports: &[ImportDecl]) -> bool {
+        self.unit.get(name).is_some_and(|start| *start < span.start)
+            || imports.iter().chain(&self.imports).any(|import| {
+                import.span.start < span.start
+                    && import.name.as_ref().is_none_or(|member| member == name)
+                    && self
+                        .packages
+                        .get(&import.package)
+                        .is_some_and(|names| names.contains(name))
+            })
+    }
+}
+
+struct Rules<'a> {
+    defaults: &'a Defaults,
+    sv: bool,
+    values: Option<&'a ExternalValues>,
+    imports: &'a [ImportDecl],
+}
+
+pub(super) fn declare(
+    module: &mut Module,
+    defaults: &Defaults,
+    values: Option<&ExternalValues>,
+) -> Result<(), ParseError> {
     let references = module.hierarchical_names.keys().cloned().collect();
-    scope(module, &references, defaults)?;
-    Ok(())
+    let imports = std::mem::take(&mut module.imports);
+    let rules = Rules {
+        defaults,
+        sv: module.language == SourceLanguage::SystemVerilog,
+        values,
+        imports: &imports,
+    };
+    let result = scope(module, &references, &rules);
+    module.imports = imports;
+    result.map(|_| ())
 }
 
 fn scope(
     module: &mut Module,
     parents: &HashSet<SmolStr>,
-    defaults: &Defaults,
+    rules: &Rules<'_>,
 ) -> Result<HashSet<SmolStr>, ParseError> {
     let mut known = parents.clone();
     known.extend(module.declared_names());
@@ -58,7 +133,7 @@ fn scope(
     // Direction and range alone ordinarily imply a wire port. `none` requires
     // an explicit type or discipline, including a separate body declaration.
     for port in &module.port_declarations {
-        let kind = kind_at(defaults, port.span);
+        let kind = kind_at(rules.defaults, port.span);
         if port.net_type.is_some()
             || port.discipline.is_some()
             || kind == Some(DigitalNetKind::Wire)
@@ -146,10 +221,15 @@ fn scope(
     }
     candidates.sort_by_key(|(_, span)| span.start);
     for (name, span) in candidates {
-        if known.contains(&name) {
+        if known.contains(&name)
+            || rules.sv && name.contains("::")
+            || rules
+                .values
+                .is_some_and(|values| values.visible(&name, span, rules.imports))
+        {
             continue;
         }
-        let kind = kind_at(defaults, span).ok_or_else(|| refused(&name, span))?;
+        let kind = kind_at(rules.defaults, span).ok_or_else(|| refused(&name, span))?;
         known.insert(name.clone());
         module.digital_nets.push(DigitalNetDecl {
             nettype: None,
@@ -166,7 +246,7 @@ fn scope(
         });
     }
     let reserved = module.declared_names();
-    constructs(&mut module.generates, &known, &reserved, defaults)?;
+    constructs(&mut module.generates, &known, &reserved, rules)?;
     Ok(known)
 }
 
@@ -174,7 +254,7 @@ fn constructs(
     constructs: &mut [GenerateConstruct],
     known: &HashSet<SmolStr>,
     reserved: &HashSet<SmolStr>,
-    defaults: &Defaults,
+    rules: &Rules<'_>,
 ) -> Result<(), ParseError> {
     let mut reserved = reserved.clone();
     for construct in constructs.iter() {
@@ -201,7 +281,7 @@ fn constructs(
         }
     }
     for (index, construct) in constructs.iter_mut().enumerate() {
-        name_construct(construct, index + 1, known, &reserved, defaults)?;
+        name_construct(construct, index + 1, known, &reserved, rules)?;
     }
     Ok(())
 }
@@ -236,7 +316,7 @@ fn name_construct(
     ordinal: usize,
     known: &HashSet<SmolStr>,
     reserved: &HashSet<SmolStr>,
-    defaults: &Defaults,
+    rules: &Rules<'_>,
 ) -> Result<(), ParseError> {
     let blocks: Vec<_> = match construct {
         GenerateConstruct::Block(block) => vec![block],
@@ -255,7 +335,7 @@ fn name_construct(
         if block.directly_nested {
             // Direct nesting adds neither a scope nor another construct number.
             for nested in &mut block.nested {
-                name_construct(nested, ordinal, known, reserved, defaults)?;
+                name_construct(nested, ordinal, known, reserved, rules)?;
             }
             continue;
         }
@@ -266,9 +346,9 @@ fn name_construct(
             }
             block.name = Some(format!("genblk{number}").into());
         }
-        let locals = scope(&mut block.items, known, defaults)?;
+        let locals = scope(&mut block.items, known, rules)?;
         let reserved = block.items.declared_names();
-        constructs(&mut block.nested, &locals, &reserved, defaults)?;
+        constructs(&mut block.nested, &locals, &reserved, rules)?;
     }
     Ok(())
 }

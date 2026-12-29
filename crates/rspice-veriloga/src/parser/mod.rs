@@ -336,6 +336,8 @@ impl<'a> Parser<'a> {
     fn parse_items(&mut self) -> Result<SourceFile, ParseError> {
         let start_span = self.current_span();
         let mut items = Vec::new();
+        let mut unit_values = false;
+        let mut deferred = Vec::new();
         let mut configs = Vec::new();
         let mut primitives = Vec::new();
         let mut paramsets = Vec::new();
@@ -473,6 +475,17 @@ impl<'a> Parser<'a> {
                 combined_attributes.append(&mut module.attributes);
                 module.attributes = combined_attributes;
                 module.library = self.library.clone();
+                if module.language == SourceLanguage::SystemVerilog
+                    && (unit_values || !module.imports.is_empty())
+                    && (!module.instances.is_empty()
+                        || !module.gate_terminals.is_empty()
+                        || !module.continuous_assigns.is_empty()
+                        || !module.generates.is_empty())
+                {
+                    deferred.push((items.len(), self.last_routine_default));
+                } else {
+                    self.finish_module(&mut module, self.last_routine_default, None)?;
+                }
                 items.push(Item::Module(module));
             } else if self.sv_word("bind") {
                 if !attributes.is_empty() {
@@ -495,6 +508,7 @@ impl<'a> Parser<'a> {
                 let mut combined_attributes = attributes;
                 combined_attributes.append(&mut module.attributes);
                 module.attributes = combined_attributes;
+                self.finish_module(&mut module, self.last_routine_default, None)?;
                 items.push(Item::ConnectModule(module));
             } else if self.check(TokenKind::Connectrules) {
                 if !attributes.is_empty() {
@@ -540,10 +554,21 @@ impl<'a> Parser<'a> {
             } else {
                 return Err(self.error(ParseErrorKind::UnexpectedToken(self.current().describe())));
             }
+            unit_values |= matches!(items.last(), Some(Item::UnitItem(_)));
         }
-
         if !unit_started {
             unit_time.resolve(self.time_scale)?;
+        }
+        // A package may follow its importer in the prepared compilation unit.
+        // Resolve potential implicit wires before expanding any affected scope.
+        if !deferred.is_empty() {
+            let values = implicit_nets::ExternalValues::collect(&items);
+            for (index, last_default) in deferred {
+                let Item::Module(module) = &mut items[index] else {
+                    unreachable!()
+                };
+                self.finish_module(module, last_default, Some(&values))?;
+            }
         }
         // A primitive may be declared after the modules that instantiate it.
         udp::expand_instances(&mut items, &primitives)?;
@@ -1120,7 +1145,16 @@ impl<'a> Parser<'a> {
         port_mappings::lower(&mut module, mappings)?;
         module.reserved_identifiers = self.authored_identifiers.clone();
         module.escaped_cell_names = std::mem::take(&mut self.escaped_cell_names);
-        implicit_nets::declare(&mut module, &self.net_defaults)?;
+        Ok(module)
+    }
+
+    fn finish_module(
+        &mut self,
+        module: &mut Module,
+        last_default: Option<u32>,
+        values: Option<&implicit_nets::ExternalValues>,
+    ) -> Result<(), ParseError> {
+        implicit_nets::declare(module, &self.net_defaults, values)?;
 
         // IEEE 1364-2005 section 12.4 elaborates a generate region into module
         // items, once, from constants. Doing it here means every later pass
@@ -1128,21 +1162,19 @@ impl<'a> Parser<'a> {
         // needs no arm for a construct that contributes no run-time behaviour
         // of its own.
         if !self.elaborates {
-            scope_rules::reject_block_name_collisions(&module)?;
-            return Ok(module);
+            scope_rules::reject_block_name_collisions(module)?;
+            return Ok(());
         }
         let needs_template = !module.generates.is_empty()
             || !module.packed_rows.is_empty()
             || !module.hierarchical_names.is_empty()
-            || generate::declares_instance_arrays(&module);
+            || generate::declares_instance_arrays(module);
         if needs_template && module.language == SourceLanguage::SystemVerilog {
             let extent = module.span.start..module.span.end;
-            if self
-                .last_routine_default
-                .is_some_and(|site| extent.contains(&site))
+            if last_default.is_some_and(|site| extent.contains(&site))
                 || self.named_arguments.range(extent).next().is_some()
             {
-                generate::bind_before_generate(&mut module, &mut self.named_arguments)?;
+                generate::bind_before_generate(module, &mut self.named_arguments)?;
             }
         }
         let template = needs_template.then(|| {
@@ -1152,14 +1184,14 @@ impl<'a> Parser<'a> {
                 next_process_id: self.next_process_id,
             })
         });
-        scope_rules::reject_block_name_collisions(&module)?;
+        scope_rules::reject_block_name_collisions(module)?;
         // A type-dependent generate (for example $bits(T)) cannot be
         // evaluated before the lexical type declarations are bound.
         if module.type_parameters.is_empty() {
-            generate::expand(&mut module, &mut self.next_process_id)?;
+            generate::expand(module, &mut self.next_process_id)?;
         }
         module.generate_template = template;
-        Ok(module)
+        Ok(())
     }
 
     /// Parse port list: (port1, port2, ...) or ANSI style

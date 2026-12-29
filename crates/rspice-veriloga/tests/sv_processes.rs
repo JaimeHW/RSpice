@@ -117,9 +117,11 @@ fn imported_constants_remain_read_only_variables() {
         "import P::x; initial force x=2;",
         "initial u=3;",
         "initial d=$sscanf(\"1\",\"%d\",P::x);",
+        "child c(P::x);",
     ] {
         let source = format!(
             "const int u=0; package P; const int x=1; endpackage
+             module child(output int q); initial q=3; endmodule
              module top; int d; {body} endmodule"
         );
         let error = compile(&source).unwrap_err().to_string();

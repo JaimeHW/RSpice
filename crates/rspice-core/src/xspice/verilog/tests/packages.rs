@@ -1406,3 +1406,35 @@ fn imported_constant_dependencies_stay_in_their_declaring_scope() {
         assert_eq!(stdout(&report), "99 10 30 -2 5 1 2 33 4\n");
     }
 }
+
+#[test]
+fn package_port_connections_precede_implicit_net_creation() {
+    let src = r#"`default_nettype none
+module sink(input wire signed [31:0] i, output wire signed [31:0] o);
+    assign o=i;
+endmodule
+module top;
+    import P::*;
+    wire signed [31:0] a,b,c;
+    sink direct(P::x,a);
+    sink unqualified(x,b);
+    if (1) begin : g
+        sink param_value(N,c);
+    end
+    initial #1 $display("%0d %0d %0d",a,b,c);
+endmodule
+package P;
+    parameter int N=12;
+    const int x=N-15;
+endpackage"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("connections.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "-3 -3 12\n");
+    }
+}
