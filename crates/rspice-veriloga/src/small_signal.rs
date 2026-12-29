@@ -1610,6 +1610,9 @@ impl SmallSignalDynamics {
         let mut probe_factors = Vec::new();
         let mut calls = Calls::measure_with_probes(base, run, transfer, Some(&mut probe_factors))?;
         calls.restore_direct_inputs(base, &mut scaled_inputs);
+        if base.tape.has_products && scaled_inputs.is_empty() {
+            calls.trim_products(&mut probe_factors);
+        }
         calls.entries.sort_unstable_by_key(|t| (t.0, t.1));
         Ok(Self(Dynamics::Nested {
             driven_integral: calls.driven_integral(&scaled_inputs),
@@ -1841,19 +1844,7 @@ impl Calls {
             };
             let signal = match cut {
                 Cut::Operand => incoming(),
-                Cut::Product(op) => {
-                    let base = i - op.operands();
-                    let pair = |j| {
-                        let a = base + 2 * j;
-                        let b = if op == Product::Square { a } else { a + 1 };
-                        (driven[a] && (driven[b] || self.inputs[b] != 0.))
-                            || (driven[b] && self.inputs[a] != 0.)
-                    };
-                    match op {
-                        Product::Sum(n) => (0..n).any(pair),
-                        _ => pair(0),
-                    }
-                }
+                Cut::Product(op) => op.is_driven(i, &self.inputs, |j| driven[j]),
                 _ => {
                     scaled_inputs
                         .get(i)
@@ -2555,7 +2546,7 @@ fn finish(
 }
 
 impl Calls {
-    /// Measure every cut of `base` as its own call: one seeded run per call.
+    /// Measure individual calls, skipping products with no changing term.
     pub(crate) fn measure(
         base: &Run,
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
@@ -2679,8 +2670,26 @@ impl Calls {
         let mut feeds = vec![Vec::new(); cuts.len()];
         let mut entries = Vec::new();
         for index in 0..cuts.len() {
-            if matches!(cuts[index].0, Cut::Operand) {
-                continue;
+            match cuts[index].0 {
+                Cut::Operand => continue,
+                // With product cuts, recover_inputs cannot add a separately
+                // scaled input. A ddt of zero without an incoming edge
+                // therefore stays zero throughout the frequency sweep.
+                Cut::Derivative(_)
+                    if base.tape.has_products
+                        && probe_factors.is_some()
+                        && inputs[index] == 0.
+                        && feeds[index].is_empty() =>
+                {
+                    continue;
+                }
+                // The zero run already includes the constant product. Feeds
+                // only point forward, so all incoming operand edges are known
+                // here. A product with no changing term needs no model replay.
+                Cut::Product(op) if !op.is_driven(index, &inputs, |j| !feeds[j].is_empty()) => {
+                    continue;
+                }
+                _ => {}
             }
             let (seeded, mut scale) =
                 SmallSignalDynamics::probe_call(&mut run, base, index, probe_factors.is_some())?;

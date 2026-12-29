@@ -62,6 +62,27 @@ impl SmallSignalTape {
 }
 
 impl Product {
+    /// The operands immediately precede their product. A pair contributes
+    /// a change through either cross term or the product of both changes,
+    /// even when both factors vanish at the operating point.
+    pub(super) fn is_driven(
+        self,
+        index: usize,
+        inputs: &[f64],
+        driven: impl Fn(usize) -> bool,
+    ) -> bool {
+        let base = index - self.operands();
+        let pair = |j| {
+            let a = base + 2 * j;
+            let b = if self == Self::Square { a } else { a + 1 };
+            (driven(a) && (driven(b) || inputs[b] != 0.)) || (driven(b) && inputs[a] != 0.)
+        };
+        match self {
+            Self::Sum(n) => (0..n).any(pair),
+            _ => pair(0),
+        }
+    }
+
     /// Only the changing parts are present in outputs. The unperturbed
     /// factors are the affine offsets collected in the physical zero run.
     pub(super) fn change(
@@ -133,6 +154,59 @@ impl Product {
 }
 
 impl Calls {
+    /// Drop arithmetic that cannot reach a matrix entry or a transfer.
+    /// Keep every operator call, including those whose transfer must be
+    /// checked even when its result is discarded. This runs only when
+    /// freezing an AC sweep, after measuring all edges in tape order.
+    pub(super) fn trim_products(&mut self, factors: &mut Vec<f64>) {
+        const UNUSED: usize = usize::MAX;
+        let mut slots = vec![UNUSED; self.cuts.len()];
+        for &(_, call, _) in &self.entries {
+            slots[call] = 0;
+        }
+        for i in (0..slots.len()).rev() {
+            match self.cuts[i].0 {
+                Cut::Operand | Cut::Product(_) if slots[i] == UNUSED => continue,
+                Cut::Product(op) => slots[i - op.operands()..i].fill(0),
+                _ => slots[i] = 0,
+            }
+            for &(source, _) in &self.feeds[i] {
+                slots[source] = 0;
+            }
+        }
+
+        let mut next = 0;
+        for i in 0..slots.len() {
+            if slots[i] == UNUSED {
+                continue;
+            }
+            slots[i] = next;
+            for (source, _) in &mut self.feeds[i] {
+                *source = slots[*source];
+            }
+            self.feeds.swap(next, i);
+            self.inputs[next] = self.inputs[i];
+            self.cuts[next] = self.cuts[i];
+            if !factors.is_empty() {
+                factors[next] = factors[i];
+            }
+            next += 1;
+        }
+        self.feeds.truncate(next);
+        self.inputs.truncate(next);
+        self.cuts.truncate(next);
+        factors.truncate(next);
+        for (_, call, _) in &mut self.entries {
+            *call = slots[*call];
+        }
+        for (call, _, _) in &mut self.zi_timing {
+            *call = slots[*call];
+        }
+        for (call, _) in &mut self.circular {
+            *call = slots[*call];
+        }
+    }
+
     /// Coefficient of a single direct ddt. Terms in which two changing
     /// operands meet have degree at least two and do not enter this API.
     pub(super) fn product_reactive(
@@ -168,5 +242,57 @@ impl Calls {
             }
         }
         Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::small_signal::{ProbeOrigin, Replay, Run, Transfer};
+
+    #[test]
+    fn replay_only_products_with_a_changing_term() {
+        let run = |seed| {
+            let a = if matches!(seed, Seed::Zero) { 2. } else { 0. };
+            let mut tape = *Replay::default().begin(seed);
+            let x = tape.cut(Cut::Derivative(0), a);
+            let fixed = tape.product(Product::Square, &[a]).unwrap_or(a * a);
+            let zero = tape.product(Product::Multiply, &[x, 0.]).unwrap_or(0.);
+            let second = tape.product(Product::Multiply, &[x, x]).unwrap_or(x * x);
+            let first = tape
+                .product(Product::Multiply, &[fixed, x])
+                .unwrap_or(fixed * x);
+            tape.cut(Cut::Derivative(1), 0.);
+            Run {
+                entries: vec![fixed + zero + second + first],
+                tape,
+                probe_origin: ProbeOrigin::Zero,
+                scalable_inputs: None,
+            }
+        };
+        let base = run(Seed::Zero);
+        assert_eq!(base.entries, [4.]);
+        let mut probes = Vec::new();
+        let mut calls = Calls::measure_with_probes(
+            &base,
+            |seed| {
+                if let Seed::Call { index, .. } = seed {
+                    probes.push(index);
+                }
+                Ok(run(seed))
+            },
+            |cut| Transfer::freeze(cut, &[], &[]),
+            Some(&mut Vec::new()),
+        )
+        .unwrap();
+        // ddt, ddt*ddt (both DC factors zero), and the scaled ddt.
+        assert_eq!(probes, [0, 8, 11]);
+        assert_eq!(calls.entries, [(0, 8, 1.), (0, 11, 1.)]);
+        let mut factors: Vec<_> = (0..13).map(f64::from).collect();
+        calls.trim_products(&mut factors);
+        assert_eq!(factors, [0., 6., 7., 8., 9., 10., 11., 12.]);
+        assert_eq!(calls.entries, [(0, 3, 1.), (0, 6, 1.)]);
+        assert_eq!(calls.feeds[1], [(0, 1.)]);
+        assert_eq!(calls.inputs[4], 4.);
     }
 }
