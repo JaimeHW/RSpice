@@ -427,8 +427,17 @@ impl DirectTransfer {
         self.repeated.clear();
     }
 
-    /// Reuse a unit transfer in either orientation. Noise can have many
-    /// exactly quiet source pairs, so this lookup never launches a solve.
+    fn cached(&self, [p, n]: [usize; 2], drive: Value) -> Option<Complex64> {
+        let key = drive.to_bits();
+        self.repeated
+            .get(&([p, n], key))
+            .copied()
+            .or_else(|| self.repeated.get(&([n, p], key)).map(|value| -*value))
+    }
+
+    /// For a voltage observation every branch column has zero transpose
+    /// drive, including when the output is single-ended. Reuse the input's
+    /// transfer or recover a Norton gain without a solve per noise source.
     pub(super) fn recovered(
         &self,
         matrix: &ComplexMatrix,
@@ -437,15 +446,8 @@ impl DirectTransfer {
         [p, n]: [usize; 2],
         drive: Value,
     ) -> Option<Complex64> {
-        let key = drive.to_bits();
-        if let Some(&value) = self.repeated.get(&([p, n], key)) {
+        if let Some(value) = self.cached([p, n], drive) {
             return Some(value);
-        }
-        if let Some(&value) = self.repeated.get(&([n, p], key)) {
-            return Some(-value);
-        }
-        if !self.projection.branch_selector {
-            return None;
         }
         let response = adjoint_branch_drop(matrix, circuit, [p, n], adjoint, &[])? * drive;
         response.is_finite().then_some(response)
@@ -460,7 +462,12 @@ impl DirectTransfer {
         output: [usize; 2],
         admit: impl FnOnce() -> Result<(), SimulationError>,
     ) -> Result<Complex64, SimulationError> {
-        if let Some(value) = self.recovered(matrix, circuit, adjoint, input, drive) {
+        let prior = if self.projection.branch_selector {
+            self.recovered(matrix, circuit, adjoint, input, drive)
+        } else {
+            self.cached(input, drive)
+        };
+        if let Some(value) = prior {
             return Ok(value);
         }
         admit()?;

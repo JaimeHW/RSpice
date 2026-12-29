@@ -52,6 +52,36 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn norton_output_power_is_independent_of_the_selected_input() {
+    // The equal returns split the current from R2. The parallel 1 ohm
+    // branch retains that drop when the two terminal gains round together.
+    let deck = Netlist::parse(
+        "parallel noise\nI1 0 out AC 1\nI2 a out AC 1\nR1 out a 1 noiseless\n\
+         R2 out a 1e18\nR3 a 0 1e18 noiseless\nR4 out 0 1e18 noiseless\n.end",
+    )
+    .unwrap();
+    let expected = PhysicalConstants::CODATA_2018.boltzmann * 300.15 / 1e18;
+    for (input, gain) in [("I1", 5e17), ("I2", 0.5)] {
+        let result = Engine::default()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                input,
+                &[1e3],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let point = &result[0];
+        relative(point.output_noise_density, expected);
+        relative(point.input_referred_density, expected / gain / gain);
+        relative(point.contributions[0].output_contribution, expected);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn differential_referral_keeps_the_imposed_voltage_and_thermal_noise() {
     use rspice_core::config::NoiseReference;
     // R2 || (R5 + R6) is 2e18/3 ohms. With R1, R3 and R4 in the loop,
