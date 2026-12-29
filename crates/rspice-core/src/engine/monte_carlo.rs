@@ -477,17 +477,27 @@ impl Engine {
         all_eligible_params.sort_by(|a, b| a.0.cmp(&b.0));
         let mut part_draws = Vec::with_capacity(part_tolerances.len());
         for tolerance in part_tolerances.iter().filter(|t| t.relative > 0.0) {
-            let nominal = netlist
-                .params
-                .get_complex(&tolerance.parameter)
-                .filter(|value| value.im == 0.0 && value.re.is_finite())
-                .ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        ".TOLERANCE names {}, which is not a real parameter of this circuit",
-                        tolerance.parameter
-                    ))
-                })?
-                .re;
+            let nominal = if tolerance.parameter == "TEMP" && environment.is_some() {
+                return Err(SimulationError::Circuit(
+                    ".TOLERANCE TEMP cannot vary a fixed Monte Carlo environment temperature"
+                        .into(),
+                ));
+            } else if tolerance.parameter == "TEMP" && netlist.params.is_temperature_default("TEMP")
+            {
+                self.monte_carlo_temperature(netlist)
+            } else {
+                netlist
+                    .params
+                    .get_complex(&tolerance.parameter)
+                    .filter(|value| value.im == 0.0 && value.re.is_finite())
+                    .ok_or_else(|| {
+                        SimulationError::Circuit(format!(
+                            ".TOLERANCE names {}, which is not a real parameter of this circuit",
+                            tolerance.parameter
+                        ))
+                    })?
+                    .re
+            };
             let part_distribution = match tolerance.distribution {
                 _ if variation_source == MonteCarloVariationSource::ParameterTolerance
                     && matches!(distribution, Distribution::WorstCase { .. }) =>

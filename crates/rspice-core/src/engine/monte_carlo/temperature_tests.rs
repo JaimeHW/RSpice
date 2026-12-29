@@ -76,23 +76,66 @@ fn a_temperature_draw_overrides_the_host_for_tc_only_devices() {
         temperature: 348.15,
         ..Default::default()
     });
-    let deck =
-        Netlist::parse("temperature draw\n.temp 40\nI1 0 c 1m\nR1 c 0 1k TC=.01\n.end").unwrap();
-    let result = engine
-        .run_monte_carlo_with_options(
-            &deck,
-            3,
-            31,
-            Distribution::Uniform { tolerance: 0.1 },
-            Some(&["TEMP".into()]),
-        )
+    let filter = ["TEMP".into()];
+    for (cards, filter, nominal) in [
+        ("", Some(&filter[..]), 75.0),
+        (".tolerance TEMP 0.1 uniform", None, 75.0),
+        (
+            ".param TEMP=42\n.tolerance p 0.1 uniform",
+            Some(&filter[..]),
+            42.0,
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "temperature draw\n.temp 40\n.param p=1\n{cards}\nI1 0 c 1m\nR1 c 0 1k TC=.01\n.end"
+        ))
         .unwrap();
-    let samples = &result.variables["V(C)"].samples;
-    assert_eq!(samples.len(), 3);
-    assert_ne!(samples[0], samples[1]);
-    for voltage in samples {
-        let temp = 27.0 + (voltage - 1.0) * 100.0;
-        assert!((67.5..=82.5).contains(&temp), "{temp}");
+        let result = engine
+            .run_monte_carlo_with_options(
+                &deck,
+                3,
+                31,
+                Distribution::Uniform { tolerance: 0.1 },
+                filter,
+            )
+            .unwrap();
+        let samples = &result.variables["V(C)"].samples;
+        assert_eq!(samples.len(), 3);
+        assert_ne!(samples[0], samples[1]);
+        for voltage in samples {
+            let temp = 27.0 + (voltage - 1.0) * 100.0;
+            assert!((0.9..=1.1).contains(&(temp / nominal)), "{temp}");
+        }
+    }
+}
+
+#[test]
+fn a_temperature_tolerance_cannot_displace_a_fixed_trial_environment() {
+    let deck = Netlist::parse(
+        "fixed environment\n.temp 40\n.tolerance TEMP 0.1 uniform\nV1 out 0 {TEMP}\n.end",
+    )
+    .unwrap();
+    let mut study = MonteCarloStudyConfig::new(1, 1, vec!["temperature".into()]);
+    study.environment = Some(MonteCarloEnvironment {
+        temperature_celsius: 17.0,
+        supply_voltage: None,
+        nominal_supply_voltage: None,
+        supply_source_names: vec![],
+    });
+    for source in [
+        MonteCarloVariationSource::ParameterTolerance,
+        MonteCarloVariationSource::DeckStatistics,
+    ] {
+        study.variation_source = source;
+        let error = Engine::default()
+            .run_monte_carlo_measurements_with_abort(
+                &deck,
+                &study,
+                &NoAbort,
+                |_, _, _, _| unreachable!(),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains(".TOLERANCE TEMP"), "{error}");
     }
 }
 
