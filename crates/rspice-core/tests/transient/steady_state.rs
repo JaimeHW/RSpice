@@ -378,6 +378,26 @@ fn a_run_into_a_sink_keeps_the_same_window_as_one_in_memory() {
 }
 
 #[test]
+fn a_node_clock_waits_for_delayed_periodic_drives() {
+    let result = run(
+        "delayed second clock\nVclk ck 0 PULSE(0 1 0 10n 10n 480n 1u)\nRck ck 0 1k\n\
+         Vin in 0 PULSE(0 1 30u 10n 10n 480n 1u)\nRin in 0 1k\n\
+         .options STSTNODE=ck\n.tran 20n 60u steady\n.end",
+        60e-6,
+        20e-9,
+    );
+    let detected = steady(&result)
+        .detected_at
+        .expect("clock reached steady state");
+    assert!(detected >= 30e-6, "detected at {detected}");
+    assert!(
+        result.voltages[node(&result, "in")]
+            .iter()
+            .any(|&voltage| voltage > 0.9)
+    );
+}
+
+#[test]
 fn steady_state_waits_for_the_played_table_to_activate() {
     use rspice_core::SpiceDialect;
     use rspice_core::device::pwl_file::{register_table, unregister_table};

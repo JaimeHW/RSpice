@@ -222,6 +222,9 @@ impl SteadyStateMonitor {
                 } => {
                     periods.extend(more);
                     origin = Some(origin.map_or(from, |origin: Value| origin.max(from)));
+                    // A node clock replaces the source edges, but must still
+                    // wait for every periodic drive to finish starting up.
+                    hold = hold.max(from);
                 }
                 SteadyDrive::Settles { at } => hold = hold.max(at),
                 SteadyDrive::Decays { from } => hold = hold.max(from),
