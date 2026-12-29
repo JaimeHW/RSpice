@@ -656,13 +656,11 @@ impl Engine {
         resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
-        let mut capture = ReplayCapture {
+        let capture = ReplayCapture {
             direction,
+            temperature: self.replay_temperature(netlist, None),
             ..Default::default()
         };
-        if self.replay_temperature(netlist, None).fixed.is_some() {
-            capture.temperature.fixed = netlist.params.get("TEMP");
-        }
         Self::replay_parameter_overrides_with_seed(
             netlist,
             overrides,
@@ -745,11 +743,8 @@ impl Engine {
         }
 
         let mut retained_parameters = netlist.ast_overlay().parameters.clone();
-        // Keep the run policy out of the count of requested bindings.
-        // An explicit TEMP coordinate below takes precedence.
-        if let Some(celsius) = temperature.fixed {
-            retained_parameters.insert("TEMP".into(), celsius);
-        }
+        // A fixed host ambient selects the device temperature. Only a
+        // physical TEMP coordinate replaces an authored parameter binding.
         retained_parameters.extend(param_overrides.iter().cloned());
         let effective_overrides: Vec<_> = retained_parameters
             .iter()
@@ -770,6 +765,10 @@ impl Engine {
         if let Some(perturbed) = &mut perturbed {
             if let Some(seed) = statistical_seed {
                 perturbed.params.set_random_seed(seed);
+            }
+            if let Some(celsius) = temperature.fixed {
+                perturbed.options.temp = Some(celsius);
+                perturbed.params.set_temperature_defaults(celsius);
             }
             for (index, parameter) in effective_overrides.iter().enumerate() {
                 if index.is_multiple_of(64) && abort.is_aborted() {
@@ -811,9 +810,12 @@ impl Engine {
         };
         let parse_options = crate::netlist::NetlistParseOptions {
             explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
-            default_temperature: netlist
-                .ast_overlay()
-                .default_temperature
+            default_temperature: temperature
+                .fixed
+                .map(crate::netlist::DefaultTemperature::fixed_for_run)
+                .transpose()
+                .map_err(|error| SimulationError::Circuit(error.to_string()))?
+                .or(netlist.ast_overlay().default_temperature)
                 .or(temperature.fallback),
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: netlist.params.statistical_mode(),

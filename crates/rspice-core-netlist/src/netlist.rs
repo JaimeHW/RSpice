@@ -3106,10 +3106,12 @@ impl Netlist {
         options.explicit_search_paths_only |= self.ast_overlay.explicit_search_paths_only;
         options.retain_control_script |= self.control_script.is_some();
         options.skip_unreferenced_models |= self.skip_unreferenced_models;
-        options.default_temperature = self
-            .ast_overlay
-            .default_temperature
-            .or(options.default_temperature);
+        if !options.default_temperature.is_some_and(|t| t.fixed) {
+            options.default_temperature = self
+                .ast_overlay
+                .default_temperature
+                .or(options.default_temperature);
+        }
         if options.spice_profile.is_none() && options.spice_dialect.is_none() {
             options.spice_profile = self.ast_overlay.caller_profile;
             options.spice_dialect = self.ast_overlay.caller_dialect;

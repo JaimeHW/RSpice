@@ -87,8 +87,10 @@ impl TemperaturePassError {
 
 impl ParserTemperatures {
     pub(super) fn apply_default(&mut self, default: Option<DefaultTemperature>) {
-        if let Some(default) = default {
-            self.temp.get_or_insert(default.0);
+        if let Some(default) = default
+            && (default.fixed || self.temp.is_none())
+        {
+            self.temp = Some(default.celsius);
         }
     }
 
@@ -176,10 +178,16 @@ pub(super) fn replayed_temperature(
 }
 
 /// Physical study coordinates take precedence over authored options and .TEMP.
-pub(super) fn apply_replayed_temperature(state: &mut ParseState) -> Result<(), ParseError> {
+pub(super) fn apply_replayed_temperature(
+    state: &mut ParseState,
+    ambient: Option<DefaultTemperature>,
+) -> Result<(), ParseError> {
     if let Some(temperature) = replayed_temperature(&state.parameter_overrides)? {
         state.options.temp = Some(temperature);
         state.params.set_circuit_temperature(temperature);
+    } else if let Some(ambient) = ambient.filter(|t| t.fixed) {
+        state.options.temp = Some(ambient.celsius);
+        state.params.set_temperature_defaults(ambient.celsius);
     }
     Ok(())
 }
@@ -324,6 +332,23 @@ mod tests {
             let netlist = parse_after_every_cancellation_boundary(&source, 0..1024);
             assert_eq!(netlist.options.temp, Some(85.0));
         }
+    }
+
+    #[test]
+    fn a_fixed_ambient_selects_options_and_keeps_explicit_bindings() {
+        let netlist = parse_netlist_with_parameter_overrides_and_abort(
+            "Ambient\n.temp 40\n.param TEMP=45\n.if (TEMPER > 50)\n.param x={TEMP+TEMPER}\n.endif\n.end",
+            NetlistParseOptions {
+                default_temperature: Some(DefaultTemperature::fixed_for_run(75.).unwrap()),
+                ..Default::default()
+            },
+            &[],
+            &NoAbort,
+        )
+        .unwrap();
+        assert_eq!(netlist.options.temp, Some(75.));
+        assert_eq!(netlist.params.get("TEMP"), Some(45.));
+        assert_eq!(netlist.params.get("X"), Some(120.));
     }
 
     #[test]

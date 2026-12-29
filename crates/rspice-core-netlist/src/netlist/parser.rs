@@ -384,17 +384,32 @@ type MeasureStatement = crate::netlist::measure::MeasureStatement;
 // Main Parser
 //=============================================================================
 
-/// A validated ambient temperature supplied by a host before parsing.
-/// Authored TEMP options and physical coordinates have higher priority.
+/// An ambient supplied before parsing. A default yields to an authored
+/// option. A fixed run overrides options. A physical sweep overrides both.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DefaultTemperature(Value);
+pub struct DefaultTemperature {
+    celsius: Value,
+    pub(super) fixed: bool,
+}
 
 // Construction rules out NaN, so comparisons are reflexive.
 impl Eq for DefaultTemperature {}
 
 impl DefaultTemperature {
     pub fn from_celsius(value: Value) -> Result<Self, ParseError> {
-        parse_celsius_option("TEMP", value, 0).map(Self)
+        Ok(Self {
+            celsius: parse_celsius_option("TEMP", value, 0)?,
+            fixed: false,
+        })
+    }
+
+    /// Select the physical ambient while preserving a user parameter named TEMP.
+    #[doc(hidden)]
+    pub fn fixed_for_run(value: Value) -> Result<Self, ParseError> {
+        Ok(Self {
+            fixed: true,
+            ..Self::from_celsius(value)?
+        })
     }
 }
 
@@ -404,7 +419,7 @@ pub struct NetlistParseOptions {
     /// For relative includes, search only the declaring file's directory
     /// followed by the paths explicitly passed to this parser.
     pub explicit_search_paths_only: bool,
-    /// Ambient temperature when neither the deck nor its caller overrides it.
+    /// Ambient temperature supplied by the caller for eager evaluation.
     pub default_temperature: Option<DefaultTemperature>,
     /// Retain ordered control scripts for an execution host instead of
     /// promoting selected commands into declarative analysis cards.
@@ -1171,7 +1186,7 @@ fn parse_netlist_impl(
     temperatures.apply_default(options.default_temperature);
     temperatures.apply_override(overrides)?;
     temperatures.install(&mut state.params);
-    apply_replayed_temperature(&mut state)?;
+    apply_replayed_temperature(&mut state, options.default_temperature)?;
 
     let root_eof = body::parse(
         &lines,
@@ -1216,7 +1231,7 @@ fn parse_netlist_impl(
             abort,
         )?;
         // Authored option cards must not undo a physical replay coordinate.
-        apply_replayed_temperature(&mut state)?;
+        apply_replayed_temperature(&mut state, options.default_temperature)?;
         if let Some(policy) = state.options.remove_unused.clone() {
             apply_remove_unused_policy_with_abort(
                 &mut state.elements,
@@ -1375,13 +1390,18 @@ fn parse_netlist_impl(
     if let Some(redefinitions) = replay.redefinitions {
         *redefinitions = root_redefinitions;
     }
-    if let Some(temperature) = replayed_temperature(overrides)? {
+    if let Some(temperature) = replayed_temperature(overrides)?.or_else(|| {
+        options
+            .default_temperature
+            .filter(|t| t.fixed)
+            .map(|t| t.celsius)
+    }) {
         netlist.options.temp = Some(temperature);
     }
     netlist.ast_overlay.explicit_search_paths_only = options.explicit_search_paths_only;
-    if let Some(default) = options.default_temperature {
+    if let Some(default) = options.default_temperature.filter(|t| !t.fixed) {
         netlist.ast_overlay.used_default_temperature = netlist.options.temp.is_none();
-        netlist.options.temp.get_or_insert(default.0);
+        netlist.options.temp.get_or_insert(default.celsius);
         netlist.ast_overlay.default_temperature = Some(default);
     }
     emit_pending_xyce_diode_model_parameter_warnings_with_abort(

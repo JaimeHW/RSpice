@@ -49,7 +49,10 @@ impl Probe {
         abort: &dyn AbortSignal,
     ) -> Result<(), ParseWithAbortError> {
         // Study rows already carry their own binding plan.
-        if READ.get() && overrides.is_empty() {
+        if READ.get()
+            && overrides.is_empty()
+            && !options.default_temperature.is_some_and(|t| t.fixed)
+        {
             root.ambient = Some(Arc::new(Reading {
                 options,
                 bindings: root.params.ambient_bindings(),
@@ -224,26 +227,23 @@ impl Netlist {
         }
         let mut options = reading.options;
         options.resource_limits = limits;
-        options.default_temperature = options.default_temperature.or(fallback);
-        let binding = fixed.map(|value| ParameterOverride {
-            name: "TEMP".into(),
-            value,
-            global: false,
-            direction: false,
-            reach: false,
-        });
-        let overrides = binding.as_slice();
+        options.default_temperature = fixed
+            .map(DefaultTemperature::fixed_for_run)
+            .transpose()?
+            .or(options.default_temperature)
+            .or(fallback);
         Self::enforce_root_source_limits_with_abort(input, limits, abort)?;
         let (Some(source), Some(path)) = (&self.replay_source, &self.source_path) else {
-            return Self::parse_with_parameter_overrides_and_abort(
-                input, options, overrides, abort,
-            )
-            .map(Box::new);
+            return Self::parse_with_parameter_overrides_and_abort(input, options, &[], abort)
+                .map(Box::new);
         };
         // The stored expansion owns the include and .lib bytes. A second
         // resolution of external data after parsing could yield different data.
         let mut next = Box::new(Self::parse_read_source_with_abort(
-            source, options, overrides, abort,
+            source,
+            options,
+            &[],
+            abort,
         )?);
         if !next.spef_includes.is_empty()
             || !next.veriloga_includes.is_empty()

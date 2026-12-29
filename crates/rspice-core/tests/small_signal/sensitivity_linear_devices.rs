@@ -876,6 +876,34 @@ fn run_temperature_rebinds_eager_values_before_nominal_and_tangent_solves() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn fixed_ambient_preserves_an_authored_temp_until_a_physical_sweep() {
+    let deck = Netlist::parse(
+        "Separate temperatures\n.param p=1 TEMP={45*p}\n.temp 40\n\
+         V1 out 0 {p*(TEMP+TEMPER)} AC {p*(TEMP+TEMPER)}\nR1 out 0 1k\n.end",
+    )
+    .unwrap();
+    let pinned = Engine::try_new_for_netlist(
+        SimulationConfig::default(),
+        &deck,
+        rspice_core::SimulationConfigOverrides {
+            temperature_kelvin: Some(348.15),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    check_thermal_direction(&pinned, &deck, 120., 165.);
+    let step = |name, value| {
+        pinned.run_step(&deck, name, &[value]).unwrap()[0]
+            .1
+            .try_voltage_named("out")
+            .unwrap()
+    };
+    assert!((step("p", 2.) - 330.).abs() < 1e-10);
+    assert!((step("TEMP", 12.) - 24.).abs() < 1e-10);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn temperature_rebind_preserves_seed_and_refuses_to_erase_typed_edits() {
     let source =
         "Seeded source\n.options seed=37\n.param draw={aunif(0,1)}\nV1 out 0 {TEMP+draw}\n.end";
