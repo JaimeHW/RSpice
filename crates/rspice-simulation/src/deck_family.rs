@@ -35,10 +35,8 @@ use crate::execution_options::FamilyMember;
 pub(crate) const DEFAULT_MONTE_CARLO_SEED: u64 = 0x5EED_5EED;
 
 /// Why a deck's transient study has nothing to vary.
-const NOTHING_TO_VARY: &str = "the .mc card names no parameter, and the circuit uses no spread \
-     of its own. Name the parameters to vary after PARAMS on the .mc card, or write a spread in \
-     the circuit: a random function (agauss, aunif, gauss, unif, flat, limit or mc), DEV or LOT \
-     on a model parameter, or a .TOLERANCE line.";
+const NOTHING_TO_VARY: &str = "the .mc card has nothing to vary. Name parameters after PARAMS on \
+     it, or write a spread in the circuit: gauss(0.05) in a value, or DEV=5% in a .model.";
 
 /// One member of a deck's Monte Carlo study or `.STEP` sweep.
 #[derive(Debug, Clone, PartialEq)]

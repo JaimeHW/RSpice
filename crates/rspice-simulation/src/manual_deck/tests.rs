@@ -1186,7 +1186,7 @@ fn manual_deck_transient_family_refusals_name_the_conflict() {
     let nominal =
         refused("deck\n.param r=1k\nV1 out 0 1\nR1 out 0 {r}\n.mc 3\n.tran 1n 10n\n.end\n");
     assert!(
-        nominal.contains("the circuit uses no spread of its own"),
+        nominal.contains("the .mc card has nothing to vary"),
         "{nominal}"
     );
 }

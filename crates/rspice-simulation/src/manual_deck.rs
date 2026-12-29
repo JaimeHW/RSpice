@@ -568,8 +568,7 @@ fn build_monte_carlo_transient_plan(
                 .to_owned(),
         );
     }
-    let members = crate::deck_family::monte_carlo_members(parsed)
-        .map_err(|error| format!("Monte Carlo transient: {error}"))?;
+    let members = crate::deck_family::monte_carlo_members(parsed)?;
     let mut skip_indices = vec![mc_index, *tran_index];
     skip_indices.sort_unstable();
     Ok(Some(PlannedQueueItem {

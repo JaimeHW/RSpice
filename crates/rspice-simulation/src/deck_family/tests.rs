@@ -40,7 +40,7 @@ fn a_deck_with_no_statistics_and_no_named_parameter_is_refused() {
     for deck in [deck, &unread] {
         let refusal = monte_carlo_members(&parsed(deck)).unwrap_err();
         assert!(
-            refusal.contains("the circuit uses no spread of its own"),
+            refusal.contains("the .mc card has nothing to vary"),
             "{refusal}"
         );
     }
