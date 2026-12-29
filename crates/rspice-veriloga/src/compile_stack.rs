@@ -3,9 +3,9 @@
 //! Parsing, semantic analysis, lowering and code generation recurse over the
 //! syntax tree, so the stack a compile needs grows with how deeply its source
 //! nests: statements inside statements, parentheses, and chains of operators
-//! (`a + b + c ...` builds a tree as deep as the chain is long). A source is
-//! not refused for its depth. Its compile runs on a thread of its own whose
-//! stack is sized from the deepest nesting its text can build
+//! (`a + b + c ...` builds a tree as deep as the chain is long). On desktop,
+//! each compile runs on a thread whose stack is sized from the deepest
+//! nesting its text can build
 //! ([`nesting_bound`]), whatever thread called it; pages are committed only as
 //! they are touched, so a shallow model costs no more than it would on the
 //! caller's stack. A source that would need more stack than the machine has
@@ -36,11 +36,12 @@ const STACK_PER_STRUCTURE: usize = 96 * 1024;
 /// nested conditional expressions, measured as above.
 const STACK_PER_OPERATOR: usize = 16 * 1024;
 
-/// The deepest nesting a browser compiles. A browser worker has one fixed
-/// stack (see `.cargo/config.toml`) and no threads to give a deeper source
-/// more.
-#[cfg(target_arch = "wasm32")]
-const BROWSER_NESTING_LEVELS: usize = 1024;
+/// A browser worker has a fixed linear stack and a separate engine call
+/// stack. In the optimized worker, nested multi-argument calls exhaust the
+/// latter much sooner than flat arithmetic. Allow headroom for the caller
+/// and differences between engines. See the weighting in nesting_bound.
+#[cfg(any(test, target_arch = "wasm32"))]
+const BROWSER_STACK_BUDGET: usize = 640;
 
 thread_local! {
     /// The stack of the compile thread this is, or 0 on any other thread.
@@ -98,30 +99,27 @@ fn caught<T>(work: impl FnOnce() -> CompileResult<T>) -> CompileResult<T> {
 /// has that much.
 ///
 /// A panic in `work` ends it with one error naming the module and the line
-/// it was reading. Where threads cannot be spawned (a browser build has
-/// none), `work` runs inline on the caller's stack, and a source nested
-/// deeper than [`BROWSER_NESTING_LEVELS`] is refused there.
+/// it was reading. A browser has only the caller's stack, so reject
+/// excessive nesting before entering the parser.
 pub(crate) fn run<T: Send>(
     source: &str,
     work: impl FnOnce() -> CompileResult<T> + Send,
 ) -> CompileResult<T> {
-    let Nesting {
-        levels,
-        stack,
-        deepest,
-    } = nesting_bound(source);
-    let stack = BASE_STACK_BYTES.saturating_add(stack);
+    let bound = nesting_bound(source);
+    let stack = BASE_STACK_BYTES.saturating_add(bound.stack);
     if COMPILE_STACK.get() >= stack {
         return work();
     }
     #[cfg(target_arch = "wasm32")]
-    if levels > BROWSER_NESTING_LEVELS {
+    if let Some((levels, offset)) = bound.browser_overflow {
         return Err(CompileError::NestingTooDeep {
             levels,
-            limit: NestingLimit::Browser(BROWSER_NESTING_LEVELS),
-            span: Span::new(SourceId::new(0), deepest, deepest),
+            limit: NestingLimit::Browser(BROWSER_STACK_BUDGET),
+            span: Span::new(SourceId::new(0), offset, offset),
         });
     }
+    let levels = bound.levels;
+    let deepest = bound.deepest;
     if let Some(installed) = installed_memory_bytes()
         && u64::try_from(stack).unwrap_or(u64::MAX) > installed
     {
@@ -180,6 +178,9 @@ pub(crate) struct Nesting {
     pub(crate) stack: usize,
     /// The byte offset of the maximum nesting depth.
     pub(crate) deepest: u32,
+    /// Actual depth and source offset when the browser first exceeds its budget.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    browser_overflow: Option<(usize, u32)>,
 }
 
 /// One block open at a point of the source.
@@ -216,6 +217,8 @@ pub(crate) fn nesting_bound(source: &str) -> Nesting {
         levels: 0,
         stack: 0,
         deepest: 0,
+        #[cfg(any(test, target_arch = "wasm32"))]
+        browser_overflow: None,
     };
     let mut index = 0;
     while index < bytes.len() {
@@ -323,6 +326,18 @@ pub(crate) fn nesting_bound(source: &str) -> Nesting {
         // while a longer sum sets the browser's nesting limit.
         deepest.stack = deepest.stack.max(stack);
         let levels = structures + operators;
+        // Charge three levels for brackets (including function arguments)
+        // and two for open statements. Operators, blocks and else chains
+        // cost one. Keep the first over-budget location for the diagnostic.
+        #[cfg(any(test, target_arch = "wasm32"))]
+        if deepest.browser_overflow.is_none()
+            && levels
+                .saturating_add(brackets.saturating_mul(2))
+                .saturating_add(open_statements)
+                > BROWSER_STACK_BUDGET
+        {
+            deepest.browser_overflow = Some((levels, u32::try_from(start).unwrap_or(u32::MAX)));
+        }
         if levels > deepest.levels {
             deepest.levels = levels;
             deepest.deepest = u32::try_from(start).unwrap_or(u32::MAX);
@@ -513,6 +528,29 @@ mod tests {
             assert_eq!(bound.deepest as usize, source.rfind('+').unwrap());
             assert_eq!(bound.stack, nesting_bound(&parens).stack);
         }
+    }
+
+    #[test]
+    fn browser_budget_counts_call_frames_and_preserves_the_first_diagnostic() {
+        let calls = |n| format!("x={}v{};", "max(v,".repeat(n), ")".repeat(n));
+        let flat = |n| format!("x={}v;", "v+".repeat(n));
+        let budget = super::BROWSER_STACK_BUDGET;
+        let fits = (budget - 2) / 3;
+        assert_eq!(nesting_bound(&calls(fits)).browser_overflow, None);
+        assert_eq!(nesting_bound(&flat(budget - 2)).browser_overflow, None);
+        let first = calls(fits + 1);
+        let later = flat(budget);
+        let excess = nesting_bound(&format!("{first}{later}")).browser_overflow;
+        assert_eq!(excess, Some((fits + 3, first.rfind('(').unwrap() as u32)));
+        assert_eq!(
+            nesting_bound(&format!("{later}{first}")).browser_overflow,
+            Some((budget + 1, later.rfind('+').unwrap() as u32 - 2))
+        );
+        assert!(
+            nesting_bound(&"if(v) ".repeat(budget / 2))
+                .browser_overflow
+                .is_some()
+        );
     }
 
     #[test]

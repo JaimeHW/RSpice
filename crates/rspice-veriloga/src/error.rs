@@ -92,7 +92,7 @@ pub enum NestingLimit {
         needed_bytes: u64,
         installed_bytes: u64,
     },
-    /// A browser compiles this many levels.
+    /// Maximum depth for simple operators on the fixed browser stack.
     Browser(usize),
 }
 
@@ -111,9 +111,10 @@ fn nesting_too_deep(levels: usize, limit: &NestingLimit) -> String {
             gigabytes(*installed_bytes)
         ),
         NestingLimit::Browser(limit) => format!(
-            "This source nests up to {levels} levels deep here (blocks, statements, brackets and \
-             chained operators together); the browser compiles up to {limit}. Compile it in the \
-             desktop app, or split the expression or the statement into smaller ones."
+            "At {levels} levels of nesting this source exceeds the browser's compiler stack \
+             budget. The maximum is {limit} levels for simple operators and fewer for nested \
+             calls, brackets and statements. Split the expression or statement into smaller \
+             ones, or compile it in the desktop app."
         ),
     }
 }
