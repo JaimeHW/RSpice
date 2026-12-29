@@ -74,6 +74,7 @@ pub(super) fn scalar(
         time_scale,
         None,
         Context::SELF_DETERMINED,
+        None,
     )
 }
 
@@ -95,22 +96,28 @@ pub(crate) fn integer_assignment_constant(
             width: 32,
             signed: true,
         },
+        None,
     )
 }
 
-pub(super) fn scalar_prepared(
+pub(super) fn scoped_index(
+    scope: &ProcessLowerer<'_>,
     expression: &Expression,
-    resolved: &ResolvedConstants,
-    time_scale: crate::time_scale::ModuleTimeScale,
-    shapes: &expressions::Shapes,
-) -> Option<crate::numeric_literal::NumericLiteralValue> {
-    scalar_impl(
+    shapes: Option<&expressions::Shapes>,
+) -> Option<i64> {
+    match scalar_impl(
         expression,
-        resolved,
-        time_scale,
-        Some(shapes),
+        scope.constants,
+        scope.time_scale,
+        shapes,
         Context::SELF_DETERMINED,
-    )
+        Some(scope),
+    )? {
+        crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
+        crate::numeric_literal::NumericLiteralValue::Real(value) => {
+            crate::semantic::SemanticAnalyzer::exact_const_i64(value)
+        }
+    }
 }
 
 fn scalar_impl(
@@ -119,8 +126,9 @@ fn scalar_impl(
     time_scale: crate::time_scale::ModuleTimeScale,
     shapes: Option<&expressions::Shapes>,
     context: Context,
+    scope: Option<&ProcessLowerer<'_>>,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
-    let (value, signed) = constant_value(expression, resolved, time_scale, shapes, context)?;
+    let (value, signed) = constant_value(expression, resolved, time_scale, shapes, context, scope)?;
     use crate::numeric_literal::NumericLiteralValue::{Integer, Real};
     match value {
         DigitalScalar::FourState(value) => value.bit_index(signed).map(Integer),
@@ -138,15 +146,18 @@ pub(super) fn constant_value(
     time_scale: crate::time_scale::ModuleTimeScale,
     shapes: Option<&expressions::Shapes>,
     context: Context,
+    scope: Option<&ProcessLowerer<'_>>,
 ) -> Option<(DigitalScalar, bool)> {
     let mut reads = BTreeSet::new();
-    collect_reads(expression, &mut reads, false);
+    let queries = collect_reads(expression, &mut reads, false);
     if reads.iter().any(|name| {
-        name != "inf"
+        scope.is_some_and(|scope| {
+            scope.lookup_local(name).is_some() || scope.index.contains_key(name.as_str())
+        }) || (name != "inf"
             && !resolved.bits.contains_key(name.as_str())
             && resolved.integer(name).is_none()
             && resolved.real(name).is_none()
-            && resolved.non_finite_real(name).is_none()
+            && resolved.non_finite_real(name).is_none())
     }) {
         return None;
     }
@@ -185,6 +196,12 @@ pub(super) fn constant_value(
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
+    if let Some(scope) =
+        scope.filter(|s| queries && s.sv_visible_through.is_some() && !s.locals.is_empty())
+    {
+        // Only unevaluated operands can refer to locals at this point.
+        bind_expression_locals(&mut lowerer, entry, expression, scope, false);
+    }
     let prepared;
     let shapes = match shapes {
         Some(shapes) => shapes,
@@ -915,14 +932,15 @@ pub(super) fn initializer(
     .map(Some)
 }
 
-/// A static routine initializes its storage once, before any call.
-/// Bind only directly referenced locals here. Functions called by the
-/// expression still see their own declaring module's constants.
-fn bind_static_locals(
+/// Bind the shapes of directly referenced locals for type queries. Only a
+/// static routine initializer also sees initial storage values. Called
+/// functions still see their own declaring module's constants.
+fn bind_expression_locals(
     lowerer: &mut ProcessLowerer<'_>,
     entry: BlockId,
     expression: &Expression,
     scope: &ProcessLowerer<'_>,
+    initial_values: bool,
 ) {
     use super::super::digital::DigitalInitialValue;
     lowerer.sv_visible_through = scope.sv_visible_through;
@@ -936,6 +954,7 @@ fn bind_static_locals(
         let local = &scope.locals[usize::from(local)];
         let initial = local
             .shared
+            .filter(|_| initial_values)
             .and_then(|signal| scope.signals[usize::from(signal)].initial_value.as_ref())
             .map(|value| match value {
                 DigitalInitialValue::Real(value) => lowerer.real_constant(*value),
@@ -977,6 +996,8 @@ fn bind_static_locals(
                     dimensions: array.declared_dimensions().to_vec(),
                     bounds,
                 }));
+        } else if let Some(array) = &local.frame_array {
+            lowerer.locals[usize::from(id)].frame_array = Some(array.clone());
         }
     }
 }
@@ -1034,7 +1055,7 @@ pub(super) fn static_initializer(
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
     if let Some(scope) = scope {
-        bind_static_locals(&mut lowerer, entry, expression, scope);
+        bind_expression_locals(&mut lowerer, entry, expression, scope, true);
     }
     let value = if real {
         lowerer.real_expression(entry, expression)

@@ -2236,9 +2236,14 @@ fn constant_delay_ticks(
     section: &str,
 ) -> Result<Option<u64>, DigitalLoweringDiagnostic> {
     use super::digital_eval::{DigitalScalar, operands::OperandRef};
-    let Some((scalar, signed)) =
-        constants::constant_value(value, constants, time_scale, None, Context::SELF_DETERMINED)
-    else {
+    let Some((scalar, signed)) = constants::constant_value(
+        value,
+        constants,
+        time_scale,
+        None,
+        Context::SELF_DETERMINED,
+        None,
+    ) else {
         return Ok(None);
     };
     let operand = match scalar {
@@ -4232,6 +4237,13 @@ impl ProcessLowerer<'_> {
                 },
             };
             let Some(bounds) = bounds else { continue };
+            if bounds.width() > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+                self.error(
+                    "the process-local vector exceeds the supported width",
+                    declaration.span,
+                );
+                continue;
+            }
             for item in &declaration.items {
                 let local = self.declare_local(
                     block,
@@ -7860,20 +7872,7 @@ impl ProcessLowerer<'_> {
     /// value, and reading one as a constant would replace a whole design's
     /// behaviour with one number.
     fn constant(&self, expression: &Expression) -> Option<i64> {
-        let mut reads = BTreeSet::new();
-        collect_reads(expression, &mut reads, false);
-        if reads
-            .iter()
-            .any(|name| self.lookup_local(name).is_some() || self.index.contains_key(name.as_str()))
-        {
-            return None;
-        }
-        match constants::scalar(expression, self.constants, self.time_scale)? {
-            crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
-            crate::numeric_literal::NumericLiteralValue::Real(value) => {
-                crate::semantic::SemanticAnalyzer::exact_const_i64(value)
-            }
-        }
+        constants::scoped_index(self, expression, None)
     }
 
     fn constant_index(&mut self, expression: &Expression) -> Option<i64> {
@@ -7977,10 +7976,16 @@ fn collect_lvalue_index_reads(target: &DigitalLValue, reads: &mut BTreeSet<Strin
 }
 
 fn collect_expression_reads(expression: &Expression, reads: &mut BTreeSet<String>) {
-    collect_reads(expression, reads, true)
+    collect_reads(expression, reads, true);
 }
 
-fn collect_reads(expression: &Expression, reads: &mut BTreeSet<String>, include_types: bool) {
+/// Returns whether any unevaluated object or type operands were skipped.
+fn collect_reads(
+    expression: &Expression,
+    reads: &mut BTreeSet<String>,
+    include_types: bool,
+) -> bool {
+    let mut skipped_types = false;
     let mut pending = vec![expression];
     while let Some(expression) = pending.pop() {
         match expression {
@@ -7988,11 +7993,15 @@ fn collect_reads(expression: &Expression, reads: &mut BTreeSet<String>, include_
                 reads.insert(identifier.name.to_string());
             }
             Expression::SystemFunction(function)
-                if !include_types && function.name == crate::ast::BITS_TYPE => {}
+                if !include_types && function.name == crate::ast::BITS_TYPE =>
+            {
+                skipped_types = true;
+            }
             Expression::SystemFunction(function)
                 if !include_types && function.is_object_query() =>
             {
                 // Only an optional dimension argument can read a runtime value.
+                skipped_types = true;
                 pending.extend(function.args.get(1));
             }
             Expression::SystemFunction(function) => pending.extend(&function.args),
@@ -8034,6 +8043,7 @@ fn collect_reads(expression: &Expression, reads: &mut BTreeSet<String>, include_
             _ => {}
         }
     }
+    skipped_types
 }
 
 /// The module instance scope each hierarchical scope argument of the root

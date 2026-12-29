@@ -92,21 +92,7 @@ impl Shapes {
         if self.constants.contains_key(&key(expression)) {
             return;
         }
-        let mut reads = BTreeSet::new();
-        collect_reads(expression, &mut reads, false);
-        let value = if reads.iter().any(|name| {
-            lowerer.lookup_local(name).is_some() || lowerer.index.contains_key(name.as_str())
-        }) {
-            None
-        } else {
-            constants::scalar_prepared(expression, lowerer.constants, lowerer.time_scale, self)
-                .and_then(|value| match value {
-                    crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
-                    crate::numeric_literal::NumericLiteralValue::Real(value) => {
-                        crate::semantic::SemanticAnalyzer::exact_const_i64(value)
-                    }
-                })
-        };
+        let value = constants::scoped_index(lowerer, expression, Some(self));
         self.constants.insert(key(expression), value);
     }
 

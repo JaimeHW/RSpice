@@ -5,6 +5,7 @@ use crate::array_values::initializer_elements;
 
 /// Shape retained until routine storage is chosen. Static arrays become
 /// digital signals once. Automatic arrays occupy contiguous activation slots.
+#[derive(Clone)]
 pub(super) struct RoutineArray {
     pub whole_values: bool,
     pub layout: crate::array_index::UnpackedArrayLayout,

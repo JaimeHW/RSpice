@@ -257,6 +257,31 @@ fn static_initializers_bind_local_storage_once_before_the_first_call() {
 }
 
 #[test]
+fn constant_bounds_query_the_visible_local_type() {
+    let src = r#"module m;
+        parameter integer W=4;
+        function automatic integer widths();
+            logic [3:0] W;
+            logic [$bits(W)-1:0] word;
+            return $bits(word);
+        endfunction
+        function automatic integer array_widths();
+            logic [3:0] W[1:2];
+            logic [$bits(W)-1:0] word;
+            logic [$bits(W[1])-1:0] elem;
+            return $bits(word)*16+$bits(elem);
+        endfunction
+        localparam integer FOLDED=widths();
+        logic [7:0] live, folded, array_width;
+        initial begin live=widths(); folded=FOLDED; array_width=array_widths(); end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["live", "folded", "array_width"]),
+        ["00000100", "00000100", "10000100"]
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;
