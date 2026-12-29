@@ -33,7 +33,8 @@ pub(super) fn plan(
     branches: &[String],
     saved: &super::TransientCapturePlan,
     traces: &mut Vec<TransientStoreTrace>,
-) -> Vec<CurrentLimit> {
+    abort: &dyn AbortSignal,
+) -> Result<Vec<CurrentLimit>, SimulationError> {
     let reads = netlist
         .measurements
         .iter()
@@ -53,20 +54,51 @@ pub(super) fn plan(
         })
         .collect::<Vec<_>>();
     if reads.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let mut limits = Vec::new();
-    let mut differential_nodes = rustc_hash::FxHashSet::default();
+    // Resolve each operand once, including the two sides of V(p,n).
+    // A formal pin and its physical node share a single outgoing trace.
+    let mut voltage_reads = rustc_hash::FxHashSet::default();
+    let mut current_reads = rustc_hash::FxHashSet::default();
     for read in &reads {
         for call in read.split("V(").skip(1) {
-            if let Some((arguments, _)) = call.split_once(')')
-                && let Some((p, n)) = arguments.split_once(',')
-            {
-                differential_nodes.insert(p);
-                differential_nodes.insert(n);
+            if let Some((arguments, _)) = call.split_once(')') {
+                voltage_reads.extend(arguments.split(','));
+            }
+        }
+        for call in read.split("I(").skip(1) {
+            if let Some((branch, _)) = call.split_once(')') {
+                current_reads.insert(branch);
             }
         }
     }
+    let mut requested = voltage_reads
+        .iter()
+        .filter(|name| name.contains('.'))
+        .map(|name| (*name).to_owned())
+        .collect::<std::collections::HashSet<_>>();
+    if !requested.is_empty() {
+        // A retained physical node takes precedence over a formal pin.
+        for (i, name) in nodes.iter().enumerate() {
+            if saved.voltages[i] && name.contains(['.', ':']) {
+                requested.remove(&canonical_measure_signal_name(name));
+                if requested.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    let aliases = crate::netlist::collect_requested_interface_node_aliases_with_abort(
+        netlist, &requested, abort,
+    )
+    .map_err(|error| match error {
+        crate::netlist::ParseWithAbortError::Aborted => SimulationError::Aborted,
+        crate::netlist::ParseWithAbortError::Parse(error) => {
+            SimulationError::Circuit(format!("failed to collect interface-node aliases: {error}"))
+        }
+    })?;
+    voltage_reads.extend(aliases.iter().map(|(_, target)| target));
+    let mut limits = Vec::new();
     // Use the same node-then-branch order as the row capture plan.
     let voltages = nodes
         .iter()
@@ -79,12 +111,16 @@ pub(super) fn plan(
         .filter(|(i, _)| saved.branch_currents[*i])
         .map(|(i, name)| (Probe::Branch(i), 'I', name));
     for (slot, (probe, kind, name)) in voltages.chain(currents).enumerate() {
-        let key = canonical_measure_signal_name(&format!("{kind}({name})"));
-        if (kind == 'V' && differential_nodes.contains(&key[2..key.len() - 1]))
-            || reads
-                .iter()
-                .any(|read| read == &key || (read.starts_with('{') && read.contains(&key)))
-        {
+        let wanted = match probe {
+            Probe::Voltage(_) => &voltage_reads,
+            Probe::Branch(_) => &current_reads,
+        };
+        if wanted.is_empty() {
+            continue;
+        }
+        let name = canonical_measure_signal_name(name);
+        if wanted.contains(name.as_str()) {
+            let key = format!("{kind}({name})");
             limits.push(CurrentLimit {
                 probe,
                 slot,
@@ -95,7 +131,7 @@ pub(super) fn plan(
             traces.push(TransientStoreTrace::outgoing_limit(&key));
         }
     }
-    limits
+    Ok(limits)
 }
 
 /// An ordinary breakpoint advances from the same storage as the incoming

@@ -424,10 +424,17 @@ impl InterfaceNodeAliasProjection {
                         .get(&target_probe)
                         .map_err(InterfaceNodeAliasProjectionError::Detail)?
                 };
-                let waveform = physical_signals
+                let physical = physical_signals
                     .get(&alias_probe)
-                    .map_err(InterfaceNodeAliasProjectionError::Detail)?
-                    .or(target_waveform);
+                    .map_err(InterfaceNodeAliasProjectionError::Detail)?;
+                if physical.is_none()
+                    && accessor == "V"
+                    && target_waveform.is_some()
+                    && let Some(&outgoing) = signals.get(&outgoing_name(&format!("V({target})")))
+                {
+                    signals.insert(outgoing_name(&alias_probe), outgoing);
+                }
+                let waveform = physical.or(target_waveform);
                 if let Some(waveform) = waveform {
                     insert_interface_alias_spellings(
                         signals,
@@ -1819,8 +1826,8 @@ pub fn evaluate_tran_equation_measurements(
     let alias_projection =
         InterfaceNodeAliasProjection::new(netlist, OutputAnalysisKind::Tran, result.time.len())?;
     let mut signals = retained_transient_signal_map(result);
-    alias_projection.augment(&mut signals)?;
     insert_current_limits(result, &mut signals);
+    alias_projection.augment(&mut signals)?;
     let outgoing = outgoing_expressions(
         netlist,
         &measurements_for_analysis(netlist, "TRAN"),
@@ -8088,6 +8095,9 @@ fn evaluate_tran_measurements_with_signals_directed(
         .iter()
         .map(|(name, waveform)| (name.clone(), &**waveform))
         .collect::<HashMap<String, &[Value]>>();
+    if let Some(result) = current_result {
+        insert_current_limits(result, &mut signals);
+    }
     match alias_projection.augment_with_abort(&mut signals, abort) {
         Ok(()) => {}
         Err(InterfaceNodeAliasProjectionError::Aborted) => {
@@ -8102,9 +8112,6 @@ fn evaluate_tran_measurements_with_signals_directed(
             Ok(signals) => signals,
             Err(error) => return Ok(failed_measurements(&statements, &error)),
         };
-    if let Some(result) = current_result {
-        insert_current_limits(result, &mut signals);
-    }
     // Derive outgoing operands before publishing incoming V(p,n) aliases.
     // Otherwise both direct probes and expressions can reuse the incoming
     // subtraction on the far side of a discontinuity.

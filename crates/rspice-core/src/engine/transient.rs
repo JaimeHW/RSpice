@@ -7183,7 +7183,8 @@ impl Engine {
                 &branch_names,
                 &capture_plan,
                 &mut store_traces,
-            )
+                abort,
+            )?
         } else {
             Vec::new()
         };

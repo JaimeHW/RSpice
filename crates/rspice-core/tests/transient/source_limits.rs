@@ -484,6 +484,27 @@ fn a_measurement_needs_no_source_time_basis_in_a_passive_circuit() {
 }
 
 #[test]
+fn outgoing_measurements_resolve_subcircuit_pins_even_without_a_physical_probe() {
+    let deck = Netlist::parse(
+        "aliased jumps\n\
+         V1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)\n\
+         X1 a 0 outer\n.subckt outer p n\nX2 p n cell\n.ends\n\
+         .subckt cell hi lo\nR1 hi m 500\nR2 m lo 500\n.ends\n\
+         .tran 100p 10n 0 100p\n\
+         .meas tran vs INTEG V(X1:p)\n.meas tran avg1 AVG V(X1.X2:hi,X1:n)\n\
+         .meas tran rms1 RMS {V(X1:x2.hi)-V(X1.X2:m)}\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+    let measures = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+    let expected = [1e-12, 1e-4, 5e-3];
+    assert_eq!(measures.len(), expected.len());
+    for (item, want) in measures.iter().zip(expected) {
+        assert!((item.value.unwrap() / want - 1.).abs() < 1e-6, "{item:?}");
+    }
+}
+
+#[test]
 fn differential_averages_and_expressions_share_outgoing_node_values() {
     let deck = Netlist::parse(
         "coincident jumps\n\
