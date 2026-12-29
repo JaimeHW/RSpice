@@ -4,6 +4,7 @@
 //! limit entered in its cell, and how long a frame of a large campaign takes.
 
 use egui::Color32;
+use rspice_simulation::monte_carlo::auto_stop::{YieldKnown, yield_known};
 
 use super::super::histogram::{Bound, Side, histogram_model};
 use super::super::raster::{
@@ -1231,8 +1232,8 @@ fn ten_trial_rows(sheet: &Sheet) -> (usize, usize) {
     (at("gain"), at("idd"))
 }
 
-/// The yield after each trial in drawn order, with the Clopper-Pearson
-/// interval auto-stop reads: (0.025)^(1/k) under k passing trials of k, and
+/// The yield after each trial in drawn order, with its Clopper-Pearson
+/// interval: (0.025)^(1/k) under k passing trials of k, and
 /// scipy's `beta.ppf` bounds for 2 of 3 and 8 of 10.
 #[test]
 fn the_yield_trend_counts_trials_in_drawn_order_with_clopper_pearson() {
@@ -1255,37 +1256,21 @@ fn the_yield_trend_counts_trials_in_drawn_order_with_clopper_pearson() {
     assert!(near(band(9).1, 97.478_927_367_316_66));
 }
 
-/// The yield is known on the side its interval stands, from the first trial
-/// after which it has stayed there; a run that comes back inside the target
-/// is not known.
+/// The yield is known from the first trial after which it has stayed known
+/// on one side; one that is no longer known at the last trial is not.
 #[test]
-fn a_yield_is_known_from_where_its_interval_stays_clear_of_the_target() {
-    let point = |trials: usize, low: f64, high: f64| explore::TrendPoint {
-        trials,
-        value: (low + high) / 2.0,
-        band: Some((low, high)),
+fn a_yield_is_known_from_where_it_stays_known_on_one_side() {
+    let (above, below) = (Some(YieldKnown::Above), Some(YieldKnown::Below));
+    let after = |sides: &[Option<YieldKnown>]| {
+        explore::known_since(sides.iter().enumerate().map(|(at, side)| (at + 1, *side)))
     };
-    let above = [
-        point(1, 10.0, 90.0),
-        point(2, 55.0, 99.0),
-        point(3, 45.0, 95.0),
-        point(4, 52.0, 98.0),
-        point(5, 60.0, 99.0),
-    ];
     assert_eq!(
-        explore::known_since(&above, 50.0),
-        Some((explore::Known::Above, 4))
+        after(&[None, above, None, above, above]),
+        Some((YieldKnown::Above, 4))
     );
-    let below = [
-        point(1, 1.0, 60.0),
-        point(2, 1.0, 40.0),
-        point(3, 0.5, 30.0),
-    ];
-    assert_eq!(
-        explore::known_since(&below, 50.0),
-        Some((explore::Known::Below, 2))
-    );
-    assert_eq!(explore::known_since(&above[..3], 50.0), None);
+    assert_eq!(after(&[None, below, below]), Some((YieldKnown::Below, 2)));
+    assert_eq!(after(&[above, below]), Some((YieldKnown::Below, 2)));
+    assert_eq!(after(&[None, above, None]), None);
 }
 
 /// The running mean and standard deviation leave out a trial with no value,
@@ -1482,13 +1467,12 @@ fn a_bar_states_both_ends_at_one_precision() {
 
 /// Past a few hundred trials the trend is worked out at 256 counts spread
 /// from the first trial to the last, and where the yield became known is
-/// still found trial by trial: the count every interval from it on clears
-/// the target.
+/// still found trial by trial: the count from which it has stayed known.
 #[test]
 fn a_long_trend_is_drawn_at_spread_counts_and_known_trial_by_trial() {
     let trials = (0..600)
         .map(|trial| {
-            let gain = if trial < 3 { 39.5 } else { 41.0 };
+            let gain = if trial < 2 { 39.5 } else { 41.0 };
             vec![("gain", "dB", Some(gain))]
         })
         .collect();
@@ -1505,14 +1489,11 @@ fn a_long_trend_is_drawn_at_spread_counts_and_known_trial_by_trial() {
     let known = explore::yield_known_since(&shown, &trend, 95.0, 95.0);
     let mut since = None;
     for total in 1..=600_u64 {
-        let passing = total.saturating_sub(3);
-        let (low, _) =
-            rspice_simulation::monte_carlo::auto_stop::clopper_pearson(passing, total, 95.0)
-                .expect("an interval");
-        since = match (low > 95.0 / 100.0, since) {
-            (true, None) => Some(total as usize),
-            (true, held) => held,
-            (false, _) => None,
+        let passing = total.saturating_sub(2);
+        since = match (yield_known(passing, total, 0.95, 95.0), since) {
+            (Some(YieldKnown::Above), None) => Some(total as usize),
+            (Some(YieldKnown::Above), held) => held,
+            _ => None,
         };
     }
     let since = since.expect("known within 600 trials");
@@ -1520,7 +1501,7 @@ fn a_long_trend_is_drawn_at_spread_counts_and_known_trial_by_trial() {
         !trend.iter().any(|point| point.trials == since),
         "the count falls between two drawn counts"
     );
-    assert_eq!(known, Some((explore::Known::Above, since)));
+    assert_eq!(known, Some((YieldKnown::Above, since)));
 }
 
 /// The fit's slope is spelled per the prefix of X's unit that puts its

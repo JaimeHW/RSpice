@@ -10,6 +10,7 @@
 
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 use rspice_results::verification::{Row, Sheet, Trial};
+use rspice_simulation::monte_carlo::auto_stop::YieldKnown;
 use rspice_simulation_contract::run_set::MonteCarloSample;
 
 use rspice_results::population_statistics::ppcc_normality;
@@ -18,8 +19,8 @@ use super::super::super::super::state::{
     MonteCarloPartner, MonteCarloPick, MonteCarloPicture, MonteCarloTrend,
 };
 use super::explore::{
-    Known, Partner, bar_trials, fitted_line, marked_value, mean_trend, moves_with, pairs,
-    spread_trend, yield_known_since, yield_trend,
+    Partner, bar_trials, fitted_line, marked_value, mean_trend, moves_with, pairs, spread_trend,
+    yield_known_since, yield_trend,
 };
 use super::model::{Campaign, Digest, log_statistics, margin, mean_to_limit};
 use super::plots::{
@@ -848,10 +849,10 @@ fn against_trial_count(
         MonteCarloTrend::Yield => {
             let percent = format!("{}\u{a0}%", figure_trimmed(asked_for));
             match known {
-                Some((Known::Above, after)) => {
+                Some((YieldKnown::Above, after)) => {
                     format!("The yield is known to be above {percent} after {after} trials.")
                 }
-                Some((Known::Below, after)) => {
+                Some((YieldKnown::Below, after)) => {
                     format!("The yield is known to be below {percent} after {after} trials.")
                 }
                 None => "Not known yet: run more trials.".to_owned(),

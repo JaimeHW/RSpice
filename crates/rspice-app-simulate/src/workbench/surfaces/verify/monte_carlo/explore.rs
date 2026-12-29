@@ -5,7 +5,7 @@
 
 use rspice_results::population_statistics::{chi_square_quantile, correlation, student_t_quantile};
 use rspice_results::verification::Sheet;
-use rspice_simulation::monte_carlo::auto_stop::clopper_pearson;
+use rspice_simulation::monte_carlo::auto_stop::{YieldKnown, clopper_pearson, yield_known};
 
 use super::Population;
 use super::model::{Campaign, Digest, TrialKey};
@@ -88,65 +88,59 @@ pub(crate) fn yield_trend(shown: &Population<'_>, confidence_pct: f64) -> Vec<Tr
         .collect()
 }
 
-/// [`known_since`] for the yield of `shown`, its `trend` read trial by trial
-/// between the count where it became known and the count drawn before it.
+/// Whether the yield of `shown` is known against `target` (a percentage) at
+/// its last trial, by the rule a run stops on, and after how many trials it
+/// has stayed known on that side: [`known_since`] over the counts `trend`
+/// draws, then trial by trial back to the count drawn before that one.
 pub(crate) fn yield_known_since(
     shown: &Population<'_>,
     trend: &[TrendPoint],
     target: f64,
     confidence_pct: f64,
-) -> Option<(Known, usize)> {
-    let (side, from) = known_since(trend, target)?;
+) -> Option<(YieldKnown, usize)> {
+    let passing = passing_counts(shown);
+    let side_after = |trials: usize| {
+        yield_known(
+            passing[trials],
+            trials as u64,
+            target / 100.0,
+            confidence_pct,
+        )
+    };
+    let (side, from) = known_since(
+        trend
+            .iter()
+            .map(|point| (point.trials, side_after(point.trials))),
+    )?;
     let before = trend
         .iter()
         .rev()
         .map(|point| point.trials)
         .find(|trials| *trials < from)
         .unwrap_or(0);
-    let passing = passing_counts(shown);
-    let mut since = from;
-    for trials in (before + 1..from).rev() {
-        let point = yield_point(trials, passing[trials], confidence_pct);
-        if side_of(point.band, target) != Some(side) {
-            break;
-        }
-        since = trials;
-    }
+    let since = (before + 1..from)
+        .rev()
+        .take_while(|&trials| side_after(trials) == Some(side))
+        .last()
+        .unwrap_or(from);
     Some((side, since))
 }
 
-/// Which side of the target a yield is known to lie on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Known {
-    Above,
-    Below,
-}
-
-/// Whether the yield is known against `target` (a percentage) at the last
-/// trial, and after how many trials it has stayed known on that side:
-/// the interval wholly above the target, or wholly below it.
-pub(crate) fn known_since(trend: &[TrendPoint], target: f64) -> Option<(Known, usize)> {
+/// The side a yield is known on at the last of `sides`, each a count of
+/// trials and the side known after it, and the count from which it has
+/// stayed known on that side.
+pub(crate) fn known_since(
+    sides: impl IntoIterator<Item = (usize, Option<YieldKnown>)>,
+) -> Option<(YieldKnown, usize)> {
     let mut since = None;
-    for point in trend {
-        since = match (side_of(point.band, target), since) {
+    for (trials, side) in sides {
+        since = match (side, since) {
             (Some(side), Some((held, from))) if held == side => Some((held, from)),
-            (Some(side), _) => Some((side, point.trials)),
+            (Some(side), _) => Some((side, trials)),
             (None, _) => None,
         };
     }
     since
-}
-
-/// Which side of `target` an interval lies wholly on, if either.
-fn side_of(band: Option<(f64, f64)>, target: f64) -> Option<Known> {
-    let (low, high) = band?;
-    if low > target {
-        Some(Known::Above)
-    } else if high < target {
-        Some(Known::Below)
-    } else {
-        None
-    }
 }
 
 /// The running mean after each trial in drawn order, over the trials that
