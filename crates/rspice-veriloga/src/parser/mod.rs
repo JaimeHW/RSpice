@@ -2962,7 +2962,6 @@ impl<'a> Parser<'a> {
         };
         let vector_type = !type_is_explicit
             && time_range.is_none()
-            && sv_type.is_none()
             && sv_integral.map_or(packed.is_none(), |ty| ty.atom_width().is_none());
         let packed_range = if let Some((_, range)) = packed {
             Some(range)

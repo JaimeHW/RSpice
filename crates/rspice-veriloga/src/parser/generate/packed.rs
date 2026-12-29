@@ -372,37 +372,44 @@ pub(super) fn prepare_declared(
     types: Option<&SvTypes>,
 ) -> Result<Option<SmolStr>, ParseError> {
     let mut key = None;
-    if inner.is_some()
-        && let Some(target) = &parameter.sv_type
-    {
+    let mut signed_element = None;
+    if let (Some(ranges), Some(target)) = (inner.as_mut(), &parameter.sv_type) {
         let name: SmolStr = target.written().into();
-        inner = types
-            .and_then(|types| types.aliases.get(&name))
-            .filter(|ty| ty.is_plain_integral())
-            .map(|ty| {
-                key = Some(name);
-                parameter.sv_type = None;
-                let ranges = if parameter.packed_range.is_some() {
-                    parameter.sv_integral = Some(if ty.integral.is_two_state() {
-                        SvIntegralType::Bit
-                    } else {
-                        SvIntegralType::Logic
-                    });
-                    parameter.signedness = Some(Signedness::Unsigned);
-                    ty.range.iter().chain(&ty.inner).cloned().collect()
-                } else {
-                    parameter.sv_integral = Some(ty.integral);
-                    parameter.signedness = Some(ty.signedness);
-                    parameter.packed_range = Some(ty.range.clone().unwrap_or_else(|| {
-                        crate::parser::digital_routines::fixed_range(0, parameter.span)
-                    }));
-                    ty.inner.clone()
-                };
-                resolver.constants.definitions[slot] = parameter.clone();
-                ranges
-            });
+        let ty = types.and_then(|types| types.aliases.get(&name));
+        if let Some(ty) = ty.filter(|ty| ty.is_plain_integral()) {
+            key = Some(name);
+            parameter.sv_type = None;
+            let prefixed = parameter.packed_range.is_some();
+            parameter.sv_integral = Some(ty.storage_type(prefixed));
+            if prefixed {
+                if ty.signedness == Signedness::Signed {
+                    signed_element = Some(parameter.dimensions.len() + 1 + ranges.len());
+                }
+                parameter.signedness = Some(Signedness::Unsigned);
+                ranges.extend(ty.range.iter().cloned());
+            } else {
+                parameter.signedness = Some(ty.signedness);
+                parameter.packed_range = Some(ty.range.clone().unwrap_or_else(|| {
+                    crate::parser::digital_routines::fixed_range(0, parameter.span)
+                }));
+            }
+            ranges.extend_from_slice(&ty.inner);
+            resolver.constants.definitions[slot] = parameter.clone();
+        } else if !ranges.is_empty() {
+            return Err(error(
+                parameter.span,
+                "multiple packed parameter dimensions require a plain integral element type",
+            ));
+        } else {
+            inner = None;
+        }
     }
     prepare_one(resolver, slot, parameter, inner)?;
+    if let Some(depth) = signed_element
+        && let Some(shape) = resolver.packed.get_mut(&parameter.name)
+    {
+        shape.signed_element = Some(depth);
+    }
     Ok(key)
 }
 

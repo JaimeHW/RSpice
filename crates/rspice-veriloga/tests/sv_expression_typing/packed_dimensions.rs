@@ -1473,3 +1473,24 @@ fn multidimensional_type_overrides_set_the_shape_of_routine_locals() {
     module m;leaf #(.T(logic[1:0][3:0])) u(); endmodule"#;
     assert_eq!(execute(source, ["u.result"]), ["10111010"]);
 }
+
+#[test]
+fn typed_parameter_arrays_keep_outer_axes_and_signed_element_boundaries() {
+    let source = r#"module leaf #(parameter type T=logic, parameter T [1:0][0:1] X='0);
+        typedef logic signed [3:0] digit;
+        localparam digit [1:0] P[2]='{8'hba,8'h34};
+        logic [7:0] values, extended, part;
+        initial begin
+            values={X[1][1],X[0][0]};
+            extended=P[0][1];
+            part=P[0][1:1];
+        end
+    endmodule
+    module m;
+        leaf #(.T(logic[3:0]),.X('{'{1,2},'{3,4}})) u();
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["u.values", "u.extended", "u.part"]),
+        ["00100011", "11111011", "00001011"]
+    );
+}
