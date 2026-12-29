@@ -3632,6 +3632,59 @@ endmodule"#;
     }
 
     #[test]
+    fn implicit_fork_waits_follow_their_activation_across_restore() {
+        // Each reader wakes on its sibling's scalar and real writes, then on
+        // words[3] even though @* only reads words[0]. Both wait for kick.
+        let source = r#"`timescale 1ns/1ns
+module implicit_forks;
+    reg [7:0] left, right;
+    reg kick;
+    task automatic sample(input integer n, output reg [7:0] result);
+        reg ready;
+        real level;
+        reg [7:0] words[3:-1];
+        begin
+            ready=0; level=0.0; words[0]=n; words[3]=0;
+            fork : workers
+                begin
+                    #n ready=1;
+                    #1 level=2.0;
+                    #1 words[3]=1;
+                end
+                begin
+                    @* result=ready;
+                    @* result=result+$rtoi(level);
+                    @* result=result+words[0]+kick;
+                    @* result=result+ready+kick;
+                end
+            join
+        end
+    endtask
+    initial begin kick=0; #7 kick=1; end
+    initial fork sample(1,left); sample(4,right); join
+endmodule"#;
+        let mut original = host(source);
+        original.start().unwrap();
+        for tick in 0..=7 {
+            original.advance_to(tick).unwrap();
+            let saved = transport(&image(&original));
+            let mut restored = host(source);
+            restored
+                .restore_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            assert_eq!(image(&restored), saved);
+            restored.advance_to(8).unwrap();
+            for (name, expected) in [("left", 6), ("right", 9)] {
+                assert_eq!(
+                    restored.read(signal(&restored, name)).unwrap().to_u64(),
+                    Some(expected),
+                    "{name} at {tick}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn recursive_forks_copy_outputs_back_to_the_enabling_activation() {
         let source = r#"`timescale 1ns/1ns
 module recurse;

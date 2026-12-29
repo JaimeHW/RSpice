@@ -6087,7 +6087,7 @@ impl ProcessLowerer<'_> {
         guarded: Option<&DigitalStatement>,
     ) -> DigitalWait {
         let crate::ast::Sensitivity::Explicit(terms) = &event.sensitivity else {
-            return DigitalWait::Event(self.sensitivity_terms(&event.sensitivity, guarded));
+            return self.implicit_wait(block, guarded);
         };
         if terms.iter().all(|term| {
             signal_name(&term.signal).is_some_and(|name| {
@@ -6096,7 +6096,7 @@ impl ProcessLowerer<'_> {
                         || self.assignment_array_source(name).is_some())
             })
         }) {
-            return DigitalWait::Event(self.sensitivity_terms(&event.sensitivity, guarded));
+            return DigitalWait::Event(self.sensitivity_terms(terms));
         }
         self.calls.observing = true;
         let expressions = terms.iter().map(|term| {
@@ -6146,6 +6146,7 @@ impl ProcessLowerer<'_> {
                 }
             };
             super::digital::DigitalEventExpression {
+                frame_count: None,
                 assignment: assignment.map(|(array,_,signed)| super::digital::DigitalAssignmentEventSelection { array, signed }),
                 value, edge: term.edge.map(|edge| match edge {
                     EdgeKind::Posedge => DigitalEdge::Posedge,
@@ -6192,19 +6193,12 @@ impl ProcessLowerer<'_> {
         Some((array, indices, signed))
     }
 
-    /// Resolve a sensitivity list to signal terms.
-    ///
-    /// `@*` is computed here from the guarded statement's read set, per IEEE
-    /// 1364-2005 section 9.7.5. The front end deliberately does not
-    /// materialize it: doing so needs the statement, and a stale copy stored
-    /// beside the source would be worse than none.
+    /// Resolve an explicit list of signal terms without expression observers.
     fn sensitivity_terms(
         &mut self,
-        sensitivity: &crate::ast::Sensitivity,
-        guarded: Option<&DigitalStatement>,
+        terms: &[crate::ast::EventTerm],
     ) -> Vec<DigitalSensitivityTerm> {
-        match sensitivity {
-            crate::ast::Sensitivity::Explicit(terms) => terms.iter().flat_map(|term| {
+        terms.iter().flat_map(|term| {
                 let name = signal_name(&term.signal);
                 let Some(signal) = name.and_then(|name| self.resolved_signal(name)) else {
                     self.error("event expression has no executable signal dependency: computed and selected event expressions require lowering",term.signal.span());
@@ -6222,17 +6216,7 @@ impl ProcessLowerer<'_> {
                 vec![DigitalSensitivityTerm::whole(signal, term.edge.map(|edge| match edge {
                     EdgeKind::Posedge => DigitalEdge::Posedge, EdgeKind::Negedge => DigitalEdge::Negedge,
                 }))]
-            }).collect(),
-            crate::ast::Sensitivity::Implicit => {
-                let terms = guarded.map(|statement| self.scoped_read_dependencies(statement))
-                    .unwrap_or_default();
-                // An implicit empty read set suspends indefinitely. This is
-                // still a wait: a containing scope can be disabled.
-                terms.into_iter()
-                    .map(|signal| DigitalSensitivityTerm::whole(signal, None))
-                    .collect()
-            }
-        }
+        }).collect()
     }
 
     // ------------------------------------------------------------------

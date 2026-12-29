@@ -35,7 +35,7 @@ pub(super) struct ThreadTables {
     /// innermost last.
     unwind: Vec<UnwindScope>,
     loops: Vec<LoopScope>,
-    in_fork: bool,
+    pub(super) in_fork: bool,
     /// The routine being lowered.
     pub routine: Option<RoutineExit>,
     /// `disable`s of a block outside their own body.

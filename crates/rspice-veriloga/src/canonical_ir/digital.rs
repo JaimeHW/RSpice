@@ -375,6 +375,10 @@ pub struct DigitalEventExpression {
     /// Index changes alone are not assignments and cannot trigger this term.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment: Option<DigitalAssignmentEventSelection>,
+    /// For @* on an automatic array, value reads its first slot. Changes
+    /// anywhere within this contiguous range wake the suspended activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_count: Option<std::num::NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

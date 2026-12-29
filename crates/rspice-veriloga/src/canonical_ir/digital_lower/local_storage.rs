@@ -591,16 +591,22 @@ impl ProcessLowerer<'_> {
         module.extend(loop_module);
     }
 
-    pub(super) fn scoped_read_dependencies(
+    /// Resolve @* at its lexical occurrence (IEEE 1364-2005 9.7.5). A sibling
+    /// in a fork can change automatic storage while this branch is waiting.
+    pub(super) fn implicit_wait(
         &mut self,
-        statement: &DigitalStatement,
-    ) -> BTreeSet<DigitalSignalId> {
+        block: BlockId,
+        statement: Option<&DigitalStatement>,
+    ) -> DigitalWait {
+        use super::super::digital::DigitalEventExpression;
         let mut locals = BTreeSet::new();
         let mut module = BTreeSet::new();
-        self.scoped_reads(statement, &mut locals, &mut module);
-        locals
-            .into_iter()
-            .flat_map(|local| self.local_read_dependencies(local))
+        if let Some(statement) = statement {
+            self.scoped_reads(statement, &mut locals, &mut module);
+        }
+        let signals: BTreeSet<_> = locals
+            .iter()
+            .flat_map(|&local| self.local_read_dependencies(local))
             // Resolve module bindings directly: an outer shadow must not replace
             // a read already resolved in a nested lexical region.
             .chain(
@@ -608,7 +614,63 @@ impl ProcessLowerer<'_> {
                     .into_iter()
                     .flat_map(|name| self.module_read_dependencies(&name)),
             )
-            .collect()
+            .collect();
+        let mut expressions = Vec::new();
+        if self.calls.threads.in_fork && self.calls.threads.routine.is_some() && !locals.is_empty()
+        {
+            // Exclude automatic declarations inside the guarded statement.
+            // They do not exist until this control resumes.
+            for id in self.locals_in_scope() {
+                let local = &self.locals[usize::from(id)];
+                if local.slot.is_none() || !locals.contains(&id) {
+                    continue;
+                }
+                let frame_count = local
+                    .frame_array
+                    .as_ref()
+                    .and_then(|a| std::num::NonZeroU32::new(a.layout.len() as u32));
+                expressions.push(DigitalEventExpression {
+                    value: self.read_local(block, id),
+                    edge: None,
+                    assignment: None,
+                    frame_count,
+                });
+            }
+        }
+        if expressions.is_empty() {
+            // An empty read set parks indefinitely but can still be disabled.
+            return DigitalWait::Event(
+                signals
+                    .into_iter()
+                    .map(|signal| DigitalSensitivityTerm::whole(signal, None))
+                    .collect(),
+            );
+        }
+        // A mixed wait shares the same frame binding and checkpoint as an
+        // explicit event expression. Each term observes its own value.
+        for signal in signals {
+            let declaration = &self.signals[usize::from(signal)];
+            let (ty, kind) = if declaration.kind.is_real() {
+                (
+                    CfgValueType::Real,
+                    CfgValueKind::DigitalRealSignalRead { signal },
+                )
+            } else {
+                (
+                    CfgValueType::FourState {
+                        width: declaration.width,
+                    },
+                    CfgValueKind::DigitalSignalRead { signal },
+                )
+            };
+            expressions.push(DigitalEventExpression {
+                value: self.builder.push(block, ty, kind),
+                edge: None,
+                assignment: None,
+                frame_count: None,
+            });
+        }
+        DigitalWait::Expressions(expressions)
     }
     fn event_expression_reads(&mut self, expression: &Expression, reads: &mut BTreeSet<String>) {
         self.validate_analog_event_reads(expression);

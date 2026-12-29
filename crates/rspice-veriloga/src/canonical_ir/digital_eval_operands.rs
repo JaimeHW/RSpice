@@ -616,10 +616,9 @@ fn capture_event_expressions<O: DigitalOperands + ?Sized>(
             dependencies.extend(range.map(DigitalSignalId::new));
         }
         states.push(DigitalExpressionState {
-            assignment: term.assignment,
+            term: *term,
             previous: ops.operand(term.value)?.into_owned(),
             program,
-            edge: term.edge,
         });
     }
     Ok(DigitalExpressionWait {

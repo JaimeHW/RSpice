@@ -177,11 +177,7 @@ impl DigitalExpressionCheckpoint {
                 .states
                 .iter()
                 .map(|state| ExpressionState {
-                    term: DigitalEventExpression {
-                        value: state.program.root,
-                        edge: state.edge,
-                        assignment: state.assignment,
-                    },
+                    term: state.term,
                     previous: DigitalScalarCheckpoint::capture(&state.previous),
                 })
                 .collect(),
@@ -655,11 +651,10 @@ impl<'a> DigitalCheckpointReader<'a> {
                         && actual.process == state.process
                         && actual.routine == state.routine
                         && expected.len() == actual.states.len()
-                        && expected.iter().zip(&actual.states).all(|(term, value)| {
-                            term.value == value.program.root
-                                && term.edge == value.edge
-                                && term.assignment == value.assignment
-                        })
+                        && expected
+                            .iter()
+                            .zip(&actual.states)
+                            .all(|(term, value)| *term == value.term)
                 }
                 _ => false,
             };
@@ -733,8 +728,7 @@ impl<'a> DigitalCheckpointReader<'a> {
             states.push(DigitalExpressionState {
                 program,
                 previous,
-                edge: state.term.edge,
-                assignment: state.term.assignment,
+                term: state.term,
             });
         }
         Ok(DigitalExpressionWait {

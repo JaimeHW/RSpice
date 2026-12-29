@@ -581,6 +581,121 @@ fn implicit_events_observe_automatic_initializers_in_declaration_scope() {
 }
 
 #[test]
+fn implicit_fork_wait_observes_the_shared_activation_and_survives_restore() {
+    let mut h = fixture(
+        "logic [7:0] q, ext=0;
+         task automatic run(input bit unused);
+             bit [7:0] a[4:-2];
+             fork : workers
+                 @* q = a[1] ^ ext;
+                 #1 a[1] = 5;
+             join
+         endtask
+         initial run(0);",
+    );
+    let DigitalProcessOutcome::Forked(fork) = h.run() else {
+        panic!("expected fork")
+    };
+    let stop = expect_suspended(h.resume(0, &fork.branches()[0]));
+    let image = DigitalWaitCheckpoint::capture(&h.plan, stop.wait());
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    let DigitalWaitRequest::Expressions(mut wait) = reader.restore_wait(&image).unwrap() else {
+        panic!("expected an activation-bound event")
+    };
+    let mut resume = reader
+        .restore_thread_resume(&DigitalResumeCheckpoint::capture(stop.resume_state()), true)
+        .unwrap();
+    let mut parent = fork.join().clone();
+    wait.bind_frame(7, parent.slots());
+    let evaluator = DigitalEvaluator::new(&h.plan);
+    let mut scratch = DigitalEvaluatorScratch::default();
+    let ext = h.signal("ext");
+    assert_eq!(wait.dependencies(), &[ext]);
+    h.set("ext", "00000001");
+    assert!(
+        wait.observe(&h.plan, ext, &evaluator, &mut h.store, &mut scratch)
+            .unwrap()
+    );
+
+    // @* observes the whole array even for a constant subscript. Slot 0
+    // is the unrelated argument. Slots 1 and 7 are the endpoints.
+    let value = DigitalScalar::FourState(FourStateValue::from_u64(8, 5));
+    for (owner, slot, changed) in [
+        (8, 7, false),
+        (7, 1, true),
+        (7, 7, true),
+        (7, 7, false),
+        (7, 4, true),
+    ] {
+        assert_eq!(
+            wait.observe_slot(
+                &h.plan,
+                owner,
+                slot,
+                &value,
+                &evaluator,
+                &mut h.store,
+                &mut scratch
+            )
+            .unwrap(),
+            changed
+        );
+    }
+    parent.write_fork_slot(4, &value).unwrap();
+    resume.refresh_fork_frame(&parent).unwrap();
+    expect_finished(h.resume(0, &resume));
+    assert_eq!(h.get("q"), "00000100");
+
+    let encoded = serde_json::to_string(&image).unwrap();
+    let forged = encoded.replace("\"frame_count\":7", "\"frame_count\":6");
+    assert_ne!(encoded, forged);
+    let mut reader =
+        DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default()).unwrap();
+    assert!(
+        reader
+            .restore_wait(&serde_json::from_str(&forged).unwrap())
+            .is_err()
+    );
+}
+
+#[test]
+fn implicit_frame_array_ranges_require_valid_storage() {
+    use rspice_veriloga::canonical_ir::{CfgTerminator, DigitalWait};
+    let h = fixture(
+        "logic q;
+         task automatic run(input bit unused);
+             logic a[2];
+             fork @* q=a[1]; #1 a[0]=1; join
+         endtask
+         initial run(0);",
+    );
+    for len in [3, u32::MAX] {
+        let mut plan = h.plan.clone();
+        let term = plan.routines[0]
+            .function
+            .blocks
+            .iter_mut()
+            .find_map(|block| {
+                if let CfgTerminator::Wait {
+                    wait: DigitalWait::Expressions(terms),
+                    ..
+                } = &mut block.terminator
+                {
+                    terms.first_mut()
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(term.frame_count.unwrap().get(), 2);
+        term.frame_count = std::num::NonZeroU32::new(len);
+        let error = plan.validate().unwrap_err();
+        assert!(format!("{error:?}").contains("valid contiguous frame range"));
+    }
+}
+
+#[test]
 fn implicit_task_wait_observes_block_initializers_at_entry() {
     let mut h = fixture(
         "logic x, y, q;

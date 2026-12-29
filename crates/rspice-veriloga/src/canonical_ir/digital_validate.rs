@@ -19,7 +19,10 @@ fn valid_frame_slots(
     index: Option<super::cfg::DigitalSlotIndex>,
     ty: CfgValueType,
 ) -> bool {
-    let len = index.map_or(1, |at| at.len);
+    valid_frame_range(slots, slot, index.map_or(1, |at| at.len), ty)
+}
+
+fn valid_frame_range(slots: &[CfgValueType], slot: u32, len: u32, ty: CfgValueType) -> bool {
     let Some(end) = slot.checked_add(len) else {
         return false;
     };
@@ -1005,7 +1008,7 @@ impl CanonicalDigitalPlan {
                         // A legal implicit control can have no signal to wake it.
                         DigitalWait::Event(terms) => check_terms(terms),
                         DigitalWait::Expressions(terms) => {
-                            check_expressions(function, terms, self, &event_signals)
+                            check_expressions(function, terms, self, &event_signals, frame_slots)
                         }
                         DigitalWait::Delay(value) => {
                             if !matches!(
@@ -2633,6 +2636,20 @@ pub(crate) fn event_expression_schedule(
     function: &super::CfgFunction,
     root: super::ids::ValueId,
 ) -> Result<(Vec<super::ids::ValueId>, Vec<super::ids::DigitalSignalId>), String> {
+    // Mixed implicit waits can contain many direct signal reads. Avoid
+    // allocating a full-function traversal map for each leaf.
+    if let Some(value) = function.values.get(usize::from(root))
+        && value.value_type != CfgValueType::Effect
+    {
+        match value.kind {
+            CfgValueKind::DigitalSignalRead { signal }
+            | CfgValueKind::DigitalRealSignalRead { signal } => {
+                return Ok((vec![root], vec![signal]));
+            }
+            CfgValueKind::FrameSlotRead { index: None, .. } => return Ok((vec![root], Vec::new())),
+            _ => {}
+        }
+    }
     let mut states = vec![0u8; function.values.len()];
     let mut stack = vec![(root, false)];
     let mut order = Vec::new();
@@ -2703,12 +2720,26 @@ fn check_expressions(
     terms: &[DigitalEventExpression],
     plan: &CanonicalDigitalPlan,
     event_signals: &HashSet<super::ids::DigitalSignalId>,
+    frame_slots: &[CfgValueType],
 ) -> IrValidationResult {
     if terms.is_empty() {
         return Err(error("event expression list must not be empty"));
     }
     for term in terms {
         event_expression_schedule(function, term.value).map_err(error)?;
+        if let Some(count) = term.frame_count {
+            let root = function.value(term.value);
+            if term.edge.is_some()
+                || term.assignment.is_some()
+                || !matches!(
+                root.kind, CfgValueKind::FrameSlotRead { slot, index: None }
+                    if valid_frame_range(frame_slots, slot, count.get(), root.value_type))
+            {
+                return Err(error(
+                    "implicit event array must be a valid contiguous frame range",
+                ));
+            }
+        }
         if let Some(selection) = term.assignment {
             if term.edge.is_some()
                 || !plan

@@ -497,6 +497,15 @@ pub enum DigitalScalar {
 }
 
 impl DigitalScalar {
+    fn event_changed(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Real(a), Self::Real(b)) => {
+                !rspice_veriloga_runtime::real_net::RealSlot::same_value(*a, *b)
+            }
+            _ => self != next,
+        }
+    }
+
     /// Resolve a host call's captured array index with the same conversion
     /// and unknown-value rules as an array read.
     pub fn selection_index(&self, signed: bool) -> Option<i64> {
@@ -666,10 +675,8 @@ pub(crate) fn observer_step_limit(
 /// one block, over the signals and the automatic variables they read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DigitalEventProgram {
-    /// The expression's value in the function that waits.
-    root: ValueId,
     pub(crate) function: CfgFunction,
-    /// [`Self::root`] in [`Self::function`].
+    /// The expression result in [`Self::function`].
     result: [ValueId; 1],
     dependencies: Vec<DigitalSignalId>,
     slots: Vec<std::ops::Range<u32>>,
@@ -714,7 +721,6 @@ impl DigitalEventProgram {
         }
         let entry = BlockId::from(0usize);
         Ok(Self {
-            root,
             function: CfgFunction {
                 entry,
                 blocks: vec![CfgBlock {
@@ -736,9 +742,8 @@ impl DigitalEventProgram {
 #[derive(Debug, Clone, PartialEq)]
 struct DigitalExpressionState {
     program: Arc<DigitalEventProgram>,
-    edge: Option<DigitalEdge>,
+    term: DigitalEventExpression,
     previous: DigitalScalar,
-    assignment: Option<super::digital::DigitalAssignmentEventSelection>,
 }
 
 /// An event expression's live baselines. Prepared instruction graphs are shared
@@ -759,7 +764,7 @@ pub struct DigitalExpressionWait {
 #[derive(Clone, Copy)]
 enum EventInput {
     Signal(DigitalSignalId),
-    Slot(u32),
+    Slot { slot: u32, changed: bool },
 }
 
 impl DigitalExpressionWait {
@@ -801,8 +806,11 @@ impl DigitalExpressionWait {
         let target = slots
             .get_mut(slot as usize)
             .ok_or(DigitalEvalError::ResumePlanMismatch)?;
+        let change = EventInput::Slot {
+            slot,
+            changed: target.event_changed(value),
+        };
         target.clone_from(value);
-        let change = EventInput::Slot(slot);
         self.observe_change(plan, change, evaluator, environment, scratch)
     }
 
@@ -842,7 +850,7 @@ impl DigitalExpressionWait {
         for state in &mut self.states {
             let changed = match change {
                 EventInput::Signal(signal) => {
-                    let assignment_change = state.assignment.is_some_and(|selection| {
+                    let assignment_change = state.term.assignment.is_some_and(|selection| {
                         selection
                             .array
                             .cell_range()
@@ -855,8 +863,18 @@ impl DigitalExpressionWait {
                     }
                     Some(signal)
                 }
-                EventInput::Slot(slot) => {
-                    if state.assignment.is_some()
+                EventInput::Slot { slot, changed } => {
+                    // The ordinary expression tracks the first cell. The
+                    // bound frame is the baseline for all remaining cells.
+                    if let Some(count) = state.term.frame_count
+                        && let Some(base) = state.program.slots.first()
+                        && slot > base.start
+                        && slot - base.start < count.get()
+                    {
+                        occurred |= changed;
+                        continue;
+                    }
+                    if state.term.assignment.is_some()
                         || !state
                             .program
                             .slots
@@ -868,7 +886,7 @@ impl DigitalExpressionWait {
                     None
                 }
             };
-            let root = state.program.root;
+            let root = state.term.value;
             let evaluation = DigitalEvaluation {
                 site: match self.routine {
                     Some(routine) => DigitalSite::RoutineEvent(routine, root),
@@ -884,26 +902,23 @@ impl DigitalExpressionWait {
             };
             let slots = self.frame.as_mut().map_or(&mut none, |(_, slots)| slots);
             let next = evaluator.event(&evaluation, &mut *environment, slots, scratch)?;
-            if let Some(selection) = state.assignment {
+            if let Some(selection) = state.term.assignment {
                 occurred |= next
                     .selection_index(selection.signed)
                     .and_then(|index| selection.array.element(index))
                     == changed;
                 continue;
             }
-            let satisfied = match (&state.previous, &next, state.edge) {
+            let satisfied = match (&state.previous, &next, state.term.edge) {
                 (
                     DigitalScalar::FourState(previous),
                     DigitalScalar::FourState(next),
                     Some(edge),
                 ) => classify_edge(previous.bit(0), next.bit(0)) == Some(edge),
-                (DigitalScalar::Real(a), DigitalScalar::Real(b), None) => {
-                    !rspice_veriloga_runtime::real_net::RealSlot::same_value(*a, *b)
-                }
-                (_, _, None) => state.previous != next,
+                (_, _, None) => state.previous.event_changed(&next),
                 _ => {
                     return Err(DigitalEvalError::InvalidEventExpression {
-                        value: state.program.root,
+                        value: state.term.value,
                         detail: "edge event expression must have a bit-valued result".into(),
                     });
                 }
