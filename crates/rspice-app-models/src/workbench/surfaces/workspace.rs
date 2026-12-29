@@ -96,6 +96,9 @@ pub struct ModelsWorkspace {
     pub switching: Option<Switch>,
     /// The model file the Remove dialog asks about, by its library.
     pub removing: Option<String>,
+    /// The part a copy was asked of while the project has a model of its own
+    /// by the part's name, by its catalog key: the page asks which to open.
+    pub copying: Option<String>,
     /// The New model dialog, while it is up.
     pub creating: Option<files::NewModel>,
     /// The list of every part that uses the part in hand, while it is open.
@@ -227,12 +230,15 @@ pub(crate) fn edit_part_in_hand(cx: &mut Cx<'_, ModelsFeature>, copy: bool) {
             registry_name: model.registry_name,
         }),
         Some(_) => {}
+        None if copy => {
+            editor::copy_part(workspace, &catalog, &cx.model.model_library_manager, part);
+        }
         None => editor::open_part(
             workspace,
             &catalog,
             &cx.model.model_library_manager,
             part,
-            copy,
+            false,
         ),
     }
 }

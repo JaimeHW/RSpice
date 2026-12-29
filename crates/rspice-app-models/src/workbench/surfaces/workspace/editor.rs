@@ -677,6 +677,37 @@ pub fn open_part(
     workspace.editor_shown = true;
 }
 
+/// The project's own model a run reads in place of a copy of `part` saved
+/// under the part's name; none while the project has none, or for a model
+/// that is the project's own.
+pub(super) fn own_part<'a>(
+    catalog: &'a Catalog,
+    manager: &ModelLibraryManager,
+    part: &PartRow,
+) -> Option<&'a PartRow> {
+    if owned(catalog, part) {
+        return None;
+    }
+    let subcircuit = part.form == PartForm::Subcircuit;
+    let library = super::save::own_model(manager, &part.name, subcircuit)?;
+    catalog.part_named(&library.name, &part.name)
+}
+
+/// Edit a copy of `part` in this project: asked about first while the
+/// project has a model of its own by that name.
+pub(super) fn copy_part(
+    workspace: &mut ModelsWorkspace,
+    catalog: &Catalog,
+    manager: &ModelLibraryManager,
+    part: &PartRow,
+) {
+    if own_part(catalog, manager, part).is_some() {
+        workspace.copying = Some(part.key.clone());
+    } else {
+        open_part(workspace, catalog, manager, part, true);
+    }
+}
+
 /// Edit a new model `name` of `spice_type`, every parameter at the engine's
 /// default; another model's changes not saved are asked about first.
 pub fn open_new_card(workspace: &mut ModelsWorkspace, name: &str, spice_type: &str) {
@@ -817,6 +848,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let asking = |edit: &ModelEdit| edit.datasheet.is_asking();
     if workspace.switching.is_none()
         && workspace.creating.is_none()
+        && workspace.copying.is_none()
         && workspace.removing.is_none()
         && !workspace.editing.as_ref().is_some_and(asking)
         && !egui::Popup::is_any_open(ui.ctx())
@@ -1059,7 +1091,15 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                 }
             }
         }
-        Some(EditorAction::Copy) => edit.copy_into_project(),
+        Some(EditorAction::Copy) => {
+            let key = edit.key.clone();
+            match catalog.part(&key) {
+                Some(part) => {
+                    copy_part(workspace, catalog, &cx.model.model_library_manager, part);
+                }
+                None => edit.copy_into_project(),
+            }
+        }
         None => {}
     }
 }

@@ -9,7 +9,7 @@ use egui::{Context, RichText, Ui};
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
+use crate::ui::widgets::{Dialog, DialogChoice, DialogHintTone, DialogSize};
 use crate::workbench::design_system::{property_row_choice, property_row_input};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
@@ -49,8 +49,50 @@ const NEW_TYPES: [(&str, &str); 10] = [
 
 pub(super) fn show_dialogs(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     remove_file(ctx, cx, catalog);
-    new_model(ctx, cx);
+    new_model(ctx, cx, catalog);
+    copy_or_open(ctx, cx, catalog);
     save_first(ctx, cx, catalog);
+}
+
+/// The project already has a model of its own by the name of the part a copy
+/// was asked of, and a run reads that one first: open it, or make another
+/// copy, which needs a name of its own.
+fn copy_or_open(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
+    let Some(copying) = cx.state.workspace.copying.clone() else {
+        return;
+    };
+    let manager = &cx.model.model_library_manager;
+    let found = catalog
+        .part(&copying)
+        .and_then(|part| Some((part, super::editor::own_part(catalog, manager, part)?)));
+    let Some((part, own)) = found else {
+        cx.state.workspace.copying = None;
+        return;
+    };
+    let name = &own.name;
+    let consequence = format!(
+        "The project already has a model of its own named {name}, and a run reads that one. \
+         Another copy needs another name in its text before you can save it."
+    );
+    let choice = Dialog::new(format!("Open the project's own {name}?"), "Open it")
+        .description(consequence.clone())
+        .size(DialogSize::Confirmation)
+        .secondary("Make another copy")
+        .secondary_leading()
+        .ghost("Cancel")
+        .show(ctx, |ui| words(ui, &consequence));
+    let workspace = &mut cx.state.workspace;
+    match choice {
+        DialogChoice::None => return,
+        DialogChoice::Primary => {
+            super::editor::open_part(workspace, catalog, manager, own, false);
+        }
+        DialogChoice::Secondary => {
+            super::editor::open_part(workspace, catalog, manager, part, true);
+        }
+        DialogChoice::Ghost | DialogChoice::Cancelled => {}
+    }
+    workspace.copying = None;
 }
 
 /// One model is edited at a time: before another takes its place, or
@@ -249,7 +291,7 @@ fn remove_file(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog)
     }
 }
 
-fn new_model(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
+fn new_model(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog) {
     let Some(creating) = cx.state.workspace.creating.as_mut() else {
         return;
     };
@@ -258,38 +300,58 @@ fn new_model(ctx: &Context, cx: &mut Cx<'_, ModelsFeature>) {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
-    let choice = Dialog::new("New model", "Create")
+    let manager = &cx.model.model_library_manager;
+    let own = super::save::own_model(manager, &name, false)
+        .and_then(|library| catalog.part_named(&library.name, &name));
+    let mut open_own = false;
+    let mut dialog = Dialog::new("New model", "Create")
         .description(
             "It opens in the editor with every parameter at the engine's default. When you save \
              it, it goes into the project's own models, which a run reads first.",
         )
         .size(DialogSize::Confirmation)
-        .primary_enabled(valid)
-        .secondary("Cancel")
-        .show(ctx, |ui| {
-            property_row_input(ui, "Name", &mut creating.name, !valid && !name.is_empty());
-            let shown = NEW_TYPES
-                .iter()
-                .find(|(kind, _)| *kind == creating.spice_type)
-                .map_or("", |(_, label)| label);
-            if let Some(kind) =
-                property_row_choice(ui, "Type", "workbench.models.new.type", shown, true, || {
-                    NEW_TYPES
-                        .iter()
-                        .map(|(kind, label)| ((*kind).to_owned(), (*label).to_owned()))
-                        .collect()
-                })
-            {
-                creating.spice_type = kind;
-            }
-        });
-    match choice {
-        DialogChoice::Primary => {
-            let spice_type = creating.spice_type.clone();
-            cx.state.workspace.creating = None;
-            super::editor::open_new_card(&mut cx.state.workspace, &name, &spice_type);
+        .primary_enabled(valid && own.is_none())
+        .secondary("Cancel");
+    if let Some(own) = own {
+        dialog = dialog
+            .hint(format!(
+                "The project already has a model of its own named {}. Choose another name, or \
+                 open that one.",
+                own.name
+            ))
+            .hint_tone(DialogHintTone::Error)
+            .leading("Open it", &mut open_own);
+    }
+    let choice = dialog.show(ctx, |ui| {
+        let refused = own.is_some() || !valid && !name.is_empty();
+        property_row_input(ui, "Name", &mut creating.name, refused);
+        let shown = NEW_TYPES
+            .iter()
+            .find(|(kind, _)| *kind == creating.spice_type)
+            .map_or("", |(_, label)| label);
+        if let Some(kind) =
+            property_row_choice(ui, "Type", "workbench.models.new.type", shown, true, || {
+                NEW_TYPES
+                    .iter()
+                    .map(|(kind, label)| ((*kind).to_owned(), (*label).to_owned()))
+                    .collect()
+            })
+        {
+            creating.spice_type = kind;
         }
-        DialogChoice::None => {}
-        _ => cx.state.workspace.creating = None,
+    });
+    let spice_type = creating.spice_type.clone();
+    let workspace = &mut cx.state.workspace;
+    match (own, choice) {
+        (Some(own), _) if open_own => {
+            workspace.creating = None;
+            super::editor::open_part(workspace, catalog, manager, own, false);
+        }
+        (_, DialogChoice::Primary) => {
+            workspace.creating = None;
+            super::editor::open_new_card(workspace, &name, &spice_type);
+        }
+        (_, DialogChoice::None) => {}
+        _ => workspace.creating = None,
     }
 }

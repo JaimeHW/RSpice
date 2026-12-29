@@ -351,3 +351,51 @@ fn a_second_model_of_a_name_the_project_has_is_not_saved() {
     let refusal = save("D1", ".model D1 D(IS=3n)").expect_err("the project has a D1");
     assert!(refusal.contains("named D1"), "{refusal}");
 }
+
+/// The project's own `nch` on the page, then the vendor's again: a copy of
+/// that one asks which to open, and New model of the name opens the one the
+/// project has rather than making a second.
+#[test]
+fn a_model_the_project_has_is_opened_in_place_of_a_second() {
+    let folder = Folder::new();
+    let mut app = one_model_project(&folder.0);
+    app.state.open_project_session();
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit a copy in this project");
+    studio.click(|label| label == "Save");
+    let opened = |studio: &ModelsStudio| {
+        let workspace = &studio.app.state.models.workspace;
+        let edit = workspace.editing.as_ref();
+        let edit = edit.filter(|_| workspace.editor_shown);
+        let edit = edit.expect("a model is open in the editor");
+        (edit.key.clone(), edit.new)
+    };
+    let own = ("nch project\u{1f}nch".to_owned(), false);
+    let copy_the_vendors = |studio: &mut ModelsStudio, answer: &str| {
+        studio.click(|label| label == "Parts");
+        studio.app.state.models.workspace.selected = Some("alpha\u{1f}nch".to_owned());
+        studio.pass(Vec::new());
+        studio.click(|label| label == "Edit a copy in this project");
+        studio.click(|label| label == answer);
+    };
+    copy_the_vendors(&mut studio, "Open it");
+    assert_eq!(opened(&studio), own);
+    copy_the_vendors(&mut studio, "Make another copy");
+    assert_eq!(opened(&studio), ("alpha\u{1f}nch".to_owned(), true));
+
+    let workspace = &mut studio.app.state.models.workspace;
+    workspace.editing = None;
+    workspace.creating = Some(Default::default());
+    if let Some(creating) = &mut workspace.creating {
+        creating.name = "NCH".to_owned();
+    }
+    studio.pass(Vec::new());
+    studio.click(|label| label == "Create");
+    assert!(
+        studio.app.state.models.workspace.creating.is_some(),
+        "the name is taken, so nothing is created"
+    );
+    studio.click(|label| label == "Open it");
+    assert_eq!(opened(&studio), own);
+}
