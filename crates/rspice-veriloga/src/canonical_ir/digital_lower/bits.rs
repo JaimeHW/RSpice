@@ -115,6 +115,14 @@ pub(super) fn named_cast(
     lowerer: &ProcessLowerer<'_>,
     expr: &Expression,
 ) -> Option<(Shape, crate::ast::SvIntegralType)> {
+    let (layout, ty) = named_cast_layout(lowerer, expr)?;
+    Some((layout.element, ty))
+}
+
+fn named_cast_layout<'a>(
+    lowerer: &'a ProcessLowerer<'_>,
+    expr: &Expression,
+) -> Option<(&'a Layout, crate::ast::SvIntegralType)> {
     let Expression::Identifier(id) = expr else {
         return None;
     };
@@ -122,7 +130,7 @@ pub(super) fn named_cast(
     layout
         .dimensions
         .is_empty()
-        .then_some((layout.element, layout.named?))
+        .then_some((layout, layout.named?))
 }
 
 /// Constant evaluation has no signal storage. Only supply an object's type,

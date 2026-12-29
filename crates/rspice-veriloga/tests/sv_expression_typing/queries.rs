@@ -201,6 +201,22 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn named_cast_queries_keep_all_target_axes() {
+    let source = r#"module m;
+        typedef logic [1:2][5:4] word;
+        typedef bit [7:7] single;
+        logic [7:0] q;
+        int x;
+        localparam int FIRST=$left(word'(0));
+        initial q={FIRST===1, $dimensions(word'(x))===2,
+            $right(word'(x))===2, $increment(word'(x))===-1,
+            $left(word'(x),2)===5, $right(word'(x),2)===4,
+            $size(single'(x))===1, $right(single'(x))===7};
+    endmodule"#;
+    assert_eq!(execute(source, ["q"]), ["11111111"]);
+}
+
+#[test]
 fn query_a_function_result_using_its_declared_packed_range() {
     let source = r#"module m;
         logic [7:0] q;

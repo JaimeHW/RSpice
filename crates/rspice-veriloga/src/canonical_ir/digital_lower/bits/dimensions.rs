@@ -72,6 +72,11 @@ fn bounds(
                 dims.ranges.push(lowerer.declared_range_of(name));
             }
         }
+    } else if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = operand
+        && let crate::ast::IntegralCastTarget::Width(ty) = &cast.target
+        && let Some((layout, _)) = named_cast_layout(lowerer, ty)
+    {
+        dims.ranges.extend(&layout.packed);
     } else if let Expression::Call(call) = operand
         && let Some(result) = lowerer.user_function(call).and_then(|sig| sig.result)
         && result.packed
