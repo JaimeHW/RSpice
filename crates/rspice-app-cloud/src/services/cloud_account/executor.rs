@@ -1619,7 +1619,8 @@ mod tests {
 
         session.shown.lock().unwrap().clear();
         session.executor.handle(CloudAccountCommand::Refresh);
-        assert_eq!(*session.shown.lock().unwrap(), []);
+        // What the confirmation above left to show, and nothing new.
+        assert_eq!(*session.shown.lock().unwrap(), [CloudSessionPhase::Active]);
         assert_eq!(session.executor.snapshot.phase, CloudSessionPhase::Active);
     }
 
