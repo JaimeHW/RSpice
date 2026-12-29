@@ -2508,8 +2508,9 @@ fn count_assignment_steps_for_timing(items: &[AssignmentStep]) -> usize {
 }
 
 #[test]
-fn sharing_an_operand_preserves_the_order_and_multiplicity_of_stateful_parents() {
+fn shared_ddt_references_keep_distinct_histories_and_all_arithmetic_uses() {
     use crate::ast::BinaryOp::Add;
+    use crate::vm::{IntegrationCoefficients, Vm, VmContext};
 
     let mut arena = ExprArena::new();
     let mut value = arena.push(Node::Voltage(0, u32::MAX));
@@ -2533,7 +2534,24 @@ fn sharing_an_operand_preserves_the_order_and_multiplicity_of_stateful_parents()
             _ => None,
         })
         .collect();
-    assert_eq!(slots, [0, 0, 1, 0, 1]);
+    // Each authored ddt runs once. Reusing its result must still count
+    // the first derivative three times and the second twice, with each
+    // site reading its own accepted history.
+    assert_eq!(slots, [0, 1]);
+    let mut context = VmContext::with_states(1, 2);
+    context.voltages[0] = 0.125;
+    context
+        .try_set_integration_coefficients(IntegrationCoefficients::backward_euler(0.5).unwrap())
+        .unwrap();
+    context.state_values_prev.copy_from_slice(&[3., 7.]);
+    context.state_initialized.fill(true);
+    context.begin_stateful_evaluation();
+    let result = Vm::new(&mut context).execute(&code).unwrap();
+    assert_eq!(result, 3. * 26. + 2. * 18.);
+    assert_eq!(context.state_derivatives, [26., 18.]);
+    context.advance_state().unwrap();
+    assert_eq!(context.state_values_prev, [16., 16.]);
+    assert_eq!(context.state_values_older, [3., 7.]);
 }
 
 #[cfg(test)]
