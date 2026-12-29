@@ -421,6 +421,10 @@ fn an_analysis_solving_when_its_run_is_stopped_reads_stopped_with_its_time() {
         );
         seconds
     };
+    // A machine that plotted the task before Stop reached it kept that already.
+    host.model.simulation.retained.runs[0]
+        .analyses
+        .retain(|result| result.provenance.as_ref() != Some(&solving));
     let kept_nothing = stopped_for(&host.model);
 
     // Where outputs are drawn while they solve, the run keeps what it plotted
