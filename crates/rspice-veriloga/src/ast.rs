@@ -819,11 +819,15 @@ impl Module {
     pub fn has_digital_content(&self) -> bool {
         // A structural SystemVerilog leaf can consist solely of implicit net
         // ports. Its port types still participate in instance binding.
+        // A SystemVerilog module can consist entirely of numeric storage.
+        // Adding a reader must not change how its declarations are initialized.
         (self.language == SourceLanguage::SystemVerilog
-            && !self.port_declarations.is_empty()
-            && self.analog_block.is_none()
-            && self.analog_initial.is_none()
-            && self.analog_final.is_none())
+            && self.numeric_storage_is_digital()
+            && (!self.port_declarations.is_empty()
+                || self
+                    .variables
+                    .iter()
+                    .any(|d| matches!(d.var_type, VarType::Real | VarType::Integer))))
             || !self.timing_checks.is_empty()
             || !self.properties.is_empty()
             || !self.digital_nets.is_empty()
