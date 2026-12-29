@@ -1,6 +1,7 @@
 //! Project-owned documents, configuration and revisioned catalogs.
 
 use crate::OpenCellView;
+use crate::publication::ProjectPublication;
 use rspice_design::deck::ProjectDeck;
 use rspice_design::library::ViewType;
 use rspice_design::project_sources::*;
@@ -137,6 +138,10 @@ pub struct ProjectWorkspace {
     /// views are open. An empty registry is not written.
     #[serde(default, skip_serializing_if = "ProjectSourceRegistry::is_empty")]
     pub project_sources: ProjectSourceRegistry,
+    /// The page the project is published as. A project never published, and
+    /// not downloaded from a page, writes nothing.
+    #[serde(default, skip_serializing_if = "ProjectPublication::is_empty")]
+    pub publication: ProjectPublication,
     /// What the compiles made in this project say of the sources of each
     /// library read from a folder of its own, by the source's identity here.
     /// The library's files never hold it. A library that could not be read
@@ -216,6 +221,7 @@ impl Default for ProjectWorkspace {
             stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary::default(),
             decks: Vec::new(),
             project_sources: ProjectSourceRegistry::default(),
+            publication: ProjectPublication::default(),
             library_compiles: BTreeMap::new(),
             decks_dirty: false,
             project_sources_dirty: false,

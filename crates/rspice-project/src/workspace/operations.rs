@@ -150,7 +150,17 @@ impl ProjectWorkspace {
         self.standard_value_series = saved.standard_value_series;
         self.hardcopy_setups = saved.hardcopy_setups;
         self.hardcopy_source_sets = saved.hardcopy_source_sets;
+        self.publication = saved.publication;
         Ok(())
+    }
+
+    /// Keep what is chosen for the published page, for the next version of
+    /// it. The project is unsaved when that changes anything.
+    pub fn set_publication(&mut self, publication: ProjectPublication) {
+        if self.publication != publication {
+            self.publication = publication;
+            self.project_metadata_dirty = true;
+        }
     }
 
     /// Take the sheets of the drawing `reference` back from `saved`.

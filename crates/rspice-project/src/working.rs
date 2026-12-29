@@ -160,6 +160,7 @@ impl ProjectFile {
         self.result_signal_sets.clear();
         self.workspace.visualization_documents.clear();
         self.workspace.decks.clear();
+        self.workspace.publication = Default::default();
         crate::registry::content_digest(&self).map_err(ProjectLifecycleError::InvalidState)
     }
 }

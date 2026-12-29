@@ -2,6 +2,7 @@
 
 use super::ProjectWorkspace;
 use crate::ProjectDescriptor;
+use crate::publication::ProjectPublication;
 use rspice_design::deck::ProjectDeck;
 use rspice_design::project_sources::ProjectSourceRegistry;
 use rspice_design::schematic::owned::Schematic;
@@ -29,6 +30,7 @@ pub(crate) struct WorkspaceContent<'a> {
     pub stimulus_library: &'a rspice_design::stimulus_library::library::StimulusLibrary,
     pub decks: &'a [ProjectDeck],
     pub project_sources: &'a ProjectSourceRegistry,
+    pub publication: &'a ProjectPublication,
 }
 
 impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
@@ -47,6 +49,7 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             stimulus_library,
             decks,
             project_sources,
+            publication,
             // The active plan's specifications, which its payload holds.
             specs: _,
             // Where the reader stands. It is saved with the project, and
@@ -88,6 +91,7 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             stimulus_library,
             decks,
             project_sources,
+            publication,
         }
     }
 }

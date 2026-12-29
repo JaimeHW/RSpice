@@ -22,6 +22,7 @@ test-support = []
 rspice-formats = { workspace = true, features = ["project-results"] }
 rspice-results = { workspace = true, features = ["engine-evidence"] }
 rspice-vocabulary.workspace = true
+rspice-publication.workspace = true
 rspice-project-contract.workspace = true
 rspice-design.workspace = true
 rspice-hardcopy-contract.workspace = true

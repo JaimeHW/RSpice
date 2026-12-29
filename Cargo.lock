@@ -5867,6 +5867,7 @@ dependencies = [
  "rspice-hardcopy-contract",
  "rspice-model-library",
  "rspice-project-contract",
+ "rspice-publication",
  "rspice-results",
  "rspice-simulation-contract",
  "rspice-vocabulary",
