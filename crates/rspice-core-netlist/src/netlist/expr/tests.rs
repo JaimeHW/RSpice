@@ -207,7 +207,7 @@ fn circuit_probe_arguments_preserve_digit_leading_node_names() {
 #[test]
 fn derived_probe_accessors_preserve_hierarchical_raw_arguments() {
     for accessor in [
-        "V", "VM", "VR", "VI", "VP", "VDB", "I", "IM", "IR", "II", "IP", "IDB",
+        "V", "VM", "VR", "VI", "VP", "VDB", "I", "IM", "IR", "II", "IP", "IDB", "P", "W",
     ] {
         let expression = parse_expression(&format!("{accessor}( X1 : A )"))
             .unwrap_or_else(|error| panic!("{accessor} hierarchical probe failed: {error}"));
@@ -217,6 +217,13 @@ fn derived_probe_accessors_preserve_hierarchical_raw_arguments() {
                 if name == accessor
                     && matches!(args.as_slice(), [Expr::Param(symbol)] if symbol == "X1 : A")
         ));
+    }
+
+    for name in ["P", "W"] {
+        let call = parse_expression(&format!("{name}(x + 1)")).unwrap();
+        assert!(
+            matches!(call, Expr::FnCall { args, .. } if matches!(args.as_slice(), [Expr::BinOp { .. }]))
+        );
     }
 
     for accessor in ["DNO", "DNI"] {

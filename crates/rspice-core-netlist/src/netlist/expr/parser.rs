@@ -771,11 +771,10 @@ impl<'a> ExprParser<'a> {
             }
             Identifier::Call(name) => name,
         };
-        // A two-letter `I<lead>` name is also a legal `.FUNC` name, so
-        // `ID(2)` or `IC(a+1)` must keep their argument expressions. A
-        // bare device name, or a list the ordinary grammar rejects (a
-        // hierarchical `X1:Q1` or wildcard reference), is a raw probe.
-        let lead = is_lead_current_call_name(&name);
+        // Lead current and power probes can also name .FUNCs. Preserve
+        // ordinary argument expressions, but accept a device reference
+        // such as X1:Q1 when the expression grammar cannot parse it.
+        let device_probe = is_lead_current_call_name(&name) || matches!(name.as_str(), "P" | "W");
         let raw = is_classic_probe_accessor(&name)
             || (self.control_vectors
                 && name
@@ -785,14 +784,14 @@ impl<'a> ExprParser<'a> {
             let arguments_start = self.pos;
             match self.parse_call_arguments() {
                 Ok((args, depth))
-                    if !lead
+                    if !device_probe
                         || !is_bare_probe_reference(
                             &self.input[arguments_start..self.pos - ')'.len_utf8()],
                         ) =>
                 {
                     return Ok((Expr::FnCall { name, args }, depth + 1));
                 }
-                Err(error) if !lead || self.aborted => return Err(error),
+                Err(error) if !device_probe || self.aborted => return Err(error),
                 _ => self.pos = arguments_start,
             }
         }
