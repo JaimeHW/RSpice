@@ -1792,11 +1792,26 @@ pub(super) fn parse_save_command(
                 first_token = false;
                 // A device pattern, `@*[id]` or `@**.*[*]`, is read as written:
                 // its stars are no operators.
-                if matches!(stream.peek().kind, TokenKind::Star) {
-                    let end = logical_line
-                        .get(start..)
-                        .and_then(|rest| rest.find(char::is_whitespace))
-                        .map_or(logical_line.len(), |length| start + length);
+                // An unbroken @R*[p] names a family of devices. Stop at
+                // the bracket so @R1[p]*2 still reads a product.
+                let rest = logical_line.get(start..).unwrap_or_default();
+                let stop = rest
+                    .find(|c: char| c.is_whitespace() || c == ',')
+                    .unwrap_or(rest.len());
+                let token = &rest[..stop];
+                let pattern = token.split_once(']').and_then(|(body, _)| {
+                    let (device, parameter) = body.strip_prefix('@')?.split_once('[')?;
+                    (!device.is_empty()
+                        && !parameter.is_empty()
+                        && body.contains('*')
+                        && device
+                            .bytes()
+                            .chain(parameter.bytes())
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.$:!#*".contains(&b)))
+                    .then_some(body.len() + 1)
+                });
+                if pattern.is_some() || matches!(stream.peek().kind, TokenKind::Star) {
+                    let end = start + pattern.unwrap_or(stop);
                     while !matches!(stream.peek().kind, TokenKind::Newline | TokenKind::Eof)
                         && stream.peek().span.start < end
                     {
@@ -10635,6 +10650,22 @@ R1 a 0 1k
         )
         .expect("a per-tone list parses");
         assert_eq!(netlist.options.hb_num_frequencies, [11, 7]);
+    }
+
+    #[test]
+    fn saved_parameter_globs_stop_before_output_arithmetic() {
+        let deck = Netlist::parse(
+            "globs\nV1 a 0 1\nR1 a 0 1k\n.save @R*[p] @R1[t*] @*[i]\n.print tran @R1[r]*2\n.end",
+        )
+        .unwrap();
+        assert!(deck.saves.selects_device_param("r1", "p"));
+        assert!(!deck.saves.selects_device_param("v1", "p"));
+        assert!(deck.saves.selects_device_param("R1", "tc"));
+        assert!(deck.saves.selects_device_param("V1", "i"));
+        assert!(matches!(
+            deck.output_requests[1].operand_kinds.as_slice(),
+            [crate::netlist::OutputOperandKind::Expression { body }] if body == "@R1[r]*2"
+        ));
     }
 
     /// ngspice prints a branch current as `<device>#branch` (the mes/subth
