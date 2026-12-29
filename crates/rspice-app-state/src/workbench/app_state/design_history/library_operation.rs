@@ -16,12 +16,17 @@
 //! A step stands while what it changed is as it left it. The Edit menu asks
 //! whether it does on every frame, so that answer is what exists; the exact
 //! answer, every recorded part compared, is given when the step is taken.
+//! A step that wrote over files of the project folder holds what each held on
+//! both sides, and a crossing writes them too: it is refused, with every file
+//! as it is, when one changed on disk since or cannot be written.
+//!
 //! The open tabs are where the reader is looking, not what the step owns:
 //! the crossing takes away the tabs the operation opened and brings back
 //! the ones it closed, and leaves every other tab as the reader left it.
 
 use super::*;
 use crate::product::SimulationPlanId;
+use crate::state::workspace::{ReplacedFile, write_replaced_files};
 use crate::state::{
     ConfigurationSetCatalog, ConfigurationSetDefinition, ConfigurationSetId, Library,
     PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceBundle, ProjectSourceId,
@@ -53,12 +58,19 @@ pub struct LibraryOperationStart {
     choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
     /// The cell each test that names one simulates.
     simulated: Vec<(SimulationPlanId, CellViewRef)>,
+    /// The files of the project folder the operation wrote over.
+    files: Vec<ReplacedFile>,
 }
 
 impl LibraryOperationStart {
     /// The operation about to run.
     pub(crate) fn operation(&self) -> &ProjectLibraryMutation {
         &self.operation
+    }
+
+    /// The operation wrote `files`, which Undo writes back.
+    pub(crate) fn wrote_over(&mut self, files: Vec<ReplacedFile>) {
+        self.files = files;
     }
 }
 
@@ -71,6 +83,7 @@ pub struct LibraryOperationRecord {
     after: Side,
     tabs_before: Tabs,
     tabs_after: Tabs,
+    files: Vec<ReplacedFile>,
 }
 
 /// What one side of a step holds: each part the operation changed, as it
@@ -174,6 +187,7 @@ impl Model {
             sources: content.project_sources.clone(),
             choices: test_choices(self),
             simulated: self.simulated_by_test(),
+            files: Vec::new(),
         })
     }
 
@@ -182,7 +196,7 @@ impl Model {
     /// records nothing.
     pub(crate) fn record_library_operation(&mut self, start: LibraryOperationStart) {
         let (before, after) = sides(self, &start);
-        if before.is_empty() {
+        if before.is_empty() && start.files.is_empty() {
             return;
         }
         // A drawing the operation edited in place, by taking placements off
@@ -197,12 +211,13 @@ impl Model {
             .map(|reference| DocumentCompensation::with_recorded_sheets(self, reference))
             .collect();
         let record = LibraryOperationRecord {
-            description: describe(&start.operation),
+            description: describe_step(&start.operation, &start.files),
             operation: start.operation,
             before,
             after,
             tabs_before: start.tabs,
             tabs_after: Tabs::capture(self),
+            files: start.files,
         };
         self.push_project_record(
             RecordHeader::committed(documents, None, None),
@@ -259,6 +274,13 @@ impl LibraryOperationRecord {
                 self.description
             ));
         }
+        if let Some(changed) = self.files.iter().find(|file| !file.stands(forward)) {
+            return Err(format!(
+                "The {} step cannot be {verb} because {} changed on disk since.",
+                self.description,
+                changed.path().display()
+            ));
+        }
         let mutation = if forward {
             self.operation.clone()
         } else {
@@ -287,6 +309,10 @@ impl LibraryOperationRecord {
         effects: &mut HistoryEffects,
     ) -> Result<(), String> {
         let crossing = self.prepare_crossing(state, forward)?;
+        write_replaced_files(&self.files, forward).map_err(|error| {
+            let verb = if forward { "redone" } else { "undone" };
+            format!("The {} step cannot be {verb}: {error}", self.description)
+        })?;
         // What the reader left standing is what the next crossing back
         // returns to: the tabs as they are now, those opened since the
         // step was recorded included, and the library selection.
@@ -1155,7 +1181,17 @@ pub(in crate::workbench::app_state) fn reversal(
     }
 }
 
-/// The step's name, as the Console states what Undo took back.
+/// The name of the step that ran `operation` and wrote over `files`.
+fn describe_step(operation: &ProjectLibraryMutation, files: &[ReplacedFile]) -> String {
+    let names = files.iter().map(ReplacedFile::name).collect::<Vec<_>>();
+    match operation {
+        _ if names.is_empty() => describe(operation),
+        ProjectLibraryMutation::EditProperties { .. } => format!("replace {}", names.join(", ")),
+        _ => format!("{} and replace {}", describe(operation), names.join(", ")),
+    }
+}
+
+/// An operation's name, as the Console states what Undo took back.
 fn describe(operation: &ProjectLibraryMutation) -> String {
     use ProjectLibraryMutation as Operation;
     match operation {

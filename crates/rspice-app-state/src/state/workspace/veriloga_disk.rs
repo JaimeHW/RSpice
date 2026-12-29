@@ -27,6 +27,8 @@ use crate::state::project_sources::{
 };
 use rspice_vocabulary::product::ContentDigest;
 
+use super::replaced_files::write_through_temporary;
+
 /// How one include of a source kept in files resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskInclude {
@@ -588,21 +590,6 @@ struct UnsavedFile {
     /// Whether two sources hold different unsaved text for it.
     two_texts: bool,
     holders: Vec<(crate::state::ProjectSourceId, String)>,
-}
-
-/// Write `text` to `path` through a file beside it, renamed over it once
-/// whole, so a failed write never leaves half a file.
-fn write_through_temporary(path: &Path, text: &str) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".rspice-saving");
-    let temporary = PathBuf::from(temporary);
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })
 }
 
 /// Keep `bundle` in files from now on: in the file at `path` when one is

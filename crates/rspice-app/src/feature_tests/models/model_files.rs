@@ -4,6 +4,7 @@
 //! module as a cell of the library the sheet chose, with no second dialog.
 
 use rspice_ui_kit::raster::HeadlessContext as _;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Key, Pos2, Rect, vec2};
@@ -16,7 +17,11 @@ use rspice_app_models::workbench::models::commands::ModelsCommand;
 use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
 use rspice_app_state::state::model_library::ModelLibrary;
 use rspice_app_state::state::model_library::file_reading::HandedModelFiles;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_state::state::workspace::WhenTaken;
 use rspice_app_state::workbench::workspace::Workspace;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_workbench::workbench::framework::requests::VerilogAFileToImport;
 
 const OPAMP: &str = "* Vendor op-amp macromodels\n\
 .subckt OPA_FAST INP INN VCC VEE OUT\n\
@@ -388,6 +393,173 @@ fn a_veriloga_file_the_project_folder_has_is_refused_on_its_row_until_it_is_link
         "nothing is written over"
     );
     assert!(!project.join("common.vams").exists(), "nothing is copied");
+    for folder in [vendor, project] {
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+/// Bring the Verilog-A file `file` into the project as the sheet does, where
+/// `when_taken` says what becomes of it beside a file of its name and the
+/// reader was `told_of` the files it takes the places of. What the notices
+/// say of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn bring_in(
+    replay: &mut Replay,
+    file: &Path,
+    when_taken: WhenTaken,
+    told_of: &[PathBuf],
+) -> String {
+    let content = &replay.app.state.model.workspace.content;
+    let library = content.project.root_library.clone();
+    replay.app.state.workbench.toasts = Default::default();
+    replay.app.import_veriloga_files(vec![VerilogAFileToImport {
+        path: file.to_path_buf(),
+        library,
+        copy: true,
+        when_taken,
+        told_of: told_of.to_vec(),
+        handed_sources: Vec::new(),
+    }]);
+    let said = crate::feature_tests::code::notices_said(&mut replay.app);
+    said.into_iter().map(|(_, why)| why).collect()
+}
+
+/// A project saved in the folder `project`, open.
+#[cfg(not(target_arch = "wasm32"))]
+fn saved_in(project: &Path) -> Replay {
+    let mut replay = on_models();
+    replay.app.state.open_project_session();
+    let held = &mut replay.app.state.model.workspace.content.project;
+    held.set_path(project.join("kit.rspiceproj"));
+    replay
+}
+
+/// The texts every source of the project holds, each once.
+#[cfg(not(target_arch = "wasm32"))]
+fn texts_read(replay: &Replay) -> BTreeSet<String> {
+    let content = &replay.app.state.model.workspace.content;
+    let sources = content.project_sources.iter_bundles();
+    sources
+        .flat_map(|source| source.disk_files().map(|(_, text)| text.to_owned()))
+        .collect()
+}
+
+/// A Verilog-A file that takes the place of the project's own is read by the
+/// cells of that one, and the header it brings by every cell that includes
+/// it. One Undo puts the old bytes back on disk and Redo the new ones. No
+/// file is written over that the reader was not told of, that is being
+/// edited, or that another program changed since.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_veriloga_file_that_takes_the_place_of_the_projects_own_is_one_step() {
+    let (old, new) = (folder("over-old"), folder("over-new"));
+    let project = folder("over-project");
+    write(&old, "common.vams", "`define GAIN 2\n");
+    write(&new, "common.vams", "`define GAIN 3\n");
+    let next = format!(
+        "// The next version\n{}module spare(a); inout a; electrical a; endmodule\n",
+        stage("first")
+    );
+    let file = write(&new, "first.va", &next);
+    let mut replay = saved_in(&project);
+    for name in ["first", "other"] {
+        let file = write(&old, &format!("{name}.va"), &stage(name));
+        assert_eq!(bring_in(&mut replay, &file, WhenTaken::Skip, &[]), "");
+    }
+    let names = ["first.va", "common.vams"];
+    let there = names.map(|name| project.join(name));
+    let on_disk = || there.clone().map(|at| std::fs::read_to_string(at).unwrap());
+    let cells = |replay: &Replay| {
+        let state = &replay.app.state.model;
+        let library = &state.workspace.content.project.root_library;
+        let library = state.library_manager.get_library(library).unwrap();
+        ["first", "first_va", "other", "spare"].map(|cell| library.get_cell(cell).is_some())
+    };
+    let (before, after) = (
+        [stage("first"), "`define GAIN 2\n".to_owned()],
+        [next.clone(), "`define GAIN 3\n".to_owned()],
+    );
+    let read_before = texts_read(&replay);
+    assert_eq!(
+        (on_disk(), cells(&replay)),
+        (before.clone(), [true, false, true, false])
+    );
+
+    let said = bring_in(&mut replay, &file, WhenTaken::Skip, &[]);
+    assert!(said.contains("already has first.va"), "{said}");
+    let said = bring_in(&mut replay, &file, WhenTaken::Replace, &there[..1]);
+    assert!(said.contains("another common.vams now"), "{said}");
+    assert_eq!(on_disk(), before, "a file not told of is not written over");
+
+    assert_eq!(bring_in(&mut replay, &file, WhenTaken::Replace, &there), "");
+    assert_eq!(on_disk(), after);
+    assert_eq!(cells(&replay), [true, false, true, true]);
+    let read_after = BTreeSet::from([next, stage("other"), "`define GAIN 3\n".to_owned()]);
+    assert_eq!(texts_read(&replay), read_after);
+
+    let undone = replay.app.state.undo_project_design();
+    undone.expect("Undo succeeds").expect("it is one step");
+    assert_eq!(
+        (on_disk(), cells(&replay)),
+        (before.clone(), [true, false, true, false])
+    );
+    assert_eq!(texts_read(&replay), read_before);
+    let redone = replay.app.state.redo_project_design();
+    redone.expect("Redo succeeds").expect("it is one step");
+    assert_eq!(
+        (on_disk(), texts_read(&replay)),
+        (after.clone(), read_after)
+    );
+    std::fs::write(&there[1], "`define GAIN 4\n").unwrap();
+    assert!(replay.app.state.undo_project_design().is_err());
+    assert_eq!(
+        on_disk()[0],
+        after[0],
+        "no file is written when one changed"
+    );
+    std::fs::write(&there[1], &after[1]).unwrap();
+    let undone = replay.app.state.undo_project_design();
+    undone.expect("Undo succeeds").expect("it is one step");
+
+    let content = &mut replay.app.state.model.workspace.content;
+    let edited = content
+        .project_sources
+        .iter_bundles()
+        .find(|source| source.file() == Some(Path::new("first.va")))
+        .map(|source| (source.id(), source.root().logical_path().to_owned()))
+        .expect("the project keeps first.va");
+    content
+        .replace_project_source_bundle_file(edited.0, &edited.1, "// an edit\n".to_owned())
+        .expect("the source is edited");
+    let said = bring_in(&mut replay, &file, WhenTaken::Replace, &there);
+    assert!(said.contains("not saved"), "{said}");
+    assert_eq!(on_disk(), before, "a file being edited is not written over");
+    for folder in [old, new, project] {
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+/// A Verilog-A file kept beside the project's own of its name takes a free
+/// name there, or a folder of its own where a header it includes is another
+/// one, and gets a cell of its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_veriloga_file_kept_beside_the_projects_own_has_a_free_name() {
+    let (vendor, project) = (folder("beside"), folder("beside-project"));
+    write(&vendor, "common.vams", "`define GAIN 2\n");
+    let file = write(&vendor, "first.va", &stage("first"));
+    let mut replay = saved_in(&project);
+    for gain in [2, 2, 3] {
+        write(&vendor, "common.vams", &format!("`define GAIN {gain}\n"));
+        assert_eq!(bring_in(&mut replay, &file, WhenTaken::KeepBoth, &[]), "");
+    }
+    let kept = [
+        ("first", "first.va"),
+        ("first_va", "first_2.va"),
+        ("first_va2", "first.va.sources/first.va"),
+    ];
+    let kept = kept.map(|(cell, file)| (cell.to_owned(), PathBuf::from(file)));
+    assert_eq!(veriloga_files(&replay), kept);
     for folder in [vendor, project] {
         std::fs::remove_dir_all(folder).ok();
     }

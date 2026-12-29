@@ -22,6 +22,7 @@ mod copies;
 mod libraries;
 mod project_root;
 mod properties;
+mod replaced_sources;
 mod saved_names;
 
 pub(in crate::workbench::app_state::model) use cells::{
@@ -36,8 +37,8 @@ use crate::state::workspace::{
     DeclaredModule, declared_cell_interface, hdl_cell_for_module, hdl_view, place_veriloga_view,
 };
 use crate::state::{
-    CellViewRef, PreparedProjectLibraryMutation, ProjectLibraryMutation, ProjectSourceBundle,
-    ProjectSourceFile, ProjectSourceId, ViewType,
+    CellViewRef, LibraryManager, PreparedProjectLibraryMutation, ProjectLibraryMutation,
+    ProjectSourceBundle, ProjectSourceFile, ProjectSourceId, ViewType,
 };
 use crate::workbench::app_state::design_history::LibraryOperationStart;
 
@@ -163,20 +164,9 @@ impl Model {
             .first()
             .map(|(_, reference, _)| reference.clone())
             .ok_or_else(|| "The source declares no module.".to_owned())?;
-        let view_type =
-            ViewType::of_hdl_root(bundle.root().logical_path()).unwrap_or(ViewType::VerilogA);
         let mut libraries = self.library_manager.clone();
         let mut sources = self.workspace.content.project_sources.clone();
-        for (module, reference, _) in plan {
-            if *reference != first {
-                bundle
-                    .share_with(reference.clone())
-                    .map_err(|error| error.to_string())?;
-            }
-            let kind = module.declaration.as_ref().map_or(view_type, |d| d.view);
-            let view = hdl_view(&reference.view, kind, Some(module))?;
-            place_veriloga_view(&mut libraries, reference, view)?;
-        }
+        place_module_views(&mut libraries, &mut bundle, plan)?;
         let (bundle_id, root) = (bundle.id(), bundle.root().logical_path().to_owned());
         sources
             .insert_bundle(bundle)
@@ -186,19 +176,8 @@ impl Model {
                 .add_bundle_build_profile_file(bundle_id, &root, profile)
                 .map_err(|error| error.to_string())?;
         }
-        let mutation = if first_is_new {
-            ProjectLibraryMutation::CreateCell {
-                library: first.library.clone(),
-                cell: first.cell.clone(),
-            }
-        } else {
-            ProjectLibraryMutation::CreateView {
-                library: first.library.clone(),
-                cell: first.cell.clone(),
-                view: first.view.clone(),
-            }
-        };
-        let prepared = self.preflight_project_library_mutation(mutation)?;
+        let prepared =
+            self.preflight_project_library_mutation(creation_of(&first, first_is_new))?;
         self.workspace.content.project_sources = sources;
         self.workspace.content.project_sources_dirty = true;
         self.library_manager = libraries;
@@ -252,5 +231,42 @@ impl Model {
             self.workspace.content.project.revision(),
         );
         self.record_library_operation(*start);
+    }
+}
+
+/// Give each module of `plan` its view in `libraries`, and `source` to every
+/// one of those views it does not serve yet.
+fn place_module_views(
+    libraries: &mut LibraryManager,
+    source: &mut ProjectSourceBundle,
+    plan: &[(DeclaredModule, CellViewRef, bool)],
+) -> Result<(), String> {
+    let view_type =
+        ViewType::of_hdl_root(source.root().logical_path()).unwrap_or(ViewType::VerilogA);
+    for (module, reference, _) in plan {
+        if !source.cell_views().any(|held| held == reference) {
+            source
+                .share_with(reference.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        let kind = module.declaration.as_ref().map_or(view_type, |d| d.view);
+        let view = hdl_view(&reference.view, kind, Some(module))?;
+        place_veriloga_view(libraries, reference, view)?;
+    }
+    Ok(())
+}
+
+/// The operation that makes the view `reference`, in a cell of its own when
+/// `new_cell`.
+fn creation_of(reference: &CellViewRef, new_cell: bool) -> ProjectLibraryMutation {
+    let (library, cell) = (reference.library.clone(), reference.cell.clone());
+    if new_cell {
+        ProjectLibraryMutation::CreateCell { library, cell }
+    } else {
+        ProjectLibraryMutation::CreateView {
+            library,
+            cell,
+            view: reference.view.clone(),
+        }
     }
 }

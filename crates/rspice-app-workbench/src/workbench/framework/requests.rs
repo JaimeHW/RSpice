@@ -18,6 +18,8 @@
 use std::any::Any;
 use std::fmt;
 
+use crate::state::workspace::WhenTaken;
+
 /// The most times one drain answers its request in a single pass.
 ///
 /// A drain answers until nothing of its type is left, so a consumer that
@@ -815,6 +817,12 @@ pub struct VerilogAFileToImport {
     /// Whether the project takes a copy of the file and the files beside it
     /// that it includes, rather than reading them where they are.
     pub copy: bool,
+    /// What becomes of the copy where the project folder has another file of
+    /// its name.
+    pub when_taken: WhenTaken,
+    /// The files of the project folder the reader was told a copy that
+    /// replaces them takes the places of. It writes over no other.
+    pub told_of: Vec<std::path::PathBuf>,
     /// The file's text and that of each file it includes, by name, when a
     /// browser or a drop handed them over: no path reads them. Empty for a
     /// file on this computer.

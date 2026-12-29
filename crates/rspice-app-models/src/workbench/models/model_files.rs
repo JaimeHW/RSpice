@@ -36,7 +36,7 @@ use crate::state::model_library::{
     ModelLibrary, ModelLibraryManager, ModelSourceAuthority, copy_of, model_file_name,
     same_file_name,
 };
-use crate::state::workspace::VerilogACopy;
+use crate::state::workspace::{VerilogACopy, WhenTaken};
 use crate::ui::panels::elide_text;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -1496,6 +1496,8 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
                 path: file.path,
                 library: cells_in.clone(),
                 copy,
+                when_taken: WhenTaken::Skip,
+                told_of: Vec::new(),
                 handed_sources: read.handed_sources,
             });
             continue;

@@ -7,7 +7,7 @@
 //! The dialog names the file, by its path from the project folder when it
 //! is inside it. A file outside it is copied in with the includes beside
 //! it, unless the reader unticks the copy and the view uses the file where
-//! it is; nothing is ever written over. It asks which library and, when the
+//! it is; the dialog writes over nothing. It asks which library and, when the
 //! file declares several, which top modules get a cell. Each include not
 //! yet found is a row with Locate… at its end, and nothing is created while
 //! one is missing or the source cannot be read. What the preprocessor reads
@@ -15,7 +15,10 @@
 //! view.
 //!
 //! Add model files brings a Verilog-A file in without this dialog: its sheet
-//! asks the same questions, and [`import_veriloga_file`] makes the cells.
+//! asks the same questions, and [`import_veriloga_file`] makes the cells. The
+//! sheet also asks what becomes of a file whose name the project folder has:
+//! its copy can take the place of the file there, in one step that Undo takes
+//! back on disk too, or be kept beside it under a free name.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -24,7 +27,9 @@ use std::time::Duration;
 use egui::Context;
 
 use crate::state::workspace::DeclaredModule;
-use crate::state::workspace::{ImportedInclude, VerilogACopy};
+use crate::state::workspace::{ImportedInclude, VerilogACopy, WhenTaken};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::state::workspace::{ReplacedFile, write_replaced_files};
 use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
@@ -151,11 +156,14 @@ fn offered_copy(model: &Model, form: &VerilogAImportFormState) -> Option<Verilog
 struct WrittenCopy {
     files: Vec<PathBuf>,
     private_folder: Option<PathBuf>,
+    /// The files of the project folder the copy took the places of.
+    replaced: Vec<ReplacedFile>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WrittenCopy {
     fn rollback(&self) {
+        let _ = write_replaced_files(&self.replaced, false);
         for path in &self.files {
             let _ = std::fs::remove_file(path);
         }
@@ -175,19 +183,25 @@ impl WrittenCopy {
     }
 }
 
-/// Copy each file of `copy`, never over a file already there. An included
-/// file that is there with the same text stays as it is. A copy that fails
-/// part way takes back what it wrote. Returns the files written.
+/// Copy each file of `copy`. One already there stays as it is, and the copy
+/// is refused, unless it is to `replace` those. An included file that is
+/// there with the same text stays as it is. A copy that fails part way takes
+/// back what it wrote. Returns the files written.
 #[cfg(not(target_arch = "wasm32"))]
-fn copy_into_project(copy: &VerilogACopy) -> Result<WrittenCopy, String> {
+fn copy_into_project(copy: &VerilogACopy, replace: bool) -> Result<WrittenCopy, String> {
     let mut written = WrittenCopy::default();
-    if copy.isolated {
+    if copy.isolated && !(replace && copy.destination.is_dir()) {
         std::fs::create_dir(&copy.destination)
             .map_err(|error| format!("{} could not be created: {error}", copy.project))?;
         written.private_folder = Some(copy.destination.clone());
     }
+    let mut replaced = Vec::new();
     for (name, from, to) in copy.files_to_write() {
         let copied = (|| -> std::io::Result<()> {
+            if replace && to.exists() {
+                replaced.extend(ReplacedFile::by(to, from)?);
+                return Ok(());
+            }
             if let Some(folder) = to.parent() {
                 std::fs::create_dir_all(folder)?;
             }
@@ -207,6 +221,12 @@ fn copy_into_project(copy: &VerilogACopy) -> Result<WrittenCopy, String> {
             ));
         }
     }
+    // Every file there was read before the first is written over.
+    if let Err(error) = write_replaced_files(&replaced, true) {
+        written.rollback();
+        return Err(error);
+    }
+    written.replaced = replaced;
     Ok(written)
 }
 
@@ -220,14 +240,21 @@ fn keep_in_file(
     form: &VerilogAImportFormState,
     bundle: &mut ProjectSourceBundle,
     copy: Option<&VerilogACopy>,
+    replace: bool,
 ) -> Result<WrittenCopy, String> {
     let Some(folder) = form.folder.as_deref() else {
         return Ok(WrittenCopy::default());
     };
     let project_folder = model.workspace.content.project.data_root();
     let base = copy.map_or(folder, |plan| plan.destination.as_path());
-    let target = base.join(&form.file_name);
-    let written = copy.map(copy_into_project).transpose()?.unwrap_or_default();
+    // The copy's main file can have a name of its own there.
+    let target = copy
+        .and_then(|plan| plan.files.first())
+        .map_or_else(|| base.join(&form.file_name), |(_, _, to)| to.clone());
+    let written = copy
+        .map(|copy| copy_into_project(copy, replace))
+        .transpose()?
+        .unwrap_or_default();
     let result =
         crate::state::workspace::keep_bundle_in_file(bundle, Some(&target), project_folder)
             .and_then(|_| {
@@ -868,6 +895,37 @@ pub fn publish_veriloga_import(
     model: &mut Model,
     veriloga: &mut VerilogAWorkbenchState,
 ) -> Result<ImportedVerilogACells, String> {
+    publish_import(model, veriloga, WhenTaken::Skip, &[])
+}
+
+/// Why `copy` cannot take the places of the files it meets in the project
+/// folder, when it cannot: one is not among those the reader was `told_of`,
+/// or a source holds a change of it that is not saved.
+fn replacing_refusal(model: &Model, copy: &VerilogACopy, told_of: &[PathBuf]) -> Option<String> {
+    let mut over = copy.written_over();
+    if let Some((name, _, _)) = over.find(|(_, _, to)| !told_of.contains(to)) {
+        return Some(format!(
+            "The project folder has another {name} now, and nothing is written over it. Add the \
+             file again to choose what becomes of the two."
+        ));
+    }
+    let unsaved = model.unsaved_source_file(copy.written_over().map(|(_, _, to)| to.as_path()))?;
+    let name = unsaved.file_name().unwrap_or(unsaved.as_os_str());
+    Some(format!(
+        "{} has changes on the Code page that are not saved, so it was not replaced.",
+        name.display()
+    ))
+}
+
+/// [`publish_veriloga_import`], where `when_taken` says what becomes of a copy
+/// that meets another file of its name, and the reader was `told_of` the
+/// files it takes the places of.
+fn publish_import(
+    model: &mut Model,
+    veriloga: &mut VerilogAWorkbenchState,
+    when_taken: WhenTaken,
+    told_of: &[PathBuf],
+) -> Result<ImportedVerilogACells, String> {
     let form = veriloga
         .import_form
         .clone()
@@ -896,10 +954,25 @@ pub fn publish_veriloga_import(
             form.file_name
         ));
     }
-    if let Some(file) = copy.as_ref().and_then(|plan| plan.clash(&[])) {
-        return Err(format!(
-            "The project folder already has {file}, and nothing is written over it."
-        ));
+    let copy = match when_taken {
+        WhenTaken::KeepBoth => copy.map(|plan| plan.kept_beside(&[])),
+        WhenTaken::Skip | WhenTaken::Replace => copy,
+    };
+    let met = copy.as_ref().and_then(|plan| plan.clash(&[]));
+    let replacing = when_taken == WhenTaken::Replace && met.is_some();
+    match met {
+        Some(_) if replacing => {
+            let refusal = |plan| replacing_refusal(model, plan, told_of);
+            if let Some(refusal) = copy.as_ref().and_then(refusal) {
+                return Err(refusal);
+            }
+        }
+        Some(file) => {
+            return Err(format!(
+                "The project folder already has {file}, and nothing is written over it."
+            ));
+        }
+        None => {}
     }
     if !writable_libraries(&model.library_manager).contains(&form.library) {
         return Err(format!("Library '{}' cannot be written.", form.library));
@@ -950,7 +1023,11 @@ pub fn publish_veriloga_import(
     // it, and saved to it. A library in a folder of its own keeps the text
     // in its own files instead, which its other readers have too.
     #[cfg(not(target_arch = "wasm32"))]
-    let written = keep_in_file(model, &form, &mut bundle, copy.as_ref())?;
+    let written = keep_in_file(model, &form, &mut bundle, copy.as_ref(), replacing)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if replacing {
+        return publish_over(model, veriloga, &form, bundle, written);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if model.library_manager.is_referenced(&form.library)
         && let Err(error) = bundle.keep_as_text()
@@ -982,9 +1059,94 @@ pub fn publish_veriloga_import(
         .map(|(_, reference, _)| reference.display_path())
         .collect::<Vec<_>>()
         .join(", ");
+    // A copy kept beside another file has a name of its own.
+    let copied = copy
+        .as_ref()
+        .and_then(|plan| plan.files.first()?.2.file_name())
+        .map(|name| name.to_string_lossy())
+        .filter(|name| *name != form.file_name)
+        .map(|name| format!(", copied as {name},"))
+        .unwrap_or_default();
     Ok(ImportedVerilogACells {
         first,
-        record: format!("Imported {} as {created}.", form.file_name),
+        record: format!("Imported {}{copied} as {created}.", form.file_name),
+    })
+}
+
+/// Make the project read the files the copy `written` took the places of:
+/// `bundle`, read from the copy, becomes a source of the project, unless one
+/// is kept in that file already. The cells of that one read the new text, and
+/// each module that none of them selects gets a cell.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_over(
+    model: &mut Model,
+    veriloga: &mut VerilogAWorkbenchState,
+    form: &VerilogAImportFormState,
+    bundle: ProjectSourceBundle,
+    written: WrittenCopy,
+) -> Result<ImportedVerilogACells, String> {
+    use crate::workbench::documents::source_editing::VerilogAModuleKey;
+    let kept = bundle
+        .file_path(model.workspace.content.project.data_root())
+        .map(|root| model.sources_kept_in(&root))
+        .unwrap_or_default();
+    let read = model.modules_of_sources(&kept);
+    let mut modules = form.chosen_modules();
+    modules.retain(|module| {
+        !read
+            .iter()
+            .any(|(_, selected)| selected.as_deref() == Some(module.name.as_str()))
+    });
+    let plan = model.plan_veriloga_cells(&form.library, &form.file_name, &modules);
+    let names = written
+        .replaced
+        .iter()
+        .filter_map(|file| file.path().file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let published = match model.publish_replaced_source(&plan, bundle, written.replaced.clone()) {
+        Ok(published) => published,
+        Err(error) => {
+            written.rollback();
+            return Err(error);
+        }
+    };
+    for source in published.changed {
+        veriloga.source_changed(source);
+    }
+    let made = plan
+        .iter()
+        .map(|(module, reference, _)| (reference.clone(), Some(module.name.clone())))
+        .collect::<Vec<_>>();
+    for (reference, module) in read.iter().chain(&made) {
+        veriloga.compiles.ask(
+            reference.clone(),
+            VerilogAModuleKey {
+                bundle_id: published.source,
+                module: module.clone(),
+            },
+        );
+    }
+    close_veriloga_import_form(veriloga);
+    let paths = |cells: &[(CellViewRef, Option<String>)]| {
+        let paths = cells.iter().map(|(reference, _)| reference.display_path());
+        paths.collect::<Vec<_>>().join(", ")
+    };
+    let mut record = Vec::new();
+    if !names.is_empty() {
+        record.push(format!("Replaced {names} in the project folder."));
+    }
+    if !made.is_empty() {
+        record.push(format!("Imported {} as {}.", form.file_name, paths(&made)));
+    }
+    Ok(ImportedVerilogACells {
+        first: made
+            .first()
+            .or(read.first())
+            .map(|(reference, _)| reference.clone())
+            .ok_or_else(|| format!("{} declares no module.", form.file_name))?,
+        record: record.join(" "),
     })
 }
 
@@ -1016,7 +1178,7 @@ pub fn import_veriloga_file(
             file.library.clone_into(&mut form.library);
             form.copy = file.copy;
         }
-        publish_veriloga_import(model, veriloga)
+        publish_import(model, veriloga, file.when_taken, &file.told_of)
     });
     veriloga.import_form = open;
     veriloga.import_queue = waiting;
