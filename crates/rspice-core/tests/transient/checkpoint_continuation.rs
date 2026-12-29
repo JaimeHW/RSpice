@@ -376,6 +376,26 @@ fn an_interrupted_step_between_close_source_corners_keeps_the_later_one() {
 }
 
 #[test]
+fn an_interior_native_checkpoint_near_the_stop_keeps_its_proposal() {
+    let first = 1e-15_f64;
+    let width = 45_035_997. * (first.next_up() - first);
+    let end = first + width;
+    let stop = end + 16. * width;
+    // All three points are distinct, even inside the absolute tolerance
+    // that an authored Xyce restart schedule uses at the endpoint.
+    let deck = format!(
+        "checkpoint inside a short pulse\n\
+         I1 0 v PWL(0 0 0 1 {width:e} 1 {width:e} 0) TD={first:e}\n\
+         C1 v 0 {width:e}\nR1 v 0 1e18\n.end"
+    );
+    check_adaptive_interruptions(
+        &deck,
+        (stop, first / 8.),
+        &[first, first + 0.5 * width, end],
+    );
+}
+
+#[test]
 fn native_source_limits_survive_interruptions_around_an_edge_and_burst_end() {
     check_adaptive_interruptions(
         "* coincident edges\nI1 0 a EXP(0 1m 100u 0.1n 100u 1.1n)\nC1 a 0 1p\nR1 a 0 100G\n.tran 0 1m\n.end",

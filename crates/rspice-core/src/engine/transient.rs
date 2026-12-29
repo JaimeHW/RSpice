@@ -1607,6 +1607,7 @@ struct ScheduledCheckpointIntegration<'a> {
     integration_max_step: Value,
     integration_continuation: Option<ProposedIntegrationContinuation>,
     integration_stop_time: Value,
+    exact_checkpoint_stop: bool,
     pending_tline_arrivals: &'a [Value],
     /// Asked for its edge completions only when a checkpoint is due.
     breakpoints: &'a BreakpointManager,
@@ -5153,6 +5154,7 @@ impl Engine {
             integration_max_step,
             integration_continuation,
             integration_stop_time,
+            exact_checkpoint_stop,
             pending_tline_arrivals,
             breakpoints,
             floor_grid,
@@ -5192,8 +5194,9 @@ impl Engine {
             return Ok(());
         }
         let at_integration_endpoint = accepted_time >= integration_stop_time
-            || integration_stop_time - accepted_time
-                <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE;
+            || (!exact_checkpoint_stop
+                && integration_stop_time - accepted_time
+                    <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE);
         // The interrupted event step belongs to the live proposal. A stop-time
         // checkpoint restarts at order one and must discard both together.
         let (integration_continuation, event_restart) = if at_integration_endpoint {
@@ -8759,6 +8762,9 @@ impl Engine {
         // 4 fs early. An exact interruption must first reach its stop.
         // Until then there is no scheduled image to take, even at t=0.
         let interrupting = checkpoint_stop.is_some();
+        // An interior native checkpoint needs the next proposal even
+        // within the absolute tolerance of an authored Xyce restart.
+        let exact_checkpoint_stop = interrupting && numerical.timestep == TimestepPolicy::Native;
         let schedule_at = |stopping: bool| {
             if interrupting && !stopping {
                 &[][..]
@@ -8819,6 +8825,7 @@ impl Engine {
                     xyce_breakpoint_restart_pending: xyce_lte_restart_first_step,
                 }),
                 integration_stop_time: tstop,
+                exact_checkpoint_stop,
                 pending_tline_arrivals: &pending_dynamic_tline_breakpoints,
                 breakpoints: &breakpoints,
                 floor_grid: veriloga_floor_grid,
@@ -14563,6 +14570,7 @@ impl Engine {
                                 xyce_breakpoint_restart_pending: xyce_lte_restart_first_step,
                             }),
                             integration_stop_time: tstop,
+                            exact_checkpoint_stop,
                             pending_tline_arrivals: &pending_dynamic_tline_breakpoints,
                             breakpoints: &breakpoints,
                             floor_grid: veriloga_floor_grid,
@@ -15738,6 +15746,7 @@ impl Engine {
                         xyce_breakpoint_restart_pending: xyce_lte_restart_first_step,
                     }),
                     integration_stop_time: tstop,
+                    exact_checkpoint_stop,
                     pending_tline_arrivals: &pending_dynamic_tline_breakpoints,
                     breakpoints: &breakpoints,
                     floor_grid: veriloga_floor_grid,
