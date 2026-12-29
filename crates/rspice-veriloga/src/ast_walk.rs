@@ -1,6 +1,36 @@
 //! Shared iterative traversal of expression syntax.
 use super::*;
 
+impl DigitalLValue {
+    /// Visit the expressions that select parts of an assignment target,
+    /// including fixed bounds and widths under nested concatenations.
+    pub(crate) fn visit_selectors(&self, visit: &mut impl FnMut(&Expression)) {
+        match self {
+            Self::Identifier { .. } => {}
+            Self::BitSelect { index, .. } => visit(index),
+            Self::ArraySelect(select) => {
+                for child in select.children() {
+                    visit(child);
+                }
+            }
+            Self::PartSelect { msb, lsb, .. } => {
+                visit(msb);
+                visit(lsb);
+            }
+            Self::IndexedPartSelect(select) => {
+                for child in select.children() {
+                    visit(child);
+                }
+            }
+            Self::Concat { elements, .. } => {
+                for element in elements {
+                    element.visit_selectors(visit);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn visit_expression<'a>(
     expression: &'a Expression,
     visit: &mut impl FnMut(&'a Expression),

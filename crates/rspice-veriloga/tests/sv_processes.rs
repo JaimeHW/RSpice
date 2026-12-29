@@ -290,6 +290,24 @@ fn force_and_release_accept_static_queries_but_refuse_runtime_dimensions() {
 }
 
 #[test]
+fn procedural_force_selectors_cannot_name_automatic_task_variables() {
+    for statement in ["force {w[0],w[$bits(a)]}=1;", "release w[0+:$bits(a)];"] {
+        let body = |lifetime: &str| {
+            format!(
+                "wire [7:0] w; task {lifetime} t(input logic [3:0] a); {statement} endtask initial t(0);"
+            )
+        };
+        let error = top(&body("automatic")).unwrap_err().to_string();
+        assert!(error.contains("automatic task `t`"), "{error}");
+        top(&body("static")).unwrap();
+    }
+    top(
+        "wire [7:0] w; task automatic t(input logic a); force w[$bits(d)]=1; endtask initial t(0);",
+    )
+    .unwrap();
+}
+
+#[test]
 fn dynamic_selects_and_system_tasks_reserve_their_complete_prefix() {
     for (decl, statement) in [
         ("logic [3:0] r;", "r[rst] = d;"),

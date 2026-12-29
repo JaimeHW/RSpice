@@ -7987,32 +7987,9 @@ fn collect_lvalue_index_reads(target: &DigitalLValue, reads: &mut BTreeSet<Strin
 }
 
 fn collect_index_reads(target: &DigitalLValue, reads: &mut BTreeSet<String>, include_types: bool) {
-    let mut index_read = |expression: &Expression| {
+    target.visit_selectors(&mut |expression| {
         collect_reads(expression, reads, include_types);
-    };
-    match target {
-        DigitalLValue::Identifier { .. } => {}
-        DigitalLValue::BitSelect { index, .. } => index_read(index),
-        DigitalLValue::ArraySelect(select) => {
-            for child in select.children() {
-                index_read(child);
-            }
-        }
-        DigitalLValue::PartSelect { msb, lsb, .. } => {
-            index_read(msb);
-            index_read(lsb);
-        }
-        DigitalLValue::IndexedPartSelect(select) => {
-            for child in select.children() {
-                index_read(child);
-            }
-        }
-        DigitalLValue::Concat { elements, .. } => {
-            for element in elements {
-                collect_index_reads(element, reads, include_types);
-            }
-        }
-    }
+    });
 }
 
 fn collect_expression_reads(expression: &Expression, reads: &mut BTreeSet<String>) {

@@ -783,17 +783,23 @@ fn automatic_nonblocking(
                 .into_iter()
                 .find(|(name, _)| locals.contains(*name))
                 .map(|(name, span)| (name.clone(), span, construct));
-            if let Some(value) = &statement.value
-                && found.is_none()
-            {
-                crate::ast::visit_expression(value, &mut |expression| {
-                    if found.is_none()
-                        && let Some((name, span)) = expression_base_name(expression)
-                        && locals.contains(&name)
-                    {
-                        found = Some((name, span, construct));
-                    }
-                });
+            // IEEE 1800-2017 13.3.2 prohibits references to automatic
+            // task variables here, even in a constant selector like $bits(a).
+            let mut inspect = |value: &Expression| {
+                if found.is_none() {
+                    crate::ast::visit_expression(value, &mut |expression| {
+                        if found.is_none()
+                            && let Some((name, span)) = expression_base_name(expression)
+                            && locals.contains(&name)
+                        {
+                            found = Some((name, span, construct));
+                        }
+                    });
+                }
+            };
+            statement.target.visit_selectors(&mut inspect);
+            if let Some(value) = &statement.value {
+                inspect(value);
             }
             found
         }
