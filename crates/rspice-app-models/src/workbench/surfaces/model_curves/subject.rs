@@ -36,7 +36,7 @@ impl<'a> RunReads<'a> {
     #[must_use]
     pub fn of(model: &'a Model) -> Self {
         let choices = &model.sim_setup.model_file_choices;
-        let nominal = model.sim_setup.run_set.nominal_sections();
+        let nominal = model.nominal_sections();
         Self {
             libraries: model
                 .files_read()

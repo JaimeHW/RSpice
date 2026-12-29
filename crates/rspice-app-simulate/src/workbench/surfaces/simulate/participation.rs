@@ -62,7 +62,7 @@ pub struct PlanParticipation {
     /// `point_keys` itself, but in a Monte Carlo run, which runs every trial
     /// at each of these, the points without their trials.
     pub space_keys: Vec<String>,
-    /// The reference point's identity, when the declared space contains one.
+    /// The nominal point's identity, where the run does not leave it out.
     pub nominal_key: Option<String>,
     pub instances: Vec<InstanceParticipation>,
     /// Whether the run set declares any axis at all. With none, every analysis
@@ -96,7 +96,7 @@ impl PlanParticipation {
     /// [`Self::resolve`] is this with that expansion done for the caller.
     pub(super) fn from_points(model: &Model, points: &[RunSetPoint<'_>]) -> Self {
         let state = &model.sim_setup.run_set;
-        let reference = model.sim_setup.reference_pvt;
+        let nominal = model.nominal();
         let has_axes = state.enabled_dimensions().next().is_some();
         let point_keys: Vec<String> = points.iter().map(RunSetPoint::point_key).collect();
         // A Monte Carlo run's points are its trials at each point of the
@@ -109,19 +109,19 @@ impl PlanParticipation {
         };
         let space: &[RunSetPoint<'_>] = if trials { &space } else { points };
         let space_keys: Vec<String> = space.iter().map(RunSetPoint::point_key).collect();
-        let nominal_key = run_set::nominal_point_key(points, reference);
+        let nominal_key = run_set::nominal_point_key(points, &nominal.point);
         let instances = model
             .sim_setup
             .enabled_analysis_instances()
             .map(|instance| {
                 let run_at = instance.run_at().clone();
                 let display_name = instance.display_name().to_owned();
-                match run_set::participating_point_keys(&run_at, points, reference) {
+                match run_set::participating_point_keys(&run_at, points, &nominal.point) {
                     Ok(keys) => InstanceParticipation {
                         id: instance.id(),
                         display_name,
                         chosen: if trials {
-                            run_set::participating_point_keys(&run_at, space, reference)
+                            run_set::participating_point_keys(&run_at, space, &nominal.point)
                                 .unwrap_or_default()
                         } else {
                             keys.clone()

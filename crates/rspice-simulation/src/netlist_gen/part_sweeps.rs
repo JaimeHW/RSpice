@@ -166,6 +166,15 @@ impl PartSweepRoutes {
         Ok(routes)
     }
 
+    /// The value the part a deck parameter sweeps has of its own, as the
+    /// drawing or its module's default writes it.
+    pub(crate) fn own_value(&self, deck_name: &str) -> Option<&str> {
+        self.deck
+            .iter()
+            .find(|(name, _)| name == deck_name)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// `component` of the cell view `view` as the deck writes it: each swept
     /// parameter of it written as its deck parameter, or `None` when none of
     /// its parameters is swept.

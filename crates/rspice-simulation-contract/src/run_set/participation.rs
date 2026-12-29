@@ -19,53 +19,22 @@
 
 use std::collections::HashSet;
 
-use super::ReferencePoint;
+use super::RunSetState;
+use super::nominal::NominalPoint;
 use super::points::RunSetPoint;
-use super::{RunSetDimensionKind, RunSetState};
 pub use crate::analysis_run_at::AnalysisRunAt;
 
-/// The point a [`AnalysisRunAt::NominalPoint`] instance runs at.
-///
-/// One axis carries a reference the plan already owns — the temperature — and
-/// the point is the first resolved one that sits on it. Every other axis kind
-/// states no reference at all: a supply, parameter, source or model file's
-/// row is a list of values its author ordered, and the first of them is the
-/// only baseline the declaration offers. So those axes are answered by
-/// their own first declared value, which is what "the centre of the run set"
-/// means for a space that declares no centre.
-///
-/// `None` when the declared space contains no such point — a temperature axis
-/// of `-40, 85` against a reference of 27, say. That is a refusal rather than a
-/// fallback: running such an instance at whichever point came first would
-/// attribute a nominal claim to a corner. A named corner's point is never the
-/// nominal one, even where it sits on the reference: the swept values hold
-/// the nominal point, and a corner is named for being a corner.
+/// The point a [`AnalysisRunAt::NominalPoint`] instance runs at: the nominal
+/// one of `points`. `None` where the run leaves that point out, because it is
+/// switched off or a Monte Carlo run solves only its trials. That is a refusal
+/// and not a reason to take another point, which would report a corner as the
+/// nominal value.
 #[must_use]
-pub fn nominal_point_key(points: &[RunSetPoint<'_>], reference: ReferencePoint) -> Option<String> {
+pub fn nominal_point_key(points: &[RunSetPoint<'_>], nominal: &NominalPoint) -> Option<String> {
     points
         .iter()
-        .filter(|point| point.corner.is_none() && point.trial.is_none())
-        .find(|point| point_is_reference(point, reference))
+        .find(|point| nominal.is(point))
         .map(RunSetPoint::point_key)
-}
-
-/// Whether every coordinate of `point` sits on its axis's reference value.
-fn point_is_reference(point: &RunSetPoint<'_>, reference: ReferencePoint) -> bool {
-    point
-        .coordinates
-        .iter()
-        .all(|(dimension, value)| match dimension.kind() {
-            RunSetDimensionKind::Temperature => value
-                .canonical
-                .is_some_and(|canonical| canonical == reference.temperature_celsius),
-            // No other axis kind declares a reference, so its first authored
-            // value is the baseline. The coordinate borrows the axis it came
-            // from, so that first value is here rather than looked up.
-            _ => dimension
-                .values
-                .first()
-                .is_some_and(|first| first.id == value.id),
-        })
 }
 
 /// Why a participation cannot be resolved against the declared space.
@@ -136,20 +105,18 @@ impl ParticipationRefusal {
 pub fn participating_point_keys(
     run_at: &AnalysisRunAt,
     points: &[RunSetPoint<'_>],
-    reference: ReferencePoint,
+    nominal: &NominalPoint,
 ) -> Result<Vec<String>, ParticipationRefusal> {
     match run_at {
         AnalysisRunAt::AllPoints => Ok(points.iter().map(RunSetPoint::point_key).collect()),
-        AnalysisRunAt::NominalPoint => nominal_point_key(points, reference)
+        AnalysisRunAt::NominalPoint => nominal_point_key(points, nominal)
             .map(|key| vec![key])
             .ok_or_else(|| ParticipationRefusal {
                 orphaned_keys: Vec::new(),
-                message: format!(
-                    "This analysis runs at the nominal point only, but the declared space contains \
-                     no point on the run's reference condition ({} °C). Widen its \
-                     participation, or move an axis onto the reference.",
-                    reference.temperature_celsius,
-                ),
+                message: "This analysis runs at the nominal point only, and this run leaves the \
+                          nominal point out. Switch the nominal point on, or choose other points \
+                          for the analysis."
+                    .to_owned(),
             }),
         AnalysisRunAt::SelectedPoints(selected) => {
             // The one way a selection resolves to nothing is by naming nothing.

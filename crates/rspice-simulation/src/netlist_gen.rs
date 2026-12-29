@@ -78,7 +78,9 @@ pub use directive_notes::{
     directive_note_at_deck_line, plan_clashes, refusal_of,
 };
 pub use generation_error::{DrawnPart, ErrorPlace, GenerationError};
-pub use instances::{independent_source_card, source_card_states_dc, supply_card_scales};
+pub use instances::{
+    independent_source_card, source_card_dc_level, source_card_states_dc, supply_card_scales,
+};
 pub use line_map::WrittenLine;
 use line_map::WrittenLines;
 pub use master_index::{EmissionMap, EmissionRow, NetlistDefect};

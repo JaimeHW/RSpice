@@ -146,7 +146,7 @@ const PROCESS_FILE: &str = ".lib typical\n.model nch NMOS (LEVEL=1 KP=1e-3)\n.en
 
 /// The catalogue holding [`PROCESS_FILE`], and the test's choice for it
 /// with `section` chosen on Simulate's Models card.
-fn process_file(
+pub(crate) fn process_file(
     section: Option<&str>,
 ) -> (
     rspice_model_library::ModelCatalog,
@@ -185,7 +185,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let sealed = seal_plan_execution_sources(
         &catalog,
         &rows,
-        &rspice_simulation_contract::run_set::RunSetState::default(),
+        &rspice_vocabulary::product::ModelSections::chosen(),
         &PartNamedSources::default(),
     )
     .expect("the test's file seals");
@@ -274,7 +274,7 @@ fn the_chosen_section_runs_once_and_at_every_point_of_a_run_set() {
     let unchosen = seal_plan_execution_sources(
         &catalog,
         &rows,
-        &rspice_simulation_contract::run_set::RunSetState::default(),
+        &rspice_vocabulary::product::ModelSections::chosen(),
         &PartNamedSources::default(),
     )
     .expect("the test's file seals");
@@ -479,7 +479,7 @@ fn a_named_devices_card_joins_the_sources_of_a_run() {
         let sealed = seal_plan_execution_sources(
             catalog,
             &[],
-            &rspice_simulation_contract::run_set::RunSetState::default(),
+            &rspice_vocabulary::product::ModelSections::chosen(),
             &named,
         )
         .expect("the sources seal");

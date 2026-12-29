@@ -268,18 +268,32 @@ fn the_page_forecast_equals_the_prepared_task_count_with_no_global_axes() {
     );
 }
 
-/// Move the plan's reference onto a temperature the axis actually declares.
-///
-/// The default axis is `-40, 25, 125` against a 27 °C reference, so the default
-/// space genuinely contains no nominal point. That is a real state with its own
-/// refusal, pinned below; a test *about* nominal participation has to start
-/// from a space that has one.
+/// Move the plan's reference onto a temperature the axis declares: the
+/// default axis is `-40, 25, 125` against a 27 °C reference, which leaves
+/// the nominal point at the first of them.
 fn put_the_reference_on_a_declared_temperature(state: &mut AppState) {
     state
         .model
         .sim_setup
         .set_reference_pvt(25.0)
         .expect("25 °C is a valid reference temperature");
+}
+
+/// Switch the run set's nominal point off, so an analysis scoped to it has no
+/// point to run at. Returns how many points are left.
+pub(super) fn switch_the_nominal_point_off(state: &mut AppState) -> usize {
+    use rspice_simulation_contract::run_set::{RunSetAction, dispatch, nominal_point_key, resolve};
+
+    let nominal = state.model.nominal();
+    let run_set = &mut state.model.sim_setup.run_set;
+    let key = nominal_point_key(
+        &resolve(run_set).expect("the fixture space expands"),
+        &nominal.point,
+    )
+    .expect("one point is nominal");
+    let off = dispatch(run_set, RunSetAction::ExcludePoint { key });
+    assert!(off.was_adopted(), "{:?}", off.refusal);
+    resolve(run_set).expect("the fixture space expands").len()
 }
 
 /// Scope one enabled instance to the run set's nominal point.
@@ -444,24 +458,22 @@ fn a_dependent_may_not_run_where_its_prerequisite_does_not() {
 }
 
 #[test]
-fn a_space_with_no_reference_point_refuses_a_nominal_only_instance() {
-    // The default axis is -40, 25, 125 against a 27 °C reference, so "nominal
-    // point only" names a point that is not in the space. Running such an
-    // instance at whichever point came first would attribute a nominal claim to
-    // a corner, so it is a refusal that states the reference it looked for.
+fn a_nominal_only_analysis_refuses_where_the_nominal_point_is_switched_off() {
+    // Another point in its place would report a corner as the nominal value,
+    // so the run is refused and says what to switch on.
     let mut app = app_with(&[AnalysisKind::OperatingPoint]);
     let points = enable_only_the_temperature_axis(&mut app.state);
-    assert!(points > 1, "the fixture space must actually multiply");
     scope_to_the_nominal_point(&mut app.state, AnalysisKind::OperatingPoint);
+    assert_eq!(switch_the_nominal_point_off(&mut app.state), points - 1);
 
     let frozen = app.state.clone();
     let error = app
         .simulation_controller
         .preflight_run_set(&frozen)
-        .expect_err("a nominal scope over a space with no reference point cannot be dispatched");
+        .expect_err("the run leaves out the one point the analysis runs at");
     assert!(
-        error.message().contains("reference condition"),
-        "the refusal must name the reference it looked for: {error}"
+        error.message().contains("leaves the nominal point out"),
+        "{error}"
     );
 }
 

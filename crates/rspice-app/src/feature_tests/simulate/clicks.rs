@@ -1226,11 +1226,14 @@ fn points_of(
 ) -> (usize, Vec<String>) {
     use rspice_simulation_contract::run_set;
 
-    let setup = &app.state.model.sim_setup;
-    let points = run_set::resolve(&setup.run_set).expect("the run set resolves");
-    let visited =
-        run_set::participating_point_keys(&run_at_of(app, selected), &points, setup.reference_pvt)
-            .expect("the analysis's points resolve against the run set");
+    let model = &app.state.model;
+    let points = run_set::resolve(&model.sim_setup.run_set).expect("the run set resolves");
+    let visited = run_set::participating_point_keys(
+        &run_at_of(app, selected),
+        &points,
+        &model.nominal().point,
+    )
+    .expect("the analysis's points resolve against the run set");
     (points.len(), visited)
 }
 

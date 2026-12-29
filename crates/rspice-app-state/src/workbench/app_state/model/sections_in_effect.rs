@@ -16,7 +16,11 @@ use super::Model;
 /// The sections last read, and the stamps of the catalogue and the test they
 /// were read from. Runtime only: a copy of the model reads its own.
 #[derive(Debug, Default)]
-pub(super) struct SectionsInEffectMemo(RefCell<Option<([u64; 2], Arc<SectionsInEffect>)>>);
+pub(super) struct SectionsInEffectMemo(RefCell<Option<(Read, Arc<SectionsInEffect>)>>);
+
+/// The stamps of the catalogue and the test, and the sections the run set's
+/// rows give the nominal point, which the drawing may decide.
+type Read = ([u64; 2], rspice_vocabulary::product::ModelSections);
 
 impl Clone for SectionsInEffectMemo {
     fn clone(&self) -> Self {
@@ -29,10 +33,13 @@ impl Model {
     /// nominal point: those its run set's rows give the nominal point, else
     /// those the test chooses of it.
     pub fn sections_in_effect(&self) -> Arc<SectionsInEffect> {
-        let key = [
-            self.model_library_manager.content_stamp(),
-            self.sim_setup.setup.content_stamp(),
-        ];
+        let key = (
+            [
+                self.model_library_manager.content_stamp(),
+                self.sim_setup.setup.content_stamp(),
+            ],
+            self.nominal_sections(),
+        );
         if let Some((read, sections)) = &*self.sections_in_effect_memo.0.borrow()
             && *read == key
         {
@@ -40,7 +47,7 @@ impl Model {
         }
         let sections = Arc::new(sections_in_effect(
             &self.sim_setup.model_file_choices,
-            &self.sim_setup.run_set.nominal_sections(),
+            &key.1,
             self.model_library_manager.catalog(),
         ));
         *self.sections_in_effect_memo.0.borrow_mut() = Some((key, Arc::clone(&sections)));
@@ -56,7 +63,7 @@ impl Model {
         rspice_model_library::sections_read(
             library,
             &self.sim_setup.model_file_choices,
-            &self.sim_setup.run_set.sections_named(),
+            &self.sections_named(),
         )
     }
 }

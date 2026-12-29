@@ -110,7 +110,6 @@ pub(super) fn expand_global_run_set_tasks(
     participation: &RunSetParticipation,
     weighed: bool,
     run_deck: &TaskDeck,
-    reference_temperature_celsius: f64,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
     if pvt_points.is_empty() {
@@ -233,29 +232,16 @@ pub(super) fn expand_global_run_set_tasks(
             let own = point_decks.point(point_index);
             let nominal_supply_voltage = own.nominal_supply_voltage;
             point_task.executable_netlist_override = own.deck.clone();
-            // A named corner's point is a corner even where it sits on the
-            // reference: the nominal point is a swept one.
-            point_task.pvt_point = Some(
-                attributed_pvt_point(
-                    point,
-                    point.corner.is_none()
-                        && point_is_nominal(
-                            point,
-                            nominal_supply_voltage,
-                            reference_temperature_celsius,
-                        ),
+            point_task.pvt_point = Some(attributed_pvt_point(point).map_err(|error| {
+                PreparationError::new(
+                    PreparationStage::AnalysisPlan,
+                    format!(
+                        "Point {}/{} cannot be attributed: {error}",
+                        point_index + 1,
+                        pvt_points.len()
+                    ),
                 )
-                .map_err(|error| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!(
-                            "Point {}/{} cannot be attributed: {error}",
-                            point_index + 1,
-                            pvt_points.len()
-                        ),
-                    )
-                })?,
-            );
+            })?);
 
             if let Some(mut config) = operating_point_config(&point_task.task.spec) {
                 use rspice_simulation_contract::config::OpRunPointContext;
@@ -450,7 +436,6 @@ pub(super) fn resolve_run_set_participation(
     tasks: &[PreparedTask],
     pvt_points: &[PreparedPvtPoint],
     run_set: Option<&PreparedRunSet>,
-    reference_temperature_celsius: f64,
 ) -> Result<RunSetParticipation, PreparationError> {
     let run_set = run_set.ok_or_else(|| {
         PreparationError::new(
@@ -469,16 +454,14 @@ pub(super) fn resolve_run_set_participation(
         .enumerate()
         .filter_map(|(index, point)| point.run_set_point_key.as_deref().map(|key| (key, index)))
         .collect();
-    let reference = rspice_simulation_contract::run_set::ReferencePoint {
-        temperature_celsius: reference_temperature_celsius,
-    };
+    let nominal = run_set.nominal_point();
 
     let mut resolved = RunSetParticipation::with_capacity(tasks.len());
     for task in tasks {
         let keys = rspice_simulation_contract::run_set::participating_point_keys(
             &task.run_at,
             &points,
-            reference,
+            &nominal,
         )
         .map_err(|refusal| {
             PreparationError::new(

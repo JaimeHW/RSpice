@@ -138,6 +138,7 @@ pub(crate) fn proven_results_bytes(
     outputs: &[SavedOutput],
     tasks: &[PreparedTask],
     setup: &SimulationSetup,
+    nominal: &rspice_simulation_contract::run_set::NominalPoint,
 ) -> u64 {
     let analyses = || {
         tasks
@@ -156,7 +157,7 @@ pub(crate) fn proven_results_bytes(
         .collect::<Vec<_>>();
     let workload = plan_capture_workload(
         &setup.run_set,
-        setup.reference_pvt,
+        nominal,
         tasks.iter().map(|task| (task.instance_id(), task.run_at())),
     );
     CaptureLedger::resolve(

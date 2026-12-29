@@ -646,7 +646,7 @@ fn the_nominal_point_reads_the_section_its_row_gives_it_first() {
 
     // A test that says nothing of the file reads its typical section.
     let tt_plan = manager
-        .seal_execution_sources_for_plan(&[], &RunSetState::default())
+        .seal_execution_sources_for_plan(&[], &Default::default())
         .expect("seal the file")
         .reference_model_execution_plan()
         .expect("build the nominal plan");
@@ -670,7 +670,7 @@ fn the_nominal_point_reads_the_section_its_row_gives_it_first() {
         ..RunSetState::default()
     };
     let ff_plan = manager
-        .seal_execution_sources_for_plan(&[], &run_set)
+        .seal_execution_sources_for_plan(&[], &run_set.nominal_sections(&Default::default()))
         .expect("seal the file")
         .reference_model_execution_plan()
         .expect("build the nominal plan");

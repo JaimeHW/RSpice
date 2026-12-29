@@ -14,6 +14,7 @@ use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 
 use super::page_runset_parity::{
     app_with, drive_pss_from_the_fixture_supply, enable_only_the_temperature_axis, instance_of,
+    switch_the_nominal_point_off,
 };
 use rspice_app_simulate::workbench::surfaces::simulate::page_runset::{
     exact_plan_task_count, plan_run_set_validation,
@@ -85,18 +86,12 @@ fn narrowing_one_analysis_shrinks_its_row_and_the_plan_queue() {
     let points = enable_only_the_temperature_axis(&mut app.state);
     assert!(points > 1, "the fixture space must actually multiply");
 
-    // The default temperature axis is -40/25/125 and the default reference is
-    // 27 °C, so nothing sits on the reference and a nominal participation
-    // would refuse. Move the reference onto a declared value: this test is
-    // about narrowing, and the refusal is pinned separately below.
-    app.state.model.sim_setup.reference_pvt.temperature_celsius = 25.0;
-
     let before = PlanWorkload::resolve(&app.state.model).expect("the fixture workload prices");
     let before_tasks = before
         .total_tasks()
         .expect("the fixture is within capacity");
 
-    // Narrow the operating point to the reference condition alone. This is the
+    // Narrow the operating point to the nominal point alone. This is the
     // whole reason participation exists, and a task-rate table that priced
     // every analysis at the full matrix would not move at all here.
     let op = instance_of(&app.state, AnalysisKind::OperatingPoint);
@@ -117,7 +112,7 @@ fn narrowing_one_analysis_shrinks_its_row_and_the_plan_queue() {
         .expect("the narrowed instance still has a row");
     assert_eq!(
         op_row.points, 1,
-        "a nominal-only analysis visits exactly the reference point"
+        "a nominal-only analysis visits exactly the nominal point"
     );
     assert_eq!(op_row.at_cell(after.matrix_points), "nominal");
 
@@ -140,10 +135,10 @@ fn narrowing_one_analysis_shrinks_its_row_and_the_plan_queue() {
 fn a_participation_that_refuses_is_priced_at_the_whole_matrix() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
-    let points = enable_only_the_temperature_axis(&mut app.state);
+    enable_only_the_temperature_axis(&mut app.state);
 
-    // The default axis declares -40/25/125 and the default reference is 27 °C,
-    // so a nominal-only instance names a point the space does not contain.
+    // A nominal-only instance has nowhere to run once that point is off.
+    let points = switch_the_nominal_point_off(&mut app.state);
     let op = instance_of(&app.state, AnalysisKind::OperatingPoint);
     app.state
         .model
@@ -321,8 +316,8 @@ fn a_retracing_dc_sweep_is_still_one_task_per_point() {
 
 /// One point-table row says one thing about a refused instance.
 ///
-/// With a temperature axis that carries no reference point, a nominal-only
-/// analysis refuses its participation. The row then reported it three ways at
+/// Where the nominal point is switched off, a nominal-only analysis refuses
+/// its participation. The row then reported it three ways at
 /// once: the "At" cell excluded it, the "Tasks" cell charged for it at every
 /// point, and the hover — which lists the analyses that are absent — listed
 /// nothing at all, so it read "Not here: ." with an empty sentence after it.
@@ -335,7 +330,8 @@ fn a_retracing_dc_sweep_is_still_one_task_per_point() {
 fn a_refused_instance_is_stated_as_refused_rather_than_counted_two_ways() {
     let mut app = app_with(&[AnalysisKind::OperatingPoint, AnalysisKind::Pss]);
     drive_pss_from_the_fixture_supply(&mut app.state);
-    let points = enable_only_the_temperature_axis(&mut app.state);
+    enable_only_the_temperature_axis(&mut app.state);
+    let points = switch_the_nominal_point_off(&mut app.state);
     assert!(points > 1, "the fixture space must actually multiply");
 
     let op = instance_of(&app.state, AnalysisKind::OperatingPoint);

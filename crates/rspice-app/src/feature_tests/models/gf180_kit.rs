@@ -294,7 +294,7 @@ fn a_gf180mcu_parts_curves_read_what_a_run_reads_and_draw_what_the_run_draws() {
         .model_library_manager
         .seal_named_execution_sources_for_plan(
             &state.sim_setup.model_file_choices,
-            &state.sim_setup.run_set,
+            &state.nominal_sections(),
             &PartNamedSources {
                 sources: named,
                 ..Default::default()

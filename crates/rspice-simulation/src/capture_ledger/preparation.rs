@@ -23,7 +23,7 @@ use rspice_vocabulary::product::AnalysisInstanceId;
 /// refused.
 pub fn plan_capture_workload<'a>(
     run_set: &rspice_simulation_contract::run_set::RunSetState,
-    reference: rspice_simulation_contract::run_set::ReferencePoint,
+    nominal: &rspice_simulation_contract::run_set::NominalPoint,
     tasks: impl ExactSizeIterator<Item = (AnalysisInstanceId, &'a AnalysisRunAt)>,
 ) -> crate::capture_ledger::CaptureWorkload {
     use crate::capture_ledger::CaptureWorkload;
@@ -41,7 +41,7 @@ pub fn plan_capture_workload<'a>(
         std::collections::HashMap::new();
     let mut engine_task_points = 0u64;
     for (instance_id, run_at) in tasks {
-        let count = run_set::participating_point_keys(run_at, &points, reference)
+        let count = run_set::participating_point_keys(run_at, &points, nominal)
             .map_or(matrix, |keys| {
                 u64::try_from(keys.len()).unwrap_or(u64::MAX).max(1)
             });

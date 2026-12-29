@@ -41,9 +41,9 @@ impl ModelLibraryManager {
     pub fn seal_execution_sources_for_plan(
         &self,
         choices: &[ModelFileChoice],
-        run_set: &rspice_simulation_contract::run_set::RunSetState,
+        nominal: &rspice_vocabulary::product::ModelSections,
     ) -> Result<SealedModelExecutionSources, String> {
-        self.seal_named_execution_sources_for_plan(choices, run_set, &PartNamedSources::default())
+        self.seal_named_execution_sources_for_plan(choices, nominal, &PartNamedSources::default())
     }
 
     /// Seal what a test making `choices`, with the run set `run_set`, runs
@@ -51,13 +51,13 @@ impl ModelLibraryManager {
     pub fn seal_named_execution_sources_for_plan(
         &self,
         choices: &[ModelFileChoice],
-        run_set: &rspice_simulation_contract::run_set::RunSetState,
+        nominal: &rspice_vocabulary::product::ModelSections,
         named: &PartNamedSources,
     ) -> Result<SealedModelExecutionSources, String> {
         rspice_simulation::model_sources::seal_plan_execution_sources(
             &self.catalog,
             choices,
-            run_set,
+            nominal,
             named,
         )
     }

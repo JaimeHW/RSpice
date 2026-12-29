@@ -475,7 +475,7 @@ fn the_nominal_point_is_a_swept_one_never_a_corners() {
     let set = dispatch(
         &mut state,
         RunSetAction::SetValues {
-            id: temperature,
+            id: temperature.clone(),
             text: "27, 125".to_owned(),
         },
     );
@@ -489,12 +489,10 @@ fn the_nominal_point_is_a_swept_one_never_a_corners() {
         points[0].corner.map(|corner| corner.name.as_str()),
         Some("TT_room")
     );
-    let nominal = nominal_point_key(
-        &points,
-        ReferencePoint {
-            temperature_celsius: 27.0,
-        },
-    );
+    let own = [(temperature, OwnValue::Number(27.0))]
+        .into_iter()
+        .collect();
+    let nominal = nominal_point_key(&points, &state.nominal_point(&own));
     assert_eq!(nominal, Some(points[1].point_key()));
 }
 
@@ -825,7 +823,7 @@ fn monte_carlo_an_analysis_scoped_to_a_point_runs_every_trial_drawn_there() {
     let keys = participating_point_keys(
         &crate::analysis_run_at::AnalysisRunAt::SelectedPoints(vec![chosen]),
         &points,
-        ReferencePoint::default(),
+        &NominalPoint::default(),
     )
     .expect("the selection resolves");
     let labels: Vec<String> = keys

@@ -5,37 +5,22 @@
 
 use super::*;
 
-/// Whether a point is the run's own reference point.
-///
-/// Exact comparison, not a tolerance: the reference temperature is the same
-/// value the axes were resolved from, so a point that sits on the reference
-/// carries its bits unchanged. A model file's row is nominal at its first
-/// value, as the run set's nominal point takes it. A supply axis is nominal
-/// only at the resolved nominal supply; a run with no supply axis left the
-/// deck's own supply standing, which is nominal by construction.
-pub(super) fn point_is_nominal(
-    point: &PreparedPvtPoint,
-    nominal_supply_voltage: Option<f64>,
-    reference_temperature_celsius: f64,
-) -> bool {
-    if !point.on_first_sections || point.temperature_celsius != reference_temperature_celsius {
-        return false;
-    }
-    match (point.voltage, nominal_supply_voltage) {
-        (None, _) => true,
-        (Some(voltage), Some(nominal)) => voltage == nominal,
-        (Some(_), None) => false,
-    }
-}
-
 /// The point a condition that varies only the temperature is: the sections
 /// the test chooses at that temperature, with no supply axis and nothing to
 /// materialize. A temperature step's point and a `.STEP TEMP` family member
 /// are both this point, so both are attributed the same way.
-pub(super) fn temperature_point(temperature_celsius: f64) -> PreparedPvtPoint {
+///
+/// The deck wrote these temperatures, not the run set, so the point is the
+/// nominal one where it is at the run's reference temperature and at no other.
+/// The comparison is exact: both are read from the one deck.
+pub(super) fn temperature_point(
+    temperature_celsius: f64,
+    reference_temperature_celsius: f64,
+) -> PreparedPvtPoint {
     PreparedPvtPoint {
         sections: ModelSections::chosen(),
-        on_first_sections: true,
+        nominal: temperature_celsius == reference_temperature_celsius,
+        stands_in: false,
         voltage: None,
         supply_source_names: Vec::new(),
         temperature_celsius,
@@ -51,13 +36,12 @@ pub(super) fn temperature_point(temperature_celsius: f64) -> PreparedPvtPoint {
 
 /// The attribution a point's results carry: the model sections, supply and
 /// temperature it was solved at, the corner contract that bound its models,
-/// whether it is the run's reference point, the design-variable and source
+/// whether it is the run's nominal point, the design-variable and source
 /// values it was solved at — parameters first, then sources, each in the run
 /// set's declaration order and exactly as the deck was given them — and the
 /// name of the named corner that made it.
 pub(super) fn attributed_pvt_point(
     point: &PreparedPvtPoint,
-    nominal: bool,
 ) -> Result<rspice_results::provenance::AnalysisResultPvtPoint, String> {
     use rspice_results::provenance::{AnalysisResultSweptAxis, AnalysisResultSweptValue};
     // A swept part's value is labelled by the part, not by the deck
@@ -92,12 +76,13 @@ pub(super) fn attributed_pvt_point(
             .corner_contract
             .as_ref()
             .map(|contract| contract.digest),
-        nominal,
+        point.nominal,
     )?
     .with_swept_values(swept_values)?
     .with_corner(point.corner.clone())
     .map(|attributed| {
         attributed
+            .standing_in(point.stands_in)
             .with_trial(point.monte_carlo.as_ref().and_then(|(trial, _)| *trial))
             .reading(point.sections.clone())
     })
@@ -331,22 +316,16 @@ pub(super) fn expand_pvt_point_tasks(
                 nominal_supply_voltage,
                 supply_source_names: point.supply_source_names.clone(),
             };
-            point_task.pvt_point = Some(
-                attributed_pvt_point(
-                    point,
-                    point_is_nominal(point, nominal_supply_voltage, reference_temperature_celsius),
+            point_task.pvt_point = Some(attributed_pvt_point(point).map_err(|error| {
+                PreparationError::new(
+                    PreparationStage::AnalysisPlan,
+                    format!(
+                        "Operating-point run point {}/{} cannot be attributed: {error}",
+                        index + 1,
+                        pvt_points.len()
+                    ),
                 )
-                .map_err(|error| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!(
-                            "Operating-point run point {}/{} cannot be attributed: {error}",
-                            index + 1,
-                            pvt_points.len()
-                        ),
-                    )
-                })?,
-            );
+            })?);
             point_task.executable_netlist_override = own.deck.clone();
             point_task.task.spec = operating_point_spec(&config);
             point_task.task.config = Some(AnalysisConfig::DcOp(config));

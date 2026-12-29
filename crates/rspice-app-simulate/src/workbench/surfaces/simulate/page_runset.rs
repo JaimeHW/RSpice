@@ -346,7 +346,7 @@ struct RunSetExpansion {
 }
 
 /// What an expansion is made from: the axes, the corners and how they
-/// combine, the plan point the axes vary, the plan's analyses, named by the
+/// combine, the nominal point among them, the plan's analyses, named by the
 /// plan and the revision that set them, since every change to an analysis
 /// moves it, the unit each axis is read in, which a variable's quantity
 /// decides, and what each source of a Supply row is set to, which the drawing
@@ -357,7 +357,7 @@ struct ExpansionSource {
     dimensions: Vec<RunSetDimension>,
     corners: Vec<RunSetCorner>,
     composition: run_set::RunSetComposition,
-    reference: run_set::ReferencePoint,
+    nominal: run_set::NominalPoint,
     analyses: Option<(
         rspice_vocabulary::product::SimulationPlanId,
         rspice_vocabulary::product::ObjectRevision,
@@ -395,7 +395,7 @@ impl ExpansionSource {
             dimensions: state.dimensions.clone(),
             corners: state.corners.clone(),
             composition: state.composition.clone(),
-            reference: model.sim_setup.reference_pvt,
+            nominal: model.nominal().point.clone(),
             analyses: Self::analyses_of(model),
             units: Self::units_of(model),
             supplies: supply_shares(model),
@@ -409,7 +409,7 @@ impl ExpansionSource {
             && self.dimensions == state.dimensions
             && self.corners == state.corners
             && self.composition == state.composition
-            && self.reference == model.sim_setup.reference_pvt
+            && self.nominal == model.nominal().point
             && self.analyses == Self::analyses_of(model)
             && self.units == Self::units_of(model)
             && self.supplies == supply_shares(model)

@@ -27,6 +27,7 @@ mod model_file_status;
 mod model_files_on_disk;
 mod named_sources;
 mod net_change;
+mod nominal_point;
 mod open_sheet_excitations;
 mod part_definition;
 mod plan_model_files;
@@ -189,6 +190,9 @@ pub struct Model {
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,
+    /// The open test's nominal point, read again only when what decides it
+    /// moves.
+    nominal_memo: nominal_point::NominalMemo,
     /// The sections a run reads together that define one card two ways, as
     /// last read, and what they were read from. Runtime only.
     section_clashes_memo: section_clashes::SectionClashesMemo,
@@ -304,7 +308,7 @@ impl Model {
         self.model_library_manager
             .seal_execution_sources_for_plan(
                 &self.sim_setup.model_file_choices,
-                &self.sim_setup.run_set,
+                &self.nominal_sections(),
             )?
             .reference_model_cards()
     }

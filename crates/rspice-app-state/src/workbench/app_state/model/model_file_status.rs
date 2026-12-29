@@ -371,10 +371,8 @@ impl Model {
 
     fn read_shared_names(&self) -> BTreeMap<String, Vec<SharedName>> {
         let manager = &self.model_library_manager;
-        let lookup = manager.model_lookup(
-            &self.sim_setup.model_file_choices,
-            &self.sim_setup.run_set.sections_named(),
-        );
+        let lookup =
+            manager.model_lookup(&self.sim_setup.model_file_choices, &self.sections_named());
         let mut shared = BTreeMap::<String, Vec<SharedName>>::new();
         for twice in lookup.defined_twice() {
             let listed = twice

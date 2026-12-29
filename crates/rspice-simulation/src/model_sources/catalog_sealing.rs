@@ -29,15 +29,15 @@ pub fn seal_catalog_execution_sources(
     )
 }
 
-/// Seal what a test making `choices`, with the run set `run_set`, runs with,
-/// where the design's components name `named` for their models: each file it
-/// reads under the sections it reads, the nominal point reading those the
-/// run set's rows give it, and then the text the project keeps of each of the
-/// RSpice library's devices a component names.
+/// Seal what a test making `choices` runs with, where the design's components
+/// name `named` for their models: each file it reads under the sections it
+/// reads, the nominal point reading `nominal` of the files its run set's rows
+/// name, and then the text the project keeps of each of the RSpice library's
+/// devices a component names.
 pub fn seal_plan_execution_sources(
     catalog: &ModelCatalog,
     choices: &[ModelFileChoice],
-    run_set: &rspice_simulation_contract::run_set::RunSetState,
+    nominal: &rspice_vocabulary::product::ModelSections,
     named: &PartNamedSources,
 ) -> Result<SealedModelExecutionSources, String> {
     Ok(seal_model_sources(
@@ -45,7 +45,7 @@ pub fn seal_plan_execution_sources(
         named.sources.clone(),
         read_external_model_source,
     )?
-    .reading_nominal(run_set.nominal_sections())
+    .reading_nominal(nominal.clone())
     .with_library_devices(
         (named.cards.iter())
             .filter_map(|name| catalog.devices().as_kept(name))

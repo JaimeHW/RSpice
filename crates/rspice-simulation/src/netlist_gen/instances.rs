@@ -57,25 +57,29 @@ pub fn independent_source_card(
     }
 }
 
-/// Whether the card the source `driven` writes states a DC level: a DC, AC
-/// or noise source's own level, or `DC <level>` ahead of a waveform. A run
+/// The DC level the card the source `driven` writes states: a DC, AC or
+/// noise source's own level, or `DC <level>` ahead of a waveform. A run
 /// set's Source or Supply row sets a source by rewriting that level, so it
-/// can set only such a source.
+/// can set only a source that states one.
+#[must_use]
+pub fn source_card_dc_level(driven: &Component) -> Option<String> {
+    let source = rspice_design::stimulus_library::resolved::ResolvedSource::new(driven);
+    match driven.kind {
+        ComponentType::VoltageSource | ComponentType::CurrentSource => {
+            Some(source.primary().to_owned())
+        }
+        ComponentType::VoltageSourceAc
+        | ComponentType::CurrentSourceAc
+        | ComponentType::VoltageSourceNoise
+        | ComponentType::CurrentSourceNoise => Some(source.field("dc").to_owned()),
+        _ => NetlistGenerator::waveform_dc_level(driven.kind, &source.params),
+    }
+}
+
+/// Whether the card of `driven` states a DC level, [`source_card_dc_level`].
 #[must_use]
 pub fn source_card_states_dc(driven: &Component) -> bool {
-    matches!(
-        driven.kind,
-        ComponentType::VoltageSource
-            | ComponentType::CurrentSource
-            | ComponentType::VoltageSourceAc
-            | ComponentType::CurrentSourceAc
-            | ComponentType::VoltageSourceNoise
-            | ComponentType::CurrentSourceNoise
-    ) || NetlistGenerator::waveform_dc_level(
-        driven.kind,
-        &rspice_design::parameters::parse_params_string(&driven.params),
-    )
-    .is_some()
+    source_card_dc_level(driven).is_some()
 }
 
 /// Whether a run set's Supply row can scale the source `driven`: its card is

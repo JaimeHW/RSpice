@@ -1854,6 +1854,7 @@ mod tests {
             &state.model.workspace,
             &state.model.schematic,
             &state.model.model_library_manager,
+            &state.model.nominal_sections(),
             state.current_blocking_drc_result(),
         )
     }

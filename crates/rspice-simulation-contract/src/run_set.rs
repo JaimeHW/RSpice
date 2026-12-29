@@ -10,6 +10,7 @@ mod corners;
 mod machine;
 mod model;
 mod monte_carlo;
+mod nominal;
 mod optimization;
 mod participation;
 mod points;
@@ -29,6 +30,7 @@ pub use monte_carlo::{
     MonteCarloEdit, MonteCarloSample, MonteCarloSetup, SamplingMethod, StatisticalDistribution,
     StatisticalParameter, Variation, VariesIn, campaign_differences,
 };
+pub use nominal::{NominalPoint, OwnValue, OwnValues};
 pub use optimization::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup, RunMode,
 };

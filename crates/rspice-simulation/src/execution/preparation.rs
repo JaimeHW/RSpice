@@ -351,20 +351,6 @@ where
              reopen the project",
         )
     })?;
-    // The sources the test chooses a stimulus for on its testbench are
-    // written with that stimulus; the drawing is left as it is. A built-in
-    // transistor whose model is a subcircuit of the files the test reads is
-    // written as an instance of it.
-    let model_definitions = crate::netlist_gen::ModelDefinitions::for_test(
-        inputs.models,
-        &inputs.analysis.sim_setup.model_file_choices,
-        &inputs.analysis.sim_setup.run_set.sections_named(),
-    );
-    let source_data = source_data
-        .for_test(&root_reference, &plan_payload.stimulus_choices)
-        .with_model_definitions(&model_definitions)
-        .with_model_files(inputs.models)
-        .for_run_of_sheet(root_schematic.current_file());
     // The test's variables as its run reads them: the shared variables
     // under its own. A shared one that uses a variable only this test sets
     // would mean something else in every test, so the run does not start.
@@ -378,6 +364,41 @@ where
             reach.sentence(inputs.analysis.sim_setup.active_plan_name().as_str()),
         ));
     }
+    // The sources the test chooses a stimulus for on its testbench are
+    // written with that stimulus; the drawing is left as it is.
+    let source_data = source_data.for_test(&root_reference, &plan_payload.stimulus_choices);
+    // What the test uses of each thing its rows vary, which decides the run
+    // set's nominal point.
+    let own = crate::own_values::own_values(
+        &inputs.analysis.sim_setup.run_set,
+        inputs.analysis.sim_setup.reference_pvt,
+        &variables,
+        inputs.models,
+        &inputs.analysis.sim_setup.model_file_choices,
+        Some(crate::own_values::TestDrawing {
+            root: root_schematic.document(),
+            root_view: &root_reference,
+            hierarchy: &hierarchy,
+            stimuli: &source_data.stimuli(),
+        }),
+    );
+    let nominal = inputs.analysis.sim_setup.run_set.nominal_point(&own);
+    let nominal_sections = inputs.analysis.sim_setup.run_set.nominal_sections(&own);
+    // A built-in transistor whose model is a subcircuit of the files the test
+    // reads is written as an instance of it.
+    let model_definitions = crate::netlist_gen::ModelDefinitions::for_test(
+        inputs.models,
+        &inputs.analysis.sim_setup.model_file_choices,
+        &inputs
+            .analysis
+            .sim_setup
+            .run_set
+            .sections_named(&nominal_sections),
+    );
+    let source_data = source_data
+        .with_model_definitions(&model_definitions)
+        .with_model_files(inputs.models)
+        .for_run_of_sheet(root_schematic.current_file());
     let specifications = if plan_payload.specification_definitions.is_empty() {
         plan_payload
             .specs
@@ -412,7 +433,7 @@ where
     let sealed_models = crate::model_sources::seal_plan_execution_sources(
         inputs.models,
         &inputs.analysis.sim_setup.model_file_choices,
-        &inputs.analysis.sim_setup.run_set,
+        &nominal_sections,
         &named_sources,
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
@@ -455,7 +476,7 @@ where
             .map(|task| (task.instance_id(), &task.queued_analysis().spec)),
         &plan_capture_workload(
             &inputs.analysis.sim_setup.run_set,
-            inputs.analysis.sim_setup.reference_pvt,
+            &nominal,
             tasks.iter().map(|task| (task.instance_id(), task.run_at())),
         ),
         inputs.analysis.sim_setup.save_policy.output_selection_mode,
@@ -500,6 +521,7 @@ where
         run_set_contract,
         rspice_simulation_contract::run_set::RunSetTargets::of_variables(&variables),
     )
+    .of_test(own)
     .in_room(super::snapshot::RunSetRoom::on(
         inputs.machine_memory,
         || {
@@ -507,6 +529,7 @@ where
                 &effective_saved_outputs,
                 &tasks,
                 inputs.analysis.sim_setup,
+                &nominal,
             )
         },
     ));
@@ -1017,10 +1040,20 @@ fn expand_manual_deck<R, A>(
         ));
     }
 
+    // The deck is its own circuit, so the rows of the test's run set take
+    // nothing from the drawing: only its choice of sections bears on it.
+    let own = crate::own_values::own_values(
+        &inputs.analysis.sim_setup.run_set,
+        inputs.analysis.sim_setup.reference_pvt,
+        &Default::default(),
+        inputs.models,
+        &inputs.analysis.sim_setup.model_file_choices,
+        None,
+    );
     let sealed_models = crate::model_sources::seal_plan_execution_sources(
         inputs.models,
         &inputs.analysis.sim_setup.model_file_choices,
-        &inputs.analysis.sim_setup.run_set,
+        &inputs.analysis.sim_setup.run_set.nominal_sections(&own),
         &crate::model_sources::PartNamedSources::default(),
     )
     .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;

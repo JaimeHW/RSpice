@@ -25,12 +25,14 @@ use rspice_design::drc::DrcResult;
 ///
 /// `blocking_drc` is the retained editor DRC result *only when it still
 /// describes the active schematic*; a stale result is not a blocker because it
-/// no longer describes the current topology.
+/// no longer describes the current topology. `nominal` is the sections the
+/// nominal point reads of the files the run set's rows name.
 pub fn run_preflight_block_reason(
     sim_setup: &SimSetupState,
     workspace: &ProjectWorkspace,
     schematic: &SchematicState,
     model_library: &ModelLibraryManager,
+    nominal: &rspice_vocabulary::product::ModelSections,
     blocking_drc: Option<&DrcResult>,
 ) -> Option<String> {
     let plan = match sim_setup.stable_analysis_plan() {
@@ -71,7 +73,7 @@ pub fn run_preflight_block_reason(
     }
     // A run seals the libraries its plan binds, and only those.
     let reference = model_library
-        .seal_execution_sources_for_plan(&sim_setup.model_file_choices, &sim_setup.run_set)
+        .seal_execution_sources_for_plan(&sim_setup.model_file_choices, nominal)
         .and_then(|sealed| sealed.reference_model_cards());
     if let Err(error) = reference {
         return Some(error);
@@ -113,6 +115,7 @@ pub fn simulation_run_preflight_block_reason(model: &Model, facts: SlotFacts) ->
         &model.workspace,
         &model.schematic,
         &model.model_library_manager,
+        &model.nominal_sections(),
         current_blocking_drc_result(model, facts),
     )
 }

@@ -70,8 +70,7 @@ use participation::{expand_global_run_set_tasks, run_set_point_task_label};
 use point_decks::PointDecks;
 use pvt_preparation::{
     attributed_pvt_point, expand_pvt_point_tasks, operating_point_config, operating_point_spec,
-    point_is_nominal, set_noise_temperature, temperature_point,
-    validate_retained_operating_point_contract,
+    set_noise_temperature, temperature_point, validate_retained_operating_point_contract,
 };
 pub use run_receipt::result_source_domain;
 use task_deck::TaskDeck;
@@ -611,9 +610,8 @@ impl PreparedTask {
         temperature_celsius: f64,
         reference_temperature_celsius: f64,
     ) -> Result<(), PreparationError> {
-        let point = temperature_point(temperature_celsius);
-        let nominal = point_is_nominal(&point, None, reference_temperature_celsius);
-        self.pvt_point = Some(attributed_pvt_point(&point, nominal).map_err(|error| {
+        let point = temperature_point(temperature_celsius, reference_temperature_celsius);
+        self.pvt_point = Some(attributed_pvt_point(&point).map_err(|error| {
             PreparationError::new(
                 PreparationStage::AnalysisPlan,
                 format!("{} cannot be attributed: {error}", self.label),
@@ -661,10 +659,12 @@ struct PreparedPvtPoint {
     /// The sections the point reads in place of the test's own choice: none
     /// where no row of the run set sets a file's sections.
     sections: ModelSections,
-    /// Whether every file's row puts the point at its first value: the
-    /// baseline a row of sections offers, as the first value of any other
-    /// list is. True where no row sets a file's sections.
-    on_first_sections: bool,
+    /// Whether this is the run's nominal point. Decided where the points are
+    /// made and carried on to every result solved at it.
+    nominal: bool,
+    /// Whether the nominal point only stands in for the test's own
+    /// conditions, some of which the run set does not list.
+    stands_in: bool,
     voltage: Option<f64>,
     supply_source_names: Vec<String>,
     temperature_celsius: f64,
@@ -1213,6 +1213,9 @@ pub(crate) struct PreparedRunSet {
     /// be; `None` where the host cannot say, and the engine's fixed count of
     /// runs bounds it.
     room: Option<RunSetRoom>,
+    /// What the test uses of each thing the rows vary, which decides the
+    /// nominal point.
+    own: rspice_simulation_contract::run_set::OwnValues,
 }
 
 impl PreparedRunSet {
@@ -1226,7 +1229,21 @@ impl PreparedRunSet {
             corner_contract: Arc::new(CornerContract::new(corner_contract)),
             targets,
             room: None,
+            own: rspice_simulation_contract::run_set::OwnValues::default(),
         }
+    }
+
+    /// This run set, of a test that uses `own` of what its rows vary. Without
+    /// it no row lists the test's own value, and each is nominal at its first.
+    #[must_use]
+    pub(crate) fn of_test(mut self, own: rspice_simulation_contract::run_set::OwnValues) -> Self {
+        self.own = own;
+        self
+    }
+
+    /// The run set's one nominal point.
+    fn nominal_point(&self) -> rspice_simulation_contract::run_set::NominalPoint {
+        self.state.nominal_point(&self.own)
     }
 
     /// This run set, prepared on a machine with `room`.
@@ -1551,7 +1568,6 @@ impl PreparedRunSnapshot {
                 &parts.tasks,
                 &pvt_points,
                 parts.run_set.as_ref(),
-                parts.reference_temperature_celsius,
             )?;
             // What the tasks hold in memory until they run, weighed before
             // any of them is made.
@@ -1568,7 +1584,6 @@ impl PreparedRunSnapshot {
                 &participation,
                 room.is_some(),
                 &run_deck,
-                parts.reference_temperature_celsius,
                 abort,
             )?
         } else {
@@ -2547,8 +2562,10 @@ fn derive_pvt_points(
         }
 
         let part_sweeps = rspice_simulation_contract::run_set::part_sweeps(&run_set.state);
+        let nominal_point = run_set.nominal_point();
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {
+            let nominal = nominal_point.is(&point);
             let run_set_point_key = point.point_key();
             let corner = (point.corner.is_some() || point.trial.is_some()).then(|| point.label());
             // A Monte Carlo run's nominal point reads the deck's random
@@ -2583,7 +2600,6 @@ fn derive_pvt_points(
                     })?,
             };
             let mut sections = ModelSections::chosen();
-            let mut on_first_sections = true;
             let mut voltage = None;
             let mut supply_source_names = Vec::new();
             let mut temperature_celsius = reference_temperature_celsius;
@@ -2606,10 +2622,6 @@ fn derive_pvt_points(
                         ));
                     }
                     sections = sections.with(file, &value.sections);
-                    on_first_sections &= dimension
-                        .values()
-                        .first()
-                        .is_some_and(|first| first.sections == value.sections);
                     continue;
                 }
                 let canonical = value.canonical.ok_or_else(|| {
@@ -2650,7 +2662,8 @@ fn derive_pvt_points(
             }
             prepared.push(PreparedPvtPoint {
                 sections,
-                on_first_sections,
+                nominal,
+                stands_in: nominal && nominal_point.stands_in(),
                 voltage,
                 supply_source_names,
                 temperature_celsius,
@@ -2681,7 +2694,10 @@ fn derive_pvt_points(
         if let (Some(_), Some(point)) = (&prepared.family_member, &prepared.pvt_point) {
             found_explicit_axis = true;
             ensure_pvt_point_capacity(expanded.len(), 1, max_pvt_points)?;
-            expanded.push(temperature_point(point.temperature_celsius()));
+            expanded.push(temperature_point(
+                point.temperature_celsius(),
+                reference_temperature_celsius,
+            ));
             continue;
         }
         let task = prepared.queued_analysis();
@@ -2702,9 +2718,9 @@ fn derive_pvt_points(
             }
             ensure_pvt_point_capacity(expanded.len(), temp.temperatures_c.len(), max_pvt_points)?;
             expanded.extend(
-                temp.temperatures_c
-                    .iter()
-                    .map(|temperature| temperature_point(*temperature)),
+                temp.temperatures_c.iter().map(|temperature| {
+                    temperature_point(*temperature, reference_temperature_celsius)
+                }),
             );
         }
     }
@@ -2760,7 +2776,8 @@ fn ensure_pvt_point_capacity(
 fn reference_pvt_point(temperature_celsius: f64) -> PreparedPvtPoint {
     PreparedPvtPoint {
         sections: ModelSections::chosen(),
-        on_first_sections: true,
+        nominal: true,
+        stands_in: false,
         voltage: None,
         supply_source_names: Vec::new(),
         temperature_celsius,

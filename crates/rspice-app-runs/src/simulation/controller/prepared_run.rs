@@ -564,17 +564,17 @@ struct DesignNetlist {
 
 impl DesignNetlist {
     /// The deck bound to the cards of the model files `model_libraries`
-    /// holds that a test making `choices`, with the run set `run_set`, reads,
-    /// at the sections its nominal point reads, with the Verilog-A they
-    /// install and the solver options.
+    /// holds that a test making `choices` reads, at the sections its nominal
+    /// point reads: `nominal` of the files its run set's rows name. With them
+    /// the Verilog-A they install and the solver options.
     fn bound(
         self,
         model_libraries: &crate::state::model_library::ModelLibraryManager,
         choices: &[rspice_model_library::ModelFileChoice],
-        run_set: &rspice_simulation_contract::run_set::RunSetState,
+        nominal: &rspice_vocabulary::product::ModelSections,
     ) -> Result<DesignRunDeck, PreparationError> {
         let sealed_models = model_libraries
-            .seal_named_execution_sources_for_plan(choices, run_set, &self.named_sources)
+            .seal_named_execution_sources_for_plan(choices, nominal, &self.named_sources)
             .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
         // The cards of the model files the test reads, at the sections its
         // nominal point reads, as the run's own deck carries them: a part
@@ -618,12 +618,13 @@ impl DesignNetlist {
 /// The deck [`SimulationController::prepare_design_netlist_for_inspection`]
 /// builds, taken from the model with copies of what binding it reads, so it
 /// can be built on another thread: the model files, the test's choices of
-/// them and its run set, and the folders includes are searched in.
+/// them and the sections its nominal point reads, and the folders includes
+/// are searched in.
 pub struct InspectedDesignDeck {
     netlist: DesignNetlist,
     model_libraries: crate::state::model_library::ModelLibraryManager,
     model_file_choices: Vec<rspice_model_library::ModelFileChoice>,
-    run_set: rspice_simulation_contract::run_set::RunSetState,
+    nominal: rspice_vocabulary::product::ModelSections,
     include_search_chain: rspice_simulation::netlist_preparation::IncludeSearchChain,
 }
 
@@ -635,7 +636,7 @@ impl InspectedDesignDeck {
             netlist: SimulationController::design_netlist(model)?,
             model_libraries: model.model_library_manager.clone(),
             model_file_choices: model.sim_setup.model_file_choices.clone(),
-            run_set: model.sim_setup.run_set.clone(),
+            nominal: model.nominal_sections(),
             include_search_chain: model.include_search_chain(),
         })
     }
@@ -647,7 +648,7 @@ impl InspectedDesignDeck {
         let deck = self.netlist.bound(
             &self.model_libraries,
             &self.model_file_choices,
-            &self.run_set,
+            &self.nominal,
         )?;
         let (source, _) = expand_generated_dependencies_with_sealed_sources(
             &deck.source,
@@ -716,10 +717,10 @@ impl DesignDeckRequest {
             netlist,
             model_libraries,
             model_file_choices,
-            run_set,
+            nominal,
             include_search_chain,
         } = self.deck;
-        let deck = netlist.bound(&model_libraries, &model_file_choices, &run_set)?;
+        let deck = netlist.bound(&model_libraries, &model_file_choices, &nominal)?;
         // The browser reads libraries from the sealed bundle, by names no
         // host folder holds, so its deck keeps them as written.
         let expanded = expand_generated_dependencies_with_sealed_sources(
@@ -1143,7 +1144,7 @@ impl SimulationController {
         Self::design_netlist(model)?.bound(
             &model.model_library_manager,
             &model.sim_setup.model_file_choices,
-            &model.sim_setup.run_set,
+            &model.nominal_sections(),
         )
     }
 
@@ -1186,7 +1187,7 @@ impl SimulationController {
         let model_definitions = rspice_simulation::netlist_gen::ModelDefinitions::for_test(
             model.model_library_manager.catalog(),
             &model.sim_setup.model_file_choices,
-            &model.sim_setup.run_set.sections_named(),
+            &model.sections_named(),
         );
         let source_data = source_data
             .for_test(&root_reference, &payload.stimulus_choices)

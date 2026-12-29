@@ -47,7 +47,7 @@ impl Model {
     pub fn model_lookup(&self) -> Arc<ModelLookup> {
         let stamp = self.model_library_manager.content_stamp();
         let choices = &self.sim_setup.model_file_choices;
-        let rows = self.sim_setup.run_set.sections_named();
+        let rows = self.sections_named();
         let mut memo = self.model_lookup_memo.0.borrow_mut();
         if let Some(((of, chosen, read), lookup)) = &*memo
             && (*of, chosen, read) == (stamp, choices, &rows)
@@ -67,7 +67,7 @@ impl Model {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model_library_manager.content_stamp().hash(&mut hasher);
         self.sim_setup.model_file_choices.hash(&mut hasher);
-        self.sim_setup.run_set.sections_named().hash(&mut hasher);
+        self.sections_named().hash(&mut hasher);
         hasher.finish()
     }
 

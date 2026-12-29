@@ -40,11 +40,10 @@ pub(super) fn expand_temperature_run_point_tasks(
 
     let mut points = Vec::with_capacity(contract.temperatures_c.len());
     for temperature_celsius in contract.temperatures_c.iter().copied() {
-        let pvt = temperature_point(temperature_celsius);
+        let pvt = temperature_point(temperature_celsius, reference_temperature_celsius);
         points.push(DeclaredPoint {
             identity: format!("{:016x}", temperature_celsius.to_bits()),
             label: format!("{temperature_celsius} \u{00b0}C"),
-            is_nominal: point_is_nominal(&pvt, None, reference_temperature_celsius),
             contract: TempRunConfig {
                 temperatures_c: vec![temperature_celsius],
                 base_mode: contract.base_mode.clone(),
@@ -69,8 +68,6 @@ struct DeclaredPoint {
     /// The condition the point was declared at. It is what the attribution
     /// records and what the deck's temperature card is written from.
     pvt: PreparedPvtPoint,
-    /// Whether the point sits on the run's own reference condition.
-    is_nominal: bool,
     /// What distinguishes this point from the others of its declaration.
     identity: String,
     /// What distinguishes it to a reader, appended to the declaration's label.
@@ -107,17 +104,15 @@ fn mint_declared_point_tasks(
             "{identity_namespace}/{index}/{count}/{}",
             point.identity.as_str()
         )));
-        task.pvt_point = Some(attributed_pvt_point(&point.pvt, point.is_nominal).map_err(
-            |error| {
-                PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    format!(
-                        "Point {}/{count} of the {what} cannot be attributed: {error}",
-                        index + 1
-                    ),
-                )
-            },
-        )?);
+        task.pvt_point = Some(attributed_pvt_point(&point.pvt).map_err(|error| {
+            PreparationError::new(
+                PreparationStage::AnalysisPlan,
+                format!(
+                    "Point {}/{count} of the {what} cannot be attributed: {error}",
+                    index + 1
+                ),
+            )
+        })?);
         task.label = format!("{} \u{00b7} {}", declaration.label, point.label);
         task.declared_point = Some(DeclaredRunPoint::new(
             base_mode.clone(),

@@ -102,7 +102,7 @@ impl SimulationController {
         let tasks = Self::build_queue_from_plan(model, &plan).ok()?;
         let workload = rspice_simulation::capture_ledger::plan_capture_workload(
             &model.sim_setup.run_set,
-            model.sim_setup.reference_pvt,
+            &model.nominal().point,
             tasks.iter().map(|task| (task.instance_id(), task.run_at())),
         );
         let policy = &model.sim_setup.save_policy;

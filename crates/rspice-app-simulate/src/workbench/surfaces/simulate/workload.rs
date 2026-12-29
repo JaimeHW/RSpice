@@ -38,8 +38,8 @@ use super::participation::PlanParticipation;
 enum ResolvedParticipation<'a> {
     /// A point expansion this pricing owns, for a plan that is not on screen
     /// and therefore has no participation report — a stored plan, or a campaign
-    /// row built from one.
-    Expansion(Vec<RunSetPoint<'a>>),
+    /// row built from one — and which of its points is the nominal one.
+    Expansion(Vec<RunSetPoint<'a>>, &'a run_set::NominalPoint),
     /// A report the caller already resolved, so the declared space is expanded
     /// once for the surface rather than once per reader of it.
     Reported(&'a PlanParticipation),
@@ -51,7 +51,7 @@ impl ResolvedParticipation<'_> {
     /// the whole declared space.
     fn expands_exactly(&self) -> bool {
         match self {
-            Self::Expansion(points) => !points.is_empty(),
+            Self::Expansion(points, _) => !points.is_empty(),
             Self::Reported(participation) => !participation.point_keys.is_empty(),
         }
     }
@@ -64,14 +64,10 @@ impl ResolvedParticipation<'_> {
     /// inconsistency rather than a narrowing — and `None` prices it at the
     /// whole matrix, which is the direction that cannot silently shrink a
     /// budget.
-    fn points_for(
-        &self,
-        instance: &crate::simulation::plan::AnalysisInstance,
-        reference: run_set::ReferencePoint,
-    ) -> Option<usize> {
+    fn points_for(&self, instance: &crate::simulation::plan::AnalysisInstance) -> Option<usize> {
         match self {
-            Self::Expansion(points) => {
-                run_set::participating_point_keys(instance.run_at(), points, reference)
+            Self::Expansion(points, nominal) => {
+                run_set::participating_point_keys(instance.run_at(), points, nominal)
                     .ok()
                     .map(|keys| keys.len())
             }
@@ -149,7 +145,7 @@ impl PlanWorkload {
         Self::resolve_for(
             model.sim_setup.enabled_analysis_instances(),
             &model.sim_setup.run_set,
-            model.sim_setup.reference_pvt,
+            &model.nominal().point,
         )
     }
 
@@ -169,7 +165,7 @@ impl PlanWorkload {
     pub(super) fn resolve_for<'a>(
         instances: impl Iterator<Item = &'a crate::simulation::plan::AnalysisInstance>,
         run_set: &run_set::RunSetState,
-        reference: run_set::ReferencePoint,
+        nominal: &run_set::NominalPoint,
     ) -> Result<Self, String> {
         // The same resolver the prepared expansion mints its tasks from, and
         // the one `super::participation::PlanParticipation` reports to the Run
@@ -178,8 +174,7 @@ impl PlanWorkload {
         Self::priced(
             instances,
             run_set,
-            reference,
-            &ResolvedParticipation::Expansion(expansion),
+            &ResolvedParticipation::Expansion(expansion, nominal),
         )
     }
 
@@ -200,7 +195,6 @@ impl PlanWorkload {
         Self::priced(
             model.sim_setup.enabled_analysis_instances(),
             run_set,
-            model.sim_setup.reference_pvt,
             &ResolvedParticipation::Reported(participation),
         )
     }
@@ -210,7 +204,6 @@ impl PlanWorkload {
     fn priced<'a>(
         instances: impl Iterator<Item = &'a crate::simulation::plan::AnalysisInstance>,
         run_set: &run_set::RunSetState,
-        reference: run_set::ReferencePoint,
         resolved: &ResolvedParticipation<'_>,
     ) -> Result<Self, String> {
         let instances: Vec<&crate::simulation::plan::AnalysisInstance> = instances.collect();
@@ -236,7 +229,7 @@ impl PlanWorkload {
             // is priced at the whole matrix rather than at zero: pricing it at
             // zero is how a budget silently shrinks. The prepared expansion
             // refuses such an instance by name a few steps later.
-            let participating = resolved.points_for(instance, reference);
+            let participating = resolved.points_for(instance);
             let points = if exact {
                 participating.unwrap_or(all_points)
             } else {

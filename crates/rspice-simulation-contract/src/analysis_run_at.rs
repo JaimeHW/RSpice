@@ -16,9 +16,9 @@ pub enum AnalysisRunAt {
     /// Every point the run set resolves.
     #[default]
     AllPoints,
-    /// The reference point alone. Which point that is, is decided by
-    /// `nominal_point_key` rather than by anything stored here, so the
-    /// setting survives an edit that moves the reference.
+    /// The nominal point alone. Which point that is, is decided by
+    /// `RunSetState::nominal_point` rather than by anything stored here, so
+    /// the setting survives an edit that moves it.
     NominalPoint,
     /// Exactly the named points, by `RunSetPoint::point_key`.
     SelectedPoints(Vec<String>),

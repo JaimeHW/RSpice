@@ -30,7 +30,7 @@ pub enum SpecPointScope {
     /// always meant.
     #[default]
     AllPoints,
-    /// The run's own reference point only.
+    /// The run's one nominal point only.
     Nominal,
     /// Named corners only, matched case-insensitively against the name the
     /// run set gave the corner, or the model sections a point read.

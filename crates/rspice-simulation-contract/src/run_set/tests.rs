@@ -1225,7 +1225,7 @@ fn an_empty_point_selection_is_refused_by_name() {
     let refusal = participating_point_keys(
         &AnalysisRunAt::SelectedPoints(Vec::new()),
         &points,
-        reference(),
+        &NominalPoint::default(),
     )
     .expect_err("a selection that names nothing runs nowhere");
     assert!(
@@ -1354,7 +1354,7 @@ fn an_orphaned_selection_names_its_points_the_way_the_table_does() {
     let refusal = participating_point_keys(
         &AnalysisRunAt::SelectedPoints(vec![orphan.clone()]),
         &points,
-        reference(),
+        &NominalPoint::default(),
     )
     .expect_err("the space does not contain that point");
     assert_eq!(refusal.orphaned_keys, vec![orphan.clone()]);
@@ -1400,7 +1400,7 @@ fn a_named_selection_resolves_to_exactly_those_points_in_declared_order() {
     let resolved = participating_point_keys(
         &AnalysisRunAt::SelectedPoints(selected),
         &points,
-        reference(),
+        &NominalPoint::default(),
     )
     .expect("both points are declared");
     assert_eq!(
