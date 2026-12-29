@@ -2372,8 +2372,7 @@ impl CircuitData {
         value
     }
 
-    /// The committed value of real net `node`: its entry of
-    /// [`Self::fill_xspice_real_snapshot`].
+    /// The committed value of real net `node`, if it has published one.
     pub(crate) fn committed_real_value(&self, node: NodeId) -> Option<Value> {
         #[cfg(feature = "veriloga")]
         if self
@@ -2476,23 +2475,24 @@ impl CircuitData {
     /// Fill a reusable snapshot of committed XSPICE and shared HDL real values.
     pub(crate) fn fill_xspice_real_snapshot(&self, snapshot: &mut Vec<(NodeId, Value)>) {
         snapshot.clear();
+        let xspice_owns = |node_id: NodeId| {
+            #[cfg(feature = "veriloga")]
+            if self
+                .scheduler
+                .mixed_xspice_bindings
+                .as_ref()
+                .is_some_and(|bindings| bindings.contains_real_node(node_id))
+            {
+                return false;
+            }
+            node_id > 0
+        };
         snapshot.extend(
             self.scheduler
                 .xspice_event_values
                 .real_values
                 .iter()
-                .filter_map(|(&node_id, &value)| {
-                    #[cfg(feature = "veriloga")]
-                    if self
-                        .scheduler
-                        .mixed_xspice_bindings
-                        .as_ref()
-                        .is_some_and(|bindings| bindings.contains_real_node(node_id))
-                    {
-                        return None;
-                    }
-                    (node_id > 0).then_some((node_id, value))
-                }),
+                .filter_map(|(&node, &value)| xspice_owns(node).then_some((node, value))),
         );
         #[cfg(feature = "veriloga")]
         if let Some(digital) = &self.scheduler.mixed_digital_coordinator {
@@ -2512,7 +2512,25 @@ impl CircuitData {
             deck.dedup_by_key(|entry| entry.0);
             snapshot.extend(deck.into_iter().map(|(node, _, value)| (node, value)));
         }
+        // Real code-model outputs hold zero before their first event. A
+        // model need not post that unchanged level, so include it in the
+        // initial or resumed snapshot without scheduling an input change.
+        // A reader alone drives nothing. Shared nets belong to the HDL
+        // resolver, including when it holds a four-state value.
+        for instance in &self.xspice_instances {
+            for (port, connection) in instance.ports().iter().zip(instance.connections()) {
+                if port.direction == crate::xspice::PortDirection::In {
+                    continue;
+                }
+                for node in connection.real_nodes() {
+                    if xspice_owns(node) && self.committed_real_value(node).is_none() {
+                        snapshot.push((node, 0.0));
+                    }
+                }
+            }
+        }
         snapshot.sort_unstable_by_key(|(node_id, _)| *node_id);
+        snapshot.dedup_by_key(|(node_id, _)| *node_id);
     }
 
     /// Drain absolute transient breakpoint requests emitted by XSPICE models,

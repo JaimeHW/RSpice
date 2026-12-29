@@ -2036,6 +2036,77 @@ fn event_projection_holds_digital_and_real_levels_until_their_committed_clocks()
 }
 
 #[test]
+fn zero_real_outputs_are_known_at_start_and_after_restart() {
+    use rspice_core::engine::TransientStartupMode;
+
+    let netlist = Netlist::parse(
+        "* initial real values
+V1 in 0 PULSE(0 1 1n 100p 100p 3n 6n)
+R1 in 0 1k
+V0 low 0 0
+R0 low 0 1k
+a_adc [in] [d] adc
+a_conv [d] r conv
+a_zero [d] held fixed
+a_zero2 [d] held fixed
+a_observe low observed sense
+a_gain r gain rg
+a_read reader spare rg
+a_hidden [d] hidden fixed
+.model adc adc_bridge (in_low=0.25 in_high=0.75 rise_delay=50p fall_delay=50p)
+.model conv d_to_real (delay=100p)
+.model fixed d_to_real (zero=0 one=0)
+.model sense v_to_real
+.model rg real_gain (gain=2 delay=50p)
+.esave r held gain observed reader
+.tran 25p 2n
+.meas tran edge WHEN E(r)=0.25 RISE=1
+.end",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let (stop, step) = (2e-9, 25e-12);
+    let (whole, checkpoints) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[0.75e-9, 1.5e-9],
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    let check = |result: &TransientResult, start: f64, level: f64| {
+        assert_eq!(result.real_traces.len(), 4);
+        assert!(result.real_trace_named("hidden").is_none());
+        assert!(result.real_trace_named("reader").is_none());
+        for node in ["observed", "held"] {
+            assert_eq!(real_event_values(result, node), [(start, 0.0)]);
+        }
+        assert_eq!(real_event_values(result, "r")[0], (start, level));
+        assert_eq!(real_event_values(result, "gain")[0], (start, 2.0 * level));
+    };
+    check(&whole, 0.0, 0.0);
+    let measurements = rspice_core::analysis::evaluate_tran_measurements(&netlist, &whole);
+    assert_eq!(
+        measurements[0].value,
+        Some(real_event_values(&whole, "r")[1].0)
+    );
+    assert_eq!(checkpoints.len(), 2);
+    for entry in checkpoints {
+        let image = &entry.checkpoint;
+        let (suffix, _) = engine
+            .run_tran_resume_with_abort(&netlist, image, stop, step, &rspice_core::NoAbort)
+            .unwrap();
+        check(
+            &suffix,
+            image.time,
+            if image.time < 1e-9 { 0.0 } else { 1.0 },
+        );
+    }
+}
+
+#[test]
 fn real_event_nodes_record_committed_transient_trace() {
     let result = run_temp_deck(
         "rspice-real-event-trace",
