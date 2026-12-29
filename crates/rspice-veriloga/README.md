@@ -782,7 +782,14 @@ mode used for each group.
   the high byte. Passing `.T(bit [0:3][3:0])` makes `q[1]` the second
   nibble from the left. The same bounds apply to `$bits` and `$dimensions`
   in each instance. Use flat element types for routine signatures, value
-  parameters, packed fields and user-defined nettypes.
+  parameters and user-defined nettypes.
+* A [packed array field](tests/sv_expression_typing/records.rs) keeps its
+  axes inside a packed struct or union. With
+  `typedef struct packed {logic [1:0][7:0] data; logic valid;} packet_t;`,
+  `p.data[0]` selects bits 8 through 1 of a `packet_t p`. A partial write
+  to this row cannot change `p.valid` or the other byte. The field also
+  accepts a named packed element type, as in `byte_t [1:0] data;`.
+  Use a packed value for the field in a named assignment pattern.
 * [Enum methods](tests/sv_expression_typing.rs) use declaration order.
   With `typedef enum {IDLE=3, RUN=0, DONE=1} state_t; state_t s;`,
   `s.first()` gives `IDLE`, `s.last()` gives `DONE` and `s.num()` gives 3.
