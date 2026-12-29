@@ -649,6 +649,38 @@ fn lead_power_uses_the_solved_reference_and_the_decks_ground_aliases() {
 }
 
 #[test]
+fn lead_power_checks_impulses_on_the_observed_device_in_its_own_window() {
+    use rspice_core::analysis::evaluate_tran_measurements;
+    let netlist = Netlist::parse(
+        "Lead power\nV1 out 0 PWL(0 2 4n 2 4n 1)\nC1 out 0 1p\nR1 out 0 1k\n\
+         V2 other 0 2\nR2 other 0 1k\n.save P(V1) P(R1) P(V2)\n.tran 100p 10n 0 100p\n\
+         .meas tran resistor INTEG P(R1)\n.meas tran alias INTEG {@R1[p]}\n\
+         .meas tran unrelated INTEG W(V2)\n.meas tran before INTEG P(V1) FROM=1n TO=3n\n\
+         .meas tran ideal INTEG W(V1)\n.meas tran param_integ INTEG @V1[p]\n.end",
+    )
+    .unwrap();
+    let result = Engine::default()
+        .run_tran(&netlist, STOP, MAX_STEP)
+        .unwrap();
+    let values = evaluate_tran_measurements(&netlist, &result);
+    assert_eq!(values.len(), 6);
+    for (item, expected) in values.iter().zip([22e-12, 22e-12, -40e-12, -8e-12]) {
+        assert!(
+            item.value.is_some_and(|v| (v / expected - 1.).abs() < 1e-6),
+            "{item:?}"
+        );
+    }
+    for item in &values[4..] {
+        assert!(
+            item.error
+                .as_ref()
+                .is_some_and(|e| e.contains("impulse product")),
+            "{item:?}"
+        );
+    }
+}
+
+#[test]
 fn saved_power_and_a_same_named_node_keep_distinct_outgoing_values() {
     for (extra, node) in [("", 1e-15), ("V2 R1.p 0 5", 5.0 * STOP)] {
         let deck = Netlist::parse(&format!(

@@ -99,6 +99,7 @@ impl<'a> Call<'_, 'a> {
 struct Resolver<'a, 'b> {
     traces: &'a [CurrentImpulseTrace],
     current_recorded: bool,
+    device_values: &'a [TransientDeviceOpTrace],
     voltage_traces: Option<&'a [crate::VoltageImpulseTrace]>,
     voltage_aliases: HashMap<String, Option<usize>>,
     ground: crate::netlist::GroundPolicy,
@@ -220,6 +221,96 @@ impl<'a> Resolver<'a, '_> {
         Ok(form)
     }
 
+    // A power column holds the ordinary product. Only singularities on
+    // its own leads, within the observation window, need another product
+    // rule. A complete, empty history is proof of an ordinary waveform.
+    fn power(&self, authored: &str, device: &str) -> Result<Form<'a>, ImpulseObservationError> {
+        let undefined = || {
+            failure(format!(
+                "power probe '{authored}' needs a defined voltage/current impulse product"
+            ))
+        };
+        self.observes_signal.set(true);
+        if self.current_recorded {
+            let currents: &[&str] = if self.aliases.contains_key(&format!("I({device})")) {
+                &["I"]
+            } else if self.aliases.contains_key(&format!("IC({device})")) {
+                &["IC", "IB"]
+            } else if self.aliases.contains_key(&format!("ID({device})")) {
+                &["ID", "IG"]
+            } else {
+                return Err(failure(format!(
+                    "power probe '{authored}' has no complete lead current history"
+                )));
+            };
+            for current in currents {
+                if !self
+                    .probe(&format!("{current}({device})"))?
+                    .terms
+                    .is_empty()
+                {
+                    return Err(undefined());
+                }
+            }
+        }
+        if let Some(traces) = self.voltage_traces {
+            // With no singular voltages in the result, even a transported
+            // waveform without its source deck has enough information.
+            if self.retained_voltages.iter().all(|name| {
+                let Some(Some(index)) = self.voltage_aliases.get(name) else {
+                    return false;
+                };
+                let trace = &traces[*index];
+                trace.complete && trace.points.is_empty() && trace.derivatives.is_empty()
+            }) {
+                return Ok(Form::default());
+            }
+            let matches_device = |element: &&crate::netlist::Element| {
+                canonical_measure_signal_name(&element.name) == device
+            };
+            let Some(netlist) = self.netlist else {
+                return Err(undefined());
+            };
+            let flat;
+            let element = if let Some(element) = netlist.elements.iter().find(matches_device) {
+                element
+            } else {
+                flat = crate::netlist::flatten_netlist_with_models_with_abort(netlist, self.abort)
+                    .map_err(|error| match error {
+                        crate::netlist::ParseWithAbortError::Aborted => {
+                            ImpulseObservationError::Aborted
+                        }
+                        crate::netlist::ParseWithAbortError::Parse(error) => {
+                            failure(error.to_string())
+                        }
+                    })?;
+                flat.elements
+                    .iter()
+                    .find(matches_device)
+                    .ok_or_else(undefined)?
+            };
+            use crate::netlist::ElementKind;
+            let base = match element.kind {
+                ElementKind::Bjt { .. }
+                | ElementKind::Mosfet { .. }
+                | ElementKind::Jfet { .. }
+                | ElementKind::Mesfet { .. } => 2,
+                _ => 1,
+            };
+            let reference = element.nodes.get(base).ok_or_else(undefined)?;
+            for node in &element.nodes[..base] {
+                if !self
+                    .voltage("V", &[node.clone(), reference.clone()])?
+                    .terms
+                    .is_empty()
+                {
+                    return Err(undefined());
+                }
+            }
+        }
+        Ok(Form::default())
+    }
+
     fn probe(&self, authored: &str) -> Result<Form<'a>, ImpulseObservationError> {
         let canonical = canonical_measure_signal_name(authored);
         if n_probe_voltage_name(&canonical)
@@ -287,12 +378,28 @@ impl<'a> Resolver<'a, '_> {
                     "current '{authored}' has no complete impulse history"
                 )));
             }
-            if split_equation_output_operator(&canonical).is_some_and(|(prefix, _)| {
-                matches!(prefix.to_ascii_uppercase().as_str(), "P" | "W")
-            }) {
-                return Err(failure(format!(
-                    "power probe '{authored}' needs a defined voltage/current impulse product"
-                )));
+            if let Some(device) = canonical
+                .strip_prefix("P(")
+                .or_else(|| canonical.strip_prefix("W("))
+                .and_then(|name| name.strip_suffix(')'))
+            {
+                return self.power(authored, device);
+            }
+            // Observe saved power through its parameter spellings as well.
+            let operand = canonical
+                .strip_prefix("N(")
+                .and_then(|name| name.strip_suffix(')'))
+                .unwrap_or(&canonical);
+            if let Some(device) = operand
+                .strip_prefix('@')
+                .and_then(|name| name.strip_suffix("[P]"))
+                .or_else(|| operand.strip_suffix(".P"))
+                && self.device_values.iter().any(|trace| {
+                    trace.parameter.eq_ignore_ascii_case("P")
+                        && canonical_measure_signal_name(&trace.device_name) == device
+                })
+            {
+                return self.power(authored, device);
             }
             return Ok(Form::default());
         };
@@ -741,6 +848,7 @@ pub(crate) fn resolve_with_coverage<'a>(
     let resolver = Resolver {
         traces,
         current_recorded: result.current_impulses.is_some(),
+        device_values: &result.device_op_traces,
         voltage_traces: result.voltage_impulses.as_deref(),
         voltage_aliases,
         ground: netlist.map_or(
