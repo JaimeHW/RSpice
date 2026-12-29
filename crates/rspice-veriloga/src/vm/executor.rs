@@ -424,15 +424,12 @@ impl<'a> Vm<'a> {
         }
     }
 
-    /// Execute a single instruction.
+    /// Keep common stack operations small enough to inline into the dispatch
+    /// loop. The stateful operators and checked math share the same fallback
+    /// with single-step execution and the precomputed parameter prefix.
     #[inline]
     pub(crate) fn execute_instruction(&mut self, instruction: &Instruction) -> Result<(), VmError> {
         match instruction {
-            Instruction::JumpIfFalse(_) | Instruction::Jump(_) | Instruction::JumpBack(_) => {
-                return Err(VmError::InvalidInstruction(
-                    "conditional jump requires a bytecode program",
-                ));
-            }
             Instruction::PushConst(v) => {
                 self.stack.push(*v);
             }
@@ -445,6 +442,49 @@ impl<'a> Vm<'a> {
                     .ok_or(VmError::InvalidInstruction("missing parameter slot"))?;
                 self.stack.push(v);
             }
+            Instruction::PushVoltage(pos, neg) => {
+                let v = self.context.try_voltage(*pos, *neg)?;
+                self.stack.push(v);
+            }
+            Instruction::PushVariable(idx) => {
+                let v = self
+                    .context
+                    .variables
+                    .get(*idx)
+                    .copied()
+                    .ok_or(VmError::InvalidInstruction("missing variable slot"))?;
+                self.stack.push(v);
+            }
+            Instruction::Add => self.binary_op(|a, b| a + b)?,
+            Instruction::Sub => self.binary_op(|a, b| a - b)?,
+            Instruction::Mul => self.binary_op(|a, b| a * b)?,
+            Instruction::Div => self.binary_op(|a, b| a / b)?,
+            Instruction::Neg => self.unary_op(|a| -a)?,
+            Instruction::Abs => self.unary_op(|a| a.abs())?,
+            Instruction::Sqrt => self.unary_op(|a| a.sqrt())?,
+            _ => return self.execute_extended(instruction),
+        }
+        Ok(())
+    }
+
+    fn execute_extended(&mut self, instruction: &Instruction) -> Result<(), VmError> {
+        match instruction {
+            Instruction::PushConst(_)
+            | Instruction::PushParam(_)
+            | Instruction::PushVoltage(..)
+            | Instruction::PushVariable(_)
+            | Instruction::Add
+            | Instruction::Sub
+            | Instruction::Mul
+            | Instruction::Div
+            | Instruction::Neg
+            | Instruction::Abs
+            | Instruction::Sqrt => unreachable!("handled by execute_instruction"),
+            Instruction::JumpIfFalse(_) | Instruction::Jump(_) | Instruction::JumpBack(_) => {
+                return Err(VmError::InvalidInstruction(
+                    "conditional jump requires a bytecode program",
+                ));
+            }
             Instruction::PushParamGiven(idx) => {
                 let given = self
                     .context
@@ -453,10 +493,6 @@ impl<'a> Vm<'a> {
                     .copied()
                     .ok_or(VmError::InvalidInstruction("missing parameter-given slot"))?;
                 let v = if given != 0 { 1.0 } else { 0.0 };
-                self.stack.push(v);
-            }
-            Instruction::PushVoltage(pos, neg) => {
-                let v = self.context.try_voltage(*pos, *neg)?;
                 self.stack.push(v);
             }
             Instruction::PushCurrent(pos, neg) => {
@@ -479,15 +515,6 @@ impl<'a> Vm<'a> {
                     .get(*idx)
                     .copied()
                     .ok_or(VmError::InvalidInstruction("missing internal-voltage slot"))?;
-                self.stack.push(v);
-            }
-            Instruction::PushVariable(idx) => {
-                let v = self
-                    .context
-                    .variables
-                    .get(*idx)
-                    .copied()
-                    .ok_or(VmError::InvalidInstruction("missing variable slot"))?;
                 self.stack.push(v);
             }
             Instruction::PushVariableDyn { base, len, lower } => {
@@ -657,10 +684,6 @@ impl<'a> Vm<'a> {
                 }
                 self.stack.push(value);
             }
-            Instruction::Add => self.binary_op(|a, b| a + b)?,
-            Instruction::Sub => self.binary_op(|a, b| a - b)?,
-            Instruction::Mul => self.binary_op(|a, b| a * b)?,
-            Instruction::Div => self.binary_op(|a, b| a / b)?,
             Instruction::Pow => self.binary_op(|a, b| a.va_powf(b))?,
             Instruction::Mod => self.binary_op(|a, b| a % b)?,
             Instruction::ExpTail => self.binary_op(crate::derivative_rules::exp_tail)?,
@@ -674,9 +697,6 @@ impl<'a> Vm<'a> {
             Instruction::BitXor => self.integer_binary_op(IntegerBinaryOperation::BitXor)?,
 
             // Unary operations
-            Instruction::Neg => self.unary_op(|a| -a)?,
-            Instruction::Abs => self.unary_op(|a| a.abs())?,
-            Instruction::Sqrt => self.unary_op(|a| a.sqrt())?,
             Instruction::Exp => self.unary_op(|a| a.va_exp())?,
             Instruction::Log => self.unary_op(|a| a.va_ln())?,
             Instruction::Log10 => self.unary_op(|a| a.va_log10())?,
@@ -2172,8 +2192,11 @@ impl<'a> Vm<'a> {
     where
         F: FnOnce(f64) -> f64,
     {
-        let a = self.pop()?;
-        self.stack.push(f(a));
+        let a = self
+            .stack
+            .last_mut()
+            .ok_or(VmError::StackUnderflow("Stack underflow"))?;
+        *a = f(*a);
         Ok(())
     }
 
@@ -2184,9 +2207,7 @@ impl<'a> Vm<'a> {
         F: FnOnce(f64, f64) -> f64,
     {
         let b = self.pop()?;
-        let a = self.pop()?;
-        self.stack.push(f(a, b));
-        Ok(())
+        self.unary_op(|a| f(a, b))
     }
 
     #[inline]
@@ -2216,6 +2237,33 @@ mod tests {
     ) -> Result<f64, VmError> {
         let mut vm = Vm::new(context);
         vm.execute(&BytecodeProgram { instructions })
+    }
+
+    #[test]
+    fn stack_arithmetic_preserves_operand_order_and_checks_missing_operands() {
+        use Instruction::{Abs, Div, Neg, PushConst, Sqrt, Sub};
+
+        let mut context = VmContext::default();
+        let mut vm = Vm::new(&mut context);
+        for instruction in [Neg, Abs, Sqrt, Sub, Div] {
+            assert!(matches!(
+                vm.execute_instruction(&instruction),
+                Err(VmError::StackUnderflow(_))
+            ));
+        }
+        vm.execute_instruction(&PushConst(2.)).unwrap();
+        assert!(matches!(
+            vm.execute_instruction(&Sub),
+            Err(VmError::StackUnderflow(_))
+        ));
+        assert!(vm.stack.is_empty());
+
+        let program = BytecodeProgram {
+            instructions: vec![PushConst(14.), PushConst(2.), Sub, PushConst(3.), Div],
+        };
+        assert_eq!(vm.execute(&program), Ok(4.));
+        let zero = execute(vec![PushConst(0.), Neg, Sqrt]).unwrap();
+        assert_eq!(zero.to_bits(), (-0.0f64).to_bits());
     }
 
     #[test]
