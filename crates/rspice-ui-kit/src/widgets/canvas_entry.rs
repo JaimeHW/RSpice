@@ -39,9 +39,9 @@ const LABEL_GAP: f32 = 6.0;
 const ROW_GAP: f32 = 6.0;
 /// One derived or status line, at `FS_0`.
 const LINE_H: f32 = 14.0;
-/// How many lines the status slot reserves. A refusal in a card this narrow
-/// reaches a second line often enough that reserving one would make the card
-/// resize while the reader types.
+/// The least lines a status takes. A refusal in a card this narrow reaches a
+/// second line often enough that one would make the card resize while the
+/// reader types.
 const STATUS_LINES: usize = 2;
 /// Air between the last row and the status slot.
 const STATUS_GAP: f32 = 6.0;
@@ -680,8 +680,8 @@ fn paint_buttons(ui: &mut Ui, cancel: &str, commit: &str, enabled: bool) -> Canv
     .inner
 }
 
-/// The status slot: up to [`STATUS_LINES`] lines, and no band at all when it
-/// says nothing.
+/// The status slot: as many lines as its message takes, and no band at all
+/// when it says nothing.
 ///
 /// A refusal in a card this narrow runs to a second line more often than not,
 /// so it wraps rather than eliding. Unlike a dialog's, this slot is not
@@ -697,10 +697,6 @@ fn paint_status(ui: &mut Ui, status: Result<Option<&str>, &str>) {
     };
     ui.add_space(STATUS_GAP);
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(width, LINE_H * STATUS_LINES as f32),
-        egui::Sense::hover(),
-    );
     let text_left = if problem.is_some() {
         PROBLEM_MARK_ADVANCE
     } else {
@@ -716,11 +712,12 @@ fn paint_status(ui: &mut Ui, status: Result<Option<&str>, &str>) {
     );
     job.wrap = egui::text::TextWrapping {
         max_width: (width - text_left).max(1.0),
-        max_rows: STATUS_LINES,
-        overflow_character: Some('\u{2026}'),
         ..Default::default()
     };
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let lines = galley.rows.len().max(STATUS_LINES);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, LINE_H * lines as f32), egui::Sense::hover());
     if let Some(problem) = problem {
         let first_line = galley
             .rows

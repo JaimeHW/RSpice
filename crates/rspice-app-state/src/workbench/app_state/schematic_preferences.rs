@@ -37,7 +37,7 @@ pub const NET_NAME_CHARACTERS: [(NetNamingPolicy, &str); 2] = [
     ),
     (
         NetNamingPolicy::SpiceCompatibleRelaxed,
-        "Any printable but spaces",
+        "Any but spaces , ; = ' \" ( ) { }",
     ),
 ];
 

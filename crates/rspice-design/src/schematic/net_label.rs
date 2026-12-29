@@ -471,15 +471,22 @@ impl NetLabel {
                 !character.is_ascii_alphanumeric() && "_.$:/![]<>-".find(character).is_none()
             })
         {
-            return Err("name contains a character outside the strict project syntax");
+            return Err(
+                "Strict allows only A\u{2013}Z a\u{2013}z 0\u{2013}9 and _.$:/![]<>- in a name",
+            );
         }
         // What a card cannot hold as one node ends the name or the card where
         // it stands, and the deck then fails without naming the label.
-        if !name.chars().all(is_node_name_character) {
-            return Err(
-                "the netlist cannot hold a comma, a semicolon, an equals sign, a quote, a round \
-                 bracket or a brace in a name",
-            );
+        if let Some(character) = name.chars().find(|name| !is_node_name_character(*name)) {
+            return Err(match character {
+                ',' => "the netlist cannot hold a comma in a name",
+                ';' => "the netlist cannot hold a semicolon in a name",
+                '=' => "the netlist cannot hold an equals sign in a name",
+                '(' | ')' => "the netlist cannot hold a round bracket in a name",
+                '{' | '}' => "the netlist cannot hold a brace in a name",
+                '\'' | '"' => "the netlist cannot hold a quote in a name",
+                _ => "the netlist cannot hold every character of it",
+            });
         }
         if name.starts_with(['$', '/'])
             && comment_start(name, SourceKind::Included).is_some_and(|start| start == 0)
@@ -550,6 +557,12 @@ mod tests {
                     "{refused} under {policy:?}"
                 );
             }
+            let refusal = NetLabel::validate_name("a;b", policy).expect_err("a semicolon");
+            let names_it = match policy {
+                NetNamingPolicy::StrictCaseSensitive => "Strict allows only",
+                NetNamingPolicy::SpiceCompatibleRelaxed => "a semicolon",
+            };
+            assert!(refusal.contains(names_it), "{refusal}");
             for held in ["3V3", "5V!", "$G_DPWR", "/clk", "N$1", "D[3]", "a//b"] {
                 assert_eq!(NetLabel::validate_name(held, policy), Ok(()), "{held}");
             }
