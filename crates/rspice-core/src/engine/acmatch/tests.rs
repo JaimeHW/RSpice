@@ -300,6 +300,54 @@ fn differential_pair(vcm: Value) -> Netlist {
 }
 
 #[test]
+fn mismatch_displacements_follow_the_selected_run_temperature() {
+    let engine = Engine::new(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    for (scope, flags) in [
+        (SpectreVariationScope::Mismatch, "MISMATCH=YES PROCESS=NO"),
+        (SpectreVariationScope::Process, "MISMATCH=NO PROCESS=YES"),
+    ] {
+        let plan = SpectreStatisticsPlan {
+            variations: vec![variation(scope, "dr", "0.01")],
+            ..Default::default()
+        };
+        let body = format!(
+            ".param dr=0\nV1 in 0 1 AC 1\nR1 in out {{100*(1+dr)}}\nR2 out 0 {{TEMP}}\n\
+             .dcmatch OUT=V(out) {flags}"
+        );
+        for attached in [false, true] {
+            let netlist = if attached {
+                let mut plain = Netlist::parse(&format!("Thermal match\n{body}\n.end")).unwrap();
+                plain.spectre_statistics = plan.clone();
+                plain
+            } else {
+                deck(&plan, &body)
+            };
+            let [AnalysisCommand::DcMatch(card)] = netlist.analyses.as_slice() else {
+                unreachable!()
+            };
+            let dc = engine
+                .run_dc_match_with_abort(&netlist, card, &NoAbort)
+                .unwrap();
+            let ac = engine
+                .run_ac_match_with_abort(&netlist, &at(1.0, card.as_ref().clone()), &NoAbort)
+                .unwrap();
+            // At 75 C the 100-ohm arm takes 99 and 101 ohms at +/- one sigma.
+            let sigma = 0.5 * (75.0 / 174.0 - 75.0 / 176.0);
+            for (nominal, spread) in [
+                (dc.nominal_value, dc.sigma_total),
+                (ac.points[0].nominal.re, ac.points[0].sigma_deviation),
+            ] {
+                assert!(relative(nominal, 75.0 / 175.0) < 1e-12);
+                assert!(relative(spread, sigma) < 1e-10);
+            }
+        }
+    }
+}
+
+#[test]
 fn ac_match_keeps_spread_across_a_weakly_loaded_differential_port() {
     let netlist = deck(
         &mismatch(&[("dr", "0.01")]),

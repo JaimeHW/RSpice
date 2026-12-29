@@ -230,7 +230,16 @@ impl Engine {
         moments: StatisticalMomentOptions,
         abort: &dyn AbortSignal,
     ) -> Result<MismatchStudy, SimulationError> {
-        if netlist.spectre_statistics.variations.is_empty() {
+        // Resolve the nominal thermal branch before discovering variables.
+        // A later replay would discard the per-instance displacement.
+        let rebound = self.ambient_deck(netlist, abort)?;
+        if rebound
+            .as_deref()
+            .unwrap_or(netlist)
+            .spectre_statistics
+            .variations
+            .is_empty()
+        {
             return Err(SimulationError::Circuit(format!(
                 "{card} needs a `statistics {{ mismatch {{ vary ... }} }}` block; none is bound \
                  to this design"
@@ -240,7 +249,10 @@ impl Engine {
         // The nominal coordinate is the absence of one: with no coordinate the
         // elaborator samples nothing and every statistical variable keeps the
         // value the deterministic run uses.
-        let mut base = netlist.clone();
+        let mut base = match rebound {
+            Some(active) => *active,
+            None => netlist.clone(),
+        };
         base.spectre_statistical_coordinate = None;
         base.set_spectre_mismatch_override(None);
 

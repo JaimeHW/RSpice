@@ -33,6 +33,7 @@ pub(super) struct Reading {
     options: NetlistParseOptions,
     kelvin: Value,
     bindings: Bindings,
+    parsed_statistics: bool,
     stamp: blake3::Hash,
 }
 
@@ -53,15 +54,17 @@ impl Probe {
             && overrides.is_empty()
             && !options.default_temperature.is_some_and(|t| t.fixed)
         {
+            let parsed_statistics = root.spectre_statistics != Default::default();
             root.ambient = Some(Arc::new(Reading {
                 options,
+                parsed_statistics,
                 bindings: root.params.ambient_bindings(),
                 kelvin: root
                     .options
                     .temp
                     .map(crate::constants::celsius_to_kelvin)
                     .unwrap_or(crate::constants::TEMP_REFERENCE),
-                stamp: stamp(root, abort)?,
+                stamp: stamp(root, parsed_statistics, abort)?,
             }));
         }
         Ok(())
@@ -118,7 +121,11 @@ fn stamp_passive(hash: &mut blake3::Hasher, element: &Element) -> bool {
 
 /// Electrical fields remain publicly editable. Stream the guard without
 /// allocating a full-deck string or observing any swept parameter reads.
-fn stamp(root: &Netlist, abort: &dyn AbortSignal) -> Result<blake3::Hash, ParseWithAbortError> {
+fn stamp(
+    root: &Netlist,
+    parsed_statistics: bool,
+    abort: &dyn AbortSignal,
+) -> Result<blake3::Hash, ParseWithAbortError> {
     struct Digest<'a> {
         abort: &'a dyn AbortSignal,
         hash: blake3::Hasher,
@@ -171,8 +178,7 @@ fn stamp(root: &Netlist, abort: &dyn AbortSignal) -> Result<blake3::Hash, ParseW
             &root.bias_files
         ),
         (
-            &root.spectre_statistics,
-            &root.spectre_statistical_coordinate,
+            parsed_statistics.then_some(&root.spectre_statistics),
             &root.veriloga_includes,
             &root.connect_rules,
             &root.spef_includes,
@@ -222,9 +228,26 @@ impl Netlist {
                 (Some(original), Some(current)) => Weak::ptr_eq(original, &current),
                 _ => false,
             });
-        if !unchanged || reading.stamp != stamp(self, abort)? {
+        if !unchanged || reading.stamp != stamp(self, reading.parsed_statistics, abort)? {
             return Err(refusal("after the parsed deck has been edited").into());
         }
+        // A host can attach a plan to a plain deck and select a trial
+        // after parsing. The root text cannot reconstruct those inputs.
+        let restore_statistics = |next: &mut Self| -> Result<(), ParseWithAbortError> {
+            if !reading.parsed_statistics && self.spectre_statistics != Default::default() {
+                if next.spectre_statistics != Default::default()
+                    && next.spectre_statistics != self.spectre_statistics
+                {
+                    return Err(refusal("across conflicting statistics plans").into());
+                }
+                next.spectre_statistics.clone_from(&self.spectre_statistics);
+            }
+            next.spectre_statistical_coordinate
+                .clone_from(&self.spectre_statistical_coordinate);
+            next.spectre_mismatch_override
+                .clone_from(&self.spectre_mismatch_override);
+            Ok(())
+        };
         let mut options = reading.options;
         options.resource_limits = limits;
         options.default_temperature = fixed
@@ -234,8 +257,14 @@ impl Netlist {
             .or(fallback);
         Self::enforce_root_source_limits_with_abort(input, limits, abort)?;
         let (Some(source), Some(path)) = (&self.replay_source, &self.source_path) else {
-            return Self::parse_with_parameter_overrides_and_abort(input, options, &[], abort)
-                .map(Box::new);
+            let mut next = Box::new(Self::parse_with_parameter_overrides_and_abort(
+                input,
+                options,
+                &[],
+                abort,
+            )?);
+            restore_statistics(&mut next)?;
+            return Ok(next);
         };
         // The stored expansion owns the include and .lib bytes. A second
         // resolution of external data after parsing could yield different data.
@@ -266,6 +295,7 @@ impl Netlist {
         next.included_source_paths
             .clone_from(&self.included_source_paths);
         next.resolved_includes.clone_from(&self.resolved_includes);
+        restore_statistics(&mut next)?;
         Ok(next)
     }
 }
