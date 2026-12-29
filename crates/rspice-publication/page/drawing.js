@@ -60,7 +60,7 @@ export function svgText(drawing, title) {
       shape.align && shape.align !== 'start' ? `text-anchor="${ANCHORS[shape.align]}"` : '',
       shape.turn ? `transform="rotate(${shape.turn} ${tx} ${ty})"` : '',
       shape.mono ? 'font-family="IBM Plex Mono, monospace"' : '',
-      shape.bold ? 'font-weight="600"' : '',
+      weight(shape) === 400 ? '' : `font-weight="${weight(shape)}"`,
       shape.bar ? 'text-decoration="overline"' : '',
     ];
     return `<text ${looks.filter(Boolean).join(' ')}>${escaped(shape.text)}</text>`;
@@ -74,6 +74,9 @@ ${parts.join('\n')}
 `;
 }
 
+/** Names of nets stand out a little, because they can be clicked. */
+const weight = ({ bold, ink }) => (bold ? 600 : ink === 'net-name' ? 500 : 400);
+
 /** Draws the part of a sheet in `box` on a canvas, `scale` pixels for one unit. */
 export function onCanvas(drawing, notes, box, scale) {
   const canvas = document.createElement('canvas');
@@ -84,11 +87,11 @@ export function onCanvas(drawing, notes, box, scale) {
   g.fillRect(0, 0, canvas.width, canvas.height);
   g.setTransform(scale, 0, 0, scale, -box[0] * scale, -box[1] * scale);
   g.lineCap = g.lineJoin = 'round';
-  const write = ({ at, text, size, align, turn, mono, bold }, colour) => {
+  const write = ({ at, text, size, align, turn, mono, ...looks }, colour) => {
     g.save();
     g.translate(...at);
     g.rotate(((turn ?? 0) * Math.PI) / 180);
-    g.font = `${mono ? 500 : bold ? 600 : 400} ${size}px ${mono ? 'Mono, Plex' : 'Plex'}, Signs`;
+    g.font = `${mono ? 500 : weight(looks)} ${size}px ${mono ? 'Mono, Plex' : 'Plex'}, Signs`;
     g.textAlign = { middle: 'center', end: 'right' }[align] ?? 'left';
     g.fillStyle = colour;
     g.fillText(text, 0, 0);

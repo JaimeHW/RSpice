@@ -109,7 +109,7 @@ export class Plane {
       ...[...columns].map(([series, used]) => series.openAll(used)),
       document.fonts.ready,
     ]);
-    if (!this.host.isConnected) return;
+    if (this.ended) return;
     for (const curve of this.curves) {
       const { series } = curve;
       if (!series) continue;
@@ -336,8 +336,14 @@ export class Plane {
   }
 
   #polar(g) {
-    const rings = ticks(0, Math.max(...this.shown.map(Math.abs)) * 0.95, 4).filter((v) => v > 0);
-    const far = rings.at(-1) ?? 1;
+    const [a, b, c, d] = this.shown;
+    const [, step = 1] = ticks(0, (Math.min(b - a, d - c) / 2) * 0.95, 4);
+    // The rings end where the curves do, and only those in the window are drawn.
+    const far = Math.floor((this.#whole(true)[3] * 0.95) / step) * step || step;
+    const near = Math.hypot(Math.max(a, 0, -b), Math.max(c, 0, -d));
+    const reach = Math.min(far, Math.hypot(Math.max(-a, b), Math.max(-c, d)));
+    const rings = [];
+    for (let i = Math.max(1, Math.ceil(near / step)); i * step <= reach * 1.000001; i++) rings.push(i * step);
     const X = (x) => this.across(x);
     const Y = (y) => this.up(y);
     rings.forEach((v) => this.#circle(g, 0, 0, v, ink.grid));
@@ -771,6 +777,7 @@ export class Plane {
   }
 
   end() {
+    this.ended = true;
     clearTimeout(this.rest);
     this.stop();
     this.resize.disconnect();

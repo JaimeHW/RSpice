@@ -39,7 +39,7 @@ export class Table {
       this.rows = rows.here ?? (await this.hooks.store.json(rows.file));
       this.count = this.rows.length;
     }
-    if (!this.host.isConnected) return;
+    if (this.ended) return;
     this.ready = true;
     this.#build();
     this.#order();
@@ -61,7 +61,8 @@ export class Table {
       const high = values.reduce((a, b) => Math.max(a, b), 0);
       this.scale = [low, high - low || 1];
     }
-    this.table = h('table', null, this.#widths(), this.#head());
+    const columns = this.#widths();
+    this.table = h('table', { style: this.least }, columns, this.#head());
     this.box = h('div.tb', { tabindex: 0 }, this.table);
     this.host.classList.add('tw');
     this.host.replaceChildren(this.box);
@@ -75,20 +76,36 @@ export class Table {
     }, { root: this.box, rootMargin: '800px' });
   }
 
-  /** Room for what each column holds. The column with bars takes the rest. */
+  /**
+   * Room for what each column holds. The column with bars takes the rest, and a
+   * table that needs more than the pane has scrolls sideways.
+   */
   #widths() {
     const { columns, bars } = this;
-    const longest = columns.map((column, i) => {
-      if (column.numbers) return Math.max(column.name.length * 0.95 + 4, 11);
-      let most = column.name.length + 2;
-      for (const { cells } of this.rows ?? []) most = Math.max(most, (cellOf(cells[i]).text ?? '').length + 2);
-      return Math.min(34, Math.max(most, 9));
+    // The units of a column stand below each other, so all are as wide as the longest.
+    this.units = [];
+    const needs = columns.map((column, i) => {
+      let [text, digits, units] = [0, this.rows ? 0 : 10, column.unit ? column.unit.length + 1 : 0];
+      for (const { cells } of this.rows ?? []) {
+        const { number, unit, text: words = '' } = cellOf(cells[i], column.unit);
+        if (number === undefined) text = Math.max(text, words.length);
+        else {
+          const [value, name] = split(number, unit);
+          digits = Math.max(digits, value.length);
+          units = Math.max(units, name.length);
+        }
+      }
+      this.units[i] = units;
+      const cell = Math.max(Math.min(34, text) * 7, digits && digits * 7.4 + units * 10.7 + 5);
+      const edge = i === columns.length - 1 ? 24 : digits ? 8 : 16;
+      return Math.round(Math.max(cell, column.name.length * 6.4 + 14) + edge);
     });
-    this.table0 = longest.reduce((sum, chars) => sum + chars * 7.3, bars >= 0 ? 200 : 0);
-    const all = longest.reduce((sum, chars) => sum + chars, 0);
-    const width = (chars) => (bars >= 0 ? `${chars * 7.3 + 14}px` : `${(chars / all) * 100}%`);
+    const sum = (list) => list.reduce((all, need) => all + need, bars >= 0 ? 100 : 0);
+    const [all, few] = [sum(needs), sum(needs.filter((_, i) => !columns[i].optional))];
+    const width = (need) => (bars >= 0 ? `${need + 4}px` : `${(need / all) * 100}%`);
+    this.least = { '--all': `${all}px`, '--few': `${few}px` };
     return h('colgroup', null, columns.flatMap((column, i) => [
-      h(`col${column.optional ? '.opt' : ''}`, { style: { width: width(longest[i]) } }),
+      h(`col${column.optional ? '.opt' : ''}`, { style: { width: width(needs[i]) } }),
       i === bars && h('col'),
     ]));
   }
@@ -231,7 +248,7 @@ export class Table {
       const out = [];
       if (cell.number !== undefined) {
         const [number, unit] = split(cell.number, cell.unit, digits);
-        out.push(h(`td${kind}${cell.number ? '' : '.z'}`, null, h('b', null, number), unit && h('i', null, unit)));
+        out.push(h(`td${kind}${cell.number ? '' : '.z'}`, null, h('b', null, number), unit && h('i', { style: { 'min-width': `${this.units[i] * 0.82}em` } }, unit)));
       } else {
         out.push(h(`${i ? 'td' : 'th'}${kind}`, { title: cell.text, scope: i ? null : 'row' }, h('bdi', null, cell.text)));
       }
@@ -282,6 +299,7 @@ export class Table {
   }
 
   end() {
+    this.ended = true;
     this.near?.disconnect();
   }
 }

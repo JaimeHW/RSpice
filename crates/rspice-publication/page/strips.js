@@ -117,7 +117,7 @@ export class Strips {
       ...lanes.map(async (lane) => (lane.events = await this.hooks.store.json(lane.file))),
       document.fonts.ready,
     ]);
-    if (!this.host.isConnected) return;
+    if (this.ended) return;
     this.#limits([...columns.keys()], lanes);
     this.ready = true;
     this.layout();
@@ -134,7 +134,14 @@ export class Strips {
     };
     for (const series of used) series.extent(this.log).forEach(take);
     for (const lane of lanes) [lane.events.at[0], lane.events.at.at(-1)].forEach(take);
-    for (const row of this.rows) row.bars?.bars.forEach(([from, to]) => (take(from), take(to)));
+    for (const { bars } of this.rows) {
+      if (!bars?.bars.length) continue;
+      // The width of a bar stays free on each side, so a limit does not lie on the frame.
+      const width = bars.bars[0][1] - bars.bars[0][0];
+      const all = [...bars.bars.flatMap(([from, to]) => [from, to]), ...(bars.limits ?? [])];
+      take(all.reduce((a, b) => Math.min(a, b)) - width);
+      take(all.reduce((a, b) => Math.max(a, b)) + width);
+    }
     const first = this.content.x.range;
     first?.forEach(take);
     if (!(high >= low)) [low, high] = this.log ? [1, 10] : [0, 1];
@@ -671,7 +678,9 @@ export class Strips {
     const { ratio } = this;
     const heights = (v) => (y(v) - 3) * ratio;
     let open = false;
-    if (dense) raster.begin(Math.round(this.plotWidth * ratio), Math.round((row.height - 6) * ratio));
+    const room = [this.plotWidth * ratio, (row.height - 6) * ratio].map(Math.round);
+    if (room.some((side) => side < 1)) return;
+    if (dense) raster.begin(...room);
     // Many runs of one trace make a band, so they lie under the single curves.
     for (const trace of shown.sort((a, b) => (b.runs.length > 1) - (a.runs.length > 1))) {
       const family = trace.runs.length > 1;
@@ -683,7 +692,7 @@ export class Strips {
       for (const run of trace.runs) {
         const pairs = run.parts.some((part) => part.pairs);
         if (!run.series.free && trace.style !== 'dots' && (dense || pairs)) {
-          if (!dense && !open) raster.begin(Math.round(this.plotWidth * ratio), Math.round((row.height - 6) * ratio));
+          if (!dense && !open) raster.begin(...room);
           open = true;
           const columns = trace.style === 'stems' ? fromBelow(run.columns, row.shown[0]) : run.columns;
           raster.draw(columns, heights, colour, thick * ratio, alpha, trace.dash?.map((v) => v * ratio));
@@ -777,21 +786,24 @@ export class Strips {
     const crossed = (x, v, w) => {
       const from = Math.max(0, Math.floor((x - this.left) * this.ratio));
       const to = Math.ceil((x + w - this.left) * this.ratio);
-      return curves.slice(0, 12).some(({ runs: [{ columns }] }) => {
+      let count = 0;
+      for (const { runs: [{ columns }] } of curves.slice(0, 12)) {
         for (let c = from; c <= to && c < columns.low.length; c += 4) {
-          if (columns.low[c] <= columns.high[c] && y(columns.high[c]) < v + 4 && y(columns.low[c]) > v - 12) return true;
+          if (columns.low[c] <= columns.high[c] && y(columns.high[c]) < v + 4 && y(columns.low[c]) > v - 12) count++;
         }
-        return false;
-      });
+      }
+      return count;
     };
     const clearOf = (x, v, w) =>
       v > 12 && v < row.height - 4 &&
       !placed.some(([a, b, c]) => x < a + c + 6 && x + w + 6 > a && Math.abs(v - b) < 17);
     const place = (options, w) => {
-      const best =
-        options.find(([x, v]) => clearOf(x, v, w) && !crossed(x, v, w)) ??
-        options.find(([x, v]) => clearOf(x, v, w)) ??
-        [options[0][0], clamp(options[0][1], 13, row.height - 5)];
+      let best = [options[0][0], clamp(options[0][1], 13, row.height - 5)];
+      let least = Infinity;
+      for (const [x, v] of options) {
+        const count = clearOf(x, v, w) ? crossed(x, v, w) : Infinity;
+        if (count < least) [best, least] = [[x, v], count];
+      }
       placed.push([...best, w]);
       return best;
     };
@@ -1126,6 +1138,7 @@ export class Strips {
   }
 
   end() {
+    this.ended = true;
     clearTimeout(this.pause);
     this.stop();
     this.resize.disconnect();

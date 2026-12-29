@@ -37,12 +37,12 @@ export class List {
   /** `choose(entry, how)` is called with 'show', 'beside' or 'toggle'. */
   constructor(design, { choose, report }) {
     Object.assign(this, { design, choose });
-    const { sheets, figures, texts, notes, page } = design;
+    const { sheets, figures, texts, page } = design;
     const depths = sheets.map((sheet) => sheet.depth);
     this.sections = [
       ['Schematic', 28, sheets.map((sheet, i) => ({ find: sheet.name, make: () => this.#sheet(sheet, i, rails(depths, i)) }))],
       ['Results', 45, figures.map((entry) => ({ find: `${entry.title} ${entry.under}`, make: () => this.#figure(entry) }))],
-      [texts.length > 1 || (texts.length && notes.length) ? 'Notes and files' : texts.length ? 'Text' : 'Notes', 28, [
+      [texts.length > 1 ? 'Notes and files' : 'Text', 28, [
         ...design.tops.filter((top) => top.is === 'notes').map((top) => ({ find: 'notes', make: () => this.#row(top, 'notes', h('span', null, 'Notes')) })),
         ...design.tops.filter((top) => top.is === 'text').map((top) => ({ find: texts[top.text].name, make: () => this.#text(top) })),
       ]],

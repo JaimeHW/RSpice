@@ -189,7 +189,7 @@ export class Sheet {
   fit() {
     if (!this.width || !this.height) return;
     // Room for the names that stand at the edge.
-    const rim = 600;
+    const rim = 300;
     const [x, y, w, tall] = this.drawing.bounds;
     const scale = Math.min(this.width / (w + 2 * rim), this.height / (tall + 2 * rim), LARGEST / STEP);
     const size = [this.width / scale, this.height / scale];
