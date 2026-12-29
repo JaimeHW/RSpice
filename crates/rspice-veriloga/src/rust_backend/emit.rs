@@ -560,6 +560,8 @@ struct Emitter<'a> {
     emitted: Vec<bool>,
     /// Branches whose choice can affect an emitted value, plus loop control.
     effectful_branches: HashSet<BlockId>,
+    /// Suffixes already known to be too short to flatten.
+    short_else_heads: rustc_hash::FxHashSet<BlockId>,
     /// Values emitted at their use rather than bound to a name.
     ///
     /// A compact model is mostly values read exactly once, and binding each of
@@ -602,6 +604,18 @@ struct Emitter<'a> {
 /// rather than generated runtime storage.
 const MAX_INLINED_EXPRESSION_NODES: usize = 32;
 
+/// Keep short parallel copies allocation-free and avoid comparing every
+/// pair of values at a wide conditional join or loop header.
+fn edge_copies_overlap(pairs: &[(ValueId, ValueId)]) -> bool {
+    if pairs.len() <= 16 {
+        return pairs
+            .iter()
+            .any(|(_, arg)| pairs.iter().any(|(param, _)| param == arg));
+    }
+    let written: rustc_hash::FxHashSet<_> = pairs.iter().map(|&(param, _)| param).collect();
+    pairs.iter().any(|(_, arg)| written.contains(arg))
+}
+
 impl<'a> Emitter<'a> {
     fn new(function: &'a CfgFunction, outputs: &[ValueId], bindings: &'a EmitBindings) -> Self {
         Emitter {
@@ -616,6 +630,7 @@ impl<'a> Emitter<'a> {
             predecessor_counts: predecessor_counts(function),
             emitted: vec![false; function.values.len()],
             effectful_branches: HashSet::new(),
+            short_else_heads: Default::default(),
             inlined: HashMap::new(),
             names: Vec::new(),
             wanted: outputs.iter().copied().collect(),
@@ -1293,7 +1308,12 @@ impl<'a> Emitter<'a> {
     /// condition and branches on it. Its join is the one before's join, or
     /// does nothing but hand its parameters on to it unchanged, so each can
     /// share the binding of the parameter it is handed to.
-    fn else_chain(&self, head: BlockId) -> Option<ElseChain> {
+    fn else_chain(&mut self, head: BlockId) -> Option<ElseChain> {
+        if self.function.blocks.len() < FLAT_ELSE_CHAIN_LINKS
+            || self.short_else_heads.contains(&head)
+        {
+            return None;
+        }
         let join = self.join_of(head)?;
         if self.loop_headers.contains(&join) || !self.effectful_branches.contains(&head) {
             return None;
@@ -1333,7 +1353,14 @@ impl<'a> Emitter<'a> {
             links.push((next, next_join));
             (block, block_join) = (next, next_join);
         }
-        (links.len() >= FLAT_ELSE_CHAIN_LINKS).then_some(ElseChain { links, renames })
+        if links.len() < FLAT_ELSE_CHAIN_LINKS {
+            // Each link after the head has just one predecessor. Its
+            // suffix cannot grow when emitted inside that predecessor.
+            self.short_else_heads
+                .extend(links.into_iter().skip(1).map(|(block, _)| block));
+            return None;
+        }
+        Some(ElseChain { links, renames })
     }
 
     /// `inner`'s live parameters, each paired with the parameter of `outer` it
@@ -1358,12 +1385,25 @@ impl<'a> Emitter<'a> {
         if *target != outer {
             return None;
         }
+        let live = || {
+            block
+                .params
+                .iter()
+                .copied()
+                .filter(|&p| self.emitted[usize::from(p)])
+        };
+        let mut remaining =
+            (block.params.len() > 16).then(|| live().collect::<rustc_hash::FxHashSet<_>>());
         let mut pairs = Vec::new();
         for (parameter, argument) in self.function.block(outer).params.iter().zip(args) {
             if !self.emitted[usize::from(*parameter)] {
                 continue;
             }
-            if !block.params.contains(argument)
+            let forwarded = match &mut remaining {
+                Some(set) => set.remove(argument),
+                None => block.params.contains(argument),
+            };
+            if !forwarded
                 || self.wanted.contains(argument)
                 || self.function.value(*argument).value_type
                     != self.function.value(*parameter).value_type
@@ -1373,11 +1413,10 @@ impl<'a> Emitter<'a> {
             pairs.push((*argument, *parameter));
         }
         // A parameter handed to two outer ones cannot share both bindings.
-        let each_once = block
-            .params
-            .iter()
-            .filter(|parameter| self.emitted[usize::from(**parameter)])
-            .all(|parameter| pairs.iter().filter(|(inner, _)| inner == parameter).count() == 1);
+        let each_once = match remaining {
+            Some(set) => set.is_empty(),
+            None => live().all(|p| pairs.iter().filter(|&&(inner, _)| inner == p).count() == 1),
+        };
         each_once.then_some(pairs)
     }
 
@@ -1820,6 +1859,17 @@ impl<'a> Emitter<'a> {
             .unwrap_or_else(|| self.value_name(value).to_owned())
     }
 
+    fn live_edge_copies(&self, target: BlockId, args: &[ValueId]) -> Vec<(ValueId, ValueId)> {
+        self.function
+            .block(target)
+            .params
+            .iter()
+            .copied()
+            .zip(args.iter().copied())
+            .filter(|(parameter, _)| self.emitted[usize::from(*parameter)])
+            .collect()
+    }
+
     /// Assign a successor's parameters from the arguments on this edge.
     ///
     /// Through temporaries only when an argument is itself one of the
@@ -1829,22 +1879,15 @@ impl<'a> Emitter<'a> {
     /// thousand blocks the temporaries are otherwise two emitted lines per
     /// parameter per edge for nothing.
     fn pass_arguments(&mut self, target: BlockId, args: &[ValueId], depth: usize) {
-        let pairs = self
-            .function
-            .block(target)
-            .params
-            .iter()
-            .copied()
-            .zip(args.iter().copied())
-            .filter(|(parameter, _)| self.emitted[usize::from(*parameter)])
-            .collect::<Vec<_>>();
+        let pairs = self.live_edge_copies(target, args);
+        self.emit_edge_copies(pairs, depth);
+    }
+
+    fn emit_edge_copies(&mut self, pairs: Vec<(ValueId, ValueId)>, depth: usize) {
         if pairs.is_empty() {
             return;
         }
-        let clobbers = pairs
-            .iter()
-            .any(|(_, argument)| pairs.iter().any(|(parameter, _)| parameter == argument));
-        if !clobbers {
+        if !edge_copies_overlap(&pairs) {
             // A branch can pass thousands of these independent, short
             // copies. Keep their order and token boundaries while sharing
             // each line's indentation, without emitting unbounded lines.
@@ -1889,29 +1932,19 @@ impl<'a> Emitter<'a> {
         args: &[ValueId],
         depth: usize,
     ) {
-        let pairs = self
-            .function
-            .block(target)
-            .params
-            .iter()
-            .copied()
-            .zip(args.iter().copied())
-            .filter(|(parameter, _)| self.emitted[usize::from(*parameter)])
-            .collect::<Vec<_>>();
+        let pairs = self.live_edge_copies(target, args);
         if pairs.is_empty() {
             return;
         }
         let can_initialize = pairs
             .iter()
             .all(|(parameter, _)| !self.declared.contains(parameter))
-            && !pairs
-                .iter()
-                .any(|(_, argument)| pairs.iter().any(|(parameter, _)| parameter == argument));
+            && !edge_copies_overlap(&pairs);
         if !can_initialize {
             for (parameter, _) in &pairs {
                 self.declare_mutable(*parameter, depth);
             }
-            self.pass_arguments(target, args, depth);
+            self.emit_edge_copies(pairs, depth);
             return;
         }
         for (parameter, argument) in pairs {
@@ -3470,6 +3503,17 @@ mod tests {
         MAX_FIXED_LANE_WIDTH, RUNTIME_PRELUDE, compact_local_name, constant_inlining_saves_source,
         lane_type_name, real_literal,
     };
+
+    #[test]
+    fn parallel_copies_notice_a_late_read_of_the_first_destination() {
+        let id = super::ValueId::new;
+        for n in [2, 16, 17, 1024] {
+            let mut pairs: Vec<_> = (0..n).map(|i| (id(i), id(i + n))).collect();
+            assert!(!super::edge_copies_overlap(&pairs));
+            pairs.last_mut().unwrap().1 = id(0);
+            assert!(super::edge_copies_overlap(&pairs));
+        }
+    }
 
     #[test]
     fn adjacent_bindings_share_space_without_crossing_effects_or_line_limits() {
