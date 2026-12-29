@@ -2121,6 +2121,7 @@ impl XyceTestRunner {
             delay,
             repeat_from,
             wav_channel,
+            data_rule: rspice_core::netlist::PwlDataRule::Native,
         }) = &source_element.kind
         else {
             return Err("BUG 671 VPWL must remain a file-backed PWL voltage source".to_string());
