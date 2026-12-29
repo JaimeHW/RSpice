@@ -88,6 +88,42 @@ fn fft_stream_checks_the_same_budget_and_cards_through_finalization() {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn fft_rejects_unrepresentable_frequencies_and_collapsed_clocks() {
+    let engine = Engine::default();
+    for (start, duration, points, valid) in [
+        (0., 1e-306, 8, true),
+        (0., 1e-308, 8, false),
+        (0., 1e-310, 8, false),
+        (1., 8. * f64::EPSILON, 8, true),
+        (1., 8. * f64::EPSILON, 16, false),
+    ] {
+        let stop = start + duration;
+        let mut rows = fixture(start, duration, 0.5, 1, 1.);
+        rows.current_impulses = None;
+        let mut request = deck("rect", 3, 1, 0., 1.);
+        request.fft_analyses[0].start = Some(start);
+        request.fft_analyses[0].stop = Some(stop);
+        request.fft_analyses[0].points = points;
+        let result = engine.evaluate_transient_fft_results(&request, &rows, &NoAbort);
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "{start:e} to {stop:e} NP={points}: {result:?}"
+        );
+        if let Ok(spectra) = result {
+            assert!(spectra[0].bins.iter().all(|bin| bin.frequency.is_finite()));
+        }
+        assert_eq!(
+            engine
+                .transient_fft_stream(&request, &rows, stop, (start, stop))
+                .is_ok(),
+            valid
+        );
+    }
+}
+
 fn fixture(
     start: f64,
     duration: f64,

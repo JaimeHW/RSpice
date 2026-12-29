@@ -66,6 +66,28 @@ pub(super) fn preflight(
                 index + 1
             ))
         })?;
+        // Only grids close to clock resolution can round two consecutive
+        // targets to the same instant. Check those explicitly, including
+        // the excluded right endpoint, after qualifying the point count.
+        let start = analysis.start.unwrap_or(0.0);
+        let stop = analysis.stop.unwrap_or(transient_stop);
+        let interval = (stop - start) / analysis.points as Value;
+        if interval <= 2.0 * (stop - stop.next_down()) {
+            let mut next = stop;
+            for i in (0..analysis.points).rev() {
+                if i.is_multiple_of(256) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let at = uniform_time(start, stop, analysis.points, i);
+                if at >= next {
+                    return Err(request_error(
+                        index,
+                        format!("NP produces indistinguishable sample times at sample {i}"),
+                    ));
+                }
+                next = at;
+            }
+        }
         let mut analysis_values =
             (analysis.points / 2 + 1).saturating_mul(FFT_RETAINED_VALUES_PER_BIN);
         if netlist.options.fft_output_metrics.unwrap_or(false) {
@@ -409,10 +431,17 @@ fn validate_request(
             format!("STOP must be finite and greater than START ({start}), found {stop}"),
         ));
     }
-    if stop > transient_stop {
+    if !transient_stop.is_finite() || stop > transient_stop {
         return Err(request_error(
             index,
             format!("STOP {stop} exceeds transient stop time {transient_stop}"),
+        ));
+    }
+    let resolution = (stop - start).recip();
+    if !(resolution * (analysis.points / 2) as Value).is_finite() {
+        return Err(request_error(
+            index,
+            "Nyquist frequency is outside the finite range".into(),
         ));
     }
     for (name, value, allow_zero) in [
