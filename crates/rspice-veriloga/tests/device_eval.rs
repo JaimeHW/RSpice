@@ -2253,6 +2253,40 @@ fn recursive_ddx_in_a_runtime_loop_is_diagnosed() {
 }
 
 #[test]
+fn mixed_ddx_keeps_shorter_product_paths_without_a_dense_third_order_tensor() {
+    for (inner, outer) in [("p", "q"), ("q", "p")] {
+        let fixture = compile(&format!(
+            "module mixed(p,q,r,s); inout p,q,r,s; electrical p,q,r,s;
+             real x,z,t; analog begin
+                x=(V(q)+V(r)+V(s))*(V(q)+V(r)+V(s));
+                z=V(p)*x;
+                t=ddx(z,V({inner}));
+                I(p)<+ddx(t,V({outer}));
+                I(q)<+ddx(z,V(s));
+             end endmodule"
+        ));
+        // A dense layout emits 4^3 third derivatives for z alone.
+        let writes = fixture.model.assignment_steps.len();
+        assert!(writes < 64, "{writes} assignments");
+        let mut device = fixture.device("X", &[1, 2, 3, 4]);
+        for v in [[0.25, 0.5, -0.125, 0.125], [-0.5, -0.25, 0.75, 0.25]] {
+            let twice = 2.0 * (v[1] + v[2] + v[3]);
+            device.update_voltages(&v);
+            let values = device.try_evaluate().unwrap();
+            assert_eq!(&values[..2], &[twice, v[0] * twice]);
+            let (matrix, _) = collect_stamps(&mut device, &v);
+            // For the p-then-q ordering, x receives only the q derivative
+            // from the product rule, followed by the Newton direction.
+            assert_eq!(matrix[&(1, 0)], twice);
+            for column in 1..4 {
+                assert_eq!(matrix[&(0, column)], 2.0);
+                assert_eq!(matrix[&(1, column)], 2.0 * v[0]);
+            }
+        }
+    }
+}
+
+#[test]
 fn nested_ddx_preserves_variable_array_and_self_assignment_jacobians() {
     for body in [
         "analog I(p,n)<+ddx(ddx(V(p,n)*V(p,n)*V(p,n),V(p,n)),V(p,n));",

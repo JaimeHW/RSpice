@@ -2973,19 +2973,62 @@ pub mod autodiff {
         body: Vec<ShadowPlan>,
     }
 
+    /// An outer Jacobian may need every physical axis. All preceding
+    /// directions are selected by ddx calls, in order from the innermost
+    /// call out. In ddx(ddx(x*y,p),q), either factor can need the
+    /// derivative along p or q alone, or both in sequence. An ordinary
+    /// first derivative allocates no axis list.
+    #[derive(Clone, Default, PartialEq, Eq)]
+    enum ShadowOrder {
+        #[default]
+        Value,
+        Derivatives(Vec<AxisMask>),
+    }
+
+    impl ShadowOrder {
+        fn depth(&self) -> usize {
+            match self {
+                Self::Value => 0,
+                Self::Derivatives(axes) => 1 + axes.len(),
+            }
+        }
+
+        fn prepend(&self, mask: AxisMask) -> Self {
+            let mut axes = Vec::with_capacity(self.depth());
+            if let Self::Derivatives(outer) = self {
+                axes.push(mask);
+                axes.extend_from_slice(outer);
+            }
+            Self::Derivatives(axes)
+        }
+
+        /// Multiple reads can demand different orders or directions. Their
+        /// union at each depth may keep extra mixed terms but drops none.
+        fn merge(&mut self, other: &Self) {
+            let Self::Derivatives(rhs) = other else {
+                return;
+            };
+            let Self::Derivatives(lhs) = self else {
+                *self = other.clone();
+                return;
+            };
+            if lhs.len() < rhs.len() {
+                lhs.resize(rhs.len(), 0);
+            }
+            for (out, mask) in lhs.iter_mut().zip(rhs) {
+                *out |= mask;
+            }
+        }
+    }
+
     struct ShadowDemand<'a> {
         arena: &'a ExprArena,
         variables: &'a [VarDef],
         arrays: &'a [ArrayDef],
         families: HashMap<SmolStr, SmolStr>,
         deps: &'a HashMap<SmolStr, AxisMask>,
-        orders: HashMap<SmolStr, usize>,
+        orders: HashMap<SmolStr, ShadowOrder>,
         num_nodes: usize,
-        /// Every axis a `ddx` differentiates along where its own derivative
-        /// is demanded. A second-order jet is read only as the derivative of
-        /// such a `ddx`, `d/db (d/da y)` with `a` its axis, so these are the
-        /// only first axes a second-order layer needs.
-        second_axes: AxisMask,
     }
 
     impl ShadowDemand<'_> {
@@ -2993,9 +3036,16 @@ pub mod autodiff {
             self.families.get(name).unwrap_or(name).clone()
         }
 
-        fn require(&mut self, name: SmolStr, order: usize, pending: &mut HashMap<SmolStr, usize>) {
+        fn require(
+            &mut self,
+            name: SmolStr,
+            order: &ShadowOrder,
+            pending: &mut HashMap<SmolStr, ShadowOrder>,
+        ) {
             let family = self.name(&name);
-            if order == 0 || self.deps.get(&family).copied().unwrap_or(0) == 0 {
+            if matches!(order, ShadowOrder::Value)
+                || self.deps.get(&family).copied().unwrap_or(0) == 0
+            {
                 return;
             }
             // Indexed reads may select any element. Keep their demands separate
@@ -3007,21 +3057,15 @@ pub mod autodiff {
                 }
                 return;
             }
-            pending
-                .entry(name)
-                .and_modify(|old| *old = (*old).max(order))
-                .or_insert(order);
-            self.orders
-                .entry(family)
-                .and_modify(|old| *old = (*old).max(order))
-                .or_insert(order);
+            pending.entry(name).or_default().merge(order);
+            self.orders.entry(family).or_default().merge(order);
         }
 
         fn expression(
             &mut self,
             expr: NodeId,
-            order: usize,
-            pending: &mut HashMap<SmolStr, usize>,
+            order: &ShadowOrder,
+            pending: &mut HashMap<SmolStr, ShadowOrder>,
         ) {
             let node = *self.arena.node(expr);
             match node {
@@ -3032,12 +3076,20 @@ pub mod autodiff {
                     bit,
                 } => {
                     let read = *self.arena.indexed(payload);
-                    self.require(self.arena.name(read.array).clone(), 0, pending);
+                    self.require(
+                        self.arena.name(read.array).clone(),
+                        &ShadowOrder::Value,
+                        pending,
+                    );
                     if let Some((validity, _)) = read.discrete_validity {
-                        self.require(self.arena.name(validity).clone(), 0, pending);
+                        self.require(
+                            self.arena.name(validity).clone(),
+                            &ShadowOrder::Value,
+                            pending,
+                        );
                     }
-                    self.expression(index, 0, pending);
-                    self.expression(bit, 0, pending);
+                    self.expression(index, &ShadowOrder::Value, pending);
+                    self.expression(bit, &ShadowOrder::Value, pending);
                 }
                 Node::VarIndexed { payload, index } => {
                     self.require(
@@ -3046,22 +3098,23 @@ pub mod autodiff {
                         pending,
                     );
                     if let Some((validity, _)) = self.arena.indexed(payload).discrete_validity {
-                        self.require(self.arena.name(validity).clone(), 0, pending);
+                        self.require(
+                            self.arena.name(validity).clone(),
+                            &ShadowOrder::Value,
+                            pending,
+                        );
                     }
-                    self.expression(index, 0, pending);
+                    self.expression(index, &ShadowOrder::Value, pending);
                 }
                 Node::Ddx { expr, axis } => {
-                    if order > 0 {
-                        self.second_axes |=
-                            ddx_axis_mask(self.arena.ddx_axis(axis), self.num_nodes);
-                    }
-                    self.expression(expr, order + 1, pending)
+                    let axes = ddx_axis_mask(self.arena.ddx_axis(axis), self.num_nodes);
+                    self.expression(expr, &order.prepend(axes), pending)
                 }
-                Node::FreezeDerivative(expr) => self.expression(expr, 0, pending),
+                Node::FreezeDerivative(expr) => self.expression(expr, &ShadowOrder::Value, pending),
                 Node::Conditional(..) => {
                     let (arms, tail) = self.arena.conditional_chain(expr);
                     for (_, condition, then_expr) in arms {
-                        self.expression(condition, 0, pending);
+                        self.expression(condition, &ShadowOrder::Value, pending);
                         self.expression(then_expr, order, pending);
                     }
                     self.expression(tail, order, pending);
@@ -3078,7 +3131,7 @@ pub mod autodiff {
                         Node::Heavy(_, id) => match arena.heavy(id) {
                             Heavy::WhiteNoise { .. }
                             | Heavy::FlickerNoise { .. }
-                            | Heavy::NoiseTable { .. } => 0,
+                            | Heavy::NoiseTable { .. } => &ShadowOrder::Value,
                             _ => order,
                         },
                         _ => order,
@@ -3093,7 +3146,7 @@ pub mod autodiff {
         fn assignments(
             &mut self,
             items: &[IrAssignmentItem],
-            pending: &mut HashMap<SmolStr, usize>,
+            pending: &mut HashMap<SmolStr, ShadowOrder>,
             plans: &mut Vec<ShadowPlan>,
         ) -> CompileResult<()> {
             plans.resize_with(items.len(), ShadowPlan::default);
@@ -3102,7 +3155,7 @@ pub mod autodiff {
                     IrAssignmentItem::Initialization { .. } => {}
                     IrAssignmentItem::Task(task) => {
                         for &expr in task.expressions() {
-                            self.expression(expr, 0, pending);
+                            self.expression(expr, &ShadowOrder::Value, pending);
                         }
                     }
                     IrAssignmentItem::Assign(assign) => {
@@ -3110,27 +3163,27 @@ pub mod autodiff {
                         let order = if let Some(indexed) = &assign.index {
                             let members =
                                 &self.variables[assign.var_index..assign.var_index + indexed.len];
-                            let order = members
-                                .iter()
-                                .filter_map(|member| pending.get(&member.name))
-                                .copied()
-                                .max()
-                                .unwrap_or(0);
+                            let mut order = ShadowOrder::Value;
+                            for member in members {
+                                if let Some(need) = pending.get(&member.name) {
+                                    order.merge(need);
+                                }
+                            }
                             if indexed.len == 1 {
                                 pending.remove(target);
                             }
                             order
                         } else {
-                            pending.remove(target).unwrap_or(0)
+                            pending.remove(target).unwrap_or_default()
                         };
-                        plan.order = plan.order.max(order);
-                        self.expression(assign.expr, order, pending);
+                        plan.order = plan.order.max(order.depth());
+                        self.expression(assign.expr, &order, pending);
                         if let Some(target) = &assign.index {
-                            self.expression(target.index, 0, pending);
+                            self.expression(target.index, &ShadowOrder::Value, pending);
                         }
                     }
                     IrAssignmentItem::Loop { condition, body } => {
-                        self.expression(*condition, 0, pending);
+                        self.expression(*condition, &ShadowOrder::Value, pending);
                         let mut converged = false;
                         // A finite dependency path crosses at most one edge per
                         // variable before repeating. Further growth requires a
@@ -3138,12 +3191,9 @@ pub mod autodiff {
                         for _ in 0..=self.variables.len() {
                             let previous = pending.clone();
                             self.assignments(body, pending, &mut plan.body)?;
-                            self.expression(*condition, 0, pending);
+                            self.expression(*condition, &ShadowOrder::Value, pending);
                             for (name, order) in &previous {
-                                pending
-                                    .entry(name.clone())
-                                    .and_modify(|old| *old = (*old).max(*order))
-                                    .or_insert(*order);
+                                pending.entry(name.clone()).or_default().merge(order);
                             }
                             if *pending == previous {
                                 converged = true;
@@ -3666,22 +3716,19 @@ pub mod autodiff {
             deps: &deps,
             orders: HashMap::new(),
             num_nodes,
-            second_axes: 0,
         };
         let mut pending = HashMap::new();
         for &expr in contributions {
-            demand.expression(expr, 1, &mut pending);
+            demand.expression(expr, &ShadowOrder::Derivatives(Vec::new()), &mut pending);
         }
         let mut plans = Vec::new();
         demand.assignments(assignments, &mut pending, &mut plans)?;
         let orders = demand.orders;
         let families = demand.families;
-        let second_axes = demand.second_axes;
         span.finish(&format!(
-            "live={} max_order={} second_axes={}",
+            "live={} max_order={}",
             orders.len(),
-            orders.values().copied().max().unwrap_or(0),
-            second_axes.count_ones()
+            orders.values().map(ShadowOrder::depth).max().unwrap_or(0)
         ));
         let mut seed = |name: &str| {
             let slot = exprs.intern(name);
@@ -3738,6 +3785,7 @@ pub mod autodiff {
             let mask = deps[&name];
             let array = arrays.iter().find(|array| array.name == name);
             let mut layer = vec![(
+                0,
                 name.clone(),
                 array.map(|array| {
                     variables[array.base..array.base + array.len]
@@ -3746,9 +3794,12 @@ pub mod autodiff {
                         .collect::<Vec<_>>()
                 }),
             )];
-            for depth in 0..order {
+            let ShadowOrder::Derivatives(prefix) = order else {
+                continue;
+            };
+            while !layer.is_empty() {
                 let mut next = Vec::new();
-                for (name, members) in layer {
+                for (start, name, members) in layer {
                     ctx.shadowed.insert(name.clone(), mask);
                     if let Some(members) = &members {
                         for member in members {
@@ -3786,18 +3837,15 @@ pub mod autodiff {
                                 evaluation_input,
                             });
                         }
-                        // A second-order jet is differentiated again only
-                        // along a `ddx` axis (`ShadowDemand::second_axes`), so
-                        // a first-order shadow on any other axis gets no
-                        // shadows of its own: a model whose contributions
-                        // read one `ddx` of a charge no longer carries the
-                        // whole Hessian of everything upstream of it. A third
-                        // order or higher keeps every axis.
-                        if order == 2 && depth == 0 && second_axes & axis_bit(&wrt, num_nodes) == 0
+                        // A product rule can send any subset of the ddx
+                        // directions into this factor. Match the earliest
+                        // remaining occurrence to retain every subsequence.
+                        let bit = axis_bit(&wrt, num_nodes);
+                        if let Some(offset) =
+                            prefix[start..].iter().position(|axes| axes & bit != 0)
                         {
-                            continue;
+                            next.push((start + offset + 1, shadow, shadow_members));
                         }
-                        next.push((shadow, shadow_members));
                     }
                 }
                 layer = next;
