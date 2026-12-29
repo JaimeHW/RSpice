@@ -1595,15 +1595,20 @@ rspice hdl run --top tb runaway.v --timeout 1 --summary -
 ```
 
 * Supply `--top MODULE` and one or more sources. Each `-f LIST` or
-  `--file-list LIST` inserts sources at that position. Lists have one UTF-8
-  path per line, relative to the list. Blank lines and lines starting with
-  `#` or `//` are ignored. Put options and plusargs on the command line.
+  `--file-list LIST` inserts sources at that position. In a UTF-8 list,
+  put one source path or nested list such as `-f "my ip/part.f"` on each
+  line. Resolve paths relative to the file that contains them. RSpice
+  preserves [order and repeated entries](tests/hdl_run/lists.rs). Put
+  package sources before their importers. Blank lines and lines starting
+  with `#` or `//` are ignored. Put other options and plusargs on the
+  command line.
 * The sources form one compilation unit with Verilog-2005 as the default.
   Files ending in `.sv` or `.svh` use SystemVerilog-2017 keywords for
-  RSpice's supported subset. Use `--systemverilog` to set these keywords
-  for the whole unit, including `.v` files. Other headers inherit the including file's
-  keyword set. Keyword changes end at the file boundary. Preprocessor
-  definitions and timescales carry between sources.
+  [RSpice's supported subset](../rspice-veriloga/README.md#digital-declarations-and-timing).
+  Use `--systemverilog` to set these keywords for the whole unit, including
+  `.v` files. Other headers inherit the including file's keyword set.
+  Keyword changes end at the file boundary. Preprocessor definitions and
+  timescales carry between sources.
   `-D NAME[=VALUE]` defines an HDL macro before preprocessing. Use
   `-I DIR` or `--include-dir DIR` for each include directory. The CLI
   searches those directories first, then `paths.veriloga_includes`,
@@ -1767,7 +1772,7 @@ admission and numerical qualification still depend on the deck.
 - `optimize`, `hbnoise` (partial): Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.
 - `study_files` (partial): Study check, plan and run accept version 2 and version 3 typed task graphs. Version 3 adds one sweep, corner or Monte Carlo axis and compiled Verilog-A source bindings. Retained results use version 1 and run summaries use version 1. Some advanced routes reject custom execution limits. Export supports selected task types.
 - `pz-study` (partial): Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.
-- `hdl run` (partial): One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
+- `hdl run` (partial): Use one digital top and ordered sources from the Verilog-2005 and SystemVerilog-2017 subsets. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.
 - `netlist` (partial): One saved project test, single point, independent tasks and self-contained stimuli. Emits the deck, embedded HDL files and a JSON source map. No simulation or project edits.
 - `compare --policy` (partial): Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.
 - `persistent_campaigns` (partial): campaign executes isolated independent SPICE decks from a version 1 TOML manifest with bounded local workers, aggregate JUnit and verified retry. Control scripts, external HDL and deck-directed writes are unsupported.

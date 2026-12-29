@@ -112,7 +112,7 @@ fn commands() -> Vec<String> {
 const RUN_PLAN: &str = "Prepares a versioned JSON plan without solving. Use --isolated to skip ambient configuration. Dynamic work is resolved during simulation.";
 const COMPARE_POLICY: &str = "Per-probe TOML limits and windows apply to numeric comparisons. Native VCD and typed FFT support JUnit but reject policies. Approval excludes policies and JUnit.";
 const NETLIST: &str = "One saved project test, single point, independent tasks and self-contained stimuli. Emits the deck, embedded HDL files and a JSON source map. No simulation or project edits.";
-const HDL_RUN: &str = "One digital top, Verilog-2005 keywords and ordered sources. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.";
+const HDL_RUN: &str = "Use one digital top and ordered sources from the Verilog-2005 and SystemVerilog-2017 subsets. Use run with .hdl for mixed circuits. Use either --vcd or design-authored dump tasks.";
 
 const PZ_STUDY: &str = "Sampled filters require a common clock and a maximum frequency below Nyquist. The delay-pade method is approximate. Its bound applies to the delay operator only.";
 
