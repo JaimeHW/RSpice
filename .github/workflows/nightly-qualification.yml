@@ -188,6 +188,16 @@ jobs:
         run: >-
           cargo test --locked -p rspice-conformance --release
           --test gf180mcu_devices -- --nocapture
+      - name: Reopen SystemVerilog projects and verify PWM timing and all SAR trials
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 tools/ci/checked_tests.py
+          --require rspice_app_runs=ordered_unit_reopens_and_cancelling_a_rerun
+          --require rspice_app_runs=sv_pwm_width_edit_undo_and_reopen
+          --require rspice_app_runs=sv_sar_reopens_and_a_bit_swap_breaks_the_first_trial
+          --require rspice_app_runs=sv_sar_reopens_and_converts_all_256_trials
+          -- cargo test --locked --release -p rspice-app-runs --lib --
+          ordered_unit_reopens sv_pwm_width_edit sv_sar_reopens --include-ignored --test-threads=1
 
   # Build all the long-running targets once. The Linux checkout and the
   # watchdog executable retain their absolute Cargo paths in each consumer.
