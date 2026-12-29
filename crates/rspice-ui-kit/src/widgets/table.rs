@@ -3842,6 +3842,28 @@ fn paint_wrapped(
     Some(Painted { landed, elided })
 }
 
+/// A cell's runs one after another in `font`, its values in the first colour
+/// and the words around them in the second.
+fn runs_layout(
+    runs: &[TextRun],
+    font: &egui::FontId,
+    (color, muted): (egui::Color32, egui::Color32),
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    for run in runs {
+        let format = match run {
+            TextRun::Value(_) => egui::TextFormat::simple(font.clone(), color),
+            TextRun::Muted(_) => egui::TextFormat::simple(font.clone(), muted),
+            TextRun::Struck(_) => egui::TextFormat {
+                strikethrough: egui::Stroke::new(1.0, muted),
+                ..egui::TextFormat::simple(font.clone(), muted)
+            },
+        };
+        job.append(run.text(), 0.0, format);
+    }
+    job
+}
+
 /// Paint a cell's runs on its line, its values in `words`' colour and the
 /// words around them in `muted`, cut with an ellipsis where they overflow
 /// `span`, and return where they landed.
@@ -3866,22 +3888,11 @@ fn paint_runs(
         return None;
     }
     let mark_room = if problem.is_some() { MARK_ADVANCE } else { 0.0 };
-    let mut job = egui::text::LayoutJob::default();
+    let mut job = runs_layout(runs, &font, (color, muted));
     job.wrap.max_width = (span.span() - mark_room).max(0.0);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('\u{2026}');
-    for run in runs {
-        let format = match run {
-            TextRun::Value(_) => egui::TextFormat::simple(font.clone(), color),
-            TextRun::Muted(_) => egui::TextFormat::simple(font.clone(), muted),
-            TextRun::Struck(_) => egui::TextFormat {
-                strikethrough: egui::Stroke::new(1.0, muted),
-                ..egui::TextFormat::simple(font.clone(), muted)
-            },
-        };
-        job.append(run.text(), 0.0, format);
-    }
     let galley = ui.painter().layout_job(job);
     let elided = galley.elided;
     let landed = land(ui, (cell, clip), span, galley, (align, problem), color);

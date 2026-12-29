@@ -276,12 +276,22 @@ pub(super) fn whole_width(ui: &Ui, cell: &Cell, size: f32) -> f32 {
         let figures = if room > 0.0 { PROGRESS_GAP + room } else { 0.0 };
         return (PROGRESS_LEAST + figures).ceil() + 2.0 * CELL_PAD;
     }
-    let mut words = width(cell.text.clone())
-        + mark(matches!(
+    // Runs are measured as they are painted, one after another: a pair of
+    // characters set apart may take more room than the same pair together.
+    let said = if cell.runs.is_empty() {
+        width(cell.text.clone())
+    } else {
+        let ink = egui::Color32::PLACEHOLDER;
+        ui.painter()
+            .layout_job(super::runs_layout(&cell.runs, &font, (ink, ink)))
+            .size()
+            .x
+    };
+    let mut words =
+        said + mark(matches!(
             cell.ink,
             Ink::Problem(_) | Ink::Outcome(_) | Ink::Busy
-        ))
-        + super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot);
+        )) + super::prefix_slot_room(ui, &cell.text, &font, cell.prefix_slot);
     if cell.icon.is_some() {
         words += LEAD_ICON_SIDE + LEAD_ICON_GAP;
     }
