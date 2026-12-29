@@ -2416,7 +2416,13 @@ impl VoltageSources {
                 }
                 return (time + advance).min(period.next_down());
             }
-            time + advance
+            let elapsed = time + advance;
+            if elapsed.is_infinite() && period.is_finite() {
+                // At least one full period is already included.
+                time - (period - advance)
+            } else {
+                elapsed
+            }
         } else {
             time - delay
         }

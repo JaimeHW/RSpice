@@ -1571,12 +1571,7 @@ fn repeated_clock(origin: Value, index: Value, period: Value) -> Value {
 
 #[inline]
 fn elapsed_periods(from: Value, stop: Value, period: Value) -> Value {
-    let age = (stop - from).max(0.0);
-    if age == Value::INFINITY && from < 0.0 {
-        (stop * 0.25 - from * 0.25) / (period * 0.25)
-    } else {
-        age / period
-    }
+    crate::numerics::source_cycle_position(stop, from, period).max(0.0)
 }
 
 /// The last index whose start `base + index * period` has been reached at

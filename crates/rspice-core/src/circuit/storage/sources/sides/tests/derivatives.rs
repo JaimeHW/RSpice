@@ -103,6 +103,23 @@ fn check_slopes(pair: &(VoltageSources, CurrentSources), time: Value, expected: 
 }
 
 #[test]
+fn advanced_pulse_preserves_a_finite_cycle_after_the_elapsed_time_overflows() {
+    let unit = 2.0_f64.powi(1023);
+    let pair = sources(
+        pulse([-0.5 * unit, unit / 8., unit / 8., 0.375 * unit, unit], 0.),
+        SpiceDialect::BestAvailable,
+    );
+    for cycle in [0.5, 1.5] {
+        let start = cycle * unit;
+        check_slopes(&pair, start, [0., 8. / unit]);
+        check_slopes(&pair, start + unit / 8., [8. / unit, 0.]);
+        let midpoint = start + unit / 16.;
+        assert_eq!(pair.0.transient_value_at(0, midpoint), 0.5);
+        check(&pair, midpoint, [0.5; 2]);
+    }
+}
+
+#[test]
 fn short_period_pulse_publishes_on_the_scheduled_reset_clock() {
     // 3e-9 is one tick earlier than the third reset at 3 * 1e-9.
     // Dividing by the period can nevertheless round its phase to zero.

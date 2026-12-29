@@ -295,7 +295,7 @@ impl VoltageSources {
             offsets.into_iter().fold(Value::NEG_INFINITY, Value::max),
         );
         let center = if repeating {
-            ((time - origin) / period).round()
+            crate::numerics::source_cycle_position(time, origin, period).round()
         } else {
             0.0
         };
@@ -379,7 +379,7 @@ impl VoltageSources {
         time: Value,
         side: SourceTimeSide,
     ) -> Option<(Value, Value)> {
-        let cycle = ((time - origin) / period).floor();
+        let cycle = crate::numerics::source_cycle_position(time, origin, period).floor();
         if !cycle.is_finite() || cycle.abs() >= (1_u64 << 52) as Value {
             return None;
         }

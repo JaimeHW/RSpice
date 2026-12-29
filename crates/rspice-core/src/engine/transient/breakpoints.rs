@@ -770,7 +770,11 @@ impl Engine {
                 let mut previous_cycle_start = None;
                 if per_valid && last_relevant_start.is_finite() {
                     Self::check_periodic_source_schedule(
-                        (last_relevant_start - first_cycle_start) / per,
+                        crate::numerics::source_cycle_position(
+                            last_relevant_start,
+                            first_cycle_start,
+                            per,
+                        ),
                         edge_offsets.len(),
                         max_points,
                     )?;
@@ -819,7 +823,9 @@ impl Engine {
                         }
                         Self::add_source_clock_if_in_range(breakpoints, clock, tstop);
                     }
-                    if !per_valid {
+                    // A positive-infinite reset is past the finite
+                    // horizon, not an invalid in-window cycle start.
+                    if !per_valid || reset > last_relevant_start {
                         break;
                     }
                     cycle_start = reset;
@@ -2921,6 +2927,31 @@ mod tests {
             &[
                 0.0, 1.0e-5, 5.1e-4, 5.2e-4, 1.0e-3, 1.01e-3, 1.51e-3, 1.52e-3, 2.0e-3,
             ],
+        );
+    }
+
+    #[test]
+    fn advanced_pulse_schedule_is_bounded_by_the_last_finite_start() {
+        let unit = 2.0_f64.powi(1023);
+        let times = source_breakpoints(
+            1e-15,
+            &pulse([
+                0.,
+                1.,
+                -0.5 * unit,
+                unit / 8.,
+                unit / 8.,
+                0.375 * unit,
+                unit,
+                0.,
+            ]),
+            1.75 * unit,
+            unit / 16.,
+            crate::engine::SpiceDialect::BestAvailable,
+        );
+        assert_eq!(
+            times,
+            [0., 0.125, 0.5, 0.625, 1., 1.125, 1.5, 1.625].map(|x| x * unit)
         );
     }
 
