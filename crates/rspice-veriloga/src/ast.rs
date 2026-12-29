@@ -4342,8 +4342,13 @@ pub struct DigitalCaseItem {
 /// outer loop checks the rank once, including any omitted dimensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DigitalForKind {
+    /// An ordinary for loop using variables declared outside its header.
     Explicit,
-    Foreach { rank: u32 },
+    /// The enclosing implicit block declares this loop's automatic variables.
+    Declared,
+    Foreach {
+        rank: u32,
+    },
     ForeachInner,
 }
 

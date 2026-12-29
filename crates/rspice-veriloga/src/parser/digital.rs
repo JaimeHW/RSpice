@@ -2078,7 +2078,11 @@ impl Parser<'_> {
         let body = Box::new(self.parse_digital_statement()?);
         let span = start.extend(self.previous_span());
         let statement = DigitalStatement::For(DigitalFor {
-            kind: DigitalForKind::Explicit,
+            kind: if typed {
+                DigitalForKind::Declared
+            } else {
+                DigitalForKind::Explicit
+            },
             init,
             condition,
             update,

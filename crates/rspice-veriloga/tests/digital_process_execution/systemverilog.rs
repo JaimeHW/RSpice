@@ -1252,6 +1252,44 @@ fn typed_for_scopes_and_ordered_steps_survive_multiple_suspensions() {
 }
 
 #[test]
+fn overlapping_static_tasks_keep_declared_loop_indices_in_their_own_frames() {
+    // IEEE 1800-2017 6.21 and 12.7.3. Sharing a foreach index can
+    // skip its end sentinel when the other call advances it first.
+    for (header, independent) in [
+        ("for (int i=0; i<2; i++)", true),
+        ("foreach (a[i])", true),
+        ("for (i=0; i<2; i++)", false),
+    ] {
+        let mut h = fixture(&format!(
+            "bit a[0:1]; int trace;
+             task static t; int i;
+                 {header} begin #2 trace=trace*10+i+1; end
+             endtask
+             initial t();
+             initial t();"
+        ));
+        let left = expect_suspended(h.start(0));
+        let right = expect_suspended(h.start(1));
+        let saved = DigitalResumeCheckpoint::capture(left.resume_state());
+        let restored = DigitalCheckpointReader::new(&h.plan, DigitalCheckpointLimits::default())
+            .unwrap()
+            .restore_thread_resume(&saved, false)
+            .unwrap();
+        let left = expect_suspended(h.resume(0, &restored));
+        let right = h.resume(1, right.resume_state());
+        expect_finished(h.resume(0, left.resume_state()));
+        let expected = if independent {
+            expect_finished(h.resume(1, expect_suspended(right).resume_state()));
+            1122
+        } else {
+            expect_finished(right);
+            123
+        };
+        assert_eq!(h.get("trace"), format!("{expected:032b}"), "{header}");
+    }
+}
+
+#[test]
 fn typed_for_variables_keep_declared_sign_width_and_constant_function_scope() {
     let mut h = fixture(
         "function automatic int score(input int n);

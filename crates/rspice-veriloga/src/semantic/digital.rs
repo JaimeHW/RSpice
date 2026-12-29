@@ -3263,11 +3263,13 @@ impl SemanticAnalyzer {
                     self.check_digital_assignment(assignment, signals, index);
                 }
                 self.check_digital_expression(&statement.condition, signals, index);
-                if statement.kind != DigitalForKind::Explicit
-                    && let Some(DigitalAssign {
-                        target: DigitalLValue::Identifier { name, .. },
-                        ..
-                    }) = statement.init.first()
+                if matches!(
+                    statement.kind,
+                    DigitalForKind::Foreach { .. } | DigitalForKind::ForeachInner
+                ) && let Some(DigitalAssign {
+                    target: DigitalLValue::Identifier { name, .. },
+                    ..
+                }) = statement.init.first()
                     && let Some(local) = self
                         .digital_scopes
                         .last_mut()

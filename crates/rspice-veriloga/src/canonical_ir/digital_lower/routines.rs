@@ -718,6 +718,7 @@ pub(super) fn lower_routine(
         let shape = local.routine_shape();
         if routine.automatic
             || constant
+            || local.loop_index
             || local.const_lifetime == Some(crate::ast::ConstLifetime::Automatic)
         {
             let count = local

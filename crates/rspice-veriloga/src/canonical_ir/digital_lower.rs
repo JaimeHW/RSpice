@@ -3388,6 +3388,7 @@ enum LoopUpdate<'a> {
 /// A lexical local represented by SSA values or shared scalar/array storage.
 struct ProcessLocal {
     const_lifetime: Option<crate::ast::ConstLifetime>,
+    loop_index: bool,
     static_const: Option<Box<FourStateValue>>,
     /// `None` for a counter the lowering invented, which no source name can
     /// reach and which therefore cannot be shadowed or read by mistake.
@@ -3844,6 +3845,7 @@ impl ProcessLowerer<'_> {
         let width = bounds.width();
         self.locals.push(ProcessLocal {
             const_lifetime: None,
+            loop_index: false,
             static_const: None,
             name,
             shared: None,
@@ -3910,6 +3912,7 @@ impl ProcessLowerer<'_> {
         let id = DigitalLocalId::from(self.locals.len());
         self.locals.push(ProcessLocal {
             const_lifetime: None,
+            loop_index: false,
             static_const: None,
             name,
             shared: None,
@@ -4128,6 +4131,20 @@ impl ProcessLowerer<'_> {
                 self.block_path.extend(block.name.clone());
                 let first = self.locals.len();
                 self.declare_block_locals(entry, block);
+                // IEEE 1800-2017 6.21 and 12.7.3. The parser wraps loop
+                // declarations in an implicit block of their own. Each
+                // activation owns its indices even inside a static task.
+                if let [DigitalStatement::For(statement)] = block.statements.as_slice()
+                    && matches!(
+                        statement.kind,
+                        crate::ast::DigitalForKind::Declared
+                            | crate::ast::DigitalForKind::Foreach { .. }
+                    )
+                {
+                    for local in &mut self.locals[first..] {
+                        local.loop_index = true;
+                    }
+                }
                 if self.process.is_some() {
                     self.initialize_block_locals(entry, block, false);
                 }
