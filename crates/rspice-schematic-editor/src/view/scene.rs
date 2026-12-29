@@ -916,8 +916,7 @@ mod hover_tests {
         wire_traces: HashMap<u64, (egui::Color32, bool)>,
     ) -> Vec<egui::Shape> {
         let ctx = egui::Context::default();
-        // Instance labels lay out text, which needs the fonts a first pass
-        // loads.
+        rspice_ui_kit::Theme::default().apply(&ctx);
         let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
         let bounds = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
         let painter = Painter::new(
