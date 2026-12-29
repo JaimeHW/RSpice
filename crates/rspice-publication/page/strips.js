@@ -19,6 +19,8 @@ const AXIS = 33;
 const RIGHT = 16;
 /** More samples than this in one graph are drawn pixel by pixel. */
 const DENSE = 12_000;
+/** With more curves than this in one graph, none stands out by its edges. */
+const CROWD = 60;
 /** So many buttons fit in the widest legend. The list in the panel has the rest. */
 const LEGEND_BUTTONS = 40;
 const SMALL = '400 11.5px Mono, Plex, Signs';
@@ -501,8 +503,8 @@ export class Strips {
         sets.push(run.columns);
       }
     }
-    row.shown = this.view.y[row.index] ?? (this.whole && row.range) ?? undefined;
-    row.shown ||= this.#fitted(row, sets);
+    const chosen = this.view.y[row.index] ?? (this.whole && row.range);
+    row.shown = chosen && !(row.log && chosen[0] <= 0) ? chosen : this.#fitted(row, sets);
     const [a, b] = row.shown;
     const count = clamp(Math.floor(row.height / 34), 2, 9);
     if (row.log && Math.log10(b / a) > 1.3) {
@@ -680,7 +682,7 @@ export class Strips {
     let open = false;
     const room = [this.plotWidth * ratio, (row.height - 6) * ratio].map(Math.round);
     if (room.some((side) => side < 1)) return;
-    if (dense) raster.begin(...room);
+    if (dense) raster.begin(...room, shown.reduce((sum, trace) => sum + trace.runs.length, 0) > CROWD);
     // Many runs of one trace make a band, so they lie under the single curves.
     for (const trace of shown.sort((a, b) => (b.runs.length > 1) - (a.runs.length > 1))) {
       const family = trace.runs.length > 1;
@@ -1099,6 +1101,7 @@ export class Strips {
     if (range) this.view.y[row.index] = range;
     else delete this.view.y[row.index];
     this.ask(true);
+    this.hooks.changed();
   }
 
   /** Draws the graphs and their legends on a canvas of their own. */

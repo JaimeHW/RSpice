@@ -64,9 +64,16 @@ export function spans(parts, left, scale, width, hold = false) {
         continue;
       }
       if (px === px) {
+        const before = px | 0;
+        const column = at | 0;
         if (hold) {
           line(px, py, at, py);
           line(at, py, at, value);
+        } else if (column - before === 1 && px >= 0 && column < width) {
+          // Most steps of a curve go to the next column.
+          const between = py + ((value - py) * (column - px)) / (at - px);
+          take(before, py, between);
+          take(column, between, value);
         } else {
           line(px, py, at, value);
         }
@@ -76,6 +83,26 @@ export function spans(parts, left, scale, width, hold = false) {
       }
       px = at;
       py = value;
+      // Samples that share a column need only the lowest and the highest of them.
+      if (!(at >= 0 && at < width)) continue;
+      const column = at | 0;
+      let [least, most] = [value, value];
+      let end = i;
+      while (end < to) {
+        const next = (x[end + 1] - left) * scale;
+        const height = y[end + 1];
+        if ((next | 0) !== column || !(next >= 0) || !(height - height === 0)) break;
+        end++;
+        px = next;
+        py = height;
+        if (height < least) least = height;
+        if (height > most) most = height;
+      }
+      if (end > i) {
+        take(column, least, most);
+        alone = false;
+        i = end;
+      }
     }
   }
   if (alone && px >= 0 && px <= width) take(Math.min(Math.floor(px), last), py, py);
