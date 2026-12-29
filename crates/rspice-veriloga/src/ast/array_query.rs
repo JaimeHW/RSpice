@@ -107,11 +107,17 @@ impl Expression {
 }
 
 impl SystemFunction {
-    pub(crate) fn is_object_query(&self) -> bool {
+    pub(crate) fn is_subarray(&self) -> bool {
         matches!(
             self.name.as_str(),
-            "$bits" | BITS_TYPE | super::PACKED_SUBARRAY
-        ) || ArrayQuery::from_name(&self.name).is_some()
+            super::PACKED_SUBARRAY | super::PARAMETER_SUBARRAY
+        )
+    }
+
+    pub(crate) fn is_object_query(&self) -> bool {
+        self.is_subarray()
+            || matches!(self.name.as_str(), "$bits" | BITS_TYPE)
+            || ArrayQuery::from_name(&self.name).is_some()
     }
 }
 

@@ -31,7 +31,7 @@ fn bounds(
     // Check the entire expression, including an unevaluated shift or
     // exponent. A packed subarray annotates its source with packed axes,
     // leaving the remaining unpacked bounds in the source's local storage.
-    let mut target = query_operand(lowerer, shapes, query_source(operand)?)?;
+    let mut target = query_operand(lowerer, shapes, operand)?;
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
@@ -102,14 +102,20 @@ fn fill(
 ) -> Option<bool> {
     dims.ranges.extend(target.first);
     if let Expression::SystemFunction(ty) = operand
-        && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
+        && (ty.name == BITS_TYPE || ty.is_subarray())
     {
-        let skip = usize::from(ty.name == crate::ast::PACKED_SUBARRAY);
+        let mut skip = usize::from(ty.is_subarray());
         let local = target
             .object
             .filter(|(name, _)| lowerer.lookup_local(name).is_some());
         if let Some((name, consumed)) = local {
             dims.extend_unpacked(lowerer, name, consumed);
+        } else if let Some(parameter) = target.parameter {
+            dims.unpacked =
+                dims.ranges.len() + parameter.extents.len().checked_sub(target.object?.1)?;
+            if target.first.is_some() {
+                skip += 2;
+            }
         }
         for pair in ty.args.get(skip..)?.chunks_exact(2) {
             dims.ranges.push(VectorBounds {

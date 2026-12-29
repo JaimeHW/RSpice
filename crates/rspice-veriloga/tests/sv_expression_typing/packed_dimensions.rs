@@ -1056,6 +1056,50 @@ fn parameter_array_selects_keep_unpacked_bounds_and_unevaluated_queries() {
 }
 
 #[test]
+fn conditional_queries_use_the_specialized_parameter_array_type() {
+    let source = r#"module leaf #(parameter int W=4, parameter int LAST=5)();
+        localparam logic [W:1] A[1:0][-2:0]='{default:'{default:0}};
+        localparam logic [W:1] B[1:2][7:LAST]='{default:'{default:1}};
+        localparam logic [W:1] M[0:1][1:0][-2:0]=
+            '{'{'{default:0},'{default:0}},'{'{default:0},'{default:0}}};
+        logic [W:1] data[0:2];
+        int i;
+        localparam int N=$bits(i?A[0]:data);
+        logic [12:0] checks;
+        initial begin
+            i=1;
+            checks={N===3*W,$bits(i?A:B)===2*N,
+                $unpacked_dimensions(i?A[i]:A[i])===1,$dimensions(i?A[i]:B[i])===2,
+                $left(i?A[i]:B[i])===-2,$left(i?B[i]:A[i])===7,
+                $left(i?B[i]:A[i],2)===W,$size(i?A[i++]:B[i++])===3,
+                $unpacked_dimensions(i?M[i][i]:B[i])===1,
+                $bits(i?A[i][-2:-1]:B[i][7:6])===2*W,
+                $left(i?A[i][-2:-1]:B[i][7:6])===-2,
+                $left(i?A[i][0]:B[i][7])===W,i===1};
+        end
+    endmodule
+    module m; leaf #(.W(1)) v(); endmodule"#;
+    for width in [1, 4] {
+        let specialized = source.replace(".W(1)", &format!(".W({width})"));
+        assert_eq!(execute(&specialized, ["v.checks"]), ["1111111111111"]);
+    }
+    for (from, to) in [
+        (".W(1)", ".W(1),.LAST(6)"),
+        ("logic [W:1] B", "bit [W:1] B"),
+        ("logic [W:1] B", "logic signed [W:1] B"),
+    ] {
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(
+                &[("bad.sv".into(), source.replace(from, to))],
+                SystemVerilog,
+                None,
+            )
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{to}");
+    }
+}
+
+#[test]
 fn whole_parameter_arrays_copy_by_position_and_rebind_after_overrides() {
     let source = r#"module leaf #(parameter int W=2,
         parameter logic signed [W-1:0] A[0:1][2]='{default:0}, B[2][3:2]=A)();

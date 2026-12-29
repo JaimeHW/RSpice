@@ -3,7 +3,7 @@
 //! process expression. No operand is evaluated or added to sensitivity.
 use super::expressions::{Shape, Shapes};
 use super::*;
-use crate::ast::{BITS_TYPE, DigitalExpr, RangeSelection, SystemFunction};
+use crate::ast::{BITS_TYPE, DigitalExpr, ParameterArrayType, RangeSelection, SystemFunction};
 use crate::numeric_literal::NumericLiteralValue::Integer;
 use crate::semantic::bits::{Object, PackedRanges};
 
@@ -217,6 +217,9 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
     // as the operator would consume during execution.
     let scalar = |value: &Expression| {
         value.query_arms().all(|arm| {
+            if matches!(arm, Expression::SystemFunction(call) if call.name == crate::ast::PARAMETER_SUBARRAY) {
+                return false;
+            }
             let Some(arm) = query_source(arm) else {
                 return false;
             };
@@ -310,8 +313,14 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             }
             Expression::ArrayAccess(access) => known(&access.array) && integral(&access.index),
             Expression::Digital(DigitalExpr::ArraySelect(access)) => {
-                let rank = unpacked_rank(lowerer, &access.name);
+                let mut rank = unpacked_rank(lowerer, &access.name);
                 let coordinates = 1 + access.additional_indices.len();
+                if coordinates > rank
+                    && let Some(ty) = parameter_array(lowerer, &access.name)
+                    && query_result(value)
+                {
+                    rank = ty.extents.len();
+                }
                 known(&access.name)
                     && access.children().into_iter().all(integral)
                     && match &access.select {
@@ -432,11 +441,13 @@ struct QueryOperand<'a> {
     // A slice replaces one unpacked dimension. The remaining dimensions
     // begin just after that axis, whether or not its base was constant.
     first: Option<VectorBounds>,
+    parameter: Option<&'a ParameterArrayType>,
 }
 
 impl QueryOperand<'_> {
     fn is_array(&self, lowerer: &ProcessLowerer<'_>) -> bool {
         self.first.is_some()
+            || self.parameter.is_some()
             || self
                 .object
                 .is_some_and(|(name, consumed)| consumed < unpacked_rank(lowerer, name))
@@ -453,20 +464,28 @@ impl QueryOperand<'_> {
             .constants
             .layouts
             .get(name)
-            .filter(|_| lowerer.lookup_local(name).is_none());
+            .filter(|_| self.parameter.is_none() && lowerer.lookup_local(name).is_none());
         let declared = layout.map_or(&[][..], |l| l.dimensions.as_slice());
-        let live = if layout.is_none() {
+        let live = if layout.is_none() && self.parameter.is_none() {
             lowerer.array_dimensions(name)?
         } else {
             &[]
         };
-        let two_state = layout.map_or_else(|| lowerer.two_state_name(name), |l| l.two_state);
+        let (two_state, parameter) = if let Some(ty) = self.parameter {
+            (ty.two_state, ty.extents.as_ref())
+        } else {
+            (
+                layout.map_or_else(|| lowerer.two_state_name(name), |l| l.two_state),
+                &[][..],
+            )
+        };
         let extent = |b: VectorBounds| b.msb.abs_diff(b.lsb);
         let axes = declared
             .iter()
             .copied()
             .map(extent)
             .chain(live.iter().map(|&(left, right)| left.abs_diff(right)))
+            .chain(parameter.iter().map(|&n| u64::from(n - 1)))
             .skip(consumed);
         Some((two_state, self.first.into_iter().map(extent).chain(axes)))
     }
@@ -514,7 +533,7 @@ impl QueryOperand<'_> {
 }
 
 fn query_operand<'a>(
-    lowerer: &ProcessLowerer<'_>,
+    lowerer: &'a ProcessLowerer<'_>,
     shapes: &Shapes,
     operand: &'a Expression,
 ) -> Option<QueryOperand<'a>> {
@@ -525,7 +544,7 @@ fn query_operand<'a>(
 }
 
 fn operand_type<'a>(
-    lowerer: &ProcessLowerer<'_>,
+    lowerer: &'a ProcessLowerer<'_>,
     shapes: &Shapes,
     operand: &'a Expression,
 ) -> Option<QueryOperand<'a>> {
@@ -546,7 +565,7 @@ fn operand_type<'a>(
 
 fn query_source(operand: &Expression) -> Option<&Expression> {
     if let Expression::SystemFunction(call) = operand
-        && call.name == crate::ast::PACKED_SUBARRAY
+        && call.is_subarray()
     {
         call.args.first()
     } else {
@@ -554,11 +573,66 @@ fn query_source(operand: &Expression) -> Option<&Expression> {
     }
 }
 
+fn parameter_array<'a>(
+    lowerer: &'a ProcessLowerer<'_>,
+    name: &str,
+) -> Option<&'a ParameterArrayType> {
+    lowerer
+        .constants
+        .parameter_array_types
+        .as_ref()?
+        .get(name)
+        .filter(|_| lowerer.lookup_local(name).is_none())
+}
+
+// The marker preserves source coordinates even though the parameter's
+// executable value is packed. Require the specialized array type here.
+fn parameter_operand<'a>(
+    lowerer: &'a ProcessLowerer<'_>,
+    shapes: &Shapes,
+    call: &'a SystemFunction,
+) -> Option<QueryOperand<'a>> {
+    let source = call.args.first()?;
+    let (name, depth, first) = if let Expression::Digital(node) = source
+        && let Some((name, used, select)) = node.range_selection()
+    {
+        let axis = VectorBounds {
+            msb: shapes.constant(call.args.get(1)?)?,
+            lsb: shapes.constant(call.args.get(2)?)?,
+        };
+        (
+            name.as_str(),
+            used,
+            Some(slice_range(lowerer, shapes, axis, select)?),
+        )
+    } else {
+        let (name, consumed) = object(source)?;
+        (name, consumed, None)
+    };
+    let ty = parameter_array(lowerer, name).filter(|ty| depth < ty.extents.len())?;
+    Some(QueryOperand {
+        element: Shape {
+            width: ty.width,
+            signed: ty.signed,
+            real: false,
+            short: false,
+        },
+        object: Some((name, depth + usize::from(first.is_some()))),
+        first,
+        parameter: Some(ty),
+    })
+}
+
 fn direct_operand<'a>(
-    lowerer: &ProcessLowerer<'_>,
+    lowerer: &'a ProcessLowerer<'_>,
     shapes: &Shapes,
     operand: &'a Expression,
 ) -> Option<QueryOperand<'a>> {
+    if let Expression::SystemFunction(call) = operand
+        && call.name == crate::ast::PARAMETER_SUBARRAY
+    {
+        return parameter_operand(lowerer, shapes, call);
+    }
     let operand = query_source(operand)?;
     if let Expression::Digital(node) = operand
         && let Some((name, consumed, select)) = node.range_selection()
@@ -599,6 +673,7 @@ fn direct_operand<'a>(
                 element,
                 object: Some((name, consumed + 1)),
                 first: Some(slice_range(lowerer, shapes, axis, select)?),
+                parameter: None,
             });
         }
     }
@@ -608,6 +683,7 @@ fn direct_operand<'a>(
         element: declared_shape(lowerer, operand).unwrap_or_else(|| shapes.get(operand)),
         object: object(operand),
         first: None,
+        parameter: None,
     })
 }
 
@@ -678,7 +754,11 @@ fn bit_count(lowerer: &ProcessLowerer<'_>, target: QueryOperand<'_>) -> Option<u
         width = width.checked_mul(extent(axis.msb, axis.lsb)?)?;
     }
     if let Some((name, consumed)) = target.object {
-        if consumed == 0
+        if let Some(parameter) = target.parameter {
+            for &n in parameter.extents.get(consumed..)? {
+                width = width.checked_mul(n)?;
+            }
+        } else if consumed == 0
             && let Some(array) = lowerer.digital_array(name)
         {
             width = width.checked_mul(array.len)?;

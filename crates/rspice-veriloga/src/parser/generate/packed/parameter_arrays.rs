@@ -258,88 +258,28 @@ impl Unroller<'_> {
         }
     }
 
-    // Preserve subscript expressions for name and type checking, without
-    // evaluating them. The normal packed selector has already consumed all
-    // unpacked dimensions, so partial array queries need the original axes.
+    // A query can select a whole parameter or leave unpacked axes intact.
+    // Bind just the indices. Flattening the reference to packed storage here
+    // would erase the array's rank and element type before matching choices.
     pub(in crate::parser::generate) fn array_parameter_query(
         &self,
         function: &mut SystemFunction,
     ) -> bool {
-        if !function.is_object_query() {
+        if function.name != PARAMETER_SUBARRAY {
             return false;
         }
-        let (name, depth) = match function.args.first() {
-            Some(Expression::Identifier(id)) => (&id.name, 0),
-            Some(Expression::ArrayAccess(a)) => (&a.array, 1),
-            Some(Expression::Digital(DigitalExpr::ArraySelect(a)))
-                if matches!(a.select, PackedSelect::Bit(_)) =>
-            {
-                (&a.name, 2 + a.additional_indices.len())
-            }
-            _ => return false,
-        };
-        let name = self.scoped_names.get(name).unwrap_or(name);
-        let Some(shape) = self.packed.get(name) else {
+        let Some(operand) = function.args.first_mut() else {
             return false;
         };
-        let ShapeUse::ArrayParameter(rank) = shape.usage else {
-            return false;
-        };
-        if depth >= rank {
-            return false;
-        }
-        let name = name.clone();
-        let span = function.span;
-        let (operand, arguments) = function.args.split_first_mut().unwrap();
-        for arg in arguments {
-            self.substitute(arg);
-        }
-        let selection = match operand {
-            Expression::Identifier(id) => {
-                self.rename(&mut id.name);
-                None
-            }
+        match operand {
+            Expression::Identifier(id) => self.rename(&mut id.name),
             Expression::ArrayAccess(a) => {
+                self.rename(&mut a.array);
                 self.substitute(&mut a.index);
-                Some(Selection::Row(&a.index))
             }
-            Expression::Digital(DigitalExpr::ArraySelect(a)) => {
-                for child in a.children_mut() {
-                    self.substitute(child);
-                }
-                Some(Selection::Column(a))
-            }
-            _ => unreachable!(),
-        };
-        if let Some(select) = selection {
-            match shape.selection(&name, select, span, None, |v| self.packed_bound(v)) {
-                Ok(lv) => *operand = Parser::lvalue_as_expression(&lv),
-                Err(err) => {
-                    self.packed_error.borrow_mut().get_or_insert(err);
-                    return true;
-                }
-            }
+            Expression::Digital(node) => self.substitute_digital(node),
+            _ => return false,
         }
-        if function.name == "$bits" {
-            return true;
-        }
-        let end = if function.name == "$unpacked_dimensions" {
-            function.name = "$dimensions".into();
-            rank
-        } else {
-            shape.axes.len()
-        };
-        let mut args = Vec::with_capacity(1 + 2 * (end - depth));
-        args.push(std::mem::replace(operand, integer(0, span)));
-        for axis in &shape.axes[depth..end] {
-            args.push(integer(axis.range.msb, span));
-            args.push(integer(axis.range.lsb, span));
-        }
-        *operand = Expression::SystemFunction(SystemFunction {
-            name: PACKED_SUBARRAY.into(),
-            args,
-            span,
-        });
         true
     }
 }

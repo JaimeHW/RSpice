@@ -1051,6 +1051,10 @@ pub(crate) const PACKED_AXIS_INDEX: &str = "$rspice packed axis index";
 /// An unevaluated object followed by its remaining packed dimension pairs.
 pub(crate) const PACKED_SUBARRAY: &str = "$rspice packed subarray";
 
+/// A parameter with unpacked axes still present. Like PACKED_SUBARRAY,
+/// the reference precedes its bounds, but its indices remain unflattened.
+pub(crate) const PARAMETER_SUBARRAY: &str = "$rspice parameter subarray";
+
 /// Packed type bounds of a `$bits` query, paired in declaration order.
 pub(crate) const BITS_TYPE: &str = "$rspice bits type";
 

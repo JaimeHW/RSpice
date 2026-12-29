@@ -991,7 +991,9 @@ impl SystemFunction {
     /// Arity applies even when an operand is inspected only for its type.
     pub(crate) fn digital_pure_arity(&self) -> Option<usize> {
         match self.name.as_str() {
-            crate::ast::BITS_TYPE | crate::ast::PACKED_SUBARRAY => Some(self.args.len()),
+            crate::ast::BITS_TYPE
+            | crate::ast::PACKED_SUBARRAY
+            | crate::ast::PARAMETER_SUBARRAY => Some(self.args.len()),
             "$countbits" => Some(self.args.len().max(2)),
             "$onehot" | "$onehot0" | "$isunknown" | "$countones" => Some(1),
             name if crate::ast::ArrayQuery::from_name(name).is_some() => Some(self.args.len()),
@@ -4773,10 +4775,26 @@ impl SemanticAnalyzer {
                     continue;
                 }
                 for (argument, object) in argument.query_terms() {
+                    let rank = |name: &SmolStr| {
+                        if call.name == crate::ast::PARAMETER_SUBARRAY
+                            && let Some(parameter) = self
+                                .digital_selector_constants
+                                .parameter_array_types
+                                .as_ref()
+                                .and_then(|types| types.get(name))
+                            && matches!(
+                                self.resolve_digital_name(name, index),
+                                Resolution::Analog(SymbolKind::Parameter)
+                            )
+                        {
+                            return parameter.extents.len();
+                        }
+                        self.unpacked_rank(name, signals, index)
+                    };
                     if object
                         && let Expression::Digital(node) = argument
                         && let Some((array, consumed, _)) = node.range_selection()
-                        && consumed < self.unpacked_rank(array, signals, index)
+                        && consumed < rank(array)
                     {
                         // An unevaluated slice retains the selected dimension.
                         // Check its indices, but do not try to read an array as
@@ -4786,14 +4804,13 @@ impl SemanticAnalyzer {
                         }
                     } else if object
                         && let Expression::ArrayAccess(access) = argument
-                        && self.unpacked_rank(&access.array, signals, index) > 1
+                        && rank(&access.array) > 1
                     {
                         self.check_digital_expression(&access.index, signals, index);
                     } else if object
                         && let Expression::Digital(DigitalExpr::ArraySelect(access)) = argument
                         && matches!(access.select, PackedSelect::Bit(_))
-                        && self.unpacked_rank(&access.name, signals, index)
-                            > 2 + access.additional_indices.len()
+                        && rank(&access.name) > 2 + access.additional_indices.len()
                     {
                         for coordinate in access.children() {
                             self.check_digital_expression(coordinate, signals, index);

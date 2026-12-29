@@ -126,6 +126,7 @@ impl ParameterAssignments {
             given,
             &source.functions,
             source.objects.clone(),
+            source.parameter_array_types.clone(),
             module.time_scale,
         )
         .map_err(|errors| {

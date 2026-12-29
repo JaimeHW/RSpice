@@ -679,6 +679,7 @@ pub(super) fn parameter_assignments(
     given: &crate::semantic::parameter_given::GivenParameters,
     functions: &crate::semantic::ConstantFunctions,
     objects: crate::semantic::bits::ObjectTypes,
+    parameter_array_types: crate::ast::ParameterArrayTypes,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Vec<ParameterAssignment>, Vec<DigitalLoweringDiagnostic>> {
     let prepared = declarations
@@ -693,19 +694,16 @@ pub(super) fn parameter_assignments(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let declarations: Vec<_> = prepared.iter().map(|value| value.as_ref()).collect();
-    let mut resolved = ResolvedConstants {
-        enums: objects.enums.clone(),
-        functions: functions.clone(),
-        ..Default::default()
-    };
     let mut unavailable = HashSet::new();
     let source = DigitalConstants {
         objects,
+        parameter_array_types,
         definitions: declarations.iter().map(|value| (*value).clone()).collect(),
         given: given.clone(),
         functions: functions.clone(),
         ..Default::default()
     };
+    let mut resolved = seeded(&source);
     let mut by_name = None;
     let mut finished = HashSet::new();
     let mut result = Vec::with_capacity(declarations.len());

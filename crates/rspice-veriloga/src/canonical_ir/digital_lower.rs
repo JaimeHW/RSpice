@@ -227,9 +227,17 @@ pub(crate) fn parameter_assignments(
     given: &crate::semantic::parameter_given::GivenParameters,
     functions: &crate::semantic::ConstantFunctions,
     objects: crate::semantic::bits::ObjectTypes,
+    parameter_array_types: crate::ast::ParameterArrayTypes,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Vec<ParameterAssignment>, Vec<DigitalLoweringDiagnostic>> {
-    constants::parameter_assignments(declarations, given, functions, objects, time_scale)
+    constants::parameter_assignments(
+        declarations,
+        given,
+        functions,
+        objects,
+        parameter_array_types,
+        time_scale,
+    )
 }
 
 /// Whether a diagnostic is the author's to fix or the compiler's.

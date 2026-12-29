@@ -320,12 +320,9 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
         }
         match expression {
             Expression::SystemFunction(call)
-                if matches!(
-                    call.name.as_str(),
-                    crate::ast::BITS_TYPE | crate::ast::PACKED_SUBARRAY
-                ) =>
+                if call.name == crate::ast::BITS_TYPE || call.is_subarray() =>
             {
-                let skip = usize::from(call.name == crate::ast::PACKED_SUBARRAY);
+                let skip = usize::from(call.is_subarray());
                 for bound in call.args.iter().skip(skip) {
                     result.prepare_constant(lowerer, bound);
                 }
@@ -592,7 +589,9 @@ fn system_function_shape(
         }
         // This marker annotates an unevaluated selection with its axes.
         // In a conditional, the selected value still determines width and sign.
-        crate::ast::PACKED_SUBARRAY => argument(function.args.first()?),
+        crate::ast::PACKED_SUBARRAY | crate::ast::PARAMETER_SUBARRAY => {
+            argument(function.args.first()?)
+        }
         // The static `$bits` query and driver array `$size` return integers.
         "$rtoi" | "$clog2" | "$size" | "$bits" | crate::ast::BITS_TYPE => integer(true),
         name if ArrayQuery::from_name(name).is_some() => integer(true),

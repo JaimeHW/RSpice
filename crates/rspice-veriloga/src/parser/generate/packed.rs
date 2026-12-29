@@ -669,7 +669,7 @@ impl Unroller<'_> {
             }
             return;
         }
-        if bits {
+        if bits && self.constants.parameter_array_types.is_none() {
             return;
         }
         let mut pending = Vec::new();
@@ -681,19 +681,22 @@ impl Unroller<'_> {
                     current = Some((branch.then_expr.as_mut(), true));
                     pending.push((branch.else_expr.as_mut(), true));
                 }
-                source => self.flatten_query_source(source, inherited),
+                source => self.flatten_query_source(source, inherited, bits),
             }
         }
     }
 
-    fn flatten_query_source(&self, operand: &mut Expression, inherited: bool) {
+    fn flatten_query_source(&self, operand: &mut Expression, inherited: bool, bits: bool) {
         // Queries run before their operands are rewritten into bit selects.
         // Consult the active generate scope without renaming the operand yet.
         let lookup = |name: &SmolStr| self.packed.get(self.scoped_names.get(name).unwrap_or(name));
         let (name, depth, slice) = match &*operand {
             Expression::Identifier(id)
                 if lookup(&id.name).is_some_and(|shape| {
-                    matches!(shape.usage, ShapeUse::Parameter | ShapeUse::Local)
+                    matches!(
+                        shape.usage,
+                        ShapeUse::Parameter | ShapeUse::Local | ShapeUse::ArrayParameter(_)
+                    )
                 }) || self
                     .aggregates
                     .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
@@ -725,15 +728,22 @@ impl Unroller<'_> {
         if shape.usage == ShapeUse::PatternOnly {
             return;
         }
-        if shape.usage == ShapeUse::Parameter
-            && (self.scoped_names.get(name) == Some(name) || self.bindings.contains_key(name))
+        if matches!(
+            shape.usage,
+            ShapeUse::Parameter | ShapeUse::ArrayParameter(_)
+        ) && (self.scoped_names.get(name) == Some(name) || self.bindings.contains_key(name))
         {
             return;
         }
-        // Lexical storage keeps the remaining unpacked bounds, but no
-        // longer exposes the packed ranges. A slice of an unpacked axis
-        // leaves every packed axis intact.
-        let (consumed, slice) = if depth < shape.unpacked.len() && shape.usage == ShapeUse::Local {
+        let parameter = matches!(shape.usage, ShapeUse::ArrayParameter(rank) if depth < rank);
+        if bits && !parameter {
+            return;
+        }
+        // An unpacked slice is still a query operand. Keep the original
+        // declaration axes so lowering can check and apply the selection.
+        let (consumed, slice) = if parameter {
+            (depth, None)
+        } else if depth < shape.unpacked.len() && shape.usage == ShapeUse::Local {
             (0, None)
         } else {
             let Some(consumed) = depth.checked_sub(shape.unpacked.len()) else {
@@ -791,7 +801,12 @@ impl Unroller<'_> {
             args.extend([integer(msb, span), integer(lsb, span)]);
         }
         *operand = Expression::SystemFunction(SystemFunction {
-            name: PACKED_SUBARRAY.into(),
+            name: if parameter {
+                PARAMETER_SUBARRAY
+            } else {
+                PACKED_SUBARRAY
+            }
+            .into(),
             args,
             span,
         });
