@@ -2590,7 +2590,11 @@ pub mod autodiff {
 
     /// Collect every variable (and array) name an expression reads
     pub(crate) fn collect_var_names(arena: &ExprArena, expr: NodeId, out: &mut HashSet<SmolStr>) {
-        visit(arena, expr, &mut |node| match *node {
+        visit(arena, expr, &mut |node| record_read(arena, node, out));
+    }
+
+    fn record_read(arena: &ExprArena, node: &Node, out: &mut HashSet<SmolStr>) {
+        match *node {
             Node::Var(name) => {
                 out.insert(arena.name(name).clone());
             }
@@ -2602,7 +2606,7 @@ pub mod autodiff {
                 }
             }
             _ => {}
-        });
+        }
     }
 
     /// One noise process as the walk finds it.
@@ -3120,6 +3124,12 @@ pub mod autodiff {
         out: &mut HashMap<SmolStr, Vec<SmolStr>>,
         control: &dyn PipelineControl,
     ) -> Result<(), PipelineCancelled> {
+        // Auxiliary liveness runs after differentiation. One shadow
+        // expression can have exponentially many paths to the same node.
+        // Reads are a set per write, unlike operator site ordinals.
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut pending = Vec::new();
+        let mut reads = HashSet::new();
         for item in items {
             code_generation_checkpoint(control)?;
             match item {
@@ -3130,12 +3140,19 @@ pub mod autodiff {
                         Some(target) => target.array.clone(),
                         None => variables[assign.var_index].name.clone(),
                     };
-                    let mut reads = HashSet::new();
-                    collect_var_names(arena, assign.expr, &mut reads);
+                    seen.clear();
+                    pending.push(assign.expr);
                     if let Some(target) = &assign.index {
-                        collect_var_names(arena, target.index, &mut reads);
+                        pending.push(target.index);
                     }
-                    out.entry(target).or_default().extend(reads);
+                    while let Some(id) = pending.pop() {
+                        if seen.insert(id) {
+                            let node = arena.node(id);
+                            record_read(arena, node, &mut reads);
+                            arena::for_each_child(arena, node, &mut |child| pending.push(child));
+                        }
+                    }
+                    out.entry(target).or_default().extend(reads.drain());
                 }
                 IrAssignmentItem::Loop { body, .. } => {
                     collect_liveness_edges(arena, body, variables, out, control)?;

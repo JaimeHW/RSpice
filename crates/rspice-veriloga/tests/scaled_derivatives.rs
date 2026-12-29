@@ -309,6 +309,38 @@ fn shared_limiter_values_keep_each_calls_previous_iterate() {
 }
 
 #[test]
+fn assigned_noise_gain_retains_the_source_and_its_operating_point() {
+    use support::collect_stamps;
+    let mut term = r#"x+white_noise(4*x*x,"n")"#.to_owned();
+    for _ in 0..12 {
+        term = format!("tanh({term})");
+    }
+    let fixture = DeviceFixture::compile(&format!(
+        "module m(p); inout p; electrical p; real x,y;
+         analog begin x=V(p); y={term}; I(p)<+y; end endmodule"
+    ));
+    for bias in [-0.125_f64, 0.5] {
+        let mut device = fixture.device("X", &[1]);
+        let mut y = bias;
+        let mut slope = 1.0;
+        for _ in 0..12 {
+            y = y.tanh();
+            slope *= 1.0 - y * y;
+        }
+        let (matrix, _) = collect_stamps(&mut device, &[bias]);
+        assert!(close(matrix[&(0, 0)], slope, 1.0));
+        device.try_set_analysis_type(3).unwrap();
+        let noise = device
+            .try_noise_processes_at_frequency(&[bias], 100.0)
+            .unwrap();
+        assert_eq!(noise.len(), 1);
+        assert_eq!(noise[0].psd, 4.0 * bias * bias);
+        let gain = noise[0].injections[0].gain;
+        assert!(close(gain.re, -slope, 1.0) && gain.im == 0.0, "{gain}");
+    }
+}
+
+#[test]
 fn shared_slopes_next_to_charge_keep_rejected_trials_out_of_history() {
     use rspice_veriloga::codegen::AssignmentStep;
     use support::collect_stamps;
