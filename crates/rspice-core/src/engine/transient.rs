@@ -9635,24 +9635,40 @@ impl Engine {
                 }
                 Ok(earliest)
             };
-            let physical_landing = next_source_event(t)?
-                .into_iter()
-                .chain(next_line_arrival(t)?)
-                .reduce(Value::min)
-                .map(|earliest| {
-                    physical_event_landing(
-                        earliest,
+            // Use the same distinct source targets as the step controller.
+            // Chaining raw clocks forward would collapse both ends of a
+            // resolvable interval when an interior clock is close to both.
+            let next_physical_clock =
+                |after: Value| -> Result<Option<PhysicalLanding>, SimulationError> {
+                    let source = next_source_event(after)?;
+                    let first = source
+                        .into_iter()
+                        .chain(next_line_arrival(after)?)
+                        .reduce(Value::min);
+                    Ok(first.map(|from| {
+                        let time = if Some(from) == source {
+                            let target = circuit.voltage_sources.source_landing_clock(from);
+                            circuit.current_sources.source_landing_clock(target)
+                        } else {
+                            from
+                        };
+                        PhysicalLanding { from, time }
+                    }))
+                };
+            let physical_landing = next_physical_clock(t)?
+                .map(|start| {
+                    let mut landing = physical_event_landing(
+                        start.time,
                         t,
                         &mut veriloga_floor_grid,
                         timestep.hard_min_dt(),
                         tstop,
-                        |after| {
-                            Ok(next_source_event(after)?
-                                .into_iter()
-                                .chain(next_line_arrival(after)?)
-                                .reduce(Value::min))
-                        },
-                    )
+                        |after| Ok(next_physical_clock(after)?.map(|event| event.time)),
+                    )?;
+                    // Charge, derivatives and line history need every raw
+                    // cause back to the earliest one we just projected.
+                    landing.from = start.from;
+                    Ok::<_, SimulationError>(landing)
                 })
                 .transpose()?;
             let physical_event_time = physical_landing.map(|landing| landing.time);

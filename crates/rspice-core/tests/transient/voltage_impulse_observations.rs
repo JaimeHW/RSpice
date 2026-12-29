@@ -619,6 +619,29 @@ fn signed_sine_bursts_preserve_the_activation_charge_and_profile_tail() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn adjacent_physical_jumps_do_not_chain_across_a_resolvable_interval() {
+    let first = 1.25_f64;
+    let middle = first + 7. * f64::EPSILON;
+    let last = first + 14. * f64::EPSILON;
+    let stop = last + 4096. * f64::EPSILON;
+    let deck = Netlist::parse(&format!(
+        "overlapping jumps\n\
+         V1 x 0 PWL(0 0 0 1 1 1) TD={first:e}\nC1 x 0 1p\nR1 x 0 1k\n\
+         V2 y 0 PWL(0 0 0 1 1 1) TD={middle:e}\nC2 y 0 1p\nR2 y 0 1k\n\
+         V3 z 0 PWL(0 0 0 1 1 1) TD={last:e}\nC3 z 0 1p\nR3 z 0 1k\n.end"
+    ))
+    .unwrap();
+    let run = Engine::default().run_tran(&deck, stop, first / 8.).unwrap();
+    for (branch, time) in [("C1", first), ("C2", last), ("C3", last)] {
+        let current = action_current(&run, branch);
+        assert_eq!(current.points.len(), 1);
+        assert_eq!(current.points[0].time, time);
+        action_close(current.points[0].charge_coulombs, 1e-12);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn adjacent_voltage_and_current_jumps_preserve_both_capacitor_charges() {
     let first = 1e-9_f64;
     let last = first.next_up();

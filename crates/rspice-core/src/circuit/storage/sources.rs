@@ -885,6 +885,22 @@ macro_rules! shared_source_methods {
             self.incoming_clocks = Some(clocks.into());
         }
 
+        /// Project a raw physical event onto a retained source target.
+        /// Distinct targets are at least one clock floor apart, so only
+        /// the next target can serve this corner.
+        #[inline]
+        pub(crate) fn source_landing_clock(&self, raw: Value) -> Value {
+            use crate::numerics::integration::{clock_resolution, coincides_before};
+            if let Some(clocks) = &self.incoming_clocks
+                && let Some(&(_, target, _)) =
+                    clocks.get(clocks.partition_point(|&(_, clock, _)| clock <= raw))
+                && coincides_before(raw, target, clock_resolution(raw))
+            {
+                return target;
+            }
+            raw
+        }
+
         #[inline]
         fn source_clock(&self, index: usize, time: Value, side: SourceTimeSide) -> Value {
             if side == SourceTimeSide::LeftLimit
