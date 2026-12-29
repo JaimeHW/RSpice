@@ -189,6 +189,62 @@ fn an_in_analysis_step_names_its_quantity_from_its_target() {
     }
 }
 
+/// A stepped operating point's points state each voltage they solved as a
+/// measured value too: the table has one column for it, beside the values
+/// that only the points measured.
+#[test]
+fn a_value_that_is_both_measured_and_drawn_is_one_output() {
+    use crate::family_measurements::{
+        FamilyMeasurementEvidence, FamilyMemberId, FamilyMemberMeasurements,
+    };
+    let evidence = |name: &str, value: f64| FamilyMeasurementEvidence {
+        unit: None,
+        name: name.to_owned(),
+        value: Some(value),
+        passed: true,
+        error: None,
+    };
+    let values = vec![1e3, 2e3, 4e3];
+    let gains: Vec<f64> = values.iter().map(|r| divider_gain(*r)).collect();
+    let members = gains
+        .iter()
+        .zip(&values)
+        .enumerate()
+        .map(|(index, (gain, value))| {
+            FamilyMemberMeasurements::new(
+                FamilyMemberId::SweepPoint {
+                    index,
+                    value: *value,
+                },
+                vec![evidence("v(OUT)", *gain), evidence("loss", 1.0 - gain)],
+            )
+        })
+        .collect();
+    let family = vec![
+        AnalysisResult::new(1, AnalysisType::Parametric, "Sweep", 0.0)
+            .with_waveforms(vec![RetainedWaveform::new("V(out)", values.clone(), gains)])
+            .with_family_metadata(AnalysisResultFamilyMetadata::Parametric {
+                target: "DEVICE R1".to_owned(),
+                sweep_values: values,
+                failed_points: 0,
+                member_measurements: members,
+            }),
+    ];
+    let table = sweep_table(&family, 0).expect("an in-analysis sweep");
+    let outputs: Vec<(&str, OutputKind)> = table
+        .outputs
+        .iter()
+        .map(|output| (output.name.as_str(), output.kind))
+        .collect();
+    assert_eq!(
+        outputs,
+        [
+            ("loss", OutputKind::Measurement),
+            ("V(out)", OutputKind::Sample)
+        ]
+    );
+}
+
 /// A corner run names each row by what differs between corners: a run at
 /// one temperature does not sweep the temperature.
 #[test]

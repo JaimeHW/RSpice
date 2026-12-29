@@ -437,21 +437,28 @@ fn in_analysis_table<W: AsRef<RetainedWaveform>>(
             }
         }
     }
-    outputs.extend(
+    // A stepped operating point states each voltage it solved twice: as its
+    // points' measured value and as the curve through them. The curve is it.
+    let waveforms = || {
         analysis
             .waveforms
             .iter()
             .map(AsRef::as_ref)
             .filter(|waveform| waveform.y.len() == count)
-            .map(|waveform| SweepOutput {
-                name: waveform.name.clone(),
-                unit: waveform.unit.clone().unwrap_or_default(),
-                kind: OutputKind::Sample,
-                values: (0..count)
-                    .map(|row| waveform.y.sample(row).filter(|value| value.is_finite()))
-                    .collect(),
-            }),
-    );
+    };
+    outputs.retain(|output| {
+        !waveforms().any(|waveform| waveform.name.eq_ignore_ascii_case(&output.name))
+    });
+    outputs.extend(waveforms().map(|waveform| {
+        SweepOutput {
+            name: waveform.name.clone(),
+            unit: waveform.unit.clone().unwrap_or_default(),
+            kind: OutputKind::Sample,
+            values: (0..count)
+                .map(|row| waveform.y.sample(row).filter(|value| value.is_finite()))
+                .collect(),
+        }
+    }));
     (count >= 2 && !outputs.is_empty() && !axes.is_empty()).then(|| SweepTable {
         rows,
         analyses: vec![index; count],
