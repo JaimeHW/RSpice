@@ -157,6 +157,79 @@ fn powers_of_a_derivative_do_not_expand_dead_scale_guards() {
 }
 
 #[test]
+fn nested_gains_preserve_distinct_charge_histories_and_ac_cuts() {
+    use support::collect_stamps;
+
+    let mut term = "ddt(V(p))+2*ddt(V(p)*V(p))".to_owned();
+    for _ in 0..5 {
+        term = format!("tanh({term})");
+    }
+    let fixture = DeviceFixture::compile(&format!(
+        "module m(p); inout p; electrical p; analog I(p)<+{term}; endmodule"
+    ));
+    let count: usize = fixture
+        .model
+        .stamp_programs
+        .iter()
+        .flat_map(|stamp| {
+            stamp
+                .jacobian_programs
+                .iter()
+                .chain(&stamp.reactive_jacobians)
+        })
+        .map(|j| j.program.instructions.len())
+        .sum();
+    assert!(count < 2_000, "{count} Jacobian instructions");
+
+    let mut device = fixture.device("X", &[1]);
+    let charge = |x: f64| x + 2.0 * x * x;
+    let mut accepted = 0.125;
+    device.update_voltages(&[accepted]);
+    assert_eq!(device.try_evaluate().unwrap()[0], 0.0);
+    device.try_advance_state().unwrap();
+    device.try_set_analysis_type(2).unwrap();
+    for (step, bias) in [(1, 0.375), (2, 0.3125), (3, 0.25)] {
+        device.set_time(f64::from(step) / 8.0);
+        device.set_timestep(0.125);
+        for x in [0.1875, bias] {
+            device.update_voltages(&[x]);
+            let actual = device.try_evaluate().unwrap()[0];
+            let (matrix, _) = collect_stamps(&mut device, &[x]);
+            let mut expected = (charge(x) - charge(accepted)) * 8.0;
+            let mut slope = (1.0 + 4.0 * x) * 8.0;
+            for _ in 0..5 {
+                expected = expected.tanh();
+                slope *= 1.0 - expected * expected;
+            }
+            assert!(close(actual, expected, 1.0), "{x} {actual} {expected}");
+            assert!(close(matrix[&(0, 0)], slope, 1.0), "{x} {matrix:?} {slope}");
+        }
+        device.try_advance_state().unwrap();
+        accepted = bias;
+    }
+
+    for analysis in [1, 3] {
+        let mut device = fixture.device("X", &[1]);
+        device.try_set_analysis_type(analysis).unwrap();
+        let mut y = (0.0, 0.0);
+        device
+            .try_stamp_small_signal_complex(
+                &[0.125],
+                1.0 / std::f64::consts::TAU,
+                |_, _, re, im| {
+                    y.0 += re;
+                    y.1 += im;
+                },
+            )
+            .unwrap();
+        assert!(
+            close(y.0, 0.0, 1.0) && close(y.1, 1.5, 1.5),
+            "{analysis} {y:?}"
+        );
+    }
+}
+
+#[test]
 fn shared_slopes_next_to_charge_keep_rejected_trials_out_of_history() {
     use rspice_veriloga::codegen::AssignmentStep;
     use support::collect_stamps;

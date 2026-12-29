@@ -1578,17 +1578,20 @@ impl ArithmeticSharing {
                 break;
             }
         }
-        // Postorder on the graph, not all paths through the graph. A
-        // subtree can be saved precisely when no site was encountered
-        // between entry and exit. A second use of an impure subtree
-        // counts as a site too, including for its new ancestors.
-        let mut pure = rustc_hash::FxHashMap::default();
+        // Postorder visits each node once. The same physical operator
+        // can appear many times in a derivative (e.g. the scale and gain
+        // of tanh). Within one program its candidate and tangent use the
+        // same inputs and accepted history. Only reuse the exact NodeId,
+        // so two authored operators still evaluate in separate slots.
+        // Count each visit to a subtree containing an event or noise
+        // source, including repeated visits through a different parent.
+        let mut reusable = rustc_hash::FxHashMap::default();
         let mut sites = 0usize;
         let mut shared = Self::default();
         let mut pending = vec![(root, None)];
         while let Some((id, entered)) = pending.pop() {
             if let Some(start) = entered {
-                pure.insert(id, start == sites);
+                reusable.insert(id, start == sites);
                 continue;
             }
             let node = arena.node(id);
@@ -1618,18 +1621,33 @@ impl ArithmeticSharing {
                 | Node::ArrayIndex { .. }
                 | Node::VarIndexed { .. }
                 | Node::VarPackedIndexed { .. }
-                | Node::Conditional(..) => false,
-                Node::Ddt(_)
+                | Node::Conditional(..)
+                | Node::Ddt(_)
                 | Node::DdtDerivative { .. }
                 | Node::Idt(..)
                 | Node::IdtMod { .. }
-                | Node::IdtCompanion(_)
-                | Node::Heavy(..) => true,
+                | Node::Heavy(
+                    HeavyKind::IntegralDerivative
+                    | HeavyKind::AbsDelay
+                    | HeavyKind::AbsDelayDerivative
+                    | HeavyKind::Transition
+                    | HeavyKind::TransitionDerivative
+                    | HeavyKind::Slew
+                    | HeavyKind::SlewDerivative
+                    | HeavyKind::LaplaceND
+                    | HeavyKind::LaplaceNDDerivative
+                    | HeavyKind::LaplaceZP
+                    | HeavyKind::LaplaceZPDerivative
+                    | HeavyKind::ZiFilter
+                    | HeavyKind::ZiFilterDerivative,
+                    _,
+                ) => false,
+                Node::IdtCompanion(_) | Node::Heavy(..) => true,
                 // In particular, leave calls into the host and named
                 // limiter bodies entirely outside this optimization.
                 _ => return None,
             };
-            if let Some(&can_save) = pure.get(&id) {
+            if let Some(&can_save) = reusable.get(&id) {
                 if can_save {
                     shared.repeated.insert(id, None);
                 } else {
