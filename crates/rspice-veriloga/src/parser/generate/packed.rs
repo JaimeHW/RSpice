@@ -223,6 +223,22 @@ impl Selection<'_> {
 }
 
 impl Unroller<'_> {
+    fn packed_bound(&self, value: &Expression) -> Result<i64, ParseError> {
+        // Locals keep their source spelling. Never turn a coordinate
+        // such as a[i+1] into a fixed offset using a hidden parameter i.
+        if !self.scoped_names.is_empty() && !self.constants.definitions.is_empty() {
+            let mut local = false;
+            crate::ast::visit_expression(value, &mut |expr| {
+                local |= super::default_read(expr)
+                    .is_some_and(|name| self.scoped_names.contains_key(name));
+            });
+            if local {
+                return Err(error(value.span(), "a local coordinate is not constant"));
+            }
+        }
+        bound(value, &self.constants, self.time_scale)
+    }
+
     /// A selected subarray still has its declared inner axes. The flattened
     /// storage expression would lose these and present a normalized vector.
     pub(super) fn flatten_query(&self, function: &mut SystemFunction) {
@@ -232,40 +248,81 @@ impl Unroller<'_> {
         let Some(operand) = function.args.first_mut() else {
             return;
         };
-        let (name, depth) = match &*operand {
+        let (name, depth, slice) = match &*operand {
             Expression::Identifier(id)
                 if self
                     .aggregates
                     .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
             {
-                (&id.name, 0)
+                (&id.name, 0, None)
             }
-            Expression::ArrayAccess(a) => (&a.array, 1),
-            Expression::Digital(DigitalExpr::ArraySelect(a))
-                if matches!(a.select, PackedSelect::Bit(_)) =>
-            {
-                (&a.name, 2 + a.additional_indices.len())
+            Expression::ArrayAccess(a) => (&a.array, 1, None),
+            Expression::Digital(DigitalExpr::ArraySelect(a)) => match &a.select {
+                PackedSelect::Bit(_) => (&a.name, 2 + a.additional_indices.len(), None),
+                PackedSelect::Part { msb, lsb } => (
+                    &a.name,
+                    1 + a.additional_indices.len(),
+                    Some(Tail::Part(msb, lsb)),
+                ),
+            },
+            Expression::Digital(DigitalExpr::PartSelect(s)) => {
+                (&s.name, 0, Some(Tail::Part(&s.msb, &s.lsb)))
+            }
+            Expression::Digital(DigitalExpr::IndexedPartSelect(s)) => {
+                (&s.name, s.indices.len(), Some(Tail::Indexed(s)))
             }
             _ => return,
         };
         let Some(shape) = self.packed.get(name) else {
             return;
         };
-        if depth != 0 && depth <= shape.unpacked {
+        let Some(consumed) = depth.checked_sub(shape.unpacked) else {
+            return;
+        };
+        if consumed == 0 && depth != 0 && slice.is_none() {
             return;
         }
-        let Some(rest) = shape.axes.get(depth - shape.unpacked..) else {
+        let Some(rest) = shape.axes.get(consumed..) else {
             return;
         };
         let span = operand.span();
-        // Keep the actual expression for name, rank and selector checks;
-        // an unevaluated query must still diagnose an undeclared subscript.
+        // Ranges preserve the selected axis, including its direction. A
+        // nonconstant indexed base names a type anchored at the relevant
+        // end of the declared axis. Never evaluate the base for a query.
+        let mut first = match slice {
+            Some(Tail::Part(msb, lsb)) => {
+                self.packed_bound(msb).ok().zip(self.packed_bound(lsb).ok())
+            }
+            Some(Tail::Indexed(s)) => {
+                let Some(axis) = rest.first() else {
+                    return;
+                };
+                let range = axis.range;
+                let base = self.packed_bound(&s.base).unwrap_or_else(|_| {
+                    if s.ascending {
+                        range.msb.min(range.lsb)
+                    } else {
+                        range.msb.max(range.lsb)
+                    }
+                });
+                let Some(width) = self
+                    .packed_bound(&s.width)
+                    .ok()
+                    .and_then(|n| u32::try_from(n).ok())
+                else {
+                    return;
+                };
+                crate::canonical_ir::digital::indexed_part_bounds(range, base, width, s.ascending)
+            }
+            _ => None,
+        };
+        // Keep the actual expression for name, rank and selector checks.
         let mut args = Vec::with_capacity(1 + 2 * rest.len());
         args.push(std::mem::replace(operand, integer(0, span)));
-        args.extend(
-            rest.iter()
-                .flat_map(|axis| [integer(axis.range.msb, span), integer(axis.range.lsb, span)]),
-        );
+        for axis in rest {
+            let (msb, lsb) = first.take().unwrap_or((axis.range.msb, axis.range.lsb));
+            args.extend([integer(msb, span), integer(lsb, span)]);
+        }
         *operand = Expression::SystemFunction(SystemFunction {
             name: PACKED_SUBARRAY.into(),
             args,
@@ -329,21 +386,7 @@ impl Unroller<'_> {
         if selection.depth() <= shape.unpacked && selection.single() {
             return None;
         }
-        let bound = |value: &Expression| {
-            // Locals keep their source spelling. Never turn a coordinate
-            // such as a[i+1] into a fixed offset using a hidden parameter i.
-            if !self.scoped_names.is_empty() && !self.constants.definitions.is_empty() {
-                let mut local = false;
-                crate::ast::visit_expression(value, &mut |expr| {
-                    local |= super::default_read(expr)
-                        .is_some_and(|name| self.scoped_names.contains_key(name));
-                });
-                if local {
-                    return Err(error(value.span(), "a local coordinate is not constant"));
-                }
-            }
-            bound(value, &self.constants, self.time_scale)
-        };
+        let bound = |value: &Expression| self.packed_bound(value);
         let origin = self
             .aggregates
             .and_then(|access| access.member_origin(name));

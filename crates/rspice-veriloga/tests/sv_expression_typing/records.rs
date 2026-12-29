@@ -755,3 +755,25 @@ fn packed_array_member_selections_clip_without_touching_adjacent_fields() {
         ]
     );
 }
+
+#[test]
+fn packed_part_queries_retain_the_sliced_axis_and_unevaluated_indices() {
+    let source = r#"module m;
+        typedef struct packed {logic [2:5][7:5] a; logic [5:2][1:0] b;} t;
+        t p;
+        logic [3:0][6:2][3:0] data;
+        int calls;
+        function automatic int index(); calls=calls+1; return 3; endfunction
+        localparam W=$size(p.a[3:4]), D=$dimensions(p.b[3+:2]), L=$left(p.b[3+:2]);
+        logic [11:0] checks;
+        initial begin
+            calls=0;
+            checks={
+                W==2, D==2, L==4, $right(p.b[3+:2])==3, $left(p.a[3:4])==3,
+                $size(p.a[3:4],2)==3, $left(p.b[index()+:2])==3,
+                $right(p.b[index()-:2])==4, $dimensions(data[0][4:3])==2,
+                $left(data[0][4:3],2)==3, $size(data[0][index()+:3])==3, calls==0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["111111111111"]);
+}
