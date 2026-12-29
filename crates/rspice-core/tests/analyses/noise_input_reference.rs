@@ -91,6 +91,50 @@ fn parallel_metered_paths_keep_the_differential_transfer_and_noise_reference() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn controlled_observations_keep_the_metered_path_gain_and_polarity() {
+    let engine = Engine::default();
+    // One third of the injected microamp passes through the sense source.
+    // The output load cannot return current to the sensed network.
+    let current = 1e-6 / 3.;
+    let drop = current * 2e-9;
+    for (sensor, control, sign, gain) in [
+        ("out nz", "E1 y 0 out ref 1", 1., drop),
+        ("out nz", "G2 0 y out ref 100u", 1., drop),
+        ("out nz", "H1 y 0 Vsen 10k", 1., current * 1e4),
+        ("nz out", "F1 y 0 Vsen 1", -1., current * 1e4),
+        ("out nz", "F1 y 0 Vsen 1", 1., -current * 1e4),
+    ] {
+        let deck = format!(
+            "Metered transfer\nV1 in 0 AC 1\nG1 0 out in 0 1u\nRg ref 0 1Meg\n\
+             Vsen {sensor} 0\nRA0 nz z0 1n\nRB0 z0 ref 1n\nRA1 out z1 1n\n\
+             RB1 z1 ref 1n\nRA2 out z2 1n\nRB2 z2 ref 1n\n{control}\nRl y 0 10k\n.end"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        for (name, branch, expected) in [("y", false, gain), ("Vsen", true, sign * current)] {
+            let result = engine
+                .run_swept_transfer_function_with_abort(
+                    &netlist,
+                    name,
+                    None,
+                    branch,
+                    &[1e3],
+                    &NoAbort,
+                )
+                .unwrap();
+            relative(result.sources[0].transfer[0].re, expected);
+        }
+        for point in noise(&engine, &deck, "V1") {
+            relative(point.input_gain_magnitude, drop);
+            relative(
+                point.output_noise_density,
+                4. * 1.380649e-23 * 300.15 * 2e-9 / 3.,
+            );
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn parallel_feeds_keep_the_grounded_voltage_under_a_differential_drive() {
     // The net drive into the grounded load is zero. The three parallel
     // paths drop one millivolt and their combined resistance still adds

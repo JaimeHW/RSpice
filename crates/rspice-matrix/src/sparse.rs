@@ -7785,13 +7785,6 @@ fn driven_branch_component(
         .copied()
         .enumerate()
         .filter(|(_, x)| *x != Complex64::default());
-    let (Some((start, p)), Some((end, q)), None) = (drives.next(), drives.next(), drives.next())
-    else {
-        return None;
-    };
-    if p != -q {
-        return None;
-    }
     let rows = match operation {
         ComplexSolveOp::Normal => ComplexSolveOp::Transpose,
         ComplexSolveOp::Transpose => ComplexSolveOp::Normal,
@@ -7805,6 +7798,47 @@ fn driven_branch_component(
         find_csc_offset(csc, i, i)
             .map(|k| values[k])
             .unwrap_or_default()
+    };
+    let (start, end, observer) = match (drives.next(), drives.next(), drives.next()) {
+        (Some((start, p)), Some((end, q)), None) if p == -q => (start, end, None),
+        (Some((source, _)), None, None) if matches!(operation, ComplexSolveOp::Transpose) => {
+            // A single output selector can drive a differential pair through
+            // a controlled source. Follow only an unambiguous chain: the
+            // output, its source branch and at most one current sensor.
+            let mut node = source;
+            let mut prior = None;
+            let mut pair = None;
+            for _ in 0..3 {
+                let mut neighbors =
+                    entries(operation, node).filter(|&(i, _)| i != node && Some(i) != prior);
+                let (a, x) = neighbors.next()?;
+                if let Some((b, y)) = neighbors.next() {
+                    if x != -y || neighbors.next().is_some() {
+                        return None;
+                    }
+                    pair = Some((a, b));
+                    break;
+                }
+                prior = Some(node);
+                node = a;
+            }
+            let (start, end) = pair?;
+            // Ordinary dividers and held nodes need no component workspace.
+            let shunt = complex_abs1(diagonal(start));
+            if !entries(rows, start).any(|(j, x)| {
+                let z = diagonal(j);
+                j != start
+                    && x.re.abs() == 1.
+                    && x.im == 0.
+                    && z.re < 0.
+                    && z.im == 0.
+                    && shunt * -z.re < 32. * Value::EPSILON.sqrt()
+            }) {
+                return None;
+            }
+            (start, end, Some(source))
+        }
+        _ => return None,
     };
     let mut root = None;
     let mut largest = 0.;
@@ -7821,6 +7855,9 @@ fn driven_branch_component(
     let mut pending = vec![start];
     used[start] = true;
     while let Some(node) = pending.pop() {
+        if observer == Some(node) {
+            return None;
+        }
         let mut load = 0.;
         let mut strong: Value = 0.;
         for (j, x) in entries(rows, node) {
@@ -7828,41 +7865,46 @@ fn driven_branch_component(
                 root = Some(node);
                 largest = complex_abs1(x);
             }
-            if node == j || x.re.abs() != 1. || x.im != 0. {
-                load += complex_abs1(x);
-                count_load(j, x);
-                continue;
-            }
-            let z = diagonal(j);
-            if z.re >= 0. || z.im != 0. {
-                if z == Complex64::default() {
-                    return None;
-                }
-                load += 1.;
-                count_load(j, x);
-                continue;
-            }
-            // A branch has opposite unit incidences in both its row and
-            // column. Dependent controls and coupled equations disqualify it.
-            let mut other = None;
-            let mut mirror = entries(operation, j);
-            for (i, y) in entries(rows, j) {
-                if mirror.next() != Some((i, y)) {
-                    return None;
-                }
-                if i != j && i != node && (y != -x || other.replace(i).is_some()) {
-                    return None;
+            let unit = j != node && x.re.abs() == 1. && x.im == 0.;
+            if unit {
+                // Exactly two opposite incidences in this operator's
+                // column cancel in the summed KCL. The current can still
+                // control other devices in the transposed equations.
+                let z = diagonal(j);
+                let mut pins = entries(operation, j).filter(|&(i, _)| i != j && i != node);
+                if z.re <= 0.
+                    && z.im == 0.
+                    && let Some((next, y)) = pins.next()
+                    && y == -x
+                    && pins.next().is_none()
+                {
+                    if z.re < 0. {
+                        strong = strong.max(-z.re.recip());
+                    }
+                    if !used[next] {
+                        used[next] = true;
+                        pending.push(next);
+                    }
+                    continue;
                 }
             }
-            if mirror.next().is_some() {
+            // A voltage control can also contribute opposite terms at
+            // the two terminals. All entries remain in the folded system.
+            if (node == start || node == end) && j != start && j != end {
+                let partner = if node == start { end } else { start };
+                let partner_entry = match operation {
+                    ComplexSolveOp::Normal => find_csc_offset(csc, partner, j),
+                    ComplexSolveOp::Transpose => find_csc_offset(csc, j, partner),
+                };
+                if partner_entry.is_some_and(|k| values[k] == -x) {
+                    continue;
+                }
+            }
+            if unit && diagonal(j) == Complex64::default() {
                 return None;
             }
-            let next = other?;
-            strong = strong.max(-z.re.recip());
-            if !used[next] {
-                used[next] = true;
-                pending.push(next);
-            }
+            load += complex_abs1(x);
+            count_load(j, x);
         }
         if load >= 32. * Value::EPSILON.sqrt() * strong {
             return None;
