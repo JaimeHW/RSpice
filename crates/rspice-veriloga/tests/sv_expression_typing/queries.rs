@@ -908,6 +908,46 @@ fn query_a_function_result_using_its_declared_packed_range() {
 }
 
 #[test]
+fn unpacked_slices_of_packed_arrays_keep_both_sets_of_axes() {
+    let source = r#"module m;
+        typedef logic [2:1][6:3] word;
+        word a[0:3], b[3:0], rows[1:0][3:0];
+        int i;
+        localparam int N=$bits(a[1:2]);
+        localparam int D=$dimensions(rows[1][2:1]);
+        logic [11:0] result;
+        initial begin
+            i=1;
+            result={N===16, D===3, $bits(rows[1:0])===64,
+                $size(a[1:2],3)===4, $left(a[1:2])===1,
+                $right(b[2:1])===1, $left(i?a[1:2]:b[2:1],2)===2,
+                $unpacked_dimensions(rows[1:0])===2,
+                $dimensions(a[i++ +: 2])===3, $bits(rows[0][i++ -: 2])===16,
+                $left(a[1][2:1])===2, i===1};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["111111111111"]);
+
+    for expression in [
+        "$bits(a[2:1])",
+        "$size(a[missing+:2])",
+        "$left(a[1][1:2])",
+        "a[1:2]",
+        "a[1+:2]",
+    ] {
+        let source =
+            format!("module m; logic [2:1][6:3] a[0:3]; int q; initial q={expression}; endmodule");
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn partial_unpacked_queries_keep_the_remaining_axes_and_normalize_packed_slices() {
     let source = r#"module m;
         logic [3:0] z[1:3][0:2][3:5];

@@ -899,10 +899,10 @@ impl Unroller<'_> {
         span: Span,
     ) -> Option<DigitalLValue> {
         let shape = self.packed.get(name)?;
-        if shape.usage == ShapeUse::PatternOnly
-            || (selection.depth() <= shape.unpacked.len()
-                && (selection.single() || shape.usage == ShapeUse::Local))
-        {
+        // A range can slice an unpacked dimension too. Leave both indices
+        // and slices on those axes to the array checker, including in
+        // unevaluated queries on arrays of multidimensional packed elements.
+        if shape.usage == ShapeUse::PatternOnly || selection.depth() <= shape.unpacked.len() {
             return None;
         }
         if let ShapeUse::ArrayParameter(rank) = shape.usage
