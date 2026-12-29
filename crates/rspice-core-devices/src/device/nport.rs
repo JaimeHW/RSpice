@@ -244,9 +244,15 @@ impl NPort {
         for k in 0..n {
             for j in 0..n {
                 let entry = s[k * n + j];
-                let identity = if k == j { 1.0 } else { 0.0 };
-                on_voltage[k * n + j] = identity - entry * (r[k] / r[j]).sqrt();
-                on_current[k * n + j] = (-r[k] * identity - entry * (r[k] * r[j]).sqrt()) / copies;
+                if k == j {
+                    // Form 1 + Γ before scaling. Near a short, subtracting
+                    // two rounded impedances can lose the entire drop.
+                    on_voltage[k * n + j] = 1.0 - entry;
+                    on_current[k * n + j] = -(1.0 + entry) * r[k] / copies;
+                } else {
+                    on_voltage[k * n + j] = -entry * (r[k] / r[j]).sqrt();
+                    on_current[k * n + j] = -entry * (r[k] * r[j]).sqrt() / copies;
+                }
             }
         }
         (on_voltage, on_current)

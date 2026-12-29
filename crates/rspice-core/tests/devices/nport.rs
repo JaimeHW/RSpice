@@ -267,6 +267,45 @@ fn a_passive_block_is_as_noisy_as_its_network() {
 }
 
 #[test]
+fn a_nearly_short_port_preserves_its_small_complex_impedance() {
+    for gamma in [
+        c(-1.0 + f64::EPSILON / 2.0, f64::EPSILON / 4.0),
+        c(0.25, 0.15),
+    ] {
+        let file = DataFile::new(
+            "nport-nearly-short.s2p",
+            &format!(
+                "[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 2\n\
+                 [Two-Port Data Order] 21_12\n[Number of Frequencies] 1\n\
+                 [Reference] 75 50\n[Network Data]\n1e6 0 0 0 0 0 0 {} {}\n[End]\n",
+                gamma.re, gamma.im
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "matched ports\nS1 a b 0 dut m=2\n.model dut S TSTONEFILE={}\n\
+             Ra a 0 37.5\nRb b 0 25\nI1 0 b AC 1\n.end",
+            file.0
+        ))
+        .unwrap();
+        // For two parallel copies the matched current drive gives Z0·(1+Γ)/4.
+        let expected = (1.0 + gamma) * 12.5;
+        let ac = engine().run_ac(&deck, &[1e6]).unwrap();
+        let xf = engine()
+            .run_swept_transfer_function_with_abort(&deck, "b", None, false, &[1e6], &NoAbort)
+            .unwrap();
+        for got in [
+            voltage(&ac[0].node_names, &ac[0].voltages, "b"),
+            xf.sources[0].transfer[0],
+        ] {
+            assert!(
+                (got - expected).norm() < 1e-12 * expected.norm(),
+                "{got} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_isolated_matched_port_cannot_silence_a_nearly_open_noisy_load() {
     let reflection = 0.999_999_999_999_99;
     let resistance = 50.0 * (1.0 + reflection) / (1.0 - reflection);
