@@ -768,6 +768,14 @@ mode used for each group.
   `always @(posedge clk) q <= d;`. The two kinds of writes cannot overlap.
   Use `wire logic` or `output wire logic` to resolve multiple drivers.
   Two-state `bit` and explicit `input var` ports are also supported.
+* An [integral `const` variable](tests/sv_processes.rs) takes its value
+  from its declaration. A package, compilation unit or module can declare
+  `const logic [7:0] mask = 8'hf0;`. Use `P::mask` or `import P::mask;`
+  for a package member. Use `localparam` for widths and generate conditions.
+  In a block, `const static int bias = 7;` initializes once before processes
+  start. `const automatic int sample = input_code;` captures the current
+  value on each entry. Locals in an automatic task or function default to
+  automatic. Explicit static locals in automatic routines are unsupported.
 * A [packed typedef or type parameter](tests/sv_ports/type_parameters.rs)
   can have multiple dimensions. For example, in
   `module lane #(type T=logic [1:0][7:0])(output T q='0);`, `q[1]` is
