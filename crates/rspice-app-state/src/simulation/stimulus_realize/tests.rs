@@ -624,6 +624,36 @@ fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
 }
 
 #[test]
+fn file_previews_read_the_rows_under_each_cards_profile() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    use rspice_core::netlist::PwlDataRule::{Ltspice, Native, Qspice};
+
+    let path = format!("preview-profiles-{}.csv", uuid::Uuid::new_v4());
+    let rows = b"0 1\n1u 10\n1u 4\n0 9\n1u 1\n2u 3\n";
+    register_table(path.clone(), std::sync::Arc::from(&rows[..]));
+    let spec = |data_rule| SourceSpec::PwlFile {
+        path: path.clone(),
+        time_scale: 1.0,
+        value_scale: 1.0,
+        time_offset: 0.0,
+        value_offset: 0.0,
+        delay: 0.0,
+        repeat_from: None,
+        wav_channel: None,
+        data_rule,
+    };
+    assert!(preview_defect(&spec(Native)).is_some());
+    for (rule, peak) in [(Ltspice, 5.0), (Qspice, 6.0)] {
+        let source = spec(rule);
+        assert_eq!(preview_defect(&source), None);
+        let preview = super::table::Table::of(&source).unwrap().unwrap();
+        assert_eq!(preview.rows(), 3);
+        assert_eq!(preview.level_range(), (1.0, peak));
+    }
+    unregister_table(&path);
+}
+
+#[test]
 fn a_repeated_table_keeps_the_engine_clock_and_levels_after_a_long_advance() {
     let path = crate::fixture_root::canonical_temp_dir()
         .join(format!("rspice-preview-clock-{}.csv", uuid::Uuid::new_v4()));
@@ -639,6 +669,7 @@ fn a_repeated_table_keeps_the_engine_clock_and_levels_after_a_long_advance() {
             delay,
             repeat_from: Some(0.),
             wav_channel: None,
+            data_rule: Default::default(),
         };
         let table = super::table::Table::of(&spec).unwrap().unwrap();
         assert_eq!(table.span(), 10. * tick);

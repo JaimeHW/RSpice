@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::product::ContentDigest;
 use rspice_core::device::pwl_file::{PwlWaveform, register_table, registered_table};
+use rspice_core::netlist::PwlDataRule;
 use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_design::stimulus_library::library::StimulusLibrary;
 use rspice_simulation::netlist_gen::{NetlistSourceData, NetlistSourceHost, TableRoute};
@@ -134,7 +135,13 @@ impl NetlistSourceHost for KeptTables {
     }
     fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String> {
         let kept = registered_table(path)?;
-        refusal_as_it_stands(path, TableStanding::Kept(kept.generation()), wav_channel)
+        parsed_table(
+            path,
+            TableStanding::Kept(kept.generation()),
+            wav_channel,
+            PwlDataRule::Native,
+        )
+        .err()
     }
     /// There is no named file to disagree with the stored bytes.
     fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
@@ -393,35 +400,35 @@ pub fn stored_table_refusal(table: &StoredDataFile) -> Option<String> {
 /// asking every frame reads the table once and an edited one is read again.
 #[must_use]
 pub fn engine_refusal(path: &str, wav_channel: Option<u16>) -> Option<String> {
-    refusal_as_it_stands(path, table_standing(path).ok()?, wav_channel)
+    source_table_refusal(path, wav_channel, PwlDataRule::Native)
 }
 
-fn refusal_as_it_stands(
+pub(crate) fn source_table_refusal(
     path: &str,
-    standing: TableStanding,
     wav_channel: Option<u16>,
+    data_rule: PwlDataRule,
 ) -> Option<String> {
-    parsed_table(path, standing, wav_channel).err()
+    parsed_table(path, table_standing(path).ok()?, wav_channel, data_rule).err()
 }
 
 /// The table at `path` as it stands, read through `wav_channel`, as the
 /// engine's loader reads it before any card scales, delays or repeats it; or
 /// why the loader cannot read it.
 ///
-/// Parsed once per table as it stands and shared: every card reading the
-/// table reads this one parse, whatever it scales, delays or repeats it by,
-/// so an edit of those parses nothing, and a table that changed is another
-/// standing and is parsed again.
+/// Cards with the same table policy share the parse across scaling, delay
+/// and repeat edits. A change to the table itself requires a new parse.
 pub(crate) fn parsed_table(
     path: &str,
     standing: TableStanding,
     wav_channel: Option<u16>,
+    data_rule: PwlDataRule,
 ) -> ParsedTable {
     /// More tables than this at once is not a working set; start over.
     const REMEMBERED: usize = 64;
-    static PARSED: OnceLock<Mutex<HashMap<TableStamp, ParsedTable>>> = OnceLock::new();
+    type ReadStamp = (TableStamp, PwlDataRule);
+    static PARSED: OnceLock<Mutex<HashMap<ReadStamp, ParsedTable>>> = OnceLock::new();
 
-    let stamp = (PathBuf::from(path), standing, wav_channel);
+    let stamp = ((PathBuf::from(path), standing, wav_channel), data_rule);
     let mut parsed = PARSED
         .get_or_init(Mutex::default)
         .lock()
@@ -433,9 +440,10 @@ pub(crate) fn parsed_table(
     rspice_simulation_contract::cost_probe::record(
         rspice_simulation_contract::cost_probe::Derivation::TableParse,
     );
-    let table = rspice_core::device::pwl_file::load_pwl_file_with_limits(
+    let table = rspice_core::device::pwl_file::load_pwl_file_with_rule(
         path,
         wav_channel,
+        data_rule,
         rspice_core::ResourceLimits::default(),
     )
     .map(Arc::new)

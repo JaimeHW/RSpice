@@ -176,6 +176,7 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             delay,
             repeat_from,
             wav_channel,
+            ..
         } => numeric_record!(
             "pwl_file",
             [time_scale, value_scale, time_offset, value_offset, delay],

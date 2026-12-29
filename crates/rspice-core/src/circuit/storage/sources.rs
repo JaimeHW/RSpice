@@ -156,6 +156,7 @@ fn loaded_pwl_file(
             time_offset,
             value_offset,
             wav_channel,
+            data_rule,
             ..
         } => VoltageSources::load_pwl_waveform_cached_with_limits(
             path,
@@ -163,7 +164,7 @@ fn loaded_pwl_file(
             *value_scale,
             *time_offset,
             *value_offset,
-            *wav_channel,
+            (*wav_channel, *data_rule),
             resource_limits,
         )
         .ok(),
@@ -721,6 +722,7 @@ struct PwlCacheKey {
     time_offset_bits: u64,
     value_offset_bits: u64,
     wav_channel: Option<u16>,
+    data_rule: crate::netlist::PwlDataRule,
 }
 
 impl PwlCacheKey {
@@ -730,7 +732,7 @@ impl PwlCacheKey {
         value_scale: Value,
         time_offset: Value,
         value_offset: Value,
-        wav_channel: Option<u16>,
+        (wav_channel, data_rule): (Option<u16>, crate::netlist::PwlDataRule),
     ) -> Self {
         let (kept, file_len, modified_nanos) = match crate::device::pwl_file::registered_table(path)
         {
@@ -759,6 +761,7 @@ impl PwlCacheKey {
             time_offset_bits: time_offset.to_bits(),
             value_offset_bits: value_offset.to_bits(),
             wav_channel,
+            data_rule,
         }
     }
 }
@@ -1997,7 +2000,7 @@ impl VoltageSources {
         value_scale: Value,
         time_offset: Value,
         value_offset: Value,
-        wav_channel: Option<u16>,
+        (wav_channel, data_rule): (Option<u16>, crate::netlist::PwlDataRule),
         resource_limits: crate::resource::ResourceLimits,
     ) -> Result<Arc<crate::device::pwl_file::PwlWaveform>, crate::device::pwl_file::PwlFileError>
     {
@@ -2007,7 +2010,7 @@ impl VoltageSources {
             value_scale,
             time_offset,
             value_offset,
-            wav_channel,
+            (wav_channel, data_rule),
         );
 
         if let Some(file_len) = key.file_len {
@@ -2033,20 +2036,25 @@ impl VoltageSources {
         if let Some(wf) = cached {
             crate::resource::ResourceLimitError::ensure(
                 crate::resource::ResourceKind::ExternalDataValues,
-                wf.len().saturating_mul(2),
+                wf.input_rows().saturating_mul(2),
                 resource_limits.max_external_data_values,
             )?;
             return Ok(wf);
         }
 
-        // A table is parsed once as it stands, whatever card scales it: a
-        // scaled card scales a copy of the parse an unscaled one keeps.
+        // Parse once for each reading of the rows. A differently scaled
+        // card sharing that rule can scale a copy of the original parse.
         let unscaled = [time_scale, value_scale, time_offset, value_offset].map(Value::to_bits)
             == [1.0, 1.0, 0.0, 0.0].map(Value::to_bits);
         let parsed = if unscaled {
             #[cfg(test)]
             PWL_PARSES.with(|parses| parses.set(parses.get() + 1));
-            crate::device::pwl_file::load_pwl_file_with_limits(path, wav_channel, resource_limits)?
+            crate::device::pwl_file::load_pwl_file_with_rule(
+                path,
+                wav_channel,
+                data_rule,
+                resource_limits,
+            )?
         } else {
             let parse = Self::load_pwl_waveform_cached_with_limits(
                 path,
@@ -2054,7 +2062,7 @@ impl VoltageSources {
                 1.0,
                 0.0,
                 0.0,
-                wav_channel,
+                (wav_channel, data_rule),
                 resource_limits,
             )?;
             crate::device::pwl_file::PwlWaveform::clone(&parse)
@@ -2068,7 +2076,7 @@ impl VoltageSources {
                 cache.insert_or_get(key, Arc::clone(&waveform), retained_bytes, max_cache_bytes);
             crate::resource::ResourceLimitError::ensure(
                 crate::resource::ResourceKind::ExternalDataValues,
-                entry.len().saturating_mul(2),
+                entry.input_rows().saturating_mul(2),
                 resource_limits.max_external_data_values,
             )?;
             return Ok(entry);
@@ -4090,6 +4098,7 @@ mod tests {
             delay: 0.0,
             repeat_from: None,
             wav_channel: None,
+            data_rule: Default::default(),
         };
         let mut sources = CurrentSources::new();
         sources.add_with_ac_spec_and_pwl_waveform(
@@ -4133,11 +4142,17 @@ mod tests {
             .with(|limits| limits.max_shared_cache_bytes = 0);
 
         let waveform = VoltageSources::load_pwl_waveform_cached_with_limits(
-            &path_text, 1.0, 1.0, 0.0, 0.0, None, limits,
+            &path_text,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            Default::default(),
+            limits,
         )
         .expect("zero-retention policy still returns the parsed waveform");
         assert_eq!(waveform.len(), 2);
-        let key = PwlCacheKey::new(&path_text, 1.0, 1.0, 0.0, 0.0, None);
+        let key = PwlCacheKey::new(&path_text, 1.0, 1.0, 0.0, 0.0, Default::default());
         let cache = pwl_waveform_cache().read().expect("read PWL cache");
         assert!(cache.get(&key).is_none());
 
@@ -4153,6 +4168,46 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rspice-{name}-{unique}.csv"));
         std::fs::write(&path, text).expect("write PWL fixture");
         path
+    }
+
+    #[test]
+    fn pwl_cache_distinguishes_profiles_and_counts_all_authored_values() {
+        use crate::device::pwl_file::PwlFileError;
+        use crate::netlist::PwlDataRule::{Ltspice, Native, Qspice};
+
+        let _retention = PWL_CACHE_RETENTION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let path = pwl_fixture("pwl-profiles", "0 1\n1 3\n0 12\n1 5\n2 0\n");
+        let text = path.to_string_lossy();
+        let limits = crate::resource::ResourceLimits::default();
+        let load = |rule, scale, budget| {
+            VoltageSources::load_pwl_waveform_cached_with_limits(
+                &text,
+                1.0,
+                scale,
+                0.0,
+                0.0,
+                (None, rule),
+                budget,
+            )
+        };
+        for (rule, expected) in [(Ltspice, 4.0), (Qspice, 20.0 / 3.0)] {
+            let scaled = load(rule, 2.0, limits).unwrap();
+            assert_eq!(scaled.value_at(1.0), expected * 2.0);
+            let strict = limits.with(|limits| limits.max_external_data_values = 6);
+            for scale in [1.0, 2.0] {
+                assert!(matches!(
+                    load(rule, scale, strict),
+                    Err(PwlFileError::ResourceLimit(_))
+                ));
+            }
+        }
+        assert!(matches!(
+            load(Native, 1.0, limits),
+            Err(PwlFileError::NonMonotonic)
+        ));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A table is parsed once as it stands, whatever card scales it, and a
@@ -4179,7 +4234,7 @@ mod tests {
                 value_scale,
                 0.0,
                 value_offset,
-                None,
+                Default::default(),
                 limits,
             )
             .expect("the fixture loads")
@@ -4229,6 +4284,7 @@ mod tests {
             delay: 0.5,
             repeat_from: None,
             wav_channel: None,
+            data_rule: Default::default(),
         };
         let wrapped = SourceSpec::DcTransient {
             dc_value: 0.0,

@@ -1431,7 +1431,10 @@ fn parse_pwl_spec(
     line_num: usize,
     params: &SourceParseContext<'_>,
 ) -> Result<SourceSpec, ParseError> {
+    use crate::netlist::PwlDataRule;
+
     let has_paren = stream.consume(&TokenKind::LParen);
+    let rule = PwlDataRule::from_profile(params.source_profile);
 
     // PWL FILE="path" [TD=..] [R=..] [TSCALE=..] [VSCALE=..] [TOFFSET=..] [VOFFSET=..]
     if let TokenKind::Ident(s) = &stream.peek().kind
@@ -1526,6 +1529,7 @@ fn parse_pwl_spec(
             delay,
             repeat_from,
             wav_channel: None,
+            data_rule: rule,
         });
     }
 
@@ -1593,10 +1597,8 @@ fn parse_pwl_spec(
                 .to_string(),
         });
     }
-    use crate::netlist::PwlDataRule;
     // Resolve relative times against the authored predecessor before
     // coalescing any rows. The final resolved knot also bounds R=.
-    let rule = PwlDataRule::from_profile(params.source_profile);
     if rule == PwlDataRule::Ltspice {
         if points[0].0 < 0.0 {
             return Err(ParseError::Syntax {
@@ -1676,6 +1678,7 @@ fn parse_wavefile_spec(
         delay: 0.0,
         repeat_from: None,
         wav_channel: Some(wav_channel),
+        data_rule: crate::netlist::PwlDataRule::Native,
     })
 }
 

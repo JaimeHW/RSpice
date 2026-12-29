@@ -618,8 +618,11 @@ pub fn preview_defect(spec: &SourceSpec) -> Option<String> {
         // There, and not a table: the evaluator would log the load failure and
         // return the offset, which is the same flat line a missing file draws.
         SourceSpec::PwlFile {
-            path, wav_channel, ..
-        } => crate::simulation::table_route::engine_refusal(path, *wav_channel)
+            path,
+            wav_channel,
+            data_rule,
+            ..
+        } => crate::simulation::table_route::source_table_refusal(path, *wav_channel, *data_rule)
             .map(|refusal| format!("The engine cannot read the table in '{path}': {refusal}.")),
         _ => None,
     }

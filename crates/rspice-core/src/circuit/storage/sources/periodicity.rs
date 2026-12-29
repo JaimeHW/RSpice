@@ -1078,6 +1078,7 @@ mod tests {
                 delay: 0.0,
                 repeat_from: Some(0.0),
                 wav_channel: None,
+                data_rule: Default::default(),
             };
             assert!(
                 VoltageSources::periodic_waveform(
@@ -1183,6 +1184,7 @@ mod tests {
                 delay,
                 repeat_from: Some(start),
                 wav_channel: None,
+                data_rule: Default::default(),
             };
             let snapshot = PwlSnapshot {
                 file: Some(&file),
@@ -1224,6 +1226,7 @@ mod tests {
             delay: 0.0,
             repeat_from: Some(0.0),
             wav_channel: None,
+            data_rule: Default::default(),
         };
         let snapshot = PwlSnapshot {
             file: Some(&file),
@@ -1256,6 +1259,7 @@ mod tests {
             delay: 0.,
             repeat_from: Some(0.),
             wav_channel: None,
+            data_rule: Default::default(),
         };
         let snapshot = PwlSnapshot {
             file: Some(&file),

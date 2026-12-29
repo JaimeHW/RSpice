@@ -2932,6 +2932,9 @@ pub enum SourceSpec {
         /// `None`: the extension says what the file holds, and a `.wav`
         /// file plays its first channel.
         wav_channel: Option<u16>,
+        /// How to resolve authored table times, including in a library
+        /// whose profile differs from the surrounding deck.
+        data_rule: super::PwlDataRule,
     },
 
     /// Xyce/HSPICE digital pattern source: PAT(VHI VLO TD TR TF TSAMPLE DATA [R=n]).

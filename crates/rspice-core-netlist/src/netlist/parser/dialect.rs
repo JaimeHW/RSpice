@@ -855,6 +855,38 @@ mod tests {
     }
 
     #[test]
+    fn pwl_tables_keep_their_profiles_through_includes_and_subcircuits() {
+        use crate::netlist::PwlDataRule::{Ltspice, Qspice};
+
+        let deck = "profiles\n.options rspice_dialect=ltspice\n.inc local.inc\n.param later=2\n\
+                    X1 b 0 cell\nVroot r 0 PWL FILE=\"drive.csv\"\n.end\n";
+        let library = ".options rspice_dialect=qspice\n\
+                       V1 a 0 PWL(0 0 2 10 1 4 {later} 1 3 0)\n\
+                       .subckt cell p n params: wait=1\n\
+                       I2 p n PWL FILE=\"drive.csv\" TD={wait}\n.ends\n";
+        let netlist = with_sources(deck, None, &[("local.inc", library)]);
+        let mut seen = 0;
+        for element in crate::netlist::flatten_netlist(&netlist).unwrap() {
+            match element.kind {
+                ElementKind::VoltageSource(SourceSpec::Pwl { points, .. }) => {
+                    assert_eq!(points, [(0.0, 0.0), (2.0, 5.0), (3.0, 0.0)]);
+                }
+                ElementKind::CurrentSource(SourceSpec::PwlFile {
+                    data_rule, delay, ..
+                }) => {
+                    assert_eq!((data_rule, delay), (Qspice, 1.0));
+                }
+                ElementKind::VoltageSource(SourceSpec::PwlFile { data_rule, .. }) => {
+                    assert_eq!(data_rule, Ltspice);
+                }
+                _ => continue,
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
     fn sine_bursts_keep_their_own_profile_through_flattening() {
         use crate::netlist::SinTimingRule::{Dialect, Ltspice, Qspice};
 

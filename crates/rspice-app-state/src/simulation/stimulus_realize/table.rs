@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rspice_core::netlist::SourceSpec;
+use rspice_core::netlist::{PwlDataRule, SourceSpec};
 
 /// Playback points use the engine clock. Readouts keep the authored timing.
 #[derive(Debug, Clone)]
@@ -64,6 +64,7 @@ impl Table {
                 delay,
                 repeat_from,
                 wav_channel,
+                data_rule,
             } => Some(read_file(
                 path,
                 [
@@ -74,6 +75,7 @@ impl Table {
                     *delay,
                 ],
                 *wav_channel,
+                *data_rule,
                 *repeat_from,
             )),
             _ => None,
@@ -192,12 +194,13 @@ impl Table {
 }
 
 /// What a read table was read with: its path and the table there as it
-/// stood, the card's scaling as bits, its channel and its repeat time.
+/// stood, the card's scaling as bits, its channel, table rule and repeat time.
 type FileKey = (
     PathBuf,
     crate::simulation::table_route::TableStanding,
     [u64; 5],
     Option<u16>,
+    PwlDataRule,
     Option<u64>,
 );
 
@@ -209,6 +212,7 @@ fn read_file(
     path: &str,
     scaling: [f64; 5],
     channel: Option<u16>,
+    data_rule: PwlDataRule,
     repeat_from: Option<f64>,
 ) -> ReadTable {
     /// More files than this at once is not a working set; start over.
@@ -221,6 +225,7 @@ fn read_file(
         standing,
         scaling.map(f64::to_bits),
         channel,
+        data_rule,
         repeat_from.map(f64::to_bits),
     );
     let mut read = READ
@@ -232,28 +237,26 @@ fn read_file(
     }
     let [time_scale, value_scale, time_offset, value_offset, delay] = scaling;
     let table =
-        crate::simulation::table_route::parsed_table(path, standing, channel).map(|parsed| {
-            let waveform = rspice_core::device::pwl_file::PwlWaveform::clone(&parsed).with_scaling(
-                time_scale,
-                value_scale,
-                time_offset,
-                value_offset,
-            );
-            let (first, last) = parsed.time_range();
-            let last_table_time = waveform.time_range().1;
-            // Read levels directly. Looking each knot up on the shifted clock
-            // loses peaks to rounding and costs a binary search per row.
-            let (clocks, repeat) = waveform.event_clocks(repeat_from, delay, true);
-            let mut points = Vec::with_capacity(waveform.len());
-            points.extend(clocks.zip(waveform.unshifted_points().map(|(_, value)| value)));
-            Table {
-                points: Arc::new(points),
-                last_table_time,
-                span: (last - first) * time_scale,
-                end: last_table_time + delay,
-                repeat,
-            }
-        });
+        crate::simulation::table_route::parsed_table(path, standing, channel, data_rule).map(
+            |parsed| {
+                let waveform = rspice_core::device::pwl_file::PwlWaveform::clone(&parsed)
+                    .with_scaling(time_scale, value_scale, time_offset, value_offset);
+                let (first, last) = parsed.time_range();
+                let last_table_time = waveform.time_range().1;
+                // Read levels directly. Looking each knot up on the shifted clock
+                // loses peaks to rounding and costs a binary search per row.
+                let (clocks, repeat) = waveform.event_clocks(repeat_from, delay, true);
+                let mut points = Vec::with_capacity(waveform.len());
+                points.extend(clocks.zip(waveform.unshifted_points().map(|(_, value)| value)));
+                Table {
+                    points: Arc::new(points),
+                    last_table_time,
+                    span: (last - first) * time_scale,
+                    end: last_table_time + delay,
+                    repeat,
+                }
+            },
+        );
     if read.len() >= REMEMBERED {
         read.clear();
     }

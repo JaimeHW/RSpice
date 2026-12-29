@@ -359,6 +359,7 @@ fn physical_source_sides_preserve_file_scaling_and_reversed_repeat_orientation()
             delay: 0.0,
             repeat_from: Some(0.0),
             wav_channel: None,
+            data_rule: Default::default(),
         };
         // Bind an actual loaded waveform; evaluation must not touch the path.
         let mut pair = sources(SourceSpec::Dc(0.0), SpiceDialect::Xyce);
@@ -384,6 +385,7 @@ fn physical_source_sides_preserve_file_scaling_and_reversed_repeat_orientation()
             delay,
             repeat_from: Some(0.0),
             wav_channel: None,
+            data_rule: Default::default(),
         };
         let mut pair = sources(SourceSpec::Dc(0.0), SpiceDialect::Xyce);
         pair.0.source_specs[0] = Some(spec.clone());

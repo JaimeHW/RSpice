@@ -2307,6 +2307,7 @@ fn validate_source_inputs(
             value_offset,
             repeat_from,
             wav_channel,
+            data_rule,
             ..
         } => {
             let waveform = crate::circuit::VoltageSources::load_pwl_waveform_cached_with_limits(
@@ -2315,7 +2316,7 @@ fn validate_source_inputs(
                 *value_scale,
                 *time_offset,
                 *value_offset,
-                *wav_channel,
+                (*wav_channel, *data_rule),
                 resource_limits,
             )
             .map_err(|error| match error {

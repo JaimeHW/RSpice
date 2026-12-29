@@ -851,6 +851,7 @@ impl VoltageSources {
                 delay,
                 repeat_from,
                 wav_channel,
+                data_rule,
             } => {
                 let zero_before_delay = Self::pwl_zero_before_delay_in(context);
                 let play = |waveform: &crate::device::pwl_file::PwlWaveform| {
@@ -881,7 +882,7 @@ impl VoltageSources {
                     *value_scale,
                     *time_offset,
                     *value_offset,
-                    *wav_channel,
+                    (*wav_channel, *data_rule),
                     resource_limits,
                 ) {
                     Ok(waveform) => play(&waveform),
@@ -894,7 +895,7 @@ impl VoltageSources {
                             *value_scale,
                             *time_offset,
                             *value_offset,
-                            *wav_channel,
+                            (*wav_channel, *data_rule),
                         );
                         let message = format!("failed to load PWL file '{path}': {err}");
                         Self::log_pwl_error_once(
