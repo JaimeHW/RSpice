@@ -142,6 +142,7 @@ fn requested_devices(netlist: &Netlist) -> Vec<String> {
 /// which reports it as unavailable.
 pub(super) fn requested_lead_power(
     netlist: &Netlist,
+    circuit: Option<&crate::circuit::CircuitData>,
 ) -> Result<Vec<LeadPowerRequest>, SimulationError> {
     let mut devices = requested_devices(netlist);
     let saved = netlist.saves.requests_power();
@@ -162,6 +163,7 @@ pub(super) fn requested_lead_power(
             }
         }
     }
+    let policy = netlist.ground_policy();
     let mut requests = Vec::new();
     for device in devices {
         let key = canonical_symbol(&device);
@@ -171,7 +173,21 @@ pub(super) fn requested_lead_power(
         else {
             continue;
         };
-        let node = |index: usize| element.nodes.get(index).cloned();
+        // Only node 0 means ground after binding. A bare GND may be
+        // live, while a source return with any name can be the reference
+        // the builder selected for an otherwise floating circuit.
+        let node = |index: usize| {
+            let name = element.nodes.get(index)?;
+            Some(
+                if policy.is_ground(name)
+                    || circuit.is_some_and(|c| c.get_node_by_name(name) == Some(0))
+                {
+                    "0".to_owned()
+                } else {
+                    name.clone()
+                },
+            )
+        };
         let leads = match &element.kind {
             ElementKind::Bjt { .. } => match (node(0), node(1), node(2)) {
                 (Some(collector), Some(base), Some(emitter)) => Leads::Bjt {
@@ -306,7 +322,7 @@ impl RowSlots<'_> {
     /// and `None` when the row does not hold it.
     fn voltage(&self, node: &str) -> Option<Option<usize>> {
         let key = canonical_symbol(node);
-        if matches!(key.as_str(), "0" | "GND" | "GND!") {
+        if key == "0" {
             return Some(None);
         }
         let index = self
@@ -444,7 +460,7 @@ fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Ve
     // and each difference is consumed exactly where it contributes power.
     let voltage = |node: &str| -> Option<Option<&[Value]>> {
         let key = canonical_symbol(node);
-        if matches!(key.as_str(), "0" | "GND" | "GND!") {
+        if key == "0" {
             return Some(None);
         }
         let index = result

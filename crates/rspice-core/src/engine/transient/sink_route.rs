@@ -365,7 +365,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let engine = self.resolved_for_netlist(netlist);
         // A `.FFT` card may transform a lead power.
-        let requests = lead_power::requested_lead_power(netlist)?;
+        let requests = lead_power::requested_lead_power(netlist, None)?;
         lead_power::record_lead_power(&requests, result);
         result.fft_results =
             fft::evaluate_with_history(&engine, netlist, result, tstop, prefix, abort)?;
@@ -378,7 +378,7 @@ impl Engine {
     /// every signal the result has.
     pub fn transient_rows_are_whole(&self, netlist: &Netlist, result: &TransientResult) -> bool {
         netlist.fft_analyses.is_empty()
-            && lead_power::requested_lead_power(netlist).is_ok_and(|requests| {
+            && lead_power::requested_lead_power(netlist, None).is_ok_and(|requests| {
                 requests.iter().all(|request| {
                     result
                         .try_device_op_waveform_named(request.device(), "P")
@@ -396,7 +396,7 @@ pub struct TransientLeadPower(Vec<lead_power::LeadPowerRequest>);
 impl TransientLeadPower {
     /// `netlist`'s requests, resolved against its flattened elements.
     pub fn requested(netlist: &Netlist) -> Result<Self, SimulationError> {
-        lead_power::requested_lead_power(netlist).map(Self)
+        lead_power::requested_lead_power(netlist, None).map(Self)
     }
 
     /// Whether the deck asks for no lead power.

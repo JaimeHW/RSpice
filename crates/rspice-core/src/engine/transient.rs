@@ -5435,7 +5435,7 @@ impl Engine {
         // An instance parameter cannot move during the run, so it is read
         // once from the circuit as built rather than recorded at every step.
         let instance_parameters = circuit.requested_static_instance_parameters(netlist);
-        let lead_power = lead_power::requested_lead_power(netlist)?;
+        let lead_power = lead_power::requested_lead_power(netlist, Some(&circuit))?;
         // A run writing to a result sink writes its instance parameters as
         // constant columns of its rows; its `.FFT` spectra and lead power read
         // the whole waveforms, which its caller completes once it has read

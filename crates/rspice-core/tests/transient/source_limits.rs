@@ -610,6 +610,45 @@ fn measured_power_uses_outgoing_voltage_and_current_without_extra_probe_requests
 }
 
 #[test]
+fn lead_power_uses_the_solved_reference_and_the_decks_ground_aliases() {
+    use rspice_core::config::ExpressionDialect;
+    use rspice_core::netlist::NetlistParseOptions;
+    for (xyce, positive, negative) in [
+        (false, "GND!", "0"),
+        (true, "gnd", "0"),
+        (true, "GND!", "0"),
+        (false, "live", "gnd"),
+        (true, "live", "return"),
+    ] {
+        let mut options = NetlistParseOptions::default();
+        if xyce {
+            options.expression_dialect = ExpressionDialect::Xyce;
+        }
+        let netlist = Netlist::parse_with_options(
+            &format!(
+                "Power reference\nV1 {positive} {negative} PWL(0 0 1n 0 1n 2 2n 2 2n 0)\n\
+                 R1 {positive} {negative} 1k\n.tran 100p 10n 0 100p\n\
+                 .meas tran absorbed INTEG P(R1)\n.meas tran delivered INTEG W(V1)\n.end"
+            ),
+            options,
+        )
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&netlist, STOP, MAX_STEP)
+            .unwrap();
+        let values = rspice_core::analysis::evaluate_tran_measurements(&netlist, &result);
+        assert_eq!(values.len(), 2);
+        for (item, expected) in values.iter().zip([4e-12, -4e-12]) {
+            assert!(
+                item.value
+                    .is_some_and(|value| (value / expected - 1.).abs() < 1e-7),
+                "{positive} {negative} {item:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn saved_power_and_a_same_named_node_keep_distinct_outgoing_values() {
     for (extra, node) in [("", 1e-15), ("V2 R1.p 0 5", 5.0 * STOP)] {
         let deck = Netlist::parse(&format!(
