@@ -753,7 +753,7 @@ impl BrowserExecutor {
         let runtime = self.live_session.as_ref()?;
         runtime
             .hosting
-            .then_some((runtime.session_id, self.access.as_ref()?.token.clone()))
+            .then_some((runtime.session_id, self.access.clone()?))
     }
 
     fn publish_live_state_from(&mut self, session: &LiveSession) {
