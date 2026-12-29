@@ -15,9 +15,7 @@ use std::sync::Arc;
 use egui::{Color32, Context, Galley, Painter, Pos2, Rect, Stroke, vec2};
 
 use rspice_design::schematic::{
-    label_layout::{
-        self, LayoutRect, NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD,
-    },
+    label_layout::{self, LayoutRect, NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD},
     net_label::{NetLabel, NetLabelDrawing, NetLabelKind, SupplyDirection},
 };
 use rspice_design_model::Point;
