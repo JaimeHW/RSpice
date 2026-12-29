@@ -2482,25 +2482,32 @@ impl Engine {
         if !holds_initial_conditions {
             self.settle_and_check_dc_solution(circuit, matrix, &mut solution, abort)?;
         }
-        self.settle_simprobes(circuit, matrix, &mut solution, |circuit, matrix, from| {
-            // The nodes a startup holds stay held; any other solve goes on
-            // from the solution it has.
-            let next = if holds_initial_conditions {
-                startup
-            } else {
-                DcOpStartup::PreviousSolution(from)
-            };
-            let mut solution = match self.solve_dc_startup(netlist, circuit, matrix, next, abort) {
-                Err(_) if !holds_initial_conditions && !abort.is_aborted() => {
-                    self.solve_dc_startup(netlist, circuit, matrix, startup, abort)?
+        self.settle_simprobes(
+            circuit,
+            matrix,
+            &mut solution,
+            Self::try_observe_dc_operating_point,
+            |circuit, matrix, from| {
+                // The nodes a startup holds stay held; any other solve goes on
+                // from the solution it has.
+                let next = if holds_initial_conditions {
+                    startup
+                } else {
+                    DcOpStartup::PreviousSolution(from)
+                };
+                let mut solution =
+                    match self.solve_dc_startup(netlist, circuit, matrix, next, abort) {
+                        Err(_) if !holds_initial_conditions && !abort.is_aborted() => {
+                            self.solve_dc_startup(netlist, circuit, matrix, startup, abort)?
+                        }
+                        solved => solved?,
+                    };
+                if !holds_initial_conditions {
+                    self.settle_and_check_dc_solution(circuit, matrix, &mut solution, abort)?;
                 }
-                solved => solved?,
-            };
-            if !holds_initial_conditions {
-                self.settle_and_check_dc_solution(circuit, matrix, &mut solution, abort)?;
-            }
-            Ok(solution)
-        })?;
+                Ok(solution)
+            },
+        )?;
         Ok(solution)
     }
 

@@ -625,9 +625,72 @@ impl Engine {
         {
             circuit.winding_bias_ties = Self::winding_bias_ties(circuit, &constraints);
         }
-        let result = self.solve_transient_bias(netlist, circuit, matrix, constraints, abort);
+        let result =
+            self.solve_transient_bias_at_rest(netlist, circuit, matrix, constraints, abort);
         circuit.winding_bias_ties.clear();
         result
+    }
+
+    /// [`Self::solve_transient_bias`], solved again until each `$simprobe`
+    /// returns what it reads at the bias itself.
+    fn solve_transient_bias_at_rest(
+        &self,
+        netlist: &Netlist,
+        circuit: &mut crate::circuit::CircuitData,
+        matrix: &mut crate::solver::StaticMatrix,
+        constraints: Vec<StartupVoltageConstraint>,
+        abort: &dyn AbortSignal,
+    ) -> Result<
+        (
+            Vec<Value>,
+            InitialSolutionMode,
+            Option<AcceptedTransientOperatingPointContract>,
+        ),
+        SimulationError,
+    > {
+        if !circuit.has_simprobes() {
+            return self.solve_transient_bias(netlist, circuit, matrix, constraints, abort);
+        }
+        let (mut solution, mut mode, mut contract) =
+            self.solve_transient_bias(netlist, circuit, matrix, constraints.clone(), abort)?;
+        self.settle_simprobes(
+            circuit,
+            matrix,
+            &mut solution,
+            Self::try_observe_transient_operating_point,
+            |circuit, matrix, from| {
+                match self.solve_transient_op_from_solution(
+                    circuit,
+                    matrix,
+                    from,
+                    &constraints,
+                    abort,
+                ) {
+                    Ok(solved) => {
+                        if solved.accepted_contract.is_some() {
+                            mode = InitialSolutionMode::TransientOperatingPoint;
+                        }
+                        contract = solved.accepted_contract;
+                        Ok(solved.values)
+                    }
+                    Err(SimulationError::Aborted) => Err(SimulationError::Aborted),
+                    // The way that found the first bias finds this one too.
+                    Err(_) => {
+                        let solved = self.solve_transient_bias(
+                            netlist,
+                            circuit,
+                            matrix,
+                            constraints.clone(),
+                            abort,
+                        )?;
+                        let values;
+                        (values, mode, contract) = solved;
+                        Ok(values)
+                    }
+                }
+            },
+        )?;
+        Ok((solution, mode, contract))
     }
 
     /// The nodes and branches a transient of `circuit` starts from.

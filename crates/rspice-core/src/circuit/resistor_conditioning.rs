@@ -353,6 +353,16 @@ impl CircuitData {
                 Some(r.branch_indices[i]),
             )?;
         }
+        for (index, name) in self.resistors.names.iter().enumerate() {
+            let stamp = &self.resistors.stamps[index];
+            seed(
+                name,
+                stamp.pp.row,
+                stamp.nn.row,
+                self.resistors.output_conductance(index),
+                None,
+            )?;
+        }
         // Only static, offset-free laws can be evaluated without advancing
         // an expression or solving a control loop.
         let g = &self.vccs;

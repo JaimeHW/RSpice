@@ -17,15 +17,23 @@ use crate::solver::StaticMatrix;
 /// distance left would be without end.
 const SLOWEST_APPROACH: Value = 0.999;
 
+/// Evaluates the devices at a solution, so what they report is theirs there.
+type Observe =
+    fn(&Engine, &mut CircuitData, &mut StaticMatrix, &[Value]) -> Result<(), SimulationError>;
+
 impl Engine {
     /// Solve the operating point `solution` again until what each `$simprobe`
     /// returned during the solve is what it reads at the point. `solve` gives
     /// the point from an earlier solution.
+    ///
+    /// A loop that comes no closer is given up: the values have to come twice
+    /// as close within as many rounds as one solve may take iterations.
     pub(in crate::engine) fn settle_simprobes(
         &self,
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
         solution: &mut Vec<Value>,
+        observe: Observe,
         mut solve: impl FnMut(
             &mut CircuitData,
             &mut StaticMatrix,
@@ -37,9 +45,9 @@ impl Engine {
         }
         let mut held = circuit.held_simprobes();
         let mut last_change = vec![Value::INFINITY; held.len()];
-        let mut restless = 0;
-        for _ in 0..self.config.max_iterations.max(2) {
-            self.try_observe_dc_operating_point(circuit, matrix, solution)?;
+        let (mut nearest, mut idle) = (Value::INFINITY, 0);
+        loop {
+            observe(self, circuit, matrix, solution)?;
             let read = circuit
                 .simprobes_at_operating_point(solution)
                 .map_err(SimulationError::Circuit)?;
@@ -63,20 +71,35 @@ impl Engine {
                     furthest = Some((index, excess));
                 }
             }
-            let Some((index, _)) = furthest else {
+            let Some((index, excess)) = furthest else {
                 return Ok(());
             };
-            restless = index;
+            let restless = || {
+                SimulationError::Circuit(format!(
+                    "{} does not come to rest at an operating point: the value it reads feeds \
+                     back on itself, and it still went from {:.6e} to {:.6e}",
+                    circuit.simprobes()[index].call,
+                    held[index],
+                    read[index],
+                ))
+            };
+            if excess <= 0.5 * nearest {
+                (nearest, idle) = (excess, 0);
+            } else {
+                idle += 1;
+            }
+            if idle > self.config.max_iterations {
+                return Err(restless());
+            }
+            let runaway = (excess > nearest).then(restless);
             circuit.set_simprobes(&read);
             held = read;
-            *solution = solve(circuit, matrix, solution)?;
+            *solution = match solve(circuit, matrix, solution) {
+                Err(SimulationError::Aborted) => return Err(SimulationError::Aborted),
+                // A value on its way out of all bounds takes the solve along.
+                Err(error) => return Err(runaway.unwrap_or(error)),
+                Ok(solution) => solution,
+            };
         }
-        Err(SimulationError::Circuit(format!(
-            "{} does not come to rest at an operating point: the value it reads feeds back on \
-             itself, and it was still changing by {:.3e} at {:.6e}",
-            circuit.simprobes()[restless].call,
-            last_change[restless],
-            held[restless],
-        )))
     }
 }

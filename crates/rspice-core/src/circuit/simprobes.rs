@@ -10,6 +10,7 @@
 use super::*;
 
 /// Where a probed quantity is found in the built circuit.
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) enum SimprobeSource {
     /// Variable `variable` of entry `read` of [`Simprobes::reads`].
@@ -34,6 +35,7 @@ pub(crate) enum SimprobeSource {
 }
 
 /// The Verilog-A instance that makes a call.
+#[cfg_attr(not(feature = "veriloga"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SimprobeCaller {
     /// By its place among the runtime Verilog-A devices.

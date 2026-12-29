@@ -72,10 +72,12 @@ enum Target {
         device: String,
         nodes: [String; 2],
     },
-    /// A quantity only the built device can say it has.
+    /// A quantity only the built device can say it has. `lead` says whether
+    /// its current and power could be asked for.
     Device {
         device: String,
         quantity: String,
+        lead: bool,
     },
 }
 
@@ -86,8 +88,9 @@ struct PlannedProbe {
     /// The place of the call in its module, and whether it gives a default.
     site: usize,
     has_default: bool,
-    /// The call as a message names it.
+    /// The call and the instance it asks for, as a message names them.
     call: String,
+    instance: String,
     /// What was found, or why nothing was.
     target: Result<Target, String>,
 }
@@ -250,6 +253,7 @@ pub(super) fn plan(
                                     ProbedQuantity::Reported(quantity) => Target::Device {
                                         device: instance,
                                         quantity,
+                                        lead: false,
                                     },
                                     ProbedQuantity::Branch(name) => Target::Branch {
                                         unknown: format!("{instance}:{name}"),
@@ -283,6 +287,7 @@ pub(super) fn plan(
                         probe.instance,
                         probe.quantity
                     ),
+                    instance: probe.instance.clone(),
                     target,
                 });
                 number += 1;
@@ -412,14 +417,15 @@ fn device_target(
     let device = elements[index].name.clone();
     let quantity = quantity.trim();
     let power = quantity.eq_ignore_ascii_case("p");
-    let lead = (power || quantity.eq_ignore_ascii_case("i"))
-        .then(|| lead(&elements[index].kind))
-        .flatten()
-        .filter(|_| elements[index].nodes.len() >= 2);
-    let Some(lead) = lead else {
+    let lead = lead(&elements[index].kind).filter(|_| elements[index].nodes.len() >= 2);
+    let Some(lead) = lead
+        .as_ref()
+        .filter(|_| power || quantity.eq_ignore_ascii_case("i"))
+    else {
         return Target::Device {
             device,
             quantity: quantity.to_owned(),
+            lead: lead.is_some(),
         };
     };
     let pins = terminal_probes::PassivePins::new(elements);
@@ -486,8 +492,14 @@ pub(super) fn resolve(
     for probe in probes {
         let call = (probe.caller.clone(), probe.site);
         let source = match probe.target {
-            Ok(target) => source(circuit, netlist, target, &reads, &mut quantities)
-                .map_err(|error| error.for_call(&probe.call))?,
+            Ok(target) => source(
+                circuit,
+                netlist,
+                (target, &probe.instance),
+                &reads,
+                &mut quantities,
+            )
+            .map_err(|error| error.for_call(&probe.call))?,
             Err(reason) => Err(reason),
         };
         match source {
@@ -537,7 +549,7 @@ impl Unreadable {
 fn source(
     circuit: &CircuitData,
     netlist: &Netlist,
-    target: Target,
+    (target, written): (Target, &str),
     reads: &[VerilogAVariableReads],
     quantities: &mut HashMap<String, Option<(String, Vec<String>)>>,
 ) -> Result<Result<SimprobeSource, String>, Unreadable> {
@@ -584,7 +596,11 @@ fn source(
             positive: node(&positive),
             negative: node(&negative),
         },
-        Target::Device { device, quantity } => {
+        Target::Device {
+            device,
+            quantity,
+            lead,
+        } => {
             let reported = quantities
                 .entry(device.clone())
                 .or_insert_with(|| circuit.reported_quantities(&device));
@@ -605,15 +621,18 @@ fn source(
             {
                 SimprobeSource::Constant(value)
             } else {
-                return Ok(Err(match reported {
-                    Some((_, names)) if !names.is_empty() => {
-                        format!(
-                            "'{device}' has no '{quantity}'. It reports {}",
-                            either(names)
-                        )
-                    }
-                    _ => format!("'{device}' has no '{quantity}'"),
-                }));
+                let mut names = reported
+                    .as_ref()
+                    .map_or_else(Vec::new, |(_, names)| names.clone());
+                if lead {
+                    names.extend(["i".to_owned(), "p".to_owned()]);
+                }
+                let has = if names.is_empty() {
+                    "Only its instance parameters can be read".to_owned()
+                } else {
+                    format!("It has {} and its instance parameters", names.join(", "))
+                };
+                return Ok(Err(format!("'{written}' has no '{quantity}'. {has}")));
             }
         }
     }))

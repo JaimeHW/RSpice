@@ -3035,6 +3035,7 @@ impl Engine {
                     &mut circuit,
                     &mut matrix,
                     &mut solution,
+                    Engine::try_observe_dc_operating_point,
                     |circuit, matrix, from| {
                         let solution = engine.solve_nonlinear_with_guess_and_abort(
                             circuit,

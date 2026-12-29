@@ -3620,6 +3620,36 @@ impl Engine {
         Ok(solution)
     }
 
+    /// The operating point a transient starts from, solved again from `guess`,
+    /// a solution for slightly different device values.
+    pub(in crate::engine) fn solve_transient_op_from_solution(
+        &self,
+        circuit: &mut CircuitData,
+        matrix: &mut StaticMatrix,
+        guess: &[Value],
+        node_constraints: &[StartupVoltageConstraint],
+        abort: &dyn AbortSignal,
+    ) -> Result<TransientOperatingPointSolution, SimulationError> {
+        let solution =
+            self.solve_without_the_nodal_floor_first(circuit, matrix, abort, |circuit, matrix| {
+                self.solve_nonlinear_transient_op_from_start(
+                    circuit,
+                    matrix,
+                    TransientOpStart {
+                        time: 0.0,
+                        guess: guess.to_vec(),
+                        current_seeded_inductors: false,
+                        projection: NoGainProjection::Projected,
+                    },
+                    &StartupVoltageHints::default(),
+                    node_constraints,
+                    abort,
+                )
+            })?;
+        self.check_settled_compact_model_private_nodes(circuit, &solution.values)?;
+        Ok(solution)
+    }
+
     fn solve_nonlinear_transient_op_with_node_hints_unchecked(
         &self,
         circuit: &mut CircuitData,
