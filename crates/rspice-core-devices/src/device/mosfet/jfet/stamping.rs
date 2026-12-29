@@ -86,7 +86,9 @@ impl Jfet {
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
         let vgs = vg - vs;
         let vgd = vg - vd;
-        let vds = vgs - vgd;
+        let vds = self
+            .level1_direct_vds(vd, vs, vgs, vgd)
+            .unwrap_or(vgs - vgd);
 
         if self.vgs.is_finite() && self.vds.is_finite() {
             self.vgs_prev = self.vgs;
@@ -441,11 +443,15 @@ impl NonlinearDevice for Jfet {
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
         let vgs_raw = vg - vs;
         let vgd_raw = vg - vd;
+        let direct_vds = self.level1_direct_vds(vd, vs, vgs_raw, vgd_raw);
+        // A distinct drain bias can have the same rounded Vgs and Vgd.
+        let drain_moved = direct_vds.is_some_and(|v| v != self.vds);
         let open = self.update_open.replace(false);
         if !matches!(
             self.params.channel_model,
             JfetChannelModel::XyceModifiedShockley
-        ) && self.matches_last_raw_branch_input(vgs_raw, vgd_raw)
+        ) && !drain_moved
+            && self.matches_last_raw_branch_input(vgs_raw, vgd_raw)
         {
             if self.vgs.is_finite() && self.vds.is_finite() {
                 self.vgs_prev = self.vgs;
@@ -580,7 +586,11 @@ impl NonlinearDevice for Jfet {
             != JfetChannelModel::XyceModifiedShockley
             && self.params.channel_model != JfetChannelModel::XyceSydney
             && (self.params.channel_model != JfetChannelModel::Hfet1 || self.params.hfet_level < 5);
-        if can_use_static_bypass && self.eval_valid && vgs_prev.is_finite() && vgd_prev.is_finite()
+        if can_use_static_bypass
+            && (!drain_moved || limiter_applied)
+            && self.eval_valid
+            && vgs_prev.is_finite()
+            && vgd_prev.is_finite()
         {
             const RELTOL: Value = 1e-3;
             const VOLT_TOL: Value = 1e-6;
@@ -614,7 +624,11 @@ impl NonlinearDevice for Jfet {
             }
         }
 
-        let vds = vgs - vgd;
+        let vds = if limiter_applied {
+            vgs - vgd
+        } else {
+            direct_vds.unwrap_or(vgs - vgd)
+        };
         self.vgs = vgs;
         self.vds = vds;
         self.limiter_applied = limiter_applied;
@@ -873,6 +887,18 @@ mod tests {
                 "{label} PJF startup vgs={} expected {expected_vgs}",
                 jfet.vgs
             );
+        }
+    }
+
+    #[test]
+    fn changing_only_a_sub_ulp_drain_bias_refreshes_level1_terms() {
+        let mut device = Jfet::njf("J1", 1, 2, 0);
+        device.update_static_linearization(&[0., -0.25]);
+        for drain in [1e-18, -1e-18, 0.] {
+            device.update(&[drain, -0.25]);
+            assert_eq!(device.vds, drain);
+            let (_, gm, _) = device.calculate(-0.25, drain, device.analysis_temperature());
+            assert_eq!(device.eval_gm, gm);
         }
     }
 

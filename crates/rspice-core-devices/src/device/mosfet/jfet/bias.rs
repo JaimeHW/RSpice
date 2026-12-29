@@ -1250,6 +1250,23 @@ impl Jfet {
 
     /// Resolve branch voltages used for nonlinear stamping.
     ///
+    /// A near-zero channel voltage can disappear from both gate biases.
+    /// Only use this direct difference when both junctions are unlimited.
+    #[inline]
+    pub(super) fn level1_direct_vds(
+        &self,
+        vd: Value,
+        vs: Value,
+        vgs: Value,
+        vgd: Value,
+    ) -> Option<Value> {
+        (matches!(
+            self.params.channel_model,
+            JfetChannelModel::ShichmanHodges | JfetChannelModel::XyceSydney
+        ) && (vgs - vgd).abs() < 1e-7 * vgs.abs().max(vgd.abs()))
+        .then_some(vd - vs)
+    }
+
     /// Prefer the device state updated in `update()` (which may include
     /// HFET-specific limiting), and fall back to raw terminal differences if
     /// no state is available yet.
@@ -1268,7 +1285,9 @@ impl Jfet {
 
         let vgs = vg - vs;
         let vgd = vg - vd;
-        let vds = vgs - vgd;
+        let vds = self
+            .level1_direct_vds(vd, vs, vgs, vgd)
+            .unwrap_or(vgs - vgd);
         (vgs, vds, vgd)
     }
 

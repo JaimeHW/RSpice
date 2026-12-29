@@ -725,7 +725,9 @@ impl Jfet {
         let vs = Self::node_voltage(voltages, self.source);
         let vgs = vg - vs;
         let vgd = vg - vd;
-        let vds = vgs - vgd;
+        let vds = self
+            .level1_direct_vds(vd, vs, vgs, vgd)
+            .unwrap_or(vgs - vgd);
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
         let [gm, gds, ggs, ggd, gmg, gmd] = self.ac_real_terms_at_frequency_with_terminals(
             vgs,

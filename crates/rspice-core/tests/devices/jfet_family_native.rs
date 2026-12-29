@@ -495,6 +495,43 @@ fn hfet_inverse_bias_is_local_to_one_instance() {
 }
 
 #[test]
+fn jfet_level1_gate_slope_preserves_small_signed_drain_voltages() {
+    let engine = engine();
+    for (kind, p) in [("NJF", 1.), ("PJF", -1.)] {
+        for vds in [1e-18, -1e-18] {
+            let deck = Netlist::parse(&format!(
+                "Small channel bias\nVD d 0 {vds}\nVG g 0 {} AC 1\nJ1 d g 0 jm\n\
+                 .model jm {kind}(LEVEL=1 BETA=1m VTO=-2 IS=0)\n.options GMIN=0\n.end\n",
+                -0.25 * p,
+            ))
+            .unwrap();
+            let (_, report) = engine.run_dc_op_with_report(&deck).unwrap();
+            let params = &report
+                .entries
+                .iter()
+                .find(|e| e.name == "J1")
+                .unwrap()
+                .params;
+            let get = |label: &str| params.iter().find(|(k, _)| *k == label).unwrap().1;
+            assert_eq!(get("vds"), vds);
+            let ac = engine.run_ac(&deck, &[1.]).unwrap();
+            let vd = ac[0]
+                .branch_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("VD"))
+                .unwrap();
+            let gm = 2e-3 * p * vds;
+            for slope in [get("gm"), -ac[0].currents[vd].re] {
+                assert!(
+                    (slope / gm - 1.).abs() < 1e-9,
+                    "{kind} {vds} V: {slope} vs {gm}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn jfet_terminal_reports_include_gate_leakage_at_operating_point() {
     use rspice_core::engine::SpiceDialect;
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
