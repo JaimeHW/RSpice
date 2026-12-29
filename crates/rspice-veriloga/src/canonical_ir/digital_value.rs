@@ -1635,6 +1635,7 @@ pub fn real_compare(op: RealCompareOp, left: f64, right: f64) -> FourStateValue 
 
 mod bit_queries;
 mod enum_steps;
+pub(super) mod shortreal;
 pub use bit_queries::BitQuery;
 pub use enum_steps::EnumTable;
 
@@ -1643,6 +1644,12 @@ pub use enum_steps::EnumTable;
 /// `$test$plusargs`, file I/O — are host calls instead.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DigitalPureFunction {
+    /// IEEE 1800-2017 20.5. Numeric argument to a binary32 bit pattern.
+    ShortRealToBits { integer_signed: Option<bool> },
+    /// Arithmetic in a shortreal context, rounded after each operation.
+    ShortRealArithmetic(RealArithmeticOp),
+    /// Interpret a 32-bit pattern and promote it to real storage.
+    BitsToShortReal,
     /// A real-valued function of IEEE 1364-2005 section 17.11.2.
     Math(DigitalMathFunction),
     /// `$clog2`, section 17.11.1.

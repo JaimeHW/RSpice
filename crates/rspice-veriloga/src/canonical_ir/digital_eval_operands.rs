@@ -1045,6 +1045,41 @@ pub(crate) fn pure<O: DigitalOperands + ?Sized>(
     args: &[ValueId],
 ) -> Result<DigitalScalar, DigitalEvalError> {
     match function {
+        digital_value::DigitalPureFunction::ShortRealArithmetic(op) => {
+            let [left, right] = args else {
+                return Err(DigitalEvalError::InvalidSystemCall(id));
+            };
+            Ok(DigitalScalar::Real(digital_value::shortreal::arithmetic(
+                *op,
+                ops.real(*left)?,
+                ops.real(*right)?,
+            )))
+        }
+        digital_value::DigitalPureFunction::ShortRealToBits { integer_signed } => {
+            let [argument] = args else {
+                return Err(DigitalEvalError::InvalidSystemCall(id));
+            };
+            let bits = match integer_signed {
+                Some(signed) => digital_value::shortreal::from_integer(
+                    ops.four_state(*argument)?.as_ref(),
+                    *signed,
+                ),
+                None => digital_value::shortreal::encode(ops.real(*argument)?),
+            };
+            Ok(DigitalScalar::FourState(FourStateValue::from_u64(
+                32,
+                u64::from(bits),
+            )))
+        }
+        digital_value::DigitalPureFunction::BitsToShortReal => {
+            let [argument] = args else {
+                return Err(DigitalEvalError::InvalidSystemCall(id));
+            };
+            let pattern = ops.four_state(*argument)?;
+            // The input formal is a 32-bit two-state vector.
+            let bits = pattern.aval()[0] & !pattern.bval()[0];
+            Ok(DigitalScalar::Real(digital_value::shortreal::decode(bits)))
+        }
         digital_value::DigitalPureFunction::EnumStep { table, previous } => {
             let [current, steps] = args else {
                 return Err(DigitalEvalError::InvalidSystemCall(id));

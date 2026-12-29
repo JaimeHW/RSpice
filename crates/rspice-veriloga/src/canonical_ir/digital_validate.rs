@@ -1953,6 +1953,30 @@ impl CanonicalDigitalPlan {
                 args,
             } => {
                 let valid = match pure {
+                    DigitalPureFunction::ShortRealArithmetic(_) => {
+                        args.len() == 2
+                            && value.value_type == CfgValueType::Real
+                            && args
+                                .iter()
+                                .all(|arg| function.value(*arg).value_type == CfgValueType::Real)
+                    }
+                    DigitalPureFunction::ShortRealToBits { integer_signed } => {
+                        args.len() == 1
+                            && value.value_type == (CfgValueType::FourState { width: 32 })
+                            && match integer_signed {
+                                None => function.value(args[0]).value_type == CfgValueType::Real,
+                                Some(_) => matches!(
+                                    function.value(args[0]).value_type,
+                                    CfgValueType::FourState { width: 1.. }
+                                ),
+                            }
+                    }
+                    DigitalPureFunction::BitsToShortReal => {
+                        args.len() == 1
+                            && value.value_type == CfgValueType::Real
+                            && function.value(args[0]).value_type
+                                == (CfgValueType::FourState { width: 32 })
+                    }
                     DigitalPureFunction::EnumStep { table, .. } => {
                         matches!(args.as_slice(), [value_id, count]
                             if function.value(*value_id).value_type == value.value_type
