@@ -781,8 +781,17 @@ mode used for each group.
   `module lane #(type T=logic [1:0][7:0])(output T q='0);`, `q[1]` is
   the high byte. Passing `.T(bit [0:3][3:0])` makes `q[1]` the second
   nibble from the left. The same bounds apply to `$bits` and `$dimensions`
-  in each instance. Use flat element types for routine signatures, value
-  parameters and user-defined nettypes.
+  in each instance. Use flat typedefs for value parameters, routine
+  signatures and user-defined nettypes.
+* A [packed parameter](tests/sv_expression_typing/packed_dimensions.rs)
+  can declare its axes directly. In
+  `localparam logic [0:1][3:0] P = '{2'h3, 6'h15};`, each element is
+  converted to four bits. `P[0]` is 3, `P[1]` is 5 and `P` is `8'h35`.
+  The concatenation `{2'h3, 6'h15}` keeps the two original widths and
+  gives `8'hd5`. In an instance override the child sets the row widths
+  and the parent supplies the values. Module-level packed vectors and
+  arrays accept positional patterns, replication and a single `default`
+  key. Numeric index keys are unsupported.
 * A [packed array field](tests/sv_expression_typing/records.rs) keeps its
   axes inside a packed struct or union. With
   `typedef struct packed {logic [1:0][7:0] data; logic valid;} packet_t;`,
