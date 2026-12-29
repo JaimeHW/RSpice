@@ -201,7 +201,7 @@ impl ProcessLowerer<'_> {
         let declaration = &self.locals[usize::from(local)];
         let mut value = match constants::static_initializer(
             name,
-            declaration.width,
+            declaration.assignment_size(),
             init,
             declaration.span,
             constants,

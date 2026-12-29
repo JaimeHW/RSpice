@@ -26,8 +26,8 @@ impl ProcessLowerer<'_> {
         let value = if self.lvalue_is_real(&target) {
             self.real_expression(block, &expression)
         } else {
-            let width = self.lvalue_width(&target);
-            self.assigned_value(block, &expression, width)
+            let size = self.lvalue_size(&target);
+            self.assigned_value(block, &expression, size)
         };
         self.write(block, &target, value, false);
         self.scopes.pop();

@@ -726,10 +726,10 @@ fn fixed_assignment(
     lowerer: &mut ProcessLowerer<'_>,
     block: BlockId,
     expression: &Expression,
-    width: u32,
+    size: AssignmentSize,
 ) -> ValueId {
-    let value = lowerer.assigned_value(block, expression, width);
-    lowerer.resize(block, value, width, false)
+    let value = lowerer.assigned_value(block, expression, size);
+    lowerer.resize(block, value, size.width, false)
 }
 
 mod enums;
@@ -822,7 +822,15 @@ fn resolve_one(
         .or_else(|| integer.then_some(32));
     let (value, inferred_signed, short) = if let Some(width) = width {
         (
-            fixed_assignment(&mut lowerer, entry, expression, width),
+            fixed_assignment(
+                &mut lowerer,
+                entry,
+                expression,
+                AssignmentSize {
+                    width,
+                    packed: !declaration.scalar_integral(),
+                },
+            ),
             false,
             false,
         )
@@ -989,7 +997,10 @@ pub(super) fn initializer(
     };
     static_initializer(
         &signal.name,
-        signal.width,
+        AssignmentSize {
+            width: signal.width,
+            packed: signal.range.is_some(),
+        },
         expression,
         signal.span,
         constants,
@@ -1140,7 +1151,7 @@ fn bind_expression_locals(
 
 pub(super) fn static_initializer(
     name: &str,
-    width: u32,
+    size: AssignmentSize,
     expression: &Expression,
     span: Span,
     constants: &ResolvedConstants,
@@ -1148,6 +1159,7 @@ pub(super) fn static_initializer(
     scope: Option<&ProcessLowerer<'_>>,
 ) -> Result<super::super::digital::DigitalInitialValue, Vec<DigitalLoweringDiagnostic>> {
     use super::super::digital::DigitalInitialValue;
+    let width = size.width;
     let real = width == 0;
     let refuse = |detail: String| {
         vec![DigitalLoweringDiagnostic::refusal(
@@ -1196,7 +1208,7 @@ pub(super) fn static_initializer(
     let value = if real {
         lowerer.real_expression(entry, expression)
     } else {
-        fixed_assignment(&mut lowerer, entry, expression, width)
+        fixed_assignment(&mut lowerer, entry, expression, size)
     };
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
     if !lowerer.diagnostics.is_empty() {

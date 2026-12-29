@@ -224,8 +224,8 @@ impl ProcessLowerer<'_> {
             let value = if self.lvalue_is_real(&target) {
                 self.real_expression(block, &element)
             } else {
-                let width = self.lvalue_width(&target);
-                self.assigned_value(block, &element, width)
+                let size = self.lvalue_size(&target);
+                self.assigned_value(block, &element, size)
             };
             targets.push(target);
             values.push(value);
@@ -516,7 +516,7 @@ impl ProcessLowerer<'_> {
                 let signal = &self.signals[usize::from(array.base) + slot];
                 match constants::static_initializer(
                     &signal.name,
-                    source.width,
+                    source.assignment_size(),
                     element,
                     element.span(),
                     constants,
@@ -541,7 +541,7 @@ impl ProcessLowerer<'_> {
             return;
         }
         let real = self.local_is_real(local);
-        let width = self.local_width(local);
+        let size = self.local_size(local);
         // Evaluate the complete pattern before publishing it. Bounds preserve
         // authored order even though the element store uses increasing indices.
         let values: Vec<_> = elements
@@ -550,8 +550,8 @@ impl ProcessLowerer<'_> {
                 if real {
                     self.real_expression(block, value)
                 } else {
-                    let value = self.assigned_value(block, value, width);
-                    self.resize(block, value, width, false)
+                    let value = self.assigned_value(block, value, size);
+                    self.resize(block, value, size.width, false)
                 }
             })
             .collect();

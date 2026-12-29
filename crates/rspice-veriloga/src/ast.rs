@@ -1337,6 +1337,20 @@ pub struct ParameterDecl {
     pub span: Span,
 }
 
+impl ParameterDecl {
+    /// `logic` and `bit` use a synthetic zero range at the keyword span.
+    /// A declared `[0:0]` has its own span and one packed axis.
+    pub(crate) fn scalar_integral(&self) -> bool {
+        matches!(
+            self.sv_integral,
+            Some(SvIntegralType::Logic | SvIntegralType::Bit)
+        ) && self
+            .packed_range
+            .as_ref()
+            .is_some_and(|range| range.span == range.msb.span())
+    }
+}
+
 /// Parameter alias declaration: `aliasparam alias = target;`
 ///
 /// The alias is an alternate instance-facing name for an existing

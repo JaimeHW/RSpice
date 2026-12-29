@@ -2725,14 +2725,17 @@ fn lower_continuous_assign(
         }
     });
     let (value, enable) = if let Some((_, enable, data)) = gated {
-        let context = lowerer.lvalue_width(&assignment.assignment.target);
+        let context = lowerer.lvalue_size(&assignment.assignment.target);
         let value = lowerer.assigned_value(entry, data, context);
-        (value, Some(lowerer.assigned_value(entry, enable, 1)))
+        (
+            value,
+            Some(lowerer.assigned_value(entry, enable, AssignmentSize::SCALAR)),
+        )
     } else if lowerer.lvalue_is_real(&assignment.assignment.target) {
         let value = lowerer.real_expression(entry, &assignment.assignment.value);
         (value, None)
     } else {
-        let context = lowerer.lvalue_width(&assignment.assignment.target);
+        let context = lowerer.lvalue_size(&assignment.assignment.target);
         let value = lowerer.assigned_value(entry, &assignment.assignment.value, context);
         (value, None)
     };
@@ -3432,6 +3435,37 @@ struct ProcessLocal {
 
 /// The width and signedness an enclosing expression imposes on an operand.
 ///
+/// Assignment patterns distinguish a scalar from a one-bit packed array.
+/// Ordinary expressions need only the width.
+#[derive(Clone, Copy)]
+struct AssignmentSize {
+    width: u32,
+    packed: bool,
+}
+
+impl AssignmentSize {
+    const SCALAR: Self = Self {
+        width: 1,
+        packed: false,
+    };
+
+    fn vector(width: u32) -> Self {
+        Self {
+            width,
+            packed: true,
+        }
+    }
+}
+
+impl ProcessLocal {
+    fn assignment_size(&self) -> AssignmentSize {
+        AssignmentSize {
+            width: self.width,
+            packed: self.packed,
+        }
+    }
+}
+
 /// The two halves of IEEE 1364-2005's top-down pass, carried together because
 /// section 5.5 determines them together: "the size and the signedness of the
 /// expression are determined from the whole context before evaluation". Sizing
@@ -3704,10 +3738,17 @@ impl ProcessLowerer<'_> {
         ));
     }
 
-    fn width_of(&self, signal: DigitalSignalId) -> u32 {
+    fn signal_size(&self, signal: DigitalSignalId) -> AssignmentSize {
         self.signals
             .get(usize::from(signal))
-            .map_or(1, |signal| signal.width)
+            .map_or(AssignmentSize::SCALAR, |s| AssignmentSize {
+                width: s.width,
+                packed: s.bounds.is_some(),
+            })
+    }
+
+    fn width_of(&self, signal: DigitalSignalId) -> u32 {
+        self.signal_size(signal).width
     }
 
     /// Whether a signal was declared `signed`, IEEE 1364-2005 table 5-21.
@@ -3775,6 +3816,10 @@ impl ProcessLowerer<'_> {
     fn ssa_local(&self, name: &str) -> Option<DigitalLocalId> {
         self.lookup_local(name)
             .filter(|local| self.locals[usize::from(*local)].shared.is_none())
+    }
+
+    fn local_size(&self, id: DigitalLocalId) -> AssignmentSize {
+        self.locals[usize::from(id)].assignment_size()
     }
 
     fn local_width(&self, id: DigitalLocalId) -> u32 {
@@ -4485,7 +4530,7 @@ impl ProcessLowerer<'_> {
             let value = if self.local_is_real(local) {
                 self.real_expression(block, init)
             } else {
-                self.assigned_value(block, init, self.local_width(local))
+                self.assigned_value(block, init, self.local_size(local))
             };
             self.write_local(block, local, value);
         }
@@ -4931,7 +4976,7 @@ impl ProcessLowerer<'_> {
             let value = if self.lvalue_is_real(&assign.target) {
                 self.real_expression(block, &assign.value)
             } else {
-                let context = self.lvalue_width(&assign.target);
+                let context = self.lvalue_size(&assign.target);
                 self.assigned_value(block, &assign.value, context)
             };
             (vec![assign.target.clone()], vec![value])
@@ -5076,12 +5121,23 @@ impl ProcessLowerer<'_> {
     /// 5.2.1's rule for an unsigned expression and the wrong answer for a
     /// signed one. So only the signed half is emitted here; stating the
     /// unsigned half as well would put a node where the rule already applies.
-    fn assigned_value(&mut self, block: BlockId, value: &Expression, width: u32) -> ValueId {
+    fn assigned_value(
+        &mut self,
+        block: BlockId,
+        value: &Expression,
+        target: AssignmentSize,
+    ) -> ValueId {
+        let width = target.width;
         // Module vectors and aggregates have already been sized at binding.
         // Remaining assignment patterns need the local destination and
         // replication counts in the current lexical scope.
-        if crate::parser::assignment_pattern(value) {
-            let mut pattern = value.clone();
+        let mut pattern;
+        let value = if crate::parser::assignment_pattern(value) {
+            if width == 1 && !target.packed {
+                self.error("assignment pattern for a single bit", value.span());
+                return self.unknown(1);
+            }
+            pattern = value.clone();
             if let Err(error) =
                 crate::parser::PackedShape::size_vector_pattern(&mut pattern, width, |count| {
                     self.constant(count)
@@ -5090,8 +5146,10 @@ impl ProcessLowerer<'_> {
                 self.error(error.to_string(), error.span);
                 return self.unknown(width.max(1));
             }
-            return self.assigned_value(block, &pattern, width);
-        }
+            &pattern
+        } else {
+            value
+        };
         // Resolve each operand once, then propagate the destination context
         // through that same table for both constant and live assignments.
         use expressions::{Mode, lower_prepared};
@@ -5266,7 +5324,7 @@ impl ProcessLowerer<'_> {
                 } else {
                     let width = packed.map_or_else(
                         || self.width_of(array.base),
-                        |select| self.packed_select_width(select),
+                        |select| self.packed_select_size(select).width,
                     );
                     self.resize(block, value, width, false)
                 };
@@ -6040,41 +6098,45 @@ impl ProcessLowerer<'_> {
     }
 
     fn lvalue_width(&mut self, target: &DigitalLValue) -> u32 {
+        self.lvalue_size(target).width
+    }
+
+    fn lvalue_size(&mut self, target: &DigitalLValue) -> AssignmentSize {
+        let element = |name| {
+            self.frame_array(name)
+                .map(|id| self.local_size(id))
+                .or_else(|| {
+                    self.digital_array(name)
+                        .map(|array| self.signal_size(array.base))
+                })
+                .unwrap_or(AssignmentSize::SCALAR)
+        };
         match target {
             DigitalLValue::ArraySelect(access) => {
                 if self.selects_array_element(access) {
-                    self.frame_array(&access.name)
-                        .map(|id| self.local_width(id))
-                        .or_else(|| {
-                            self.digital_array(&access.name)
-                                .map(|array| self.width_of(array.base))
-                        })
-                        .unwrap_or(1)
+                    element(&access.name)
                 } else {
-                    self.packed_select_width(&access.select)
+                    self.packed_select_size(&access.select)
                 }
             }
             DigitalLValue::Identifier { name, .. } => match self.lookup_local(name) {
-                Some(local) => self.local_width(local),
+                Some(local) => self.local_size(local),
                 None => self
                     .index
                     .get(name.as_str())
-                    .map_or(1, |signal| self.width_of(*signal)),
+                    .map_or(AssignmentSize::SCALAR, |signal| self.signal_size(*signal)),
             },
-            DigitalLValue::BitSelect { name, .. } => self
-                .frame_array(name)
-                .map(|id| self.local_width(id))
-                .or_else(|| {
-                    self.digital_array(name)
-                        .map(|array| self.width_of(array.base))
-                })
-                .unwrap_or(1),
-            DigitalLValue::PartSelect { msb, lsb, .. } => self.part_select_width(msb, lsb),
-            DigitalLValue::IndexedPartSelect(select) => self.indexed_select_width(select),
+            DigitalLValue::BitSelect { name, .. } => element(name),
+            DigitalLValue::PartSelect { msb, lsb, .. } => {
+                AssignmentSize::vector(self.part_select_width(msb, lsb))
+            }
+            DigitalLValue::IndexedPartSelect(select) => {
+                AssignmentSize::vector(self.indexed_select_width(select))
+            }
             DigitalLValue::Concat { elements, .. } => {
                 // The splitter reports the error once, even if the context
                 // is requested more than once before the write.
-                self.concat_width(elements, |_| {}).unwrap_or(1)
+                AssignmentSize::vector(self.concat_width(elements, |_| {}).unwrap_or(1))
             }
         }
     }
@@ -6660,10 +6722,12 @@ impl ProcessLowerer<'_> {
             .unwrap_or(1)
     }
 
-    fn packed_select_width(&self, select: &crate::ast::PackedSelect) -> u32 {
+    fn packed_select_size(&self, select: &crate::ast::PackedSelect) -> AssignmentSize {
         match select {
-            crate::ast::PackedSelect::Bit(_) => 1,
-            crate::ast::PackedSelect::Part { msb, lsb } => self.part_select_width(msb, lsb),
+            crate::ast::PackedSelect::Bit(_) => AssignmentSize::SCALAR,
+            crate::ast::PackedSelect::Part { msb, lsb } => {
+                AssignmentSize::vector(self.part_select_width(msb, lsb))
+            }
         }
     }
 

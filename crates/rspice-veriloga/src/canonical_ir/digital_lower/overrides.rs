@@ -77,8 +77,12 @@ impl ProcessLowerer<'_> {
                     return;
                 }
                 let width: u32 = targets.iter().map(|target| target.width).sum();
-                let Some(value) = self.observed_value(rhs, Some(width), real, statement.span)
-                else {
+                let size = if width == 1 && crate::parser::assignment_pattern(rhs) {
+                    self.lvalue_size(&statement.target)
+                } else {
+                    AssignmentSize::vector(width)
+                };
+                let Some(value) = self.observed_value(rhs, Some(size), real, statement.span) else {
                     return;
                 };
                 Some(value)
@@ -104,7 +108,7 @@ impl ProcessLowerer<'_> {
     pub(super) fn observed_value(
         &mut self,
         rhs: &Expression,
-        width: Option<u32>,
+        size: Option<AssignmentSize>,
         real: bool,
         span: Span,
     ) -> Option<DigitalOverrideValue> {
@@ -113,9 +117,9 @@ impl ProcessLowerer<'_> {
         self.builder.seal_block(entry);
         let result = if real {
             self.real_expression(entry, rhs)
-        } else if let Some(width) = width {
-            let value = self.assigned_value(entry, rhs, width);
-            self.resize(entry, value, width, false)
+        } else if let Some(size) = size {
+            let value = self.assigned_value(entry, rhs, size);
+            self.resize(entry, value, size.width, false)
         } else {
             self.expression(entry, rhs)
         };

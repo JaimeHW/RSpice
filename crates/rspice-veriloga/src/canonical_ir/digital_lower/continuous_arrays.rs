@@ -142,9 +142,10 @@ impl ProcessLowerer<'_> {
         let id = allocate();
         let entry = self.builder.create_block();
         // Evaluate the complete pattern before the first variable write.
+        let size = self.signal_size(storage.base);
         let values: Vec<_> = elements
             .into_iter()
-            .map(|element| self.assigned_value(entry, element, width))
+            .map(|element| self.assigned_value(entry, element, size))
             .collect();
         self.validate_analog_event_reads(value);
         if !self.diagnostics.is_empty() {

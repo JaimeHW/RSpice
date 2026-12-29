@@ -1071,7 +1071,14 @@ impl ProcessLowerer<'_> {
         }
         // The assignment context widens the operands; the argument itself
         // then truncates or zero-fills to its declared width (section 5.2.1).
-        let value = self.assigned_value(block, argument, shape.width());
+        let value = self.assigned_value(
+            block,
+            argument,
+            AssignmentSize {
+                width: shape.width(),
+                packed: shape.packed,
+            },
+        );
         if self.value_width(value) == shape.width() {
             value
         } else {

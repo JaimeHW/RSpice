@@ -38,6 +38,13 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "initial begin logic [3:0] v; v='{3{1,0}}; end",
         "if (1) begin : row logic [3:0] v='{1,0}; end",
         "logic scalar; initial scalar='{1};",
+        "initial begin logic scalar; scalar='{1}; end",
+        "initial begin logic [0:0] x; x[0]='{1}; end",
+        "initial begin logic a[0:0]; a[0]='{1}; end",
+        "if (1) begin : row localparam bit scalar='{1}; end",
+        "if (1) begin : row logic scalar='{1}; end",
+        "function logic f(); return '{1}; endfunction initial data=f();",
+        "function int f(input logic x); return x; endfunction initial data=f('{1});",
         "logic [0:1][1:0][3:0] v; initial v='{default:'{1,0}};",
         "localparam logic scalar='{1};",
         "logic [7:0] v; initial v[0]='{default:1};",
@@ -474,6 +481,26 @@ fn generated_vectors_and_procedural_locals_size_each_pattern_bit() {
         execute(source, ["both", "repeated", "selected", "result"]),
         ["10111011", "01000101", "00000100", "00001010"]
     );
+}
+
+#[test]
+fn one_bit_packed_patterns_are_distinct_from_scalar_assignments() {
+    let source = r#"module m;
+        logic [3:0] result;
+        generate if (1) begin : row
+            localparam bit [0:0] P='{1};
+            function automatic logic [0:0] f(input logic [0:0] v);
+                return v ? '{1} : '{0};
+            endfunction
+            initial begin
+                logic [0:0] a[0:1];
+                a='{'{1},'{1}};
+                a[1][0:0]='{0};
+                result={P,f('{1}),a[0],a[1]};
+            end
+        end endgenerate
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1110"]);
 }
 
 #[test]

@@ -305,7 +305,7 @@ impl ProcessLowerer<'_> {
                         let value = if self.local_is_real(local) {
                             self.real_expression(block, expr)
                         } else {
-                            self.assigned_value(block, expr, self.local_width(local))
+                            self.assigned_value(block, expr, self.local_size(local))
                         };
                         self.write_local(block, local, value);
                     }

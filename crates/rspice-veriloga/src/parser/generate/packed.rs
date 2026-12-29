@@ -323,6 +323,7 @@ fn prepare_one(
     let Some(mut inner) = inner else {
         return Ok(());
     };
+    let scalar = inner.is_empty() && parameter.scalar_integral();
     let mut integer_range;
     let outer = if let Some(outer) = &mut parameter.packed_range {
         outer
@@ -336,13 +337,6 @@ fn prepare_one(
         resolver.substitute(&mut range.msb);
         resolver.substitute(&mut range.lsb);
     }
-    // Unlike a declared [0:0], a bare logic or bit has no packed axis.
-    let scalar = inner.is_empty()
-        && matches!(
-            parameter.sv_integral,
-            Some(SvIntegralType::Logic | SvIntegralType::Bit)
-        )
-        && outer.span == outer.msb.span();
     let axes = if scalar {
         std::sync::Arc::from([])
     } else {
