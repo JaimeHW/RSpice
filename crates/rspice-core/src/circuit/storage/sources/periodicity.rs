@@ -1153,12 +1153,16 @@ impl VoltageSources {
                 }
                 let (delay, rise, fall, width, source_period) =
                     Self::resolve_pulse_timing(spec, context);
+                // Solving backwards for TD can move the boundary by one
+                // ulp. Check the first fall on the same clock as the source.
+                let starts_periodically = delay <= 0.0
+                    || Self::pulse_event_clocks(delay, rise, fall, width)[3] <= source_period;
                 // A pulse wider than its period jumps at the wrap. A finite
                 // train has a stop event and does not repeat indefinitely.
                 (!require_continuity
                     || (rise > 0.0 && fall > 0.0 && rise + width + fall <= source_period))
                     && width >= 0.0
-                    && (delay <= 0.0 || delay <= source_period - (rise + width + fall))
+                    && starts_periodically
                     && (pulse_count.is_nan() || *pulse_count <= 0.0)
                     && integral_cycles(period / source_period)
             }
@@ -2021,6 +2025,8 @@ mod tests {
             ("SIN(0.2m 1m 1.00000001meg)", false),
             ("PULSE(0.2m 1m 0.1u 0.1u 0.1u 0.3u 1u)", true),
             ("PULSE(0.2m 1m 0.7u 0.1u 0.1u 0.3u 1u)", false),
+            ("PULSE(0 1m 2n 1n 1n 6n 10n)", true),
+            ("PULSE(0 1m 2.0001n 1n 1n 6n 10n)", false),
             ("PWL(0 0.2m 0.5u 1.2m 0.5u 1.2m 1u 0.2m) R=0", true),
             (
                 "PAT(1m 0.2m 0 0.1u 0.1u 0.333333333333333333u b101) R=-1",
