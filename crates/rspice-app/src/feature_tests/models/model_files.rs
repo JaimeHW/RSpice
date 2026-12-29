@@ -237,36 +237,53 @@ fn a_file_dropped_on_the_sheet_joins_the_one_that_includes_it() {
     assert_eq!(library.source_contents.len(), 2, "both files are kept");
 }
 
-/// The project names a model file by its name without the extension. Of two
-/// picked together under one such name the first is added, and the second is
-/// refused rather than put in the first one's place.
-#[test]
-fn of_two_files_with_one_name_only_the_first_is_added() {
-    let mut replay = on_models();
-    let file = |name: &str, text: &str| (name.to_owned(), text.as_bytes().to_vec());
+/// Add these files, handed over together, through the sheet.
+fn add_together(replay: &mut Replay, files: &[(&str, &str)]) {
+    let files = files
+        .iter()
+        .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()));
     ModelsFeature::add_handed_files(
         &mut crate::workbench::features::cx(&mut replay.app),
-        HandedModelFiles::picked(vec![
-            file("opa.lib", ".subckt OPA INP INN OUT\nR1 INP OUT 1k\n.ends\n"),
-            file("opa.mod", ".model OPADIODE D(IS=1n)\n"),
-        ]),
+        HandedModelFiles::picked(files.collect()),
     );
-    wait_until_read(&mut replay);
+    wait_until_read(replay);
     replay.key(Key::Enter, egui::Modifiers::NONE);
+}
+
+/// The project's model files, by name, in its order.
+fn held(replay: &Replay) -> Vec<String> {
+    let manager = &replay.app.state.model.model_library_manager;
+    let mut files = manager.catalog().libraries().collect::<Vec<_>>();
+    files.retain(|library| library.source_authority.uses_retained_bytes());
+    files.iter().map(|library| library.name.clone()).collect()
+}
+
+/// The project names a model file by its name without the extension, and
+/// another file of that name by its whole name, so two files picked together
+/// under one such name are both added. The whole Add is one step of Undo.
+#[test]
+fn files_of_one_name_are_both_added_and_one_undo_takes_them_back() {
+    let mut replay = on_models();
+    replay.app.state.open_project_session();
+    let before = held(&replay);
+    let subcircuit = ".subckt OPA INP INN OUT\nR1 INP OUT 1k\n.ends\n";
+    add_together(
+        &mut replay,
+        &[
+            ("opa.lib", subcircuit),
+            ("Opa.mod", ".model OPADIODE D(IS=1n)\n"),
+        ],
+    );
     assert!(kept(&replay, "opa").subcircuits.contains_key("OPA"));
-    let said = replay
+    assert!(kept(&replay, "Opa.mod").models.contains_key("OPADIODE"));
+
+    replay
         .app
         .state
-        .model
-        .log_buffer
-        .entries()
-        .map(|entry| entry.message.clone())
-        .collect::<Vec<_>>();
-    assert!(
-        said.iter()
-            .any(|line| line.starts_with("opa.mod was not added.")),
-        "{said:?}"
-    );
+        .undo_project_design()
+        .expect("Undo succeeds")
+        .expect("the Add is one step of the project's history");
+    assert_eq!(held(&replay), before, "one Undo takes both files back");
 }
 
 /// A stage of gain `GAIN`, whose header is shared by the models beside it.
