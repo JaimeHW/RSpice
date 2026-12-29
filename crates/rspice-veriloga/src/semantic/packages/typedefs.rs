@@ -472,6 +472,7 @@ impl SvTypes {
                 true
             } else {
                 module.digital_variables.push(DigitalVariableDecl {
+                    local_packed: None,
                     const_lifetime: None,
                     kind: DigitalVariableKind::Integral(data.integral),
                     signedness: data.signedness,

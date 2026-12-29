@@ -1552,6 +1552,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let items = self.parse_digital_decl_items()?;
                 module.digital_variables.push(DigitalVariableDecl {
+                    local_packed: None,
                     const_lifetime: None,
                     kind: DigitalVariableKind::Reg,
                     signedness: Signedness::Unsigned,
@@ -2766,6 +2767,7 @@ impl<'a> Parser<'a> {
             // the port's shape already says so.
             PortNetType::Reg | PortNetType::Time | PortNetType::Variable(_) => {
                 module.digital_variables.push(DigitalVariableDecl {
+                    local_packed: None,
                     const_lifetime: None,
                     kind: match declaration.net_type {
                         Some(PortNetType::Variable(ty)) => DigitalVariableKind::Integral(ty),
@@ -2783,6 +2785,7 @@ impl<'a> Parser<'a> {
             // neither, and the analyzer refuses each by name where it can say
             // which one was written.
             PortNetType::Real => module.digital_variables.push(DigitalVariableDecl {
+                local_packed: None,
                 const_lifetime: None,
                 kind: DigitalVariableKind::Real,
                 signedness: declaration.signedness,

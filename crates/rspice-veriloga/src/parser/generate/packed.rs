@@ -21,6 +21,7 @@ struct Axis {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ShapeUse {
     Data,
+    Local,
     Parameter,
     ArrayParameter(usize),
     PatternOnly,
@@ -632,21 +633,55 @@ impl Unroller<'_> {
     /// A selected subarray still has its declared inner axes. The flattened
     /// storage expression would lose these and present a normalized vector.
     pub(super) fn flatten_query(&self, function: &mut SystemFunction) {
-        if ArrayQuery::from_name(&function.name).is_none() {
+        let bits = function.name == "$bits";
+        if !bits && ArrayQuery::from_name(&function.name).is_none() {
             return;
         }
         let Some(operand) = function.args.first_mut() else {
             return;
         };
+        // Bounds and replication counts can refer to an earlier packed
+        // local. Turn a bare reference into the same fixed type query used
+        // for literal types. Keep selections intact for index validation.
+        if let Expression::Identifier(id) = &*operand
+            && self.scoped_names.get(&id.name) == Some(&id.name)
+            && let Some(shape) = self.packed.get(&id.name)
+            && matches!(shape.usage, ShapeUse::Local | ShapeUse::PatternOnly)
+            && shape.unpacked.len() == 0
+        {
+            let span = id.span;
+            let ty = SystemFunction {
+                name: BITS_TYPE.into(),
+                args: shape
+                    .axes
+                    .iter()
+                    .flat_map(|axis| [integer(axis.range.msb, span), integer(axis.range.lsb, span)])
+                    .collect(),
+                span,
+            };
+            if bits {
+                *function = SystemFunction {
+                    span: function.span,
+                    ..ty
+                };
+            } else {
+                *operand = Expression::SystemFunction(ty);
+            }
+            return;
+        }
+        if bits {
+            return;
+        }
         // Queries run before their operands are rewritten into bit selects.
         // Consult the active generate scope without renaming the operand yet.
         let lookup = |name: &SmolStr| self.packed.get(self.scoped_names.get(name).unwrap_or(name));
         let (name, depth, slice) = match &*operand {
             Expression::Identifier(id)
-                if lookup(&id.name).is_some_and(|shape| shape.usage == ShapeUse::Parameter)
-                    || self
-                        .aggregates
-                        .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
+                if lookup(&id.name).is_some_and(|shape| {
+                    matches!(shape.usage, ShapeUse::Parameter | ShapeUse::Local)
+                }) || self
+                    .aggregates
+                    .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
             {
                 (&id.name, 0, None)
             }
@@ -680,12 +715,20 @@ impl Unroller<'_> {
         {
             return;
         }
-        let Some(consumed) = depth.checked_sub(shape.unpacked.len()) else {
-            return;
+        // Lexical storage keeps the remaining unpacked bounds, but no
+        // longer exposes the packed ranges. A slice of an unpacked axis
+        // leaves every packed axis intact.
+        let (consumed, slice) = if depth < shape.unpacked.len() && shape.usage == ShapeUse::Local {
+            (0, None)
+        } else {
+            let Some(consumed) = depth.checked_sub(shape.unpacked.len()) else {
+                return;
+            };
+            if consumed == 0 && depth != 0 && slice.is_none() && shape.usage != ShapeUse::Local {
+                return;
+            }
+            (consumed, slice)
         };
-        if consumed == 0 && depth != 0 && slice.is_none() {
-            return;
-        }
         let Some(rest) = shape.axes.get(consumed..) else {
             return;
         };
@@ -802,7 +845,8 @@ impl Unroller<'_> {
     ) -> Option<DigitalLValue> {
         let shape = self.packed.get(name)?;
         if shape.usage == ShapeUse::PatternOnly
-            || (selection.depth() <= shape.unpacked.len() && selection.single())
+            || (selection.depth() <= shape.unpacked.len()
+                && (selection.single() || shape.usage == ShapeUse::Local))
         {
             return None;
         }

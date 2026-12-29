@@ -358,13 +358,17 @@ impl Parser<'_> {
         &mut self,
         module: Option<&Module>,
     ) -> Result<Vec<VectorRange>, ParseError> {
-        let mut ranges = Vec::new();
         if self.language == SourceLanguage::VerilogAms
             || module
                 .is_none_or(|m| m.name.is_empty() && self.language != SourceLanguage::SystemVerilog)
         {
-            return Ok(ranges);
+            return Ok(Vec::new());
         }
+        self.parse_packed_tail()
+    }
+
+    fn parse_packed_tail(&mut self) -> Result<Vec<VectorRange>, ParseError> {
+        let mut ranges = Vec::new();
         while let Some(axis) = self.parse_optional_vector_range()? {
             ranges.push(axis);
             if self.language != SourceLanguage::SystemVerilog {
@@ -835,6 +839,7 @@ impl Parser<'_> {
         let declaration = if Self::four_state_atom(self.current()) {
             let (signedness, range) = self.parse_atom_shape()?;
             DigitalVariableDecl {
+                local_packed: None,
                 const_lifetime: Some(lifetime),
                 kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                 signedness,
@@ -871,6 +876,7 @@ impl Parser<'_> {
         if self.sv_qualified_atom() {
             let (signedness, range) = self.parse_atom_shape()?;
             return Ok(DigitalVariableDecl {
+                local_packed: None,
                 const_lifetime: None,
                 kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                 signedness,
@@ -893,6 +899,7 @@ impl Parser<'_> {
             && self.match_token(TokenKind::Real)
         {
             return Ok(DigitalVariableDecl {
+                local_packed: None,
                 const_lifetime: None,
                 kind: DigitalVariableKind::Real,
                 signedness: Signedness::Unsigned,
@@ -910,9 +917,13 @@ impl Parser<'_> {
             Some(ty) => self.sv_integral_shape(ty, start)?,
             None => (self.parse_signedness(), self.parse_optional_vector_range()?),
         };
-        let inner = self.parse_inner_packed_range(module.as_deref())?;
+        let inner = if module.is_none() && self.language == SourceLanguage::SystemVerilog {
+            self.parse_packed_tail()?
+        } else {
+            self.parse_inner_packed_range(module.as_deref())?
+        };
         let items = self.parse_digital_decl_items()?;
-        if let Some(module) = module {
+        let local_packed = if let Some(module) = module {
             Self::record_packed_range(module, inner, &items)?;
             Self::retain_discrete_discipline(
                 module,
@@ -921,8 +932,34 @@ impl Parser<'_> {
                 &items,
                 start.extend(self.previous_span()),
             );
-        }
+            None
+        } else if !inner.is_empty() {
+            // Request the lexical pattern pass even when the only uses are
+            // reads, selections or queries.
+            self.pattern_targets
+                .extend(items.iter().map(|i| i.name.clone()));
+            // A prior local or a formal can supply a bound even if it never
+            // receives an assignment pattern of its own.
+            for axis in range.iter().chain(&inner) {
+                for bound in [&axis.msb, &axis.lsb] {
+                    if !matches!(bound, Expression::Number(_)) {
+                        crate::ast::visit_expression(bound, &mut |expr| {
+                            if let Expression::SystemFunction(call) = expr
+                                && call.is_object_query()
+                                && let Some(Expression::Identifier(id)) = call.args.first()
+                            {
+                                self.pattern_targets.insert(id.name.clone());
+                            }
+                        });
+                    }
+                }
+            }
+            Some(inner.into())
+        } else {
+            None
+        };
         Ok(DigitalVariableDecl {
+            local_packed,
             const_lifetime: None,
             kind: ty.map_or(DigitalVariableKind::Reg, DigitalVariableKind::Integral),
             signedness,
@@ -2161,6 +2198,7 @@ impl Parser<'_> {
                         )
                     };
                 declarations.push(DigitalVariableDecl {
+                    local_packed: None,
                     const_lifetime: None,
                     kind,
                     signedness,

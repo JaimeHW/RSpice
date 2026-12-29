@@ -72,6 +72,7 @@ impl<'u> Parameters<'u> {
         self.bound_constants.insert(name);
         self.constants.push(DigitalVariableDecl {
             range,
+            local_packed: decl.local_packed.clone(),
             items: vec![item],
             ..*decl
         });

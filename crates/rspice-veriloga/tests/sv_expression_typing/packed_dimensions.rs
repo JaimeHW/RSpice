@@ -51,6 +51,10 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "initial data=$size({'{1}});",
         "function int f(input logic [1:0] x); return x; endfunction initial data=$bits(f('{1}));",
         "initial begin logic [1:0] v; v='{1,0,1}; end",
+        "initial begin logic [1:0][3:0] v; v='{1,2,3}; end",
+        "initial begin logic [1:0][3:0] v; data=$size(v[missing]); end",
+        "initial begin logic [1:0][3:0] v; v[0][1:2]=0; end",
+        "initial begin logic [1:0][65536:0][65536:0] v; end",
         "function automatic logic [3:0] f(input logic a); return '{1,1}; endfunction",
         "if (1) begin:g logic [3:0] v; initial v='{1,1}; end",
         "logic [0:1][1:0][3:0] v; initial v='{default:'{1,0}};",
@@ -1061,5 +1065,91 @@ fn local_arrays_shadow_the_parameter_only_inside_their_block() {
     assert_eq!(
         execute(source, ["local_copy", "param_copy"]),
         ["00110100", "00010010"]
+    );
+}
+
+#[test]
+fn packed_locals_use_their_lexical_axes_at_elaboration_and_runtime() {
+    let source = r#"module leaf #(parameter W=2) ();
+        function automatic logic [2*W-1:0] swap(input logic [2*W-1:0] raw);
+            logic [0:1][W:1] v;
+            v=raw;
+            return {v[1],v[0]};
+        endfunction
+        localparam logic [2*W-1:0] P=swap(8'hb5);
+        logic [7:0] folded, runtime, nested;
+        initial begin
+            logic [1:0][1:0] v;
+            v=4'hd;
+            folded=P;
+            runtime=swap(8'h12);
+            nested=0;
+            begin
+                logic [0:1][2:1] v;
+                v='{'{1,0},2};
+                v[1][1]=1;
+                nested[7:4]={v[1],v[0]};
+            end
+            nested[3:0]={v[0],v[1]};
+        end
+    endmodule
+    module m; leaf #(.W(4)) u(); endmodule"#;
+    assert_eq!(
+        execute(source, ["u.folded", "u.runtime", "u.nested"]),
+        ["01011011", "00100001", "11100111"]
+    );
+}
+
+#[test]
+fn partial_queries_keep_the_remaining_local_axes_and_skip_index_effects() {
+    let source = r#"module m;
+        logic [12:0] facts;
+        logic [7:0] result;
+        for(genvar g=4;g<5;g++) begin:row
+            initial begin
+                logic [0:1][g:1] x[-1:1][3];
+                int i;
+                i=0;
+                x='{default:3};
+                x[0][2][1]='{1,0,1,1};
+                facts={$dimensions(x)==4,$unpacked_dimensions(x)==2,
+                    $left(x)==-1,$right(x[1])==2,$size(x[0],3)==g,
+                    $dimensions(x[i++])==3,$unpacked_dimensions(x[0])==1,
+                    $size(x[-1:0],4)==g,$size(x[0][i++ +: 2],2)==2,
+                    $unpacked_dimensions(x[0][0:1])==1,
+                    $left(x[1][0])==0,$bits(x[0][1][i++])==g,i==0};
+                result=x[0][2];
+            end
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["facts", "result"]),
+        ["1111111111111", "00111011"]
+    );
+}
+
+#[test]
+fn earlier_declarations_set_local_packed_bounds_and_replication_counts() {
+    let source = r#"module m;
+        localparam int word=0;
+        logic [7:0] result, generated;
+        function automatic logic[7:0] swap(input logic [3:0] a);
+            logic [0:1][$bits(a)-1:0] x;
+            x={a,4'h6};
+            return {x[1],x[0]};
+        endfunction
+        initial begin
+            logic [3:0] word;
+            logic [1:0][$bits(word)-1:0] x;
+            logic [$size(x)-1:0][$size(x,2)-1:0] y;
+            x=swap(4'h5);
+            y='{$size(x){x[0]}};
+            result=x;
+            generated=y;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["result", "generated"]),
+        ["01100101", "01010101"]
     );
 }

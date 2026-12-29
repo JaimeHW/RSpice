@@ -3591,6 +3591,8 @@ pub enum ConstLifetime {
 
 #[derive(Debug, Clone)]
 pub struct DigitalVariableDecl {
+    /// Inner packed axes of a procedural local, until its lexical scope is bound.
+    pub local_packed: Option<std::sync::Arc<[VectorRange]>>,
     /// A const variable accepts only its declaration initializer.
     pub const_lifetime: Option<ConstLifetime>,
     pub kind: DigitalVariableKind,

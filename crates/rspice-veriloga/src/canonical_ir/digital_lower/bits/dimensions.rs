@@ -9,22 +9,51 @@ struct Dimensions {
     unpacked: usize,
 }
 
+impl Dimensions {
+    fn extend_unpacked(&mut self, lowerer: &ProcessLowerer<'_>, name: &str, consumed: usize) {
+        if let Some(unpacked) = lowerer.array_dimensions(name) {
+            self.ranges.extend(
+                unpacked
+                    .iter()
+                    .skip(consumed)
+                    .map(|&(msb, lsb)| VectorBounds { msb, lsb }),
+            );
+            self.unpacked = self.ranges.len();
+        }
+    }
+}
+
 fn bounds(
     lowerer: &ProcessLowerer<'_>,
     shapes: &Shapes,
     operand: &Expression,
 ) -> Option<Dimensions> {
-    let target = query_operand(lowerer, shapes, operand)?;
+    // A packed subarray records only the packed axes. Check its source
+    // expression as a query operand so partial unpacked indices and slices
+    // keep their remaining bounds without evaluating the indices.
+    let (source, axes) = match operand {
+        Expression::SystemFunction(call) if call.name == crate::ast::PACKED_SUBARRAY => {
+            let (source, axes) = call.args.split_first()?;
+            (source, Some(axes))
+        }
+        Expression::SystemFunction(call) if call.name == BITS_TYPE => {
+            (operand, Some(call.args.as_slice()))
+        }
+        _ => (operand, None),
+    };
+    let target = query_operand(lowerer, shapes, source)?;
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
     let mut dims = Dimensions::default();
     dims.ranges.extend(target.first);
-    if let Expression::SystemFunction(ty) = operand
-        && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
-    {
-        let skip = usize::from(ty.name == crate::ast::PACKED_SUBARRAY);
-        for pair in ty.args.get(skip..)?.chunks_exact(2) {
+    if let Some(axes) = axes {
+        if let Some((name, consumed)) = target.object
+            && lowerer.lookup_local(name).is_some()
+        {
+            dims.extend_unpacked(lowerer, name, consumed);
+        }
+        for pair in axes.chunks_exact(2) {
             dims.ranges.push(VectorBounds {
                 msb: shapes.constant(&pair[0])?,
                 lsb: shapes.constant(&pair[1])?,
@@ -48,15 +77,7 @@ fn bounds(
             );
             return Some(dims);
         }
-        if let Some(unpacked) = lowerer.array_dimensions(name) {
-            dims.ranges.extend(
-                unpacked
-                    .iter()
-                    .skip(consumed)
-                    .map(|&(msb, lsb)| VectorBounds { msb, lsb }),
-            );
-            dims.unpacked = dims.ranges.len();
-        }
+        dims.extend_unpacked(lowerer, name, consumed);
         if consumed <= lowerer.array_rank(name) && !shape.real {
             let is_vector = if let Some(id) = lowerer.lookup_local(name) {
                 lowerer.locals[usize::from(id)].packed

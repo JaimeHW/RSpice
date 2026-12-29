@@ -161,6 +161,7 @@ impl Parser<'_> {
             name: None,
             variables: Vec::new(),
             digital_variables: vec![DigitalVariableDecl {
+                local_packed: None,
                 const_lifetime: None,
                 kind: DigitalVariableKind::Integral(SvIntegralType::Int),
                 signedness: Signedness::Signed,

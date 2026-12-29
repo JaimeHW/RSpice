@@ -172,7 +172,7 @@ impl Unroller<'_> {
             DigitalRoutineValueKind::Integral(t) => DigitalVariableKind::Integral(t),
             DigitalRoutineValueKind::Real => return,
         };
-        if let Some(shape) = self.local_shape(kind, &mut ty.range, span) {
+        if let Some(shape) = self.local_shape(kind, &mut ty.range, &[], span) {
             self.packed.insert(name.clone(), shape);
         }
     }
@@ -181,11 +181,12 @@ impl Unroller<'_> {
         &mut self,
         kind: DigitalVariableKind,
         range: &mut Option<VectorRange>,
+        inner: &[VectorRange],
         span: Span,
     ) -> Option<Shape> {
         match vector_axes(
             range,
-            &[],
+            inner,
             Some(kind),
             span,
             &self.constants,
@@ -195,7 +196,11 @@ impl Unroller<'_> {
                 axes,
                 two_state: kind.is_two_state(),
                 unpacked: Unpacked::Rank(0),
-                usage: ShapeUse::PatternOnly,
+                usage: if inner.is_empty() {
+                    ShapeUse::PatternOnly
+                } else {
+                    ShapeUse::Local
+                },
                 signed_element: None,
             }),
             Err(error) => {
@@ -231,7 +236,16 @@ impl Unroller<'_> {
         &mut self,
         decl: &mut DigitalVariableDecl,
     ) -> Option<Shape> {
+        if let Some(inner) = &mut decl.local_packed {
+            for axis in std::sync::Arc::make_mut(inner) {
+                self.substitute(&mut axis.msb);
+                self.substitute(&mut axis.lsb);
+            }
+        }
         let patterns = self.patterns.as_ref()?;
+        if let Some(inner) = decl.local_packed.take() {
+            return self.local_shape(decl.kind, &mut decl.range, &inner, decl.span);
+        }
         if matches!(
             decl.kind,
             DigitalVariableKind::Real | DigitalVariableKind::Event
@@ -242,7 +256,7 @@ impl Unroller<'_> {
         {
             return None;
         }
-        self.local_shape(decl.kind, &mut decl.range, decl.span)
+        self.local_shape(decl.kind, &mut decl.range, &[], decl.span)
     }
 
     pub(in crate::parser::generate) fn bind_local_item(

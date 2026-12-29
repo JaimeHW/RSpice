@@ -38,8 +38,10 @@ impl ArrayQuery {
 
 impl SystemFunction {
     pub(crate) fn is_object_query(&self) -> bool {
-        matches!(self.name.as_str(), "$bits" | BITS_TYPE)
-            || ArrayQuery::from_name(&self.name).is_some()
+        matches!(
+            self.name.as_str(),
+            "$bits" | BITS_TYPE | super::PACKED_SUBARRAY
+        ) || ArrayQuery::from_name(&self.name).is_some()
     }
 }
 

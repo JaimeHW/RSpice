@@ -256,6 +256,7 @@ impl Resolver {
                         ),
                     };
                     DigitalVariableDecl {
+                        local_packed: None,
                         const_lifetime: None,
                         kind,
                         signedness,
@@ -284,6 +285,7 @@ impl Resolver {
                     item(&declared.dimensions)?;
                     Some((
                         DigitalVariableDecl {
+                            local_packed: declaration.local_packed.clone(),
                             const_lifetime: declaration.const_lifetime,
                             kind: declaration.kind,
                             signedness: declaration.signedness,
@@ -318,6 +320,7 @@ impl Resolver {
                     };
                     Some((
                         DigitalVariableDecl {
+                            local_packed: None,
                             const_lifetime: None,
                             kind,
                             signedness: if kind == DigitalVariableKind::Integer {
@@ -371,6 +374,7 @@ impl Resolver {
                         .unwrap();
                     item(&declared.dimensions)?;
                     borrowed = DigitalVariableDecl {
+                        local_packed: declaration.local_packed.clone(),
                         const_lifetime: declaration.const_lifetime,
                         kind: declaration.kind,
                         signedness: declaration.signedness,
@@ -406,6 +410,7 @@ impl Resolver {
                         }
                     };
                     borrowed = DigitalVariableDecl {
+                        local_packed: None,
                         const_lifetime: None,
                         kind,
                         signedness: if kind == DigitalVariableKind::Integer {
