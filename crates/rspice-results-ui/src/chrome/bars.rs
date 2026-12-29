@@ -537,7 +537,7 @@ fn show_structured_result_strip(ui: &mut Ui, host: &mut impl SheetBarHost) {
     let t = Tokens::get(ui.ctx());
     let title = match host.viewer() {
         ResultViewer::Op => "Operating point · DC solution",
-        ResultViewer::Table => "Exact retained samples",
+        ResultViewer::Table => "Samples",
         _ => return,
     };
 

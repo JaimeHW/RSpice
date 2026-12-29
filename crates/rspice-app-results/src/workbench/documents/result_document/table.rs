@@ -572,7 +572,7 @@ mod tests {
             state.results.results.session.cursor_strip = Some(0);
             let (status, heads, rows) = listed(&mut state, point);
             assert!(
-                status.ends_with("points solved at other times are left out"),
+                status.ends_with("points at other times left out"),
                 "{status}"
             );
             assert_eq!(heads.len(), 3, "the point's own voltage alone: {heads:?}");

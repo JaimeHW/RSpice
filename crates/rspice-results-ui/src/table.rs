@@ -118,9 +118,9 @@ impl<'a> PointSamples<'a> {
             .visible_signal_indices()
             .any(|index| by_x[index] != by_x[lead])
             .then(|| match self.model.x_unit.as_str() {
-                "s" => "points solved at other times are left out",
-                "Hz" => "points solved at other frequencies are left out",
-                _ => "points solved at other values are left out",
+                "s" => "points at other times left out",
+                "Hz" => "points at other frequencies left out",
+                _ => "points at other values left out",
             })
     }
 
@@ -1309,11 +1309,19 @@ pub fn inline_actions(
     search_and_go_to(ui, &x_unit, status_width);
 
     if let Some(status) = source.status {
-        ui.label(
-            egui::RichText::new(status)
-                .font(theme::mono(tokens::FS_0, FontWeight::Regular))
-                .color(t.color.text_faint),
-        );
+        // The bar scrolls, so what is left of it is what is seen of it.
+        let room = (ui.clip_rect().right() - ui.cursor().min.x).max(0.0);
+        ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(status)
+                        .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+                        .color(t.color.text_faint),
+                )
+                .truncate(),
+            );
+        });
     }
 }
 
