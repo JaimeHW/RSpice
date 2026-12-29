@@ -4502,14 +4502,14 @@ impl ProcessLowerer<'_> {
                 continue;
             }
             if declaration.array.is_some() {
-                if stored && !static_const {
+                if stored && !static_const && self.sv_visible_through.is_none() {
                     self.error("an array in a routine needs element assignments instead of a declaration initializer", init.span());
                 } else {
                     self.initialize_local_array(
                         block,
                         local,
                         init,
-                        static_const.then_some(&*static_values),
+                        (stored || static_const).then_some(&*static_values),
                     );
                 }
                 continue;

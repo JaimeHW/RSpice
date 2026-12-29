@@ -281,6 +281,42 @@ fn static_initializers_bind_local_storage_once_before_the_first_call() {
 }
 
 #[test]
+fn routine_arrays_initialize_once_per_static_declaration_and_again_per_activation() {
+    let src = r#"module m;
+        localparam logic [3:0] A[2]='{1,2};
+        logic [7:0] first, second, third, fourth, automatic_value;
+        function static logic [7:0] next();
+            static logic [3:0] a[2:1]=A;
+            static logic [3:0] b[2]=a;
+            next={a[2],b[0]};
+            a[2]++; b[0]+=2;
+        endfunction
+        function automatic logic [7:0] fresh();
+            logic [3:0] a[2]=A;
+            a[1]++;
+            return {a[0],a[1]};
+        endfunction
+        task t(output logic [7:0] word);
+            static logic [3:0] a[2]=1'bx ? A : '{1,4};
+            word={a[0],a[1]};
+            a[0]++;
+        endtask
+        initial begin
+            first=next(); second=next();
+            t(third); t(fourth);
+            automatic_value=fresh(); automatic_value=fresh();
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(
+            src,
+            ["first", "second", "third", "fourth", "automatic_value"]
+        ),
+        ["00010001", "00100011", "0001xxxx", "0010xxxx", "00010011"]
+    );
+}
+
+#[test]
 fn static_initializers_read_selected_cells_of_earlier_const_arrays() {
     let src = r#"module m;
         logic [7:0] first, second, from_task, from_block;
