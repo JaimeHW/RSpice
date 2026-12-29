@@ -18,6 +18,9 @@ const DETAIL_GAP: f32 = 12.0;
 /// What a panel popup's own frame and its gap from the well take of the room
 /// beside the well.
 const PANEL_POPUP_MARGIN: f32 = 16.0;
+/// The widest a select's list grows past its trigger to show a long choice
+/// whole; one longer still is cut in its middle, whole on hover.
+const LIST_MAX_WIDTH: f32 = 420.0;
 
 /// The open chevron a select draws at its trailing edge, centred on `center`.
 /// Stroked, not filled: egui's own filled triangle is what set an old combo
@@ -1090,10 +1093,19 @@ fn select_with_look(
     } else {
         popup.open_memory(None)
     };
+    // As wide as the trigger, and wider where a choice needs it: a choice cut
+    // short is told from another only by opening its hover.
+    let list_width = list_width.max(response.rect.width());
+    let list_width = if popup_open {
+        let whole = widest_option(ui, options, &value_font) + 2.0 * VALUE_INSET;
+        list_width.max(whole.min(LIST_MAX_WIDTH))
+    } else {
+        list_width
+    };
     popup
         .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
         .align(egui::RectAlign::BOTTOM_START)
-        .width(list_width.max(response.rect.width()))
+        .width(list_width)
         // A list with a switch stays open while the switch is flipped, so a
         // pick closes it by hand below.
         .close_behavior(if switch.is_some() {
@@ -1104,7 +1116,7 @@ fn select_with_look(
         .style(super::menu_style)
         .show(|ui| {
             ui.set_min_width(ui.available_width());
-            ui.set_min_width(list_width.max(rect.width()));
+            ui.set_min_width(list_width);
             ui.spacing_mut().item_spacing.y = 0.0;
             if let Some(index) = option_list(
                 ui,
