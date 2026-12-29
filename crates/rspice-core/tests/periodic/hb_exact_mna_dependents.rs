@@ -355,6 +355,26 @@ fn assert_pnoise_oracle(result: &PnoiseAnalysisResult, label: &str) {
 }
 
 #[test]
+fn stationary_periodic_noise_names_external_leads_by_device() {
+    for (lead, body) in [
+        ("J1:RD", "J1 out 0 0 jm\n.model jm NJF RD=10 RS=5"),
+        ("D1:RS", "D1 out 0 dm\n.model dm D RS=10 Cjo=1n"),
+        ("Q1:RC", "Q1 out 0 0 qm\n.model qm NPN RC=10 Cjc=1n"),
+    ] {
+        let netlist = Netlist::parse(&format!("lead noise\nI1 0 out AC 1\n{body}\n.end")).unwrap();
+        let result = Engine::default()
+            .run_pnoise(&netlist, 1e6, &[1e3], "out", None, None, 0)
+            .unwrap();
+        assert_relative(
+            pnoise_contribution(&result, lead),
+            4. * K_BOLTZMANN * 300.15 * 10.,
+            1e-12,
+            lead,
+        );
+    }
+}
+
+#[test]
 fn direct_pnoise_matches_ordinary_noise_and_the_static_mos_oracle() {
     let (ordinary_output, ordinary_input, _) = ordinary_noise_oracle();
     let direct = engine()

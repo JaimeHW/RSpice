@@ -81,6 +81,29 @@ impl CircuitData {
         self.resistor_branches.noisy[index]
             && !self.device_is_noiseless(&self.resistor_branches.names[index])
     }
+
+    /// Keep an externalized semiconductor resistance under its device for
+    /// DNO and DNI. Only add_device_series records an owner, so a resistor
+    /// with a similar user-authored name keeps its own identity.
+    pub(in crate::engine) fn series_noise_mechanism(
+        &self,
+        index: usize,
+    ) -> Option<(&str, &'static str)> {
+        let owner = self.resistors.device_owners.get(index)?.as_deref()?;
+        let mechanism = match self.resistors.names.get(index)?.strip_prefix(owner)? {
+            ".__rd" => "RD",
+            ".__rs" => "RS",
+            ".__rg" => "RG",
+            ".__ri" => "RI",
+            ".__rf" => "RF",
+            ".__rb" => "RB",
+            ".__rc" => "RC",
+            ".__re" => "RE",
+            ".__rsw" => "RSW",
+            _ => return None,
+        };
+        Some((owner, mechanism))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2896,102 +2919,6 @@ impl Engine {
             dc_solution,
         )?);
 
-        // Builder-owned device series resistors are physical resistor
-        // stamps, but Xyce exposes their noise under the parent MOS device as
-        // their parent device mechanisms.  Build the ownership table from device
-        // topology rather than inferring arbitrary user resistor names.
-        let mut device_series_noise_owners = circuit
-            .mosfets
-            .devices
-            .iter()
-            .flat_map(|mos| {
-                [
-                    (
-                        format!("{}.__rd", mos.name).to_ascii_lowercase(),
-                        crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RD"),
-                    ),
-                    (
-                        format!("{}.__rs", mos.name).to_ascii_lowercase(),
-                        crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RS"),
-                    ),
-                ]
-            })
-            .collect::<HashMap<_, _>>();
-        for mos in &circuit.bsim3v3.devices {
-            device_series_noise_owners.extend([
-                (
-                    format!("{}.__rd", mos.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RD"),
-                ),
-                (
-                    format!("{}.__rs", mos.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RS"),
-                ),
-            ]);
-        }
-        // BSIM4 externalizes the same two series resistances, and RGATEMOD=1
-        // and 3 externalize the electrode gate resistance as a third one. They
-        // are the device's own RD, RS and RG mechanisms wherever the builder
-        // put the stamp, which is what keeps `DNO(M1)` a sum over the whole
-        // card rather than a sum over whichever branches stayed internal.
-        for mos in &circuit.bsim4v8.devices {
-            device_series_noise_owners.extend([
-                (
-                    format!("{}.__rd", mos.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RD"),
-                ),
-                (
-                    format!("{}.__rs", mos.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RS"),
-                ),
-                (
-                    format!("{}.__rg", mos.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&mos.name, "RG"),
-                ),
-            ]);
-        }
-        for bjt in circuit
-            .bjts
-            .devices
-            .iter()
-            .filter(|bjt| bjt.uses_legacy_gummel_poon())
-        {
-            device_series_noise_owners.extend([
-                (
-                    format!("{}.__rc", bjt.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, "RC"),
-                ),
-                (
-                    format!("{}.__rb", bjt.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, "RB"),
-                ),
-                (
-                    format!("{}.__re", bjt.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&bjt.name, "RE"),
-                ),
-            ]);
-        }
-        // A diode's externalized RS and its sidewall's RSW are the diode's
-        // own thermal sources (dionoise.c's `_rs` and `_rsw`), not resistors
-        // a user wrote.
-        for diode in circuit
-            .diodes
-            .devices
-            .iter()
-            .filter(|diode| diode.split_sidewall_owner().is_none())
-        {
-            device_series_noise_owners.extend([
-                (
-                    format!("{}.__rs", diode.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&diode.name, "RS"),
-                ),
-                (
-                    format!("{}.__rsw", diode.name).to_ascii_lowercase(),
-                    crate::analysis::NoiseSourceIdentity::mechanism(&diode.name, "RSW"),
-                ),
-            ]);
-        }
-
         // A transient snapshot owns its terminal voltages. Only a fresh
         // DC bias may recover a lost difference from the DC source rows.
         // Collect those rows once, on the first affected flicker law.
@@ -3032,11 +2959,11 @@ impl Engine {
                 continue;
             };
 
-            let owner = device_series_noise_owners.get(&name.to_ascii_lowercase());
+            let owner = circuit.series_noise_mechanism(i);
             let mut source =
                 NoiseSource::thermal(name.clone(), stamp.pp.row, stamp.nn.row, resistance);
-            if let Some(identity) = owner {
-                source.identity = identity.clone();
+            if let Some((device, mechanism)) = owner {
+                source.identity = NoiseSourceIdentity::mechanism(device, mechanism);
             }
             source.temperature_offset = circuit.resistors.noise_temperature_offset(i);
             if let Some(temperature) = circuit.resistor_absolute_noise_temperature(i) {
@@ -3065,7 +2992,7 @@ impl Engine {
                     // Naming it `r1:flicker` made it a device of its own, so a
                     // `DNO(R1)` sum silently left the model card's 1/f out of
                     // the total it was asked for.
-                    let device = owner.map_or(name.as_str(), |identity| identity.device.as_str());
+                    let device = owner.map_or(name.as_str(), |(device, _)| device);
                     let mut source = NoiseSource::flicker_with_frequency_exponent(
                         device.to_string(),
                         stamp.pp.row,

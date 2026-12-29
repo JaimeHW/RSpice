@@ -400,21 +400,10 @@ impl Engine {
         circuit: &CircuitData,
         index: usize,
     ) -> String {
-        let name = &circuit.resistors.names[index];
-        if let Some((owner, suffix)) = name.rsplit_once(".__")
-            && let Some(device) = circuit
-                .mosfets
-                .devices
-                .iter()
-                .find(|device| device.name.eq_ignore_ascii_case(owner))
-        {
-            for mechanism in ["RD", "RS"] {
-                if suffix.eq_ignore_ascii_case(mechanism) {
-                    return format!("{}:{mechanism}", device.name);
-                }
-            }
+        if let Some((device, mechanism)) = circuit.series_noise_mechanism(index) {
+            return format!("{device}:{mechanism}");
         }
-        format!("{name} thermal")
+        format!("{} thermal", circuit.resistors.names[index])
     }
 
     /// Run periodic noise analysis at `output_node` (optionally referenced

@@ -138,7 +138,7 @@ fn noise_decks() -> Vec<(&'static str, &'static str, &'static str, &'static str)
              rl dd d 10k\n\
              vin g 0 dc -0.5 ac 1\n\
              j1 d g 0 jmod\n\
-             .model jmod NJF (VTO=-2 BETA=1m KF=1e-18 AF=1)\n\
+             .model jmod NJF (VTO=-2 BETA=1m KF=1e-18 AF=1 RD=10 RS=5)\n\
              .end\n",
             "d",
             "vin",
@@ -221,7 +221,7 @@ fn the_mosfet_and_bipolar_mechanisms_are_the_model_s_own() {
                 "IC", "IBE", "IBEX", "IBEP", "RCX", "RBX", "RE", "RBP", "FN", "FN_BEP",
             ],
         ),
-        ("JFET", &["ID", "IGS", "IGD", "FN"]),
+        ("JFET", &["ID", "IGS", "IGD", "FN", "RD", "RS"]),
     ];
 
     for (family, mechanisms) in expected {
@@ -242,6 +242,55 @@ fn the_mosfet_and_bipolar_mechanisms_are_the_model_s_own() {
             );
         }
     }
+}
+
+#[test]
+fn fet_series_noise_is_addressable_by_the_authored_device_and_lead() {
+    use rspice_core::analysis::NoiseContributionProbe;
+    let run = |body: &str| {
+        let netlist = Netlist::parse(&format!("lead noise\nI1 0 out AC 1\n{body}\n.end")).unwrap();
+        Engine::default()
+            .run_noise_named_with_input_source_and_abort(
+                &netlist,
+                "out",
+                None,
+                "I1",
+                &[1e3],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap()
+            .remove(0)
+    };
+    for (device, body) in [
+        (
+            "X1.J1",
+            "X1 out cell\n.subckt cell d\nJ1 d 0 0 jm\n.model jm NJF Cgd=1n RD=10 RS=5\n.ends",
+        ),
+        (
+            "Z1",
+            "Z1 out 0 0 zm\n.model zm NMF LEVEL=3 RD=10 RS=5 RG=2 RI=1 RF=4",
+        ),
+    ] {
+        let point = run(body);
+        let read = |name: &str| {
+            point
+                .contribution(&NoiseContributionProbe::parse(name).unwrap())
+                .unwrap()
+        };
+        // The ideal current drive sends the full RD noise voltage to out.
+        let rd = 4. * rspice_core::constants::K_BOLTZMANN * 300.15 * 10.;
+        assert!((read(&format!("DNO({device},RD)")) / rd - 1.).abs() < 1e-12);
+        assert!((read(&format!("DNO({device})")) / point.output_noise_density - 1.).abs() < 1e-12);
+        assert!(
+            (read(&format!("DNI({device})")) / point.input_referred_density - 1.).abs() < 1e-12
+        );
+    }
+    let quiet = run("J1 out 0 0 jm noiseless\n.model jm NJF RD=10 RS=5");
+    assert_eq!(quiet.output_noise_density, 0.);
+    let user = run("Rj1.__rd out 0 1k");
+    assert_eq!(user.contributions[0].identity.device, "RJ1.__RD");
+    assert!(user.contributions[0].identity.mechanism.is_none());
 }
 
 #[test]
