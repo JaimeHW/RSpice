@@ -525,6 +525,10 @@ a_right [din] rout large
 .meas tran down WHEN D(din)=E(rout) FALL=1
 .meas tran up WHEN D(din)=E(rout) RISE=1
 .meas tran first WHEN D(din)=E(rout) CROSS=1
+.meas tran initial WHEN D(din)=E(rout) CROSS=LAST FROM=1n TO=1.2n
+.meas tran second WHEN D(din)=E(rout) CROSS=2
+.meas tran final WHEN D(din)=.5 FALL=LAST
+.meas tran out WHEN D(din)=E(rout) CROSS=LAST FROM=1.2n TO=1.5n
 .meas tran held FIND D(din) WHEN D(din)=E(rout) FALL=1
 .meas tran pulse TRIG D(din) VAL=E(rout) FALL=1 TARG D(din) VAL=E(rout) RISE=1
 .meas tran both TRIG E(baseline) VAL=E(rout) FALL=1 TARG E(baseline) VAL=E(rout) RISE=1
@@ -536,6 +540,10 @@ a_right [din] rout large
     assert_instant(value(&results, "down"), 1.1e-9, "only the right rises");
     assert_instant(value(&results, "up"), 1.6e-9, "only the right falls");
     assert_instant(value(&results, "first"), 1.1e-9, "first crossing");
+    assert_instant(value(&results, "initial"), 1.1e-9, "last in first window");
+    assert_instant(value(&results, "second"), 1.6e-9, "second crossing");
+    assert_instant(value(&results, "final"), 1.5e-9, "constant threshold");
+    assert!(error(&results, "out").contains("not found"));
     assert_eq!(value(&results, "held"), 1.0);
     for name in ["pulse", "both", "swapped"] {
         assert_instant(value(&results, name), 500e-12, name);

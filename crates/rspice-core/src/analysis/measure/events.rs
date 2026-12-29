@@ -809,6 +809,113 @@ struct Change {
     right: Value,
 }
 
+/// The two clocks are already sorted. Keep the left and right indices
+/// of both ends of their merged timeline, so FIRST and LAST can stop as
+/// soon as they find an occurrence. A constant has no clock of its own.
+struct Changes<'a> {
+    left: &'a Steps,
+    right: Option<&'a Steps>,
+    constant: Value,
+    front: (usize, usize),
+    back: (usize, usize),
+}
+
+impl<'a> Changes<'a> {
+    fn new(left: &'a Steps, right: Option<&'a Steps>, constant: Value) -> Self {
+        Self {
+            left,
+            right,
+            constant,
+            front: (0, 0),
+            back: (
+                left.instants.len() - 1,
+                right.map_or(0, |r| r.instants.len() - 1),
+            ),
+        }
+    }
+
+    fn advance(&mut self, reverse: bool) -> Option<Change> {
+        use std::cmp::Ordering;
+        let (cursor, stop) = if reverse {
+            (&mut self.back, self.front)
+        } else {
+            (&mut self.front, self.back)
+        };
+        let sample = |(i, j): (usize, usize)| {
+            let at = self.left.instants[i];
+            let (at, right) = match self.right {
+                Some(r) => (at.max(r.instants[j]), r.levels[j]),
+                None => (at, Level::Known(self.constant)),
+            };
+            match (self.left.levels[i], right) {
+                (Level::Known(l), Level::Known(r)) => Some((at, l, r)),
+                _ => None,
+            }
+        };
+        let mut previous = sample(*cursor);
+        while *cursor != stop {
+            let (i, j) = *cursor;
+            // Forward, enter the earlier next step. Backward, leave the
+            // later current step. A tie moves both indices atomically.
+            let order = if i == stop.0 {
+                Ordering::Greater
+            } else if j == stop.1 {
+                Ordering::Less
+            } else {
+                let right = self.right?;
+                if reverse {
+                    right.instants[j].partial_cmp(&self.left.instants[i])?
+                } else {
+                    self.left.instants[i + 1].partial_cmp(&right.instants[j + 1])?
+                }
+            };
+            let step = |n| if reverse { n - 1 } else { n + 1 };
+            if order != Ordering::Greater {
+                cursor.0 = step(i);
+            }
+            if order != Ordering::Less {
+                cursor.1 = step(j);
+            }
+            // Ignore unknown stretches in either direction. The event is
+            // dated at the *later known* sample, even when walking back.
+            let Some(current) = sample(*cursor) else {
+                continue;
+            };
+            let Some(prior) = previous.replace(current) else {
+                continue;
+            };
+            let ((_, left_previous, right_previous), (at, left, right)) = if reverse {
+                (current, prior)
+            } else {
+                (prior, current)
+            };
+            if left != left_previous || right != right_previous {
+                return Some(Change {
+                    at,
+                    left_previous,
+                    left,
+                    right_previous,
+                    right,
+                });
+            }
+        }
+        None
+    }
+}
+
+impl Iterator for Changes<'_> {
+    type Item = Change;
+    fn next(&mut self) -> Option<Change> {
+        self.advance(false)
+    }
+}
+
+impl DoubleEndedIterator for Changes<'_> {
+    fn next_back(&mut self) -> Option<Change> {
+        self.advance(true)
+    }
+}
+
 impl Evaluation<'_, '_, '_> {
     fn name(&self) -> &str {
         &self.statement.name
@@ -1004,47 +1111,14 @@ impl Evaluation<'_, '_, '_> {
     /// change only at their step instants. An instant at which either side is
     /// undefined is skipped: the next known instant compares with the last
     /// known one.
-    fn changes(&self, condition: &WhenCondition) -> Result<Vec<Change>, String> {
+    fn changes(&self, condition: &WhenCondition) -> Result<Changes<'_>, String> {
         let left = self.steps(&condition.left)?;
         let (right, constant) = match &condition.right {
             MeasureOperand::Constant(value) => (None, *value),
             MeasureOperand::Waveform(text) => (Some(self.steps(text)?), Value::NAN),
             MeasureOperand::Result(name) => return Err(super::unresolved_result_operand(name)),
         };
-        let mut instants = left.instants.clone();
-        if let Some(right) = right {
-            instants.extend_from_slice(&right.instants);
-            instants.sort_by(Value::total_cmp);
-            instants.dedup();
-        }
-        let right_at = |instant: Value| match right {
-            Some(steps) => match steps.level_at(instant) {
-                Level::Known(value) => Some(value),
-                Level::Undefined(_) => None,
-            },
-            None => Some(constant),
-        };
-        let mut changes = Vec::new();
-        let mut previous: Option<(Value, Value)> = None;
-        for instant in instants {
-            let (Level::Known(left), Some(right)) = (left.level_at(instant), right_at(instant))
-            else {
-                continue;
-            };
-            if let Some((left_previous, right_previous)) = previous
-                && (left != left_previous || right != right_previous)
-            {
-                changes.push(Change {
-                    at: instant,
-                    left_previous,
-                    left,
-                    right_previous,
-                    right,
-                });
-            }
-            previous = Some((left, right));
-        }
-        Ok(changes)
+        Ok(Changes::new(left, right, constant))
     }
 
     /// The instant of a `WHEN` condition's requested occurrence inside
@@ -1072,7 +1146,7 @@ impl Evaluation<'_, '_, '_> {
             .map(|(_, _, instant, _)| instant));
         }
         let changes = self.changes(condition)?;
-        let candidates = changes.iter().filter_map(|change| {
+        let candidates = changes.filter_map(|change| {
             let crossing = measure_condition_crossing(
                 change.left_previous,
                 change.left,
@@ -1132,7 +1206,7 @@ impl Evaluation<'_, '_, '_> {
             return delay_clause_event(clause, window, self.data, false, None);
         }
         let crossings = self.changes(condition)?;
-        let mut crossings = crossings.iter().filter_map(|change| {
+        let mut crossings = crossings.filter_map(|change| {
             let (edge_previous, edge_current) = condition_edge_samples(
                 change.left_previous,
                 change.left,
@@ -1438,6 +1512,45 @@ mod tests {
         assert_eq!(series.level_at(4.999), zero);
         assert_eq!(series.level_at(5.0), one);
         assert_eq!(series.level_at(10.0), one);
+    }
+
+    #[test]
+    fn changes_merge_simultaneous_steps_and_skip_unknown_gaps_from_either_end() {
+        use Level::{Known, Undefined};
+        let left = steps(
+            &[
+                (0.0, Known(0.0)),
+                (1.0, Known(1.0)),
+                (2.0, Known(0.0)),
+                (2.0, Known(1.0)),
+                (3.0, Undefined('x')),
+                (4.0, Known(1.0)),
+                (5.0, Undefined('z')),
+                (7.0, Known(0.0)),
+            ],
+            8.0,
+        );
+        let right = steps(
+            &[
+                (0.0, Known(0.0)),
+                (1.0, Known(1.0)),
+                (3.0, Known(0.0)),
+                (6.0, Known(1.0)),
+                (8.0, Known(0.0)),
+            ],
+            8.0,
+        );
+        let mut both = Changes::new(&left, Some(&right), 0.0).map(|change| change.at);
+        assert_eq!(both.next(), Some(1.0));
+        assert_eq!(both.next_back(), Some(8.0));
+        assert_eq!(both.next_back(), Some(7.0));
+        assert_eq!(both.next(), Some(4.0));
+        assert_eq!(both.next_back(), None);
+        assert_eq!(both.next(), None);
+        let mut one = Changes::new(&left, None, 0.5).map(|change| change.at);
+        assert_eq!(one.next_back(), Some(7.0));
+        assert_eq!(one.next(), Some(1.0));
+        assert_eq!(one.next(), None);
     }
 
     #[test]
