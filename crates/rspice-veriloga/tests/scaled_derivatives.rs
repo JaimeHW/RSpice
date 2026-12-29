@@ -30,6 +30,7 @@ fn check(expression: &str, points: &[(f64, f64, f64)]) {
         .compile(&source)
         .unwrap();
     let mut ctx = VmContext::new(legacy.num_terminals);
+    ctx.lookup_tables = legacy.lookup_tables.clone().into();
     for (i, param) in legacy.parameters.iter().enumerate() {
         ctx.set_param(i, param.default);
     }
@@ -226,6 +227,49 @@ fn nested_gains_preserve_distinct_charge_histories_and_ac_cuts() {
             close(y.0, 0.0, 1.0) && close(y.1, 1.5, 1.5),
             "{analysis} {y:?}"
         );
+    }
+}
+
+#[test]
+fn nested_powers_preserve_the_table_interpolation_slope() {
+    let expression = format!("$table_model(V(p),0.0,0.0,1.0,2.0){}", "**3.0".repeat(6));
+    check(
+        &expression,
+        &[0.499_f64, 0.5, 0.501].map(|x| {
+            let y = 2.0 * x;
+            (x, y.powi(729), 1458.0 * y.powi(728))
+        }),
+    );
+}
+
+#[test]
+fn nested_limited_slope_separates_noise_sources_from_the_dc_program() {
+    let mut term = r#"ddt($limit(V(p),0.25))+white_noise(4,"n")-2*white_noise(9,"n")"#.to_owned();
+    for _ in 0..5 {
+        term = format!("tanh({term})");
+    }
+    let fixture = DeviceFixture::compile(&format!(
+        "module m(p); inout p; electrical p; analog I(p)<+{term}; endmodule"
+    ));
+    let stamp = &fixture.model.stamp_programs[0];
+    for j in stamp
+        .jacobian_programs
+        .iter()
+        .chain(&stamp.reactive_jacobians)
+    {
+        assert!(j.program.instructions.len() < 2_000);
+    }
+    let mut device = fixture.device("X", &[1]);
+    device.try_set_analysis_type(3).unwrap();
+    let noise = device
+        .try_noise_processes_at_frequency(&[0.5], 100.0)
+        .unwrap();
+    assert_eq!(noise.len(), 2);
+    assert_ne!(noise[0].process_id, noise[1].process_id);
+    for (process, (power, gain)) in noise.iter().zip([(4., -1.), (9., 2.)]) {
+        assert_eq!(process.psd, power);
+        let actual = process.injections[0].gain;
+        assert!(close(actual.re, gain, 2.0) && actual.im == 0.0, "{actual}");
     }
 }
 

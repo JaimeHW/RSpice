@@ -1548,6 +1548,10 @@ impl ArithmeticSharing {
                 | Node::CallSpilled { .. }
                 | Node::FreezeDerivative(_)
                 | Node::Limexp(_)
+                | Node::Limit(..)
+                | Node::TableGrid { .. }
+                | Node::TableLookup { .. }
+                | Node::TableDerivativeApply { .. }
                 | Node::Ddt(_)
                 | Node::DdtDerivative { .. }
                 | Node::Idt(..)
@@ -1583,8 +1587,8 @@ impl ArithmeticSharing {
         // of tanh). Within one program its candidate and tangent use the
         // same inputs and accepted history. Only reuse the exact NodeId,
         // so two authored operators still evaluate in separate slots.
-        // Count each visit to a subtree containing an event or noise
-        // source, including repeated visits through a different parent.
+        // Count each visit to a subtree containing an event, including
+        // repeated visits through a different parent.
         let mut reusable = rustc_hash::FxHashMap::default();
         let mut sites = 0usize;
         let mut shared = Self::default();
@@ -1611,7 +1615,13 @@ impl ArithmeticSharing {
                 | Node::Vt
                 | Node::VtPerKelvin
                 | Node::Mfactor
-                | Node::Time => continue,
+                | Node::Time
+                // Noise sources evaluate to zero here. Their spectra
+                // and injection gains are separate programs.
+                | Node::Heavy(
+                    HeavyKind::WhiteNoise | HeavyKind::FlickerNoise | HeavyKind::NoiseTable,
+                    _,
+                ) => continue,
                 Node::Binary(..)
                 | Node::Unary(..)
                 | Node::FreezeDerivative(_)
@@ -1622,6 +1632,12 @@ impl ArithmeticSharing {
                 | Node::VarIndexed { .. }
                 | Node::VarPackedIndexed { .. }
                 | Node::Conditional(..)
+                | Node::TableGrid { .. }
+                | Node::TableLookup { .. }
+                | Node::TableDerivativeApply { .. }
+                // Repeated evaluations of one $limit site read the
+                // same pinned previous Newton iterate.
+                | Node::Limit(..)
                 | Node::Ddt(_)
                 | Node::DdtDerivative { .. }
                 | Node::Idt(..)
