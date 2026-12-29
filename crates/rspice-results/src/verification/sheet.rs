@@ -110,8 +110,9 @@ pub struct Row {
     pub waiver: Option<SpecificationWaiver>,
     pub guard_band: f64,
     pub producing_analysis: Option<AnalysisInstanceId>,
-    /// The value at the run's nominal point.
-    pub nominal_value: Option<f64>,
+    /// What the run's nominal point read itself, whatever the Monte Carlo
+    /// trials drawn at its conditions did.
+    pub nominal: Option<Cell>,
     pub worst: Option<Worst>,
     /// One cell per point of the sheet, in the sheet's point order.
     pub cells: Vec<Cell>,
@@ -467,52 +468,70 @@ fn row<W: AsRef<RetainedWaveform>>(
                 .copied(),
         })
     };
+    let cell_of = |point: usize, mut evidence: Vec<&Candidate>, evidence_count: usize| {
+        if evidence.is_empty() {
+            let solved = points.analyses_at(point);
+            let admitted = solved
+                .iter()
+                .map(|position| {
+                    analyses[*position]
+                        .provenance()
+                        .and_then(|provenance| provenance.pvt_point())
+                })
+                .chain(points.unrun_at(point).map(|solve| unrun[solve].pvt_point))
+                .any(|record| entry.scope.admits(record));
+            return Cell {
+                status: match (admitted, solved.is_empty()) {
+                    (false, _) => CellStatus::Excluded,
+                    (true, true) => CellStatus::NotRun,
+                    (true, false) => CellStatus::Absent,
+                },
+                value: None,
+                signed_margin: None,
+                evidence_count: 0,
+                failure: None,
+                evidence: without_value(point),
+            };
+        }
+        let status = status_of(&mut evidence);
+        let all_ran = evidence.iter().all(|solve| solve.ran());
+        let worst = worst_read(&evidence);
+        let value = worst.and_then(|worst| worst.value);
+        Cell {
+            status: match status {
+                SpecificationVerdictStatus::MissingEvidence if !all_ran => CellStatus::NotRun,
+                status => cell_status(status, value, entry.min, entry.max, judged),
+            },
+            value,
+            signed_margin: worst.and_then(|worst| worst.signed_margin),
+            evidence_count,
+            failure: worst.and_then(|worst| worst.failure.clone()),
+            evidence: worst
+                .and_then(|worst| worst.evidence())
+                .or_else(|| without_value(point)),
+        }
+    };
+    let nominal = points
+        .points
+        .iter()
+        .position(|point| point.nominal)
+        .map(|point| {
+            let own = at_point[point]
+                .iter()
+                .copied()
+                .filter(|solve| !solve.is_monte_carlo)
+                .collect::<Vec<_>>();
+            if own.is_empty() {
+                cell_of(point, at_point[point].clone(), answered[point])
+            } else {
+                let ran = own.iter().any(|solve| solve.ran());
+                cell_of(point, own, usize::from(ran))
+            }
+        });
     let cells = at_point
         .into_iter()
         .enumerate()
-        .map(|(point, mut evidence)| {
-            if evidence.is_empty() {
-                let solved = points.analyses_at(point);
-                let admitted = solved
-                    .iter()
-                    .map(|position| {
-                        analyses[*position]
-                            .provenance()
-                            .and_then(|provenance| provenance.pvt_point())
-                    })
-                    .chain(points.unrun_at(point).map(|solve| unrun[solve].pvt_point))
-                    .any(|record| entry.scope.admits(record));
-                return Cell {
-                    status: match (admitted, solved.is_empty()) {
-                        (false, _) => CellStatus::Excluded,
-                        (true, true) => CellStatus::NotRun,
-                        (true, false) => CellStatus::Absent,
-                    },
-                    value: None,
-                    signed_margin: None,
-                    evidence_count: 0,
-                    failure: None,
-                    evidence: without_value(point),
-                };
-            }
-            let status = status_of(&mut evidence);
-            let all_ran = evidence.iter().all(|solve| solve.ran());
-            let worst = worst_read(&evidence);
-            let value = worst.and_then(|worst| worst.value);
-            Cell {
-                status: match status {
-                    SpecificationVerdictStatus::MissingEvidence if !all_ran => CellStatus::NotRun,
-                    status => cell_status(status, value, entry.min, entry.max, judged),
-                },
-                value,
-                signed_margin: worst.and_then(|worst| worst.signed_margin),
-                evidence_count: answered[point],
-                failure: worst.and_then(|worst| worst.failure.clone()),
-                evidence: worst
-                    .and_then(|worst| worst.evidence())
-                    .or_else(|| without_value(point)),
-            }
-        })
+        .map(|(point, evidence)| cell_of(point, evidence, answered[point]))
         .collect::<Vec<_>>();
 
     let mut ordered = candidates.iter().collect::<Vec<_>>();
@@ -583,11 +602,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         waiver: definition.and_then(|definition| definition.waiver.clone()),
         guard_band: specification.guard_band(),
         producing_analysis: producer,
-        nominal_value: points
-            .points
-            .iter()
-            .position(|point| point.nominal)
-            .and_then(|point| cells[point].value),
+        nominal,
         worst,
         cells,
         status,

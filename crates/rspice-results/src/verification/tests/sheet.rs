@@ -105,7 +105,8 @@ fn the_nominal_point_heads_the_sheet() {
     assert!(sheet.points[0].nominal);
     assert_eq!(sheet.points[0].sections.as_deref(), Some("TT"));
     let row = &sheet.rows[0];
-    assert_eq!(row.nominal_value, Some(44.0));
+    let nominal = row.nominal.as_ref().expect("a nominal point");
+    assert_eq!(nominal.value, Some(44.0));
     assert_eq!(
         cell_statuses(&sheet, 0),
         [CellStatus::Pass, CellStatus::Fail]
@@ -595,7 +596,9 @@ fn a_foreign_plans_run_gives_values_and_no_verdict() {
     assert!(!sheet.is_judged());
     assert!(sheet.refusal().is_some());
     let row = &sheet.rows[0];
-    assert_eq!(row.cells[0].value, Some(39.0));
+    let nominal = row.nominal.as_ref().expect("a nominal point");
+    assert_eq!(nominal.value, Some(39.0));
+    assert_eq!(row.cells[0].value, Some(38.0), "its worst trial's");
     assert_eq!(row.cells[0].status, CellStatus::Pass, "no limit judges it");
     let statistics = row.statistics.as_ref().expect("the trials are shown");
     assert_eq!(statistics.samples(), [41.0, 38.0]);

@@ -149,19 +149,17 @@ fn limited(row: &Row) -> Measured {
         .statistics
         .as_ref()
         .and_then(|statistics| statistics.yield_count.as_ref());
+    let nominal = row.nominal.as_ref().and_then(|cell| cell.value);
     let value = match (count, row.extremes()) {
         (Some(count), _) => {
             limit = format!("{} of {} {limit}", count.passing, count.total);
-            row.nominal_value.map(said)
+            nominal.map(said)
         }
         // Over corners or steps the value is a range.
         (None, Some((least, most))) if least < most => {
             Some(format!("{} to {}", said(least), said(most)))
         }
-        (None, extremes) => row
-            .nominal_value
-            .or(extremes.map(|(value, _)| value))
-            .map(said),
+        (None, extremes) => nominal.or(extremes.map(|(value, _)| value)).map(said),
     };
     let verdict = match row.status {
         Some(RowStatus::Pass | RowStatus::Near) => Verdict::Pass,

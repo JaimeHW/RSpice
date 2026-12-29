@@ -497,7 +497,7 @@ fn output_rows(model: &Model) -> Vec<OutputRow> {
                 run.and_then(|run| model.simulation.nominal_scalar_output(run, output.id));
             let requested = limit.map_or("", |limit| limit.unit.as_str());
             let value = judged
-                .and_then(|row| row.nominal_value)
+                .and_then(|row| row.nominal.as_ref()?.value)
                 .or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
             let problem = judged.and_then(|row| match row.status {
                 Some(RowStatus::Fail) => Some(match limit_text(&row.comparison, &row.unit) {

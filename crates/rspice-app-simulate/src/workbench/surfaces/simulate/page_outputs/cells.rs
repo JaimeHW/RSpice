@@ -157,14 +157,7 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
             .find(|row| row.measurement.eq_ignore_ascii_case(&limit.measurement))?;
         Some((sheet, row))
     });
-    let nominal = judged.and_then(|(sheet, row)| {
-        let point = sheet
-            .points
-            .iter()
-            .position(|point| point.nominal)
-            .unwrap_or(0);
-        row.cells.get(point)
-    });
+    let nominal = judged.and_then(|(_, row)| row.nominal.as_ref().or(row.cells.first()));
     let value = nominal
         .and_then(|cell| cell.value)
         .or_else(|| receipt.and_then(|receipt| receipt.scalar_in(requested)));
@@ -298,13 +291,18 @@ fn wrong(index: usize, facts: &Facts<'_>, judged: Option<(&Sheet, &SheetRow)>) -
         RowStatus::Fail => {
             let worst = row.worst.as_ref()?;
             let by = worst.signed_margin?.abs();
-            let at = worst
-                .point
-                .filter(|point| sheet.points.get(*point).is_some_and(|point| !point.nominal))
-                .filter(|_| sheet.points.len() > 1)
-                .and_then(|point| sheet.points.get(point))
-                .map(|point| point.label.clone())
-                .filter(|label| !label.is_empty());
+            let of_a_trial = worst
+                .member
+                .as_ref()
+                .is_some_and(|member| member.trial_number().is_some());
+            let elsewhere = sheet.points.len() > 1
+                && worst
+                    .point
+                    .and_then(|point| sheet.points.get(point))
+                    .is_some_and(|point| !point.nominal);
+            let at = sheet
+                .worst_at(worst)
+                .filter(|label| (of_a_trial || elsewhere) && !label.is_empty());
             Some(Wrong::Fails { by, at })
         }
         RowStatus::Error | RowStatus::NotMeasured => {

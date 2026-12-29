@@ -169,6 +169,7 @@ impl RunPoints {
             unrun,
         };
         run.join_deck_to_nominal();
+        run.join_trials_to_nominal();
         run.order_nominal_first();
         run.name_points();
         run.index_analyses();
@@ -237,13 +238,39 @@ impl RunPoints {
         else {
             return;
         };
-        self.points.remove(deck);
+        self.join(deck, nominal);
+    }
+
+    /// Make one point of the nominal point and the trials drawn at its
+    /// conditions. A trial's record is not the nominal solve's, but where it
+    /// was drawn is the same place.
+    fn join_trials_to_nominal(&mut self) {
+        let conditions = |point: &Point, nominal| match &point.source {
+            PointSource::Attributed(record) if record.trial().is_none() != nominal => None,
+            PointSource::Attributed(record) => Some(PointKey::drawn_at(record)),
+            PointSource::Deck | PointSource::Member(_) => None,
+        };
+        let joined = self.points.iter().enumerate().find_map(|(trials, point)| {
+            let drawn_at = conditions(point, false)?;
+            let nominal = self.points.iter().position(|point| {
+                point.nominal && conditions(point, true).as_ref() == Some(&drawn_at)
+            })?;
+            Some((trials, nominal))
+        });
+        if let Some((trials, nominal)) = joined {
+            self.join(trials, nominal);
+        }
+    }
+
+    /// Put everything at the point `from` at the point `to`, and drop `from`.
+    fn join(&mut self, from: usize, to: usize) {
+        self.points.remove(from);
         let own = self.own.iter_mut().flatten();
         for slot in own.chain(self.members.values_mut()).chain(&mut self.unrun) {
-            if *slot == deck {
-                *slot = nominal;
+            if *slot == from {
+                *slot = to;
             }
-            if *slot > deck {
+            if *slot > from {
                 *slot -= 1;
             }
         }
@@ -346,27 +373,25 @@ impl PointKey {
     /// Carlo run's trials, drawn at one point's conditions, are that one
     /// point: the trials a run drew at each of its corners are that corner.
     fn attributed(record: &AnalysisResultPvtPoint) -> Self {
-        if record.trial().is_some() {
-            return Self::Attributed {
-                sections: record.sections().to_owned(),
-                sections_by_file: record.sections_by_file().clone(),
-                supply_voltage: record.supply_voltage().map(f64::to_bits),
-                temperature_celsius: record.temperature_celsius().to_bits(),
-                corner_contract: record.corner_contract(),
-                nominal: false,
-                swept_values: record.swept_values().to_vec(),
-                corner: record.drawn_at().map(str::to_owned),
-            };
-        }
+        Self::conditions(record, record.trial().is_none() && record.is_nominal())
+    }
+
+    /// The conditions a record was solved at, whether or not they are the
+    /// nominal ones.
+    fn drawn_at(record: &AnalysisResultPvtPoint) -> Self {
+        Self::conditions(record, false)
+    }
+
+    fn conditions(record: &AnalysisResultPvtPoint, nominal: bool) -> Self {
         Self::Attributed {
             sections: record.sections().to_owned(),
             sections_by_file: record.sections_by_file().clone(),
             supply_voltage: record.supply_voltage().map(f64::to_bits),
             temperature_celsius: record.temperature_celsius().to_bits(),
             corner_contract: record.corner_contract(),
-            nominal: record.is_nominal(),
+            nominal,
             swept_values: record.swept_values().to_vec(),
-            corner: record.corner().map(str::to_owned),
+            corner: record.drawn_at().map(str::to_owned),
         }
     }
 }

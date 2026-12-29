@@ -4,7 +4,7 @@ use super::*;
 use crate::population::wilson_interval;
 use crate::provenance::AnalysisResultTrial;
 use crate::specification::MonteCarloSpecificationGate;
-use crate::verification::{Acceptance, JointYield};
+use crate::verification::{Acceptance, CellStatus, JointYield};
 use crate::yield_analysis::{judge_monte_carlo, judge_monte_carlo_trials};
 
 /// The statistics a row states are the yield judge's, number for number:
@@ -246,6 +246,43 @@ fn a_trial_is_one_sample_however_many_analyses_give_its_value() {
 
     assert_eq!(judged[0].samples, samples);
     assert_eq!((judged[0].pass_count, judged[0].total_runs), (3, 4));
+}
+
+/// The trials of a run without corners were drawn at its nominal point: the
+/// run solved one point, not two. The nominal value stays that of the
+/// nominal solve, and the worst is the worst trial's.
+#[test]
+fn trials_drawn_at_the_nominal_conditions_are_at_the_nominal_point() {
+    let specifications = vec![limit("peak", None, Some(2.6), "V")];
+    let policy = SpecificationPolicy::default();
+    let nominal = |celsius| at("", 1.8, celsius, celsius == 27.0);
+    let trial = |celsius, number| {
+        at("", 1.8, celsius, false).with_trial(Some(AnalysisResultTrial { number, seed: 5 }))
+    };
+    let solve = |point, peak| measured(AnalysisType::DcOp, Some(point), &[("peak", peak)]);
+    let mut analyses = vec![
+        solve(nominal(27.0), 2.1),
+        solve(trial(27.0, 1), 2.45),
+        solve(trial(27.0, 2), 2.65),
+    ];
+    let sheet = build(&specifications, &policy, &history(analyses.clone()), None);
+    assert_eq!(sheet.points.len(), 1);
+    assert!(sheet.points[0].nominal);
+    let row = &sheet.rows[0];
+    let nominal_cell = row.nominal.as_ref().expect("a nominal point");
+    assert_eq!(nominal_cell.value, Some(2.1));
+    assert_eq!(nominal_cell.status, CellStatus::Pass);
+    assert_eq!(nominal_cell.evidence.map(|read| read.analysis), Some(0));
+    assert_eq!(row.cells[0].value, Some(2.65));
+    assert_eq!(row.cells[0].evidence_count, 3);
+    let statistics = row.statistics.as_ref().expect("trials");
+    assert_eq!(statistics.samples(), [2.45, 2.65]);
+
+    // A corner beside it stays a point of its own, trials and all.
+    analyses.push(solve(trial(85.0, 1), 2.55));
+    let sheet = build(&specifications, &policy, &history(analyses), None);
+    assert_eq!(sheet.points.len(), 2);
+    assert_eq!(sheet.rows[0].cells[1].value, Some(2.55));
 }
 
 /// Trials that ran at two points are counted together for the row and

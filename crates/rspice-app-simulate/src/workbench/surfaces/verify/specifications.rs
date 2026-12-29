@@ -384,10 +384,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
         let measurement = view.rows[cell.row].measurement.clone();
         match cell.column.and_then(|column| view.columns.get(column)) {
             Some(Col::Nominal) => {
-                open_value(cx, &measurement, |sheet, row| {
-                    let nominal = sheet.points.iter().position(|point| point.nominal)?;
-                    row.cells.get(nominal)?.evidence
-                });
+                open_value(cx, &measurement, |_, row| row.nominal.as_ref()?.evidence);
             }
             Some(Col::Worst | Col::At | Col::Margin | Col::Yield) => {
                 open_worst_point(cx, &measurement);
@@ -1463,9 +1460,12 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
             };
             editable(cell.sort_by(key))
         }
-        Col::Nominal => row.nominal_value.map_or_else(Cell::absent, |value| {
-            Cell::runs(reading(value, unit)).sort_by(SortKey::Number(value))
-        }),
+        Col::Nominal => {
+            let value = row.nominal.as_ref().and_then(|nominal| nominal.value);
+            value.map_or_else(Cell::absent, |value| {
+                Cell::runs(reading(value, unit)).sort_by(SortKey::Number(value))
+            })
+        }
         Col::Worst => match worst_reading(row) {
             Some(worst) => reading_cell(row, &worst, wash),
             None => Cell::absent(),
