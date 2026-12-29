@@ -9,10 +9,8 @@ impl Unroller<'_> {
         name: &SmolStr,
         value: &mut Expression,
     ) {
-        if has_pattern(value)
-            && let Some(shape) = self.packed.get(name)
-            && shape.unpacked == 0
-            && let Err(error) = self.pattern(value, &shape.axes, None, shape.two_state)
+        if let Some(shape) = self.packed.get(name)
+            && let Err(error) = self.packed_value(value, shape, shape.unpacked)
         {
             self.packed_error.borrow_mut().get_or_insert(error);
         }
@@ -23,7 +21,10 @@ impl Unroller<'_> {
         target: &DigitalLValue,
         value: &mut Expression,
     ) {
-        if !has_pattern(value) {
+        if !matches!(
+            value,
+            Expression::ArrayLiteral(_) | Expression::Conditional(_)
+        ) {
             return;
         }
         let (name, depth, part) = match target {
@@ -49,6 +50,11 @@ impl Unroller<'_> {
             return;
         };
         let Some(consumed) = depth.checked_sub(shape.unpacked) else {
+            if part.is_none()
+                && let Err(error) = self.packed_value(value, shape, shape.unpacked - depth)
+            {
+                self.packed_error.borrow_mut().get_or_insert(error);
+            }
             return;
         };
         let Some(axes) = shape.axes.get(consumed..) else {
@@ -69,6 +75,53 @@ impl Unroller<'_> {
         if let Err(error) = self.pattern(value, axes, width, shape.two_state) {
             self.packed_error.borrow_mut().get_or_insert(error);
         }
+    }
+
+    // Leave the unpacked levels (including their replication counts) for the
+    // array evaluator. Only the word at the end of each path gets packed.
+    fn packed_value(
+        &self,
+        value: &mut Expression,
+        shape: &Shape,
+        rank: usize,
+    ) -> Result<(), ParseError> {
+        if rank == 0 {
+            return self.pattern(value, &shape.axes, None, shape.two_state);
+        }
+        match value {
+            Expression::Conditional(branch) => {
+                self.packed_value(&mut branch.then_expr, shape, rank)?;
+                self.packed_value(&mut branch.else_expr, shape, rank)
+            }
+            Expression::ArrayLiteral(a) if a.keys.is_none() => {
+                self.unpacked_elements(&mut a.elements, shape, rank - 1, 0)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn unpacked_elements(
+        &self,
+        elements: &mut [ArrayLiteralElement],
+        shape: &Shape,
+        rank: usize,
+        depth: usize,
+    ) -> Result<(), ParseError> {
+        for item in elements {
+            match item {
+                ArrayLiteralElement::Value(v) => self.packed_value(v, shape, rank)?,
+                ArrayLiteralElement::Replication(rep) => {
+                    if depth >= crate::array_values::MAX_REPLICATION_NESTING {
+                        return Err(error(
+                            rep.span,
+                            "array pattern replication nesting limit exceeded",
+                        ));
+                    }
+                    self.unpacked_elements(&mut rep.elements, shape, rank, depth + 1)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn pattern(
@@ -107,7 +160,7 @@ impl Unroller<'_> {
                 1
             };
             let nested =
-                matches!(elements.first(),Some(ArrayLiteralElement::Value(v)) if has_pattern(v));
+                matches!(elements.first(), Some(ArrayLiteralElement::Value(v)) if has_pattern(v));
             let size = if nested { axis.stride } else { inner };
             let copies = extent
                 .checked_mul(axis.stride)
@@ -309,7 +362,7 @@ pub(crate) fn size_packed_override(
     let mut id = 0;
     let mut caller = Unroller::for_bindings(&mut id);
     // Only explicit replication counts need constant lookup in the caller.
-    if !matches!(value,Expression::ArrayLiteral(a) if a.first_replication().is_none()) {
+    if !matches!(value, Expression::ArrayLiteral(a) if a.first_replication().is_none()) {
         caller.constants = parent.clone();
     }
     caller.time_scale = time;

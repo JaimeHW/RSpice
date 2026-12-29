@@ -436,3 +436,21 @@ fn repeated_pattern_elements_run_individually_but_concatenation_evaluates_once()
         ["0000001000000001", "0000001000000001", "0000000100000000"]
     );
 }
+
+#[test]
+fn unpacked_patterns_preserve_their_shape_and_size_each_packed_word() {
+    let source = r#"module m;
+        logic [0:1][3:0] a[0:1]='{'{1,5},'{3,4}};
+        logic [1:0][3:0] b[1:0], c[0:1];
+        logic [15:0] x, y, z;
+        initial begin
+            b='{'{1,5},'{3,4}};
+            c='{2{'{1,5}}};
+            x={a[0],a[1]}; y={b[1],b[0]}; z={c[0],c[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["x", "y", "z"]),
+        ["0001010100110100", "0001010100110100", "0001010100010101"]
+    );
+}
