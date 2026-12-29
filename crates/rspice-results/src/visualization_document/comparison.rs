@@ -35,12 +35,16 @@ impl NumericTolerance {
 }
 
 /// One signal's errors against its baseline, counted row by row: how many
-/// rows are outside the tolerance, and the worst absolute and relative error.
+/// rows are outside the tolerance, the worst absolute error and where it is,
+/// and the worst relative error.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ErrorTally {
     pub rows: usize,
     pub failed_rows: usize,
     pub maximum_absolute_error: f64,
+    /// The X of the row the largest absolute error was first counted at;
+    /// `None` until two values differ.
+    pub maximum_error_at: Option<f64>,
     pub maximum_relative_error: f64,
     /// The largest magnitude either signal reads.
     pub largest_magnitude: f64,
@@ -53,10 +57,16 @@ pub struct ErrorTally {
 const READING_ROUNDING: f64 = 5.5 * f64::EPSILON;
 
 impl ErrorTally {
-    /// Count one row, and say whether it is outside the tolerance. The
+    /// Count the row at `x`, and say whether it is outside the tolerance. The
     /// relative error is taken against the larger magnitude of the two, so it
     /// is symmetric; the tolerance is taken against the baseline.
-    pub fn add(&mut self, baseline: f64, candidate: f64, tolerance: NumericTolerance) -> bool {
+    pub fn add(
+        &mut self,
+        x: f64,
+        baseline: f64,
+        candidate: f64,
+        tolerance: NumericTolerance,
+    ) -> bool {
         let absolute_error = (candidate - baseline).abs();
         let scale = baseline.abs().max(candidate.abs());
         let relative_error = if scale == 0.0 {
@@ -64,7 +74,10 @@ impl ErrorTally {
         } else {
             absolute_error / scale
         };
-        self.maximum_absolute_error = self.maximum_absolute_error.max(absolute_error);
+        if absolute_error > self.maximum_absolute_error {
+            self.maximum_absolute_error = absolute_error;
+            self.maximum_error_at = Some(x);
+        }
         self.maximum_relative_error = self.maximum_relative_error.max(relative_error);
         self.largest_magnitude = self.largest_magnitude.max(scale);
         let failed = !(absolute_error <= tolerance.allowed(baseline));
@@ -85,16 +98,21 @@ impl ErrorTally {
     /// the values read are none.
     #[must_use]
     pub fn into_signal(self, signal_key: String) -> SignalComparison {
-        let (absolute, relative) = if self.is_rounding() {
-            (0.0, 0.0)
+        let (absolute, at, relative) = if self.is_rounding() {
+            (0.0, None, 0.0)
         } else {
-            (self.maximum_absolute_error, self.maximum_relative_error)
+            (
+                self.maximum_absolute_error,
+                self.maximum_error_at,
+                self.maximum_relative_error,
+            )
         };
         SignalComparison {
             signal_key,
             compared_rows: self.rows,
             failed_rows: self.failed_rows,
             maximum_absolute_error: absolute,
+            maximum_error_at: at,
             maximum_relative_error: relative,
         }
     }
@@ -258,6 +276,9 @@ pub struct SignalComparison {
     pub compared_rows: usize,
     pub failed_rows: usize,
     pub maximum_absolute_error: f64,
+    /// The X, on the candidate's axis, of the first row that far from the
+    /// baseline; `None` for a signal that does not differ.
+    pub maximum_error_at: Option<f64>,
     pub maximum_relative_error: f64,
 }
 
@@ -339,6 +360,10 @@ impl ComparisonReceipt {
                 || signal.failed_rows > signal.compared_rows
                 || !signal.maximum_absolute_error.is_finite()
                 || signal.maximum_absolute_error < 0.0
+                || signal.maximum_error_at.is_some() != (signal.maximum_absolute_error > 0.0)
+                || signal
+                    .maximum_error_at
+                    .is_some_and(|x| !(self.coverage.first <= x && x <= self.coverage.last))
                 || !signal.maximum_relative_error.is_finite()
                 || signal.maximum_relative_error < 0.0
             {

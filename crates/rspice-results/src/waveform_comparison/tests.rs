@@ -335,6 +335,51 @@ fn the_rounding_of_values_read_between_samples_is_no_error() {
     assert!(rows == 0 && (apart - 1.0e-13).abs() < 1.0e-14, "{apart}");
 }
 
+/// The largest difference is kept with the exact X it is at, whichever run
+/// has a sample there: the first of equal ones, on the candidate's axis when
+/// the baseline is moved, and nowhere for a signal that does not differ.
+#[test]
+fn the_largest_difference_is_kept_with_the_x_it_is_at() {
+    let place = |candidate: &SimulationRun, baseline: &SimulationRun, alignment| {
+        let outcome = compare(candidate, baseline, &["V(out)"], options(alignment)).unwrap();
+        let signal = &outcome.receipt.signals[0];
+        (signal.maximum_absolute_error, signal.maximum_error_at)
+    };
+    let absolute = ComparisonAlignmentDraft::AbsoluteXAxis;
+    let flat = source(1, 17, vec![0.0, 1.0, 2.0, 3.0], vec![0.0; 4]);
+    // The spike is a sample of the baseline alone.
+    let spike = source(2, 29, vec![0.0, 1.0 / 3.0, 3.0], vec![0.0, 2.0, 0.0]);
+    assert_eq!(place(&flat, &spike, absolute), (2.0, Some(1.0 / 3.0)));
+    let twice = source(
+        3,
+        31,
+        vec![0.0, 0.5, 1.0, 1.5, 3.0],
+        vec![0.0, 1.0, 0.0, -1.0, 0.0],
+    );
+    assert_eq!(place(&flat, &twice, absolute), (1.0, Some(0.5)));
+    let same = source(4, 37, vec![0.0, 1.5, 3.0], vec![0.0; 3]);
+    assert_eq!(place(&flat, &same, absolute), (0.0, None));
+    // One ramp, the baseline's a second later and with a dip of its own.
+    let ramp = source(
+        5,
+        41,
+        vec![0.0, 1.0, 2.0, 3.0, 4.0],
+        vec![-1.0, 1.0, 3.0, 5.0, 7.0],
+    );
+    let later = source(
+        6,
+        43,
+        vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        vec![-1.0, 1.0, 3.0, 4.0, 7.0],
+    );
+    let (error, at) = place(
+        &ramp,
+        &later,
+        ComparisonAlignmentDraft::FirstThresholdCrossing,
+    );
+    assert_eq!((error, at), (1.0, Some(3.0)));
+}
+
 /// Where a phase crosses 180 degrees one run can hold 179.95 and the other
 /// -179.95: a tenth of a degree apart, not a whole turn.
 #[test]

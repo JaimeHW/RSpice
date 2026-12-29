@@ -841,7 +841,7 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
                 ..rule
             },
             |row| {
-                if tally.add(row.baseline, row.candidate, tolerance) {
+                if tally.add(row.x, row.baseline, row.candidate, tolerance) {
                     let error = row.difference();
                     let place = open.get_or_insert(ComparisonPlace {
                         signal: index,

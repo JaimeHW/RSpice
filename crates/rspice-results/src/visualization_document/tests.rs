@@ -1680,6 +1680,7 @@ fn a_comparison_receipt_that_contradicts_itself_is_refused() {
             compared_rows: 2,
             failed_rows: 3,
             maximum_absolute_error: f64::NAN,
+            maximum_error_at: None,
             maximum_relative_error: 0.0,
         }],
         disposition: ComparisonDisposition::Failed,
