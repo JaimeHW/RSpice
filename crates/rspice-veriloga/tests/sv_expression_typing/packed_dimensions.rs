@@ -50,6 +50,9 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "initial data=$bits('{default:1});",
         "initial data=$size({'{1}});",
         "function int f(input logic [1:0] x); return x; endfunction initial data=$bits(f('{1}));",
+        "initial begin logic [1:0] v; v='{1,0,1}; end",
+        "function automatic logic [3:0] f(input logic a); return '{1,1}; endfunction",
+        "if (1) begin:g logic [3:0] v; initial v='{1,1}; end",
         "logic [0:1][1:0][3:0] v; initial v='{default:'{1,0}};",
         "localparam logic scalar='{1};",
         "logic [7:0] v; initial v[0]='{default:1};",
@@ -696,4 +699,157 @@ fn alias_row_overrides_see_the_specialized_length() {
     endmodule
     module m; leaf #(.V('{1,5,4}), .W(3)) u(); endmodule"#;
     assert_eq!(execute(source, ["u.result"]), ["000101010100"]);
+}
+
+#[test]
+fn scoped_assignments_restore_the_outer_vector_after_shadowing() {
+    let source = r#"module m;
+        logic [3:0] v;
+        logic [7:0] result;
+        initial begin
+            logic [1:0] lo;
+            v='{1,0,1,0};
+            begin
+                logic [1:0] v;
+                v='{0,1}; lo=v;
+            end
+            v='{1,0,1,1};
+            result={v,lo,lo};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["10110101"]);
+}
+
+#[test]
+fn block_initializers_and_integer_values_use_the_declared_width() {
+    let source = r#"module m;
+        integer top='{default:1};
+        logic [15:0] result;
+        initial begin
+            logic [3:0] a='{1,0,1,0};
+            logic [0:3] pair [0:1];
+            integer local_i;
+            pair='{'{1,0,0,1},'{default:1}};
+            local_i='{default:1};
+            result={a,pair[0],pair[1],local_i[31:30],top[2:1]};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1010100111111111"]);
+}
+
+#[test]
+fn a_block_pattern_waits_for_the_active_parameter_width() {
+    let source = r#"module leaf #(parameter W=4) ();
+        logic [7:0] result;
+        initial begin
+            logic [W-1:0] v;
+            v='{W{1}}; result=v;
+        end
+    endmodule
+    module m; leaf #(.W(6)) u(); endmodule"#;
+    assert_eq!(execute(source, ["u.result"]), ["00111111"]);
+}
+
+#[test]
+fn functions_size_arguments_locals_results_and_return_expressions() {
+    let source = r#"module m;
+        logic [11:0] result;
+        function automatic logic [7:0] f(input logic [3:0] a);
+            logic [3:0] v;
+            v='{1,0,1,0}; a='{1,1,0,0};
+            return '{a[3],a[2],a[1],a[0],v[3],v[2],v[1],v[0]};
+        endfunction
+        function automatic logic [3:0] h(input logic a);
+            h='{1,0,a,1};
+        endfunction
+        initial result={f(4'h3),h(1)};
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["110010101011"]);
+}
+
+#[test]
+fn imported_function_patterns_select_the_same_branch_at_elaboration_and_runtime() {
+    let source = r#"package p;
+        function automatic logic [3:0] f(input logic a);
+            return '{1,0,a,0};
+        endfunction
+    endpackage
+    module m;
+        import p::*;
+        localparam logic [3:0] P=f(1);
+        logic [7:0] result;
+        if (P==10) begin:g
+            initial result={P,f(0)};
+        end else begin:bad
+            initial result=0;
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["10101000"]);
+}
+
+#[test]
+fn generated_vectors_bind_hierarchical_targets_and_inner_ranges() {
+    let source = r#"package config_pkg; parameter W=4; endpackage
+    module m;
+        import config_pkg::*;
+        logic [15:0] result;
+        if (1) begin:g
+            logic [W-1:0] a, b;
+            logic [1:0][W-1:0] v;
+        end
+        initial begin
+            g.b='{1,1,1,0};
+            g.v='{'{1,0,0,0},'{1,1,0,1}};
+            result={g.b,g.v[0],g.v[1],4'($size(g.v,2))};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1110110110000100"]);
+}
+
+#[test]
+fn generated_constants_are_sized_before_nested_branch_selection() {
+    let source = r#"module m;
+        logic [7:0] result;
+        for (genvar i=0; i<1; i++) begin:g
+            localparam W=4+i;
+            localparam [i+1:0][W-1:0] T='{'{1,0,1,1},'{0,1,0,0}};
+            if (T[1]==11) begin:good
+                initial result={T[0],T[1]};
+            end else begin:bad
+                initial result=0;
+            end
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["01001011"]);
+}
+
+#[test]
+fn generated_parameter_queries_and_external_reads_keep_their_axes() {
+    let source = r#"package p; typedef logic [1:0][3:0] word_t; endpackage
+    module m;
+        import p::*;
+        logic [15:0] result;
+        for (genvar i=0;i<2;i++) begin:g
+            localparam word_t T='{4'ha,4'(i+1)};
+            localparam W=$size(T,2);
+        end
+        initial result={g[0].T[0],g[1].T[1],4'(g[0].W),4'($size(g[1].T,1))};
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["0001101001000010"]);
+}
+
+#[test]
+fn a_constant_function_can_supply_a_later_routines_pattern_width() {
+    let source = r#"module m;
+        logic [7:0] result;
+        function automatic logic [3:0] width(input logic a);
+            return '{0,1,1,a};
+        endfunction
+        localparam W=width(1);
+        function automatic logic [W-1:0] value(input logic a);
+            return '{7{a}};
+        endfunction
+        initial result=value(1);
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["01111111"]);
 }
