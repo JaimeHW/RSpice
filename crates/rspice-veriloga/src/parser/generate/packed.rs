@@ -243,6 +243,10 @@ pub(in crate::parser) fn has_parameters(module: &Module) -> bool {
 /// Named patterns have to wait for package and compilation-unit bindings.
 pub(crate) fn patterns_need_types(module: &Module) -> bool {
     module.has_type_casts
+        || module
+            .pattern_targets
+            .as_ref()
+            .is_some_and(|p| !p.locals.is_empty())
         || (!module.generates.is_empty()
             && (module.pattern_targets.is_some()
                 || module.has_routine_patterns()
@@ -270,9 +274,11 @@ pub(super) fn prepare_routine_patterns(module: &mut Module) -> Result<(), ParseE
     let mut resolver = Unroller::for_bindings(&mut id);
     resolver.time_scale = module.time_scale;
     resolver.constants = super::module_constants(module);
+    resolver.query_types = module.sv_types.clone();
     let mut function = 0;
     for routine in &mut module.digital_routines {
         if let Some(targets) = routine.pattern_targets.take() {
+            targets.check_order(&module.typedefs)?;
             resolver.patterns = Some(LocalPatterns::new(targets));
             resolver.substitute_routine(routine);
             // A later function may use this result to declare its width.
@@ -372,12 +378,7 @@ pub(super) fn prepare_declared(
         let name: SmolStr = target.written().into();
         inner = types
             .and_then(|types| types.aliases.get(&name))
-            .filter(|ty| {
-                ty.aggregate.is_none()
-                    && ty.record.is_none()
-                    && ty.enumeration.is_none()
-                    && ty.unpacked.is_empty()
-            })
+            .filter(|ty| ty.is_plain_integral())
             .map(|ty| {
                 key = Some(name);
                 parameter.sv_type = None;

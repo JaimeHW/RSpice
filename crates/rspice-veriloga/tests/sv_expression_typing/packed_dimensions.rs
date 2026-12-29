@@ -34,6 +34,9 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "localparam int [3:0] illegal='0;",
         "typedef logic [3:0] T[2]; T[1:0] bad;",
         "nettype logic [3:0] bus; bus[1:0] bad;",
+        "initial begin missing_t [1:0] v; end",
+        "initial begin T [1:0] v; end typedef logic [3:0] T;",
+        "typedef logic [3:0] T[2]; initial begin T [1:0] v; end",
         "typedef logic [1:0] T; T[65536:0][65536:0] bad;",
         "localparam [1:0][3:0] short_table='{8'h12};",
         "localparam logic [3:0] P[2]=data[0][2][1] ? '{1,2} : '{2,3};",
@@ -1371,4 +1374,56 @@ fn named_element_selections_preserve_sign_and_storage_domain() {
         execute(source, ["value", "part", "result"]),
         ["11111011", "00001011", "00100011"]
     );
+}
+
+#[test]
+fn named_local_types_keep_package_scope_and_lexical_shadowing() {
+    let source = r#"package p;
+        localparam int W=4;
+        typedef logic [W-1:0] T;
+        function automatic logic [7:0] swap(input logic [7:0] value);
+            T [1:0] pair;
+            pair=value;
+            return {pair[0],pair[1]};
+        endfunction
+    endpackage
+    module m;
+        typedef bit [1:0] T;
+        logic [7:0] swapped, local_value;
+        initial begin
+            p::T [1:0] row [2];
+            row='{8'hab,8'h56};
+            swapped=p::swap(row[0]);
+            begin
+                T [3:0] row;
+                row=8'b11xz1010;
+                local_value={row[3],row[2],row[1],row[0]};
+            end
+            local_value[3:0]=row[1][0];
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["swapped", "local_value"]),
+        ["10111010", "11000110"]
+    );
+}
+
+#[test]
+fn packed_routine_locals_use_the_declaration_and_actual_type_axes() {
+    let source = r#"module leaf #(parameter type T=logic);
+        typedef logic [1:0][3:0] pair;
+        logic [7:0] result;
+        function automatic logic [7:0] f(input logic [7:0] value);
+            T [1:0] d;
+            begin
+                pair copy;
+                d=value;
+                copy={d[0],d[1]};
+                return {copy[1],copy[0]};
+            end
+        endfunction
+        initial result=f(8'h56);
+    endmodule
+    module m; leaf #(.T(logic[3:0])) u(); endmodule"#;
+    assert_eq!(execute(source, ["u.result"]), ["01100101"]);
 }

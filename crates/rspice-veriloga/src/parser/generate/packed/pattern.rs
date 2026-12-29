@@ -35,7 +35,7 @@ impl Parser<'_> {
                 .get(name)
                 .and_then(|path| path.segments.last())
                 .map_or(name, |terminal| &terminal.name);
-            self.pattern_targets.insert(target.clone());
+            self.pattern_targets.names.insert(target.clone());
         }
     }
 
@@ -69,7 +69,7 @@ impl Parser<'_> {
     }
 
     pub(in crate::parser) fn mark_pattern_vectors(&self, module: &mut Module) {
-        if self.pattern_targets.is_empty() {
+        if self.pattern_targets.names.is_empty() {
             return;
         }
         // A hierarchical write can follow the generate block it targets.
@@ -89,7 +89,7 @@ impl Parser<'_> {
         for decl in &module.variables {
             if decl.var_type == VarType::Integer {
                 for item in &decl.items {
-                    if self.pattern_targets.contains(&item.name) {
+                    if self.pattern_targets.names.contains(&item.name) {
                         module.packed_rows.entry(item.name.clone()).or_default();
                     }
                 }
@@ -97,7 +97,9 @@ impl Parser<'_> {
         }
         for items in nets.chain(vars) {
             if let Some(first) = items.first()
-                && items.iter().any(|i| self.pattern_targets.contains(&i.name))
+                && items
+                    .iter()
+                    .any(|i| self.pattern_targets.names.contains(&i.name))
             {
                 module.packed_rows.entry(first.name.clone()).or_default();
             }
@@ -123,6 +125,30 @@ pub(in crate::parser::generate) struct LocalPatterns {
     pub(in crate::parser::generate) result: Option<SmolStr>,
 }
 
+impl PackedTargets {
+    pub(in crate::parser::generate) fn check_order(
+        &self,
+        decls: &[SvTypedef],
+    ) -> Result<(), ParseError> {
+        for target in self.locals.values() {
+            if target.package.is_none()
+                && decls
+                    .iter()
+                    .any(|d| d.name == target.name && d.span.start >= target.span.start)
+            {
+                return Err(ParseError::new(
+                    ParseErrorKind::SvRefused(format!(
+                        "typedef `{}` must be declared before use",
+                        target.name
+                    )),
+                    target.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl LocalPatterns {
     pub(in crate::parser::generate) fn new(targets: PatternTargets) -> Self {
         Self {
@@ -141,7 +167,7 @@ impl Unroller<'_> {
             return;
         };
         if let DigitalRoutineKind::Function(ty) = &mut routine.kind
-            && (patterns.targets.contains(&routine.name)
+            && (patterns.targets.names.contains(&routine.name)
                 || routine.package_origin.is_some()
                 || routine.generated_path.is_some())
         {
@@ -153,7 +179,7 @@ impl Unroller<'_> {
                 && self
                     .patterns
                     .as_ref()
-                    .is_some_and(|p| p.targets.contains(&arg.name))
+                    .is_some_and(|p| p.targets.names.contains(&arg.name))
             {
                 self.bind_formal_pattern(&arg.name, &mut arg.ty, arg.span);
             }
@@ -218,7 +244,7 @@ impl Unroller<'_> {
         if self
             .patterns
             .as_ref()
-            .is_some_and(|p| p.targets.contains(name))
+            .is_some_and(|p| p.targets.names.contains(name))
         {
             self.packed.insert(
                 name.clone(),
@@ -243,6 +269,58 @@ impl Unroller<'_> {
             }
         }
         let patterns = self.patterns.as_ref()?;
+        if let Some(target) = patterns
+            .targets
+            .locals
+            .get(&(decl.span.source.raw(), decl.span.start))
+        {
+            let name = target.written();
+            let Some(ty) = self
+                .query_types
+                .as_ref()
+                .and_then(|t| t.aliases.get(name.as_str()))
+            else {
+                self.packed_error.get_mut().get_or_insert_with(|| {
+                    ParseError::new(
+                        ParseErrorKind::SvRefused(format!("unknown local type `{name}`")),
+                        target.span,
+                    )
+                });
+                return None;
+            };
+            if !ty.is_plain_integral() {
+                self.packed_error.get_mut().get_or_insert_with(|| {
+                    ParseError::new(
+                        ParseErrorKind::SvRefused(format!(
+                            "local type `{name}` must denote a packed integral value"
+                        )),
+                        target.span,
+                    )
+                });
+
+                return None;
+            }
+            let prefixed = decl.range.is_some();
+            let mut inner = decl
+                .local_packed
+                .take()
+                .as_deref()
+                .unwrap_or_default()
+                .to_vec();
+            let signed_element =
+                (prefixed && ty.signedness == Signedness::Signed).then_some(1 + inner.len());
+            decl.kind = DigitalVariableKind::Integral(ty.storage_type(prefixed));
+            if prefixed {
+                inner.extend(ty.range.iter().cloned());
+            } else {
+                decl.signedness = ty.signedness;
+                decl.range = ty.range.clone();
+            }
+            inner.extend_from_slice(&ty.inner);
+            let mut shape = self.local_shape(decl.kind, &mut decl.range, &inner, decl.span)?;
+            shape.signed_element = signed_element;
+            return Some(shape);
+        }
         if let Some(inner) = decl.local_packed.take() {
             return self.local_shape(decl.kind, &mut decl.range, &inner, decl.span);
         }
@@ -252,7 +330,7 @@ impl Unroller<'_> {
         ) || !decl
             .items
             .iter()
-            .any(|item| patterns.targets.contains(&item.name))
+            .any(|item| patterns.targets.names.contains(&item.name))
         {
             return None;
         }
@@ -265,6 +343,9 @@ impl Unroller<'_> {
         item: &DigitalDeclItem,
     ) {
         let mut shape = shape.clone();
+        if let Some(depth) = &mut shape.signed_element {
+            *depth += item.dimensions.len();
+        }
         shape.unpacked =
             Unpacked::resolve(&item.dimensions, true, &self.constants, self.time_scale);
         self.packed.insert(item.name.clone(), shape);

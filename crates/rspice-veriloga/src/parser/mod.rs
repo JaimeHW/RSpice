@@ -75,7 +75,7 @@ pub struct Parser<'a> {
     directive_time_scale: Option<crate::time_scale::ModuleTimeScale>,
     net_defaults: Vec<(u32, Option<DigitalNetKind>)>,
     hierarchical_names: std::collections::BTreeMap<SmolStr, HierarchicalName>,
-    pattern_targets: std::collections::HashSet<SmolStr>,
+    pattern_targets: PackedTargets,
     pattern_cast: bool,
     named_cast: bool,
     reserved_names: std::collections::HashSet<SmolStr>,
@@ -1018,7 +1018,8 @@ impl<'a> Parser<'a> {
         // Process identity is per module, so the counter restarts here.
         self.next_process_id = 0;
         self.hierarchical_names.clear();
-        self.pattern_targets.clear();
+        self.pattern_targets.names.clear();
+        self.pattern_targets.locals.clear();
         self.pattern_cast = false;
         self.named_cast = false;
         self.clockvars.clear();
@@ -1140,7 +1141,7 @@ impl<'a> Parser<'a> {
         }
 
         if module.language == SourceLanguage::SystemVerilog {
-            if !self.pattern_targets.is_empty() {
+            if !self.pattern_targets.names.is_empty() {
                 self.mark_pattern_vectors(&mut module);
                 module.pattern_targets = Some(std::sync::Arc::new(std::mem::take(
                     &mut self.pattern_targets,
@@ -3318,7 +3319,7 @@ impl<'a> Parser<'a> {
             };
 
             if var_type == VarType::Integer && init.as_ref().is_some_and(assignment_pattern) {
-                self.pattern_targets.insert(name.as_str().into());
+                self.pattern_targets.names.insert(name.as_str().into());
             }
             items.push(VariableItem {
                 name: name.into(),

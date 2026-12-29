@@ -517,15 +517,20 @@ pub(super) fn bind_routine<'a>(
                 .insert(target.written().into(), layout.clone());
         }
         let decl = &mut function.digital_variables[index];
-        if data.aggregate.is_some()
-            || data.enumeration.is_some()
-            || !data.inner.is_empty()
-            || !data.unpacked.is_empty()
-        {
+        if data.aggregate.is_some() || data.enumeration.is_some() || !data.unpacked.is_empty() {
             return Err(error(
-                "expected a fixed record or flat integral local type".into(),
+                "expected a fixed record or packed integral local type".into(),
                 target.span,
             ));
+        }
+        if !data.inner.is_empty() {
+            decl.local_packed = Some(data.inner.clone().into());
+            let patterns = function
+                .pattern_targets
+                .get_or_insert_with(Default::default);
+            std::sync::Arc::make_mut(patterns)
+                .names
+                .extend(decl.items.iter().map(|item| item.name.clone()));
         }
         decl.kind = DigitalVariableKind::Integral(data.integral);
         decl.range = data.range.clone();

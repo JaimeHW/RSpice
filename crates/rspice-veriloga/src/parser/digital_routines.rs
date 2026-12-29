@@ -332,17 +332,21 @@ impl Parser<'_> {
                 {
                     let start = self.current_span();
                     let target = self.parse_type_ref()?;
-                    let items = self.parse_digital_decl_items()?;
-                    typed.locals.push((digital_variables.len(), target));
-                    digital_variables.push(DigitalVariableDecl {
-                        local_packed: None,
-                        const_lifetime: None,
-                        kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
-                        signedness: Signedness::Unsigned,
-                        range: None,
-                        items,
-                        span: start.extend(self.previous_span()),
-                    });
+                    if self.check(TokenKind::LBracket) {
+                        digital_variables.push(self.parse_named_local(target)?);
+                    } else {
+                        let items = self.parse_digital_decl_items()?;
+                        typed.locals.push((digital_variables.len(), target));
+                        digital_variables.push(DigitalVariableDecl {
+                            local_packed: None,
+                            const_lifetime: None,
+                            kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
+                            signedness: Signedness::Unsigned,
+                            range: None,
+                            items,
+                            span: start.extend(self.previous_span()),
+                        });
+                    }
                 }
                 _ => break,
             }
@@ -451,7 +455,7 @@ impl Parser<'_> {
             });
         }
         Ok(DigitalRoutine {
-            pattern_targets: (!self.pattern_targets.is_empty())
+            pattern_targets: (!self.pattern_targets.names.is_empty())
                 .then(|| std::sync::Arc::new(std::mem::take(&mut self.pattern_targets))),
             typed: has_named.then(|| Box::new(typed)),
             kind,

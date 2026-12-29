@@ -465,7 +465,14 @@ pub struct DefaultDisciplineDirective {
     pub span: Span,
 }
 
-pub(crate) type PatternTargets = std::sync::Arc<std::collections::HashSet<SmolStr>>;
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PackedTargets {
+    pub names: std::collections::HashSet<SmolStr>,
+    // Shadowed locals can have the same name but different element types.
+    pub locals: std::collections::BTreeMap<(u32, u32), TypeRef>,
+}
+
+pub(crate) type PatternTargets = std::sync::Arc<PackedTargets>;
 
 /// Unpacked extents and element identity after parameter specialization.
 #[derive(Debug, Clone, PartialEq, Eq)]

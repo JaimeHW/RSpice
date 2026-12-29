@@ -637,6 +637,9 @@ pub(crate) fn rewrite_record_routine(routine: &mut DigitalRoutine, access: &Reco
 impl Unroller<'_> {
     fn flatten_packed(&mut self, module: &mut Module) -> Result<(), ParseError> {
         self.packed = packed::flatten(module, &self.constants)?;
+        if let Some(targets) = &module.pattern_targets {
+            targets.check_order(&module.typedefs)?;
+        }
         self.patterns = module
             .pattern_targets
             .take()
@@ -661,6 +664,7 @@ pub(crate) fn flatten_typed_objects(module: &mut Module) -> Result<(), ParseErro
     let mut resolver = Unroller::for_bindings(&mut id);
     resolver.time_scale = module.time_scale;
     resolver.constants = module_constants(module);
+    resolver.query_types = module.sv_types.clone();
     resolver.flatten_packed(module)
 }
 

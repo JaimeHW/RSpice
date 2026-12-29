@@ -475,7 +475,7 @@ impl Parser<'_> {
                 .as_ref()
                 .is_some_and(super::generate::packed::has_pattern)
             {
-                self.pattern_targets.insert(name.clone());
+                self.pattern_targets.names.insert(name.clone());
             }
             items.push(DigitalDeclItem {
                 name,
@@ -934,26 +934,7 @@ impl Parser<'_> {
             );
             None
         } else if !inner.is_empty() {
-            // Request the lexical pattern pass even when the only uses are
-            // reads, selections or queries.
-            self.pattern_targets
-                .extend(items.iter().map(|i| i.name.clone()));
-            // A prior local or a formal can supply a bound even if it never
-            // receives an assignment pattern of its own.
-            for axis in range.iter().chain(&inner) {
-                for bound in [&axis.msb, &axis.lsb] {
-                    if !matches!(bound, Expression::Number(_)) {
-                        crate::ast::visit_expression(bound, &mut |expr| {
-                            if let Expression::SystemFunction(call) = expr
-                                && call.is_object_query()
-                                && let Some(Expression::Identifier(id)) = call.args.first()
-                            {
-                                self.pattern_targets.insert(id.name.clone());
-                            }
-                        });
-                    }
-                }
-            }
+            self.mark_local_axes(&range, &inner, &items);
             Some(inner.into())
         } else {
             None
@@ -1695,7 +1676,7 @@ impl Parser<'_> {
                         if super::assignment_pattern(&result)
                             && let Some(name) = self.parameter_scopes.routine()
                         {
-                            self.pattern_targets.insert(name.clone());
+                            self.pattern_targets.names.insert(name.clone());
                         }
                         DigitalJump::Return(Some(Box::new(result)))
                     }
@@ -1904,6 +1885,58 @@ impl Parser<'_> {
     }
 
     /// `begin [: name] declarations statements end`
+    fn mark_local_axes(
+        &mut self,
+        range: &Option<VectorRange>,
+        inner: &[VectorRange],
+        items: &[DigitalDeclItem],
+    ) {
+        // Request the lexical pattern pass even when the only uses are
+        // reads, selections or queries.
+        self.pattern_targets
+            .names
+            .extend(items.iter().map(|i| i.name.clone()));
+        // A prior local or a formal can supply a bound even if it never
+        // receives an assignment pattern of its own.
+        for axis in range.iter().chain(inner) {
+            for bound in [&axis.msb, &axis.lsb] {
+                if !matches!(bound, Expression::Number(_)) {
+                    crate::ast::visit_expression(bound, &mut |expr| {
+                        if let Expression::SystemFunction(call) = expr
+                            && call.is_object_query()
+                            && let Some(Expression::Identifier(id)) = call.args.first()
+                        {
+                            self.pattern_targets.names.insert(id.name.clone());
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn parse_named_local(
+        &mut self,
+        target: TypeRef,
+    ) -> Result<DigitalVariableDecl, ParseError> {
+        let range = self.parse_optional_vector_range()?;
+        let inner = self.parse_packed_tail()?;
+        let items = self.parse_digital_decl_items()?;
+        let span = target.span.extend(self.previous_span());
+        self.mark_local_axes(&range, &inner, &items);
+        self.pattern_targets
+            .locals
+            .insert((span.source.raw(), span.start), target);
+        Ok(DigitalVariableDecl {
+            local_packed: (!inner.is_empty()).then(|| inner.into()),
+            const_lifetime: None,
+            kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
+            signedness: Signedness::Unsigned,
+            range,
+            items,
+            span,
+        })
+    }
+
     fn parse_digital_block(&mut self) -> Result<DigitalStatement, ParseError> {
         let start = self.current_span();
         self.advance(); // consume `begin`
@@ -1924,15 +1957,20 @@ impl Parser<'_> {
             if statements.is_empty() {
                 self.parse_inherited_lifetime(self.automatic_routine)?;
             }
-            let declaration = matches!(
-                self.current().kind,
-                TokenKind::Real
-                    | TokenKind::Integer
-                    | TokenKind::String
-                    | TokenKind::Reg
-                    | TokenKind::Parameter
-                    | TokenKind::Localparam
-            ) || self.sv_word("const")
+            let named_local = statements.is_empty()
+                && self.language == SourceLanguage::SystemVerilog
+                && self.at_typed_net_declaration();
+            let declaration = named_local
+                || matches!(
+                    self.current().kind,
+                    TokenKind::Real
+                        | TokenKind::Integer
+                        | TokenKind::String
+                        | TokenKind::Reg
+                        | TokenKind::Parameter
+                        | TokenKind::Localparam
+                )
+                || self.sv_word("const")
                 || self.packed_variable_declaration()
                 || self.keyword_declaration_follows();
             if declaration && name.is_none() && self.language != SourceLanguage::SystemVerilog {
@@ -1969,6 +2007,10 @@ impl Parser<'_> {
                         )));
                     }
                     self.parse_scoped_parameter()?;
+                }
+                _ if named_local => {
+                    let target = self.parse_type_ref()?;
+                    digital_variables.push(self.parse_named_local(target)?);
                 }
                 _ => statements.push(self.parse_digital_statement()?),
             }

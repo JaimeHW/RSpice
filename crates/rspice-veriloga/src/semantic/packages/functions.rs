@@ -90,6 +90,13 @@ impl<'u> Parameters<'u> {
         function.package_origin = Some(scope.qualify(&original.name));
         // Reserve the name before visiting mutual dependencies.
         self.functions.insert(name.clone(), function.clone());
+        if let Some(targets) = &mut function.pattern_targets
+            && !targets.locals.is_empty()
+        {
+            for target in std::sync::Arc::make_mut(targets).locals.values_mut() {
+                self.bind_parameter_type(scope, target)?;
+            }
+        }
         let mut result = Ok(());
         crate::parser::bind_package_routine(&mut function, |symbol| {
             if *symbol == original.name {

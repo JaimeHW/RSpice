@@ -405,8 +405,12 @@ impl SvTypes {
         for net in &module.digital_nets {
             if let (Some(range), Some(target)) = (&net.range, &net.nettype)
                 && let Some(data) = self.aliases.get(target.written().as_str())
+                && !data.is_plain_integral()
             {
-                data.check_packed_element(range.span)?;
+                return Err(error(
+                    "additional packed dimensions require a plain integral element type".into(),
+                    range.span,
+                ));
             }
         }
         let mut wires = BTreeSet::new();
@@ -541,21 +545,14 @@ pub(super) fn array_bounds(
 }
 
 impl SvPackedType {
-    pub(super) fn check_packed_element(&self, span: Span) -> Result<(), SemanticError> {
-        if !self.unpacked.is_empty()
-            || self.record.is_some()
-            || self.aggregate.is_some()
-            || self.enumeration.is_some()
-        {
-            return Err(error(
-                "additional packed dimensions require a plain integral element type".into(),
-                span,
-            ));
-        }
-        Ok(())
+    pub(crate) fn is_plain_integral(&self) -> bool {
+        self.unpacked.is_empty()
+            && self.record.is_none()
+            && self.aggregate.is_none()
+            && self.enumeration.is_none()
     }
 
-    pub(super) fn storage_type(&self, prefixed: bool) -> SvIntegralType {
+    pub(crate) fn storage_type(&self, prefixed: bool) -> SvIntegralType {
         if !prefixed {
             self.integral
         } else if self.integral.is_two_state() {
