@@ -22,6 +22,35 @@ fn solve_one(deck: &str) -> AcResult {
 }
 
 #[test]
+fn nonlinear_control_voltages_keep_their_dc_value_and_ac_slope() {
+    let engine = Engine::default();
+    for rail in [0., 1e12, 1e18, -1e18] {
+        let deck = format!(
+            "Floating controls\nV1 c d 0.2 AC 1\nV2 d 0 {rail}\nV3 d e 0.3\n\
+             Bv v 0 V={{sin(V(d,c))+V(c,d)*V(d,e)}}\n\
+             Bi 0 i I={{1m*(V(c)-V(d))^2}}\nRi i 0 1\n.end\n"
+        );
+        let op = engine.run_dc_op(&parse(&deck)).unwrap();
+        let ac = solve_one(&deck);
+        for (node, dc, slope) in [
+            ("v", -0.2_f64.sin() + 0.06, -0.2_f64.cos() + 0.3),
+            ("i", 40e-6, 0.4e-3),
+        ] {
+            let bias = op.try_voltage_named(node).unwrap();
+            let gain = voltage(&ac, node);
+            assert!(
+                (bias / dc - 1.).abs() < 1e-10,
+                "{node} at {rail}: {bias} vs {dc}"
+            );
+            assert!(
+                (gain.re / slope - 1.).abs() < 1e-10 && gain.im == 0.,
+                "{node} at {rail}: {gain} vs {slope}"
+            );
+        }
+    }
+}
+
+#[test]
 fn behavioral_ac_transfer_preserves_finite_analytic_ratios() {
     for (expression, expected) in [
         ("V(in)/1e200", 1e-200_f64),

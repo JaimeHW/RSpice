@@ -306,6 +306,8 @@ pub struct VoltageSources {
     /// untied terminal (gate, drain, bulk). None denotes a source tie.
     pub(in crate::circuit) mos_drives: Vec<(usize, [Option<usize>; 3])>,
     pub(in crate::circuit) mos_drives_active: bool,
+    pub(in crate::circuit) behavioral_pairs: Vec<(crate::device::behavioral::DcControl, usize)>,
+    pub(in crate::circuit) behavioral_drives_active: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1189,6 +1191,8 @@ impl VoltageSources {
         self.diode_pairs.clear();
         self.mos_drives.clear();
         self.mos_drives_active = false;
+        self.behavioral_pairs.clear();
+        self.behavioral_drives_active = false;
         self.constraint_projection = VoltageConstraintProjectionState::Uninitialized;
     }
 

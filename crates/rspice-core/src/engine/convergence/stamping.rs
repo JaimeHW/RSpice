@@ -95,7 +95,22 @@ impl Engine {
         rhs: &mut [Value],
         probe: OperatingPointProbe<'_>,
     ) -> Result<(), SimulationError> {
-        self.try_stamp_operating_point_devices(circuit, matrix, (rhs, None), probe, true, false)
+        let dc = matches!(probe.analysis, crate::xspice::AnalysisType::DcOp);
+        if dc {
+            circuit.hold_dc_terminal_drives(probe.solution, |row, _| rhs[row]);
+        }
+        let stamped = self.try_stamp_operating_point_devices(
+            circuit,
+            matrix,
+            (rhs, None),
+            probe,
+            true,
+            false,
+        );
+        if dc {
+            circuit.release_dc_terminal_drives();
+        }
+        stamped
     }
 
     /// Complete a partially assembled operating-point system in correction
@@ -170,7 +185,12 @@ impl Engine {
         static_probe: bool,
         correction_rhs: &mut Vec<Value>,
     ) -> Result<(), SimulationError> {
-        if self.requires_operating_point_correction_form(circuit) {
+        // Include B sources stamped after b - A*x in the same DC bias scope.
+        let dc = matches!(probe.analysis, crate::xspice::AnalysisType::DcOp);
+        if dc {
+            circuit.hold_dc_terminal_drives(probe.solution, |row, _| rhs[row]);
+        }
+        let stamped = if self.requires_operating_point_correction_form(circuit) {
             self.try_stamp_operating_point_correction(
                 circuit,
                 matrix,
@@ -178,9 +198,8 @@ impl Engine {
                 probe,
                 static_probe,
                 correction_rhs,
-            )?;
-            rhs.copy_from_slice(correction_rhs);
-            Ok(())
+            )
+            .map(|()| rhs.copy_from_slice(correction_rhs))
         } else {
             self.try_stamp_operating_point_devices(
                 circuit,
@@ -190,7 +209,11 @@ impl Engine {
                 static_probe,
                 false,
             )
+        };
+        if dc {
+            circuit.release_dc_terminal_drives();
         }
+        stamped
     }
 
     fn try_stamp_operating_point_devices(
@@ -229,10 +252,6 @@ impl Engine {
                 matrix.add(row, row, 1.0);
             }
         }
-        let dc = matches!(analysis, crate::xspice::AnalysisType::DcOp);
-        if dc {
-            circuit.hold_dc_terminal_drives(solution, |row, _| rhs[row]);
-        }
         self.update_operating_point_nonlinear(circuit, matrix.team(), solution);
         if static_probe {
             circuit.update_bjt_static_linearizations(solution);
@@ -242,18 +261,14 @@ impl Engine {
         circuit.stamp_generic_switches_with_solution(matrix, rhs, solution, time);
         let mut currents = currents;
         let mut tails = BiasCurrents::take_roundoff(&mut currents);
-        let stamped = circuit.try_stamp_nonlinear_with_tails(
+        circuit.try_stamp_nonlinear_with_tails(
             matrix,
             rhs,
             solution,
             static_probe,
             defer_physical,
             &mut tails,
-        );
-        if dc {
-            circuit.release_dc_terminal_drives();
-        }
-        stamped?;
+        )?;
         let shared = circuit.shares_module_rows();
         if !defer_physical {
             circuit.stamp_bias_with_tails(

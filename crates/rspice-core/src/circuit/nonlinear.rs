@@ -1556,13 +1556,16 @@ impl CircuitData {
     /// Link only independent drives directly on intrinsic terminals.
     /// A lead resistance, for example, puts the device on a different node.
     pub(super) fn link_dc_terminal_drives(&mut self) {
-        if self.voltage_sources.mos_drives_active {
+        if self.voltage_sources.mos_drives_active || self.voltage_sources.behavioral_drives_active {
             self.release_dc_terminal_drives();
         }
         let sources = &mut self.voltage_sources;
         sources.diode_pairs.clear();
         sources.mos_drives.clear();
-        if (self.diodes.is_empty() && self.mosfets.is_empty()) || sources.is_empty() {
+        sources.behavioral_pairs.clear();
+        if (self.diodes.is_empty() && self.mosfets.is_empty() && self.behavioral_sources.is_empty())
+            || sources.is_empty()
+        {
             return;
         }
         let mut floating = std::collections::HashMap::new();
@@ -1574,6 +1577,12 @@ impl CircuitData {
         if floating.is_empty() {
             return;
         }
+        self.behavioral_sources.dc_controls(|control| {
+            let [p, n] = control.terminals;
+            if let Some(&source) = floating.get(&(p.min(n), p.max(n))) {
+                sources.behavioral_pairs.push((control, source));
+            }
+        });
         for (index, diode) in self.diodes.devices.iter().enumerate() {
             let (p, n) = (diode.node_anode, diode.node_cathode);
             if let Some(&source) = floating.get(&(p.min(n), p.max(n))) {
@@ -1610,7 +1619,8 @@ impl CircuitData {
             .mos_drives
             .iter()
             .flat_map(|&(_, drivers)| drivers.into_iter().flatten());
-        for source in diode.chain(mos) {
+        let behavioral = sources.behavioral_pairs.iter().map(|&(_, source)| source);
+        for source in diode.chain(mos).chain(behavioral) {
             rhs[self.num_nodes + sources.branch_indices[source] - 1] = sources.dc_values[source];
         }
     }
@@ -1623,10 +1633,10 @@ impl CircuitData {
         solution: &[Value],
         drive: impl Fn(usize, Value) -> Value,
     ) {
-        if self.voltage_sources.mos_drives_active {
+        if self.voltage_sources.mos_drives_active || self.voltage_sources.behavioral_drives_active {
             self.release_dc_terminal_drives();
         }
-        let sources = &self.voltage_sources;
+        let sources = &mut self.voltage_sources;
         let imposed = |p, source: usize| {
             let row = self.num_nodes + sources.branch_indices[source] - 1;
             let value = drive(row, sources.dc_values[source]);
@@ -1636,6 +1646,20 @@ impl CircuitData {
                 -value
             }
         };
+        let mut behavioral_active = false;
+        for &(control, source) in &sources.behavioral_pairs {
+            let [p, n] = control.terminals;
+            let (a, b) = (solution[p - 1], solution[n - 1]);
+            if DcVoltageDrops::needs_resolution(a, b) {
+                let drop = imposed(p, source);
+                if DcVoltageDrops::improves(a, b, drop) {
+                    self.behavioral_sources
+                        .hold_dc_control(control, Some(([a, b], drop)));
+                    behavioral_active = true;
+                }
+            }
+        }
+        sources.behavioral_drives_active = behavioral_active;
         for &(index, source) in &sources.diode_pairs {
             let diode = &mut self.diodes.devices[index];
             let (p, n) = (diode.node_anode, diode.node_cathode);
@@ -1682,6 +1706,12 @@ impl CircuitData {
     }
 
     pub(crate) fn release_dc_terminal_drives(&mut self) {
+        if self.voltage_sources.behavioral_drives_active {
+            for &(control, _) in &self.voltage_sources.behavioral_pairs {
+                self.behavioral_sources.hold_dc_control(control, None);
+            }
+            self.voltage_sources.behavioral_drives_active = false;
+        }
         for &(index, _) in &self.voltage_sources.diode_pairs {
             self.diodes.devices[index].hold_terminal_voltage(None);
         }
