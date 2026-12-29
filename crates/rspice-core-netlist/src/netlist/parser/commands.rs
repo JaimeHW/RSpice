@@ -2090,21 +2090,11 @@ pub fn parse_save_probe(raw: &str) -> Option<super::SaveSignal> {
         return Some(SaveSignal::Raw(rest.trim().to_string()));
     }
 
-    if let Some(device) = branch_vector_device(trimmed) {
+    if let Some(device) = crate::netlist::output_symbols::branch_vector_device(trimmed) {
         return Some(SaveSignal::Current(device.to_string()));
     }
 
     Some(SaveSignal::Raw(trimmed.to_string()))
-}
-
-fn branch_vector_device(trimmed: &str) -> Option<&str> {
-    // ngspice names a branch current `<device>#branch`.
-    trimmed
-        .len()
-        .checked_sub("#branch".len())
-        .filter(|&split| split > 0 && trimmed.is_char_boundary(split))
-        .filter(|&split| trimmed[split..].eq_ignore_ascii_case("#branch"))
-        .map(|split| &trimmed[..split])
 }
 
 fn warn_duplicate_packaged_option(
@@ -3697,7 +3687,7 @@ pub(super) fn parse_output_signal(
         }
 
         signal = format!("{}({})", signal, args.join(","));
-    } else if let Some(device) = branch_vector_device(&signal) {
+    } else if let Some(device) = crate::netlist::output_symbols::branch_vector_device(&signal) {
         // Use one current operand for capture, streaming and impulse accounting.
         // V(name#branch) still names a literal node.
         return Ok(format!("I({device})"));

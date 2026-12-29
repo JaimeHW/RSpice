@@ -183,6 +183,8 @@ pub(super) fn parse_output_with_syntax_and_abort(
 ) -> Result<Expr, ParseExpressionWithAbortError> {
     // Outside Xyce, retry only a rejected expression. In particular a?b:c
     // must keep its normal meaning even when there are no spaces.
+    let normalized = crate::netlist::output_symbols::output_branch_vectors(input);
+    let input = normalized.as_ref();
     if syntax != OperatorSyntax::Xyce {
         let parsed = parse_with_syntax_and_abort(input, syntax, abort);
         if !matches!(parsed, Err(ParseExpressionWithAbortError::Parse(_))) || !input.contains(':') {

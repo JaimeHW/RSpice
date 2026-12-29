@@ -1017,7 +1017,8 @@ fn prepare_output_tree(
             abort,
         )
     };
-    let protected = match protect(text) {
+    let text = output_branch_vectors(text);
+    let protected = match protect(&text) {
         Ok(protected) => protected,
         Err(OutputOperandProtectionError::Aborted) => return Err(ParseWithAbortError::Aborted),
         Err(OutputOperandProtectionError::Invalid(issue)) => return Ok(Err(issue)),
@@ -3573,10 +3574,84 @@ fn byte(bytes: &[u8], index: usize) -> Option<u8> {
     bytes.get(index).copied()
 }
 
+pub(super) fn branch_vector_device(trimmed: &str) -> Option<&str> {
+    // ngspice names a branch current `<device>#branch`.
+    trimmed
+        .len()
+        .checked_sub("#branch".len())
+        .filter(|&split| split > 0 && trimmed.is_char_boundary(split))
+        .filter(|&split| trimmed[split..].eq_ignore_ascii_case("#branch"))
+        .map(|split| &trimmed[..split])
+}
+
+/// Only output expressions read a branch vector as a current. Raw probe
+/// arguments can still name a literal node or device like V(v1#branch).
+pub(super) fn output_branch_vectors(source: &str) -> Cow<'_, str> {
+    if !source.contains('#') {
+        return Cow::Borrowed(source);
+    }
+    let mut output = String::new();
+    let mut copied = 0;
+    let mut rest = source;
+    let mut conditionals = 0usize;
+    while let Some(ch) = rest.chars().next() {
+        let token = rest;
+        rest = &rest[ch.len_utf8()..];
+        match ch {
+            '"' => {
+                let Some((_, following)) = rest.split_once('"') else {
+                    break;
+                };
+                rest = following;
+                continue;
+            }
+            '?' => conditionals += 1,
+            ':' => conditionals = conditionals.saturating_sub(1),
+            _ => {}
+        }
+        if !ch.is_alphabetic() && !matches!(ch, '_' | '$' | '@' | '#' | '`') {
+            continue;
+        }
+        rest = rest.trim_start_matches(|c: char| {
+            c.is_alphanumeric()
+                || matches!(c, '_' | '$' | '.' | '`' | '@' | '#')
+                || (c == ':' && conditionals == 0)
+        });
+        let name = &token[..token.len() - rest.len()];
+        let call = rest.trim_start();
+        if call.starts_with('(') {
+            let operator = name.to_ascii_uppercase();
+            if (xyce_output_operand_operator(&operator)
+                || (operator != "IF" && is_current_output_accessor(&operator)))
+                && let Some(close) = matching_parenthesis(call.as_bytes(), 0)
+            {
+                rest = &call[close + 1..];
+            }
+        } else if !name.starts_with('@')
+            && let Some(device) = branch_vector_device(name)
+        {
+            let offset = source.len() - token.len();
+            output.push_str(&source[copied..offset]);
+            output.push_str("I(");
+            output.push_str(device);
+            output.push(')');
+            copied = offset + name.len();
+        }
+    }
+    if copied == 0 {
+        Cow::Borrowed(source)
+    } else {
+        output.push_str(&source[copied..]);
+        Cow::Owned(output)
+    }
+}
+
 fn extract_output_dependencies_with_context(
     source: &str,
     inherited_expression_context: bool,
 ) -> Vec<OutputSymbolDependency> {
+    let normalized = output_branch_vectors(source);
+    let source = normalized.as_ref();
     let bytes = source.as_bytes();
     // Determine expression membership once for the whole source. The previous
     // implementation rescanned `source[..operator_start]` for every accessor,
@@ -3953,6 +4028,39 @@ mod tests {
                 "TRAN { FABS(V(1)) } '{V(2)+1}' \"V(3)\" {TABLE(\"wave.dat\",TIME)}"
             ),
             vec!["FABS(V(1))", "{V(2)+1}", "V(3)", "TABLE(\"wave.dat\",TIME)",]
+        );
+    }
+
+    #[test]
+    fn branch_vectors_in_expressions_respect_probe_names_and_token_boundaries() {
+        let source = "2*X1.V1#BRANCH+IF(flag,V(v1#branch),abs(v2#branch))+q?v3#branch:v4#branch";
+        assert_eq!(
+            super::output_branch_vectors(source),
+            "2*I(X1.V1)+IF(flag,V(v1#branch),abs(I(v2)))+q?I(v3):I(v4)"
+        );
+        for literal in [
+            "V(v1#branch)",
+            "I(v1#branch)",
+            "v1#branches",
+            "#branch",
+            "\"a#branch\"",
+            "@v1#branch[i]",
+        ] {
+            assert_eq!(super::output_branch_vectors(literal), literal);
+        }
+        let dependencies = super::extract_output_dependencies_with_context(source, true);
+        assert_eq!(
+            dependencies
+                .iter()
+                .map(|d| (d.operator.as_str(), d.symbol.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("I", "X1.V1"),
+                ("V", "v1#branch"),
+                ("I", "v2"),
+                ("I", "v3"),
+                ("I", "v4")
+            ]
         );
     }
 

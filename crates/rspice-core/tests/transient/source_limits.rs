@@ -666,6 +666,7 @@ fn current_parameters_share_branch_storage_and_include_physical_impulses() {
         ".save @R*[I]",
         ".save R1:i",
         ".print tran {@r1[i]}",
+        ".print tran {r1#branch}",
     ] {
         let (deck, result) = run(selection);
         let current = result.try_device_op_waveform_named("R1", "i").unwrap();
@@ -695,10 +696,10 @@ fn current_parameters_share_branch_storage_and_include_physical_impulses() {
         }
     }
     let (deck, result) = run(".meas tran q1 INTEG @R1[i]\n.meas tran q2 INTEG {@C1[i]}\n\
-         .meas tran q3 INTEG @V1[i]\n.meas tran q4 INTEG {R1:i + @C1[i]}");
+         .meas tran q3 INTEG @V1[i]\n.meas tran q4 INTEG {R1:i + @C1[i]}\n.meas tran q5 INTEG {2*v1#BRANCH}");
     let values = evaluate_tran_measurements(&deck, &result);
-    assert_eq!(values.len(), 4);
-    for (item, expected) in values.iter().zip([12e-12, 2e-12, -14e-12, 14e-12]) {
+    assert_eq!(values.len(), 5);
+    for (item, expected) in values.iter().zip([12e-12, 2e-12, -14e-12, 14e-12, -28e-12]) {
         assert!(
             item.value.is_some_and(|v| (v / expected - 1.).abs() < 1e-6),
             "{item:?}"
