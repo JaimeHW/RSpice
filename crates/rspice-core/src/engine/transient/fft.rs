@@ -697,6 +697,12 @@ impl UniformRecord {
             return Ok(());
         }
         for (&row_time, &row_value) in time.iter().zip(values) {
+            if !row_value.is_finite() && row_time >= self.start && row_time < self.stop {
+                return Err(request_error(
+                    self.index,
+                    format!("resolved output is non-finite at time {row_time}"),
+                ));
+            }
             while self.sample < self.points {
                 let target = self.time(self.sample);
                 if target > row_time {
@@ -710,9 +716,8 @@ impl UniformRecord {
                 let value = if target == row_time {
                     Some(row_value)
                 } else {
-                    self.previous.map(|(left_time, left_value)| {
-                        let fraction = (target - left_time) / (row_time - left_time);
-                        left_value + fraction * (row_value - left_value)
+                    self.previous.map(|left| {
+                        crate::numerics::interpolate_segment(left, (row_time, row_value), target)
                     })
                 };
                 let value = value.ok_or_else(|| self.uninterpolated(target))?;
@@ -1506,6 +1511,32 @@ mod tests {
         ] {
             assert_eq!(record(spans), (whole.clone(), gain), "{spans:?}");
         }
+    }
+
+    #[test]
+    fn uniform_fft_handles_overflowing_differences_and_rejects_missing_knots() {
+        let deck =
+            Netlist::parse("sample grid\nV1 out 0 0\n.fft v(out) np=8 window=rect\n.end").unwrap();
+        let open = || {
+            UniformRecord::new(
+                0,
+                &deck.fft_analyses[0],
+                XyceFftMode::default(),
+                1.,
+                &TransientFftStatus::Complete,
+            )
+            .unwrap()
+        };
+        let mut record = open();
+        record.push(&[0.], &[1e308], &NoAbort).unwrap();
+        record.push(&[0.25], &[-1e308], &NoAbort).unwrap();
+        assert_eq!(record.input[1].re, 0.);
+        let mut record = open();
+        assert!(
+            record
+                .push(&[0., 0.03125, 0.0625], &[1., Value::NAN, 2.], &NoAbort)
+                .is_err()
+        );
     }
 
     #[test]
