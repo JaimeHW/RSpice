@@ -309,6 +309,39 @@ fn shared_limiter_values_keep_each_calls_previous_iterate() {
 }
 
 #[test]
+fn resolved_ddx_scales_the_charge_without_differentiating_its_gain() {
+    let mut term = "x+$limit(x,0.25)".to_owned();
+    for _ in 0..12 {
+        term = format!("tanh({term})");
+    }
+    let fixture = DeviceFixture::compile(&format!(
+        "module m(p); inout p; electrical p; real x; analog begin
+         x=V(p); I(p)<+ddx({term},V(p))*ddt(V(p)); end endmodule"
+    ));
+    for bias in [-0.0625_f64, 0.125] {
+        let mut y = 2.0 * bias;
+        let mut gain = 2.0;
+        for _ in 0..12 {
+            y = y.tanh();
+            gain *= 1.0 - y * y;
+        }
+        let mut device = fixture.device("X", &[1]);
+        device.try_set_analysis_type(1).unwrap();
+        let mut stamp = (0.0, 0.0);
+        device
+            .try_stamp_small_signal_complex(&[bias], 1.0 / std::f64::consts::TAU, |_, _, re, im| {
+                stamp.0 += re;
+                stamp.1 += im;
+            })
+            .unwrap();
+        assert!(
+            close(stamp.0, 0.0, 1.0) && close(stamp.1, gain, 2.0),
+            "{stamp:?} {gain}"
+        );
+    }
+}
+
+#[test]
 fn assigned_noise_gain_retains_the_source_and_its_operating_point() {
     use support::collect_stamps;
     let mut term = r#"x+white_noise(4*x*x,"n")"#.to_owned();

@@ -1337,13 +1337,13 @@ impl DeviceIR {
         // A ddx result can read physical derivative shadows. Resolve it first
         // so the displacement pass roots those variables as well as primals.
         if has_limiters {
-            let mut roots = HashSet::new();
+            let mut roots = autodiff::ShadowReads::default();
             for &expr in &converted_contribs {
-                autodiff::collect_var_names(&ir.exprs, expr, &mut roots);
+                roots.collect(&ir.exprs, expr);
             }
             let family = autodiff::AuxiliaryAxes::LimiterCorrection;
             let shadowed =
-                autodiff::auxiliary_shadowed_dependencies(&mut ir, family, &roots, control)?;
+                autodiff::auxiliary_shadowed_dependencies(&mut ir, family, &roots.names, control)?;
             autodiff::build_auxiliary_shadow_assignments(&mut ir, shadowed, &mut shadows, family);
         }
 
@@ -1351,6 +1351,7 @@ impl DeviceIR {
         let equation_span = crate::metrics::FineSpan::new("ir.equations");
         let mut derivative_elapsed = std::time::Duration::ZERO;
         let mut reactive_elapsed = std::time::Duration::ZERO;
+        let mut charge_work = Vec::new();
         let mut noise_gain_elapsed = std::time::Duration::ZERO;
         // The arena and the three lists this loop writes are borrowed apart:
         // a noise gain is differentiated into `exprs` while `noise_sources` is
@@ -1440,7 +1441,7 @@ impl DeviceIR {
             // Reactive (charge/flux) derivatives for AC analysis: extract
             // the ddt() operand and differentiate it
             let span = crate::metrics::FineSpan::new("ir.equation_reactive");
-            let reactive_derivatives = match Self::extract_charge(exprs, expr) {
+            let reactive_derivatives = match Self::extract_charge(exprs, expr, &mut charge_work) {
                 Some(charge) => {
                     Self::generate_derivatives(exprs, charge, num_nodes, num_branches, &shadows)
                 }
@@ -1613,228 +1614,58 @@ impl DeviceIR {
     /// (a bias-dependent factor f folds as f*Q, the quasi-static
     /// approximation: at the operating point dq/dt = 0, so the factor's
     /// own derivative carries no small-signal current).
-    fn extract_charge(arena: &mut ExprArena, expr: NodeId) -> Option<NodeId> {
-        fn contains_ddt_opt(arena: &ExprArena, slot: Option<NodeId>) -> bool {
-            slot.is_some_and(|child| contains_ddt(arena, child))
-        }
-
-        /// The heavy operators' slots, exactly as the boxed walk read them —
-        /// including where it is asymmetric (a primal `transition` looks only
-        /// at its input, its derivative at every rate operand).
-        fn contains_ddt_heavy(arena: &ExprArena, heavy: &Heavy) -> bool {
-            match heavy {
-                Heavy::IntegralDerivative {
-                    primal,
-                    input_derivative,
-                    ic_derivative,
-                    modulus_derivative,
-                } => {
-                    contains_ddt(arena, *primal)
-                        || contains_ddt(arena, *input_derivative)
-                        || contains_ddt(arena, *ic_derivative)
-                        || contains_ddt_opt(arena, *modulus_derivative)
+    fn extract_charge(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        pending: &mut Vec<NodeId>,
+    ) -> Option<NodeId> {
+        fn contains_ddt(arena: &ExprArena, root: NodeId, pending: &mut Vec<NodeId>) -> bool {
+            // A resolved ddx is a graph. Probe small factors without a
+            // hash table, then visit each remaining node at most once.
+            pending.clear();
+            pending.push(root);
+            let mut seen = rustc_hash::FxHashSet::default();
+            let mut budget = 64usize;
+            while let Some(id) = pending.pop() {
+                if budget != 0 {
+                    budget -= 1;
+                } else if !seen.insert(id) {
+                    continue;
                 }
-                Heavy::AbsDelay {
-                    expr,
-                    delay_time,
-                    max_delay,
-                    ..
-                } => {
-                    contains_ddt(arena, *expr)
-                        || contains_ddt(arena, *delay_time)
-                        || contains_ddt_opt(arena, *max_delay)
+                let node = arena.node(id);
+                match *node {
+                    Node::Ddt(_) | Node::DdtDerivative { .. } => return true,
+                    Node::SystemOutput { .. } => {}
+                    Node::IdtCompanion(inner) => pending.push(inner),
+                    Node::LastCrossing { .. } => {
+                        pending.extend(arena::operator_operands(arena, node))
+                    }
+                    Node::Heavy(_, payload) => match arena.heavy(payload) {
+                        // Only the signal enters the primal charge test.
+                        // The transition derivative still reads all rates.
+                        Heavy::Transition { expr, .. }
+                        | Heavy::ZiFilter { expr, .. }
+                        | Heavy::ZiFilterDerivative { expr, .. } => pending.push(*expr),
+                        Heavy::Cross { .. }
+                        | Heavy::Above { .. }
+                        | Heavy::Timer { .. }
+                        | Heavy::WhiteNoise { .. }
+                        | Heavy::FlickerNoise { .. } => {
+                            pending.extend(arena::operator_operands(arena, node))
+                        }
+                        _ => arena::for_each_child(arena, node, &mut |child| pending.push(child)),
+                    },
+                    _ => arena::for_each_child(arena, node, &mut |child| pending.push(child)),
                 }
-                Heavy::AbsDelayDerivative {
-                    input,
-                    input_derivative,
-                    delay_time,
-                    delay_derivative,
-                    max_delay,
-                    ..
-                } => {
-                    contains_ddt(arena, *input)
-                        || contains_ddt(arena, *input_derivative)
-                        || contains_ddt(arena, *delay_time)
-                        || contains_ddt(arena, *delay_derivative)
-                        || contains_ddt_opt(arena, *max_delay)
-                }
-                Heavy::Transition { expr, .. }
-                | Heavy::LaplaceZP { expr, .. }
-                | Heavy::LaplaceND { expr, .. }
-                | Heavy::LaplaceZPDerivative { expr, .. }
-                | Heavy::LaplaceNDDerivative { expr, .. }
-                | Heavy::ZiFilter { expr, .. }
-                | Heavy::ZiFilterDerivative { expr, .. } => contains_ddt(arena, *expr),
-                Heavy::TransitionDerivative {
-                    input,
-                    input_derivative,
-                    delay,
-                    rise_time,
-                    fall_time,
-                    ..
-                } => {
-                    contains_ddt(arena, *input)
-                        || contains_ddt(arena, *input_derivative)
-                        || contains_ddt_opt(arena, *delay)
-                        || contains_ddt_opt(arena, *rise_time)
-                        || contains_ddt_opt(arena, *fall_time)
-                }
-                Heavy::Slew {
-                    expr,
-                    max_pos_slew,
-                    max_neg_slew,
-                    ..
-                } => {
-                    contains_ddt(arena, *expr)
-                        || contains_ddt_opt(arena, *max_pos_slew)
-                        || contains_ddt_opt(arena, *max_neg_slew)
-                }
-                Heavy::SlewDerivative {
-                    input,
-                    input_derivative,
-                    max_pos_slew,
-                    max_pos_slew_derivative,
-                    max_neg_slew,
-                    max_neg_slew_derivative,
-                    ..
-                } => {
-                    contains_ddt(arena, *input)
-                        || contains_ddt(arena, *input_derivative)
-                        || contains_ddt_opt(arena, *max_pos_slew)
-                        || contains_ddt_opt(arena, *max_pos_slew_derivative)
-                        || contains_ddt_opt(arena, *max_neg_slew)
-                        || contains_ddt_opt(arena, *max_neg_slew_derivative)
-                }
-                Heavy::Cross {
-                    expr,
-                    direction,
-                    time_tol,
-                    expr_tol,
-                    enable,
-                } => {
-                    contains_ddt(arena, *expr)
-                        || contains_ddt_opt(arena, *direction)
-                        || contains_ddt_opt(arena, *time_tol)
-                        || contains_ddt_opt(arena, *expr_tol)
-                        || contains_ddt_opt(arena, *enable)
-                }
-                Heavy::Above {
-                    expr,
-                    time_tol,
-                    expr_tol,
-                    enable,
-                } => {
-                    contains_ddt(arena, *expr)
-                        || contains_ddt_opt(arena, *time_tol)
-                        || contains_ddt_opt(arena, *expr_tol)
-                        || contains_ddt_opt(arena, *enable)
-                }
-                Heavy::Timer {
-                    start_time,
-                    period,
-                    time_tol,
-                    enable,
-                } => {
-                    contains_ddt(arena, *start_time)
-                        || contains_ddt_opt(arena, *period)
-                        || contains_ddt_opt(arena, *time_tol)
-                        || contains_ddt_opt(arena, *enable)
-                }
-                Heavy::WhiteNoise { power, .. } => contains_ddt(arena, *power),
-                Heavy::FlickerNoise {
-                    power, exponent, ..
-                } => contains_ddt(arena, *power) || contains_ddt(arena, *exponent),
-                Heavy::NoiseTable { .. } => false,
             }
-        }
-
-        fn contains_ddt(arena: &ExprArena, id: NodeId) -> bool {
-            match *arena.node(id) {
-                Node::FreezeDerivative(inner) => contains_ddt(arena, inner),
-                Node::Ddt(_) | Node::DdtDerivative { .. } => true,
-                Node::Binary(_, left, right) => {
-                    contains_ddt(arena, left) || contains_ddt(arena, right)
-                }
-                Node::Unary(_, inner)
-                | Node::ArrayIndex { operand: inner, .. }
-                | Node::Limexp(inner)
-                | Node::IdtCompanion(inner)
-                | Node::LimiterPrevious(inner) => contains_ddt(arena, inner),
-                Node::SystemCall { args, .. } | Node::TableGrid { args, .. } => arena
-                    .call_args(args)
-                    .iter()
-                    .any(|arg| contains_ddt(arena, *arg)),
-                Node::SystemOutput { .. } => false,
-                Node::NamedLimit {
-                    proposed,
-                    candidate,
-                } => contains_ddt(arena, proposed) || contains_ddt(arena, candidate),
-                Node::Idt(inner, second) | Node::Limit(inner, second) => {
-                    contains_ddt(arena, inner) || contains_ddt_opt(arena, second)
-                }
-                Node::IdtMod {
-                    expr,
-                    modulus,
-                    payload,
-                } => {
-                    let (ic, offset) = arena.optional_pair(payload);
-                    contains_ddt(arena, expr)
-                        || contains_ddt_opt(arena, ic)
-                        || contains_ddt(arena, modulus)
-                        || contains_ddt_opt(arena, offset)
-                }
-                Node::Call { a, b, .. } => contains_ddt_opt(arena, a) || contains_ddt_opt(arena, b),
-                Node::CallSpilled { args, .. } => arena
-                    .call_args(args)
-                    .iter()
-                    .any(|arg| contains_ddt(arena, *arg)),
-                Node::Conditional(..) => {
-                    let (arms, tail) = arena.conditional_chain(id);
-                    arms.into_iter().any(|(_, condition, then_expr)| {
-                        contains_ddt(arena, condition) || contains_ddt(arena, then_expr)
-                    }) || contains_ddt(arena, tail)
-                }
-                Node::TableLookup { input, .. } => contains_ddt(arena, input),
-                Node::TableDerivativeApply {
-                    input,
-                    input_derivative,
-                    ..
-                } => contains_ddt(arena, input) || contains_ddt(arena, input_derivative),
-                Node::Ddx { expr, .. } => contains_ddt(arena, expr),
-                Node::LastCrossing { expr, direction } => {
-                    contains_ddt(arena, expr) || contains_ddt_opt(arena, direction)
-                }
-                // ddt() cannot appear in an element index (assignments
-                // reject it upstream), so an indexed read is resistive
-                Node::VarPackedIndexed { index, bit, .. } => {
-                    contains_ddt(arena, index) || contains_ddt(arena, bit)
-                }
-                Node::VarIndexed { index, .. } => contains_ddt(arena, index),
-                Node::Heavy(_, heavy) => contains_ddt_heavy(arena, arena.heavy(heavy)),
-                Node::Const(_)
-                | Node::Param(_)
-                | Node::ParamGiven(_)
-                | Node::Var(_)
-                | Node::Voltage(..)
-                | Node::Current(..)
-                | Node::BranchCurrent(_)
-                | Node::Time
-                | Node::Temperature
-                | Node::Vt
-                | Node::VtPerKelvin
-                | Node::SimParamValue(_)
-                | Node::SimParamPresent(_)
-                | Node::Mfactor
-                | Node::PortConnected(_)
-                | Node::Analysis(_) => false,
-            }
+            false
         }
 
         match *arena.node(expr) {
             Node::Ddt(charge) => Some(charge),
             Node::Binary(op @ (BinaryOp::Add | BinaryOp::Sub), left, right) => {
-                let left_charge = Self::extract_charge(arena, left);
-                let right_charge = Self::extract_charge(arena, right);
+                let left_charge = Self::extract_charge(arena, left, pending);
+                let right_charge = Self::extract_charge(arena, right, pending);
                 if left_charge.is_none() && right_charge.is_none() {
                     return None;
                 }
@@ -1849,15 +1680,18 @@ impl DeviceIR {
                 Some(arena.push(Node::Binary(op, left_charge, right_charge)))
             }
             Node::Binary(BinaryOp::Mul, left, right) => {
-                match (contains_ddt(arena, left), contains_ddt(arena, right)) {
+                match (
+                    contains_ddt(arena, left, pending),
+                    contains_ddt(arena, right, pending),
+                ) {
                     (false, false) => None,
                     (false, true) => {
-                        let charge = Self::extract_charge(arena, right)?;
+                        let charge = Self::extract_charge(arena, right, pending)?;
                         let left = arena.push(Node::FreezeDerivative(left));
                         Some(arena.push(Node::Binary(BinaryOp::Mul, left, charge)))
                     }
                     (true, false) => {
-                        let charge = Self::extract_charge(arena, left)?;
+                        let charge = Self::extract_charge(arena, left, pending)?;
                         let right = arena.push(Node::FreezeDerivative(right));
                         Some(arena.push(Node::Binary(BinaryOp::Mul, charge, right)))
                     }
@@ -1867,13 +1701,13 @@ impl DeviceIR {
                     }
                 }
             }
-            Node::Binary(BinaryOp::Div, left, right) if !contains_ddt(arena, right) => {
-                let charge = Self::extract_charge(arena, left)?;
+            Node::Binary(BinaryOp::Div, left, right) if !contains_ddt(arena, right, pending) => {
+                let charge = Self::extract_charge(arena, left, pending)?;
                 let right = arena.push(Node::FreezeDerivative(right));
                 Some(arena.push(Node::Binary(BinaryOp::Div, charge, right)))
             }
             Node::Unary(op @ (IrUnaryOp::Neg | IrUnaryOp::Pos), inner) => {
-                let charge = Self::extract_charge(arena, inner)?;
+                let charge = Self::extract_charge(arena, inner, pending)?;
                 Some(arena.push(Node::Unary(op, charge)))
             }
             Node::Conditional(..) => {
@@ -1882,9 +1716,9 @@ impl DeviceIR {
                 let (arms, tail) = arena.conditional_chain(expr);
                 let then_charges = arms
                     .iter()
-                    .map(|&(_, _, then_expr)| Self::extract_charge(arena, then_expr))
+                    .map(|&(_, _, then_expr)| Self::extract_charge(arena, then_expr, pending))
                     .collect::<Vec<_>>();
-                let mut else_charge = Self::extract_charge(arena, tail);
+                let mut else_charge = Self::extract_charge(arena, tail, pending);
                 for (&(_, condition, _), then_charge) in arms.iter().zip(then_charges).rev() {
                     if then_charge.is_none() && else_charge.is_none() {
                         continue;
@@ -1903,7 +1737,7 @@ impl DeviceIR {
                 else_charge
             }
             _ => {
-                if contains_ddt(arena, expr) {
+                if log::log_enabled!(log::Level::Debug) && contains_ddt(arena, expr, pending) {
                     log::debug!("nested ddt() requires small-signal linearization");
                 }
                 None
@@ -2593,6 +2427,30 @@ pub mod autodiff {
         visit(arena, expr, &mut |node| record_read(arena, node, out));
     }
 
+    /// After resolving ddx or interleaving shadows, exponentially many
+    /// paths can reach one node. Each expression contributes a set of
+    /// reads, independent of the number of paths or operator ordinals.
+    #[derive(Default)]
+    pub(super) struct ShadowReads {
+        pub(super) names: HashSet<SmolStr>,
+        seen: rustc_hash::FxHashSet<NodeId>,
+        pending: Vec<NodeId>,
+    }
+
+    impl ShadowReads {
+        pub(super) fn collect(&mut self, arena: &ExprArena, expr: NodeId) {
+            self.seen.clear();
+            self.pending.push(expr);
+            while let Some(id) = self.pending.pop() {
+                if self.seen.insert(id) {
+                    let node = arena.node(id);
+                    record_read(arena, node, &mut self.names);
+                    arena::for_each_child(arena, node, &mut |child| self.pending.push(child));
+                }
+            }
+        }
+    }
+
     fn record_read(arena: &ExprArena, node: &Node, out: &mut HashSet<SmolStr>) {
         match *node {
             Node::Var(name) => {
@@ -3124,12 +2982,7 @@ pub mod autodiff {
         out: &mut HashMap<SmolStr, Vec<SmolStr>>,
         control: &dyn PipelineControl,
     ) -> Result<(), PipelineCancelled> {
-        // Auxiliary liveness runs after differentiation. One shadow
-        // expression can have exponentially many paths to the same node.
-        // Reads are a set per write, unlike operator site ordinals.
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut pending = Vec::new();
-        let mut reads = HashSet::new();
+        let mut reads = ShadowReads::default();
         for item in items {
             code_generation_checkpoint(control)?;
             match item {
@@ -3140,19 +2993,11 @@ pub mod autodiff {
                         Some(target) => target.array.clone(),
                         None => variables[assign.var_index].name.clone(),
                     };
-                    seen.clear();
-                    pending.push(assign.expr);
+                    reads.collect(arena, assign.expr);
                     if let Some(target) = &assign.index {
-                        pending.push(target.index);
+                        reads.collect(arena, target.index);
                     }
-                    while let Some(id) = pending.pop() {
-                        if seen.insert(id) {
-                            let node = arena.node(id);
-                            record_read(arena, node, &mut reads);
-                            arena::for_each_child(arena, node, &mut |child| pending.push(child));
-                        }
-                    }
-                    out.entry(target).or_default().extend(reads.drain());
+                    out.entry(target).or_default().extend(reads.names.drain());
                 }
                 IrAssignmentItem::Loop { body, .. } => {
                     collect_liveness_edges(arena, body, variables, out, control)?;
