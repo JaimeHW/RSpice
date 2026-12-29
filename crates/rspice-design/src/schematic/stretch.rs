@@ -338,6 +338,65 @@ fn documentation_shape_stretch_candidate(
     Ok(candidate)
 }
 
+/// Model a straight pin-to-pin run as two fixed leads and a movable span.
+/// The two risers have zero height in this *virtual* source only. Keeping
+/// their indices stable lets the usual contact checks compare each segment
+/// before and after the drag, including when returning to the straight run.
+fn pin_span(
+    document: &SchematicDocument,
+    target: ConductorTarget,
+    points: &[Point],
+    selected: usize,
+    delta: Point,
+    terminals: &std::collections::HashMap<u64, Vec<Point>>,
+) -> Option<[Point; 6]> {
+    const LEAD: i32 = 10;
+    if !matches!((points.len(), selected), (2, 0) | (6, 2)) {
+        return None;
+    }
+    let last = points.len() - 1;
+    let (a, b) = (points[0], points[last]);
+    let run = WireSegment::new(a, b);
+    if !run.is_orthogonal()
+        || run.length() <= 2 * LEAD
+        || (run.is_horizontal() && delta.x != 0)
+        || (run.is_vertical() && delta.y != 0)
+    {
+        return None;
+    }
+    let dx = b.x.saturating_sub(a.x).signum() * LEAD;
+    let dy = b.y.saturating_sub(a.y).signum() * LEAD;
+    let left = Point::new(a.x + dx, a.y + dy);
+    let right = Point::new(b.x - dx, b.y - dy);
+    let flat = [a, left, left, right, right, b];
+    if last == 5
+        && (points[1] != left
+            || points[4] != right
+            || checked_offset(points[2], delta).ok()? != left
+            || checked_offset(points[3], delta).ok()? != right)
+    {
+        return None;
+    }
+    let mut first_pin = false;
+    let mut last_pin = false;
+    if let ConductorTarget::Wire(id) = target {
+        for connection in document.connections.iter().filter(|c| c.wire_id == id) {
+            if connection.point_index == 0 {
+                first_pin = true;
+            } else if connection.point_index == last {
+                last_pin = true;
+            } else {
+                return None;
+            }
+        }
+    }
+    for &pin in terminals.values().flatten() {
+        first_pin |= pin == a;
+        last_pin |= pin == b;
+    }
+    (first_pin && last_pin).then_some(flat)
+}
+
 fn conductor_stretch_candidate(
     document: &SchematicDocument,
     delta: Point,
@@ -347,9 +406,21 @@ fn conductor_stretch_candidate(
     terminal_points_by_component: &std::collections::HashMap<u64, Vec<Point>>,
     component_bounds_by_component: &std::collections::HashMap<u64, (i32, i32, i32, i32)>,
 ) -> Result<SchematicDocument, StretchSelectionError> {
-    let source_points = conductor_points(document, target)
-        .ok_or(StretchSelectionError::StaleTarget)?
-        .to_vec();
+    let points = conductor_points(document, target).ok_or(StretchSelectionError::StaleTarget)?;
+    let flat = pin_span(
+        document,
+        target,
+        points,
+        segment_index,
+        delta,
+        terminal_points_by_component,
+    );
+    let expand = flat.is_some() && points.len() == 2;
+    let collapse = flat.is_some() && points.len() == 6;
+    let (source_points, segment_index) = match &flat {
+        Some(route) if expand => (route.as_slice(), 2),
+        _ => (points, segment_index),
+    };
     let source_segment = source_points
         .get(segment_index..=segment_index + 1)
         .filter(|points| points.len() == 2)
@@ -361,9 +432,14 @@ fn conductor_stretch_candidate(
     }
 
     let affected_indices = affected_segment_indices(source_points.len(), segment_index);
-    let source_affected = indexed_segments(&source_points, &affected_indices);
+    let source_affected = indexed_segments(source_points, &affected_indices);
     validate_orthogonal_policy(object_id, source_segment, &source_affected, delta, policy)?;
-    let carried = carried_ends(document, target, source_segment);
+    // The inset corners of a straight run are not existing junctions.
+    let carried = if expand {
+        Vec::new()
+    } else {
+        carried_ends(document, target, source_segment)
+    };
     reject_source_anchors(
         document,
         target,
@@ -377,6 +453,10 @@ fn conductor_stretch_candidate(
     {
         let points = conductor_points_mut(&mut candidate, target)
             .ok_or(StretchSelectionError::StaleTarget)?;
+        if expand {
+            points.clear();
+            points.extend_from_slice(source_points);
+        }
         points[segment_index] = checked_offset(points[segment_index], delta)?;
         points[segment_index + 1] = checked_offset(points[segment_index + 1], delta)?;
     }
@@ -393,9 +473,10 @@ fn conductor_stretch_candidate(
     let candidate_points =
         conductor_points(&candidate, target).ok_or(StretchSelectionError::StaleTarget)?;
     let candidate_affected = indexed_segments(candidate_points, &affected_indices);
-    if candidate_affected
-        .iter()
-        .any(|(_, segment)| segment.is_zero_length())
+    if !collapse
+        && candidate_affected
+            .iter()
+            .any(|(_, segment)| segment.is_zero_length())
     {
         return Err(StretchSelectionError::DegenerateGeometry { object_id });
     }
@@ -406,25 +487,20 @@ fn conductor_stretch_candidate(
     {
         return Err(StretchSelectionError::NonOrthogonalSource { object_id });
     }
-    match target {
-        ConductorTarget::Wire(_) => {}
-        ConductorTarget::Bus(_) => {
-            let bus = candidate
-                .buses
-                .iter()
-                .find(|bus| bus.id == object_id)
-                .ok_or(StretchSelectionError::StaleTarget)?;
-            if bus.validate().is_err() {
-                return Err(StretchSelectionError::DegenerateGeometry { object_id });
-            }
-        }
-    }
-    validate_all_tap_attachments(&candidate)?;
     validate_new_conductor_conflicts(
         document,
         &candidate,
         target,
-        segment_index,
+        ConductorMotion {
+            original_affected: &source_affected,
+            candidate_affected: &candidate_affected,
+            old_moved: [source_segment.start, source_segment.end],
+            new_moved: [
+                candidate_points[segment_index],
+                candidate_points[segment_index + 1],
+            ],
+        },
+        flat.is_some(),
         &affected_indices,
         &carried,
     )?;
@@ -445,6 +521,32 @@ fn conductor_stretch_candidate(
             component_bounds_by_component,
         )?;
     }
+    if collapse {
+        conductor_points_mut(&mut candidate, target)
+            .ok_or(StretchSelectionError::StaleTarget)?
+            .drain(1..5);
+    }
+    match target {
+        ConductorTarget::Wire(id) if expand || collapse => {
+            for connection in &mut candidate.connections {
+                if connection.wire_id == id && connection.point_index == points.len() - 1 {
+                    connection.point_index = if expand { 5 } else { 1 };
+                }
+            }
+        }
+        ConductorTarget::Wire(_) => {}
+        ConductorTarget::Bus(_) => {
+            let bus = candidate
+                .buses
+                .iter()
+                .find(|bus| bus.id == object_id)
+                .ok_or(StretchSelectionError::StaleTarget)?;
+            if bus.validate().is_err() {
+                return Err(StretchSelectionError::DegenerateGeometry { object_id });
+            }
+        }
+    }
+    validate_all_tap_attachments(&candidate)?;
     // A probe on a neighbour the stretch shortened past it goes to the
     // nearest point left; a label there was refused above.
     let relaid = document
@@ -1080,23 +1182,17 @@ fn validate_new_conductor_conflicts(
     original: &SchematicDocument,
     candidate: &SchematicDocument,
     target: ConductorTarget,
-    selected_index: usize,
+    motion: ConductorMotion<'_>,
+    pin_span: bool,
     affected_indices: &[usize],
     carried: &[CarriedEnd],
 ) -> Result<(), StretchSelectionError> {
     let object_id = target.object_id();
-    let original_points = conductor_points(original, target).expect("target was preflighted");
-    let candidate_points = conductor_points(candidate, target).expect("candidate preserves target");
-    let original_affected = indexed_segments(original_points, affected_indices);
-    let candidate_affected = indexed_segments(candidate_points, affected_indices);
-    let old_moved = [
-        original_points[selected_index],
-        original_points[selected_index + 1],
-    ];
-    let new_moved = [
-        candidate_points[selected_index],
-        candidate_points[selected_index + 1],
-    ];
+    let ConductorMotion {
+        original_affected,
+        candidate_affected,
+        ..
+    } = motion;
 
     for left in 0..candidate_affected.len() {
         for right in left + 1..candidate_affected.len() {
@@ -1120,13 +1216,13 @@ fn validate_new_conductor_conflicts(
         }
     }
 
-    for (wire_index, wire) in candidate.wires.iter().enumerate() {
+    // The only other segments of a pin span are its own fixed leads.
+    // Meeting them again when flattening the bend is intentional.
+    for (wire_index, (old_wire, wire)) in original.wires.iter().zip(&candidate.wires).enumerate() {
         let same = target == ConductorTarget::Wire(wire.id);
-        let old_wire = original
-            .wires
-            .iter()
-            .find(|old| old.id == wire.id)
-            .expect("candidate preserves wire identities");
+        if same && pin_span {
+            continue;
+        }
         // A carried wire is judged by the part the stretch leaves as it
         // was; the part it lays anew is checked on its own.
         let carried_end = carried.iter().find(|end| end.wire_index == wire_index);
@@ -1152,37 +1248,25 @@ fn validate_new_conductor_conflicts(
         validate_against_obstacle(
             object_id,
             wire.id,
-            ConductorMotion {
-                original_affected: &original_affected,
-                candidate_affected: &candidate_affected,
-                old_moved,
-                new_moved,
-            },
+            motion,
             &old_wire.points,
             candidate_points,
             &obstacle_indices,
         )?;
     }
-    for bus in &candidate.buses {
+    for (old_bus, bus) in original.buses.iter().zip(&candidate.buses) {
         let same = target == ConductorTarget::Bus(bus.id);
+        if same && pin_span {
+            continue;
+        }
         let obstacle_indices = obstacle_indices(bus.points.len(), same, affected_indices);
         if obstacle_indices.is_empty() {
             continue;
         }
-        let old_bus = original
-            .buses
-            .iter()
-            .find(|old| old.id == bus.id)
-            .expect("candidate preserves bus identities");
         validate_against_obstacle(
             object_id,
             bus.id,
-            ConductorMotion {
-                original_affected: &original_affected,
-                candidate_affected: &candidate_affected,
-                old_moved,
-                new_moved,
-            },
+            motion,
             &old_bus.points,
             &bus.points,
             &obstacle_indices,
@@ -1212,7 +1296,19 @@ fn validate_new_conductor_conflicts(
         let old_contact = original_affected
             .iter()
             .any(|(_, segment)| segment.contains_point(old.pos));
-        if new_contact != old_contact {
+        // Unlike an ordinary crossing, a label landing on a second run can
+        // name that run too, even when neither run has a vertex there.
+        let ambiguous = old.pos != label.pos
+            && (candidate.wires.iter().any(|wire| {
+                target != ConductorTarget::Wire(wire.id)
+                    && wire.contains_point(label.pos)
+                    && !wire.points.contains(&label.pos)
+            }) || candidate.buses.iter().any(|bus| {
+                target != ConductorTarget::Bus(bus.id)
+                    && bus.contains_point(label.pos)
+                    && !bus.points.contains(&label.pos)
+            }));
+        if new_contact != old_contact || ambiguous {
             return Err(StretchSelectionError::NetLabelAnchor {
                 label_id: label.id,
                 point: label.pos,
@@ -1570,6 +1666,131 @@ mod tests {
             document.junctions.clone(),
             document.connections.clone(),
         )
+    }
+
+    fn pinned_wire(length: i32) -> SchematicDocument {
+        let mut doc = document(vec![Wire::segment(1, p(0, 0), p(length, 0))]);
+        doc.connections = vec![
+            WireConnection::new(1, 0, 11, "OUT"),
+            WireConnection::new(1, 1, 12, "IN"),
+        ];
+        doc
+    }
+
+    #[test]
+    fn pinned_wire_bends_and_returns_without_losing_pin_records_or_labels() {
+        use crate::schematic::net_label::NetLabel;
+        let mut doc = pinned_wire(80);
+        doc.net_labels.push(NetLabel::new(3, p(40, 0), "CLK"));
+        doc.net_labels.push(NetLabel::new(4, p(0, 0), "PIN"));
+        let before = geometry(&doc);
+        assert_eq!(stretch(&mut doc, 1, p(0, -20)), Ok(true));
+        assert_eq!(
+            points(&doc, 1),
+            [
+                p(0, 0),
+                p(10, 0),
+                p(10, -20),
+                p(70, -20),
+                p(70, 0),
+                p(80, 0),
+            ]
+        );
+        assert_eq!(doc.connections[0].point_index, 0);
+        assert_eq!(doc.connections[1].point_index, 5);
+        assert_eq!(doc.net_labels[0].pos, p(40, -20));
+        assert_eq!(doc.net_labels[1].pos, p(0, 0));
+        assert_eq!(
+            stretch_target_resolved(
+                &mut doc,
+                p(0, 20),
+                StretchTarget::WireSegment {
+                    wire_id: 1,
+                    segment_index: 2
+                },
+                StretchOrthogonalPolicy::PreserveOrthogonal,
+                |_| vec![],
+                Component::bounding_box
+            ),
+            Ok(true)
+        );
+        assert_eq!(geometry(&doc), before);
+        assert_eq!(doc.net_labels[0].pos, p(40, 0));
+    }
+
+    #[test]
+    fn reversed_vertical_vector_uses_resolved_pins_and_retains_declaration() {
+        use crate::schematic::{
+            bus::{Bus, BusDeclaration},
+            component_type::ComponentType,
+            net_label::NetLabel,
+        };
+        let mut doc = document(vec![]);
+        let (start, end) = (p(0, 60), p(0, 0));
+        let bus = Bus::segment(
+            1,
+            start,
+            end,
+            Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+        )
+        .unwrap();
+        doc.buses.push(bus.clone());
+        doc.components
+            .push(Component::new(2, ComponentType::CellInstance, start));
+        doc.components
+            .push(Component::new(3, ComponentType::CellInstance, end));
+        doc.net_labels.push(NetLabel::new(4, p(0, 30), "RX[7:0]"));
+        let drag = |doc: &mut SchematicDocument, segment_index, x| {
+            stretch_target_resolved(
+                doc,
+                p(x, 0),
+                StretchTarget::BusSegment {
+                    bus_id: 1,
+                    segment_index,
+                },
+                StretchOrthogonalPolicy::PreserveOrthogonal,
+                |c| vec![if c.id == 2 { start } else { end }],
+                |c| {
+                    if c.id == 2 {
+                        (-10, 60, 10, 80)
+                    } else {
+                        (-10, -20, 10, 0)
+                    }
+                },
+            )
+        };
+        assert_eq!(drag(&mut doc, 0, 20), Ok(true));
+        assert_eq!(
+            doc.buses[0].points,
+            [start, p(0, 50), p(20, 50), p(20, 10), p(0, 10), end]
+        );
+        assert_eq!(doc.net_labels[0].pos, p(20, 30));
+        assert_eq!(drag(&mut doc, 2, -20), Ok(true));
+        assert_eq!(doc.buses[0], bus);
+        assert_eq!(doc.net_labels[0].pos, p(0, 30));
+    }
+
+    #[test]
+    fn pinned_wire_refuses_short_spans_new_contacts_and_ambiguous_labels() {
+        use crate::schematic::net_label::NetLabel;
+        let mut short = pinned_wire(20);
+        assert!(matches!(
+            stretch(&mut short, 1, p(0, 20)),
+            Err(StretchSelectionError::ConnectedTerminal { .. })
+        ));
+        for obstacle in [
+            Wire::segment(5, p(10, 10), p(20, 10)),
+            Wire::segment(5, p(40, 20), p(40, 40)),
+            Wire::segment(5, p(40, 10), p(40, 40)),
+        ] {
+            let mut doc = pinned_wire(80);
+            doc.wires.push(obstacle);
+            doc.net_labels.push(NetLabel::new(3, p(40, 0), "CLK"));
+            let before = geometry(&doc);
+            assert!(stretch(&mut doc, 1, p(0, 20)).is_err());
+            assert_eq!(geometry(&doc), before);
+            assert_eq!(doc.net_labels[0].pos, p(40, 0));
+        }
     }
 
     /// The wire tool stores each segment of a route as its own wire, so the
