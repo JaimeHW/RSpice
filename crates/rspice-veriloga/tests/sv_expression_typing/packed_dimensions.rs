@@ -1494,3 +1494,79 @@ fn typed_parameter_arrays_keep_outer_axes_and_signed_element_boundaries() {
         ["00100011", "11111011", "00001011"]
     );
 }
+
+#[test]
+fn packed_typedefs_compose_axes_across_packages_and_routine_locals() {
+    let source = r#"package cell_types;
+        localparam int W=4;
+        typedef logic signed [W-1:0] digit;
+    endpackage
+    package words;
+        localparam int W=2;
+        typedef cell_types::digit [W-1:0] pair;
+        typedef pair [0:1] table_t;
+        typedef struct packed {logic tag; pair value;} entry;
+        function automatic logic [7:0] high(input logic [7:0] d);
+            pair a;
+            a=d;
+            return a[1];
+        endfunction
+    endpackage
+    module m;
+        localparam int W=16;
+        words::table_t rows;
+        words::entry item;
+        logic [7:0] a,b,c,d;
+        initial begin
+            rows=16'habcd;
+            item={1'b1,rows[1]};
+            a=rows[0][1];
+            b=item.value[0];
+            c=words::high(rows[1]);
+            d={$bits(rows)==16,$bits(words::pair)==8,$left(rows)==0,
+                $dimensions(rows)==3,$left(rows,2)==1,$size(rows,3)==4,
+                $bits(item)==9,rows[1]==8'hcd};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["a", "b", "c", "d"]),
+        ["11111010", "11111101", "11111100", "11111111"]
+    );
+}
+
+#[test]
+fn packed_type_parameter_defaults_and_explicit_arguments_keep_distinct_shapes() {
+    let leaf = r#"module leaf #(parameter type T=logic, parameter type U=T[1:0]);
+        U data;
+        logic[7:0] result;
+        initial begin
+            data=8'h9e;
+            result=data[0];
+        end
+    endmodule"#;
+    for (actual, expected) in [
+        (".T(digit)", "11111110"),
+        (".U(digit[1:0])", "11111110"),
+        (".T(digit),.U(logic[7:0])", "00000000"),
+    ] {
+        let src = format!(
+            "{leaf} module m; typedef logic signed[3:0] digit;leaf #({actual})u(); endmodule"
+        );
+        assert_eq!(execute(&src, ["u.result"]), [expected], "{actual}");
+    }
+}
+
+#[test]
+fn packed_aliases_cannot_wrap_unpackable_or_excessive_element_shapes() {
+    for declarations in [
+        "typedef logic [3:0] T [2]; typedef T [1:0] A;",
+        "typedef logic [3:0] T; typedef T [65536:0][65536:0] A;",
+        "typedef no_such_type [1:0] A;",
+    ] {
+        let src = format!("module m; {declarations} A a; endmodule");
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), src)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{declarations}");
+    }
+}

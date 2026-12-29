@@ -44,12 +44,13 @@ impl Parser<'_> {
             } else {
                 self.parse_packed_data_type()?
             };
-            let mut packed = Vec::new();
-            if inline || matches!(ty, SvTypeSpec::Alias(_)) {
-                while let Some(axis) = self.parse_optional_vector_range()? {
-                    packed.push(axis);
-                }
-            }
+            // Aggregate members keep their own axes separate from the
+            // element so layout and waveform expansion use the same order.
+            let (ty, packed) = match ty {
+                SvTypeSpec::PackedAlias(target, axes) => (SvTypeSpec::Alias(target), axes),
+                ty if inline => (ty, self.parse_packed_tail()?),
+                ty => (ty, Vec::new()),
+            };
             loop {
                 let span = self.current_span();
                 let name: SmolStr = self.expect_identifier("packed member name")?.into();
@@ -76,6 +77,7 @@ impl Parser<'_> {
         }
         let span = start.extend(self.previous_span());
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            signed_element: None,
             unpacked: Vec::new(),
             inner: Vec::new(),
             record: None,

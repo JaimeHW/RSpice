@@ -482,10 +482,10 @@ fn initial(name: SmolStr, layout: &PackedWordLayout, span: Span) -> DigitalState
     })
 }
 
-pub(super) fn bind_routine<'a>(
+pub(super) fn bind_routine<T: std::borrow::Borrow<SvPackedType>>(
     function: &mut DigitalRoutine,
     typed: TypedRoutine,
-    lookup: impl Fn(&TypeRef) -> Result<&'a SvPackedType, SemanticError>,
+    mut lookup: impl FnMut(&TypeRef) -> Result<T, SemanticError>,
 ) -> Result<(), SemanticError> {
     let mut access = RecordAccess::default();
     let mut init = Vec::new();
@@ -510,7 +510,8 @@ pub(super) fn bind_routine<'a>(
         }
     }
     for (index, target) in typed.locals {
-        let data = lookup(&target)?;
+        let resolved = lookup(&target)?;
+        let data = resolved.borrow();
         if let Some(layout) = &data.record {
             access
                 .aliases
@@ -523,14 +524,19 @@ pub(super) fn bind_routine<'a>(
                 target.span,
             ));
         }
-        if !data.inner.is_empty() {
-            decl.local_packed = Some(data.inner.clone().into());
-            let patterns = function
-                .pattern_targets
-                .get_or_insert_with(Default::default);
-            std::sync::Arc::make_mut(patterns)
+        if !data.inner.is_empty() || data.signed_element.is_some() {
+            let patterns = std::sync::Arc::make_mut(
+                function
+                    .pattern_targets
+                    .get_or_insert_with(Default::default),
+            );
+            patterns
                 .names
                 .extend(decl.items.iter().map(|item| item.name.clone()));
+            patterns
+                .locals
+                .insert((decl.span.source.raw(), decl.span.start), target);
+            continue;
         }
         decl.kind = DigitalVariableKind::Integral(data.integral);
         decl.range = data.range.clone();

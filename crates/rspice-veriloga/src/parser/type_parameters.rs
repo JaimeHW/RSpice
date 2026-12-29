@@ -24,6 +24,11 @@ impl Parser<'_> {
                 .sv_integral()
                 .is_some_and(|ty| ty.atom_width().is_none());
         let mut spec = self.parse_named_data_type()?;
+        if self.check(TokenKind::LBracket)
+            && let SvTypeSpec::Alias(target) = spec
+        {
+            return Ok(SvTypeSpec::PackedAlias(target, self.parse_packed_tail()?));
+        }
         if vector && let SvTypeSpec::Integral(ty) = &mut spec {
             while let Some(axis) = self.parse_optional_vector_range()? {
                 ty.inner.push(axis);
@@ -58,6 +63,7 @@ impl Parser<'_> {
                 // The declaration prototype needs a shape. Binding rejects
                 // an omitted argument before this placeholder can execute.
                 SvTypeSpec::Integral(Box::new(SvPackedType {
+                    signed_element: None,
                     unpacked: Vec::new(),
                     inner: Vec::new(),
                     record: None,

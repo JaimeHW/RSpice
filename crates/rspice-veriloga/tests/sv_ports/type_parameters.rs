@@ -544,3 +544,24 @@ fn type_overrides_supply_the_context_for_value_patterns() {
         assert!(compile(&wrong).is_err());
     }
 }
+
+#[test]
+fn equal_width_type_overrides_do_not_share_signed_element_boundaries() {
+    let plan = compile(
+        "module leaf #(parameter type T=logic,parameter T P='1)();
+            logic [7:0] result=P[0];
+        endmodule
+        module top;
+            typedef logic signed [3:0] S;
+            typedef logic [3:0] U;
+            typedef S [1:0] pair;
+            leaf #(.T(pair)) a();
+            leaf #(.T(U[1:0])) b();
+            leaf #(.T(S[1:0])) c();
+        endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&plan, "a.result"), "11111111");
+    assert_eq!(initial(&plan, "b.result"), "00001111");
+    assert_eq!(initial(&plan, "c.result"), "11111111");
+}

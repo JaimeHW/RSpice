@@ -92,14 +92,22 @@ impl<'u> Parameters<'u> {
             let owner = match &field.ty {
                 SvTypeSpec::Alias(target) => {
                     let (scope, alias) = self.lookup_type(scope, target)?;
-                    let (owner, source) = self.unit.type_source(scope, alias)?;
+                    let (owner, source) = self.unit.walk_type(scope, alias, |owner, decl| {
+                        if !decl.dimensions.is_empty() {
+                            return Err(error(
+                                "a packed field cannot contain an unpacked element".into(),
+                                decl.span,
+                            ));
+                        }
+                        self.import_axes(owner, decl, &mut field.packed)
+                    })?;
                     field.ty = SvTypeSpec::Integral(Box::new(source.clone()));
                     owner
                 }
                 _ => scope,
             };
             let SvTypeSpec::Integral(member) = &mut field.ty else {
-                unreachable!()
+                return Err(error("unresolved packed field type".into(), field.span));
             };
             self.bind_fields(owner, member, depth + 1)?;
             for range in member.range.iter_mut().chain(&mut member.inner) {
@@ -152,7 +160,7 @@ impl SvTypes {
                 self.resolve_inline_fields(member, depth + 1, remaining)?;
             }
             let SvTypeSpec::Integral(data) = &field.ty else {
-                unreachable!()
+                return Err(error("unresolved packed field type".into(), field.span));
             };
             bits &= data.integral.is_two_state();
         }
@@ -386,7 +394,9 @@ impl LayoutBuilder<'_> {
                     let (shape, width) = crate::parser::PackedShape::member(
                         axes,
                         child.two_state,
-                        child.signed.then_some(field.packed.len()),
+                        inner
+                            .signed_depth(field.packed.len())
+                            .or_else(|| child.signed.then_some(field.packed.len())),
                     )
                     .ok_or_else(|| {
                         error(

@@ -59,20 +59,30 @@ impl Formals {
                 instance.parameters.push(arg);
                 continue;
             }
+            let named = |path: SmolStr, span| {
+                let (package, name) = path
+                    .split_once("::")
+                    .map_or((None, path.clone()), |(p, n)| (Some(p.into()), n.into()));
+                TypeRef {
+                    package,
+                    name,
+                    span,
+                }
+            };
             let ty = match (arg.data_type, arg.value) {
                 (Some(actual), _) => *actual,
                 (_, Expression::NullArgument(_)) => continue,
-                (_, Expression::Identifier(id)) => {
-                    let (package, name) = id
-                        .name
-                        .split_once("::")
-                        .map_or((None, id.name.clone()), |(p, n)| (Some(p.into()), n.into()));
-                    SvTypeSpec::Alias(TypeRef {
-                        package,
-                        name,
-                        span: id.span,
-                    })
-                }
+                (_, Expression::Identifier(id)) => SvTypeSpec::Alias(named(id.name, id.span)),
+                // Only a type formal makes T[N:0] a packed type instead of
+                // a part-select on a value argument.
+                (_, Expression::Digital(DigitalExpr::PartSelect(s))) => SvTypeSpec::PackedAlias(
+                    named(s.name, s.span),
+                    vec![VectorRange {
+                        msb: *s.msb,
+                        lsb: *s.lsb,
+                        span: s.span,
+                    }],
+                ),
                 _ => {
                     return Err(invalid(
                         format!("parameter `{name}` requires a data type"),
@@ -282,22 +292,17 @@ impl Closing<'_> {
             ));
         }
         self.remaining -= 1;
-        let mut ty = match spec {
-            SvTypeSpec::Integral(data) => (**data).clone(),
-            SvTypeSpec::Alias(target) => {
-                let name = target.written();
-                self.parent
-                    .sv_types
-                    .as_ref()
-                    .and_then(|t| t.aliases.get(name.as_str()))
-                    .cloned()
-                    .ok_or_else(|| {
-                        invalid(format!("unknown type argument `{name}`"), target.span)
-                    })?
-            }
-        };
-        // A scalar and a one-bit vector are observably different in
-        // dimension queries. The two endpoints also preserve direction.
+        let mut ty = spec.resolve(self.parent.sv_types.as_deref(), |target| {
+            invalid(
+                format!("unknown type argument `{}`", target.written()),
+                target.span,
+            )
+        })?;
+        // Include the signed selection depth as well as both endpoints of
+        // every dimension. Equal widths can have different query and read results.
+        if let Some(depth) = ty.signed_element {
+            write!(key, "signed[{depth}]").unwrap();
+        }
         write!(key, "{:?}/{:?}", ty.integral, ty.signedness).unwrap();
         // An unpacked record's range describes only its private storage.
         // Its declaration fixes member types, offsets and state conversions.
@@ -502,16 +507,9 @@ pub(crate) fn instantiate(
         let mut ty = if let Some(data) = bindings.types.get(&decl.name) {
             data.clone()
         } else {
-            match &decl.data {
-                SvTypeSpec::Integral(data) => (**data).clone(),
-                SvTypeSpec::Alias(target) => types
-                    .aliases
-                    .get(target.written().as_str())
-                    .cloned()
-                    .ok_or_else(|| {
-                        invalid(format!("unknown type `{}`", target.written()), target.span)
-                    })?,
-            }
+            decl.data.resolve(Some(&types), |target| {
+                invalid(format!("unknown type `{}`", target.written()), target.span)
+            })?
         };
         ty.set_array_dimensions(decl.dimensions.clone())?;
         types.resolve_local_fields(&mut ty)?;

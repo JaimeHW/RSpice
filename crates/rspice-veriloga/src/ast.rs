@@ -236,10 +236,14 @@ pub struct SvTypedef {
 pub enum SvTypeSpec {
     Integral(Box<SvPackedType>),
     Alias(TypeRef),
+    /// Packed dimensions outside a named element type, in source order.
+    PackedAlias(TypeRef, Vec<VectorRange>),
 }
 
 #[derive(Debug, Clone)]
 pub struct SvPackedType {
+    /// Packed selections needed to reach a named signed element.
+    pub signed_element: Option<usize>,
     /// Fixed array axes surrounding this element after resolving a typedef.
     pub unpacked: Vec<ArrayDimension>,
     /// Packed axes following the outer range, in declaration order.

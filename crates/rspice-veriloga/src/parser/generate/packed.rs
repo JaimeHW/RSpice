@@ -381,10 +381,10 @@ pub(super) fn prepare_declared(
             parameter.sv_type = None;
             let prefixed = parameter.packed_range.is_some();
             parameter.sv_integral = Some(ty.storage_type(prefixed));
+            signed_element = ty
+                .signed_depth(usize::from(prefixed) + ranges.len())
+                .map(|n| parameter.dimensions.len() + n);
             if prefixed {
-                if ty.signedness == Signedness::Signed {
-                    signed_element = Some(parameter.dimensions.len() + 1 + ranges.len());
-                }
                 parameter.signedness = Some(Signedness::Unsigned);
                 ranges.extend(ty.range.iter().cloned());
             } else {
@@ -560,7 +560,7 @@ pub(super) fn flatten(
             let depth = axes
                 .len()
                 .checked_sub(usize::from(ty.range.is_some()) + ty.inner.len())?;
-            (ty.signedness == Signedness::Signed && depth > 0).then_some(depth)
+            ty.signed_depth(depth)
         });
         for item in items {
             shapes.insert(

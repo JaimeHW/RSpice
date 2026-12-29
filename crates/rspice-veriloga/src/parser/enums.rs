@@ -15,6 +15,7 @@ impl Parser<'_> {
         self.advance();
         let mut base = if self.check(TokenKind::LBrace) {
             Box::new(SvPackedType {
+                signed_element: None,
                 unpacked: Vec::new(),
                 inner: Vec::new(),
                 record: None,
@@ -27,7 +28,7 @@ impl Parser<'_> {
         } else {
             match self.parse_named_data_type()? {
                 SvTypeSpec::Integral(base) => base,
-                SvTypeSpec::Alias(target) => {
+                SvTypeSpec::Alias(target) | SvTypeSpec::PackedAlias(target, _) => {
                     return Err(ParseError::expected(
                         "a built-in integral enum base",
                         target.written(),

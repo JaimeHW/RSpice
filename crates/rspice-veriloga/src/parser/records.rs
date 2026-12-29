@@ -107,6 +107,7 @@ impl Parser<'_> {
             .validate(width)
             .map_err(|detail| refuse(span, detail))?;
         Ok(Box::new(SvPackedType {
+            signed_element: None,
             unpacked: Vec::new(),
             inner: Vec::new(),
             record: Some(std::sync::Arc::new(record)),

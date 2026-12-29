@@ -367,7 +367,7 @@ impl Parser<'_> {
         self.parse_packed_tail()
     }
 
-    fn parse_packed_tail(&mut self) -> Result<Vec<VectorRange>, ParseError> {
+    pub(super) fn parse_packed_tail(&mut self) -> Result<Vec<VectorRange>, ParseError> {
         let mut ranges = Vec::new();
         while let Some(axis) = self.parse_optional_vector_range()? {
             ranges.push(axis);

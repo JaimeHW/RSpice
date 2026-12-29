@@ -72,6 +72,7 @@ impl Unit {
         // Invalid layouts must also be diagnosed in unused packages.
         let check_layout = |decl: &SvTypedef| {
             !decl.dimensions.is_empty()
+                || matches!(&decl.data, SvTypeSpec::PackedAlias(..))
                 || matches!(&decl.data,
                 SvTypeSpec::Integral(ty) if ty.aggregate.is_some() || !ty.inner.is_empty())
         };
@@ -124,29 +125,46 @@ impl Unit {
         scope: Scope<'a>,
         decl: &'a SvTypedef,
     ) -> Result<(Scope<'a>, &'a SvPackedType), SemanticError> {
-        self.walk_type(scope, decl, |_, dim| {
-            Err(error(
-                "this declaration needs a non-array element type".into(),
-                dim.span,
-            ))
+        self.walk_type(scope, decl, |_, alias| {
+            if let Some(dim) = alias.dimensions.first() {
+                return Err(error(
+                    "this declaration needs a non-array element type".into(),
+                    dim.span,
+                ));
+            }
+            if let SvTypeSpec::PackedAlias(_, axes) = &alias.data
+                && let Some(range) = axes.first()
+            {
+                return Err(error(
+                    "this declaration needs a flat integral type".into(),
+                    range.span,
+                ));
+            }
+            Ok(())
         })
     }
 
     /// Keep the scope of each size expression, even in a chain of
     /// typedefs in different packages. Visit outermost dimensions first.
-    fn walk_type<'a>(
+    pub(super) fn walk_type<'a>(
         &'a self,
         mut scope: Scope<'a>,
         mut decl: &'a SvTypedef,
-        mut axis: impl FnMut(Scope<'a>, &ArrayDimension) -> Result<(), SemanticError>,
+        mut visit: impl FnMut(Scope<'a>, &SvTypedef) -> Result<(), SemanticError>,
     ) -> Result<(Scope<'a>, &'a SvPackedType), SemanticError> {
+        let mut packed = false;
         for _ in 0..=MAX_ALIAS_DEPTH {
-            for dimension in &decl.dimensions {
-                axis(scope, dimension)?;
+            if packed && !decl.dimensions.is_empty() {
+                return Err(error(
+                    "a packed array cannot contain an unpacked element".into(),
+                    decl.span,
+                ));
             }
+            visit(scope, decl)?;
+            packed |= matches!(&decl.data, SvTypeSpec::PackedAlias(..));
             match &decl.data {
                 SvTypeSpec::Integral(data) => return Ok((scope, data)),
-                SvTypeSpec::Alias(target) => {
+                SvTypeSpec::Alias(target) | SvTypeSpec::PackedAlias(target, _) => {
                     let found = match &target.package {
                         Some(p) => Some(self.scoped(p, &target.name, target.span)?),
                         None => self.lookup(scope, &target.name, target.span)?,
@@ -179,16 +197,36 @@ impl<'u> Parameters<'u> {
         alias: &'u SvTypedef,
     ) -> Result<SvPackedType, SemanticError> {
         let mut dimensions = Vec::new();
-        let (scope, ty) = self.unit.walk_type(scope, alias, |owner, dim| {
-            let mut dim = dim.clone();
-            self.bind_constant(owner, &mut dim.start)?;
-            self.bind_constant(owner, &mut dim.end)?;
-            dimensions.push(dim);
-            Ok(())
+        let mut packed = Vec::new();
+        let (scope, ty) = self.unit.walk_type(scope, alias, |owner, decl| {
+            for dim in &decl.dimensions {
+                let mut dim = dim.clone();
+                self.bind_constant(owner, &mut dim.start)?;
+                self.bind_constant(owner, &mut dim.end)?;
+                dimensions.push(dim);
+            }
+            self.import_axes(owner, decl, &mut packed)
         })?;
         let mut data = self.import_packed(scope, ty.clone())?;
+        data.prepend_axes(packed)?;
         data.set_array_dimensions(dimensions)?;
         Ok(data)
+    }
+
+    pub(super) fn import_axes(
+        &mut self,
+        owner: Scope<'u>,
+        decl: &SvTypedef,
+        axes: &mut Vec<VectorRange>,
+    ) -> Result<(), SemanticError> {
+        if let SvTypeSpec::PackedAlias(_, packed) = &decl.data {
+            for mut axis in packed.iter().cloned() {
+                self.bind_constant(owner, &mut axis.msb)?;
+                self.bind_constant(owner, &mut axis.lsb)?;
+                axes.push(axis);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn import_packed(
@@ -281,14 +319,7 @@ impl<'u> ModuleScope<'_, 'u> {
                     }
                 }
             }
-            let mut data = match &decl.data {
-                SvTypeSpec::Integral(ty) => (**ty).clone(),
-                SvTypeSpec::Alias(target) => types
-                    .aliases
-                    .get(target.written().as_str())
-                    .ok_or_else(|| missing(target))?
-                    .clone(),
-            };
+            let mut data = decl.data.resolve(Some(&types), missing)?;
             data.set_array_dimensions(decl.dimensions.clone())?;
             types.resolve_local_fields(&mut data)?;
             types.aliases.insert(decl.name.clone(), data);
@@ -479,7 +510,7 @@ impl SvTypes {
             } else {
                 net.range = data.range.clone();
                 net.signedness = data.signedness;
-                if !data.inner.is_empty() {
+                if !data.inner.is_empty() || data.signed_element.is_some() {
                     for item in &net.items {
                         module
                             .packed_rows
@@ -544,7 +575,59 @@ pub(super) fn array_bounds(
     Ok((left, right))
 }
 
+impl SvTypeSpec {
+    pub(super) fn resolve(
+        &self,
+        types: Option<&SvTypes>,
+        unknown: impl FnOnce(&TypeRef) -> SemanticError,
+    ) -> Result<SvPackedType, SemanticError> {
+        let target = match self {
+            Self::Integral(ty) => return Ok((**ty).clone()),
+            Self::Alias(target) | Self::PackedAlias(target, _) => target,
+        };
+        let mut data = types
+            .and_then(|types| types.aliases.get(target.written().as_str()))
+            .cloned()
+            .ok_or_else(|| unknown(target))?;
+        if let Self::PackedAlias(_, axes) = self {
+            data.prepend_axes(axes.clone())?;
+        }
+        Ok(data)
+    }
+}
+
 impl SvPackedType {
+    pub(crate) fn signed_depth(&self, prefix: usize) -> Option<usize> {
+        if prefix != 0 && self.signedness == Signedness::Signed {
+            Some(prefix)
+        } else {
+            self.signed_element.map(|depth| depth + prefix)
+        }
+    }
+
+    fn prepend_axes(&mut self, axes: Vec<VectorRange>) -> Result<(), SemanticError> {
+        if axes.is_empty() {
+            return Ok(());
+        }
+        if !self.is_plain_integral() {
+            return Err(error(
+                "additional packed dimensions require a plain integral element type".into(),
+                axes[0].span,
+            ));
+        }
+        self.signed_element = self.signed_depth(axes.len());
+        self.integral = self.storage_type(true);
+        self.signedness = Signedness::Unsigned;
+        let mut axes = axes.into_iter();
+        let previous = self.range.take();
+        self.range = axes.next();
+        self.inner = axes
+            .chain(previous)
+            .chain(std::mem::take(&mut self.inner))
+            .collect();
+        Ok(())
+    }
+
     pub(crate) fn is_plain_integral(&self) -> bool {
         self.unpacked.is_empty()
             && self.record.is_none()
@@ -585,7 +668,7 @@ impl SvTypedef {
     pub(crate) fn enumeration(&self) -> Option<&SvEnumeration> {
         match &self.data {
             SvTypeSpec::Integral(base) => base.enumeration.as_deref(),
-            SvTypeSpec::Alias(_) => None,
+            SvTypeSpec::Alias(_) | SvTypeSpec::PackedAlias(..) => None,
         }
     }
 }
@@ -672,18 +755,20 @@ impl SvTypes {
 
 /// A routine's named result and input types belong to the scope where
 /// the routine is declared. Only flat packed values fit the current ABI.
-fn resolve_signature<'a>(
+fn resolve_signature<T: std::borrow::Borrow<SvPackedType>>(
     function: &mut DigitalRoutine,
-    lookup: impl Fn(&TypeRef) -> Result<&'a SvPackedType, SemanticError>,
+    mut lookup: impl FnMut(&TypeRef) -> Result<T, SemanticError>,
 ) -> Result<(), SemanticError> {
-    let resolve = |ty: &mut DigitalRoutineType| {
+    let mut resolve = |ty: &mut DigitalRoutineType| {
         let Some(target) = ty.named.take() else {
             return Ok(());
         };
-        let data = lookup(&target)?;
+        let resolved = lookup(&target)?;
+        let data = resolved.borrow();
         if data.aggregate.is_some()
             || data.enumeration.is_some()
             || !data.inner.is_empty()
+            || data.signed_element.is_some()
             || !data.unpacked.is_empty()
         {
             return Err(error(
@@ -758,6 +843,7 @@ impl Unit {
                     continue;
                 }
                 let mut routine = routine.clone();
+                let mut parameters = Parameters::new(self);
                 resolve_signature(&mut routine, |target| {
                     let found = match &target.package {
                         Some(p) => Some(self.scoped(p, &target.name, target.span)?),
@@ -772,8 +858,7 @@ impl Unit {
                             target.span,
                         ));
                     }
-                    let (_, data) = self.type_source(owner, alias)?;
-                    Ok(data)
+                    parameters.import_type(owner, alias)
                 })?;
                 bound.push((package.cloned(), index, routine));
             }

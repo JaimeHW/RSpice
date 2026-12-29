@@ -307,8 +307,7 @@ impl Unroller<'_> {
                 .as_deref()
                 .unwrap_or_default()
                 .to_vec();
-            let signed_element =
-                (prefixed && ty.signedness == Signedness::Signed).then_some(1 + inner.len());
+            let signed_element = ty.signed_depth(usize::from(prefixed) + inner.len());
             decl.kind = DigitalVariableKind::Integral(ty.storage_type(prefixed));
             if prefixed {
                 inner.extend(ty.range.iter().cloned());
