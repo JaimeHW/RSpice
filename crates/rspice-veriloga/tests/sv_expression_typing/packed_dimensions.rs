@@ -501,6 +501,41 @@ fn vector_override_is_sized_without_a_pattern_or_generate_in_the_child() {
 }
 
 #[test]
+fn named_and_builtin_casts_are_sized_before_generate_selection() {
+    let source = r#"package cfg;
+        typedef logic [3:0] nib;
+    endpackage
+    module m;
+        typedef logic [0:1][3:0] table_t;
+        localparam table_t TABLE=table_t'{1,5};
+        localparam logic [3:0] P=cfg::nib'('{1,0,1,1});
+        localparam logic [3:0] FILL=int'('{default:1});
+        logic [7:0] result;
+        if (P==11 && TABLE[0]==1 && TABLE[1]==5 && FILL==15 && cfg::nib'{1,0,0,1}==9)
+            initial result={P,FILL};
+        else initial result='0;
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["10111111"]);
+    let plain = r#"module m;
+        typedef logic [3:0] nib;
+        logic result;
+        if (nib'(21)==5) initial result=1;
+        else initial result=0;
+    endmodule"#;
+    assert_eq!(execute(plain, ["result"]), ["1"]);
+    for bad in ["nib", "nib'(nib)", "nib'(result)"] {
+        let source = plain.replace("nib'(21)", bad);
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn named_vector_patterns_wait_for_typedef_binding() {
     let source = r#"package p; typedef logic [0:7] byte_t; endpackage
     module m;

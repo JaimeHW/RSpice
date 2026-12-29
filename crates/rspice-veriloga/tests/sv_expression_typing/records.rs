@@ -593,8 +593,11 @@ fn record_patterns_use_member_types_even_with_a_packed_storage_range() {
     let source = r#"module m;
         typedef struct {real voltage; logic [1:0] state; bit valid;} sample_t;
         nettype sample_t bus_t;
-        bus_t a='{valid:1'bz, voltage:1.25, state:2'bxz}, b;
+        bus_t a='{valid:1'bz, voltage:1.25, state:2'bxz}, b, c;
         assign b='{-0.5,2'b10,1};
+        if (1) begin : gen
+            assign c=sample_t'{voltage:1.75, state:2'b01, valid:1};
+        end
         logic [3:0] v='{1,0,1,1};
     endmodule"#;
     let plan = VerilogACompiler::default()
@@ -602,7 +605,7 @@ fn record_patterns_use_member_types_even_with_a_packed_storage_range() {
         .and_then(|unit| unit.compile(Some("m")))
         .unwrap()
         .digital;
-    for name in ["a", "b"] {
+    for name in ["a", "b", "c"] {
         let net = plan.signals.iter().find(|s| s.name == name).unwrap();
         let layout = net.sv_layout.as_ref().unwrap();
         assert_eq!(layout.fields.len(), 3);
