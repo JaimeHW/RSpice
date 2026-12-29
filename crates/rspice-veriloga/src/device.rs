@@ -4181,6 +4181,18 @@ impl VerilogADevice {
         context.variables.resize(model.num_variables, 0.0);
         context.configure_event_state_variables(&model.event_state_variables)?;
         context.configure_system_calls(&model.analog_system_calls);
+        // A name the module's string table lacks may be read from a file.
+        for (index, param) in model.parameters.iter().enumerate() {
+            if let Some(input) = &param.instance_string
+                && context.parameters[index] < 0.0
+                && let Some(held) = context
+                    .analog_system
+                    .as_deref()
+                    .and_then(|system| system.hold_string(&format!("{name}{}", input.suffix)))
+            {
+                context.set_param(index, held);
+            }
+        }
         if let Some(artifact) = canonical_artifact {
             context.configure_digital_events(
                 artifact

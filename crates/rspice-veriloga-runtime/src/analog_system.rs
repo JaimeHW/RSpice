@@ -455,6 +455,16 @@ impl AnalogSystemState {
         &self.sites
     }
 
+    /// The index of `text`, which the instance knows before it runs, such as
+    /// its own name, so that the same text read from a file equals it. `None`
+    /// when no call of the module holds strings.
+    pub fn hold_string(&self, text: &str) -> Option<f64> {
+        self.sites
+            .iter()
+            .any(AnalogSystemSite::holds_strings)
+            .then(|| self.strings.index(text))
+    }
+
     /// The text a string variable holding `index` names.
     pub fn string(&self, index: f64) -> Option<Arc<str>> {
         self.strings.text(index)
@@ -956,7 +966,7 @@ mod tests {
     #[test]
     fn a_seed_variable_draws_the_ieee_stream_and_returns_its_new_seed() {
         let mut state =
-            state(vec![site(AnalogSystemFunction::Random, AnalogSeed::Variable)].into());
+            fresh(vec![site(AnalogSystemFunction::Random, AnalogSeed::Variable)].into());
         state.begin_evaluation();
         let mut seed = 42;
         let expected = random::random(&mut seed);
@@ -1098,7 +1108,7 @@ mod tests {
     #[test]
     fn realtobits_keeps_the_low_word_as_icarus_assigns_it_to_an_integer() {
         let mut state =
-            state(vec![site(AnalogSystemFunction::RealToBits, AnalogSeed::Stream)].into());
+            fresh(vec![site(AnalogSystemFunction::RealToBits, AnalogSeed::Stream)].into());
         state.begin_evaluation();
         // Icarus 12: `j = $realtobits(-2.75e-3)` displays 34359738.
         assert_eq!(state.call(None, 0, &[-2.75e-3]), Ok(34_359_738.0));
