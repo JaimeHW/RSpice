@@ -17,13 +17,22 @@ use rspice_core_netlist::netlist::expr::parse_expression;
 use rspice_core_netlist::netlist::lexer::parse_spice_value_complete;
 use std::borrow::Cow;
 
+/// A numeric card word, including scaled SPICE literals. Preserve invalid
+/// nonfinite values as numbers so range checks can reject them before a
+/// leading sign turns them into a braced expression.
+pub fn card_number(value: &str) -> Option<f64> {
+    parse_spice_value_complete(value)
+        .ok()
+        .or_else(|| value.trim().parse().ok())
+}
+
 /// `value` as one word of a card: a formula in braces, anything else as it
 /// stands.
 pub fn card_word(value: &str) -> Cow<'_, str> {
     let value = value.trim();
     let one_word = value.is_empty()
         || is_one_group(value)
-        || parse_spice_value_complete(value).is_ok()
+        || card_number(value).is_some()
         || valid_parameter_name(value);
     if one_word || parse_expression(value).is_err() {
         Cow::Borrowed(value)

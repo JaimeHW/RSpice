@@ -6,7 +6,7 @@
 //! `rspice_design::schematic::component`, which the design check reads too.
 
 use super::*;
-use rspice_design::properties::card_value::with_card_words;
+use rspice_design::properties::card_value::{card_number, with_card_words};
 use rspice_design::schematic::component::{
     CardRole, CouplingCard, TransformerCards, coupling_cards,
 };
@@ -64,7 +64,7 @@ impl<'a> NetlistGenerator<'a> {
             );
             return None;
         }
-        if let Ok(value) = primary_inductance.parse::<f64>()
+        if let Some(value) = card_number(primary_inductance)
             && (!value.is_finite() || value <= 0.0)
         {
             self.refuse(
@@ -84,7 +84,7 @@ impl<'a> NetlistGenerator<'a> {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
             .unwrap_or("1");
-        if let Ok(value) = ratio.parse::<f64>()
+        if let Some(value) = card_number(ratio)
             && (!value.is_finite() || value <= 0.0)
         {
             self.refuse(
@@ -103,7 +103,7 @@ impl<'a> NetlistGenerator<'a> {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty());
         if let Some(value) = explicit_secondary {
-            if let Ok(parsed) = value.parse::<f64>()
+            if let Some(parsed) = card_number(value)
                 && (!parsed.is_finite() || parsed <= 0.0)
             {
                 self.refuse(
@@ -129,7 +129,7 @@ impl<'a> NetlistGenerator<'a> {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty())
             .unwrap_or("0.999");
-        if let Ok(value) = coupling.parse::<f64>()
+        if let Some(value) = card_number(coupling)
             && (!value.is_finite() || !(-1.0..=1.0).contains(&value))
         {
             self.refuse(
@@ -487,7 +487,9 @@ mod tests {
             ComponentType::Inductor,
             ComponentType::Transformer,
         ] {
-            for coefficient in ["-1.01", "1.01", "NaN", "inf", "-inf"] {
+            for coefficient in [
+                "-1.01", "1.01", "NaN", "inf", "-inf", "+inf", "1010m", "-1.1k",
+            ] {
                 let schematic = circuit(kind, coefficient, false);
                 let before = schematic.document().components.clone();
                 let result = generated(&schematic);

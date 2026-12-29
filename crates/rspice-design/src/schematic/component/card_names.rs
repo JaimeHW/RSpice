@@ -17,7 +17,7 @@
 //! is refused before the engine sees it.
 
 use super::{Component, ComponentType};
-use crate::properties::card_value::card_word;
+use crate::properties::card_value::{card_number, card_word};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -561,7 +561,7 @@ impl CouplingPlanner {
             self.refuse(CouplingRefusal::MissingCoefficient { coupling });
             return None;
         }
-        if let Ok(value) = coefficient.parse::<f64>()
+        if let Some(value) = card_number(&coefficient)
             && (!value.is_finite() || !(-1.0..=1.0).contains(&value))
         {
             self.refuse(CouplingRefusal::InvalidCoefficient {
@@ -601,7 +601,7 @@ impl CouplingPlanner {
             .map(|value| value.trim())
             .filter(|value| !value.is_empty());
         let factor_is_default_zero = factor
-            .and_then(|value| value.parse::<f64>().ok())
+            .and_then(card_number)
             .is_some_and(|value| value == 0.0);
         if target.is_none() && (factor.is_none() || factor_is_default_zero) {
             return None;
@@ -619,7 +619,7 @@ impl CouplingPlanner {
             });
             return None;
         };
-        let Ok(value) = factor.parse::<f64>() else {
+        let Some(value) = card_number(factor) else {
             self.refuse(CouplingRefusal::NonNumericFactor {
                 inductor,
                 factor: factor.to_owned(),
