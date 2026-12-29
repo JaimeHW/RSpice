@@ -717,6 +717,31 @@ fn pat_cycles_share_one_seam_clock_and_keep_the_finite_endpoint() {
 }
 
 #[test]
+fn native_short_pulse_integrates_the_elapsed_clock_interval() {
+    // The midpoint before a breakpoint can round to either side. Use a
+    // capacitor and a rectangular pulse of matching duration so that its
+    // exact charge gives 1 V whichever time steps were selected.
+    for ticks in [9., 11., 31., 127.] {
+        let width = ticks * f64::EPSILON;
+        let end = 1. + width;
+        let stop = end + 32. * f64::EPSILON;
+        let deck = Netlist::parse(&format!(
+            "pulse\nI1 0 out PWL(0 0 0 1 {width:e} 1 {width:e} 0) TD=1\nC1 out 0 {width:e}\nR1 out 0 1e18\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, stop, 0.125).unwrap();
+        let first = result.time.iter().position(|&t| t == 1.).unwrap();
+        let last = result.time.iter().position(|&t| t == end).unwrap();
+        assert!(last > first);
+        for i in first + 1..=last {
+            assert_eq!(result.step_sizes[i], result.time[i] - result.time[i - 1]);
+        }
+        let voltage = result.try_voltage_waveform_named("out").unwrap()[last];
+        assert!((voltage - 1.).abs() < 1e-12, "{ticks} ticks gave {voltage:e}");
+    }
+}
+
+#[test]
 fn native_steps_resolve_a_short_burst_after_a_long_idle_interval() {
     use rspice_core::engine::TransientStartupMode;
 

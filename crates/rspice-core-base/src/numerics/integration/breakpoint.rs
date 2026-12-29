@@ -485,10 +485,10 @@ impl BreakpointManager {
 
     /// Keep distinct independent-source clocks on the native schedule.
     /// A long quiet run can make a tolerance scaled from its maximum step
-    /// wider than a whole pulse. Tighten it only when an actual clock would
-    /// be merged with its neighbour or either end of the run. Leave room
-    /// for a restart step inside the gap, preserving adjacent roundoff as
-    /// a single clock.
+    /// wider than a whole pulse. Leave room inside each resolvable gap
+    /// for a restart or an equalized step. Even if the two clocks are
+    /// distinct, snapping their midpoint to the second one would lose
+    /// half the interval. Adjacent roundoff remains a single clock.
     #[doc(hidden)]
     pub fn add_native_source_clock(&mut self, time: Value, stop: Value) {
         if !time.is_finite() || time < 0.0 || time > stop {
@@ -506,7 +506,7 @@ impl BreakpointManager {
                 if clock.is_some() {
                     return;
                 }
-            } else if time.min(other) + self.tolerance >= time.max(other) {
+            } else {
                 tolerance = tolerance.min(gap * 0.125);
             }
         }
@@ -2443,6 +2443,26 @@ mod breakpoint_manager_tests {
             schedule.set_step_floor(clock_resolution(earlier));
             schedule.mark_breakpoint_solved(earlier);
             assert_eq!(schedule.next_after(earlier), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn native_source_midpoints_are_distinct_from_both_corners() {
+        let start = 1.;
+        let fall = start + 9. * Value::EPSILON;
+        let stop = fall + 32. * Value::EPSILON;
+        for corners in [[start, fall], [fall, start]] {
+            let mut schedule = BreakpointManager::new_with_tolerance(1e-10);
+            for clock in corners {
+                schedule.add_native_source_clock(clock, stop);
+            }
+            schedule.set_step_floor(clock_resolution(start));
+            schedule.mark_breakpoint_solved(start);
+            let (dt, hit) = schedule.limit_step(start, clock_resolution(start));
+            assert!(!hit);
+            let midpoint = start + dt;
+            assert_eq!(schedule.snap_to_breakpoint(midpoint), midpoint);
+            assert_eq!(schedule.next_after(midpoint), Some(fall));
         }
     }
 

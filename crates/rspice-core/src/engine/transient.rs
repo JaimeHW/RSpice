@@ -6693,9 +6693,9 @@ impl Engine {
         // A short burst may have narrowed the native source schedule. Keep
         // the floor at most one tenth of that merge interval as for TMAX,
         // without shortening the steps through a long quiet prefix.
-        if numerical.timestep == TimestepPolicy::Native
-            && breakpoints.merge_tolerance() < Self::ngspice_breakpoint_tolerance(hinted_max_step)
-        {
+        let short_native_schedule = numerical.timestep == TimestepPolicy::Native
+            && breakpoints.merge_tolerance() < Self::ngspice_breakpoint_tolerance(hinted_max_step);
+        if short_native_schedule {
             policy_min_dt = policy_min_dt.min(0.1 * breakpoints.merge_tolerance());
         }
         let hard_min_dt = hard_min_at_clock(policy_min_dt, model_min_dt, resume_time);
@@ -10177,6 +10177,24 @@ impl Engine {
                     .or(exact_grid_time)
                     .or(breakpoint_clock),
             );
+            // On a short burst late in the run, a proposed interval can
+            // lose half its precision in the addition to the clock. A
+            // 9-ulp gap split in half can advance 4 ulps, then 5. Integrate
+            // those elapsed widths to preserve charge. Prescribed intervals,
+            // model floors and exact event clocks retain their own rules.
+            if short_native_schedule
+                && dt < t * Value::EPSILON.sqrt()
+                && locked_grid.is_none()
+                && !has_exact_transient_history
+                && model_min_dt == 0.0
+                && exact_device_event_time.is_none()
+                && step_time > t
+            {
+                let elapsed = step_time - t;
+                if elapsed <= max_step && elapsed <= timestep.max_dt() {
+                    dt = elapsed;
+                }
+            }
             // A synthetic breakpoint at an already accepted time would
             // equalize earlier intervals, round dt by subtraction and
             // restart the controller at one tenth of its proposal. Only
