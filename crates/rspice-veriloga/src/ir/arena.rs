@@ -1556,15 +1556,27 @@ impl ArithmeticSharing {
         ) {
             return None;
         }
-        let mut pending = vec![(root, None)];
-        for _ in 0..64 {
-            let (id, _) = pending.pop()?;
-            for_each_child(arena, arena.node(id), &mut |child| {
-                pending.push((child, None))
+        // Probe without allocating a traversal stack for each small
+        // assignment. Filling the array already proves the graph has
+        // more than LIMIT occurrences, even if we skip further siblings.
+        const LIMIT: usize = 64;
+        let mut stack = [root; LIMIT];
+        let mut depth = 1;
+        for _ in 0..LIMIT {
+            depth -= 1;
+            let node = arena.node(stack[depth]);
+            for_each_child(arena, node, &mut |child| {
+                if depth < LIMIT {
+                    stack[depth] = child;
+                    depth += 1;
+                }
             });
-        }
-        if pending.is_empty() {
-            return None;
+            if depth == 0 {
+                return None;
+            }
+            if depth == LIMIT {
+                break;
+            }
         }
         // Postorder on the graph, not all paths through the graph. A
         // subtree can be saved precisely when no site was encountered
@@ -1573,8 +1585,7 @@ impl ArithmeticSharing {
         let mut pure = rustc_hash::FxHashMap::default();
         let mut sites = 0usize;
         let mut shared = Self::default();
-        pending.clear();
-        pending.push((root, None));
+        let mut pending = vec![(root, None)];
         while let Some((id, entered)) = pending.pop() {
             if let Some(start) = entered {
                 pure.insert(id, start == sites);

@@ -2501,6 +2501,35 @@ fn count_assignment_steps_for_timing(items: &[AssignmentStep]) -> usize {
         .sum()
 }
 
+#[test]
+fn sharing_an_operand_preserves_the_order_and_multiplicity_of_stateful_parents() {
+    use crate::ast::BinaryOp::Add;
+
+    let mut arena = ExprArena::new();
+    let mut value = arena.push(Node::Voltage(0, u32::MAX));
+    for _ in 0..7 {
+        value = arena.push(Node::Binary(Add, value, value));
+    }
+    let first = arena.push(Node::Ddt(value));
+    let second = arena.push(Node::Ddt(value));
+    let pair = arena.push(Node::Binary(Add, first, second));
+    let repeated = arena.push(Node::Binary(Add, pair, pair));
+    let root = arena.push(Node::Binary(Add, first, repeated));
+    let code = CodeGenerator::new()
+        .compile_expr(&arena, root, &empty_emit_context())
+        .unwrap();
+    assert!(code.instructions.len() < 64);
+    let slots: Vec<_> = code
+        .instructions
+        .iter()
+        .filter_map(|op| match op {
+            Instruction::DdtState(slot) => Some(*slot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slots, [0, 0, 1, 0, 1]);
+}
+
 #[cfg(test)]
 mod laplace_derivative_tests {
     use super::*;
