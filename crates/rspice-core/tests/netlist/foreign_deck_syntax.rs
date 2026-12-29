@@ -595,6 +595,40 @@ fn a_capacitors_parallel_parts_sit_outside_its_series_ones() {
 
 // QSPICE: V(cc)=4.432971, V(d)=3.858144. LTspice: 4.432987, 3.858142.
 #[test]
+fn qspice_connects_a_capacitors_leakage_across_the_plates() {
+    // QSPICE64. One card resolves its series and shunt values per instance.
+    for (part, body) in [
+        ("C1", "C1 out 0 1u Rser=10 Rpar=10"),
+        (
+            "X1.C1",
+            "X1 out cell rs=10 rp=10\n.subckt cell a rs=1 rp=1\nC1 a 0 1u Rser={rs} Rpar={rp}\n.ends",
+        ),
+    ] {
+        let deck = parse(&format!(
+            "plate leakage\n.options rspice_dialect=qspice\nV1 in 0 1 AC 1\nR1 in out 10\n{body}\n.end"
+        ));
+        assert_close(part, op_voltage(&deck, "out"), 2. / 3., 1e-11);
+        for point in Engine::default().run_ac(&deck, &[1., 1e3, 1e6]).unwrap() {
+            let w = std::f64::consts::TAU * point.frequency;
+            let z = 10. + 1. / Complex64::new(0.1, w * 1e-6);
+            let expected = Complex64::ONE / (10. + z);
+            let pin = point
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("out"))
+                .unwrap();
+            assert_close(part, (point.voltages[pin] - expected * z).norm(), 0., 1e-12);
+            let lead = point
+                .branch_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(part))
+                .unwrap_or_else(|| panic!("missing {part} in {:?}", point.branch_names));
+            assert_close(part, (point.currents[lead] - expected).norm(), 0., 1e-12);
+        }
+    }
+}
+
+#[test]
 fn a_model_card_ends_a_parameter_list_its_line_leaves_open() {
     let netlist = parse(
         "* unclosed model parameter list

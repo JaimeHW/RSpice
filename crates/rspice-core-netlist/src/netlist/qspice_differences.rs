@@ -1,9 +1,5 @@
-//! Where RSpice's results part from QSPICE's by choice.
-//!
-//! Two constructs mean different things to LTspice and QSPICE, and RSpice
-//! gives them LTspice's meaning in every deck: a circuit's results do not
-//! depend on the program its deck names. A deck that says it was written for
-//! QSPICE earns one note for each it uses.
+//! Tell decks marked as QSPICE sources about rules that still differ
+//! under the selected input profile.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,17 +30,17 @@ pub(super) fn notes(netlist: &Netlist) -> Vec<ParseDiagnostic> {
             let owner = (scope, owner.as_str());
             match role {
                 Role::SeriesResistance | Role::SeriesInductance => {
-                    series.insert(owner);
+                    series.insert((owner, element.nodes[0].as_str()));
                 }
                 Role::ParallelResistance | Role::ParallelCapacitance => {
-                    parallel.entry(owner).or_insert(());
+                    parallel.insert(owner, element.nodes[0].as_str());
                 }
             }
         }
     }
     let capacitors = parallel
-        .into_keys()
-        .filter(|owner| series.contains(owner))
+        .into_iter()
+        .filter_map(|(owner, node)| series.contains(&(owner, node)).then_some(owner))
         .collect::<Vec<_>>();
     let note = |users: &[(Option<&str>, &str)], law: &str| {
         let &(scope, first) = users.first()?;
@@ -70,7 +66,7 @@ pub(super) fn notes(netlist: &Netlist) -> Vec<ParseDiagnostic> {
         note(
             &capacitors,
             "Rpar and Cpar connect across the whole capacitor, outside Rser and Lser, as in \
-             LTspice. QSPICE connects them inside.",
+             LTspice. The QSPICE profile connects Rpar across the plates and ignores Cpar.",
         ),
     ]
     .into_iter()
@@ -122,6 +118,27 @@ L1 a b 1m Rser=1 Rpar=1k
     }
 
     #[test]
+    fn explicit_qspice_warns_and_skips_unsupported_shunts_and_series_elements() {
+        let deck = Netlist::parse(
+            "ignored instance parameters\n.options rspice_dialect=qspice\n\
+             R1 a 0 10 Rser=2 Rpar=3 Cpar=4p Lser=5n\n\
+             C1 a b 1u Cpar=2u\nL1 b 0 1m Lser=1u Rpar=0\n.end",
+        )
+        .unwrap();
+        assert_eq!(deck.elements.len(), 3);
+        let warnings = deck
+            .diagnostics
+            .iter()
+            .filter(|note| note.code == "qspice_ignored_parasitic")
+            .map(|note| (note.line, note.severity))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            warnings,
+            [3, 3, 3, 3, 4, 5].map(|line| (line, DiagnosticSeverity::Warning))
+        );
+    }
+
+    #[test]
     fn a_deck_written_for_qspice_is_told_what_differs_once_for_each_cause() {
         let told = notes(".options rspice_source=qspice");
         assert_eq!(told.len(), 2, "{told:?}");
@@ -129,6 +146,7 @@ L1 a b 1m Rser=1 Rpar=1k
         assert!(told[0].1.starts_with("B1 and 1 other element: uplim"));
         assert_eq!(told[1].0, 4);
         assert!(told[1].1.starts_with("C1: Rpar and Cpar"));
+        assert_eq!(notes(".options rspice_dialect=qspice").len(), 1);
         assert!(notes(".options rspice_source=ltspice").is_empty());
         assert!(notes("").is_empty());
     }

@@ -557,6 +557,9 @@ pub(super) fn parse_resistor(
             instance_params: &mut instance_params,
             deferred_params: &mut deferred_params,
         },
+        params.source_profile,
+        line_num,
+        diagnostics,
     );
     elements.push(Element {
         name,
@@ -901,8 +904,45 @@ fn expand_passive_parasitics(
     name: &str,
     nodes: &mut [String],
     mut params: ElementParamSink<'_>,
+    profile: Option<crate::netlist::SourceSimulator>,
+    line: usize,
+    diagnostics: &mut Vec<ParseDiagnostic>,
 ) {
+    if params.instance_params.is_empty() && params.deferred_params.is_empty() {
+        return;
+    }
     let tag = name.to_ascii_uppercase();
+    let qspice = profile == Some(crate::netlist::SourceSimulator::Qspice);
+    if qspice {
+        // QSPICE warns and skips these instance parameters. Drop deferred
+        // expressions here too, before a subcircuit can resolve them.
+        let unsupported: &[&str] = if tag.starts_with('R') {
+            &["RSER", "RPAR", "CPAR", "LSER"]
+        } else if tag.starts_with('C') {
+            &["CPAR"]
+        } else {
+            &["LSER"]
+        };
+        let mut keep = |key: &str| {
+            if !unsupported
+                .iter()
+                .any(|word| key.eq_ignore_ascii_case(word))
+            {
+                return true;
+            }
+            diagnostics.push(ParseDiagnostic::warning(
+                line,
+                "qspice_ignored_parasitic",
+                format!("QSPICE ignores {key} on {name}"),
+            ));
+            false
+        };
+        params.instance_params.retain(|(key, _)| keep(key));
+        params.deferred_params.retain(|(key, _)| keep(key));
+        if tag.starts_with('R') {
+            return;
+        }
+    }
     // Preserve literal NOISY in the parsed representation for consumers
     // inspecting a deck before elaboration. The engine replaces this hint
     // with the owner's resolved noise policy after hierarchy and sweeps.
@@ -914,12 +954,11 @@ fn expand_passive_parasitics(
             .cloned()
             .collect::<Vec<_>>()
     };
-    // The parallel parts of a capacitor or an inductor sit across the whole
-    // part, outside its series ones, as in LTspice: `C 1u Rser=10 Rpar=10`
-    // fed through 10 ohm holds 1/2 V. QSPICE puts a capacitor's across the
-    // plate alone (2/3 V), but the models that carry both were written in
-    // LTspice.
-    let terminal = tag.starts_with(['C', 'L']).then(|| nodes[0].clone());
+    // LTspice puts capacitor shunts across the external terminals.
+    // QSPICE connects Rpar directly across the plates, inside Rser/Lser.
+    // Inductor shunts stay outside in both profiles.
+    let outside = tag.starts_with('L') || (tag.starts_with('C') && !qspice);
+    let terminal = outside.then(|| nodes[0].clone());
 
     // The capacitor's IC stays on the plate, inside both series elements.
     if tag.starts_with('C')
@@ -1409,6 +1448,7 @@ pub(super) fn parse_capacitor(
     line_num: usize,
     elements: &mut Vec<Element>,
     params: &ParamContext,
+    diagnostics: &mut Vec<ParseDiagnostic>,
     defer_simple_param_refs: bool,
     parameter_direction: Option<&mut ParameterDirectionCapture>,
 ) -> Result<(), ParseError> {
@@ -1483,6 +1523,9 @@ pub(super) fn parse_capacitor(
             instance_params: &mut instance_params,
             deferred_params: &mut deferred_params,
         },
+        params.source_profile,
+        line_num,
+        diagnostics,
     );
     elements.push(Element {
         name,
@@ -1506,6 +1549,7 @@ pub(super) fn parse_inductor(
     line_num: usize,
     elements: &mut Vec<Element>,
     params: &ParamContext,
+    diagnostics: &mut Vec<ParseDiagnostic>,
     defer_simple_param_refs: bool,
     parameter_direction: Option<&mut ParameterDirectionCapture>,
 ) -> Result<(), ParseError> {
@@ -1573,6 +1617,9 @@ pub(super) fn parse_inductor(
             instance_params: &mut instance_params,
             deferred_params: &mut deferred_params,
         },
+        params.source_profile,
+        line_num,
+        diagnostics,
     );
     elements.push(Element {
         name,
