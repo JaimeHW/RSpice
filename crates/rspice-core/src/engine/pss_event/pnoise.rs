@@ -1611,7 +1611,7 @@ impl Engine {
                 periods,
             }) => {
                 let resolve = |name: &str| -> Result<Option<usize>, SimulationError> {
-                    if name == "0" || name.eq_ignore_ascii_case("gnd") {
+                    if netlist.ground_policy().is_ground(name) {
                         return Ok(None);
                     }
                     node_names

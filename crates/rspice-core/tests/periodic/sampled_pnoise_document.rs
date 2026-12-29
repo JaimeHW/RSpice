@@ -109,6 +109,61 @@ Rss {name} 0 10k
 }
 
 #[test]
+fn event_pnoise_delay_crosses_a_live_xyce_ground_name() {
+    use rspice_core::analysis::PssConfig;
+    use rspice_core::engine::SpiceDialect;
+    use rspice_core::netlist::{AnalysisCommand, NetlistParseOptions};
+
+    // The idle current switch puts this RC on the event shooting path.
+    let run = |name: &str| {
+        let netlist = Netlist::parse_with_options(
+            &format!(
+                "Event delay
+.PREPROCESS REPLACEGROUND FALSE
+V1 in 0 SIN(0 1 1meg)
+RS in out 50
+RL out 0 50
+C1 out 0 10n
+Vss {name} 0 SIN(0 0.25 1meg)
+Rss {name} 0 10k
+W9 x 0 VXC idle
+RX x 0 1k
+VXC xc 0 DC 0
+.model idle csw it=0.5 ron=1 roff=1meg
+.PNOISE DEC 2 1k 2k OUT=V(out,0) MAXSIDEBAND=1 SAMPLING=delay REFOUT=V({name},0) PERIODS=1
+.end"
+            ),
+            NetlistParseOptions {
+                spice_dialect: Some(SpiceDialect::Xyce),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let AnalysisCommand::Pnoise(card) = &netlist.analyses[0] else {
+            panic!()
+        };
+        let engine = Engine::default();
+        let config = PssConfig::new(1.0e6)
+            .with_harmonics(4)
+            .with_points_per_period(64)
+            .with_tstab_periods(3);
+        let point = engine
+            .run_pss_operating_point_with_abort(&netlist, config, &NoAbort)
+            .unwrap();
+        let PeriodicNoiseResult::Driven { result, .. } = engine
+            .run_pnoise_card_from_pss_with_abort(&netlist, card, &point, &NoAbort)
+            .unwrap()
+        else {
+            panic!()
+        };
+        result.sampling.unwrap().validate().unwrap();
+        result.output_noise[0]
+    };
+    let reference = run("vss");
+    assert!(reference > 0.0 && (run("gnd") / reference - 1.0).abs() < 1e-10);
+}
+
+#[test]
 fn sampled_pnoise_card_runs_and_publishes_timing_units_and_geometry() {
     let netlist = Netlist::parse(
         "Sampled card\nI1 0 out SIN(0 1m 1k) AC 1\nR1 out 0 1k\n.options temp=27\n\
