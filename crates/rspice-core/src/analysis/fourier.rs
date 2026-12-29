@@ -463,7 +463,8 @@ impl FourierAnalysis {
             }
         }
         merged.retain(|term| term.weight != 0.0);
-        self.analyze_observation(time, values, &merged, abort)
+        // Both the full waveform and the history bounds were validated above.
+        self.transform(time, values, &merged, self.window_bounds(time)?, abort)
     }
 
     /// The window `(start, stop]` [`Self::analyze_transient_record_with_abort`] reads of a

@@ -1189,6 +1189,8 @@ impl FourierRunConfig {
             .with_harmonics(self.num_harmonics)
             .with_method(self.method);
         config.num_periods = self.num_periods;
+        config.window_stop = Some(self.stop_time);
+        config.earliest_start = Some(self.start_time);
         config
     }
 
@@ -1272,33 +1274,19 @@ pub(crate) fn run_fourier_from_impulses_with_abort(
         )));
     }
 
-    let (window_time, window_values) =
-        exact_fourier_window(time, signal, config.start_time, config.stop_time, abort)?;
-    if window_time.len() < 3 {
-        return Err(ServiceRunError::Failure(
-            "Fourier analysis window has insufficient samples".to_string(),
-        ));
-    }
-
-    let observed_duration = window_time[window_time.len() - 1] - window_time[0];
-    let fundamental_period = config.num_periods as f64 / config.fundamental_freq;
-    let duration_tolerance =
-        16.0 * f64::EPSILON * observed_duration.abs().max(fundamental_period).max(1.0);
-    if observed_duration + duration_tolerance < fundamental_period {
+    let (start, stop) = (config.start_time, config.stop_time);
+    if let Some((&first, &last)) = time.first().zip(time.last())
+        && (start < first || stop > last)
+    {
         return Err(ServiceRunError::Failure(format!(
-            "Fourier artifact window spans {observed_duration:.12e}s, shorter than the requested complete periods ({fundamental_period:.12e}s)"
+            "Fourier window [{start:.12e}, {stop:.12e}]s is outside the transient artifact range [{first:.12e}, {last:.12e}]s"
         )));
     }
-    // A coarse window is read by the method's interpolation rule, as every
-    // simulator reads it; the core analysis warns (`[four.coarse]`).
-
-    let mut decomposition = analyze_fourier_with_abort(
-        &window_time,
-        &window_values,
-        config.core_config(),
-        impulses,
-        abort,
-    )?;
+    // Let the core select the complete periods on the original knots.
+    // Inserting linear endpoints here changes a natural spline and can
+    // round away a small ripple before the common level is removed.
+    let mut decomposition =
+        analyze_fourier_with_abort(time, signal, config.core_config(), impulses, abort)?;
     if config.normalize {
         normalize_fourier_decomposition(&mut decomposition)?;
     }
@@ -1357,78 +1345,6 @@ fn normalize_fourier_decomposition(
     Ok(())
 }
 
-fn exact_fourier_window(
-    time: &[Value],
-    signal: &[Value],
-    start_time: Value,
-    stop_time: Value,
-    abort: &dyn AbortSignal,
-) -> ServiceRunResult<(Vec<Value>, Vec<Value>)> {
-    ensure_not_aborted(abort)?;
-    let Some((&first_time, &last_time)) = time.first().zip(time.last()) else {
-        return Err(ServiceRunError::Failure(
-            "Fourier trajectory is empty".to_owned(),
-        ));
-    };
-    if start_time < first_time || stop_time > last_time {
-        return Err(ServiceRunError::Failure(format!(
-            "Fourier window [{start_time:.12e}, {stop_time:.12e}]s is outside the transient artifact range [{first_time:.12e}, {last_time:.12e}]s"
-        )));
-    }
-    if time.windows(2).any(|pair| pair[1] <= pair[0]) {
-        return Err(ServiceRunError::Failure(
-            "Fourier trajectory time axis is not strictly increasing".to_owned(),
-        ));
-    }
-    if time.iter().any(|value| !value.is_finite()) || signal.iter().any(|value| !value.is_finite())
-    {
-        return Err(ServiceRunError::Failure(
-            "Fourier trajectory contains a non-finite sample".to_owned(),
-        ));
-    }
-
-    let start_value = interpolated_signal_value(time, signal, start_time)?;
-    let stop_value = interpolated_signal_value(time, signal, stop_time)?;
-    let interior_count = time
-        .iter()
-        .filter(|sample| **sample > start_time && **sample < stop_time)
-        .count();
-    let mut window_time = Vec::with_capacity(interior_count.saturating_add(2));
-    let mut window_values = Vec::with_capacity(interior_count.saturating_add(2));
-    window_time.push(start_time);
-    window_values.push(start_value);
-    for (sample_idx, (&sample_time, &value)) in time.iter().zip(signal.iter()).enumerate() {
-        poll_periodically(abort, sample_idx)?;
-        if sample_time > start_time && sample_time < stop_time {
-            window_time.push(sample_time);
-            window_values.push(value);
-        }
-    }
-    window_time.push(stop_time);
-    window_values.push(stop_value);
-    ensure_not_aborted(abort)?;
-    Ok((window_time, window_values))
-}
-
-fn interpolated_signal_value(
-    time: &[Value],
-    signal: &[Value],
-    target: Value,
-) -> ServiceRunResult<Value> {
-    match time.binary_search_by(|sample| sample.total_cmp(&target)) {
-        Ok(index) => Ok(signal[index]),
-        Err(upper) if upper > 0 && upper < time.len() => {
-            let lower = upper - 1;
-            let span = time[upper] - time[lower];
-            let fraction = (target - time[lower]) / span;
-            Ok(signal[lower] + fraction * (signal[upper] - signal[lower]))
-        }
-        _ => Err(ServiceRunError::Failure(format!(
-            "Fourier window boundary {target:.12e}s cannot be interpolated from the transient artifact"
-        ))),
-    }
-}
-
 fn fourier_output_label(config: &FourierRunConfig) -> String {
     let output = config.output_node.trim();
     if fourier_output_is_current(output) {
@@ -1469,42 +1385,8 @@ fn analyze_fourier_with_abort(
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<FourierDecomposition> {
     let analysis = rspice_core::analysis::fourier::FourierAnalysis::new(config);
-    let first = time.first().copied().unwrap_or(0.0);
-    let last = time.last().copied().unwrap_or(0.0);
-    let mut currents = Vec::new();
-    let mut voltages = Vec::new();
-    for &(trace, weight) in impulses {
-        ensure_not_aborted(abort)?;
-        match trace {
-            rspice_core::ImpulseTraceRef::Current(trace) => {
-                let mut trace = trace.clone();
-                trace.points.retain(|p| p.time >= first && p.time <= last);
-                trace
-                    .derivatives
-                    .retain(|p| p.time >= first && p.time <= last);
-                currents.push((trace, weight));
-            }
-            rspice_core::ImpulseTraceRef::Voltage(trace) => {
-                let mut trace = trace.clone();
-                trace.points.retain(|p| p.time >= first && p.time <= last);
-                trace
-                    .derivatives
-                    .retain(|p| p.time >= first && p.time <= last);
-                voltages.push((trace, weight));
-            }
-        }
-    }
-    let terms: Vec<_> = currents
-        .iter()
-        .map(|(trace, weight)| (rspice_core::ImpulseTraceRef::Current(trace), *weight))
-        .chain(
-            voltages
-                .iter()
-                .map(|(trace, weight)| (rspice_core::ImpulseTraceRef::Voltage(trace), *weight)),
-        )
-        .collect();
     let result = analysis
-        .analyze_impulses_with_abort(time, values, &terms, abort)
+        .analyze_impulses_with_abort(time, values, impulses, abort)
         .map_err(|error| match error {
             rspice_core::analysis::fourier::FourierError::Aborted => ServiceRunError::Aborted,
             error => ServiceRunError::Failure(error.to_string()),
@@ -2287,6 +2169,36 @@ mod tests {
         assert!((result.response[1].norm() - 8.0 / (PI * PI)).abs() < 1.0e-12);
         assert!((result.response[3].norm() - 8.0 / (9.0 * PI * PI)).abs() < 1.0e-12);
         assert!((result.thd_percent.expect("THD") - core.thd.expect("core THD")).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn a_bound_fourier_window_uses_the_original_spline_knots() {
+        use rspice_core::analysis::fourier::{FourierAnalysis, FourierConfig, FourierMethod};
+        let time = [0., 0.25, 0.5, 0.75, 1., 1.25];
+        let values = [0., 7., 2., -4., 1., 3.];
+        let config = FourierRunConfig {
+            fundamental_freq: 1.,
+            num_harmonics: 4,
+            num_periods: 1,
+            output_node: "out".into(),
+            output_ref: None,
+            start_time: 0.125,
+            stop_time: 1.125,
+            compute_thd: true,
+            normalize: false,
+            method: FourierMethod::SplineGrid,
+        };
+        let mut core = FourierConfig::new(1.)
+            .with_harmonics(4)
+            .with_method(config.method);
+        core.window_stop = Some(1.125);
+        let direct = FourierAnalysis::new(core).analyze(&time, &values).unwrap();
+        let bound = run_fourier_from_signal_with_abort(&time, &values, &config, &NoAbort).unwrap();
+        assert_eq!(bound.dc_component, direct.dc_component);
+        assert_eq!(bound.thd_percent, direct.thd);
+        for (actual, expected) in bound.response.iter().zip(&direct.harmonics).skip(1) {
+            assert!((actual.norm() - expected.magnitude).abs() < 1e-13);
+        }
     }
 
     #[test]
