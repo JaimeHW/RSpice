@@ -150,6 +150,12 @@ fn closes_subcircuit(line: &str) -> bool {
     })
 }
 
+/// Every encrypted definition and block in `content`.
+#[must_use]
+pub fn encrypted_definitions(content: &str) -> Vec<EncryptedDefinition> {
+    excise_encrypted(content, None).1
+}
+
 /// Blank every encrypted region in `content` and report each one.
 ///
 /// A region inside a `.subckt` takes the whole definition with it, as

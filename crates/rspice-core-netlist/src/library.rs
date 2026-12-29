@@ -11,7 +11,7 @@ mod model_defaults;
 mod parser;
 
 pub use crate::builtin_lib::{GenericDeviceFamily, LIBRARY_VERSION};
-pub use encrypted::{EncryptedDefinition, EncryptionScheme};
+pub use encrypted::{EncryptedDefinition, EncryptionScheme, encrypted_definitions};
 pub use extent::{DefinitionLines, card_lines, definition_lines};
 pub use importable::importable_source_text;
 pub use lib_parser::{
