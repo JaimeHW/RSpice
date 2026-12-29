@@ -93,18 +93,6 @@ pub(crate) struct NativeSetupPlan {
     pub(crate) initialization: Vec<NativeAssignment>,
 }
 
-impl NativeSetupPlan {
-    /// Every program a parameter or an operand is computed by.
-    #[cfg(feature = "wasm-jit")]
-    pub(crate) fn values(&self) -> impl Iterator<Item = &PlanProgram> {
-        self.constraints
-            .iter()
-            .flatten()
-            .chain(self.equation_abstols.iter().flatten())
-            .chain(&self.operands)
-    }
-}
-
 /// What measuring a module's noise processes compiles to, beside its
 /// evaluation.
 ///

@@ -685,21 +685,30 @@ fn share_jacobian_outputs(
     Ok(shared)
 }
 
-fn emit_model_value_module(
-    model: &CompiledModel,
-    canonical_ir: &CanonicalIrArtifact,
-    plan: &NativeModelPlan,
-) -> WasmJitResult<WasmJitModelArtifact> {
-    struct PlannedValue<'a> {
-        program: PlanProgramRef<'a>,
-        role: WasmJitValueRole,
-    }
+struct PlannedValue<'a> {
+    program: PlanProgramRef<'a>,
+    role: WasmJitValueRole,
+}
 
-    fn u32_index(index: usize, what: &str) -> WasmJitResult<u32> {
-        u32::try_from(index)
-            .map_err(|_| WasmJitError::Encoding(format!("{what} index exceeds wasm32")))
-    }
+fn u32_index(index: usize, what: &str) -> WasmJitResult<u32> {
+    u32::try_from(index).map_err(|_| WasmJitError::Encoding(format!("{what} index exceeds wasm32")))
+}
 
+/// Scalar entries and the driver references to them. Qualification must
+/// verify the same programs, in the same order, as module emission.
+struct ModelValues<'a> {
+    planned: Vec<PlannedValue<'a>>,
+    assignment_kernel: Vec<codegen::WasmAssignment>,
+    post_assignment_kernel: Vec<codegen::WasmAssignment>,
+    prelude_entry: Option<u32>,
+    stamp_value_entries: Vec<u32>,
+    stamp_jacobian_entries: Vec<Vec<u32>>,
+    noise_replay_kernel: Vec<codegen::WasmAssignment>,
+    noise_metadata_entry: Option<(usize, usize)>,
+    setup_kernels: Vec<codegen::WasmAssignmentKernel>,
+}
+
+fn plan_model_values(plan: &NativeModelPlan) -> WasmJitResult<ModelValues<'_>> {
     fn collect_assignments<'a>(
         assignments: &'a [NativeAssignment],
         phase: WasmJitAssignmentPhase,
@@ -1029,6 +1038,35 @@ fn emit_model_value_module(
         });
     }
 
+    Ok(ModelValues {
+        planned,
+        assignment_kernel,
+        post_assignment_kernel,
+        prelude_entry,
+        stamp_value_entries,
+        stamp_jacobian_entries,
+        noise_replay_kernel,
+        noise_metadata_entry,
+        setup_kernels,
+    })
+}
+
+fn emit_model_value_module(
+    model: &CompiledModel,
+    canonical_ir: &CanonicalIrArtifact,
+    plan: &NativeModelPlan,
+) -> WasmJitResult<WasmJitModelArtifact> {
+    let ModelValues {
+        planned,
+        assignment_kernel,
+        post_assignment_kernel,
+        prelude_entry,
+        stamp_value_entries,
+        stamp_jacobian_entries,
+        noise_replay_kernel,
+        noise_metadata_entry,
+        setup_kernels,
+    } = plan_model_values(plan)?;
     let programs = planned
         .iter()
         .map(|entry| entry.program)
@@ -1232,188 +1270,22 @@ fn summarize_model_plan(
     artifact: &CanonicalIrArtifact,
     plan: &NativeModelPlan,
 ) -> WasmJitResult<WasmJitPlanSummary> {
-    let mut entry_programs = 0_usize;
-    let mut assignment_programs = 0_usize;
+    let planned = plan_model_values(plan)?.planned;
+    let mut assignment_programs = 0;
     let mut operations = 0_usize;
-    let mut maximum_stack_depth = 0_usize;
-    let mut emitted_programs = Vec::new();
-
-    fn include_program<'a>(
-        program: PlanProgramRef<'a>,
-        programs: &mut usize,
-        operations: &mut usize,
-        maximum_stack_depth: &mut usize,
-        emitted_programs: &mut Vec<PlanProgramRef<'a>>,
-    ) -> WasmJitResult<()> {
-        *programs = programs
-            .checked_add(1)
-            .ok_or_else(|| contract_error("model program count overflow"))?;
-        *operations = operations
+    let mut maximum_stack_depth = 0;
+    let mut emitted_programs = Vec::with_capacity(planned.len());
+    for PlannedValue { program, role } in planned {
+        if matches!(role, WasmJitValueRole::Assignment { .. }) {
+            assignment_programs += 1;
+        }
+        operations = operations
             .checked_add(program.operation_count())
             .ok_or_else(|| contract_error("model operation count overflow"))?;
-        *maximum_stack_depth = (*maximum_stack_depth).max(program.max_stack_depth());
+        maximum_stack_depth = maximum_stack_depth.max(program.max_stack_depth());
         emitted_programs.push(program);
-        Ok(())
     }
-
-    fn include_assignment<'a>(
-        assignment: &'a NativeAssignment,
-        programs: &mut usize,
-        operations: &mut usize,
-        maximum_stack_depth: &mut usize,
-        emitted_programs: &mut Vec<PlanProgramRef<'a>>,
-    ) -> WasmJitResult<()> {
-        match assignment {
-            NativeAssignment::Task(task) => {
-                for program in task.expressions() {
-                    include_program(
-                        PlanProgramRef::Postfix(program),
-                        programs,
-                        operations,
-                        maximum_stack_depth,
-                        emitted_programs,
-                    )?;
-                }
-                Ok(())
-            }
-            NativeAssignment::Direct { program, .. } => include_program(
-                PlanProgramRef::Postfix(program),
-                programs,
-                operations,
-                maximum_stack_depth,
-                emitted_programs,
-            ),
-            NativeAssignment::Indexed { index, value, .. } => {
-                include_program(
-                    PlanProgramRef::Postfix(index),
-                    programs,
-                    operations,
-                    maximum_stack_depth,
-                    emitted_programs,
-                )?;
-                include_program(
-                    PlanProgramRef::Postfix(value),
-                    programs,
-                    operations,
-                    maximum_stack_depth,
-                    emitted_programs,
-                )
-            }
-            NativeAssignment::Loop { condition, body } => {
-                include_program(
-                    PlanProgramRef::Postfix(condition),
-                    programs,
-                    operations,
-                    maximum_stack_depth,
-                    emitted_programs,
-                )?;
-                for assignment in body {
-                    include_assignment(
-                        assignment,
-                        programs,
-                        operations,
-                        maximum_stack_depth,
-                        emitted_programs,
-                    )?;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    for assignment in plan
-        .assignments
-        .iter()
-        .chain(&plan.post_assignments)
-        .chain(&plan.setup.declarations)
-        .chain(&plan.setup.initialization)
-    {
-        include_assignment(
-            assignment,
-            &mut assignment_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in plan
-        .parameter_defaults
-        .iter()
-        .flatten()
-        .chain(plan.setup.values())
-    {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in plan.static_conditions.iter().flatten() {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in &plan.stamp_values {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in plan.limiter_corrections.iter().flatten() {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in plan.jacobians.iter().flatten() {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in plan.reactive_jacobians.iter().flatten() {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in &plan.noise_psd {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-    for program in plan.noise_exponents.iter().flatten() {
-        include_program(
-            program.borrow(),
-            &mut entry_programs,
-            &mut operations,
-            &mut maximum_stack_depth,
-            &mut emitted_programs,
-        )?;
-    }
-
+    let entry_programs = emitted_programs.len() - assignment_programs;
     let emitted_value_module_bytes =
         codegen::emit_verified_value_program_set(&emitted_programs)?.len();
 
@@ -2842,6 +2714,37 @@ endmodule
                 }
             }
         }
+    }
+
+    #[test]
+    fn qualification_covers_the_prelude_and_noise_programs_in_the_module() {
+        let source = r#"module dev(p, n); inout p, n; electrical p, n; real k;
+            analog begin
+                k = 2.0 + V(p, n);
+                I(p, n) <+ V(p, n) + k*k*white_noise(3.0*abs(V(p, n)) + 1.0, "source");
+            end
+        endmodule"#;
+        let report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        let summary = qualify_model_plan(&report.model, &report.canonical_ir).unwrap();
+        let module = compile_model_value_module(&report.model, &report.canonical_ir).unwrap();
+        assert!(module.prelude_export().is_some());
+        assert!(module.noise_replay_export().is_some());
+        assert!(matches!(
+            module.noise_metadata(),
+            super::WasmJitNoiseMetadata::Compiled { .. }
+        ));
+        let assignments = module
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry.role(), WasmJitValueRole::Assignment { .. }))
+            .count();
+        assert_eq!(summary.assignment_programs(), assignments);
+        assert_eq!(
+            summary.entry_programs(),
+            module.entries().len() - assignments
+        );
     }
 
     /// The browser module carries everything a noise analysis runs: the
