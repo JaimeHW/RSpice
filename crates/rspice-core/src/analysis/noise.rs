@@ -2393,13 +2393,21 @@ pub(crate) struct SpiceNoiseBand {
 
 impl SpiceNoiseBand {
     pub(crate) fn add_step(&mut self, last: &NoiseResult, point: &NoiseResult) {
-        // noisedef.h:105 N_MINLOG and :106 N_MINGAIN.
-        let ln = |density: Value| density.max(1e-38).ln();
-        let step = SpiceNoiseStep {
-            del_freq: point.frequency - last.frequency,
-            ln_freq: point.frequency.max(1e-38).ln(),
-            ln_last_freq: last.frequency.max(1e-38).ln(),
+        let width = point.frequency - last.frequency;
+        if last.frequency < 0. || !width.is_finite() || width <= 0. {
+            self.output = Value::NAN;
+            self.input = Value::NAN;
+            return;
+        }
+        // The raw SPICE plot applies N_MINLOG to the density when
+        // fitting a slope, but integrates the actual density on flat steps.
+        const MIN_LOG: Value = 1e-38;
+        let start = if last.frequency == 0. {
+            MIN_LOG.min(point.frequency)
+        } else {
+            last.frequency
         };
+        let log_width = positive_log_ratio(start, point.frequency);
         // Iterate in the upper point's order as SPICE does, integrating
         // only those elementary sources that exist at both endpoints.
         for_each_source_pair(
@@ -2411,21 +2419,33 @@ impl SpiceNoiseBand {
                 };
                 let density = source.output_contribution;
                 let prior = previous.output_contribution;
-                let ln_density = ln(density);
-                // Adjacent frequencies can have identical binary64 logs.
-                // A flat spectrum still has a nonzero physical bandwidth.
-                let rise = ln_density - ln(prior);
-                let slope = if rise == 0. {
+                if !density.is_finite() || density < 0. || !prior.is_finite() || prior < 0. {
+                    self.output = Value::NAN;
+                    self.input = Value::NAN;
+                    return;
+                }
+                let low = prior.max(MIN_LOG);
+                let high = density.max(MIN_LOG);
+                let rise = if low == high {
                     0.
                 } else {
-                    rise / (step.ln_freq - step.ln_last_freq)
+                    positive_log_ratio(low, high)
                 };
-                let flat = slope.abs() < FLAT_NOISE_SLOPE;
+                let flat =
+                    rise == 0. || log_width == 0. || rise.abs() < FLAT_NOISE_SLOPE * log_width;
+                let product = if flat {
+                    (density, width, 1.)
+                } else {
+                    power_law_product((start, low), (point.frequency, high), log_width, rise)
+                };
                 let recover = flat
                     && density < Value::MIN_POSITIVE
                     && point.input_gain_squared < 1.
                     && source.input_contribution > 0.;
-                if !recover && let Some(output) = step.integral(density, ln_density, slope) {
+                let (level, span, weight) = product;
+                let scale = level * span;
+                if !recover && (scale >= Value::MIN_POSITIVE || (flat && density == 0.)) {
+                    let output = scale * weight;
                     let input = if point.input_gain_squared >= Value::MIN_POSITIVE {
                         output / point.input_gain_squared
                     } else if point.input_gain_magnitude > 0.0 {
@@ -2447,7 +2467,7 @@ impl SpiceNoiseBand {
                         return;
                     }
                 }
-                self.add_scaled_step(last.frequency, point, prior, source, flat, recover);
+                self.add_scaled_step(point, source, product, recover);
             },
         );
     }
@@ -2458,22 +2478,12 @@ impl SpiceNoiseBand {
     #[cold]
     fn add_scaled_step(
         &mut self,
-        last_frequency: Value,
         point: &NoiseResult,
-        prior: Value,
         source: &NoiseContribution,
-        flat: bool,
+        (level, span, weight): (Value, Value, Value),
         recover: bool,
     ) {
-        let width = point.frequency - last_frequency;
-        let density = source.output_contribution;
-        if !width.is_finite()
-            || width <= 0.
-            || !density.is_finite()
-            || density < 0.
-            || !prior.is_finite()
-            || prior < 0.
-            || !source.input_contribution.is_finite()
+        if !source.input_contribution.is_finite()
             || !point.input_gain_squared.is_finite()
             || !point.input_gain_magnitude.is_finite()
         {
@@ -2493,22 +2503,15 @@ impl SpiceNoiseBand {
         if recover && let Some((m, e)) = gain {
             // The upper output itself rounded away. Its input-side
             // equivalent still carries the signal before attenuation.
-            power.add_product(source.input_contribution, width, 1.);
+            // Recovery applies only to a flat step, whose second factor is the bandwidth.
+            power.add_product(source.input_contribution, span, 1.);
             if let Some((value, exponent)) = power.parts() {
                 self.scaled_input.add_binary(value, exponent);
                 self.scaled_output.add_binary(value * m, exponent + e);
             }
             return;
         }
-        if flat {
-            power.add_product(density, width, 1.);
-        } else {
-            add_noise_step(
-                &mut power,
-                (last_frequency.max(1e-38), prior.max(1e-38)),
-                (point.frequency.max(1e-38), density.max(1e-38)),
-            );
-        }
+        power.add_product(level, span, weight);
         if let Some((value, exponent)) = power.parts() {
             self.scaled_output.add_binary(value, exponent);
             if let Some((m, e)) = gain {
@@ -2534,34 +2537,6 @@ impl SpiceNoiseBand {
             Value::NAN
         };
         (rms(self.output, self.scaled_output), input)
-    }
-}
-
-/// One frequency step of the noise integration (ngspice `Ndata`).
-struct SpiceNoiseStep {
-    del_freq: Value,
-    ln_freq: Value,
-    ln_last_freq: Value,
-}
-
-impl SpiceNoiseStep {
-    /// ngspice Nintegrate (spicelib/analysis/ninteg.c:27). Switch to the
-    /// endpoint form before clipping an intermediate exponential.
-    fn integral(&self, density: Value, ln_density: Value, slope: Value) -> Option<Value> {
-        let exp = |x: Value| (-700.0..=700.0).contains(&x).then(|| x.exp());
-        if slope.abs() < FLAT_NOISE_SLOPE {
-            return Some(density * self.del_freq);
-        }
-        let a = exp(ln_density - slope * self.ln_freq)?;
-        let exponent = slope + 1.0;
-        if exponent.abs() < 1e-10 {
-            Some(a * (self.ln_freq - self.ln_last_freq))
-        } else {
-            Some(
-                a * ((exp(exponent * self.ln_freq)? - exp(exponent * self.ln_last_freq)?)
-                    / exponent),
-            )
-        }
     }
 }
 
@@ -3250,6 +3225,7 @@ mod summary_tests {
         ]);
         assert!(descending.total_output_noise().is_nan());
         assert!(descending.total_input_referred_noise().is_nan());
+        assert!(descending.spice_band_totals().0.is_nan());
 
         let negative = IntegratedNoise::new(vec![
             custom_result(1.0, -1.0, -1.0, Vec::new()),
@@ -3298,6 +3274,21 @@ mod summary_tests {
         assert_eq!(summary[0].integrated_power, 10.);
         assert_eq!(rms, band.total_output_noise());
         assert_eq!(band.spice_band_totals(), (14_f64.sqrt(), 14_f64.sqrt()));
+    }
+
+    #[test]
+    fn spice_noise_preserves_narrow_bands_and_upper_endpoint_gain() {
+        for (start, width) in [(1e9_f64, 1.), (1e6, 1e-7), (1e6, 1e-10)] {
+            let stop = start + width;
+            let expected = (1e-9 * ((stop - start) / start).ln_1p()).sqrt();
+            let mut upper = result_at(stop, 1e-9 / stop, 0.);
+            upper.input_gain_magnitude = 2.;
+            upper.input_gain_squared = 4.;
+            let samples = [result_at(start, 1e-9 / start, 0.), upper];
+            let (output, input) = IntegratedNoise::from_slice(&samples).spice_band_totals();
+            assert!((output / expected - 1.).abs() < 1e-13, "{output:e}");
+            assert_eq!(input, output * 0.5);
+        }
     }
 
     #[test]
