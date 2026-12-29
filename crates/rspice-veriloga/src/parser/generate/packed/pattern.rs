@@ -207,23 +207,17 @@ impl Unroller<'_> {
                     "only a single default key is supported in a packed array pattern",
                 ));
             }
-            // A scalar default fills every innermost vector. Keep it in
-            // replicated form even for a very large outer dimension.
+            // A default, even one written as another pattern, fills each
+            // innermost vector. A single packed axis has scalar elements.
             let mut elements = std::mem::take(&mut literal.elements);
-            let inner = if let Some(last) = rest.last() {
-                last.range.width()
-            } else {
-                1
-            };
-            let nested =
-                matches!(elements.first(), Some(ArrayLiteralElement::Value(v)) if has_pattern(v));
-            let size = if nested { axis.stride } else { inner };
+            let leaf = rest.last().map(std::slice::from_ref).unwrap_or_default();
+            let size = leaf.first().map_or(1, |axis| axis.range.width());
             let copies = extent
                 .checked_mul(axis.stride)
                 .filter(|&w| w <= MAX_DIGITAL_VECTOR_WIDTH)
                 .ok_or_else(|| error(span, "assignment pattern exceeds the vector width limit"))?
                 / size;
-            self.pattern_elements(&mut elements, rest, size, two_state, 0)?;
+            self.pattern_elements(&mut elements, leaf, size, two_state, 0)?;
             literal
                 .elements
                 .push(ArrayLiteralElement::Replication(ReplicationExpr {

@@ -36,6 +36,7 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "logic [1:0][3:0] x; initial x='{3{1}};",
         "logic [7:0] v; initial v='{1,0};",
         "logic scalar; initial scalar='{1};",
+        "logic [0:1][1:0][3:0] v; initial v='{default:'{1,0}};",
         "localparam logic scalar='{1};",
         "logic [7:0] v; initial v[0]='{default:1};",
         "initial data='{'{1},'{2,3}};",
@@ -527,4 +528,18 @@ fn imported_constants_size_vector_patterns_in_parameters_and_variables() {
         end
     endmodule"#;
     assert_eq!(execute(source, ["result"]), ["10111010"]);
+}
+
+#[test]
+fn nested_defaults_use_the_innermost_vector_even_with_three_axes() {
+    let source = r#"module m;
+        localparam logic [0:1][1:0][3:0] P='{default:'{1,0,1,1}};
+        logic [15:0] a;
+        logic [0:1][3:0][1:0] b;
+        initial begin a=P; b='{default:'{1,0}}; end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["a", "b"]),
+        ["1011101110111011", "1010101010101010"]
+    );
 }
