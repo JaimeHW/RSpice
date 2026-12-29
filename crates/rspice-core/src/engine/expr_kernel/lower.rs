@@ -2179,15 +2179,16 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// The evaluator's sign-preserving magnitude power, `±1 · |x|^y`. The
+    /// The evaluator's sign-preserving magnitude power, `±(|x|^y)`. The
     /// power of a magnitude is the plain one, so the table's `pow` computes
     /// it.
     fn signed_power(&mut self, base: Node, exponent: Node) -> Node {
         let magnitude = self.builder.abs(base);
         let power = self.op_of(SpiceOp::Pow, &[magnitude, exponent]);
         let negative = self.compare_constant(Comparison::Less, base, 0.0);
-        let polarity = self.select_constants(negative, -1.0, 1.0);
-        self.builder.multiply(polarity, power)
+        // A negative base flips the sign even for NaN, as pwrs does.
+        let negated = self.builder.negate(power);
+        self.builder.select(negative, negated, power)
     }
 
     /// Walk argument `index` of a function, as the evaluator's `eval_arg`

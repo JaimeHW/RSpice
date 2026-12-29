@@ -253,8 +253,8 @@ fn signed_magnitude_power_with_derivative(
     d_exponent: Derivative,
 ) -> Option<(Value, Derivative)> {
     let magnitude = base.abs();
-    let polarity = if base < 0.0 { -1.0 } else { 1.0 };
-    let value = polarity * magnitude.powf(exponent);
+    let power = magnitude.powf(exponent);
+    let value = if base < 0.0 { -power } else { power };
     let mut derivative = Derivative::from(0.0);
     if d_base != 0.0 {
         derivative += power_base_direction(magnitude, exponent, value.abs(), d_base);
@@ -499,6 +499,15 @@ mod tests {
     fn signed_magnitude_power_uses_the_nonnegative_zero_branch() {
         assert_eq!(real_function_pwrs(0.0, 0.0), 1.0);
         assert_eq!(real_function_pwrs(-0.0, 0.0), 1.0);
+        for exponent in [Value::NAN, -Value::NAN] {
+            let (value, _) =
+                signed_magnitude_power_with_derivative(-2.0, 1.0.into(), exponent, 0.0.into())
+                    .unwrap();
+            assert_eq!(
+                value.to_bits(),
+                real_function_pwrs(-2.0, exponent).to_bits()
+            );
+        }
         assert_eq!(real_function_pwr(0.0, 0.0, ExpressionDialect::Ngspice), 1.0);
         assert!(real_function_pwr(0.0, -1.0, ExpressionDialect::Ngspice).is_infinite());
 
