@@ -83,15 +83,6 @@ fn the_reference_project_round_trips_through_the_persisted_format() {
             .collect::<Vec<_>>(),
         reference.amp_sheets.to_vec()
     );
-    assert_eq!(
-        catalog
-            .cross_sheet_ports()
-            .iter()
-            .map(|port| port.definition().net_name.as_str())
-            .collect::<Vec<_>>(),
-        vec![CROSS_SHEET_NET]
-    );
-
     let configuration = restored
         .file
         .workspace
@@ -233,7 +224,7 @@ fn the_reference_project_netlists_through_the_configured_execution_projection() 
             .netlist
             .lines()
             .any(|line| line.split_whitespace().nth(2) == Some(CROSS_SHEET_NET)),
-        "the materialized cross-sheet net is absent:\n{}",
+        "the net the off-sheet connectors join is absent:\n{}",
         result.netlist
     );
     assert!(

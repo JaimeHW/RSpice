@@ -773,7 +773,7 @@ fn sheet_order_changes_presentation_without_changing_stable_identity() {
 }
 
 #[test]
-fn sheet_move_and_reconciliation_are_atomic_and_remove_dead_ports() {
+fn reconciliation_drops_gone_objects_and_places_new_ones() {
     let mut catalog = SheetCatalog::default();
     let source = catalog.create_sheet(sheet("Bias"), None).unwrap();
     let destination = catalog.create_sheet(sheet("AFE"), Some(source)).unwrap();
@@ -783,136 +783,13 @@ fn sheet_move_and_reconciliation_are_atomic_and_remove_dead_ports() {
     catalog
         .assign_objects(catalog.revision(), destination, [3])
         .unwrap();
-    let receipt = catalog
-        .move_selection(MoveSelectionRequest {
-            expected_catalog_revision: catalog.revision(),
-            object_ids: vec![1],
-            destination_sheet_id: destination,
-            boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
-                ports: vec![CrossSheetPortDefinition {
-                    net_name: "VREF".to_owned(),
-                    first: CrossSheetPortEndpoint {
-                        sheet_id: source,
-                        anchor: CrossSheetPortAnchor::WirePoint {
-                            wire_id: 2,
-                            point: Point::new(14, 9),
-                        },
-                    },
-                    second: CrossSheetPortEndpoint {
-                        sheet_id: destination,
-                        anchor: CrossSheetPortAnchor::ComponentTerminal {
-                            component_id: 3,
-                            terminal_name: "VREF".to_owned(),
-                        },
-                    },
-                    direction: CrossSheetPortDirection::Output,
-                    signal_type: CrossSheetSignalType::Analog,
-                    discipline: CrossSheetDiscipline::Electrical,
-                }],
-            },
-        })
-        .unwrap();
-    assert_eq!(catalog.sheet_for_object(1), Some(destination));
-    assert_eq!(receipt.created_port_ids.len(), 1);
-    let retained = catalog.cross_sheet_ports()[0].definition();
-    assert_eq!(
-        retained.first.anchor,
-        CrossSheetPortAnchor::WirePoint {
-            wire_id: 2,
-            point: Point::new(14, 9),
-        }
-    );
-    assert_eq!(retained.second.object_id(), 3);
-
     let reconciled = catalog
         .reconcile_object_assignments(catalog.revision(), [1, 4], Some(destination))
         .unwrap();
     assert_eq!(reconciled.added_assignments, 1);
     assert_eq!(reconciled.removed_assignments, 2);
-    assert_eq!(reconciled.removed_cross_sheet_ports, 1);
+    assert_eq!(catalog.sheet_for_object(1), Some(source));
     assert_eq!(catalog.sheet_for_object(4), Some(destination));
-    assert!(catalog.cross_sheet_ports().is_empty());
-}
-
-#[test]
-fn typed_cross_sheet_anchor_rejects_ambiguous_terminal_without_mutation() {
-    let mut catalog = SheetCatalog::default();
-    let source = catalog.create_sheet(sheet("Bias"), None).unwrap();
-    let destination = catalog.create_sheet(sheet("AFE"), Some(source)).unwrap();
-    catalog
-        .assign_objects(catalog.revision(), source, [1, 2])
-        .unwrap();
-    catalog
-        .assign_objects(catalog.revision(), destination, [3])
-        .unwrap();
-    let before = catalog.clone();
-    let result = catalog.move_selection(MoveSelectionRequest {
-        expected_catalog_revision: catalog.revision(),
-        object_ids: vec![1],
-        destination_sheet_id: destination,
-        boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
-            ports: vec![CrossSheetPortDefinition {
-                net_name: "VREF".to_owned(),
-                first: CrossSheetPortEndpoint {
-                    sheet_id: source,
-                    anchor: CrossSheetPortAnchor::ComponentTerminal {
-                        component_id: 2,
-                        terminal_name: String::new(),
-                    },
-                },
-                second: CrossSheetPortEndpoint {
-                    sheet_id: destination,
-                    anchor: CrossSheetPortAnchor::WirePoint {
-                        wire_id: 3,
-                        point: Point::new(0, 0),
-                    },
-                },
-                direction: CrossSheetPortDirection::Output,
-                signal_type: CrossSheetSignalType::Analog,
-                discipline: CrossSheetDiscipline::Electrical,
-            }],
-        },
-    });
-    assert!(matches!(
-        result,
-        Err(DesignManagementError::InvalidText {
-            field: "component terminal",
-            ..
-        })
-    ));
-    assert_eq!(catalog, before);
-}
-
-#[test]
-fn verified_empty_boundary_move_is_distinct_from_empty_explicit_ports() {
-    let mut catalog = SheetCatalog::default();
-    let source = catalog.create_sheet(sheet("Bias"), None).unwrap();
-    let destination = catalog.create_sheet(sheet("AFE"), Some(source)).unwrap();
-    catalog
-        .assign_objects(catalog.revision(), source, [1])
-        .unwrap();
-    let receipt = catalog
-        .move_selection(MoveSelectionRequest {
-            expected_catalog_revision: catalog.revision(),
-            object_ids: vec![1],
-            destination_sheet_id: destination,
-            boundary_resolution: MoveBoundaryResolution::VerifiedNoBoundaryNets,
-        })
-        .unwrap();
-    assert!(receipt.created_port_ids.is_empty());
-    assert_eq!(catalog.sheet_for_object(1), Some(destination));
-
-    let before = catalog.clone();
-    assert!(matches!(
-        catalog.move_selection(MoveSelectionRequest {
-            expected_catalog_revision: catalog.revision(),
-            object_ids: vec![1],
-            destination_sheet_id: source,
-            boundary_resolution: MoveBoundaryResolution::ExplicitPorts { ports: Vec::new() },
-        }),
-        Err(DesignManagementError::EmptyExplicitBoundaryPorts)
-    ));
-    assert_eq!(catalog, before);
 }
 
 #[test]
@@ -1010,7 +887,7 @@ fn cell_rename_and_delete_remap_sheet_catalog_ownership_atomically() {
 }
 
 #[test]
-fn cell_copy_regenerates_sheet_port_identity() {
+fn cell_copy_regenerates_sheet_identity() {
     let mut catalog = DesignManagementCatalog::default();
     let main = catalog
         .bootstrap_for_cell_view("work/amp/schematic", "Main", [1, 2, 3])
@@ -1018,57 +895,23 @@ fn cell_copy_regenerates_sheet_port_identity() {
     let sheets = catalog.sheet_catalog_mut("work/amp/schematic").unwrap();
     let auxiliary = sheets.create_sheet(sheet("Auxiliary"), Some(main)).unwrap();
     sheets
-        .move_selection(MoveSelectionRequest {
-            expected_catalog_revision: sheets.revision(),
-            object_ids: vec![3],
-            destination_sheet_id: auxiliary,
-            boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
-                ports: vec![CrossSheetPortDefinition {
-                    net_name: "BIAS".to_owned(),
-                    first: CrossSheetPortEndpoint {
-                        sheet_id: main,
-                        anchor: CrossSheetPortAnchor::ComponentTerminal {
-                            component_id: 1,
-                            terminal_name: "BIAS_OUT".to_owned(),
-                        },
-                    },
-                    second: CrossSheetPortEndpoint {
-                        sheet_id: auxiliary,
-                        anchor: CrossSheetPortAnchor::WirePoint {
-                            wire_id: 3,
-                            point: Point::new(21, -4),
-                        },
-                    },
-                    direction: CrossSheetPortDirection::Output,
-                    signal_type: CrossSheetSignalType::Analog,
-                    discipline: CrossSheetDiscipline::Electrical,
-                }],
-            },
-        })
+        .assign_objects(sheets.revision(), auxiliary, [3])
         .unwrap();
-    let source_port = sheets.cross_sheet_ports()[0].id();
 
     let receipt = catalog
         .copy_cell_sheet_catalogs("work", "amp", "work", "amp_copy")
         .unwrap();
     assert_eq!(receipt.copied_sheet_catalogs, 1);
     assert_ne!(receipt.sheet_identity_map[&main], main);
-    assert_ne!(receipt.port_identity_map[&source_port], source_port);
+    assert_ne!(receipt.sheet_identity_map[&auxiliary], auxiliary);
     let copied = catalog.sheet_catalog("work/amp_copy/schematic").unwrap();
     assert_eq!(
         copied.sheet_for_object(1),
         Some(receipt.sheet_identity_map[&main])
     );
     assert_eq!(
-        copied.cross_sheet_ports()[0].definition().first.sheet_id,
-        receipt.sheet_identity_map[&main]
-    );
-    assert_eq!(
-        copied.cross_sheet_ports()[0].definition().first.anchor,
-        CrossSheetPortAnchor::ComponentTerminal {
-            component_id: 1,
-            terminal_name: "BIAS_OUT".to_owned(),
-        }
+        copied.sheet_for_object(3),
+        Some(receipt.sheet_identity_map[&auxiliary])
     );
 }
 

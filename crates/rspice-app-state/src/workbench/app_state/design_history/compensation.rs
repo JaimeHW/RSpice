@@ -106,10 +106,7 @@ impl DocumentCompensation {
                     self.reference.display_path()
                 )
             })?;
-        if receipt.added_assignments == 0
-            && receipt.removed_assignments == 0
-            && receipt.removed_cross_sheet_ports == 0
-        {
+        if receipt.added_assignments == 0 && receipt.removed_assignments == 0 {
             return Ok(());
         }
         state

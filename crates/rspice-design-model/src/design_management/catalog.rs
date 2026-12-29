@@ -13,7 +13,6 @@ pub struct DesignManagementCopyReceipt {
     pub catalog_revision: u64,
     pub copied_sheet_catalogs: usize,
     pub sheet_identity_map: BTreeMap<SheetId, SheetId>,
-    pub port_identity_map: BTreeMap<CrossSheetPortId, CrossSheetPortId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -331,8 +330,8 @@ impl DesignManagementCatalog {
     }
 
     /// Copy all sheet catalogs owned by one cell into a newly copied cell.
-    /// Sheet and port identities are regenerated project-wide, while
-    /// document-local object numbers remain valid because ownership moves to
+    /// Sheet identities are regenerated project-wide, while document-local
+    /// object numbers remain valid because ownership moves to
     /// the new canonical cell/view key. Sheet-scoped annotation ranges are
     /// cloned onto the new sheet identities.
     pub fn copy_cell_sheet_catalogs(
@@ -414,7 +413,6 @@ impl DesignManagementCatalog {
                 catalog_revision: self.revision,
                 copied_sheet_catalogs: 0,
                 sheet_identity_map: BTreeMap::new(),
-                port_identity_map: BTreeMap::new(),
             });
         }
         for (target, _) in &sources {
@@ -426,13 +424,9 @@ impl DesignManagementCatalog {
         }
 
         let mut sheet_identity_map = BTreeMap::new();
-        let mut port_identity_map = BTreeMap::new();
         for (_, catalog) in &sources {
             for sheet in &catalog.sheets {
                 sheet_identity_map.insert(sheet.id, SheetId::new());
-            }
-            for port in &catalog.cross_sheet_ports {
-                port_identity_map.insert(port.id, CrossSheetPortId::new());
             }
         }
 
@@ -460,31 +454,12 @@ impl DesignManagementCatalog {
                 .iter()
                 .map(|(&object_id, sheet_id)| (object_id, sheet_identity_map[sheet_id]))
                 .collect::<BTreeMap<_, _>>();
-            let cross_sheet_ports = source
-                .cross_sheet_ports
-                .iter()
-                .map(|port| {
-                    let mut definition = port.definition.clone();
-                    definition.first.sheet_id = sheet_identity_map[&definition.first.sheet_id];
-                    definition.second.sheet_id = sheet_identity_map[&definition.second.sheet_id];
-                    Ok(CrossSheetPortContract {
-                        id: port_identity_map[&port.id],
-                        revision: 1,
-                        semantic_digest: digest(
-                            "rspice-cross-sheet-port-semantic/v1",
-                            &definition,
-                        )?,
-                        definition,
-                    })
-                })
-                .collect::<Result<Vec<_>, DesignManagementError>>()?;
             let copied = SheetCatalog {
                 schema_version: SHEET_CATALOG_SCHEMA_VERSION,
                 revision: 1,
                 sheets,
                 active_sheet_id: source.active_sheet_id.map(|id| sheet_identity_map[&id]),
                 object_assignments,
-                cross_sheet_ports,
             };
             copied.validate()?;
             copied_catalogs.push((target.clone(), copied));
@@ -512,15 +487,14 @@ impl DesignManagementCatalog {
             catalog_revision: candidate.revision,
             copied_sheet_catalogs: sources.len(),
             sheet_identity_map,
-            port_identity_map,
         };
         *self = candidate;
         Ok(receipt)
     }
 
     /// Atomically remap every owned view of one renamed cell. Stable sheet,
-    /// port, object and result identities remain unchanged; only
-    /// the canonical owning key changes.
+    /// object and result identities remain unchanged; only the canonical
+    /// owning key changes.
     pub fn rename_cell_sheet_catalogs(
         &mut self,
         library: &str,

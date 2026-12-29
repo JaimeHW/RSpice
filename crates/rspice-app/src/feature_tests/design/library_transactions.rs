@@ -271,16 +271,12 @@ fn canonical_cell_collisions_reject_copy_and_rename_without_partial_mutation() {
 }
 
 #[test]
-fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
+fn copy_cell_regenerates_design_management_sheet_ids() {
     let mut state = state_with_work_cell("amp");
     let main_component = state
         .model
         .schematic
         .add_component(ComponentType::Resistor, Point::new(0, 0));
-    let boundary_component = state
-        .model
-        .schematic
-        .add_component(ComponentType::Resistor, Point::new(40, 0));
     let moved_component = state
         .model
         .schematic
@@ -291,11 +287,7 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
         .workspace
         .content
         .design_management
-        .bootstrap_for_cell_view(
-            &owner,
-            "Main",
-            [main_component, boundary_component, moved_component],
-        )
+        .bootstrap_for_cell_view(&owner, "Main", [main_component, moved_component])
         .expect("source sheet catalog");
     let source_catalog = state
         .model
@@ -313,34 +305,12 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
         )
         .expect("auxiliary sheet");
     source_catalog
-        .move_selection(rspice_app_state::state::MoveSelectionRequest {
-            expected_catalog_revision: source_catalog.revision(),
-            object_ids: vec![moved_component],
-            destination_sheet_id: auxiliary_sheet,
-            boundary_resolution: rspice_app_state::state::MoveBoundaryResolution::ExplicitPorts {
-                ports: vec![rspice_app_state::state::CrossSheetPortDefinition {
-                    net_name: "BIAS".to_owned(),
-                    first: rspice_app_state::state::CrossSheetPortEndpoint {
-                        sheet_id: main_sheet,
-                        anchor: rspice_app_state::state::CrossSheetPortAnchor::ComponentTerminal {
-                            component_id: boundary_component,
-                            terminal_name: "BIAS_OUT".to_owned(),
-                        },
-                    },
-                    second: rspice_app_state::state::CrossSheetPortEndpoint {
-                        sheet_id: auxiliary_sheet,
-                        anchor: rspice_app_state::state::CrossSheetPortAnchor::ComponentTerminal {
-                            component_id: moved_component,
-                            terminal_name: "BIAS_IN".to_owned(),
-                        },
-                    },
-                    direction: rspice_app_state::state::CrossSheetPortDirection::Output,
-                    signal_type: rspice_app_state::state::CrossSheetSignalType::Analog,
-                    discipline: rspice_app_state::state::CrossSheetDiscipline::Electrical,
-                }],
-            },
-        })
-        .expect("reviewed cross-sheet move");
+        .assign_objects(
+            source_catalog.revision(),
+            auxiliary_sheet,
+            [moved_component],
+        )
+        .expect("the part joins the auxiliary sheet");
     let source_sheet_ids = state
         .model
         .workspace
@@ -351,17 +321,6 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
         .sheets()
         .iter()
         .map(rspice_app_state::state::DesignSheet::id)
-        .collect::<std::collections::BTreeSet<_>>();
-    let source_port_ids = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .sheet_catalog(&owner)
-        .expect("source catalog")
-        .cross_sheet_ports()
-        .iter()
-        .map(rspice_app_state::state::CrossSheetPortContract::id)
         .collect::<std::collections::BTreeSet<_>>();
 
     state
@@ -381,15 +340,8 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
         .iter()
         .map(rspice_app_state::state::DesignSheet::id)
         .collect::<std::collections::BTreeSet<_>>();
-    let copied_port_ids = copied_catalog
-        .cross_sheet_ports()
-        .iter()
-        .map(rspice_app_state::state::CrossSheetPortContract::id)
-        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(copied_sheet_ids.len(), source_sheet_ids.len());
     assert!(copied_sheet_ids.is_disjoint(&source_sheet_ids));
-    assert_eq!(copied_port_ids.len(), source_port_ids.len());
-    assert!(copied_port_ids.is_disjoint(&source_port_ids));
 }
 
 #[test]

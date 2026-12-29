@@ -90,30 +90,8 @@ pub enum DesignManagementError {
     DuplicateSchematicObject(u64),
     #[error("project schematic object {0} is duplicated")]
     DuplicateScopedSchematicObject(SchematicObjectKey),
-    #[error("schematic object {0} has no explicit sheet assignment")]
-    UnassignedSchematicObject(u64),
-    #[error("the selection spans more than one source sheet")]
-    MixedSourceSheets,
     #[error("the operation requires at least one selected object")]
     EmptySelection,
-    #[error("explicit boundary-port resolution must contain at least one port")]
-    EmptyExplicitBoundaryPorts,
-    #[error("a boundary port does not connect the source and destination sheets")]
-    BoundaryPortOutsideMove,
-    #[error("a cross-sheet port must connect two distinct sheets")]
-    CrossSheetPortSameSheet,
-    #[error("the cross-sheet port signal type and discipline are incompatible")]
-    IncompatiblePortContract,
-    #[error("a cross-sheet port already owns the same net and endpoints")]
-    DuplicateCrossSheetPort,
-    #[error(
-        "cross-sheet port anchor object {object_id} belongs to {actual:?}; expected sheet {expected}"
-    )]
-    CrossSheetPortAnchorSheetMismatch {
-        object_id: u64,
-        expected: SheetId,
-        actual: Option<SheetId>,
-    },
     #[error("annotation prefix {0:?} must contain 1..={MAX_PREFIX_BYTES} ASCII letters")]
     InvalidAnnotationPrefix(String),
     #[error("reference designator {0:?} is invalid")]

@@ -13,66 +13,6 @@ pub(super) fn validate_sheet_definition(
     validate_name("sheet name", &definition.name)
 }
 
-pub(super) fn validate_cross_sheet_port_definition(
-    definition: &CrossSheetPortDefinition,
-    sheet_ids: &HashSet<SheetId>,
-) -> Result<(), DesignManagementError> {
-    validate_name("cross-sheet net name", &definition.net_name)?;
-    definition.first.anchor.validate()?;
-    definition.second.anchor.validate()?;
-    if definition.first.sheet_id == definition.second.sheet_id {
-        return Err(DesignManagementError::CrossSheetPortSameSheet);
-    }
-    for endpoint in [&definition.first, &definition.second] {
-        if !sheet_ids.contains(&endpoint.sheet_id) {
-            return Err(DesignManagementError::MissingReference {
-                domain: "cross-sheet port endpoint sheet",
-                identity: endpoint.sheet_id.to_string(),
-            });
-        }
-    }
-    match (definition.signal_type, definition.discipline) {
-        (CrossSheetSignalType::Logic, CrossSheetDiscipline::Logic)
-        | (CrossSheetSignalType::Analog, CrossSheetDiscipline::Electrical)
-        | (CrossSheetSignalType::Analog, CrossSheetDiscipline::Wreal)
-        | (CrossSheetSignalType::Analog, CrossSheetDiscipline::Thermal)
-        | (CrossSheetSignalType::Power, CrossSheetDiscipline::Electrical)
-        | (CrossSheetSignalType::Power, CrossSheetDiscipline::Thermal) => Ok(()),
-        _ => Err(DesignManagementError::IncompatiblePortContract),
-    }
-}
-
-pub(super) fn canonical_port_key(
-    definition: &CrossSheetPortDefinition,
-) -> Result<(SheetId, ContentDigest, SheetId, ContentDigest, String), DesignManagementError> {
-    let first = (
-        definition.first.sheet_id,
-        digest(
-            "rspice-cross-sheet-port-anchor-semantic/v1",
-            &definition.first.anchor,
-        )?,
-    );
-    let second = (
-        definition.second.sheet_id,
-        digest(
-            "rspice-cross-sheet-port-anchor-semantic/v1",
-            &definition.second.anchor,
-        )?,
-    );
-    let (first, second) = if first <= second {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    Ok((
-        first.0,
-        first.1,
-        second.0,
-        second.1,
-        case_fold(&definition.net_name),
-    ))
-}
-
 pub(super) fn validate_renumber_request(
     request: &RenumberRequest,
 ) -> Result<(), DesignManagementError> {

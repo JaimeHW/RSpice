@@ -3,21 +3,17 @@
 //! Golden decks, navigator journeys, and project-format migrations all need a
 //! design that is hierarchical in every sense the product supports at once:
 //! two libraries, a cell instantiated twice, the same cell name in two
-//! libraries, a multi-sheet master joined by an explicit cross-sheet port, an
+//! libraries, a multi-sheet master joined by off-sheet connectors, an
 //! authored symbol beside its schematic, a typed bus with a scalar tap, a
 //! global supply label, an active configuration set, and a saved output. A
 //! suite that invents its own fixture answers only for the shape it invented,
 //! so every later wave builds from this one instead.
 //!
-//! Three rules keep it usable as a reference:
+//! Two rules keep it usable as a reference:
 //!
 //! - Nothing here is hand-assembled state. Every object is created through the
 //!   API the application itself calls, so this fixture cannot encode a
 //!   combination the product has no way to reach.
-//! - Both cross-sheet anchors are wire points. A component-terminal anchor
-//!   resolves through `SchematicState::connections`, which is runtime state
-//!   cleared on save, so such an anchor would materialize in this session and
-//!   fail in a reloaded one.
 //! - `amp` declares `VDD` as an interface pin its own body does not load. A
 //!   supply pin present in the interface and absent from the emitted body is
 //!   exactly what a `.subckt` port list has to carry, so the reference states
@@ -28,13 +24,11 @@ use rspice_app_state::product::SimulationPlanId;
 use rspice_app_state::state::{
     BusDeclaration, BusNotation, BusSlice, BusTapOrientation, Cell, CellViewRef, ComponentType,
     ConfigurationBlackBoxPolicy, ConfigurationModelProfile, ConfigurationPlatform,
-    ConfigurationSetDefinition, ConfigurationSetId, ConfigurationSetOverride, CrossSheetDiscipline,
-    CrossSheetPortAnchor, CrossSheetPortDefinition, CrossSheetPortDirection,
-    CrossSheetPortEndpoint, CrossSheetSignalType, InstancePath, Library, LibraryCellInstance,
-    MoveBoundaryResolution, MoveSelectionRequest, PendingPortPlacement, Point, PortDirectionType,
-    PortDiscipline, PortSpec, SavedOutput, SavedOutputCompatibility, SchematicState,
-    SheetDefinition, SheetId, SymbolDocument, SymbolEditorMetadata, SymbolShape,
-    UnresolvedBindingPolicy, View, ViewType,
+    ConfigurationSetDefinition, ConfigurationSetId, ConfigurationSetOverride,
+    CrossSheetPortDirection, InstancePath, Library, LibraryCellInstance, NetLabelKind,
+    PendingPortPlacement, Point, PortDirectionType, PortDiscipline, PortSpec, SavedOutput,
+    SavedOutputCompatibility, SchematicState, SheetDefinition, SheetId, SymbolDocument,
+    SymbolEditorMetadata, SymbolShape, UnresolvedBindingPolicy, View, ViewType,
 };
 use rspice_design::symbol::{SymbolTextAlign, SymbolTextSize};
 
@@ -125,8 +119,8 @@ pub(crate) fn build() -> HierarchyReference {
 
     provision_libraries(&mut state);
 
-    let boundary = author_amp(&mut state, &amp_schematic);
-    let amp_sheets = split_amp_across_sheets(&mut state, &amp_schematic, &boundary);
+    let output_half = author_amp(&mut state, &amp_schematic);
+    let amp_sheets = split_amp_across_sheets(&mut state, &amp_schematic, output_half);
     author_amp_symbol(&mut state, &amp_schematic, &amp_symbol);
 
     author_filter(&mut state, &user_filter, "1k", "1n");
@@ -186,23 +180,14 @@ fn provision_libraries(state: &mut AppState) {
     state.model.library_manager.add_library(vendor);
 }
 
-/// The object identities `amp`'s cross-sheet contract is anchored to, and the
-/// selection that moves to the second sheet.
-struct AmpBoundary {
-    first_wire: u64,
-    first_point: Point,
-    second_wire: u64,
-    second_point: Point,
-    moved_objects: Vec<u64>,
-}
-
 /// Draw `amp` as `IN -> R1 -> mid -> C1 -> OUT`, with `VDD` and `VSS`
-/// declared.
+/// declared, and answer the objects of the output half. An off-sheet
+/// connector named `mid` ends each half.
 ///
 /// Both halves are drawn in one document. A sheet is a membership decision
 /// over these object identities, not a second document, which is why the split
 /// below can happen after the drawing is complete.
-fn author_amp(state: &mut AppState, reference: &CellViewRef) -> AmpBoundary {
+fn author_amp(state: &mut AppState, reference: &CellViewRef) -> Vec<u64> {
     state.open_workspace_view(reference.clone());
     let schematic = &mut state.model.schematic;
 
@@ -215,7 +200,16 @@ fn author_amp(state: &mut AppState, reference: &CellViewRef) -> AmpBoundary {
     add_wire(schematic, Point::new(0, 0), Point::new(40, 0));
     let resistor = schematic.add_component(ComponentType::Resistor, Point::new(60, 0));
     set_value(schematic, resistor, "1k");
-    let first_wire = add_wire(schematic, Point::new(80, 0), Point::new(140, 0));
+    add_wire(schematic, Point::new(80, 0), Point::new(140, 0));
+    let mut connector = |at, direction| {
+        schematic.add_net_label_with_kind(
+            at,
+            CROSS_SHEET_NET.to_owned(),
+            NetLabelKind::OffSheet { direction },
+        )
+    };
+    connector(Point::new(140, 0), CrossSheetPortDirection::Output);
+    let entering = connector(Point::new(0, 200), CrossSheetPortDirection::Input);
 
     let second_wire = add_wire(schematic, Point::new(0, 200), Point::new(40, 200));
     let capacitor = schematic.add_component(ComponentType::Capacitor, Point::new(60, 200));
@@ -242,22 +236,15 @@ fn author_amp(state: &mut AppState, reference: &CellViewRef) -> AmpBoundary {
     );
 
     state.sync_active_schematic_to_workspace();
-    AmpBoundary {
-        first_wire,
-        first_point: Point::new(140, 0),
-        second_wire,
-        second_point: Point::new(0, 200),
-        moved_objects: vec![second_wire, capacitor, output_wire, output_port],
-    }
+    vec![second_wire, capacitor, output_wire, output_port, entering]
 }
 
-/// Put every `amp` object on one governed sheet, add a second, then move the
-/// output half across with the explicit boundary contract that keeps `mid`
-/// electrically whole.
+/// Put every `amp` object on one governed sheet, add a second and give it the
+/// output half.
 fn split_amp_across_sheets(
     state: &mut AppState,
     reference: &CellViewRef,
-    boundary: &AmpBoundary,
+    output_half: Vec<u64>,
 ) -> [SheetId; 2] {
     let key = reference.key();
     let objects = live_object_ids(
@@ -286,34 +273,8 @@ fn split_amp_across_sheets(
         )
         .expect("a second governed sheet inserts after the first");
     catalog
-        .move_selection(MoveSelectionRequest {
-            expected_catalog_revision: catalog.revision(),
-            object_ids: boundary.moved_objects.clone(),
-            destination_sheet_id: second,
-            boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
-                ports: vec![CrossSheetPortDefinition {
-                    net_name: CROSS_SHEET_NET.to_owned(),
-                    first: CrossSheetPortEndpoint {
-                        sheet_id: first,
-                        anchor: CrossSheetPortAnchor::WirePoint {
-                            wire_id: boundary.first_wire,
-                            point: boundary.first_point,
-                        },
-                    },
-                    second: CrossSheetPortEndpoint {
-                        sheet_id: second,
-                        anchor: CrossSheetPortAnchor::WirePoint {
-                            wire_id: boundary.second_wire,
-                            point: boundary.second_point,
-                        },
-                    },
-                    direction: CrossSheetPortDirection::Output,
-                    signal_type: CrossSheetSignalType::Analog,
-                    discipline: CrossSheetDiscipline::Electrical,
-                }],
-            },
-        })
-        .expect("the reviewed boundary contract moves the output half");
+        .assign_objects(catalog.revision(), second, output_half)
+        .expect("the output half joins the second sheet");
     state
         .model
         .workspace

@@ -42,7 +42,6 @@ macro_rules! stable_uuid_id {
 }
 
 stable_uuid_id!(SheetId);
-stable_uuid_id!(CrossSheetPortId);
 
 /// Project-unique schematic-object identity. Raw object numbers are stable
 /// only inside one cell/view buffer, so persisted project policy always pairs

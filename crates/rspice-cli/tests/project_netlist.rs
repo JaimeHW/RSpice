@@ -188,18 +188,13 @@ fn keep_library_in_a_folder(dir: &Path) -> rspice_project::LibraryImage {
     image
 }
 
-/// The load is drawn on two sheets that share coordinates, joined by a port
-/// between them. Kept in a folder of its own the library takes the sheets
+/// The load is drawn on two sheets that share coordinates, joined by an
+/// off-sheet connector on each. Kept in a folder of its own the library takes the sheets
 /// along, so a project that holds nothing but the folder writes the same
 /// circuit.
 #[test]
 fn a_cell_drawn_on_two_sheets_is_the_same_circuit_from_its_library_folder() {
-    use rspice_design_model::Point;
-    use rspice_design_model::design_management::{
-        CrossSheetDiscipline, CrossSheetPortAnchor, CrossSheetPortDefinition,
-        CrossSheetPortDirection, CrossSheetPortEndpoint, CrossSheetSignalType,
-        MoveBoundaryResolution, MoveSelectionRequest, SchematicSheetFormat, SheetDefinition,
-    };
+    use rspice_design_model::design_management::{SchematicSheetFormat, SheetDefinition};
     const LOAD: &str = "user/load/schematic";
     let dir = project();
     let path = dir.join("bench.rspiceproj");
@@ -230,16 +225,18 @@ fn a_cell_drawn_on_two_sheets_is_the_same_circuit_from_its_library_folder() {
         &[
             serde_json::json!({"id": 110, "pos": {"x": -10, "y": 0}, "name": "mid", "kind": "local"}),
             serde_json::json!({"id": 111, "pos": {"x": -10, "y": 50}, "name": "mid", "kind": "local"}),
+            serde_json::json!({"id": 112, "pos": {"x": 240, "y": 0}, "name": "n", "kind": {"off-sheet": {"direction": "output"}}}),
+            serde_json::json!({"id": 113, "pos": {"x": 30, "y": 0}, "name": "n", "kind": {"off-sheet": {"direction": "input"}}}),
         ],
     );
     fs::write(&path, source.to_string()).unwrap();
 
     let mut project = read_bench(&dir);
-    let moved = vec![20, 21, 31, 110, 111];
-    let first_sheet = [10, 11, 12, 30, 100, 101, 102, 103];
+    let moved = [20, 21, 31, 110, 111, 113];
+    let first_sheet = [10, 11, 12, 30, 100, 101, 102, 103, 112];
     let sheets = &mut *project.workspace.design_management;
     let main = sheets
-        .bootstrap_for_cell_view(LOAD, "Main", first_sheet.into_iter().chain(moved.clone()))
+        .bootstrap_for_cell_view(LOAD, "Main", first_sheet.into_iter().chain(moved))
         .unwrap();
     let sheets = sheets.sheet_catalog_mut(LOAD).unwrap();
     let bias = sheets
@@ -251,29 +248,8 @@ fn a_cell_drawn_on_two_sheets_is_the_same_circuit_from_its_library_folder() {
             SchematicSheetFormat::default(),
         )
         .unwrap();
-    let end = |sheet_id, wire_id, x| CrossSheetPortEndpoint {
-        sheet_id,
-        anchor: CrossSheetPortAnchor::WirePoint {
-            wire_id,
-            point: Point::new(x, 0),
-        },
-    };
     sheets
-        .move_selection(MoveSelectionRequest {
-            expected_catalog_revision: sheets.revision(),
-            object_ids: moved,
-            destination_sheet_id: bias,
-            boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
-                ports: vec![CrossSheetPortDefinition {
-                    net_name: "n".to_owned(),
-                    first: end(main, 30, 240),
-                    second: end(bias, 31, 30),
-                    direction: CrossSheetPortDirection::InOut,
-                    signal_type: CrossSheetSignalType::Analog,
-                    discipline: CrossSheetDiscipline::Electrical,
-                }],
-            },
-        })
+        .assign_objects(sheets.revision(), bias, moved)
         .unwrap();
     write_bench(&dir, &project);
 

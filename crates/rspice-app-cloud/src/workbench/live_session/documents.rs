@@ -21,7 +21,7 @@ use crate::io::ProjectSnapshot;
 use crate::io::project_io::{load_project_text, serialize_project_file};
 use crate::io::schematic_io::{load_schematic_text, serialize_schematic_compact};
 use crate::product::RunId;
-use crate::state::{CellViewRef, CrossSheetPortDefinition, OpenCellView, SchematicState, SheetId};
+use crate::state::{CellViewRef, OpenCellView, SchematicState, SheetId};
 
 pub(crate) const PROJECT: &str = "project";
 const SHEET: &str = "sheet/";
@@ -285,19 +285,12 @@ pub(crate) fn to_project(
 
 /// Say in `catalog`, the pages of a drawing, what is on them. A sheet may have
 /// gone on since the project was packed: what is on a page that the project
-/// does not have yet has none, and a connection between two pages goes with an
-/// object that it began or ended at.
+/// does not have yet has none.
 fn put_on_pages(catalog: &mut Value, mut pages: Pages) -> Result<(), String> {
     let there: HashSet<SheetId> = (catalog["sheets"].as_array().into_iter().flatten())
         .filter_map(|page| serde_json::from_value(page["id"].clone()).ok())
         .collect();
     pages.retain(|_, page| there.contains(page));
-    if let Some(Value::Array(ports)) = catalog.get_mut("cross_sheet_ports") {
-        ports.retain(|port| {
-            serde_json::from_value::<CrossSheetPortDefinition>(port["definition"].clone())
-                .is_ok_and(|connection| connection.stands_on(&pages))
-        });
-    }
     catalog[ASSIGNMENTS] = serde_json::to_value(pages).map_err(|error| error.to_string())?;
     Ok(())
 }

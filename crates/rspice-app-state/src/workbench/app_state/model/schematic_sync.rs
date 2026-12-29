@@ -9,9 +9,7 @@ use crate::state::{
     CellViewRef, PortSpec, SchematicSnapshot, SchematicState, SheetMembership, SymbolChange,
     SymbolDocument, UndoSequence, View, ViewType, join_undo_step, master_interface_of,
 };
-use crate::workbench::app_state::design_history::{
-    DesignManagementHistoryEntry, schematic_for_reference,
-};
+use crate::workbench::app_state::design_history::schematic_for_reference;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::symbol::edit::places_symbol;
 use rspice_design::symbol::generated::{
@@ -172,9 +170,9 @@ impl Model {
     /// Write the open schematic back to the project.
     ///
     /// Answers the prompt the sync has for the reader, if it has one: a
-    /// cross-sheet connection dropped with the objects it anchored to is
-    /// stated on the status bar, which the caller owns. The frame after a
-    /// sync does not write the drawing again unless something moved.
+    /// hand-drawn symbol the ports have left behind is stated on the status
+    /// bar, which the caller owns. The frame after a sync does not write the
+    /// drawing again unless something moved.
     #[must_use]
     pub fn sync_active_schematic_to_workspace(&mut self) -> Option<String> {
         let mut prompt = None;
@@ -194,7 +192,7 @@ impl Model {
                     .insert_active_editor(active.key(), self.schematic.clone());
                 return None;
             }
-            prompt = self.reconcile_active_sheet_membership(&active);
+            self.reconcile_active_sheet_membership(&active);
             // Nothing may be written back to the workspace still claiming a
             // master's netlist identity after that master is gone — including
             // a placement an undo has just restored, which is otherwise the
@@ -211,7 +209,7 @@ impl Model {
             .active_view_type()
             .is_some_and(is_schematic_like)
         {
-            prompt = prompt.or(self.sync_generated_symbol_view());
+            prompt = self.sync_generated_symbol_view();
             self.sheets_in_step.clear();
         }
         self.record_frame_sync();
@@ -219,36 +217,13 @@ impl Model {
     }
 
     /// Bring the active cell view's sheet catalog back into step with its
-    /// drawing, and state in the project history anything the drawing cannot
-    /// put back on its own.
-    ///
-    /// Membership travels through the schematic step that is being synced: an
-    /// object an undo has just restored returns to the sheet it was drawn on.
-    /// A cross-sheet port contract cannot travel that way — nothing in the
-    /// drawing holds it — so losing one is a project transaction of its own,
-    /// which restores both the contract and the anchors it names. Answers the
-    /// prompt that says so.
-    fn reconcile_active_sheet_membership(&mut self, active: &CellViewRef) -> Option<String> {
+    /// drawing. Membership travels through the schematic step that is being
+    /// synced: an object an undo has just restored returns to the sheet it
+    /// was drawn on.
+    fn reconcile_active_sheet_membership(&mut self, active: &CellViewRef) {
         #[cfg(test)]
         rspice_design_model::work_tally::record(|work| work.sheet_reconciliations += 1);
         let recorded = self.schematic.take_restored_sheet_assignments();
-        // Only a cell view that already holds contracts can lose one, and only
-        // that case needs the retained before-state. Every other document
-        // synchronizes without copying its design authority.
-        let before = self
-            .workspace
-            .content
-            .design_management
-            .sheet_catalog(&active.key())
-            .is_some_and(|catalog| !catalog.cross_sheet_ports().is_empty())
-            .then(|| {
-                (
-                    (*self.workspace.content.design_management).clone(),
-                    self.workspace
-                        .clone_schematic_editor(&active.key())
-                        .unwrap_or_else(|| self.schematic.clone()),
-                )
-            });
         // Worked out on the project as it stands, and written only when it
         // changes: an idle frame leaves the project untouched.
         let assigned = self
@@ -273,9 +248,9 @@ impl Model {
         {
             self.report_warning("Sheet not updated", failure);
         }
-        let Ok(receipt) = assigned else {
-            return None;
-        };
+        if assigned.is_err() {
+            return;
+        }
         let assignments = self
             .workspace
             .content
@@ -284,29 +259,6 @@ impl Model {
             .map(|catalog| catalog.object_assignments().clone())
             .unwrap_or_default();
         self.schematic.set_live_sheet_assignments(assignments);
-        // A dropped contract is a step of its own; anything else membership
-        // published is bookkeeping no step records.
-        let removed_ports = receipt.map_or(0, |receipt| receipt.removed_cross_sheet_ports);
-        let (before, before_schematic) = before.filter(|_| removed_ports > 0)?;
-        let after = (*self.workspace.content.design_management).clone();
-        self.record_design_management_transaction(DesignManagementHistoryEntry {
-            description: "drop cross-sheet connections whose anchors were deleted".to_owned(),
-            owner: active.clone(),
-            before,
-            after,
-            before_schematics: BTreeMap::from([(active.key(), before_schematic)]),
-            after_schematics: BTreeMap::from([(active.key(), self.schematic.clone())]),
-            references: Default::default(),
-        });
-        let subject = if removed_ports == 1 {
-            "connection"
-        } else {
-            "connections"
-        };
-        Some(format!(
-            "Undo restores {removed_ports} cross-sheet {subject} dropped with the objects they \
-             anchor to."
-        ))
     }
 
     /// Keep the active cell's generated "symbol" view in step with its

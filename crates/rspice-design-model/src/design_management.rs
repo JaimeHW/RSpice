@@ -16,12 +16,11 @@ use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use crate::primitives::{ContentDigest, Point, SchematicPageOrientation, SchematicPageSize};
+use crate::primitives::{ContentDigest, SchematicPageOrientation, SchematicPageSize};
 
 pub const DESIGN_MANAGEMENT_SCHEMA_VERSION: u16 = 3;
 pub const SHEET_CATALOG_SCHEMA_VERSION: u16 = 2;
 pub const MAX_DESIGN_SHEETS: usize = 1_024;
-pub const MAX_SHEET_PORTS: usize = 65_536;
 pub const MAX_SHEET_OBJECT_ASSIGNMENTS: usize = 1_000_000;
 pub const MAX_DESIGN_NAME_BYTES: usize = 128;
 pub const MAX_DESIGN_PATH_BYTES: usize = 4_096;

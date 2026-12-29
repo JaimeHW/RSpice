@@ -1043,12 +1043,8 @@ fn configuration_catalog_replacement_rejects_unmaterialized_roots_atomically() {
 }
 
 #[test]
-fn design_management_projection_namespaces_sheets_and_materializes_explicit_ports() {
-    use crate::state::{
-        CrossSheetDiscipline, CrossSheetPortAnchor, CrossSheetPortDefinition,
-        CrossSheetPortDirection, CrossSheetPortEndpoint, CrossSheetSignalType,
-        MoveBoundaryResolution, MoveSelectionRequest, SheetDefinition,
-    };
+fn design_management_projection_lays_the_sheets_apart() {
+    use crate::state::SheetDefinition;
 
     let mut workspace = ProjectWorkspace::default();
     let key = CellViewRef::default_top().key();
@@ -1059,31 +1055,10 @@ fn design_management_projection_namespaces_sheets_and_materializes_explicit_port
     let second = schematic
         .add_wire(vec![Point::origin(), Point::new(0, 10)])
         .expect("second wire");
-    let component = schematic.add_component(ComponentType::Resistor, Point::new(20, 0));
-    let terminal_name = schematic
-        .document()
-        .components
-        .iter()
-        .find(|candidate| candidate.id == component)
-        .expect("component")
-        .terminal_positions_resolved(None)
-        .into_iter()
-        .find(|(_, point)| *point == Point::origin())
-        .map(|(name, _)| name)
-        .expect("terminal at the second-wire anchor");
-    schematic
-        .document_mut_for_test()
-        .connections
-        .push(crate::state::WireConnection::new(
-            second,
-            0,
-            component,
-            terminal_name.clone(),
-        ));
     let source_sheet = workspace
         .content
         .design_management
-        .bootstrap_for_cell_view(&key, "Input", [first, second, component])
+        .bootstrap_for_cell_view(&key, "Input", [first, second])
         .expect("bootstrap sheet ownership");
     let catalog = workspace
         .content
@@ -1099,34 +1074,8 @@ fn design_management_projection_namespaces_sheets_and_materializes_explicit_port
         )
         .expect("second sheet");
     catalog
-        .move_selection(MoveSelectionRequest {
-            expected_catalog_revision: catalog.revision(),
-            object_ids: vec![second, component],
-            destination_sheet_id: destination_sheet,
-            boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
-                ports: vec![CrossSheetPortDefinition {
-                    net_name: "BIAS".to_owned(),
-                    first: CrossSheetPortEndpoint {
-                        sheet_id: source_sheet,
-                        anchor: CrossSheetPortAnchor::WirePoint {
-                            wire_id: first,
-                            point: Point::origin(),
-                        },
-                    },
-                    second: CrossSheetPortEndpoint {
-                        sheet_id: destination_sheet,
-                        anchor: CrossSheetPortAnchor::ComponentTerminal {
-                            component_id: component,
-                            terminal_name,
-                        },
-                    },
-                    direction: CrossSheetPortDirection::Output,
-                    signal_type: CrossSheetSignalType::Analog,
-                    discipline: CrossSheetDiscipline::Electrical,
-                }],
-            },
-        })
-        .expect("move with explicit boundary contract");
+        .assign_objects(catalog.revision(), destination_sheet, [second])
+        .expect("the second wire joins Output");
 
     let projected = workspace
         .materialize_design_management_schematic(&key, &schematic)
@@ -1150,16 +1099,6 @@ fn design_management_projection_namespaces_sheets_and_materializes_explicit_port
     assert_ne!(first_position, second_position);
     assert_eq!(first_position, Point::origin());
     assert_eq!(second_position, Point::new(1_000_000, 0));
-
-    let mut port_positions = projected
-        .document()
-        .net_labels
-        .iter()
-        .filter(|label| label.name == "BIAS")
-        .map(|label| label.pos)
-        .collect::<Vec<_>>();
-    port_positions.sort_by_key(|point| point.x);
-    assert_eq!(port_positions, [first_position, second_position]);
 }
 
 #[test]
