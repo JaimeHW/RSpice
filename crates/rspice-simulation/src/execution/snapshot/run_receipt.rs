@@ -119,6 +119,12 @@ pub const fn result_source_domain(intent: SimulationRunIntent) -> AnalysisResult
 }
 
 impl PreparedRunSnapshot {
+    /// The effective specifications in the same order as the prepared receipt.
+    /// Preparation can bind circuit values absent from an authored analysis card.
+    pub fn prepared_specs(&self) -> impl ExactSizeIterator<Item = &AnalysisSpec> {
+        self.tasks.iter().map(|task| &task.task.spec)
+    }
+
     /// The exact receipt dispatch will seal for this snapshot.
     ///
     /// Preflight runs this before reporting a plan runnable. Every check the

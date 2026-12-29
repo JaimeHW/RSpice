@@ -74,6 +74,14 @@ fn tasks() -> Value {
 fn native_samples_and_units_survive_a_task_export_without_sources() {
     let root = test_dir("study-export");
     let original = generate(&root, 2, tasks(), "");
+    assert_eq!(
+        original["preparation"]["tasks"][3]["noise_temperature_kelvin"],
+        300.15
+    );
+    assert_eq!(
+        original["study"]["tasks"][3]["analysis"]["Noise"]["temperature"],
+        27.0
+    );
     let index = inspect(&root, &[]);
     assert_eq!(index["remeasurable"], false);
     let sections = index["sections"].as_array().unwrap();
@@ -221,6 +229,10 @@ fn damaged_unselected_tasks_and_ambiguous_requests_never_replace_prior_results()
         ("/schema_version", json!(2)),
         ("/study/schema_version", json!(4)),
         ("/study/tasks/0/analysis/Ac/start_freq", json!(0.01)),
+        (
+            "/preparation/tasks/3/noise_temperature_kelvin",
+            json!(301.15),
+        ),
         ("/task_outcomes/1/id", json!("fake")),
         ("/task_outcomes/1/status", json!("skipped")),
         (

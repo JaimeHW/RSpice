@@ -7,7 +7,7 @@ use rspice_formats::project_results::ProjectSimulationResults;
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_simulation::execution_identity::{analysis_config_digest, canonical_analysis_kind};
-use rspice_simulation::study_document::{StudyDocument, StudyDocumentError};
+use rspice_simulation::study_document::{AnalysisSpec, StudyDocument, StudyDocumentError};
 use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, SimulationPlanId};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -51,6 +51,7 @@ struct Prepared {
     dependency_ids: Vec<AnalysisInstanceId>,
     analysis_tag: u8,
     configuration_digest: ContentDigest,
+    noise_temperature_kelvin: Option<f64>,
     analysis: serde_json::Value,
 }
 
@@ -142,13 +143,21 @@ pub(in crate::commands) fn read(
     let mut netlists = doc.executed_netlists;
     for (i, sealed) in receipt.tasks().iter().enumerate() {
         let id = sealed.instance_id();
-        let Some((request, task)) = named.remove(&id) else {
+        let Some((mut request, task)) = named.remove(&id) else {
             return Err(fail("unknown or repeated task identity"));
         };
-        let q = &request.analysis;
+        let q = &mut request.analysis;
         let prepared = &report.tasks[i];
         let outcome = &doc.task_outcomes[i];
         let result = &run.analyses[i];
+        // Noise runs at the circuit temperature, even when the authored spec
+        // named another value. Rebuild the sealed input without opening the deck.
+        if let Some(kelvin) = prepared.noise_temperature_kelvin {
+            let AnalysisSpec::Noise { temperature, .. } = &mut q.spec else {
+                return Err(fail("noise temperature on a non-noise task"));
+            };
+            *temperature = kelvin;
+        }
         if outcome.id != task.id
             || outcome.instance_id != id
             || prepared.id != task.id

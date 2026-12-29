@@ -8,7 +8,9 @@ use rspice_simulation::execution::{
     HeadlessPreparationError, HeadlessSourceResolver, PreparedRunSnapshot,
     prepare_headless_run_with_circuit,
 };
-use rspice_simulation::study_document::{StudyAxis, StudyDocument, StudyDocumentError};
+use rspice_simulation::study_document::{
+    AnalysisSpec, StudyAxis, StudyDocument, StudyDocumentError,
+};
 use serde_json::{Value, json};
 
 use crate::cli::{CliError, Config, NetlistOptions, StudyArgs, StudyCommands, StudyInspectArgs};
@@ -209,9 +211,10 @@ impl PreparedStudy {
         let tasks = receipt
             .tasks()
             .iter()
-            .map(|task| {
+            .zip(point.snapshot.prepared_specs())
+            .map(|(task, resolved)| {
                 let authored = &self.document.tasks[self.names[&task.instance_id().to_string()]];
-                json!({
+                let mut entry = json!({
                     "id": authored.id,
                     "label": authored.label.as_ref().unwrap_or(&authored.id),
                     "instance_id": task.instance_id(),
@@ -221,7 +224,11 @@ impl PreparedStudy {
                     "analysis_tag": task.analysis_kind_tag(),
                     "configuration_digest": task.config_digest(),
                     "qualification": task.canonical_kind().availability().label(),
-                })
+                });
+                if let AnalysisSpec::Noise { temperature, .. } = resolved {
+                    entry["noise_temperature_kelvin"] = json!(temperature);
+                }
+                entry
             })
             .collect::<Vec<_>>();
         let metadata = point.snapshot.metadata();

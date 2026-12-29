@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use rspice_core::abort_signal::AbortSignal;
-use rspice_simulation_contract::analysis_spec::AnalysisSpec;
+pub use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 use rspice_simulation_contract::numeric_override::AnalysisNumericOverride;
 use rspice_simulation_contract::output_policy::{RunRetention, SimulationSavePolicy};
 use rspice_simulation_contract::saved_output::SavedOutput;
