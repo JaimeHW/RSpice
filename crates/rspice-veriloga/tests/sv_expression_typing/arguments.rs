@@ -218,6 +218,30 @@ fn sv_initializers_see_earlier_and_own_names_but_not_later_locals() {
 }
 
 #[test]
+fn static_const_locals_shadow_only_direct_references_in_initializers() {
+    let src = r#"module m;
+        parameter integer W=4;
+        function automatic integer plus(input integer x); return x+W; endfunction
+        function static integer f();
+            const static logic signed [6:3] W=-3;
+            const static int sum=plus(W)+W[6:5];
+            return sum;
+        endfunction
+        logic [7:0] result, first, second;
+        initial begin
+            const static logic signed [6:3] W=-3;
+            const static int sum=plus(W)+W[6:5];
+            const static int a[2]='{plus(W),sum};
+            result=f(); first=a[0]; second=a[1];
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["result", "first", "second"]),
+        ["00000100", "00000001", "00000100"]
+    );
+}
+
+#[test]
 fn static_initializers_bind_local_storage_once_before_the_first_call() {
     let src = r#"module m;
         parameter integer W=4;
