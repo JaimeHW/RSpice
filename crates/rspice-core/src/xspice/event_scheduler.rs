@@ -1316,10 +1316,72 @@ struct TargetTable {
     ids: HashMap<EventTarget, TargetId>,
 }
 
+/// A clock can repeatedly fire before thousands of unrelated timers.
+/// Keep one earlier event inline so those edges cost constant time.
+/// When present, `first` precedes the entire heap under the same
+/// (instant, region, sequence) ordering, including at equal instants.
+#[derive(Debug, Default)]
+struct FutureEvents {
+    first: Option<Reverse<Queued>>,
+    heap: BinaryHeap<Reverse<Queued>>,
+}
+
+impl Clone for FutureEvents {
+    fn clone(&self) -> Self {
+        Self {
+            first: self.first.clone(),
+            heap: self.heap.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.first.clone_from(&source.first);
+        self.heap.clone_from(&source.heap);
+    }
+}
+
+impl FutureEvents {
+    fn push(&mut self, mut event: Reverse<Queued>) {
+        // Reverse makes the earlier event compare greater.
+        if let Some(first) = &mut self.first {
+            if event > *first {
+                mem::swap(first, &mut event);
+            }
+        } else if self.heap.peek().is_none_or(|next| event > *next) {
+            self.first = Some(event);
+            return;
+        }
+        self.heap.push(event);
+    }
+
+    fn peek(&self) -> Option<&Reverse<Queued>> {
+        self.first.as_ref().or_else(|| self.heap.peek())
+    }
+
+    fn pop(&mut self) -> Option<Reverse<Queued>> {
+        self.first.take().or_else(|| self.heap.pop())
+    }
+
+    fn len(&self) -> usize {
+        self.heap.len() + usize::from(self.first.is_some())
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Reverse<Queued>> {
+        self.first.iter().chain(self.heap.iter())
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Reverse<Queued>) -> bool) {
+        if self.first.as_ref().is_some_and(|first| !keep(first)) {
+            self.first = None;
+        }
+        self.heap.retain(keep);
+    }
+}
+
 #[derive(Debug, Default)]
 struct EventQueues {
-    /// Events at ticks after the current one, as a min-heap on the total
-    /// order.
+    /// Events at ticks after the current one, in a min-heap with space
+    /// for one earlier event outside it.
     ///
     /// A heap rather than an ordered map because nothing reads this tier in
     /// order except one event at a time from its front: the drain wants the
@@ -1330,9 +1392,9 @@ struct EventQueues {
     /// backing vector keeps the capacity a tick's traffic gave it.
     ///
     /// Its top is always live: a cancellation that lands on the top prunes it
-    /// (see [`Self::cancelled`]), so [`Self::future_min_tick`] and
-    /// [`Self::open_next_due_tick`] can read it without a scan.
-    future: BinaryHeap<Reverse<Queued>>,
+    /// (see [`Self::cancelled`]), so [`Self::future_min_instant`] and
+    /// [`Self::open_next_due_instant`] can read it without a scan.
+    future: FutureEvents,
     /// The current tick's slot, one FIFO per region.
     ///
     /// In sequence order by construction rather than by comparison: an event
@@ -2761,6 +2823,56 @@ impl SchedulerContext<'_> {
         let target = self.queues.intern(target);
         self.queues
             .insert(Some(self.current), at, region, target, value)
+    }
+}
+
+#[test]
+fn an_earlier_timer_preserves_cancellation_and_equal_time_order_through_rollback() {
+    use SchedulerRegion::{Active, Inactive, Monitor};
+    let at = |time| Instant::from_seconds(time).unwrap();
+    let target = |driver_index| EventTarget {
+        node_id: 0,
+        port_name: "q".into(),
+        driver_index,
+        instance: "bank".into(),
+    };
+    let mut queue = EventScheduler::new(SchedulerLimits::default());
+    let mut copy = queue.clone();
+    for (driver, (time, region)) in [
+        (10.0, Active),
+        (2.0, Monitor),
+        (2.0, Inactive),
+        (2.0, Active),
+        (2.0, Active),
+        (1.0, Monitor),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        queue
+            .schedule_at(at(time), region, target(driver), EventValue::Real(0.0))
+            .unwrap();
+    }
+    // Replace the earliest timer while other events are still pending.
+    assert_eq!(
+        queue.schedule_superseding_at(at(1.0), Active, target(5), EventValue::Real(1.0)),
+        1
+    );
+    copy.clone_from(&queue);
+    let image = queue.checkpoint(Default::default()).unwrap();
+    let mut restored = EventScheduler::new(SchedulerLimits::default());
+    restored
+        .restore_checkpoint(&image, Default::default())
+        .unwrap();
+    for q in [&mut queue, &mut copy, &mut restored] {
+        assert_eq!(q.pending(), 6);
+        assert_eq!(q.next_instant(), Some(at(1.0)));
+        let mut seen = Vec::new();
+        q.run_due_events(at(2.0), |e, _| seen.push(e.sequence))
+            .unwrap();
+        assert_eq!(seen, [6, 3, 4, 2, 1]);
+        assert_eq!(q.pending(), 1);
+        assert_eq!(q.next_instant(), Some(at(10.0)));
     }
 }
 
