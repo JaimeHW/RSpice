@@ -128,7 +128,12 @@ pub enum AcSweepProfile {
 impl AcSweepProfile {
     /// Only a named source profile changes a deck's regular sweeps.
     pub fn for_netlist(netlist: &crate::Netlist) -> Self {
-        match netlist.options.source_simulator {
+        Self::for_source(netlist.options.source_simulator)
+    }
+
+    /// Use the same selection before a plan has been written as a deck.
+    pub const fn for_source(source: Option<SourceSimulator>) -> Self {
+        match source {
             Some(SourceSimulator::Ltspice) => Self::Ltspice,
             Some(SourceSimulator::Qspice) => Self::Qspice,
             _ => Self::Standard,

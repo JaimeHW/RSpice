@@ -444,6 +444,7 @@ where
             .retention
             .cap(cfg!(target_arch = "wasm32"))
             .map(|cap| cap.max(1)),
+        inputs.analysis.sim_setup.options.ac_sweep_profile(),
     )?;
     let tasks = attach_saved_output_contracts(tasks, &effective_saved_outputs)?;
     if tasks.is_empty() {

@@ -24,7 +24,8 @@ pub use bindings::SourceCandidate;
 pub use materialization::apply_saved_output_policy;
 pub use preflight::{
     SavedOutputPreflightReport, SavedOutputSemanticStatus, SavedOutputStorageEstimate,
-    analysis_point_count, preflight_saved_output, retained_engine_source_upper_bound_bytes,
+    analysis_point_count, analysis_point_count_with_profile, preflight_saved_output,
+    preflight_saved_output_with_profile, retained_engine_source_upper_bound_bytes,
 };
 
 /// One output contract resolved for exactly one prepared analysis task.

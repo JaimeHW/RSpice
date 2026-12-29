@@ -75,13 +75,20 @@ pub fn validate_plan_saved_output_budget<'a>(
     workload: &crate::capture_ledger::CaptureWorkload,
     output_selection_mode: OutputSelectionMode,
     storage_limit: Option<u64>,
+    profile: rspice_core::analysis::ac::AcSweepProfile,
 ) -> Result<(), PreparationError> {
     let Some(storage_limit) = storage_limit else {
         return Ok(());
     };
     let reports = outputs
         .iter()
-        .map(|output| crate::output_contract::preflight_saved_output(output, tasks.clone()))
+        .map(|output| {
+            crate::output_contract::preflight_saved_output_with_profile(
+                output,
+                tasks.clone(),
+                profile,
+            )
+        })
         .collect::<Vec<_>>();
     let ledger = CaptureLedger::resolve(
         outputs,

@@ -384,6 +384,19 @@ impl SimulationOptions {
         }
     }
 
+    fn resolved_source(&self) -> SourceSimulator {
+        match self.compatibility {
+            SimulationCompatibility::Ltspice => SourceSimulator::Ltspice,
+            SimulationCompatibility::Qspice => SourceSimulator::Qspice,
+            _ => self.source_simulator,
+        }
+    }
+
+    /// The AC and noise sweep rules selected by the options written on the deck.
+    pub fn ac_sweep_profile(&self) -> rspice_core::analysis::ac::AcSweepProfile {
+        rspice_core::analysis::ac::AcSweepProfile::for_source(self.resolved_source().core_source())
+    }
+
     /// Export as SPICE .options string without rounding authored values.
     /// Exact default comparisons also preserve changes smaller than a
     /// display tolerance; these bytes are solver input.
@@ -402,11 +415,7 @@ impl SimulationOptions {
         }
         // A deliberate LTspice/QSPICE choice also selects that source's
         // timing rules. Preserve an imported sampling request independently.
-        let source = match self.compatibility {
-            SimulationCompatibility::Ltspice => SourceSimulator::Ltspice,
-            SimulationCompatibility::Qspice => SourceSimulator::Qspice,
-            _ => self.source_simulator,
-        };
+        let source = self.resolved_source();
         if source == SourceSimulator::Ltspice {
             lines.push("+ RSPICE_EXP_REPEAT=LTSPICE".to_owned());
             lines.push("+ RSPICE_SOURCE=LTSPICE".to_owned());

@@ -1,6 +1,7 @@
 //! Saved-output semantics and bounded storage estimates.
 
 use super::*;
+use rspice_core::analysis::ac::AcSweepProfile;
 use rspice_simulation_contract::config::{FrequencySweep, NoiseSweepType};
 
 /// Static validation result for a candidate output contract. `RuntimeBound`
@@ -136,6 +137,15 @@ pub fn preflight_saved_output<'a>(
     output: &SavedOutput,
     analyses: impl IntoIterator<Item = (AnalysisInstanceId, &'a AnalysisSpec)>,
 ) -> SavedOutputPreflightReport {
+    preflight_saved_output_with_profile(output, analyses, AcSweepProfile::Standard)
+}
+
+/// Price the saved rows on the sweep that will run for this plan.
+pub fn preflight_saved_output_with_profile<'a>(
+    output: &SavedOutput,
+    analyses: impl IntoIterator<Item = (AnalysisInstanceId, &'a AnalysisSpec)>,
+    profile: AcSweepProfile,
+) -> SavedOutputPreflightReport {
     let analyses = analyses.into_iter().collect::<Vec<_>>();
     let contracts = match compile_saved_output_contracts(output, analyses.iter().copied()) {
         Ok(contracts) => contracts,
@@ -147,7 +157,7 @@ pub fn preflight_saved_output<'a>(
         return SavedOutputPreflightReport::invalid(reason.clone());
     }
     let (storage_estimate, bytes_by_analysis, streamed_analysis_ids) =
-        storage_estimate(&contracts, &analyses);
+        storage_estimate(&contracts, profile, &analyses);
     let retained_engine_source_analysis_ids = if !output.save {
         contracts
             .iter()
@@ -233,6 +243,7 @@ fn semantic_status(
 /// nothing here, so the estimate is what is known before the solve.
 fn storage_estimate(
     contracts: &[PreparedSavedOutput],
+    profile: AcSweepProfile,
     analyses: &[(AnalysisInstanceId, &AnalysisSpec)],
 ) -> (
     SavedOutputStorageEstimate,
@@ -269,7 +280,7 @@ fn storage_estimate(
                 Vec::new(),
             );
         };
-        let sample_count = match deterministic_sample_count(contract, spec) {
+        let sample_count = match deterministic_sample_count(contract, spec, profile) {
             Ok(sample_count) => sample_count,
             Err(_) if contract.kind == SavedOutputKind::RawVoltageOrCurrent => {
                 streamed.push(contract.analysis_id);
@@ -331,11 +342,12 @@ fn indeterminate(reason: impl Into<String>) -> SavedOutputStorageEstimate {
 fn deterministic_sample_count(
     contract: &PreparedSavedOutput,
     spec: &AnalysisSpec,
+    profile: AcSweepProfile,
 ) -> Result<u64, String> {
     if contract.kind == SavedOutputKind::DeviceOperatingPointQuantity {
         return Ok(1);
     }
-    fixed_point_count(spec)
+    fixed_point_count(spec, profile)
         .and_then(|count| u64::try_from(count).ok())
         .ok_or_else(|| {
             format!(
@@ -354,6 +366,16 @@ fn deterministic_sample_count(
 /// say.
 #[must_use]
 pub fn analysis_point_count(spec: &AnalysisSpec, interval: Option<f64>) -> Option<u64> {
+    analysis_point_count_with_profile(spec, interval, AcSweepProfile::Standard)
+}
+
+/// Count the points kept under the plan's actual AC and noise profile.
+#[must_use]
+pub fn analysis_point_count_with_profile(
+    spec: &AnalysisSpec,
+    interval: Option<f64>,
+    profile: AcSweepProfile,
+) -> Option<u64> {
     if let AnalysisSpec::Transient {
         stop_time,
         step_time,
@@ -376,11 +398,11 @@ pub fn analysis_point_count(spec: &AnalysisSpec, interval: Option<f64>) -> Optio
         let span = stop_time - start_time.max(0.0);
         return (step > 0.0 && span > 0.0).then(|| (span / step).ceil() as u64 + 1);
     }
-    fixed_point_count(spec).and_then(|count| u64::try_from(count).ok())
+    fixed_point_count(spec, profile).and_then(|count| u64::try_from(count).ok())
 }
 
 /// The points `spec`'s own request fixes before it solves.
-fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
+fn fixed_point_count(spec: &AnalysisSpec, profile: AcSweepProfile) -> Option<usize> {
     match spec {
         AnalysisSpec::DcOp { .. } => Some(1_usize),
         AnalysisSpec::DcSweep {
@@ -409,8 +431,8 @@ fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
             stop_freq,
             points_per_unit,
             sweep,
-        }
-        | AnalysisSpec::Disto {
+        } => frequency_point_count(profile, *start_freq, *stop_freq, *points_per_unit, *sweep),
+        AnalysisSpec::Disto {
             start_freq,
             stop_freq,
             points_per_unit,
@@ -444,7 +466,13 @@ fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
             points_per_unit,
             sweep,
             ..
-        } => frequency_point_count(*start_freq, *stop_freq, *points_per_unit, *sweep),
+        } => frequency_point_count(
+            AcSweepProfile::Standard,
+            *start_freq,
+            *stop_freq,
+            *points_per_unit,
+            *sweep,
+        ),
         AnalysisSpec::Qpac { .. }
         | AnalysisSpec::Qpxf { .. }
         | AnalysisSpec::Qpnoise { .. }
@@ -470,7 +498,7 @@ fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
                     return None;
                 }
             };
-            frequency_point_count(*start_freq, *stop_freq, *points_per_decade, sweep)
+            frequency_point_count(profile, *start_freq, *stop_freq, *points_per_decade, sweep)
         }),
         // One-sided, DC through Nyquist: the transform length decides it, so
         // a recorded FFT's point count is bounded by its own request.
@@ -507,6 +535,7 @@ fn quasi_periodic_sample_count(spec: &AnalysisSpec) -> Option<usize> {
 }
 
 fn frequency_point_count(
+    profile: AcSweepProfile,
     start: f64,
     stop: f64,
     points_per_unit: usize,
@@ -517,15 +546,16 @@ fn frequency_point_count(
         FrequencySweep::Decade => rspice_core::netlist::FreqVariation::Dec,
         FrequencySweep::Octave => rspice_core::netlist::FreqVariation::Oct,
     };
-    rspice_core::analysis::ac::try_ac_sweep_point_count_bounded_with_abort(
-        variation,
-        points_per_unit,
-        start,
-        stop,
-        rspice_core::ResourceLimits::default().max_result_values,
-        &rspice_core::NoAbort,
-    )
-    .ok()
+    profile
+        .point_count(
+            variation,
+            points_per_unit,
+            start,
+            stop,
+            rspice_core::ResourceLimits::default().max_result_values,
+            &rspice_core::NoAbort,
+        )
+        .ok()
 }
 
 fn stores_complex_components(kind: SavedOutputKind, run_type: AnalysisRunType) -> bool {
@@ -567,6 +597,54 @@ mod tests {
             start_time: 0.0,
             max_timestep: Some(0.1),
             uic: false,
+        }
+    }
+
+    #[test]
+    fn priced_ac_points_match_the_deck_selected_by_the_plan() {
+        use rspice_simulation_contract::options::{
+            SimulationCompatibility, SimulationOptions, SourceSimulator,
+        };
+        let spec = AnalysisSpec::Ac {
+            start_freq: 1.0,
+            stop_freq: 19.2,
+            points_per_unit: 3,
+            sweep: FrequencySweep::Decade,
+        };
+        for (compatibility, source_simulator, samples) in [
+            (SimulationCompatibility::Ltspice, SourceSimulator::Qspice, 5),
+            (SimulationCompatibility::Qspice, SourceSimulator::Ltspice, 4),
+            (
+                SimulationCompatibility::Inherit,
+                SourceSimulator::Ltspice,
+                5,
+            ),
+        ] {
+            let options = SimulationOptions {
+                compatibility,
+                source_simulator,
+                ..SimulationOptions::default()
+            };
+            let profile = options.ac_sweep_profile();
+            let deck = rspice_core::Netlist::parse(&format!(
+                "count\n{}\nR1 out 0 1k\n.end",
+                options.to_spice_options(27.0)
+            ))
+            .unwrap();
+            assert_eq!(profile, AcSweepProfile::for_netlist(&deck));
+            assert_eq!(
+                analysis_point_count_with_profile(&spec, None, profile),
+                Some(samples)
+            );
+            let report = preflight_saved_output_with_profile(
+                &output(),
+                [(AnalysisInstanceId::new(), &spec)],
+                profile,
+            );
+            assert_eq!(
+                report.storage_estimate(),
+                &SavedOutputStorageEstimate::ExactBytes(samples * 4 * 8)
+            );
         }
     }
 

@@ -134,7 +134,13 @@ pub(crate) fn proven_results_bytes(
     };
     let reports = outputs
         .iter()
-        .map(|output| crate::output_contract::preflight_saved_output(output, analyses()))
+        .map(|output| {
+            crate::output_contract::preflight_saved_output_with_profile(
+                output,
+                analyses(),
+                setup.options.ac_sweep_profile(),
+            )
+        })
         .collect::<Vec<_>>();
     let workload = plan_capture_workload(
         &setup.run_set,
