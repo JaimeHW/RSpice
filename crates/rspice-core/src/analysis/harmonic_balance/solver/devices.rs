@@ -1239,7 +1239,7 @@ impl NonlinearDeviceInstance {
         igd += gmin * vgd;
         ggd += gmin;
         if acting > 0.0 {
-            if vgs >= vgd {
+            if polarity * (v_d - v_s) >= 0.0 {
                 igs += acting * vgs;
                 ggs += acting;
             } else {
@@ -2552,6 +2552,25 @@ mod tests {
             assert_eq!(eval(0.0, -3.0, -2.0), (p * 1e-3, 2e-3, 0.0));
             assert_eq!(eval(-2.0, -4.0, 0.0), (0.0, 0.0, 0.0));
             assert_eq!(eval(0.0, -1.0, 0.0), (0.0, 0.0, 2e-3));
+        }
+    }
+
+    #[test]
+    fn jfet_gate_shunt_tracks_the_acting_source_when_gate_voltages_round_equal() {
+        for (device, p) in [
+            (
+                NonlinearDeviceInstance::njfet(0, 1, 2, -2., 1e-3, 0., 0.),
+                1.,
+            ),
+            (
+                NonlinearDeviceInstance::pjfet(0, 1, 2, -2., 1e-3, 0., 0.),
+                -1.,
+            ),
+        ] {
+            let device = device.with_jfet_acting_source_gmin(1e-9);
+            let gate = |vds| device.jfet_stamped_gate_junctions(&[p * vds, -p, 0.], p, true);
+            assert_eq!(gate(1e-18), (-1e-9, 1e-9, 0., 0.));
+            assert_eq!(gate(-1e-18), (0., 0., -1e-9, 1e-9));
         }
     }
 
