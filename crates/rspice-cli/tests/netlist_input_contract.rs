@@ -620,7 +620,31 @@ D1 out 0 dm
             topology: n
                 .elements
                 .iter()
-                .map(|e| (e.name.clone(), e.nodes.clone(), format!("{:?}", e.kind)))
+                .map(|e| {
+                    use rspice_core::circuit::VoltageSources;
+                    use rspice_core::netlist::{ElementKind, PulseTimingRule, SourceSpec};
+                    // A source carries its own input profile into subcircuits.
+                    // Check that policy separately and compare the actual timing.
+                    let kind = match &e.kind {
+                        ElementKind::VoltageSource(spec @ SourceSpec::Pulse {
+                            v1, v2, pulse_count, width_defaults_to_zero, timing_rule, ..
+                        }) => {
+                            let rule = if profile == "qspice" {
+                                PulseTimingRule::Qspice
+                            } else {
+                                PulseTimingRule::Dialect
+                            };
+                            assert_eq!(*timing_rule, rule, "{profile}");
+                            let timing = VoltageSources::resolve_source_pulse_timing_with_defaults(
+                                spec, 1e-9, 1e-6, n.parse_dialect(),
+                            ).unwrap();
+                            assert_eq!(timing, (1e-9, 2e-9, 2e-9, 50e-9, 100e-9));
+                            format!("PULSE {v1:?} {v2:?} {timing:?} {pulse_count:?} {width_defaults_to_zero}")
+                        }
+                        kind => format!("{kind:?}"),
+                    };
+                    (e.name.clone(), e.nodes.clone(), kind)
+                })
                 .collect(),
             models: n
                 .models
