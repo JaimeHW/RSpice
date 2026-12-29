@@ -762,6 +762,7 @@ impl Engine {
             lte_estimator.record(solution, history_step);
         }
         let checkpoint = TransientCheckpoint::capture_with_junction_history(
+            netlist,
             netlist_fingerprint(netlist),
             authenticated_netlist_identity.to_string(),
             &self.config,
@@ -878,7 +879,7 @@ impl Engine {
             &analysis.operating_point,
             abort,
         )?;
-        let resolved_simulation_identity = simulation_checkpoint_identity(&engine.config);
+        let resolved_simulation_identity = simulation_checkpoint_identity(netlist, &engine.config);
         Ok((
             analysis,
             HbEnvelopeContinuationState {
@@ -989,7 +990,9 @@ impl Engine {
                     .to_string(),
             ));
         }
-        if simulation_checkpoint_identity(&engine.config) != state.resolved_simulation_identity {
+        if simulation_checkpoint_identity(netlist, &engine.config)
+            != state.resolved_simulation_identity
+        {
             return Err(SimulationError::Circuit(
                 "HB Envelope continuation artifact belongs to a different resolved simulation configuration"
                     .to_string(),

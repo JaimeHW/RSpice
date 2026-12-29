@@ -6658,6 +6658,15 @@ impl Engine {
 }
 
 impl Engine {
+    /// A source includes its generated modules and design dependencies. A
+    /// library map can supply masters even without a source card in the deck.
+    pub(in crate::engine) fn has_hdl_units(
+        netlist: &Netlist,
+        config: &crate::SimulationConfig,
+    ) -> bool {
+        !netlist.veriloga_includes.is_empty() || config.hdl.library_map.is_some()
+    }
+
     #[cfg(feature = "veriloga")]
     fn hdl_library_map_path(&self, netlist: &Netlist) -> Option<PathBuf> {
         // `.options hdl_libmap` is relative to the deck, as its other
@@ -8011,7 +8020,7 @@ impl Engine {
         // A standalone connectrules selection still needs validation, and a
         // library map must be read even if the deck names no files.
         #[cfg(feature = "veriloga")]
-        if netlist.veriloga_includes.is_empty() && self.config.hdl.library_map.is_none() {
+        if !Self::has_hdl_units(netlist, &self.config) {
             design_connect_rules.finish_registration()?;
             design_connect_rules.configuration()?;
         } else {

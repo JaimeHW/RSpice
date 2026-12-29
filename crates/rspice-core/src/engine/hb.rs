@@ -3284,7 +3284,7 @@ mod tests {
         let identities = |config: &SimulationConfig| {
             (
                 hb_resolved_simulation_identity(config),
-                simulation_checkpoint_identity(config),
+                simulation_checkpoint_identity(&netlist, config),
             )
         };
         for dialect in [

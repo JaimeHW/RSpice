@@ -241,13 +241,13 @@ fn pss_config_identity(config: &PssConfig) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-fn pss_resolved_simulation_identity(config: &super::SimulationConfig) -> String {
+fn pss_resolved_simulation_identity(netlist: &Netlist, config: &super::SimulationConfig) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"rspice-pss-resolved-simulation-config-v1\0");
     pss_identity_field(
         &mut hasher,
         "transient_config_identity",
-        simulation_checkpoint_identity(config).as_bytes(),
+        simulation_checkpoint_identity(netlist, config).as_bytes(),
     );
     for (name, value) in [
         ("tolerance", config.tolerance),
@@ -1236,7 +1236,10 @@ impl PssOperatingPointIdentity {
         let semantic_netlist_identity = netlist_checkpoint_identity(netlist);
         Ok(PssOperatingPointProducerInputs {
             semantic_netlist_identity,
-            resolved_simulation_identity: pss_resolved_simulation_identity(simulation_config),
+            resolved_simulation_identity: pss_resolved_simulation_identity(
+                netlist,
+                simulation_config,
+            ),
             pss_config_identity: pss_config_identity(pss_config),
             resource_limits: simulation_config.resource_limits,
         })
@@ -2476,6 +2479,7 @@ impl Engine {
                 .map_err(SimulationError::Circuit)?;
         }
         let checkpoint = TransientCheckpoint::capture_with_junction_history(
+            netlist,
             authenticated_fingerprint,
             authenticated_netlist_identity,
             &self.config,

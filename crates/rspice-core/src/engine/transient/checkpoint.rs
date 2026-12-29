@@ -1141,7 +1141,10 @@ pub(crate) fn restart_checkpoint_identity(netlist: &Netlist) -> Option<String> {
     ))
 }
 
-pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> String {
+pub(crate) fn simulation_checkpoint_identity(
+    netlist: &Netlist,
+    config: &SimulationConfig,
+) -> String {
     let mut hasher = blake3::Hasher::new();
     // The domain tag changes whenever the engine changes the trajectory an
     // unchanged configuration resumes, so an image from before is refused.
@@ -1164,6 +1167,12 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     // a checkpoint. Keep the input order (first match wins) and effective
     // file root, but leave output sinks and run bookkeeping replaceable.
     let hdl = &config.hdl;
+    // Front ends supply a default directory even for purely analog decks.
+    // Only a design with HDL units can consult it for relative file I/O.
+    let mut root = hdl.run_directory.as_ref();
+    if root.is_none() && Engine::has_hdl_units(netlist, config) {
+        root = hdl.deck_directory.as_ref();
+    }
     hash_field(
         &mut hasher,
         "hdl_inputs",
@@ -1174,7 +1183,7 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
             hdl.foreign_event_tick,
             hdl.path_delays,
             hdl.timing_checks,
-            hdl.run_directory.as_ref().or(hdl.deck_directory.as_ref()),
+            root,
             hdl.unrestricted_io,
             &hdl.library_map,
         ),
@@ -5922,15 +5931,15 @@ impl TransientCheckpoint {
     /// current accepted `solution`.
     #[cfg(test)]
     pub(crate) fn capture(
-        fingerprint: u64,
-        netlist_identity: String,
+        netlist: &Netlist,
         config: &SimulationConfig,
         state: CheckpointState<'_>,
         lte_estimator: Option<&LteEstimator>,
     ) -> Result<Self, String> {
         Self::capture_with_junction_history(
-            fingerprint,
-            netlist_identity,
+            netlist,
+            netlist_fingerprint(netlist),
+            netlist_checkpoint_identity(netlist),
             config,
             state,
             lte_estimator,
@@ -5942,6 +5951,7 @@ impl TransientCheckpoint {
     /// time origin. The caller normalizes history for the order-one restart;
     /// capture still validates its device identities and every numeric lane.
     pub(in crate::engine) fn capture_with_junction_history(
+        netlist: &Netlist,
         fingerprint: u64,
         netlist_identity: String,
         config: &SimulationConfig,
@@ -6020,7 +6030,7 @@ impl TransientCheckpoint {
                 fingerprint,
                 netlist_identity,
                 restart_identity: None,
-                simulation_identity: simulation_checkpoint_identity(config),
+                simulation_identity: simulation_checkpoint_identity(netlist, config),
             },
             CheckpointState {
                 time,
@@ -6855,7 +6865,7 @@ impl TransientCheckpoint {
     ) -> Result<(), String> {
         self.validate_numeric_state()?;
         self.validate_for(netlist)?;
-        self.validate_resolved_config(config)
+        self.validate_resolved_config(netlist, config)
     }
 
     pub(crate) fn validate_for_restart_with_config(
@@ -6865,12 +6875,16 @@ impl TransientCheckpoint {
     ) -> Result<(), String> {
         self.validate_numeric_state()?;
         self.validate_for_restart(netlist)?;
-        self.validate_resolved_config(config)
+        self.validate_resolved_config(netlist, config)
     }
 
-    fn validate_resolved_config(&self, config: &SimulationConfig) -> Result<(), String> {
+    fn validate_resolved_config(
+        &self,
+        netlist: &Netlist,
+        config: &SimulationConfig,
+    ) -> Result<(), String> {
         let captured_identity = &self.simulation_identity;
-        let target_identity = simulation_checkpoint_identity(config);
+        let target_identity = simulation_checkpoint_identity(netlist, config);
         if *captured_identity != target_identity {
             return Err(format!(
                 "checkpoint was captured with a different resolved simulation configuration (identity {captured_identity}, this run is {target_identity}); refusing to resume mismatched state"
@@ -11858,8 +11872,7 @@ mod tests {
         solution[2] = 0.72;
         circuit.update_nonlinear(&solution);
         let mut checkpoint = TransientCheckpoint::capture(
-            netlist_fingerprint(&netlist),
-            netlist_checkpoint_identity(&netlist),
+            &netlist,
             engine.config(),
             CheckpointState {
                 time: 0.0,
@@ -12041,8 +12054,7 @@ mod tests {
             .build_circuit(&empty_netlist)
             .expect("empty capture target builds");
         let empty_checkpoint = TransientCheckpoint::capture(
-            netlist_fingerprint(&empty_netlist),
-            netlist_checkpoint_identity(&empty_netlist),
+            &empty_netlist,
             engine.config(),
             CheckpointState {
                 time: 0.0,
@@ -12080,8 +12092,7 @@ mod tests {
             .build_circuit(&diode_netlist)
             .expect("diode policy circuit builds");
         let diode_checkpoint = TransientCheckpoint::capture(
-            netlist_fingerprint(&diode_netlist),
-            netlist_checkpoint_identity(&diode_netlist),
+            &diode_netlist,
             engine.config(),
             CheckpointState {
                 time: 0.0,
@@ -12585,28 +12596,30 @@ mod tests {
 
     #[test]
     fn rshunt_participates_in_resolved_simulation_checkpoint_identity() {
+        let netlist = Netlist::default();
         let base = SimulationConfig::default();
         let with_rshunt = SimulationConfig {
             rshunt: Some(1.0e9),
             ..base.clone()
         };
         assert_ne!(
-            simulation_checkpoint_identity(&base),
-            simulation_checkpoint_identity(&with_rshunt),
+            simulation_checkpoint_identity(&netlist, &base),
+            simulation_checkpoint_identity(&netlist, &with_rshunt),
             "changing the physical global shunt must invalidate transient and HB continuation state"
         );
     }
 
     #[test]
     fn voltage_limiting_policy_participates_in_checkpoint_identity() {
+        let netlist = Netlist::default();
         let enabled = SimulationConfig::default();
         let disabled = SimulationConfig {
             device_voltage_limiting: false,
             ..enabled.clone()
         };
         assert_ne!(
-            simulation_checkpoint_identity(&enabled),
-            simulation_checkpoint_identity(&disabled),
+            simulation_checkpoint_identity(&netlist, &enabled),
+            simulation_checkpoint_identity(&netlist, &disabled),
             "limiter-owned and raw Newton state must never share a checkpoint identity"
         );
     }
@@ -12645,7 +12658,7 @@ mod tests {
                 fingerprint: netlist_fingerprint(&netlist),
                 netlist_identity: netlist_checkpoint_identity(&netlist),
                 restart_identity: restart_checkpoint_identity(&netlist),
-                simulation_identity: simulation_checkpoint_identity(engine.config()),
+                simulation_identity: simulation_checkpoint_identity(&netlist, engine.config()),
             },
             CheckpointState {
                 time: 0.0,
@@ -13553,6 +13566,35 @@ mod tests {
     }
 
     #[test]
+    fn analog_checkpoints_are_portable_across_default_hdl_directories() {
+        let deck =
+            Netlist::parse("portable\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.end\n").unwrap();
+        let capture = |config| {
+            let (_, end) = Engine::new(config)
+                .run_tran_checkpointed_with_abort(&deck, 1e-6, 1e-7, &NoAbort)
+                .unwrap();
+            end.into_checkpoint().unwrap()
+        };
+        let saved = capture(SimulationConfig::default());
+        let mut config = SimulationConfig::default();
+        config.hdl.deck_directory = Some("reader".into());
+        let encoding = TransientCheckpointEncoding::Unpacked;
+        assert!(
+            saved.to_bytes(encoding).unwrap()
+                == capture(config.clone()).to_bytes(encoding).unwrap()
+        );
+        Engine::new(config.clone())
+            .run_tran_resume_with_abort(&deck, &saved, 2e-6, 1e-7, &NoAbort)
+            .unwrap();
+
+        // A library map can supply HDL masters without an explicit include.
+        config.hdl.library_map = Some("design.map".into());
+        let identity = simulation_checkpoint_identity(&deck, &config);
+        config.hdl.deck_directory = Some("other".into());
+        assert_ne!(identity, simulation_checkpoint_identity(&deck, &config));
+    }
+
+    #[test]
     fn flattened_source_overrides_cannot_reuse_another_bias() {
         let deck = Netlist::parse(
             "copy\nX1 out stage\n.subckt stage x\nV1 x 0 1\n.ends\nR1 out 0 1k\n.end",
@@ -13873,7 +13915,7 @@ mod tests {
         let mut checkpoint = sample();
         checkpoint.netlist_fingerprint = netlist_fingerprint(&netlist);
         checkpoint.netlist_identity = netlist_checkpoint_identity(&netlist);
-        checkpoint.simulation_identity = simulation_checkpoint_identity(&base);
+        checkpoint.simulation_identity = simulation_checkpoint_identity(&netlist, &base);
         checkpoint
             .validate_for_with_config(&netlist, &base)
             .expect("matching resolved config validates");
@@ -13931,7 +13973,7 @@ mod tests {
         let mut checkpoint = sample();
         checkpoint.netlist_fingerprint = netlist_fingerprint(&netlist);
         checkpoint.netlist_identity = netlist_checkpoint_identity(&netlist);
-        checkpoint.simulation_identity = simulation_checkpoint_identity(&base);
+        checkpoint.simulation_identity = simulation_checkpoint_identity(&netlist, &base);
         checkpoint
             .validate_for_with_config(&netlist, &base)
             .unwrap();
@@ -13955,22 +13997,23 @@ mod tests {
             crate::numerics::integration::TransientErrorControl::NonlinearIterations;
 
         assert_ne!(
-            simulation_checkpoint_identity(&base),
-            simulation_checkpoint_identity(&iteration_control),
+            simulation_checkpoint_identity(&netlist, &base),
+            simulation_checkpoint_identity(&netlist, &iteration_control),
             "ERROPTION must participate in checkpoint configuration identity"
         );
         let mut fixed_order = iteration_control.clone();
         fixed_order.transient_timeint_max_order = 1;
         assert_ne!(
-            simulation_checkpoint_identity(&iteration_control),
-            simulation_checkpoint_identity(&fixed_order),
+            simulation_checkpoint_identity(&netlist, &iteration_control),
+            simulation_checkpoint_identity(&netlist, &fixed_order),
             "MINORD/MAXORD must participate in checkpoint identity"
         );
 
         let mut checkpoint = sample();
         checkpoint.netlist_fingerprint = netlist_fingerprint(&netlist);
         checkpoint.netlist_identity = netlist_checkpoint_identity(&netlist);
-        checkpoint.simulation_identity = simulation_checkpoint_identity(&iteration_control);
+        checkpoint.simulation_identity =
+            simulation_checkpoint_identity(&netlist, &iteration_control);
         checkpoint
             .validate_for_with_config(&netlist, &iteration_control)
             .expect("resume reanchors the active span from checkpoint time");

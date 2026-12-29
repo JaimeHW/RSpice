@@ -5502,7 +5502,10 @@ impl Engine {
                 fingerprint: netlist_fingerprint(checkpoint_netlist),
                 netlist_identity: netlist_checkpoint_identity(checkpoint_netlist),
                 restart_identity: restart_checkpoint_identity(checkpoint_netlist),
-                simulation_identity: simulation_checkpoint_identity(&self.config),
+                simulation_identity: simulation_checkpoint_identity(
+                    checkpoint_netlist,
+                    &self.config,
+                ),
             }
         } else {
             CheckpointIdentity::unstated()

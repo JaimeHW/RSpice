@@ -355,13 +355,14 @@ endmodule"#,
 
     // Re-reading a changed plusarg after the delay would drive x high,
     // a state that neither uninterrupted run can reach.
-    let changes: [fn(&mut HdlRunConfig); 7] = [
+    let changes: [fn(&mut HdlRunConfig); 8] = [
         |hdl| hdl.plusargs.push("+drive".into()),
         |hdl| hdl.seed ^= 1,
         |hdl| hdl.delay_select = HdlDelaySelect::Max,
         |hdl| hdl.path_delays = !hdl.path_delays,
         |hdl| hdl.timing_checks = !hdl.timing_checks,
         |hdl| hdl.run_directory = Some("other".into()),
+        |hdl| hdl.deck_directory = Some("other".into()),
         |hdl| hdl.unrestricted_io = !hdl.unrestricted_io,
     ];
     for change in changes {

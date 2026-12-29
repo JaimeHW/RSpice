@@ -15,6 +15,29 @@ fn parse_identity(source: &str) -> [u8; 32] {
 }
 
 #[test]
+fn analog_population_ignores_frontend_hdl_bookkeeping() {
+    use rspice_core::config::{HdlOutputCollector, HdlRunFiles};
+    let deck = Netlist::parse(SOURCE).unwrap();
+    let study = MonteCarloStudyConfig::new(2, 37, vec!["V(out)".into()]);
+    let configured = |config| {
+        Engine::new(config)
+            .new_monte_carlo_checkpoint(&deck, &study, [42; 32], &NoAbort)
+            .unwrap()
+            .population_identity()
+    };
+    let expected = identity(&deck);
+    let mut config = rspice_core::SimulationConfig::default();
+    config.hdl.deck_directory = Some("reader".into());
+    config.hdl.output = Some(std::sync::Arc::new(HdlOutputCollector::new()));
+    let files = HdlRunFiles::default();
+    files.next_analysis();
+    config.hdl.run_files = Some(files);
+    assert_eq!(configured(config.clone()), expected);
+    config.temperature += 1.;
+    assert_ne!(configured(config), expected);
+}
+
+#[test]
 fn monte_carlo_checkpoint_identity_allows_literal_reports_and_continuations() {
     let expected = parse_identity(SOURCE);
     for card in [

@@ -360,8 +360,17 @@ impl Engine {
         field(format!("{:?}", netlist.ast_overlay()).as_bytes());
         let mut config = self.config.clone();
         config.resource_limits = ResourceLimits::default();
+        // The sink and the run's evolving record of writes describe delivery.
+        // Keep the same effective HDL input roots as the transient checkpoint.
+        config.hdl.output = None;
+        config.hdl.run_files = None;
+        if !Self::has_hdl_units(netlist, &config) {
+            config.hdl.deck_directory = None;
+        }
         field(format!("{config:?}").as_bytes());
-        field(crate::engine::transient::simulation_checkpoint_identity(&config).as_bytes());
+        field(
+            crate::engine::transient::simulation_checkpoint_identity(netlist, &config).as_bytes(),
+        );
         field(&study.seed.to_le_bytes());
         field(format!("{:?}", study.variation_source).as_bytes());
         if study.variation_source == MonteCarloVariationSource::ParameterTolerance
