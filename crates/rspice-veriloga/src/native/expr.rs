@@ -50,20 +50,25 @@ fn postfix_bytecode(
     if !instructions.iter().any(|op| {
         matches!(
             op,
-            Instruction::JumpIfFalse(_) | Instruction::Jump(_) | Instruction::StoreLocal(_)
+            Instruction::JumpIfFalse(_)
+                | Instruction::Jump(_)
+                | Instruction::StoreLocal(_)
+                | Instruction::LoadLocal(_)
         )
     }) {
         return Ok(std::borrow::Cow::Borrowed(instructions));
     }
     let mut output = Vec::with_capacity(instructions.len());
-    let mut locals: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    // For each definition retain its first operand and the end of its
+    // containing arm. A saved subtree is checked for purity only once.
+    let mut locals: Vec<(usize, usize)> = Vec::new();
     crate::codegen::visit_postfix(instructions, |pc, instruction, until| {
         match instruction {
-            // A shared pure subtree has a single store and an immediate
-            // reload. Legacy postfix consumers need its original expression
-            // at every use. Canonical CFG consumers never expand these values.
+            // A single-assignment local stores a pure value, then immediately
+            // reloads it. SaveTop keeps that first use on the postfix stack.
             Some(&Instruction::StoreLocal(slot)) => {
                 if slot != locals.len()
+                    || pc + 1 >= until
                     || !matches!(instructions.get(pc + 1), Some(Instruction::LoadLocal(i)) if *i == slot)
                 {
                     return Err("unstructured assignment local");
@@ -73,7 +78,12 @@ fn postfix_bytecode(
                 while needed != 0 {
                     start = start.checked_sub(1).ok_or("incomplete saved assignment")?;
                     let arity = match &output[start] {
-                        Instruction::PushVariable(_)
+                        Instruction::StoreLocal(previous) => {
+                            start = locals[*previous].0;
+                            0
+                        }
+                        Instruction::LoadLocal(_)
+                        | Instruction::PushVariable(_)
                         | Instruction::PushVoltage(..)
                         | Instruction::PushTemperature
                         | Instruction::PushTime
@@ -90,24 +100,17 @@ fn postfix_bytecode(
                         .checked_add(arity)
                         .ok_or("invalid saved assignment arity")?;
                 }
-                locals.push((start..output.len(), until));
+                locals.push((start, until));
+                output.push(Instruction::StoreLocal(slot));
             }
             Some(&Instruction::LoadLocal(slot)) => {
                 if pc > 0 && matches!(instructions[pc-1], Instruction::StoreLocal(i) if i == slot) {
                     return Ok(());
                 }
-                let (range, _) = locals
-                    .get(slot)
-                    .filter(|(_, until)| pc < *until)
-                    .ok_or("assignment local is unavailable on this path")?;
-                // A malformed stream must not make one reload expand earlier
-                // reloads without bound. Only this legacy route inlines locals.
-                if output.len().saturating_add(range.len())
-                    > instructions.len().saturating_mul(1024).min(8_388_608)
-                {
-                    return Err("saved assignment exceeds the postfix expansion limit");
+                if locals.get(slot).is_none_or(|&(_, until)| pc >= until) {
+                    return Err("assignment local is unavailable on this path");
                 }
-                output.extend_from_within(range.clone());
+                output.push(Instruction::LoadLocal(slot));
             }
             op => output.push(op.cloned().unwrap_or(Instruction::IfElse)),
         }
@@ -1635,7 +1638,6 @@ impl NativeProgram {
         limits: NativeLoweringLimits<'_>,
     ) -> JitResult<Self> {
         let model = model.into();
-        let mut ops = Vec::with_capacity(program.instructions.len());
         let mut current_pair_dependencies = Vec::new();
         let mut prior_current_dependencies = Vec::new();
         let mut depth = 0usize;
@@ -1643,6 +1645,8 @@ impl NativeProgram {
 
         let instructions = postfix_bytecode(&program.instructions)
             .map_err(|reason| stack_error(model.clone(), entry_kind, reason.into()))?;
+        let mut ops = Vec::with_capacity(instructions.len());
+        let mut saves = 0;
         for instruction in instructions.iter() {
             validate_entry_instruction(model.clone(), entry_kind, instruction)?;
             match instruction {
@@ -1673,6 +1677,18 @@ impl NativeProgram {
                         lower: *lower,
                         len: *len as usize,
                     });
+                }
+                Instruction::StoreLocal(slot) => {
+                    debug_assert_eq!(*slot, saves);
+                    require_stack(model.clone(), entry_kind, "StoreLocal", depth, 1)?;
+                    saves += 1;
+                    ops.push(NativeOp::SaveTop);
+                }
+                Instruction::LoadLocal(slot) => {
+                    // The lift checked the local dominates this use. Relative
+                    // distances survive concatenation with other programs.
+                    ops.push(NativeOp::Recall(saves - *slot));
+                    push_stack(&mut depth, &mut max_stack_depth);
                 }
                 Instruction::PushConst(value) => {
                     ops.push(NativeOp::Const(*value));
@@ -2577,8 +2593,6 @@ impl NativeProgram {
                 // the native backends compile that model from canonical IR.
                 Instruction::RowIntegratedDdt
                 | Instruction::RowIntegratedDdtDerivative
-                | Instruction::StoreLocal(_)
-                | Instruction::LoadLocal(_)
                 | Instruction::JumpBack(_) => {
                     return Err(JitError::unsupported_program_op(
                         model.clone(),
@@ -9726,6 +9740,8 @@ fn is_parameter_default_instruction(instruction: &Instruction) -> bool {
     matches!(
         instruction,
         Instruction::PushConst(_)
+            | Instruction::StoreLocal(_)
+            | Instruction::LoadLocal(_)
             | Instruction::PushParam(_)
             | Instruction::PushParamGiven(_)
             | Instruction::PushPortConnected(_)
@@ -9796,6 +9812,8 @@ fn is_static_condition_instruction(instruction: &Instruction) -> bool {
     matches!(
         instruction,
         Instruction::PushConst(_)
+            | Instruction::StoreLocal(_)
+            | Instruction::LoadLocal(_)
             | Instruction::PushParam(_)
             | Instruction::PushParamGiven(_)
             | Instruction::PushPortConnected(_)
@@ -11065,6 +11083,46 @@ mod tests {
         ] {
             assert!(postfix_bytecode(&invalid).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn shared_assignment_values_stay_linear_through_the_postfix_lift() {
+        use Instruction::{Add, LoadLocal, PushVariable, StoreLocal};
+
+        let mut instructions = vec![PushVariable(0)];
+        for slot in 0..48 {
+            instructions.extend([StoreLocal(slot), LoadLocal(slot), LoadLocal(slot), Add]);
+        }
+        let program = NativeProgram::from_bytecode(
+            "shared",
+            EntryKind::Assignment,
+            &BytecodeProgram { instructions },
+            limits(1, 0),
+        )
+        .unwrap();
+        assert_eq!(program.ops().len(), 1 + 3 * 48);
+        let ssa = crate::jit::ssa::Program::lower_executable(&program).unwrap();
+        assert_eq!(ssa.instructions().len(), 49);
+        for sum in &ssa.instructions()[1..] {
+            assert_eq!(sum.operands()[0], sum.operands()[1]);
+        }
+    }
+
+    #[test]
+    fn a_saved_value_cannot_escape_its_conditional_arm() {
+        use Instruction::{Jump, JumpIfFalse, LoadLocal, PushConst, StoreLocal};
+        let invalid = [
+            PushConst(1.0),
+            JumpIfFalse(4),
+            PushConst(2.0),
+            StoreLocal(0),
+            LoadLocal(0),
+            Jump(1),
+            LoadLocal(0),
+        ];
+        assert!(postfix_bytecode(&invalid).is_err());
+        assert!(postfix_bytecode(&[LoadLocal(0)]).is_err());
+        assert!(postfix_bytecode(&[StoreLocal(0), LoadLocal(0)]).is_err());
     }
 
     fn limits(terminal_count: usize, internal_node_count: usize) -> NativeLoweringLimits<'static> {

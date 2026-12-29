@@ -237,7 +237,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 28;
 /// Version 92 rebuilds filter coefficient vectors and their indexed reads.
 /// Version 93 separates derivative readbacks, comparisons and tangent products.
 /// Version 94 preserves fixed integration guards across control flow.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 94;
+/// Version 95 keeps shared bytecode values in the noise replay and gain entries.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 95;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
@@ -2261,6 +2262,13 @@ endmodule
             postfix: bool,
             options: CompilerOptions,
         ) -> Self {
+            let report = VerilogACompiler::new(options)
+                .compile_runtime(source, Some(module_name))
+                .expect("compile fused-kernel model");
+            Self::for_report(&report, postfix)
+        }
+
+        fn for_report(report: &crate::RuntimeCompileReport, postfix: bool) -> Self {
             use std::mem::size_of;
 
             use wasmi::{Engine, Linker, Memory, MemoryType, Module, Store};
@@ -2282,9 +2290,6 @@ endmodule
                 WASM_JIT_MEMORY_IMPORT,
             };
 
-            let report = VerilogACompiler::new(options)
-                .compile_runtime(source, Some(module_name))
-                .expect("compile fused-kernel model");
             let artifact = if postfix {
                 let plan = crate::jit::plan_builder::build_model_plan_with_canonical_ir(
                     &report.model,
@@ -2908,6 +2913,61 @@ endmodule
                 };
                 assert_eq!(output(0), 1.0, "active at {voltage} V");
                 assert_eq!(output(1), 3.0 * voltage.abs() + 1.0, "power at {voltage} V");
+            }
+        }
+    }
+
+    #[test]
+    fn wasm_noise_gain_reuses_distinct_saved_values() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        use crate::codegen::Instruction::{
+            Add, LoadLocal, Mul, PushConst, PushVoltage, StoreLocal, Sub,
+        };
+
+        let source = r#"module saved(p,n); inout p,n; electrical p,n;
+            analog I(p,n)<+V(p,n)+4294967296.0*(V(p,n)-0.25)*(V(p,n)+0.25)
+                *white_noise(3.0,"source"); endmodule"#;
+        let mut report = VerilogACompiler::default()
+            .compile_runtime(source, None)
+            .unwrap();
+        // Store the voltage and offset separately, then double the product 32 times.
+        let gain = &mut report.model.noise_sources[0].injections[0].gain_program;
+        gain.instructions = vec![
+            PushVoltage(0, 1),
+            StoreLocal(0),
+            LoadLocal(0),
+            PushConst(0.25),
+            StoreLocal(1),
+            LoadLocal(1),
+            Sub,
+            LoadLocal(0),
+            LoadLocal(1),
+            Add,
+            Mul,
+        ];
+        for slot in 2..34 {
+            gain.instructions
+                .extend([StoreLocal(slot), LoadLocal(slot), LoadLocal(slot), Add]);
+        }
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_report(&report, postfix);
+            let export = harness
+                .executable
+                .export(WasmJitExecutableEntry::NoiseGain {
+                    source: 0,
+                    injection: 0,
+                })
+                .unwrap()
+                .to_owned();
+            for bias in [-0.5, 0.0, 0.25, 0.75] {
+                harness.reset();
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, bias);
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.0);
+                assert_eq!(harness.call(&export), 0);
+                assert_eq!(
+                    harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                    4294967296.0 * (bias - 0.25) * (bias + 0.25)
+                );
             }
         }
     }

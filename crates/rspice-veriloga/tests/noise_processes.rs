@@ -250,6 +250,36 @@ endmodule
     }
 }
 
+#[test]
+fn shared_noise_gain_bytecode_is_evaluated_without_expanding_a_tree() {
+    use rspice_veriloga::codegen::Instruction::{Add, LoadLocal, PushVoltage, StoreLocal};
+    use rspice_veriloga::device::VerilogADevice;
+
+    let source = r#"module shared(p,n); inout p,n; electrical p,n;
+        analog I(p,n)<+V(p,n)+4294967296.0*V(p,n)*white_noise(1.0,"scaled");
+        endmodule"#;
+    let mut report = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    // Express the same factor of 2^32 with one doubling per saved value.
+    let gain = &mut report.model.noise_sources[0].injections[0].gain_program;
+    gain.instructions = vec![PushVoltage(0, 1)];
+    for slot in 0..32 {
+        gain.instructions
+            .extend([StoreLocal(slot), LoadLocal(slot), LoadLocal(slot), Add]);
+    }
+    let mut device =
+        VerilogADevice::try_new_with_canonical_ir("X", report.model, &report.canonical_ir, &[1, 0])
+            .unwrap();
+    device.try_set_analysis_type(3).unwrap();
+    for bias in [-0.5, 0.0, 0.25] {
+        let noise = device
+            .try_noise_processes_at_frequency(&[bias], 1e3)
+            .unwrap();
+        assert_eq!(noise[0].injections[0].gain.re, -4294967296.0 * bias);
+    }
+}
+
 /// A noise gain the native backend cannot compile refuses the module's noise
 /// analysis and nothing else: the image is built, the module evaluates, and a
 /// noise analysis names the module it cannot use. The compiler never emits
