@@ -176,9 +176,9 @@ pub(crate) fn run<T: Send>(
 pub(crate) struct Nesting {
     /// Levels of the syntax tree at the deepest point.
     pub(crate) levels: usize,
-    /// Stack the compile needs there beyond [`BASE_STACK_BYTES`].
+    /// Maximum stack beyond [`BASE_STACK_BYTES`] at any point in the source.
     pub(crate) stack: usize,
-    /// The byte offset of that point.
+    /// The byte offset of the maximum nesting depth.
     pub(crate) deepest: u32,
 }
 
@@ -196,8 +196,8 @@ struct Frame {
     ended: bool,
 }
 
-/// The deepest nesting the syntax tree of `source` can have and the stack it
-/// needs there: an upper bound read from its text without parsing it.
+/// Independent upper bounds on syntax depth and compile stack use, read
+/// from the source without parsing it.
 ///
 /// It counts, at each point, the open blocks (`begin`, `case`, `function` and
 /// their kind), the statements opened and not yet ended (`if`, `for`, an event
@@ -278,8 +278,12 @@ pub(crate) fn nesting_bound(source: &str) -> Nesting {
             b"(" | b"[" | b"{" => brackets += 1,
             b")" | b"]" | b"}" => brackets = brackets.saturating_sub(1),
             b";" => {
-                open_statements -= std::mem::take(&mut frame.open);
-                frame.ended = true;
+                // The separators in a for header end expressions, but the
+                // loop and any enclosing statements still await their body.
+                if brackets == 0 {
+                    open_statements -= std::mem::take(&mut frame.open);
+                    frame.ended = true;
+                }
                 operators = 0;
             }
             b"+" | b"-" | b"*" | b"/" | b"%" | b"<" | b">" | b"=" | b"!" | b"~" | b"&" | b"|"
@@ -314,12 +318,14 @@ pub(crate) fn nesting_bound(source: &str) -> Nesting {
         let stack = structures
             .saturating_mul(STACK_PER_STRUCTURE)
             .saturating_add(operators.saturating_mul(STACK_PER_OPERATOR));
-        if stack > deepest.stack {
-            deepest = Nesting {
-                levels: structures + operators,
-                stack,
-                deepest: u32::try_from(start).unwrap_or(u32::MAX),
-            };
+        // Parentheses cost more stack per level than operators. A short
+        // parenthesized expression can set the native stack reservation
+        // while a longer sum sets the browser's nesting limit.
+        deepest.stack = deepest.stack.max(stack);
+        let levels = structures + operators;
+        if levels > deepest.levels {
+            deepest.levels = levels;
+            deepest.deepest = u32::try_from(start).unwrap_or(u32::MAX);
         }
     }
     deepest
@@ -495,6 +501,27 @@ mod tests {
         ));
         // The thread that asked carries on and can compile again.
         assert_eq!(run("", || Ok(1)).unwrap(), 1);
+    }
+
+    #[test]
+    fn stack_reservation_and_browser_depth_can_peak_in_different_expressions() {
+        let parens = format!("x={}v{};", "(".repeat(200), ")".repeat(200));
+        let sum = format!("y={}v;", "v+".repeat(1040));
+        for source in [format!("{parens}{sum}"), format!("{sum}{parens}")] {
+            let bound = nesting_bound(&source);
+            assert_eq!(bound.levels, 1042);
+            assert_eq!(bound.deepest as usize, source.rfind('+').unwrap());
+            assert_eq!(bound.stack, nesting_bound(&parens).stack);
+        }
+    }
+
+    #[test]
+    fn for_header_separators_keep_enclosing_statements_open() {
+        let header = "for(i=0;i<1;i=i+1)";
+        let single = nesting_bound(&format!("{header}begin x=((a)); end"));
+        let nested = nesting_bound(&format!("if (a) {header}{header}begin x=((a)); end"));
+        assert_eq!(nested.levels, single.levels + 2);
+        assert_eq!(nested.stack, single.stack + 2 * super::STACK_PER_STRUCTURE);
     }
 
     #[test]
