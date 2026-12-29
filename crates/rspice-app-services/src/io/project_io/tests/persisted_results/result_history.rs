@@ -943,7 +943,11 @@ fn project_load_rejects_unsupported_descriptor_schema() {
             .cause()
             .is_some_and(|cause| cause.contains("unsupported project descriptor schema version"))
     );
-    assert!(error.to_string().contains("a newer RSpice saved it"));
+    assert!(
+        error
+            .to_string()
+            .contains("another version of RSpice saved it")
+    );
 }
 
 #[test]

@@ -1217,7 +1217,8 @@ pub enum FileDamage {
     /// The file is not text a project is written in.
     Unreadable,
     /// The file reads, but part of what it holds is not a project this
-    /// RSpice knows: a newer RSpice wrote it, or it was changed by hand.
+    /// RSpice knows: a newer or an older RSpice wrote it, or it was changed
+    /// by hand. What is unknown does not say which.
     Content,
 }
 
@@ -1232,8 +1233,9 @@ impl FileDamage {
             }
             Self::Unreadable => "The project file is damaged: it does not read as a project.",
             Self::Content => {
-                "The project file holds something this RSpice cannot read: a newer RSpice saved \
-                 it, or it is damaged. If a newer RSpice saved it, update RSpice to open it."
+                "The project file holds something this RSpice cannot read: another version of \
+                 RSpice saved it, or it is damaged. If another version saved it, open it in \
+                 that version."
             }
         }
     }
