@@ -63,8 +63,8 @@ use super::{AdcBridge, DacBridge};
 use crate::Value;
 use crate::xspice::logic_map;
 use crate::xspice::threshold_crossing::{
-    crossing_below_resolution, endpoint_root_window, first_landing_after, root_landing,
-    threshold_crossing_time,
+    chord_event_time, crossing_below_resolution, endpoint_root_window, first_landing_after,
+    root_landing,
 };
 use crate::xspice::verilog::store::BitDrive;
 use crate::xspice::{
@@ -812,7 +812,7 @@ fn chord_crossing(
             let window = endpoint_root_window(ctx.time, start, ctx.coincidence);
             let (from, to, exit) = edges[1 - which];
             if (to - exit) * motion.signum() > 0.0
-                && threshold_crossing_time(ctx.time, start, span, from, to, exit) <= deadline
+                && chord_event_time(ctx.time, start, from, to, exit) <= deadline
             {
                 continue;
             }
@@ -842,7 +842,7 @@ impl ChordCrossing {
         let time = if before == edge {
             start
         } else {
-            threshold_crossing_time(ctx.time, start, ctx.time - start, before, after, edge)
+            chord_event_time(ctx.time, start, before, after, edge)
         };
         let window = endpoint_root_window(ctx.time, start, ctx.coincidence);
         let landing = (before == edge || ctx.time - time > window)

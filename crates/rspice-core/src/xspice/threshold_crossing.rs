@@ -91,6 +91,46 @@ pub(crate) fn threshold_crossing_time(
     crossing.clamp(time_prev.min(time), time_prev.max(time))
 }
 
+/// The first representable instant on or after a connect-rule crossing.
+/// A nearest-rounded root can put a digital event *before* its input edge.
+/// Compute the chord on the actual endpoint clocks, retaining cancellation
+/// in both the root and the sign of its rounding error.
+#[cfg(feature = "veriloga")]
+pub(crate) fn chord_event_time(
+    time: Value,
+    start: Value,
+    before: Value,
+    after: Value,
+    edge: Value,
+) -> Value {
+    use rspice_veriloga_runtime::arithmetic::sum_products_ratio;
+
+    let interpolate = || threshold_crossing_time(time, start, time - start, before, after, edge);
+    if !((before < edge && edge < after) || (after < edge && edge < before)) {
+        return interpolate();
+    }
+    // t = (start * (after - edge) + time * (edge - before)) / (after - before)
+    let weighted = [
+        (start, after),
+        (-start, edge),
+        (time, edge),
+        (-time, before),
+    ];
+    let span = [(after, 1.0), (before, -1.0)];
+    let Ok(t) = sum_products_ratio(weighted.into_iter(), span.into_iter()) else {
+        return interpolate();
+    };
+    // t - exact. Exact cancellation gives +0, underflow retains its sign.
+    let residual = [(t, after), (-t, before)]
+        .into_iter()
+        .chain(weighted.map(|(clock, voltage)| (-clock, voltage)));
+    if sum_products_ratio(residual, span.into_iter()).is_ok_and(f64::is_sign_negative) {
+        t.next_up()
+    } else {
+        t
+    }
+}
+
 /// How near the end of `[start, time]` a crossing has to fall to *be* that
 /// endpoint rather than a root inside the interval.
 ///
@@ -172,6 +212,32 @@ pub(crate) fn crossing_below_resolution(accepted: f64, voltage: f64, threshold: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "veriloga")]
+    #[test]
+    fn connect_events_round_towards_the_crossed_side() {
+        // Accepted endpoints of a 3.3 V / 100 ns ramp bracketing 70%.
+        // The nearest clock is one ulp before the first crossed clock.
+        let edge = 0.7 * 3.3;
+        for sign in [-1.0, 1.0] {
+            assert_eq!(
+                chord_event_time(
+                    7.00000000000005e-8,
+                    6.992799999999975e-8,
+                    sign * 2.3076239999999917,
+                    sign * 2.3100000000000165,
+                    sign * edge,
+                ),
+                edge / (3.3 / 100e-9)
+            );
+            for (level, expected) in [(1.0, 0.1), (2.5, 0.25), (3.0, 0.3_f64.next_up())] {
+                assert_eq!(
+                    chord_event_time(1.0, 0.0, 0.0, sign * 10.0, sign * level),
+                    expected
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_crossing_is_dated_where_the_line_meets_the_threshold() {
