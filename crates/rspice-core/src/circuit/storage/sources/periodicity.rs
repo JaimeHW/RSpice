@@ -13,23 +13,28 @@ use crate::numerics::is_integral_cycle_count as integral_cycles;
 /// Changes before activation matter if a repeat can bring them back.
 fn constant_pwl_on_orbit(
     mut points: impl Iterator<Item = (Value, Value)>,
+    project: impl Fn(Value) -> Value,
     period: Value,
     activation: Value,
-    repeating: bool,
+    repeat_from: Option<Value>,
     increasing: bool,
 ) -> bool {
-    let Some((mut previous, mut level)) = points.next() else {
+    let Some((first, mut level)) = points.next() else {
         return true;
     };
     if activation > period {
         return true;
     }
+    let repeat_from = repeat_from.map(|start| start.max(first));
+    let mut previous = project(first);
     let mut initial = (previous, level);
-    for (clock, value) in points {
+    for (raw, value) in points {
         if increasing && previous > period {
             break;
         }
+        let clock = project(raw);
         if value != level {
+            let repeating = repeat_from.is_some_and(|start| !increasing || raw > start);
             let (start, end) = (previous.min(clock), previous.max(clock));
             // A ramp ending exactly at zero has settled. A jump on
             // that same clock still has two distinct limits.
@@ -62,11 +67,24 @@ fn periodic_linear_points(
     require_continuity: bool,
     zero_before_delay: bool,
 ) -> bool {
-    let Some(&(first_time, first_value)) = points.first() else {
+    let Some(&(first_time, _)) = points.first() else {
         return true;
     };
-    if points.iter().all(|&(_, value)| value == first_value) {
-        return !zero_before_delay || delay <= 0.0 || first_value == 0.0;
+    // A startup ramp that ended before the origin and only repeats its
+    // flat suffix supplies a constant for every possible orbit period.
+    if constant_pwl_on_orbit(
+        points.iter().copied(),
+        |time| delay + time,
+        Value::INFINITY,
+        if zero_before_delay {
+            delay.max(0.0)
+        } else {
+            0.0
+        },
+        repeat_from,
+        true,
+    ) {
+        return true;
     }
     let Some(start) = repeat_from else {
         return false;
@@ -451,7 +469,7 @@ impl VoltageSources {
         }
     }
 
-    /// A PWL drive repeats over its specified span or settles at its last
+    /// A PWL drive repeats over its varying tail or settles at its last
     /// level change. Before its delay it holds its first value or zero,
     /// depending on the dialect (`zero_before_delay`).
     fn steady_pwl_drive(
@@ -498,9 +516,10 @@ impl VoltageSources {
                 at
             }
         };
-        match repeat_from {
-            Some(start) if last > start.max(first_time) => {
-                let start = start.max(first_time);
+        // Replaying a hold adds no clock. Compare in authored time,
+        // before a large shift can round adjacent knots together.
+        match repeat_from.map(|start| start.max(first_time)) {
+            Some(start) if last > start && (reverse || start < last_change) => {
                 let period = (last - start) * file.map_or(1.0, |file| file.time_scale);
                 if period.is_finite() && period > 0.0 {
                     SteadyDrive::periodic([period], active_from(start))
@@ -764,21 +783,22 @@ impl VoltageSources {
                 delay,
                 repeat_from,
             } => constant_pwl_on_orbit(
-                points.iter().map(|&(time, level)| (time + delay, level)),
+                points.iter().copied(),
+                |time| time + delay,
                 period,
                 activation(*delay),
-                repeat_from.is_some(),
+                *repeat_from,
                 pwl.sorted || sorted_pwl_times(points),
             ),
             SourceSpec::PwlFile {
                 delay, repeat_from, ..
             } => pwl.file.is_some_and(|file| {
                 constant_pwl_on_orbit(
-                    file.raw_time_points()
-                        .map(|(time, level)| (file.project_time(time, *delay), level)),
+                    file.raw_time_points(),
+                    |time| file.project_time(time, *delay),
                     period,
                     activation(*delay),
-                    repeat_from.is_some(),
+                    *repeat_from,
                     file.time_scale > 0.0,
                 )
             }),
@@ -1016,6 +1036,11 @@ impl VoltageSources {
                 }
                 match Self::steady_drive(spec, context, pwl) {
                     SteadyDrive::Constant => true,
+                    SteadyDrive::Settles { at } => {
+                        at < 0.0
+                            || (at == 0.0
+                                && Self::constant_waveform_over_orbit(spec, 0.0, context, pwl))
+                    }
                     SteadyDrive::Periodic { periods, from } => {
                         from <= 0.0
                             && periods.iter().all(|&span| integral_cycles(period / span))
@@ -1220,6 +1245,40 @@ mod tests {
             let spike = format!("PWL(-1 0 {at} 0 {at} 1 {at} 0 2 0)");
             assert!(!quiet(&spike, 1.0, BestAvailable));
         }
+    }
+
+    #[test]
+    fn steady_pwl_drive_drops_only_a_repeated_hold() {
+        let points = [(0.0, 0.0), (5.0, 1.0), (100.0, 1.0)];
+        let file = crate::device::pwl_file::PwlWaveform::new(points.to_vec())
+            .unwrap()
+            .with_scaling(2.0, 1.0, 3.0, 0.0);
+        let drive = |start| {
+            VoltageSources::steady_pwl_drive(
+                file.raw_time_points(),
+                1.0,
+                Some(&file),
+                Some(start),
+                false,
+            )
+        };
+        assert_eq!(drive(4.0), SteadyDrive::periodic([192.0], 12.0));
+        assert_eq!(drive(5.0), SteadyDrive::Settles { at: 14.0 });
+        assert_eq!(drive(7.0), SteadyDrive::Settles { at: 14.0 });
+        let advanced = points.map(|(time, value)| (time - 5.0, value));
+        for repeat in [None, Some(0.0), Some(2.0)] {
+            assert!(periodic_linear_points(
+                &advanced, 1.0, 0.0, repeat, true, false
+            ));
+        }
+        assert!(!periodic_linear_points(
+            &points,
+            1.0,
+            0.0,
+            Some(5.0),
+            true,
+            false
+        ));
     }
 
     #[test]
