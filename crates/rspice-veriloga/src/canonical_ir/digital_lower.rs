@@ -5086,7 +5086,7 @@ impl ProcessLowerer<'_> {
                         select,
                         value,
                         region: DigitalSchedulingRegion::NonBlockingAssign,
-                        wait,
+                        wait: wait.map(Box::new),
                     }
                 } else {
                     CfgValueKind::DigitalArrayBlockingWrite {
@@ -5121,7 +5121,7 @@ impl ProcessLowerer<'_> {
                         signed,
                         value,
                         region: DigitalSchedulingRegion::NonBlockingAssign,
-                        wait,
+                        wait: wait.map(Box::new),
                     }
                 } else {
                     CfgValueKind::DigitalArrayBlockingWrite {
@@ -5157,7 +5157,7 @@ impl ProcessLowerer<'_> {
                         bounds,
                         value,
                         region: DigitalSchedulingRegion::NonBlockingAssign,
-                        wait,
+                        wait: wait.map(Box::new),
                     }
                 } else {
                     CfgValueKind::DigitalPackedBlockingWrite {
@@ -5178,7 +5178,7 @@ impl ProcessLowerer<'_> {
                         target: resolved,
                         value,
                         region: DigitalSchedulingRegion::NonBlockingAssign,
-                        wait,
+                        wait: wait.map(Box::new),
                     }
                 } else {
                     CfgValueKind::DigitalBlockingWrite {
@@ -5312,7 +5312,7 @@ impl ProcessLowerer<'_> {
                     select,
                     value,
                     region: DigitalSchedulingRegion::NonBlockingAssign,
-                    wait,
+                    wait: wait.map(Box::new),
                 }
             } else {
                 CfgValueKind::DigitalArrayBlockingWrite {
@@ -5386,7 +5386,7 @@ impl ProcessLowerer<'_> {
                 bounds,
                 value,
                 region: DigitalSchedulingRegion::NonBlockingAssign,
-                wait,
+                wait: wait.map(Box::new),
             }
         } else {
             CfgValueKind::DigitalPackedBlockingWrite {

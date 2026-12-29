@@ -1304,6 +1304,9 @@ pub enum CfgValueKind {
         bounds: (i64, i64),
         value: ValueId,
     },
+    /// Only assignments with an explicit timing control need a wait.
+    /// Keep that payload out of every CFG value, including analog values.
+    ///
     /// Capture a run-time packed selection and RHS before scheduling a
     /// deferred update.
     DigitalPackedNonblockingWrite {
@@ -1312,7 +1315,7 @@ pub enum CfgValueKind {
         bounds: (i64, i64),
         value: ValueId,
         region: DigitalSchedulingRegion,
-        wait: Option<DigitalWait>,
+        wait: Option<Box<DigitalWait>>,
     },
     /// Write one unpacked variable element at the index evaluated here.
     DigitalArrayBlockingWrite {
@@ -1334,7 +1337,7 @@ pub enum CfgValueKind {
         select: super::digital::DigitalArrayWriteSelect,
         value: ValueId,
         region: DigitalSchedulingRegion,
-        wait: Option<DigitalWait>,
+        wait: Option<Box<DigitalWait>>,
     },
     /// A blocking write (`=`), visible to the next instruction.
     DigitalBlockingWrite {
@@ -1356,7 +1359,7 @@ pub enum CfgValueKind {
         /// rather than assumed from the kind.
         region: DigitalSchedulingRegion,
         /// Optional timing control for the captured update; never a process suspension.
-        wait: Option<DigitalWait>,
+        wait: Option<Box<DigitalWait>>,
     },
     /// A continuous driver's contribution to a net (IEEE 1364-2005 section
     /// 6.1).
@@ -1996,7 +1999,7 @@ impl CfgValueKind {
             } => select
                 .operands()
                 .chain([*value])
-                .chain(wait.iter().flat_map(DigitalWait::operands))
+                .chain(wait.iter().flat_map(|w| w.operands()))
                 .collect(),
             Self::DigitalArrayBlockingWrite {
                 index,
@@ -2016,10 +2019,10 @@ impl CfgValueKind {
             } => [*index, *value]
                 .into_iter()
                 .chain(select.operands())
-                .chain(wait.iter().flat_map(DigitalWait::operands))
+                .chain(wait.iter().flat_map(|w| w.operands()))
                 .collect(),
             Self::DigitalNonblockingWrite { value, wait, .. } => std::iter::once(*value)
-                .chain(wait.iter().flat_map(DigitalWait::operands))
+                .chain(wait.iter().flat_map(|w| w.operands()))
                 .collect(),
             Self::DigitalBlockingWrite { value, .. } => vec![*value],
             Self::DigitalDriverWrite { value, enable, .. } => {
@@ -2759,7 +2762,7 @@ impl CfgFunction {
         let deferred = self.values.iter().filter_map(|value| match &value.kind {
             CfgValueKind::DigitalNonblockingWrite { wait, .. }
             | CfgValueKind::DigitalPackedNonblockingWrite { wait, .. }
-            | CfgValueKind::DigitalArrayNonblockingWrite { wait, .. } => wait.as_ref(),
+            | CfgValueKind::DigitalArrayNonblockingWrite { wait, .. } => wait.as_deref(),
             _ => None,
         });
         waits

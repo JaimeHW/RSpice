@@ -544,7 +544,7 @@ impl<'a> Writers<'a> {
                     | DigitalArrayNonblockingWrite {
                         wait: Some(wait), ..
                     } if specialized.is_some()
-                        && !(matches!(wait, DigitalWait::Delay(_)) && ff) =>
+                        && !(matches!(wait.as_ref(), DigitalWait::Delay(_)) && ff) =>
                     {
                         return Err(
                             writer.error("cannot use another timing control on an assignment")

@@ -246,7 +246,7 @@ fn shaped_fixture(
             signed: true,
             value: b,
             region: DigitalSchedulingRegion::NonBlockingAssign,
-            wait: Some(DigitalWait::Delay(delay)),
+            wait: Some(Box::new(DigitalWait::Delay(delay))),
         },
     );
     let next_index = builder.push_leaf(
