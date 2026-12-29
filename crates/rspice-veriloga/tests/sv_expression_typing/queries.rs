@@ -266,6 +266,53 @@ fn a_packed_type_cannot_determine_its_width_from_its_own_object() {
 }
 
 #[test]
+fn named_routine_types_are_bound_before_constant_generate_calls() {
+    let source = r#"module m;
+        typedef logic [2:0] word;
+        function automatic word f(); return 4; endfunction
+        function automatic int g(input word v); return v; endfunction
+        logic result;
+        if (f()==4 && g(4)==4 && g(12)==4) initial result=1;
+        else initial result=0;
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1"]);
+}
+
+#[test]
+fn generated_queries_use_imported_and_specialized_packed_types() {
+    let source = r#"package cfg;
+        typedef logic [7:4] tag_t;
+    endpackage
+    module leaf #(parameter int W=3)();
+        typedef struct packed {logic [W-1:0] data; bit valid;} packet;
+        packet item;
+        localparam packet ZERO='0;
+        cfg::tag_t tag;
+        function automatic cfg::tag_t f(); return tag; endfunction
+        logic [7:0] result;
+        if ($bits(item)==W+1 && $size(packet)==W+1 && $bits(ZERO)==W+1
+            && $left(tag)==7 && $left(f())==7)
+            initial result=$bits(item);
+        else initial result=0;
+    endmodule
+    module m; leaf #(.W(8)) u(); endmodule"#;
+    assert_eq!(execute(source, ["u.result"]), ["00001001"]);
+}
+
+#[test]
+fn a_function_inside_a_type_selected_branch_keeps_its_result_width() {
+    let source = r#"module m;
+        typedef logic [3:0] word;
+        logic [3:0] result;
+        if ($size(word)==4) begin : selected
+            function automatic word v(); return 12; endfunction
+            initial result=v();
+        end else initial result=0;
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1100"]);
+}
+
+#[test]
 fn nested_generate_queries_use_each_enclosing_declaration() {
     let source = r#"module m;
         logic [12:0] word;

@@ -1184,9 +1184,8 @@ impl<'a> Parser<'a> {
         // With no structural expansion, size single-axis patterns once the
         // module has its imported constants and named types. This also avoids
         // copying an entire module for a constant-width vector assignment.
-        let needs_template = !module.generates.is_empty()
+        let needs_template = pending_expansion(module)
             || !module.hierarchical_names.is_empty()
-            || generate::declares_instance_arrays(module)
             || (!module.packed_rows.is_empty()
                 && (!module.type_parameters.is_empty()
                     || module.packed_rows.values().any(|inner| !inner.is_empty())));
@@ -1208,7 +1207,11 @@ impl<'a> Parser<'a> {
         scope_rules::reject_block_name_collisions(module)?;
         // A type-dependent generate (for example $bits(T)) cannot be
         // evaluated before the lexical type declarations are bound.
-        if needs_template && module.type_parameters.is_empty() && !patterns_need_types(module) {
+        if needs_template
+            && module.type_parameters.is_empty()
+            && !patterns_need_types(module)
+            && !defer_named_types(module, values.is_some())
+        {
             generate::expand(module, &mut self.next_process_id)?;
         }
         module.generate_template = template;
@@ -6955,6 +6958,32 @@ pub(crate) fn substitute_string_parameters(
     values: std::collections::HashMap<SmolStr, SmolStr>,
 ) {
     generate::substitute_string_parameters(module, values);
+}
+
+/// These constructs disappear on successful expansion, so the binding
+/// pass can recognize a deferred default even after types were substituted.
+pub(crate) fn pending_expansion(module: &Module) -> bool {
+    !module.generates.is_empty() || generate::declares_instance_arrays(module)
+}
+
+fn defer_named_types(module: &Module, external: bool) -> bool {
+    if module.language != SourceLanguage::SystemVerilog || !pending_expansion(module) {
+        return false;
+    }
+    // Even an executed constant call can be truncated by an unbound
+    // result or formal. Ordinary built-in queries can still expand here.
+    module.digital_routines.iter().any(|routine| {
+        matches!(&routine.kind, DigitalRoutineKind::Function(result) if result.named.is_some())
+            || routine.arguments.iter().any(|arg| arg.ty.named.is_some())
+    }) || module.queries_bits
+        && (external
+            || !module.typedefs.is_empty()
+            || !module.nettypes.is_empty()
+            || !module.imports.is_empty()
+            || module
+                .identifier_uses
+                .iter()
+                .any(|(name, _)| name.contains("::")))
 }
 
 /// The initial expansion of a generic module runs after binding its types.

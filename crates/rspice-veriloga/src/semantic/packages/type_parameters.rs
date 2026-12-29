@@ -529,6 +529,15 @@ pub(crate) fn expand(module: &mut Module) -> crate::error::CompileResult<()> {
 
 /// Generated declarations acquire their hierarchical names during expansion.
 pub(crate) fn generated_objects(module: &mut Module) -> crate::error::CompileResult<()> {
+    for function in &mut module.digital_routines {
+        if function.generated_path.is_some() {
+            super::typedefs::bind_signature(
+                function,
+                module.sv_types.as_deref(),
+                &module.typedefs,
+            )?;
+        }
+    }
     if !module.digital_nets.iter().any(|net| net.nettype.is_some()) {
         return Ok(());
     }

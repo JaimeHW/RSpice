@@ -117,7 +117,9 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
         if let Some(template) = &mut module.generate_template {
             crate::parser::bind_routine_calls(&mut template.module, &source.named_arguments)?;
         }
-        let deferred = prototype_types.is_some() || crate::parser::patterns_need_types(module);
+        let deferred = prototype_types.is_some()
+            || crate::parser::patterns_need_types(module)
+            || crate::parser::pending_expansion(module);
         if let Some(types) = prototype_types {
             module.type_template = Some(std::sync::Arc::new(module.clone()));
             type_parameters::apply(module, types);
