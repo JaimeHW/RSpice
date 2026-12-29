@@ -283,6 +283,20 @@ mod tests {
         assert_eq!(ends[1].slash[1].x, 203.);
         bus.points.reverse();
         assert_eq!(marks(&bus), [ends[1], ends[0]]);
+        bus.points = vec![
+            Point::origin(),
+            Point::new(10, 0),
+            Point::new(10, -60),
+            Point::new(210, -60),
+            Point::new(210, 0),
+            Point::new(220, 0),
+        ];
+        let bent = marks(&bus);
+        assert_eq!(bent.len(), 2);
+        assert_eq!(bent[0].slash[0], LayoutPoint::new(27., -55.));
+        assert_eq!(bent[1].slash[1], LayoutPoint::new(193., -65.));
+        bus.points.reverse();
+        assert_eq!(marks(&bus), [bent[1], bent[0]]);
         bus.points = vec![Point::origin(), Point::new(0, 140)];
         assert_eq!(marks(&bus).len(), 2);
         bus.points = vec![Point::origin(), Point::new(80, 0)];
@@ -620,7 +634,30 @@ pub fn bus_width_marks(
             || bounds.min.y >= title.max.y + 4.;
         clear.then_some(BusWidthMark { slash, number })
     };
-    let mut runs = bus.points.windows(2);
+    // Sliding a pinned span leaves two short leads. Keep both counts
+    // on the parallel middle run, clear of the bends and pin stubs.
+    let points = match bus.points.as_slice() {
+        [a, b, c, d, e, f]
+            if (a.y == b.y
+                && b.x == c.x
+                && c.y == d.y
+                && d.x == e.x
+                && e.y == f.y
+                && a.x.abs_diff(b.x) < 36
+                && e.x.abs_diff(f.x) < 36)
+                || (a.x == b.x
+                    && b.y == c.y
+                    && c.x == d.x
+                    && d.y == e.y
+                    && e.x == f.x
+                    && a.y.abs_diff(b.y) < 50
+                    && e.y.abs_diff(f.y) < 50) =>
+        {
+            &bus.points[2..4]
+        }
+        points => points,
+    };
+    let mut runs = points.windows(2);
     let mut reverse = runs.clone();
     [
         runs.next().and_then(|p| end(p[0], p[1])),
