@@ -172,5 +172,8 @@ fn refusals(
     let supply = (!scales).then(|| {
         format!("{reference} is not a DC source, and a supply row scales only a DC source.")
     });
-    (source, supply, scales.then(|| driven.value.clone()))
+    let level = scales
+        .then(|| rspice_simulation::netlist_gen::source_card_dc_level(&driven))
+        .flatten();
+    (source, supply, level)
 }

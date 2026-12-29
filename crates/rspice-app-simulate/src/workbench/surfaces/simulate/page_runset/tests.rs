@@ -949,3 +949,11 @@ fn a_trial_corner_warns_once_the_circuit_differs_from_its_runs() {
     let words = painted_words(&mut harness);
     assert!(words.iter().any(|word| word == warning), "{words:?}");
 }
+
+/// A supply drawn as an AC source holds its DC level beside its AC
+/// magnitude, and the level is what a Supply row scales.
+#[test]
+fn a_supply_drawn_as_an_ac_source_is_scaled_from_its_dc_level() {
+    let host = crate::simulation::controller::test_execution::pvt::divider();
+    assert_eq!(SupplyLevels::of(&host.model).volts("VDD"), Some(1.8));
+}
