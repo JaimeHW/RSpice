@@ -31,7 +31,7 @@ extern "C" {
 }
 
 /// The revision of the worker's compile request (`compile_service/worker.rs`).
-const COMPILE_PROTOCOL: u32 = 4;
+const COMPILE_PROTOCOL: u32 = 5;
 
 const MODEL_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/veriloga");
 
