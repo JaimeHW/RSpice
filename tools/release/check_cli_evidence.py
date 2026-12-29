@@ -164,7 +164,7 @@ def archive_index(evidence, assets, commit, run):
 
 
 def rehearsal(directory, commit, run, needs):
-    required = {"native", "engine", "renderer", "correctness", "conformance"}
+    required = {"native", "engine", "correctness", "conformance"}
     statuses = {key: job["result"] for key, job in needs.items()}
     require(statuses.keys() == required and set(statuses.values()) == {"success"},
             f"missing or unsuccessful rehearsal jobs: {statuses}")

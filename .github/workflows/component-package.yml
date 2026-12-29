@@ -1,11 +1,7 @@
-name: Qualify carrier image
+name: Qualify engine carrier image
 
 on:
   workflow_call:
-    inputs:
-      component:
-        required: true
-        type: string
     outputs:
       sha256:
         value: ${{ jobs.stage.outputs.sha256 }}
@@ -19,7 +15,6 @@ env:
 jobs:
   core:
     name: Release conformance (core)
-    if: inputs.component == 'engine'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -56,7 +51,6 @@ jobs:
 
   corpus-build:
     name: Build engine corpus tests once
-    if: inputs.component == 'engine'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -124,7 +118,7 @@ jobs:
           retention-days: 7
 
   stage:
-    name: Test, stage and inspect ${{ inputs.component }}
+    name: Test, stage and inspect engine
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -134,20 +128,12 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Check candidate and select its export
-        env:
-          COMPONENT: ${{ inputs.component }}
+      - name: Reject a mutable or drifted component source
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git status --short)" = ""
-          case "$COMPONENT" in
-            engine) echo "BINARY=rspice-engine-adapter" >>"$GITHUB_ENV" ;;
-            publish) echo "BINARY=rspice-publish" >>"$GITHUB_ENV" ;;
-            *) exit 1 ;;
-          esac
       - name: Build the adapter in the runtime-matched toolchain
-        if: inputs.component == 'engine'
         run: |
           set -euo pipefail
           docker run --rm \
@@ -161,7 +147,6 @@ jobs:
               cargo build --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
             '
       - name: Smoke the packaged executor exactly as the worker launches it
-        if: inputs.component == 'engine'
         run: |
           set -euo pipefail
           binary="$PWD/target/release/rspice-engine-adapter"
@@ -219,154 +204,14 @@ jobs:
             exit 1
           fi
           test ! -s "$job_directory/misdeployed-response.json"
-      - name: Test and build the renderer in the runtime-matched toolchain
-        if: inputs.component == 'publish'
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            --volume "$PWD:/source" \
-            --workdir /source \
-            --env CARGO_INCREMENTAL=0 \
-            --env CARGO_TERM_COLOR=always \
-            "$BUILDER_IMAGE" \
-            bash -euo pipefail -c '
-              # The viewer runtime is built first and embedded into the
-              # renderer, so the attested /rspice-publish file covers the
-              # exact wasm it seals into every figure-bearing bundle. The
-              # wasm-bindgen CLI is pinned to the workspace lockfile version;
-              # a mismatch would be rejected by wasm-bindgen itself.
-              bindgen_version=$(sed -n "/^name = \"wasm-bindgen\"\$/,/^\$/s/^version = \"\(.*\)\"\$/\1/p" Cargo.lock)
-              test -n "$bindgen_version"
-              rustup target add wasm32-unknown-unknown
-              cargo install --locked wasm-bindgen-cli --version "$bindgen_version"
-              cargo build --locked --profile viewer-release -p rspice-viewer --target wasm32-unknown-unknown
-              wasm-bindgen --target web --out-name viewer --out-dir /tmp/viewer-runtime \
-                target/wasm32-unknown-unknown/viewer-release/rspice_viewer.wasm
-              # Report the compressed runtime downloaded on first activation.
-              runtime_gz=$(( $(gzip -9 -c /tmp/viewer-runtime/viewer_bg.wasm | wc -c) \
-                + $(gzip -9 -c /tmp/viewer-runtime/viewer.js | wc -c) ))
-              echo "compressed viewer runtime: ${runtime_gz} bytes"
-              export RSPICE_VIEWER_RUNTIME_DIR=/tmp/viewer-runtime
-              cargo test --locked --release -p rspice-viewer
-              cargo test --locked --release -p rspice-publish
-              cargo build --locked --release -p rspice-publish
-            '
-      - name: Smoke the packaged renderer contract boundary
-        if: inputs.component == 'publish'
-        run: |
-          set -euo pipefail
-          binary=target/release/rspice-publish
-          test -f "$binary"
-          "$binary" --version
-          "$binary" component-info | tee component-info.json
-          test "$(jq -r .viewer_runtime_embedded component-info.json)" = "true"
-          wasm_sha=$(jq -r .viewer_wasm_sha256 component-info.json)
-          [[ "$wasm_sha" =~ ^[0-9a-f]{64}$ ]]
-          printf 'not a sealed publication snapshot' > malformed-snapshot.json
-          status=0
-          "$binary" render --snapshot malformed-snapshot.json --out smoke-bundle || status=$?
-          test "$status" -eq 2
-          test ! -e smoke-bundle
-          # A real fixture renders a bundle that seals exactly the embedded
-          # runtime and its hydration handshake.
-          "$binary" render \
-            --snapshot crates/rspice-publication-contract/tests/fixtures/rc-lowpass.json \
-            --out smoke-page
-          test "$(sha256sum smoke-page/assets/viewer.wasm | cut -d ' ' -f 1)" = "$wasm_sha"
-          test -s smoke-page/assets/viewer.js
-          test -s smoke-page/assets/loader.js
-          grep -q 'id="rspice-hydration"' smoke-page/index.html
-      - name: Hydrate the rendered schematic and plot in Chrome
-        if: inputs.component == 'publish'
-        timeout-minutes: 5
-        env:
-          PYTHONPATH: tools/ci
-        run: |
-          set -euo pipefail
-          google-chrome --version
-          chromedriver --version
-          python3 - <<'PY'
-          import base64
-          from http.server import SimpleHTTPRequestHandler
-          from pathlib import Path
-          from browser_workbench import WorkbenchBrowser, wait_for
-
-          class PublicationHost(SimpleHTTPRequestHandler):
-              # The publication service supplies context separately from the sealed page.
-              def do_GET(self):
-                  if self.path == "/context.json":
-                      self.send_response(200)
-                      self.send_header("Content-Type", "application/json")
-                      self.end_headers()
-                      self.wfile.write(b"{}")
-                  elif self.path == "/favicon.ico":
-                      self.send_response(204)
-                      self.end_headers()
-                  else:
-                      super().do_GET()
-
-          with WorkbenchBrowser(Path("smoke-page"), Path("viewer-evidence"), request_handler=PublicationHost,
-                                navigate_on_start=False, software_webgl=True) as browser:
-              def capture(name):
-                  shot = browser.call("GET", "/screenshot")
-                  (browser.output / f"{name}.png").write_bytes(base64.b64decode(shot))
-
-              def click(selector):
-                  # The publication normally scrolls smoothly and has a sticky tab bar.
-                  # Wait for the exact point WebDriver will click to be unobstructed.
-                  control = wait_for(lambda: browser.script("""
-                      const el = document.querySelector(arguments[0]);
-                      if (!el || el.disabled || !el.getClientRects().length || document.fonts.status !== "loaded")
-                          return null;
-                      el.scrollIntoView({behavior: "instant", block: "center"});
-                      const r = el.getBoundingClientRect();
-                      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-                      return el.contains(hit) ? el : null;
-                  """, selector), f"clickable {selector}")
-                  element = control["element-6066-11e4-a52e-4f735466cecf"]
-                  browser.call("POST", f"/element/{element}/click", {})
-                  return control
-
-              try:
-                  browser.call("POST", "/window/rect", {"width": 1440, "height": 1250})
-                  browser.call("POST", "/url", {"url": browser.origin})
-                  for panel in ("schematic", "results"):
-                      click(f'[data-tab="{panel}"]')
-                      button = click(f"#{panel}[data-active] figure button.hydrate")
-                      wait_for(lambda: browser.script("""
-                          const button = arguments[0], figure = button.closest("figure");
-                          const canvas = figure.querySelector("canvas.viewer");
-                          return button.hidden && !canvas.hidden && canvas.width > 0 && canvas.height > 0
-                              && canvas.clientWidth > 0 && canvas.clientHeight > 0
-                              && !figure.querySelector("svg").getClientRects().length;
-                      """, button), f"hydration of {panel}")
-                      browser.script("""
-                          arguments[0].closest("figure").scrollIntoView({behavior:"instant", block:"center"})
-                      """, button)
-                      capture(panel)
-                  browser.assert_no_errors()
-              except Exception:
-                  capture("failure")
-                  raise
-              finally:
-                  browser.console_entries()
-          PY
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && inputs.component == 'publish'
-        with:
-          name: viewer-evidence
-          path: viewer-evidence/
-          retention-days: 7
-          if-no-files-found: error
       - name: Check the binary exported by the local carrier
         id: carrier
-        env:
-          COMPONENT: ${{ inputs.component }}
         run: |
           set -euo pipefail
+          BINARY=rspice-engine-adapter
           install -D -m 0555 "target/release/$BINARY" "component-context/$BINARY"
           docker build --platform linux/amd64 -t local-component \
-            --file "tools/release/${COMPONENT}-component.Dockerfile" \
+            --file "tools/release/engine-component.Dockerfile" \
             --build-arg RSPICE_BUILD_SHA="$GITHUB_SHA" component-context
           container=$(docker create local-component "/$BINARY")
           docker cp "$container:/$BINARY" exported
@@ -375,7 +220,7 @@ jobs:
           echo "sha256=$(sha256sum exported | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: carrier-${{ inputs.component }}
+          name: carrier-engine
           path: |
             component-context/
             component-info.json

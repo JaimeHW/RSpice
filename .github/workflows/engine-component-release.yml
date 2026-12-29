@@ -19,8 +19,6 @@ jobs:
   qualify:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/component-package.yml
-    with:
-      component: engine
 
   publish:
     needs: qualify

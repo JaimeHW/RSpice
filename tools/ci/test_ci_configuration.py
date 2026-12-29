@@ -491,7 +491,6 @@ class CiConfigurationTests(unittest.TestCase):
         attest = {"attestations", "id-token"}
         allowed = {
             ("engine-component-release.yml", "publish"): publish,
-            ("publish-component-release.yml", "publish"): publish,
             ("native-release.yml", "publish"): {"contents"},
             ("native-release.yml", "attest"): attest,
             ("nightly.yml", "attest"): attest,

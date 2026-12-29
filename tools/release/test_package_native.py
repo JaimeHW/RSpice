@@ -500,7 +500,7 @@ class NativePublisherTests(unittest.TestCase):
             destination.parent.mkdir()
             destination.write_text(json.dumps(source), encoding="utf8")
         jobs = {name: {"result": "success"} for name in
-                ("native", "engine", "renderer", "correctness", "conformance")}
+                ("native", "engine", "correctness", "conformance")}
         self.assertTrue(evidence.rehearsal(folder, COMMIT, "123", jobs)["passed"])
         with self.assertRaisesRegex(ValueError, "unsuccessful rehearsal"):
             evidence.rehearsal(folder, COMMIT, "123", jobs | {"correctness": {"result": "skipped"}})

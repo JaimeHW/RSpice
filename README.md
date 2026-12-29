@@ -517,7 +517,8 @@ application.
 | :--- | :--- |
 | [`rspice-engine-adapter`](crates/rspice-engine-adapter) | Engine executor for the cloud worker protocol |
 | [`rspice-cloud-domain`](crates/rspice-cloud-domain), [`rspice-cloud-contract`](crates/rspice-cloud-contract), [`rspice-cloud-client`](crates/rspice-cloud-client) | The RSpice Cloud client, vendored from its own repository |
-| [`rspice-publication-contract`](crates/rspice-publication-contract), [`rspice-publish`](crates/rspice-publish), [`rspice-viewer`](crates/rspice-viewer) | Versioned schema for sealed publications, the renderer from snapshot to page bundle, and the figure runtime for published pages |
+| [`rspice-publication`](crates/rspice-publication) | The published circuit: what RSpice uploads, and the web page that shows it |
+| [`rspice-publication-contract`](crates/rspice-publication-contract) | Versioned schema for sealed publications |
 
 **Tools**: [`rspice-conformance`](tools/rspice-conformance) runs the
 reference-simulator corpus harnesses and [`rspice-bench`](tools/rspice-bench)

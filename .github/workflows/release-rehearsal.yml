@@ -25,8 +25,6 @@ on:
       - crates/rspice-engine-adapter/**
       - crates/rspice-fonts/**
       - crates/rspice-publication-contract/**
-      - crates/rspice-publish/**
-      - crates/rspice-viewer/**
       - tools/release/**
       - tools/ci/veriloga_followup/**
       - tools/ci/veriloga_audit.py
@@ -50,7 +48,6 @@ jobs:
     outputs:
       native: ${{ steps.select.outputs.native }}
       engine: ${{ steps.select.outputs.engine }}
-      renderer: ${{ steps.select.outputs.renderer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -60,7 +57,7 @@ jobs:
       - id: select
         shell: bash
         run: |
-          native=false engine=false renderer=false
+          native=false engine=false
           # HEAD is the PR merge. Keep both sides of moves. Unknown inputs,
           # dispatches and unavailable change data qualify every package.
           files="$RUNNER_TEMP/changes"
@@ -70,19 +67,15 @@ jobs:
               case "$path" in
                 crates/rspice-engine-adapter/*|.github/actions/corpus/*|tools/release/engine-*|.github/workflows/engine-component-release.yml)
                   engine=true ;;
-                crates/rspice-publish/*|crates/rspice-viewer/*|tools/release/publish-*|.github/workflows/publish-component-release.yml)
-                  renderer=true ;;
-                crates/rspice-publication-contract/*|crates/rspice-fonts/*)
-                  native=true renderer=true ;;
-                crates/rspice-app/*|crates/rspice-cli/*|.github/workflows/native-*|tools/release/*native.py|tools/release/windows_gui_smoke.ps1|tools/ci/veriloga*|assets/brand/*|LICENSE|NOTICE|README.md)
+                crates/rspice-publication-contract/*|crates/rspice-fonts/*|crates/rspice-app/*|crates/rspice-cli/*|.github/workflows/native-*|tools/release/*native.py|tools/release/windows_gui_smoke.ps1|tools/ci/veriloga*|assets/brand/*|LICENSE|NOTICE|README.md)
                   native=true ;;
-                *) native=true engine=true renderer=true ;;
+                *) native=true engine=true ;;
               esac
             done < "$files"
           else
-            native=true engine=true renderer=true
+            native=true engine=true
           fi
-          printf 'native=%s\nengine=%s\nrenderer=%s\n' "$native" "$engine" "$renderer" >> "$GITHUB_OUTPUT"
+          printf 'native=%s\nengine=%s\n' "$native" "$engine" >> "$GITHUB_OUTPUT"
 
   native:
     needs: scope
@@ -95,15 +88,6 @@ jobs:
     needs: scope
     if: needs.scope.outputs.engine == 'true'
     uses: ./.github/workflows/component-package.yml
-    with:
-      component: engine
-
-  renderer:
-    needs: scope
-    if: needs.scope.outputs.renderer == 'true'
-    uses: ./.github/workflows/component-package.yml
-    with:
-      component: publish
 
   correctness:
     if: github.event_name == 'workflow_dispatch' && !inputs.only_packages
@@ -115,7 +99,7 @@ jobs:
 
   cli-evidence:
     name: Verify the full CLI rehearsal
-    needs: [native, engine, renderer, correctness, conformance]
+    needs: [native, engine, correctness, conformance]
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.only_packages }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

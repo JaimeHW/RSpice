@@ -127,8 +127,7 @@ def key_actions(sequence):
 class WorkbenchBrowser:
     def __init__(self, web_root: Path, output: Path, driver: str | None = None,
                  browser: str | None = None, software_webgpu: bool = False,
-                 request_handler=http.server.SimpleHTTPRequestHandler, *, navigate_on_start=True,
-                 software_webgl=False):
+                 request_handler=http.server.SimpleHTTPRequestHandler, *, navigate_on_start=True):
         self.web_root = web_root.resolve()
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
@@ -139,7 +138,6 @@ class WorkbenchBrowser:
             raise RuntimeError("A matching ChromeDriver is required; pass --driver")
         self.browser = browser or find_chromium()
         self.software_webgpu = software_webgpu
-        self.software_webgl = software_webgl
         self.navigate_on_start = navigate_on_start
         self.request_handler = request_handler
         self.session = None
@@ -199,11 +197,10 @@ class WorkbenchBrowser:
                      f"--user-data-dir={self.profile.name}"]
         if os.name != "nt" and getattr(os, "geteuid", lambda: -1)() == 0:
             arguments.append("--no-sandbox")
-        if self.software_webgl or self.software_webgpu:
+        if self.software_webgpu:
             # Headless Chrome can select a software WebGPU adapter but leave
             # the canvas out of its software compositor. Use ANGLE for both.
             arguments.extend(["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
-        if self.software_webgpu:
             arguments.extend(["--enable-gpu", "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"])
             if sys.platform == "linux":
                 # Keep the compositor on the same Vulkan driver as WebGPU.

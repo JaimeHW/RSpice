@@ -118,43 +118,36 @@ fn reads_role(line: &str, receiver: &str, role: &str) -> bool {
 
 #[test]
 fn no_shipped_viewer_paints_status_in_colour_or_with_a_dot() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let roots = [
-        manifest.join("src"),
-        // The standalone viewer's hover readout follows the same grammar.
-        manifest.join("../rspice-viewer/src"),
-    ];
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut scanned = Vec::new();
     let mut offences = Vec::new();
-    for root in &roots {
-        for path in shipped_files(root) {
-            let source = std::fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default();
-            for (number, line) in without_test_items(&source).into_iter().enumerate() {
-                let code = line.split("//").next().unwrap_or_default();
-                for call in BANNED_CALLS {
-                    if code.contains(call) {
-                        offences.push(format!("{}:{}: {call}", path.display(), number + 1));
-                    }
+    for path in shipped_files(&source) {
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        for (number, line) in without_test_items(&source).into_iter().enumerate() {
+            let code = line.split("//").next().unwrap_or_default();
+            for call in BANNED_CALLS {
+                if code.contains(call) {
+                    offences.push(format!("{}:{}: {call}", path.display(), number + 1));
                 }
-                for receiver in PALETTE_RECEIVERS {
-                    for role in BANNED_ROLES {
-                        let read = format!("{receiver}.{role}");
-                        let allowed = ALLOWED
-                            .iter()
-                            .any(|(file, site, _)| *file == name && *site == read);
-                        if !allowed && reads_role(code, receiver, role) {
-                            offences.push(format!("{}:{}: {read}", path.display(), number + 1));
-                        }
+            }
+            for receiver in PALETTE_RECEIVERS {
+                for role in BANNED_ROLES {
+                    let read = format!("{receiver}.{role}");
+                    let allowed = ALLOWED
+                        .iter()
+                        .any(|(file, site, _)| *file == name && *site == read);
+                    if !allowed && reads_role(code, receiver, role) {
+                        offences.push(format!("{}:{}: {read}", path.display(), number + 1));
                     }
                 }
             }
-            scanned.push(path);
         }
+        scanned.push(path);
     }
     // A guard that found nothing to read passes forever; make sure it read
     // the surfaces it exists for.
