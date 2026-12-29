@@ -393,13 +393,8 @@ impl Engine {
         // into its options) replays without the edit, so the replay with no
         // parameter moved must assemble to the very residual the solved
         // circuit does before any difference is taken from replays.
-        match sensitivity_trial(Self::replay_parameter_overrides(
-            netlist,
-            &[],
-            None,
-            limits,
-            abort,
-        ))? {
+        match sensitivity_trial(engine.replay_design_parameters(netlist, &[], None, limits, abort))?
+        {
             Ok((replayed, _))
                 if Self::dc_rebuilt_residual(engine, &replayed, &layout, &fixed, abort)?
                     .as_deref()
@@ -425,7 +420,7 @@ impl Engine {
                 if !candidate.is_finite() || candidate == *value {
                     return Ok(None);
                 }
-                match sensitivity_trial(Self::replay_parameter_overrides(
+                match sensitivity_trial(engine.replay_design_parameters(
                     netlist,
                     &[(name.to_ascii_uppercase(), candidate)],
                     None,
@@ -519,7 +514,7 @@ impl Engine {
         if let Some(reason) = Self::linear_parameter_refusal(netlist, parameter, false) {
             return Ok(Err(reason));
         }
-        let Ok((directed, _)) = sensitivity_trial(Self::replay_parameter_overrides(
+        let Ok((directed, _)) = sensitivity_trial(engine.replay_design_parameters(
             netlist,
             &[(parameter.to_ascii_uppercase(), value)],
             Some(parameter),

@@ -827,7 +827,7 @@ impl Engine {
         if Self::linear_parameter_refusal(netlist, parameter, frequencies.is_some()).is_some() {
             return Ok(None);
         }
-        let (directed, _) = Self::replay_parameter_overrides(
+        let (directed, _) = self.replay_design_parameters(
             netlist,
             &[(parameter.to_ascii_uppercase(), value)],
             Some(parameter),

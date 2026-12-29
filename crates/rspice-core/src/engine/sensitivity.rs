@@ -596,6 +596,7 @@ impl Engine {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn create_perturbed_netlist_with_limits_and_abort(
         netlist: &Netlist,
         param_name: &str,
@@ -636,6 +637,34 @@ impl Engine {
                 direction,
                 ..Default::default()
             },
+            None,
+            resource_limits,
+            abort,
+        )
+    }
+
+    /// A design derivative moves only the requested coordinate. If the run
+    /// pins TEMP, keep the value used for the nominal deck's eager bindings
+    /// in both the directed replay and the numerical trials.
+    fn replay_design_parameters(
+        &self,
+        netlist: &Netlist,
+        overrides: &[(String, Value)],
+        direction: Option<&str>,
+        resource_limits: crate::resource::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<(Netlist, usize), SimulationError> {
+        let mut capture = ReplayCapture {
+            direction,
+            ..Default::default()
+        };
+        if self.replay_temperature(netlist, None).fixed.is_some() {
+            capture.temperature.fixed = netlist.params.get("TEMP");
+        }
+        Self::replay_parameter_overrides_with_seed(
+            netlist,
+            overrides,
+            capture,
             None,
             resource_limits,
             abort,
@@ -1243,10 +1272,10 @@ impl Engine {
         // it need not equal the value originally authored in the netlist.
         // Retain only this probe between runs, not every node's traces.
         let evaluate = |candidate| {
-            let (perturbed, references) = Self::create_perturbed_netlist_with_limits_and_abort(
+            let (perturbed, references) = self.replay_design_parameters(
                 netlist,
-                name,
-                candidate,
+                &[(name.to_ascii_uppercase(), candidate)],
+                None,
                 self.config.resource_limits,
                 abort,
             )?;

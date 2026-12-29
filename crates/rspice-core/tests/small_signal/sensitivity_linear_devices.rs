@@ -735,6 +735,80 @@ fn branch_form_resistance_has_the_same_physical_derivative() {
     }
 }
 
+fn check_thermal_direction(engine: &Engine, deck: &Netlist, nominal: f64, slope: f64) {
+    let output = rspice_core::analysis::AcSensitivityOutput::Voltage {
+        positive: engine
+            .build_circuit(deck)
+            .unwrap()
+            .get_node_by_name("out")
+            .unwrap(),
+        negative: None,
+    };
+    let filters = ["PARAM:p".into()];
+    let dc = engine
+        .run_sensitivity_dc_complete_with_abort(deck, output.clone(), &filters, &NoAbort)
+        .unwrap();
+    let ac = engine
+        .run_sensitivity_ac_complete(deck, output, &[1.], &filters)
+        .unwrap();
+    close(dc.output_value.into(), nominal.into());
+    close(ac.output_values[0], nominal.into());
+    close(dc.get("PARAM:P").unwrap().absolute.into(), slope.into());
+    close(ac.get("PARAM:P").unwrap().absolute[0], slope.into());
+    let point = engine
+        .run_dc_voltage_with_design_tangents_with_abort(
+            deck,
+            ["out", "0"],
+            &[("p".into(), 1.)],
+            &NoAbort,
+        )
+        .unwrap();
+    let names = &point.operating_point().node_names;
+    let nodes = ["out", "0"].map(|node| {
+        names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(node))
+            .unwrap()
+    });
+    let derivative = point
+        .into_derivatives(nodes)
+        .unwrap()
+        .pop()
+        .unwrap()
+        .unwrap();
+    assert!(
+        (derivative - slope).abs() <= 2e-8 * slope.abs(),
+        "{derivative} != {slope}"
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_pinned_temperature_removes_only_the_thermal_part_of_a_design_direction() {
+    let deck = Netlist::parse(
+        "Thermal direction\n.param p=1\n.options temp={75*p}\n.param x={TEMP}\n\
+         I1 0 out 1m AC 1m\nR1 out 0 {1k*(p+x)}\n.end",
+    )
+    .unwrap();
+    let pinned = Engine::try_new_for_netlist(
+        SimulationConfig::default(),
+        &deck,
+        rspice_core::SimulationConfigOverrides {
+            temperature_kelvin: Some(348.15),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    check_thermal_direction(&Engine::default(), &deck, 76., 76.);
+    check_thermal_direction(&pinned, &deck, 76., 1.);
+    check_thermal_direction(
+        &Engine::new_with_resolved_config(pinned.config().clone()),
+        &deck,
+        76.,
+        1.,
+    );
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sensitivity_freezes_temperature_expressions_at_the_deck_bias() {
