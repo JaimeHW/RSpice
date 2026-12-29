@@ -191,6 +191,37 @@ fn advanced_fractional_pulse_ends_on_its_residual_clock() {
 }
 
 #[test]
+fn bounded_pulse_derivatives_stop_at_the_cutoff() {
+    for (delay, count, value, incoming) in [
+        (-1.0, 1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0, 0.0),
+        (0.5, 1.0625, 0.5, 8.0),
+        (0.5, 1.4375, 0.5, -8.0),
+    ] {
+        let spec = pulse([delay, 0.125, 0.125, 0.25, 1.0], count);
+        let (voltage, current) = sources(spec, SpiceDialect::BestAvailable);
+        let end = delay + count;
+        assert_eq!(voltage.transient_value_at(0, end), value);
+        assert_eq!(current.value_at_time(0, end), value);
+        assert_eq!(voltage.right_derivative_at_time(0, end), 0.0);
+        assert_eq!(current.right_derivative_at_time(0, end), 0.0);
+        for (side, expected) in [
+            (SourceTimeSide::LeftLimit, incoming),
+            (SourceTimeSide::RightLimit, 0.0),
+        ] {
+            assert_eq!(
+                voltage.time_derivative_at_on_side(0, end, 1, side),
+                Some(expected)
+            );
+            assert_eq!(
+                current.time_derivative_at_on_side(0, end, 1, side),
+                Some(expected)
+            );
+        }
+    }
+}
+
+#[test]
 fn qspice_publishes_the_outgoing_pulse_cutoff_even_at_startup() {
     use crate::netlist::PulseTimingRule::Qspice;
     for (delay, period, count, end) in [

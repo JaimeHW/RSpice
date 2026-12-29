@@ -669,8 +669,11 @@ impl VoltageSources {
                 // waveform to that many periods, after which it holds V1 for
                 // the rest of the run.
                 // QSPICE publishes the outgoing value at the cutoff.
+                // Every profile uses the outgoing slope there. A jump in
+                // value has its own one-sided event, separate from this rate.
                 if time > end
-                    || (time == end && *timing_rule == crate::netlist::PulseTimingRule::Qspice)
+                    || (time == end
+                        && (DERIVATIVE || *timing_rule == crate::netlist::PulseTimingRule::Qspice))
                 {
                     return if DERIVATIVE { 0.0 } else { *v1 };
                 }
