@@ -278,20 +278,35 @@ fn physical_source_clock_paths_preserve_pat_shifted_corners_and_finite_counts() 
 }
 
 #[test]
-fn physical_source_clock_paths_refuse_nonmonotonic_pat_points() {
-    let pair = sources(
-        SourceSpec::Pat {
-            vhi: 1.0,
-            vlo: 0.0,
-            delay: 0.0,
-            rise: 4.0,
-            fall: 4.0,
-            sample: 1.0,
-            data: "B10".into(),
-            repeat_count: -1,
-        },
-        SpiceDialect::Xyce,
-    );
+fn physical_source_clock_paths_follow_the_first_played_pat_ramp() {
+    let pattern = |data: &str| {
+        sources(
+            SourceSpec::Pat {
+                vhi: 1.0,
+                vlo: 0.0,
+                delay: 0.0,
+                rise: 4.0,
+                fall: 4.0,
+                sample: 1.0,
+                data: data.into(),
+                repeat_count: -1,
+            },
+            SpiceDialect::Xyce,
+        )
+    };
+    // Xyce 7.10 holds the initial high through t=2. The first half-rise
+    // then covers a whole period, hiding the falling ramp underneath it.
+    let pair = pattern("B10");
+    check(&pair, 0.5, [1., 1.]);
+    slopes(&pair, 0.5, [0., 0.]);
+    check(&pair, 2., [1., 0.5]);
+    slopes(&pair, 2., [0., 0.25]);
+    check(&pair, 3., [0.75, 0.75]);
+    slopes(&pair, 3., [0.25, 0.25]);
+    check(&pair, 4., [1., 0.5]);
+    slopes(&pair, 4., [0.25, 0.25]);
+
+    let pair = pattern("B1é");
     for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
         assert_eq!(pair.0.time_derivative_at_on_side(0, 0.5, 1, side), None);
         assert_eq!(pair.1.time_derivative_at_on_side(0, 0.5, 1, side), None);
