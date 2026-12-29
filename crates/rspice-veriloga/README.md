@@ -793,6 +793,12 @@ mode used for each group.
   `pair q;` declares two digits. Assigning `q[1]` to an eight-bit destination
   sign-extends the high digit. The slice `q[1:1]` zero-extends it. Routine
   arguments, function results and user-defined nettypes require flat types.
+* [Array queries](tests/sv_expression_typing/queries.rs) inspect the type
+  without reading the elements. For `logic [2:1][6:3] mem[0:3];`,
+  `$bits(mem[1:2])` is 16 and `$dimensions(mem[i++ +: 2])` is 3.
+  The query leaves `i` unchanged. With `bit [2:1][7:4] a, b;`,
+  `$left(sel ? a : b)` is 2 for a `bit` selector. A `logic` selector
+  can introduce X, so the result has range `[7:0]` and the query returns 7.
 * A [packed parameter](tests/sv_expression_typing/packed_dimensions.rs)
   can declare its axes directly. In
   `localparam logic [0:1][3:0] P = '{2'h3, 6'h15};`, each element is
