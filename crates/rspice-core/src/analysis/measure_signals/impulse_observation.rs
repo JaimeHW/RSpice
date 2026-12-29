@@ -260,8 +260,9 @@ impl<'a> Resolver<'a, '_> {
                 let Some(Some(index)) = self.voltage_aliases.get(name) else {
                     return false;
                 };
-                let trace = &traces[*index];
-                trace.complete && trace.points.is_empty() && trace.derivatives.is_empty()
+                traces.get(*index).is_some_and(|trace| {
+                    trace.complete && trace.points.is_empty() && trace.derivatives.is_empty()
+                })
             }) {
                 return Ok(Form::default());
             }
@@ -298,7 +299,7 @@ impl<'a> Resolver<'a, '_> {
                 _ => 1,
             };
             let reference = element.nodes.get(base).ok_or_else(undefined)?;
-            for node in &element.nodes[..base] {
+            for node in element.nodes.iter().take(base) {
                 if !self
                     .voltage("V", &[node.clone(), reference.clone()])?
                     .terms
