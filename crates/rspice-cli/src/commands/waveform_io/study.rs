@@ -252,10 +252,12 @@ pub(in crate::commands) fn read(
                     .as_array()
                     .is_some_and(|a| !a.is_empty()),
             logarithmic: ["Ac", "Noise"].into_iter().any(|kind| {
-                matches!(
-                    prepared.analysis[kind]["sweep"].as_str(),
-                    Some("Decade" | "Octave")
-                )
+                // AC serializes its sweep in title case and noise in lowercase.
+                prepared.analysis[kind]["sweep"]
+                    .as_str()
+                    .is_some_and(|sweep| {
+                        sweep.eq_ignore_ascii_case("decade") || sweep.eq_ignore_ascii_case("octave")
+                    })
             }),
         })
         .collect())

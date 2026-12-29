@@ -25,6 +25,10 @@ fn invoke(root: &Path, args: &[&str]) -> Output {
 }
 
 fn generate(root: &Path, version: u32, tasks: Value, check: &str) -> Value {
+    generate_with_card(root, version, tasks, check, "")
+}
+
+fn generate_with_card(root: &Path, version: u32, tasks: Value, check: &str, card: &str) -> Value {
     let input = json!({
         "schema_version":version,
         "id":"54dac9d3-e7c4-46d3-b2ae-9db058426b19",
@@ -33,7 +37,9 @@ fn generate(root: &Path, version: u32, tasks: Value, check: &str) -> Value {
     fs::write(root.join("config.toml"), "").unwrap();
     fs::write(
         root.join("divider.cir"),
-        format!("Study circuit\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nR2 out 0 1k\n{check}\n.end\n"),
+        format!(
+            "Study circuit\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nR2 out 0 1k\n{card}\n{check}\n.end\n"
+        ),
     )
     .unwrap();
     fs::write(root.join("input.json"), input.to_string()).unwrap();
@@ -97,6 +103,7 @@ fn native_samples_and_units_survive_a_task_export_without_sources() {
     assert_eq!(sections[0]["rows"], 1);
     assert_eq!(sections[1]["axis"]["unit"], "Hz");
     assert_eq!(sections[1]["axis"]["logarithmic"], true);
+    assert_eq!(sections[3]["axis"]["logarithmic"], true);
     assert_eq!(sections[3]["signals"][0]["unit"], "V²/Hz");
     let index = inspect(&root, &["--section", "1"]);
     assert_eq!(index["sections"][0]["axis"]["name"], "V1");
@@ -192,6 +199,24 @@ fn native_samples_and_units_survive_a_task_export_without_sources() {
         }
     }
     assert_eq!(read_json(&root.join("retained.json")), original);
+}
+
+#[test]
+fn noise_exports_preserve_sweep_scale_and_nondefault_deck_temperature() {
+    let root = test_dir("study-noise-scale");
+    for (sweep, log) in [("octave", true), ("linear", false)] {
+        let mut task = tasks()[3].take();
+        task["analysis"]["Noise"]["sweep"] = json!(sweep);
+        let doc = generate_with_card(&root, 3, json!([task]), "", ".temp 85");
+        assert_eq!(
+            doc["preparation"]["tasks"][0]["noise_temperature_kelvin"],
+            358.15
+        );
+        assert_eq!(
+            inspect(&root, &[])["sections"][0]["axis"]["logarithmic"],
+            log
+        );
+    }
 }
 
 #[test]
