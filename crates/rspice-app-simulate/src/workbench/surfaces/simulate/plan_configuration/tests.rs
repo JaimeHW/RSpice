@@ -28,7 +28,8 @@ pub(in crate::workbench::surfaces::simulate) fn draw_bench(model: &mut Model) ->
 
 /// A project with one drawing has nothing to choose. With two, a test
 /// follows the project's top cell until it is given one of them, and one
-/// whose cell has gone still says which it was.
+/// whose cell has gone still says which it was. The top cell is listed by its
+/// own name only for a test set to it.
 #[test]
 fn a_test_is_offered_a_cell_once_the_project_has_two_drawings() {
     let mut harness = SimulateTestHost::harness();
@@ -38,16 +39,24 @@ fn a_test_is_offered_a_cell_once_the_project_has_two_drawings() {
     let bench = draw_bench(&mut harness.model);
     let choices = CellChoices::of(&harness.model).expect("two drawings are a choice");
     let follows_top = format!("Top cell \u{b7} {}", top.cell);
-    assert_eq!(
-        choices.options,
-        [follows_top.as_str(), "bench", top.cell.as_str()]
-    );
+    assert_eq!(choices.options, [follows_top.as_str(), "bench"]);
     assert_eq!(choices.selected, follows_top);
     assert_eq!(choices.value(0), Some(None));
     assert_eq!(choices.value(1), Some(Some(bench.clone())));
 
+    commit_simulated_cell(&mut harness.cx(), Some(top.clone())).expect("the test takes the cell");
+    let choices = CellChoices::of(&harness.model).expect("two drawings are a choice");
+    assert_eq!(
+        choices.options,
+        [follows_top.as_str(), "bench", top.cell.as_str()]
+    );
+    assert_eq!(choices.selected, top.cell);
+    assert_eq!(choices.value(2), Some(Some(top)));
+
     commit_simulated_cell(&mut harness.cx(), Some(bench.clone())).expect("the test takes the cell");
     assert_eq!(harness.model.plan_root_reference(), bench);
+    let choices = CellChoices::of(&harness.model).expect("two drawings are a choice");
+    assert_eq!(choices.options, [follows_top.as_str(), "bench"]);
     let selected = |model: &Model| CellChoices::of(model).map(|choices| choices.selected);
     assert_eq!(selected(&harness.model).as_deref(), Some("bench"));
 

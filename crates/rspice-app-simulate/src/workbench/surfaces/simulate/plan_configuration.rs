@@ -27,6 +27,9 @@ pub const CONFIGURATION_LABEL: &str = "Configuration";
 /// The cells a plan can simulate and the one it simulates now. Offered only
 /// where there is a choice: a project with one drawing says its cell and
 /// view, as a test there has nothing to choose.
+///
+/// The project's top cell is listed once, as the cell a plan follows, and by
+/// its own name only for a plan that names it.
 pub struct CellChoices {
     pub selected: String,
     pub options: Vec<String>,
@@ -39,11 +42,8 @@ impl CellChoices {
     pub fn of(model: &Model) -> Option<Self> {
         let cells = model.workspace.drawn_cells(&model.library_manager);
         let chosen = model.sim_setup.simulated_cell.as_ref();
-        let place = |wanted: &CellViewRef| {
-            cells
-                .iter()
-                .position(|cell| cell.key().eq_ignore_ascii_case(&wanted.key()))
-        };
+        let same =
+            |cell: &CellViewRef, other: &CellViewRef| cell.key().eq_ignore_ascii_case(&other.key());
         let gone = matches!(
             model.plan_root_refusal(),
             Some(PlanRootRefusal::Gone { .. })
@@ -56,28 +56,32 @@ impl CellChoices {
             configuration: model.sim_setup.design_configuration,
         });
         let mut options = vec![format!("Top cell \u{b7} {}", top.cell)];
-        // Two views or two libraries may hold a cell of one name.
-        options.extend(cells.iter().map(|cell| {
+        let mut values = vec![None];
+        let mut selected = match chosen {
+            None => options[0].clone(),
+            Some(chosen) => format!("{} (not in the project)", chosen.cell),
+        };
+        for cell in &cells {
+            let is_chosen = chosen.is_some_and(|chosen| same(cell, chosen));
+            if same(cell, &top) && !is_chosen {
+                continue;
+            }
+            // Two views or two libraries may hold a cell of one name.
             let alike = cells
                 .iter()
                 .filter(|other| other.cell.eq_ignore_ascii_case(&cell.cell))
                 .count();
-            if alike > 1 {
+            let option = if alike > 1 {
                 cell.display_path()
             } else {
                 cell.cell.clone()
+            };
+            if is_chosen {
+                selected.clone_from(&option);
             }
-        }));
-        let selected = match chosen {
-            None => options[0].clone(),
-            Some(chosen) => place(chosen).map_or_else(
-                || format!("{} (not in the project)", chosen.cell),
-                |place| options[place + 1].clone(),
-            ),
-        };
-        let values = std::iter::once(None)
-            .chain(cells.into_iter().map(Some))
-            .collect();
+            options.push(option);
+            values.push(Some(cell.clone()));
+        }
         Some(Self {
             selected,
             options,
