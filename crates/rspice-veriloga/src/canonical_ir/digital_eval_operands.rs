@@ -1210,7 +1210,7 @@ pub(crate) fn indexed_part_select<O: DigitalOperands + ?Sized>(
         msb: bounds.0,
         lsb: bounds.1,
     };
-    let unknown = || FourStateValue::splat(width, FourStateBit::Unknown);
+    let unknown = |bits| FourStateValue::splat(bits, FourStateBit::Unknown);
     if let Some(offset) = origin_offset(ops, origin, range)?
         && let Some(origin_base) = ops.selection_index(base, signed)?
         && let Some(slice) =
@@ -1224,23 +1224,20 @@ pub(crate) fn indexed_part_select<O: DigitalOperands + ?Sized>(
         {
             return Err(DigitalEvalError::InvalidPackedUpdate(base));
         }
-        // A complete window can copy whole plane words. A clipped
-        // one must preserve X outside the selected row, even when the
-        // neighboring bits belong to the same packed input.
+        let part = clipped_rhs(&input, slice.storage, slice.width);
         if slice.width == width {
-            return Ok(DigitalScalar::FourState(clipped_rhs(
-                &input,
-                slice.storage,
-                width,
-            )));
+            return Ok(DigitalScalar::FourState(part));
         }
-        let mut part = unknown();
-        for offset in 0..slice.width {
-            part.set_bit(slice.operand + offset, input.bit(slice.storage + offset));
-        }
-        Ok(DigitalScalar::FourState(part))
+        // Pad outside the selected row even when the neighboring bits
+        // belong to the same packed input. Both planes copy by word.
+        let high = width - slice.width - slice.operand;
+        Ok(DigitalScalar::FourState(digital_value::concat(&[
+            unknown(high),
+            part,
+            unknown(slice.operand),
+        ])))
     } else {
-        Ok(DigitalScalar::FourState(unknown()))
+        Ok(DigitalScalar::FourState(unknown(width)))
     }
 }
 
