@@ -6,6 +6,7 @@ use egui::Ui;
 use crate::quantity::StatedUnit;
 use crate::simulation::dialog::{SpDialogState, TOUCHSTONE_VERSION_LABELS};
 use crate::simulation::placed_sources::PlacedRfPort;
+use crate::ui::tokens;
 
 use super::{
     FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, action_line, choice_row,
@@ -160,6 +161,8 @@ pub(super) fn fields(
             Some(Err(reason)) => field_advisory(ui, reason),
             None => {}
         }
+        // The ports are another subject: their row stands clear of the note.
+        ui.add_space(tokens::FORM_ROW_GAP);
     }
     sp_port_fields(ui, setup, placed_rf_ports, names)
 }

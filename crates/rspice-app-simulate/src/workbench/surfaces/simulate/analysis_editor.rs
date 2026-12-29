@@ -431,6 +431,7 @@ pub(super) fn analysis_editor(
     let mut participation_action = None;
     let mut option_fields = analysis_form::options::OptionFields::default();
     let mut checkpoint_action = None;
+    let mut port_refusal = None;
 
     let blocked = top_refusal;
     let stated = blocked
@@ -468,6 +469,7 @@ pub(super) fn analysis_editor(
                 &mut option_fields,
                 &mut cx.state.open_option_sections,
                 &mut checkpoint_action,
+                &mut port_refusal,
             );
             if let Some(asked) = run_at_block(
                 ui,
@@ -477,6 +479,12 @@ pub(super) fn analysis_editor(
             ) {
                 participation_action = Some(asked);
             }
+            // The S-parameter form says beside its ports why it has none.
+            let stated = stated
+                .iter()
+                .copied()
+                .chain(port_refusal.as_deref())
+                .collect::<Vec<_>>();
             netlist_block(ui, &plan_statement, &stated);
             form_top
         })
@@ -1054,6 +1062,7 @@ fn analysis_form_body(
     option_fields: &mut analysis_form::options::OptionFields,
     open_option_sections: &mut std::collections::BTreeSet<&'static str>,
     checkpoint_action: &mut Option<transient_checkpoint_exchange::Action>,
+    port_refusal: &mut Option<String>,
 ) -> f32 {
     let context = FormContext::of(ui, model, draft, selected);
     let top = ui.cursor().top();
@@ -1069,6 +1078,12 @@ fn analysis_form_body(
         egui::UiBuilder::new().id(egui::Id::new(("analysis-form", draft.kind()))),
         |ui| {
             context.form(ui, model, wb, draft, envelope_sources);
+            if let AnalysisDraft::SParameter(setup) = draft {
+                *port_refusal = crate::simulation::dialog::sp::port_roster_error(
+                    setup,
+                    &context.placed_rf_ports,
+                );
+            }
             // Under the analysis's own parameters, because that is what
             // they are: a bound this analysis states, in the same grid and
             // with the same label over the same well.
