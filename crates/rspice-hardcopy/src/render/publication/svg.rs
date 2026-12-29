@@ -547,6 +547,7 @@ pub(super) fn hatch_pattern_id(fill: SceneFill) -> String {
         }
         SceneFill::Solid { .. } => "solid".to_owned(),
         SceneFill::Tint { .. } => "tint".to_owned(),
+        SceneFill::Paper => "paper".to_owned(),
     }
 }
 
@@ -565,6 +566,12 @@ pub(super) fn write_svg_fill(output: &mut String, plan: &HardcopyPlan, fill: Opt
         Some(fill @ SceneFill::CrossHatch { .. }) => {
             write!(output, " fill=\"url(#{})\"", hatch_pattern_id(fill)).expect("write to string")
         }
+        Some(SceneFill::Paper) => match background_color(plan) {
+            Some(paper) => {
+                write!(output, " fill=\"{}\"", svg_color(paper)).expect("write to string")
+            }
+            None => output.push_str(" fill=\"none\""),
+        },
         None => output.push_str(" fill=\"none\""),
     }
 }

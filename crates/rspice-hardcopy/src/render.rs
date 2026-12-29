@@ -459,6 +459,9 @@ pub enum SceneFill {
     Tint {
         color: SemanticColor,
     },
+    /// The page's own colour: what lies under the shape does not show through
+    /// it. A page without a colour of its own leaves the shape open.
+    Paper,
 }
 
 impl SceneFill {

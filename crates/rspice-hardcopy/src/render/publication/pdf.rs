@@ -243,6 +243,10 @@ pub(super) fn set_pdf_scene_fill(
         Some(SceneFill::Tint { color }) => {
             set_pdf_fill(surface, resolve_tint(plan, color), NormalizedF32::ONE)
         }
+        Some(SceneFill::Paper) => match background_color(plan) {
+            Some(paper) => set_pdf_fill(surface, paper, NormalizedF32::ONE),
+            None => surface.set_fill(None),
+        },
         Some(SceneFill::CrossHatch { .. }) | None => surface.set_fill(None),
     }
 }

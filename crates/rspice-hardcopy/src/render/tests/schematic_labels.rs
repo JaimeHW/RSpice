@@ -1435,6 +1435,27 @@ fn a_printed_net_label_carries_its_mark_and_a_connector_its_flag() {
     for expected in [flag(200.0, 240.0, 0.0, 6.75), flag(320.0, 240.0, 6.75, 0.0)] {
         assert!(outlines.contains(&expected), "{expected:?} in {outlines:?}");
     }
+    // What lies under a flag does not run through its name, which is drawn
+    // on the flag.
+    let place = |wanted: &dyn Fn(&ScenePrimitive) -> bool| -> Vec<usize> {
+        (compiled.primitives.iter().enumerate())
+            .filter_map(|(place, primitive)| wanted(primitive).then_some(place))
+            .collect()
+    };
+    let flags = place(&|primitive| {
+        matches!(
+            primitive,
+            ScenePrimitive::Polyline {
+                fill: Some(SceneFill::Paper),
+                ..
+            }
+        )
+    });
+    let named = |name: &str| {
+        place(&|primitive| matches!(primitive, ScenePrimitive::Text { text, .. } if text == name))
+    };
+    assert_eq!(flags.len(), 2);
+    assert!(named("CLK").iter().all(|name| flags[0] < *name));
     let (x, y, anchor, size) = compiled.text("CLK");
     assert_eq!((anchor, size), (TextAnchor::Start, 2_250));
     // Its capitals are centred on the wire's line.

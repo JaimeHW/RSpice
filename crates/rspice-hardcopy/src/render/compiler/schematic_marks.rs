@@ -161,9 +161,6 @@ impl SemanticSceneCompiler<'_> {
                 false,
             )?;
         }
-        if !layout.name.is_empty() {
-            self.schematic_text(&net_label_text(label))?;
-        }
         let mut supply = label_layout::supply_glyph_marks(label);
         supply.extend(label_layout::net_label_leader(label));
         let fills = label_layout::net_label_fills(label);
@@ -189,7 +186,9 @@ impl SemanticSceneCompiler<'_> {
                 points,
                 closed: true,
                 stroke,
-                fill: None,
+                // As on the canvas, nothing under the flag runs through its
+                // name.
+                fill: Some(SceneFill::Paper),
             });
         }
         for triangle in fills {
@@ -209,6 +208,10 @@ impl SemanticSceneCompiler<'_> {
                 )?,
                 fill: Some(SceneFill::solid(ink)),
             });
+        }
+        // Last, for a flag is filled.
+        if !layout.name.is_empty() {
+            self.schematic_text(&net_label_text(label))?;
         }
         Ok(())
     }
