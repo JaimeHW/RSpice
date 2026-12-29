@@ -1030,6 +1030,40 @@ fn design_rule_blocker(
     })
 }
 
+/// Whether `binding` is of a cell its library no longer holds and `result`
+/// lists that as an error at the part that places it. The design-rule blocker
+/// then stops the run for it, and a blocker of its own would state it twice.
+fn lists_missing_cell(
+    model: &Model,
+    result: &rspice_design::drc::DrcResult,
+    binding: &rspice_design::hierarchy::ResolvedHierarchyBinding,
+) -> bool {
+    use rspice_design::hierarchy::{find_cell, find_library};
+
+    let placed = binding.placed.as_ref().unwrap_or(&binding.reference);
+    let held = find_library(model.library_manager.catalog(), &placed.library)
+        .and_then(|library| find_cell(library, &placed.cell))
+        .is_some();
+    if held {
+        return false;
+    }
+    let Some(instance) = binding
+        .occurrences
+        .first()
+        .and_then(|path| path.segments().last().cloned())
+    else {
+        return false;
+    };
+    result.errors().iter().any(|violation| {
+        violation.violation_type == rspice_design::drc::DrcViolationType::UnknownComponent
+            && matches!(
+                &violation.location,
+                rspice_design::drc::DrcLocation::Component { name, .. }
+                    if name.eq_ignore_ascii_case(&instance)
+            )
+    })
+}
+
 /// `None` once the collection has been told to stop (see
 /// [`rspice_design::interrupt`]). It asks between its sections, so a Stop
 /// ends it at the next one.
@@ -1126,6 +1160,9 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     for binding in hierarchy_bindings
         .iter()
         .filter(|binding| !binding.status.is_resolved())
+        .filter(|binding| {
+            !design_check.is_some_and(|result| lists_missing_cell(model, result, binding))
+        })
     {
         blockers.push(PreflightIssue {
             check: "Hierarchy".to_owned(),

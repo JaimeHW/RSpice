@@ -760,7 +760,7 @@ fn report_currentness_expires_when_a_referenced_child_topology_changes() {
 }
 
 #[test]
-fn unresolved_hierarchy_is_an_ordered_preflight_blocker() {
+fn a_missing_cell_stops_the_run_once() {
     let mut state = AppState::default();
     state.model.schematic.add_library_cell_component(
         rspice_app_state::state::Point::new(20, 20),
@@ -783,21 +783,36 @@ fn unresolved_hierarchy_is_an_ordered_preflight_blocker() {
             .is_empty(),
         "fixture must remain unsynchronized to exercise the live overlay"
     );
+    // Check Design lists the cell at the part that places it, and its errors
+    // stop the run in one blocker of their own.
     rspice_app_runs::workbench::preflight::check_design_and_record(&mut state);
-
     let report = collect_report(&state);
-
-    let hierarchy = report
-        .blockers
-        .iter()
-        .find(|issue| issue.check == "Hierarchy")
-        .expect("unbound master blocks preflight");
     assert!(
-        hierarchy
-            .observed
-            .contains("missing_library/missing_master")
+        report
+            .blockers
+            .iter()
+            .any(|issue| issue.remediation == PreflightRemediation::DesignRuleErrors),
+        "{:?}",
+        report.blockers
     );
-    assert_eq!(hierarchy.remediation, PreflightRemediation::DesignChecks);
+    assert!(
+        !report
+            .blockers
+            .iter()
+            .any(|issue| issue.check == "Hierarchy"),
+        "{:?}",
+        report.blockers
+    );
+    state.publish_dispatch_diagnostics(&report);
+    let listed = rspice_app_state::workbench::app_state::diagnostic_store::listing::listing(&state);
+    let missing = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .filter(|row| {
+            row.message.contains("places a cell") || row.message.contains("missing_master")
+        })
+        .map(|row| row.message.to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(missing.len(), 1, "{missing:?}");
 }
 
 /// The configured root, open in the editor, drawn from `components` and

@@ -553,7 +553,7 @@ impl DrcChecker {
                     id,
                     DrcViolationType::UnknownComponent,
                     format!(
-                        "{} has no resolvable source, model template, or hierarchy master",
+                        "{} places a cell that is missing or has nothing to simulate",
                         component_name
                     ),
                     DrcLocation::Component {
