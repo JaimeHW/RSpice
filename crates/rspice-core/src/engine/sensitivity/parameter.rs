@@ -877,8 +877,8 @@ impl Engine {
         )))
     }
 
-    /// Passive fields and AC drives on the same deck share their bias, forward
-    /// solution and output adjoint. Other rows keep their own replay paths.
+    /// Passive fields, controlled gains and AC drives on the same deck share
+    /// their bias, forward solution and output adjoint.
     pub(super) fn linear_device_sensitivities<'a>(
         &self,
         netlist: &Netlist,
@@ -926,7 +926,14 @@ impl Engine {
                 let index = Self::linear_device_index(target)?;
                 let element = &netlist.elements[index];
                 let mut copies = None;
-                let direction = if let Some(m) =
+                let direction = if let ElementKind::Vccs { multiplicity, .. } = &element.kind {
+                    ElementParameterDirection::Gain(multiplicity.value.into())
+                } else if matches!(
+                    element.kind,
+                    ElementKind::Vcvs { .. } | ElementKind::Cccs { .. } | ElementKind::Ccvs { .. }
+                ) {
+                    ElementParameterDirection::Gain(1.0.into())
+                } else if let Some(m) =
                     helper_owner(&netlist.elements, index).and_then(passive_multiplier)
                 {
                     copied_direction(element, m, Some(&target.parameter))?
@@ -1007,7 +1014,11 @@ impl Engine {
                 field:
                     AcSensitivityElementField::ResistorValue
                     | AcSensitivityElementField::CapacitorValue
-                    | AcSensitivityElementField::InductorValue,
+                    | AcSensitivityElementField::InductorValue
+                    | AcSensitivityElementField::VcvsGain
+                    | AcSensitivityElementField::CccsGain
+                    | AcSensitivityElementField::VccsTransconductance
+                    | AcSensitivityElementField::CcvsTransresistance,
             } => Some(element_index),
             AcSensitivityLocation::ElementParameter { element_index, .. }
                 if matches!(
@@ -1321,12 +1332,20 @@ impl Engine {
                                     derivative = derivative + weighted(forcing, adjoint[row])
                                 },
                                 |nodes, forcing| {
-                                    if matches!(element.kind, ElementKind::CurrentSource(_)) {
-                                        injection = Some((nodes, forcing));
-                                        false
-                                    } else {
-                                        project(nodes, forcing)
+                                    let source =
+                                        matches!(element.kind, ElementKind::CurrentSource(_));
+                                    if !source && project(nodes, forcing) {
+                                        return true;
                                     }
+                                    if source
+                                        || matches!(
+                                            element.kind,
+                                            ElementKind::Vccs { .. } | ElementKind::Cccs { .. }
+                                        )
+                                    {
+                                        injection = Some((nodes, forcing));
+                                    }
+                                    false
                                 },
                                 &prepared.circuit,
                                 &meters,

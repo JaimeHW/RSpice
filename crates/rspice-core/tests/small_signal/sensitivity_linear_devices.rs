@@ -47,6 +47,39 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn literal_controlled_gains_resolve_small_signals_on_a_common_rail() {
+    // I(VX) = -1. E2 reads the controlled voltage, or H2 reads the
+    // opposing current in V1. V(s) is independent of the gain.
+    for (source, field, slope) in [
+        ("E1 d s x 0 .003\nE2 out s d s 1e-9", "E1", 1e-9),
+        ("H1 d s VX .003\nE2 out s d s 1e-9", "H1", -1e-9),
+        (
+            "F1 d s VX .003\nV1 d s .1 AC .1\nH2 out s V1 1e-9",
+            "F1",
+            1e-9,
+        ),
+        (
+            "G1 d s x 0 .003 M=-2\nV1 d s .1 AC .1\nH2 out s V1 1e-9",
+            "G1",
+            2e-9,
+        ),
+    ] {
+        let body = format!(
+            "Controlled drop\n{source}\nR2 s 0 1e9\nI2 0 s 1e-9 AC 1e-9\nVX x 0 1 AC 1\nRX x 0 1\n"
+        );
+        let SensitivityCardResult::Dc(dc) = run(&body, "V(out)", field, "") else {
+            unreachable!()
+        };
+        let SensitivityCardResult::Ac(ac) = run(&body, "V(out)", field, " AC LIN 1 1 1") else {
+            unreachable!()
+        };
+        close(dc.get(field).unwrap().absolute.into(), slope.into());
+        close(ac.get(field).unwrap().absolute[0], slope.into());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn dc_sensitivity_reads_the_bias_and_each_tangents_own_drive() {
     for (control, gain) in [
         ("E1 c d x 0 1", 1.),
