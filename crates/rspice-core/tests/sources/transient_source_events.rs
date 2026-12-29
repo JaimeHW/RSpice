@@ -1097,6 +1097,42 @@ fn pat_extended_holds_do_not_schedule_unplayed_patterns() {
 }
 
 #[test]
+fn pat_uses_finite_clocks_even_when_the_elapsed_time_overflows() {
+    use rspice_core::circuit::VoltageSources;
+    use rspice_core::netlist::{ElementKind, SourceRules};
+
+    let period = 2.0_f64.powi(1023);
+    let edge = period / 8.0;
+    let sample = period / 2.0;
+    let stop = 1.75 * period;
+    for repeats in [2, -1] {
+        let netlist = Netlist::parse(&format!(
+            "advanced pattern\nV1 v 0 PAT(1 0 -{period:e} {edge:e} {edge:e} {sample:e} b10) R={repeats}\nR1 v 0 1k\n.end"
+        ))
+        .unwrap();
+        let events = Engine::default()
+            .transient_source_event_times_with_abort(&netlist, stop, edge, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(
+            events,
+            [0., 1., 7., 9., 15., 16., 17., 23., 25.].map(|tick| tick * (period / 16.))
+        );
+        let ElementKind::VoltageSource(spec) = &netlist.elements[0].kind else {
+            unreachable!()
+        };
+        let source = VoltageSources::prepare_source_spec_with_dialect(
+            spec,
+            edge,
+            stop,
+            SourceRules::default(),
+        );
+        assert_eq!(source.value_at(1.25 * period), 1.0);
+        assert_eq!(source.value_at(1.5 * period), 0.5);
+        assert_eq!(source.value_at(1.75 * period), 0.0);
+    }
+}
+
+#[test]
 fn pat_schedules_only_the_cycles_that_touch_the_window() {
     let sample = 2.0_f64.powi(-39);
     let edge = sample / 4.;

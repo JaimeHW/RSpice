@@ -44,22 +44,24 @@ impl VoltageSources {
         // Bounded neighbouring-cycle lookup avoids advancing the query time
         // or enumerating every earlier pattern. Keep the addition order used
         // by the source-event scheduler.
-        let center = ((time - delay) / duration).round();
+        let center = crate::numerics::source_cycle_position(time, delay, duration).round();
+        let start_at = |index| crate::numerics::scaled_table_time(index, duration, delay);
         let mut cycle = 0.0;
+        let mut base = delay;
         for delta in [-1.0, 0.0, 1.0] {
             let candidate = center + delta;
-            let start = delay + candidate * duration;
+            let start = start_at(candidate);
             if candidate.is_finite() && candidate > cycle && !before(time, start, side) {
                 cycle = candidate;
+                base = start;
             }
         }
-        let base = delay + cycle * duration;
         let clock = |at: Value| {
             if at == duration {
                 // The scheduler also emits the next cycle's first point.
                 // Give this shared seam one clock: (base + duration) can
                 // round differently and otherwise create a spurious hold.
-                delay + (cycle + 1.0) * duration
+                start_at(cycle + 1.0)
             } else {
                 base + at
             }

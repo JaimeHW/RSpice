@@ -1065,16 +1065,19 @@ impl Engine {
                 // duration to an already rounded start can create a second
                 // clock one ulp away from the next cycle's actual origin.
                 source_times.retain(|&time| time >= 0.0 && time < pattern_duration);
-                let mut cycle = ((from - origin - pattern_duration) / pattern_duration)
-                    .floor()
-                    .max(0.0);
-                let first = origin + cycle * pattern_duration;
+                let start_at =
+                    |index| crate::numerics::scaled_table_time(index, pattern_duration, origin);
+                let mut cycle =
+                    (crate::numerics::source_cycle_position(from, origin, pattern_duration) - 1.0)
+                        .floor()
+                        .max(0.0);
+                let first = start_at(cycle);
                 let last = to.min(final_start);
                 if first > last {
                     return Ok(());
                 }
                 Self::check_periodic_source_schedule(
-                    (last - first) / pattern_duration,
+                    crate::numerics::source_cycle_position(last, first, pattern_duration),
                     source_times.len(),
                     max_points,
                 )?;
@@ -1084,7 +1087,7 @@ impl Engine {
                     if index.is_multiple_of(1024) {
                         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;
                     }
-                    let start = origin + cycle * pattern_duration;
+                    let start = start_at(cycle);
                     if start > last {
                         break;
                     }

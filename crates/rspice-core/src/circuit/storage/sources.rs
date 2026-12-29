@@ -3076,6 +3076,18 @@ impl VoltageSources {
         };
         let mut source_time = elapsed;
         if elapsed >= pattern_duration {
+            // Opposite finite clocks can overflow their unwrapped age.
+            // Evaluate directly from the neighbouring physical starts.
+            if !elapsed.is_finite() {
+                return Self::pat_limit::<DERIVATIVE>(
+                    [vhi, vlo],
+                    [delay, rise, fall, sample],
+                    data,
+                    repeat_count,
+                    time,
+                    SourceTimeSide::RightLimit,
+                );
+            }
             let cycle = (elapsed / pattern_duration).floor();
             source_time = if !DERIVATIVE {
                 // Recover the low part of time - base (FastTwoSum). A fused
@@ -3325,7 +3337,11 @@ impl VoltageSources {
             } else {
                 ((origin - delay) / duration).round()
             };
-            origin + (Value::from(repeat_count) - skipped) * duration
+            crate::numerics::scaled_table_time(
+                Value::from(repeat_count) - skipped,
+                duration,
+                origin,
+            )
         };
         (origin, final_start)
     }
