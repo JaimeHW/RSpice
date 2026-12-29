@@ -116,7 +116,10 @@ fn a_whole_read_larger_than_the_budget_is_refused_not_attempted() {
     set_whole_read_budget(8 * 63);
     let refused = values.read_whole().unwrap_err();
     set_whole_read_budget(1 << 30);
-    assert!(refused.cause.contains("read it by window"), "{refused}");
+    assert!(
+        refused.cause.contains("more than the 504 bytes"),
+        "{refused}"
+    );
     assert_eq!(column.reads.load(Ordering::SeqCst), 0, "nothing was read");
     assert_eq!(values.read_whole().unwrap().len(), 64);
     // Memory is never refused: it is already held.
