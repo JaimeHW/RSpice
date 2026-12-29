@@ -8851,14 +8851,24 @@ impl SemanticAnalyzer {
                     };
                     return self.materialize_output_function_call(func, &call, module, sink);
                 }
+                let args = call
+                    .args
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        let value = self.materialize_output_function_calls(arg, module, sink)?;
+                        if !self.bind_transition_time(call, index, &value) {
+                            return Ok(value);
+                        }
+                        let span = value.span();
+                        let name = self.evaluate_once(value, VarType::Real, span, module, sink)?;
+                        Ok(Expression::Identifier(Identifier { name, span }))
+                    })
+                    .collect::<CompileResult<Vec<_>>>()?;
                 Expression::Call(CallExpr {
                     resolved_builtin: call.resolved_builtin,
                     name: call.name.clone(),
-                    args: call
-                        .args
-                        .iter()
-                        .map(|arg| self.materialize_output_function_calls(arg, module, sink))
-                        .collect::<CompileResult<Vec<_>>>()?,
+                    args,
                     span: call.span,
                 })
             }
@@ -9096,10 +9106,10 @@ impl SemanticAnalyzer {
                     || self
                         .user_function_for_call(call)
                         .is_some_and(|func| self.function_should_materialize(func, call))
-                    || call
-                        .args
-                        .iter()
-                        .any(|arg| self.expression_contains_output_function_call(arg))
+                    || call.args.iter().enumerate().any(|(index, arg)| {
+                        self.bind_transition_time(call, index, arg)
+                            || self.expression_contains_output_function_call(arg)
+                    })
             }
             Expression::SystemFunction(function) => {
                 self.is_system_value_call(function)
@@ -9213,6 +9223,16 @@ impl SemanticAnalyzer {
         Ok(lowered)
     }
 
+    /// The default-time test reads a width twice and an omitted fall reuses
+    /// the rise. Bind any analog operator first so these reads share its
+    /// single history and the default test never guards the operator.
+    fn bind_transition_time(&self, call: &CallExpr, index: usize, arg: &Expression) -> bool {
+        matches!(index, 2 | 3)
+            && call.name.eq_ignore_ascii_case("transition")
+            && self.user_function_for_call(call).is_none()
+            && self.contains_analog_operator(arg)
+    }
+
     /// Materialize transition timing defaults before IR construction so the
     /// runtime receives the module-scoped `default_transition` value without
     /// extending the compact four-operand VM instruction. Explicit zero rise
@@ -9235,11 +9255,10 @@ impl SemanticAnalyzer {
             .cloned()
             .unwrap_or_else(|| Self::number_expr(self.current_default_transition, span));
         let effective_rise = self.materialize_transition_time_default(raw_rise, span);
-        let raw_fall = args
-            .get(3)
-            .cloned()
-            .unwrap_or_else(|| effective_rise.clone());
-        let effective_fall = self.materialize_transition_time_default(raw_fall, span);
+        let effective_fall = match args.get(3) {
+            Some(value) => self.materialize_transition_time_default(value.clone(), span),
+            None => effective_rise.clone(),
+        };
         if args.len() == 2 {
             args.push(effective_rise);
         } else {

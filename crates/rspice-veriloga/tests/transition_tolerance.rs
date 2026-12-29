@@ -124,6 +124,35 @@ fn delayed_reversal_stamps_only_the_slope_since_the_new_edge() {
 }
 
 #[test]
+fn a_filter_in_a_transition_time_advances_once_and_owns_one_history() {
+    let width = "transition(1+V(p),0,1,1,0.125)";
+    for timing in [width.to_owned(), format!("1,{width}")] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module widths(p); inout p; electrical p;
+             analog I(p)<+transition(V(p),0,{timing}); endmodule"
+        ));
+        // The inner filter's tolerance belongs to one site, even when
+        // its result supplies the default for both directions.
+        assert_eq!(fixture.model.transition_tolerances, [Some(0.125), None]);
+        let mut device = fixture.device("X", &[1]);
+        device.set_analysis_type(2);
+        // At t=1 the width is 1. By the falling edge at t=2 the inner
+        // filter has reached 2, so the fall completes at t=4.
+        for (t, input, expected) in [
+            (0., 0., 0.),
+            (1., 1., 0.),
+            (1.5, 1., 0.5),
+            (2., 0., 1.),
+            (3., 0., 0.5),
+            (4., 0., 0.),
+        ] {
+            assert_eq!(trial(&mut device, t, input), expected, "{timing} at {t}");
+            device.try_advance_state().unwrap();
+        }
+    }
+}
+
+#[test]
 fn specialization_preserves_distinct_policies_on_sibling_sites() {
     let source = "module timing(p); inout p; electrical p; parameter real tt=0.125;
         analog I(p)<+transition(V(p),0.25,1,1,tt/2)+transition(V(p),0.5,1,1,0);
