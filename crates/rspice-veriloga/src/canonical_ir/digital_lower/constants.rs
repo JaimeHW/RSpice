@@ -276,6 +276,7 @@ pub(super) fn constant_value(
         outputs[0],
         expression.span().into(),
         functions.routines,
+        &[],
     )
     .ok()?;
     Some((value, signed))
@@ -857,6 +858,7 @@ fn resolve_one(
         outputs[0],
         declaration.span.into(),
         functions.routines,
+        &[],
     )
     .map_err(|error| {
         refuse(format!(
@@ -1075,7 +1077,7 @@ fn bind_expression_locals(
         let local = &scope.locals[usize::from(local)];
         let initial = local
             .shared
-            .filter(|_| initial_values)
+            .filter(|_| initial_values && local.array.is_none())
             .and_then(|signal| scope.signals[usize::from(signal)].initial_value.as_ref())
             .map(|value| match value {
                 DigitalInitialValue::Real(value) => lowerer.real_constant(*value),
@@ -1110,6 +1112,11 @@ fn bind_expression_locals(
             let array = scope
                 .array_declaration(&name)
                 .expect("static array declaration");
+            // Retain the element store only for declaration assignments.
+            // Shape queries still bind without access to any stored value.
+            if initial_values {
+                lowerer.locals[usize::from(id)].array = local.array;
+            }
             lowerer.locals[usize::from(id)].frame_array =
                 Some(Box::new(local_arrays::RoutineArray {
                     whole_values: true,
@@ -1196,8 +1203,14 @@ pub(super) fn static_initializer(
                                          RSpice, please report it with this file"
             ))
         })?;
-    let value = evaluate_constant_expression(function, outputs[0], span.into(), functions.routines)
-        .map_err(|error| refuse(format!("cannot be computed: {error}")))?;
+    let value = evaluate_constant_expression(
+        function,
+        outputs[0],
+        span.into(),
+        functions.routines,
+        scope.map_or(&[][..], |scope| scope.signals.as_slice()),
+    )
+    .map_err(|error| refuse(format!("cannot be computed: {error}")))?;
     Ok(match value {
         DigitalScalar::FourState(value) if !real => DigitalInitialValue::FourState(value),
         DigitalScalar::Integer(value) if !real => {

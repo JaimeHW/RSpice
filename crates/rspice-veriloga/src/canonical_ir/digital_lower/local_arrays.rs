@@ -605,13 +605,6 @@ impl ProcessLowerer<'_> {
         index: ValueId,
         signed: bool,
     ) -> ValueId {
-        // A static initializer has no frame. Static routine arrays cannot
-        // have declaration assignments, so every element still holds the
-        // same type default. An invalid index also reads that default.
-        if self.constant_expression && self.locals[usize::from(id)].slot.is_none() {
-            return self.read_local(block, id);
-        }
-        let (slot, index) = self.frame_element(id, index, signed);
         let ty = if self.local_is_real(id) {
             CfgValueType::Real
         } else {
@@ -619,14 +612,26 @@ impl ProcessLowerer<'_> {
                 width: self.local_width(id),
             }
         };
-        let read = self.builder.push(
-            block,
-            ty,
+        let local = &self.locals[usize::from(id)];
+        let kind = if self.constant_expression && local.slot.is_none() {
+            // A declaration initializer has no frame. Read the selected
+            // cell of a previously initialized static array directly.
+            let Some((_, array)) = local.array else {
+                return self.read_local(block, id);
+            };
+            CfgValueKind::DigitalArrayRead {
+                array,
+                index,
+                signed,
+            }
+        } else {
+            let (slot, index) = self.frame_element(id, index, signed);
             CfgValueKind::FrameSlotRead {
                 slot,
                 index: Some(index),
-            },
-        );
+            }
+        };
+        let read = self.builder.push(block, ty, kind);
         if self.locals[usize::from(id)].two_state {
             self.convert_two_state(block, read)
         } else {

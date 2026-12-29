@@ -2363,12 +2363,13 @@ pub(crate) fn validate_resume(
 }
 
 /// What an evaluation is interpreted for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Interpretation {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Interpretation<'a> {
     /// A running simulation, in a build that compiles no digital code.
     Simulation,
-    /// The compiler's own folding of a constant, in every build.
-    Constant,
+    /// The compiler's own folding of a constant, in every build. Only
+    /// declaration initializers may refer to already initialized array cells.
+    Constant(&'a [DigitalSignal]),
 }
 
 /// Run `evaluation` to its end, its frame's automatic variables lent in
@@ -2377,7 +2378,7 @@ pub(crate) enum Interpretation {
 #[cfg_attr(feature = "vm-census", track_caller)]
 pub(crate) fn interpret_evaluation(
     evaluation: &DigitalEvaluation<'_>,
-    purpose: Interpretation,
+    purpose: Interpretation<'_>,
     environment: &mut dyn DigitalEnvironment,
     slots: &mut Vec<DigitalScalar>,
     scratch: &mut DigitalEvalScratch,
@@ -2489,6 +2490,7 @@ pub(crate) fn evaluate_constant_expression(
     result: ValueId,
     span: super::SourceSpanRef,
     routines: Vec<super::digital::DigitalRoutine>,
+    initial_signals: &[DigitalSignal],
 ) -> Result<DigitalScalar, DigitalEvalError> {
     let process = CfgDigitalProcess {
         time_scale: Default::default(),
@@ -2527,7 +2529,7 @@ pub(crate) fn evaluate_constant_expression(
             (&process.function, process.time_scale),
             &mut environment,
             &mut scratch,
-            Interpretation::Constant,
+            Interpretation::Constant(initial_signals),
         );
         for operation in operations {
             let value = folder.compute(operation.result)?;
@@ -2538,7 +2540,7 @@ pub(crate) fn evaluate_constant_expression(
         let mut values = Vec::new();
         interpret_evaluation(
             &evaluation,
-            Interpretation::Constant,
+            Interpretation::Constant(initial_signals),
             &mut environment,
             &mut Vec::new(),
             &mut scratch,
@@ -2581,7 +2583,7 @@ struct Interpreter<'a, 's, E: ?Sized> {
     slots: Vec<DigitalScalar>,
     /// The module time unit `$time` and `%t` use in the running frame.
     time_scale: crate::time_scale::ModuleTimeScale,
-    purpose: Interpretation,
+    purpose: Interpretation<'a>,
     /// The frames below the running one, innermost last.
     frames: Vec<Frame<'a>>,
     /// The disabled named block the thread is leaving, until its unwinding
@@ -3077,11 +3079,11 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         (function, time_scale): (&'a CfgFunction, crate::time_scale::ModuleTimeScale),
         environment: &'a mut E,
         scratch: &'s mut DigitalEvalScratch,
-        purpose: Interpretation,
+        purpose: Interpretation<'a>,
     ) -> Self {
         rspice_veriloga_runtime::vm_census!(match purpose {
             Interpretation::Simulation => "digital interpreter",
-            Interpretation::Constant => "compile: digital constant",
+            Interpretation::Constant(_) => "compile: digital constant",
         });
         // A generation bump rather than a clear: the observable state is the
         // same table an allocation would have produced — every slot empty —
@@ -3586,14 +3588,30 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 array,
                 index,
                 signed,
-            } => operands::array_read(
-                self.plan,
-                &*self.environment,
-                &self.ops(),
-                *array,
-                *index,
-                *signed,
-            ),
+            } => {
+                if let Interpretation::Constant(signals) = self.purpose {
+                    use super::digital::DigitalInitialValue;
+                    let element = operands::array_element(&self.ops(), *array, *index, *signed)?;
+                    let cell = signals
+                        .get(usize::from(element.unwrap_or(array.base)))
+                        .ok_or(DigitalEvalError::UndeclaredSignal(array.base))?;
+                    return Ok(match element.and(cell.initial_value.as_ref()) {
+                        Some(DigitalInitialValue::FourState(value)) => {
+                            DigitalScalar::FourState(value.clone())
+                        }
+                        Some(DigitalInitialValue::Real(value)) => DigitalScalar::Real(*value),
+                        None => default_scalar(self.function.value(id).value_type),
+                    });
+                }
+                operands::array_read(
+                    self.plan,
+                    &*self.environment,
+                    &self.ops(),
+                    *array,
+                    *index,
+                    *signed,
+                )
+            }
             CfgValueKind::DigitalPackedBlockingWrite {
                 signal,
                 select,
@@ -4119,6 +4137,7 @@ mod tests {
                     end: 0,
                 },
                 Vec::new(),
+                &[],
             );
             assert!(read.is_err(), "a constant read {kind:?} as {read:?}");
         }

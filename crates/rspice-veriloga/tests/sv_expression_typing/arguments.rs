@@ -281,6 +281,40 @@ fn static_initializers_bind_local_storage_once_before_the_first_call() {
 }
 
 #[test]
+fn static_initializers_read_selected_cells_of_earlier_const_arrays() {
+    let src = r#"module m;
+        logic [7:0] first, second, from_task, from_block;
+        function static integer f();
+            const static logic [7:0] a[1:-1]='{36,66,123};
+            static integer i=1;
+            static integer v=(a[i+1]==='x) ? a[i]+a[0] : 0;
+            v=v+1;
+            return v;
+        endfunction
+        task t;
+            const static bit [7:0] a[0:1]='{11,22};
+            const static int b[1:0]='{a[1],a[0]+a[1]};
+            static int v=b[1]+a['x];
+            from_task=v;
+        endtask
+        initial begin
+            const static logic [7:0] grid[1:0][-1:0]='{'{11,22},'{33,44}};
+            const static int q=grid[1][0]+grid[0][-1];
+            first=f(); second=f(); t(); from_block=q;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["first", "second", "from_task", "from_block"]),
+        ["01100111", "01101000", "00010110", "00110111"]
+    );
+    refused(
+        "module m; initial begin int a[0:1]; const static int b=a[1]; end endmodule",
+        "static const initializer",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn constant_bounds_query_the_visible_local_type() {
     let src = r#"module m;
         parameter integer W=4;

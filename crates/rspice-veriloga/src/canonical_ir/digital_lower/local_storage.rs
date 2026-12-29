@@ -146,7 +146,16 @@ impl ProcessLowerer<'_> {
         for read in reads {
             if let Some(id) = self.lookup_local(&read) {
                 let source = &self.locals[usize::from(id)];
-                if source.static_const.is_some() {
+                // A const array publishes all its cells together before the
+                // following declaration. A self-reference has no value yet.
+                let initialized_array = source.const_lifetime
+                    == Some(crate::ast::ConstLifetime::Static)
+                    && source.array.is_some_and(|(_, array)| {
+                        self.signals[usize::from(array.base)]
+                            .initial_value
+                            .is_some()
+                    });
+                if source.static_const.is_some() || initialized_array {
                     // Pass local values through the lexical scope so a call in
                     // this initializer still sees its own module parameters.
                     continue;
