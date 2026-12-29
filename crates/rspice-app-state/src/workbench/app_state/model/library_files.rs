@@ -117,9 +117,8 @@ pub struct FileSession {
     /// The revision and digest this session loaded; none when it could not,
     /// or for a file this session made that no save has written yet.
     pub loaded: Option<FileRevision>,
-    /// The digest of what this session loaded as this build writes it: the
-    /// file has edits here exactly when the project's parts encode to other
-    /// bytes. None for a file not loaded.
+    /// Edit digest of the loaded content, excluding derived net numbers.
+    /// None for a file not loaded.
     pub content: Option<ContentDigest>,
     /// The file's size and modification time when last read or checked: a
     /// check hashes the file only when these moved.

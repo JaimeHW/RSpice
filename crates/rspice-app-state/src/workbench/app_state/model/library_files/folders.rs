@@ -127,7 +127,7 @@ pub(super) fn from_read(
                 content: image
                     .encode(&file, revision.revision)
                     .and_then(Result::ok)
-                    .map(|encoded| encoded.digest),
+                    .map(|encoded| encoded.edit_digest),
                 stamp,
                 ..FileSession::default()
             },

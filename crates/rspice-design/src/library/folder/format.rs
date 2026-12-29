@@ -389,7 +389,10 @@ pub enum LibraryFileError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedFile {
     pub bytes: Vec<u8>,
+    /// Exact file identity, including stored net numbers.
     pub digest: ContentDigest,
+    /// What changed through editing the drawing, independent of automatic numbering.
+    pub edit_digest: ContentDigest,
 }
 
 /// The exact bytes of a library file: pretty JSON with every object's keys
@@ -398,12 +401,36 @@ pub struct EncodedFile {
 pub fn encode_library_file(value: &impl Serialize) -> Result<EncodedFile, LibraryFileError> {
     let value =
         serde_json::to_value(value).map_err(|error| LibraryFileError::Encode(error.to_string()))?;
-    let mut text = serde_json::to_string_pretty(&canonical(value))
+    let mut value = canonical(value);
+    let mut text = serde_json::to_string_pretty(&value)
         .map_err(|error| LibraryFileError::Encode(error.to_string()))?;
     text.push('\n');
     let bytes = text.into_bytes();
     let digest = digest_file_bytes(&bytes);
-    Ok(EncodedFile { bytes, digest })
+    // Opening a drawing can assign numbers before the next edit. Retain
+    // them in the file and its conflict check, but leave them out of the
+    // edit comparison, as the project's document registry does.
+    let edit_digest = if value.get("format").and_then(serde_json::Value::as_str)
+        == Some(LIBRARY_FILE_FORMAT)
+        && value.get("view").is_some()
+        && let Some(drawing) = value
+            .get_mut("drawing")
+            .and_then(serde_json::Value::as_object_mut)
+        && drawing.remove("automatic_nets").is_some()
+    {
+        let mut hash = Sha256::new();
+        serde_json::to_writer_pretty(&mut hash, &value)
+            .map_err(|error| LibraryFileError::Encode(error.to_string()))?;
+        hash.update(b"\n");
+        ContentDigest::from_bytes(hash.finalize().into())
+    } else {
+        digest
+    };
+    Ok(EncodedFile {
+        bytes,
+        digest,
+        edit_digest,
+    })
 }
 
 /// The digest a library file is known by: SHA-256 over its exact bytes.

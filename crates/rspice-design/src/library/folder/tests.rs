@@ -276,6 +276,35 @@ fn one_content_is_one_byte_string_whatever_order_its_maps_were_built_in() {
 }
 
 #[test]
+fn numbering_a_drawing_changes_its_file_without_making_an_edit() {
+    use crate::schematic::{automatic_nets::AutomaticNets, owned::Schematic};
+
+    let mut file = CellViewFile::of_view(&View::new("schematic", ViewType::Schematic), 2);
+    file.drawing = Some(Schematic::default());
+    let before = encode_library_file(&file).unwrap();
+    file.drawing
+        .as_mut()
+        .unwrap()
+        .keep_automatic_nets(&AutomaticNets::new(vec![], 7));
+    let after = encode_library_file(&file).unwrap();
+    assert_ne!(before.digest, after.digest);
+    assert_eq!(after.digest, digest_file_bytes(&after.bytes));
+    assert_eq!(before.edit_digest, after.edit_digest);
+    let restored = CellViewFile::decode(&after.bytes).unwrap();
+    assert_eq!(
+        restored.drawing.unwrap().document().automatic_nets.given(),
+        7
+    );
+    file.view
+        .metadata
+        .insert("automatic_nets".into(), "user value".into());
+    assert_ne!(
+        encode_library_file(&file).unwrap().edit_digest,
+        after.edit_digest
+    );
+}
+
+#[test]
 fn a_manifest_names_its_library_and_a_newer_format_says_so() {
     let mut library = Library::new("analog");
     library.technology = "gpdk045".to_owned();

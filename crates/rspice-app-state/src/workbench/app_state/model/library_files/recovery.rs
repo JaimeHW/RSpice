@@ -55,7 +55,7 @@ impl Model {
                 let content = state.and_then(|state| state.content);
                 let base = loaded.map_or(0, |loaded| loaded.revision);
                 let encoded = image.encode(&library_file, base).and_then(Result::ok);
-                if encoded.map(|encoded| encoded.digest) == content {
+                if encoded.map(|encoded| encoded.edit_digest) == content {
                     continue;
                 }
                 unsaved.push(UnsavedLibraryFile {

@@ -69,7 +69,7 @@ impl Model {
                 .files()
                 .into_iter()
                 .filter_map(|file| {
-                    let digest = parts.encode(&file, 0)?.ok()?.digest;
+                    let digest = parts.encode(&file, 0)?.ok()?.edit_digest;
                     Some((file, digest))
                 })
                 .collect::<BTreeMap<_, _>>();

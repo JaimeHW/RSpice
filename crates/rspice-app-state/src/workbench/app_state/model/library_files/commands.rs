@@ -233,7 +233,7 @@ impl Model {
                             revision: 1,
                             digest: encoded.digest,
                         }),
-                        content: Some(encoded.digest),
+                        content: Some(encoded.edit_digest),
                         stamp,
                         ..super::FileSession::default()
                     },
@@ -951,7 +951,7 @@ impl Model {
                 let now = image
                     .encode(file, revision)
                     .and_then(Result::ok)
-                    .map(|encoded| encoded.digest);
+                    .map(|encoded| encoded.edit_digest);
                 state.edited = now != state.content;
                 state.encoded = now;
             }
@@ -1028,7 +1028,7 @@ impl Model {
                 (record.revision, encode_library_file(&record))
             }
         };
-        let content = content.ok().map(|encoded| encoded.digest);
+        let content = content.ok().map(|encoded| encoded.edit_digest);
         if let Some(session) = self.library_files.library_mut(library) {
             let state = session.files.entry(file.clone()).or_default();
             state.loaded = Some(FileRevision { revision, digest });

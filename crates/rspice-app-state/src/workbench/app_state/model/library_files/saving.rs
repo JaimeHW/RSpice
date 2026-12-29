@@ -187,7 +187,7 @@ impl Model {
                 let base = loaded.map_or(0, |loaded| loaded.revision);
                 let encoded = image.encode(&library_file, base).and_then(Result::ok);
                 let content = state.and_then(|state| state.content);
-                if encoded.as_ref().map(|encoded| encoded.digest) == content {
+                if encoded.as_ref().map(|encoded| encoded.edit_digest) == content {
                     continue;
                 }
                 let shown = format!("{}/{library_file}", reference.name);
@@ -249,7 +249,7 @@ impl Model {
                     revision: *revision,
                     digest: encoded.digest,
                 });
-                state.content = Some(encoded.digest);
+                state.content = Some(encoded.edit_digest);
                 state.stamp = stamp;
                 state.on_disk = OnDisk::AsLoaded;
                 state.edited = false;
