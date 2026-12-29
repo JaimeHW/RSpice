@@ -13,6 +13,7 @@
 //!   ports' noise waves.
 
 use num_complex::Complex64;
+use rspice_core_base::numerics::compensated_add;
 use rspice_core_base::numerics::vector_fitting::clip_singular_values;
 
 /// Boltzmann's constant, J/K.
@@ -36,18 +37,46 @@ pub struct TwoPortNoise {
 /// The branch-row noise correlation (V²/Hz, by rows) of a passive network
 /// with scattering matrix `s` at `temperature_k`.
 pub fn thermal(s: &[Complex64], reference_ohms: &[f64], temperature_k: f64) -> Vec<Complex64> {
-    let n = reference_ohms.len();
-    let passive = clip_singular_values(s, n, 1.0);
-    thermal_passive(&passive, reference_ohms, temperature_k)
+    thermal_sample(s, reference_ohms, temperature_k, false, |_| false)
 }
 
-/// Use exactly the signal matrix when the N-port has already enforced passivity.
-pub(super) fn thermal_passive(
-    passive: &[Complex64],
+/// Recover 1 - Σ |S_k|² when forming the sum first would round away
+/// a small loss. An exact polar unit wave contributes one even when its
+/// rounded Cartesian components would imply a small positive resistance.
+fn row_loss(row: &[Complex64], unit: impl Fn(usize) -> bool) -> f64 {
+    let mut loss = 1.0;
+    let mut correction = 0.0;
+    for (k, value) in row.iter().enumerate() {
+        if unit(k) {
+            compensated_add(&mut loss, &mut correction, -1.0);
+            continue;
+        }
+        for x in [value.re, value.im] {
+            if x != 0.0 {
+                let square = x * x;
+                compensated_add(&mut loss, &mut correction, -square);
+                correction += (-x).mul_add(x, square);
+            }
+        }
+    }
+    loss + correction
+}
+
+pub(super) fn thermal_sample(
+    s: &[Complex64],
     reference_ohms: &[f64],
     temperature_k: f64,
+    enforced: bool,
+    unit: impl Fn(usize) -> bool,
 ) -> Vec<Complex64> {
     let n = reference_ohms.len();
+    let clipped;
+    let passive = if enforced {
+        s
+    } else {
+        clipped = clip_singular_values(s, n, 1.0);
+        &clipped
+    };
     let kt = BOLTZMANN * temperature_k.max(0.0);
     let mut out = vec![Complex64::new(0.0, 0.0); n * n];
     for i in 0..n {
@@ -56,7 +85,14 @@ pub(super) fn thermal_passive(
                 .map(|k| passive[i * n + k] * passive[j * n + k].conj())
                 .sum();
             let identity = if i == j { 1.0 } else { 0.0 };
-            let waves = (Complex64::new(identity, 0.0) - product) * kt;
+            let mut residual = Complex64::new(identity, 0.0) - product;
+            if i == j && residual.re.abs() < 4.0 * n as f64 * f64::EPSILON.sqrt() {
+                let start = i * n;
+                residual.re = row_loss(&passive[start..start + n], |k| {
+                    unit(start + k) && s[start + k] == passive[start + k]
+                });
+            }
+            let waves = residual * kt;
             out[i * n + j] = waves * 4.0 * (reference_ohms[i] * reference_ohms[j]).sqrt();
         }
     }
@@ -329,6 +365,15 @@ mod tests {
             let power: f64 = columns.iter().map(|l| l[2].norm_sqr()).sum();
             assert!((power / matrix[8].re - 1.).abs() < 1e-14);
         }
+    }
+
+    #[test]
+    fn an_almost_unit_complex_reflection_keeps_its_cartesian_loss() {
+        let gamma = Complex64::new(1.0 - 2.0_f64.powi(-53), 7.0 * 2.0_f64.powi(-29));
+        let loss = 15.0 * 2.0_f64.powi(-58) - 2.0_f64.powi(-106);
+        let expected = 4.0 * BOLTZMANN * 300.0 * 50.0 * loss;
+        let covariance = thermal(&[gamma], &[50.0], 300.0);
+        assert!((covariance[0].re / expected - 1.0).abs() < 1e-14);
     }
 
     #[test]

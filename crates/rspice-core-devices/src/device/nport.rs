@@ -174,15 +174,18 @@ impl NPort {
                 let s = self.scattering(frequency_hz);
                 let enforced =
                     matches!(&self.network, Network::Data(data) if data.enforces_passivity());
-                let covariance = if enforced {
-                    noise::thermal_passive
-                } else {
-                    noise::thermal
+                let units = match &self.network {
+                    Network::Data(data) if self.fitted.is_none() => {
+                        data.unit_waves_at(frequency_hz)
+                    }
+                    _ => None,
                 };
-                Some(covariance(
+                Some(noise::thermal_sample(
                     &s,
                     self.network.reference_ohms(),
                     temperature_k + trise,
+                    enforced,
+                    |entry| units.as_ref().is_some_and(|unit| unit(entry)),
                 ))
             }
             NPortNoise::Parameters(table) => {

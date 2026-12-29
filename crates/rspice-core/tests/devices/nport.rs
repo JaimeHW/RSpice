@@ -305,6 +305,76 @@ fn a_nearly_short_port_preserves_its_small_complex_impedance() {
     }
 }
 
+fn lightly_loaded_port_noise(file: &DataFile) -> rspice_core::analysis::NoiseResult {
+    let deck = Netlist::parse(&format!(
+        "weak loss\nS1 a b 0 dut\n.model dut S TSTONEFILE={}\n\
+         Ra a 0 50 noiseless\nRb b 0 1e18 noiseless\nI1 0 b AC 1\n.end",
+        file.0
+    ))
+    .unwrap();
+    engine()
+        .run_noise_named_with_input_source_and_abort(
+            &deck,
+            "b",
+            None,
+            "I1",
+            &[1.0],
+            300.15,
+            &NoAbort,
+        )
+        .unwrap()
+        .remove(0)
+}
+
+#[test]
+fn thermal_loss_survives_a_scattered_row_power_that_rounds_to_one() {
+    // The rows are orthogonal, and the matched first port returns no wave.
+    // The second port's high impedance makes its small loss observable.
+    let r = 0.999_999_999_999_999_9;
+    let t = 1.45e-8;
+    let file = DataFile::new(
+        "nport-weak-loss.s2p",
+        &format!("# Hz S RI R 50\n1 {r} 0 {t} 0 -{t} 0 {r} 0\n"),
+    );
+    let point = lightly_loaded_port_noise(&file);
+    let loss = (1.0 - r) * (1.0 + r) - t * t;
+    let divisor = (1.0 - r) + (1.0 + r) * 50.0 / 1e18;
+    let expected = 4.0 * 1.380_649e-23 * 300.15 * 50.0 * loss / (divisor * divisor);
+    assert!((point.output_noise_density / expected - 1.0).abs() < 1e-10);
+}
+
+#[test]
+fn a_unit_polar_wave_is_lossless_only_at_its_own_sample() {
+    for (format, unit, half) in [("MA", "1", "0.5"), ("DB", "0", "-6.020599913279624")] {
+        let file = DataFile::new(
+            "nport-unit-wave.s1p",
+            &format!("# Hz S {format} R 50\n1 {unit} 224\n3 {half} 244\n"),
+        );
+        let deck = Netlist::parse(&format!(
+            "unit wave\nS1 b 0 dut\n.model dut S TSTONEFILE={}\n\
+             Rb b 0 50 noiseless\nI1 0 b AC 1\n.end",
+            file.0
+        ))
+        .unwrap();
+        let result = engine()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "b",
+                None,
+                "I1",
+                &[1.0, 2.0, 3.0],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(result[0].output_noise_density, 0.0);
+        for (point, magnitude) in result[1..].iter().zip([0.75, 0.5]) {
+            let expected = 1.380_649e-23 * 300.15 * 50.0 * (1.0 - magnitude * magnitude);
+            assert!((point.output_noise_density / expected - 1.0).abs() < 1e-10);
+        }
+    }
+}
+
 #[test]
 fn an_isolated_matched_port_cannot_silence_a_nearly_open_noisy_load() {
     let reflection = 0.999_999_999_999_99;
@@ -316,25 +386,9 @@ fn an_isolated_matched_port_cannot_silence_a_nearly_open_noisy_load() {
             "nport-isolated-noise.s2p",
             &format!("# Hz S RI R 50\n1 {other} 0 0 0 0 0 {reflection} 0\n"),
         );
-        let deck = Netlist::parse(&format!(
-            "isolated ports\nS1 a b 0 dut\n.model dut S TSTONEFILE={}\n\
-             Ra a 0 50 noiseless\nRb b 0 1e18 noiseless\nI1 0 b AC 1\n.end",
-            file.0
-        ))
-        .unwrap();
-        let result = engine()
-            .run_noise_named_with_input_source_and_abort(
-                &deck,
-                "b",
-                None,
-                "I1",
-                &[1.0],
-                300.15,
-                &NoAbort,
-            )
-            .unwrap();
-        assert!((result[0].input_gain_magnitude / gain - 1.0).abs() < 1e-10);
-        assert!((result[0].output_noise_density / expected - 1.0).abs() < 1e-10);
+        let point = lightly_loaded_port_noise(&file);
+        assert!((point.input_gain_magnitude / gain - 1.0).abs() < 1e-10);
+        assert!((point.output_noise_density / expected - 1.0).abs() < 1e-10);
     }
 }
 

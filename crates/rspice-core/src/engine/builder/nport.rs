@@ -411,6 +411,13 @@ pub(crate) fn build_nport(
         .map(|k| circuit.allocate_branch_named(&format!("{name}#p{k}")))
         .collect();
     let frequency_model = settings.interp == "rational" || settings.time_domain_ac;
+    if !frequency_model
+        && !settings.enforce_data_passivity
+        && matches!(noise, NPortNoise::Thermal { .. })
+    {
+        data.set_unit_s_entries(network.unit_s_entries())
+            .map_err(|error| refuse(format!("'{shown}': {error}")))?;
+    }
     let model = if frequency_model || time_domain {
         Some(fitted_model(
             name, &shown, &data, &settings, has_gain, threads, abort,

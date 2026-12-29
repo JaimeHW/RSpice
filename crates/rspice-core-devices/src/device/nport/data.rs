@@ -57,6 +57,7 @@ pub struct NetworkData {
     /// gives DC.
     frequencies_hz: Vec<f64>,
     matrices: Vec<Vec<Complex64>>,
+    unit_waves: Vec<u64>,
     /// Each entry's magnitude and unwrapped phase at every point, entries by
     /// rows. With `dcextrap=unwrap` and no 0 Hz point, a DC point is
     /// prepended to these (and to `knots`).
@@ -116,6 +117,7 @@ impl NetworkData {
             ports,
             frequencies_hz,
             matrices,
+            unit_waves: Vec::new(),
             magnitude: Vec::new(),
             phase: Vec::new(),
             knots: Vec::new(),
@@ -198,6 +200,48 @@ impl NetworkData {
 
     pub fn ports(&self) -> usize {
         self.ports
+    }
+
+    /// Remember exact unit magnitudes from direct polar S data. Indices
+    /// are in frequency order, then row, then column.
+    pub fn set_unit_s_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = usize>,
+    ) -> Result<(), &'static str> {
+        let width = self.ports * self.ports;
+        let mut mask = Vec::new();
+        for entry in entries {
+            let sample = self
+                .matrices
+                .get(entry / width)
+                .ok_or("unit S entry outside the data")?;
+            if (sample[entry % width].norm_sqr() - 1.0).abs() > 8.0 * f64::EPSILON {
+                return Err("unit S entry disagrees with the data");
+            }
+            if mask.is_empty() {
+                mask.resize((width * self.frequencies_hz.len()).div_ceil(64), 0);
+            }
+            mask[entry / 64] |= 1 << (entry % 64);
+        }
+        self.unit_waves = mask;
+        Ok(())
+    }
+
+    /// Interpolation, extrapolation and passivity projection can all change
+    /// the power. Only the original, positive-frequency samples qualify.
+    pub(super) fn unit_waves_at(&self, frequency_hz: f64) -> Option<impl Fn(usize) -> bool + '_> {
+        if self.unit_waves.is_empty() || frequency_hz <= 0.0 || self.enforce {
+            return None;
+        }
+        let sample = self
+            .frequencies_hz
+            .binary_search_by(|f| f.total_cmp(&frequency_hz))
+            .ok()?;
+        let start = sample * self.ports * self.ports;
+        Some(move |entry: usize| {
+            let index = start + entry;
+            self.unit_waves[index / 64] & (1_u64 << (index % 64)) != 0
+        })
     }
 
     pub fn reference_ohms(&self) -> &[f64] {
