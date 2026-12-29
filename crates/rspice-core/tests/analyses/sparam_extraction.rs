@@ -37,6 +37,40 @@ fn port_scattering_and_noise_read_the_load_at_run_temperature() {
 }
 
 #[test]
+fn port_noise_uses_the_resolved_ambient_even_with_an_authored_temperature() {
+    let deck =
+        Netlist::parse("RF temperature\n.temp 27\nV1 out 0 portnum=1 z0=50\nR1 out 0 75\n.end")
+            .unwrap();
+    let hot = SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    };
+    for (engine, kelvin) in [
+        (Engine::new(hot.clone()), 300.15),
+        (Engine::new_with_resolved_config(hot), 348.15),
+        (
+            Engine::try_new_for_netlist(
+                Default::default(),
+                &deck,
+                rspice_core::SimulationConfigOverrides {
+                    temperature_kelvin: Some(348.15),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+            348.15,
+        ),
+    ] {
+        let run = engine
+            .run_sp_over_grid_with_abort(&deck, &[1.], true, &NoAbort)
+            .unwrap();
+        let density = run.port_noise.unwrap().points[0].current_correlation[0][0];
+        let expected = 4. * rspice_core::constants::K_BOLTZMANN * kelvin / 75.;
+        assert!((density / expected - 1.).norm() < 1e-12);
+    }
+}
+
+#[test]
 fn configured_ports_are_resolved_after_hierarchy_and_shared_with_noise() {
     let defaults = [Port::single_ended(1, "p", 50.0)];
     for declaration in [

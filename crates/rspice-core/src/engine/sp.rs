@@ -139,6 +139,8 @@ impl Engine {
         if do_noise {
             validate_port_noise_frequencies(frequencies)?;
         }
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
@@ -219,10 +221,7 @@ impl Engine {
             .collect::<Result<Vec<_>, _>>()?;
         let renormalize = terminations != impedances;
         let reference_impedance = impedances[0];
-        let temperature = netlist.options.temp.map_or(
-            engine.config().temperature,
-            crate::constants::celsius_to_kelvin,
-        );
+        let temperature = engine.config().temperature;
         // The noise figure refers to the source port 1 is: its termination's
         // noise temperature, the circuit's unless the port states one.
         let reference_temperature = if do_noise {
