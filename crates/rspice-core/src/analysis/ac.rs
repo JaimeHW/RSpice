@@ -4,7 +4,7 @@ use crate::Complex64;
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::frequency_grid::FrequencyGridError;
-use crate::netlist::FreqVariation;
+use crate::netlist::{AnalysisCommand, FreqVariation, SourceSimulator};
 use std::sync::Arc;
 
 /// A voltage difference may have lost precision to a large common mode.
@@ -69,7 +69,14 @@ pub fn try_ac_sweep_frequencies_with_abort(
     fstop: Value,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<Value>, FrequencyGridError> {
-    let sweep = AcSweep::new(variation, points, fstart, fstop, abort)?;
+    let sweep = AcSweep::new(
+        AcSweepProfile::Standard,
+        variation,
+        points,
+        fstart,
+        fstop,
+        abort,
+    )?;
     sweep.collect(sweep.capacity()?, abort)
 }
 
@@ -88,9 +95,7 @@ pub fn try_ac_sweep_frequencies_bounded_with_abort(
     max_points: usize,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<Value>, FrequencyGridError> {
-    let sweep = AcSweep::new(variation, points, fstart, fstop, abort)?;
-    let count = sweep.visit(max_points, abort, |_| {})?;
-    sweep.collect(count, abort)
+    AcSweepProfile::Standard.frequencies(variation, points, fstart, fstop, max_points, abort)
 }
 
 /// Count the exact ngspice-compatible sweep without allocating frequency storage.
@@ -104,12 +109,72 @@ pub fn try_ac_sweep_point_count_bounded_with_abort(
     max_points: usize,
     abort: &dyn AbortSignal,
 ) -> Result<usize, FrequencyGridError> {
-    AcSweep::new(variation, points, fstart, fstop, abort)?.visit(max_points, abort, |_| {})
+    AcSweepProfile::Standard.point_count(variation, points, fstart, fstop, max_points, abort)
+}
+
+/// Frequency spacing for regular AC and NOISE cards. Explicit lists and
+/// DATA tables already specify the sampling frequencies.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AcSweepProfile {
+    /// The native ngspice-compatible sweep.
+    #[default]
+    Standard,
+    /// LTspice appends the stop unless it just sampled a nearby point.
+    Ltspice,
+    /// QSPICE reserves the last sample for the stop.
+    Qspice,
+}
+
+impl AcSweepProfile {
+    /// Only a named source profile changes a deck's regular sweeps.
+    pub fn for_netlist(netlist: &crate::Netlist) -> Self {
+        match netlist.options.source_simulator {
+            Some(SourceSimulator::Ltspice) => Self::Ltspice,
+            Some(SourceSimulator::Qspice) => Self::Qspice,
+            _ => Self::Standard,
+        }
+    }
+
+    /// Other analyses share the grid builder but have their own sampling rules.
+    pub fn for_command(netlist: &crate::Netlist, command: &AnalysisCommand) -> Self {
+        match command {
+            AnalysisCommand::Ac { .. } | AnalysisCommand::Noise { .. } => {
+                Self::for_netlist(netlist)
+            }
+            _ => Self::Standard,
+        }
+    }
+
+    /// Build the grid after checking its exact length against the execution limit.
+    pub fn frequencies(
+        self,
+        variation: FreqVariation,
+        points: usize,
+        start: Value,
+        stop: Value,
+        max_points: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, FrequencyGridError> {
+        let sweep = AcSweep::new(self, variation, points, start, stop, abort)?;
+        let count = sweep.visit(max_points, abort, |_| {})?;
+        sweep.collect(count, abort)
+    }
+
+    /// Follow the same spacing and endpoint rules as the solver without allocating.
+    pub fn point_count(
+        self,
+        variation: FreqVariation,
+        points: usize,
+        start: Value,
+        stop: Value,
+        max_points: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<usize, FrequencyGridError> {
+        AcSweep::new(self, variation, points, start, stop, abort)?.visit(max_points, abort, |_| {})
+    }
 }
 
 /// The point count, resource check and solver all traverse the same grid.
-/// Linear sweeps have a specified count. Only logarithmic ones stop by
-/// comparing successive products against a frequency limit.
 enum AcSweep {
     Linear {
         start: Value,
@@ -118,9 +183,19 @@ enum AcSweep {
     },
     Log {
         start: Value,
-        limit: Value,
         ratio: Value,
+        end: LogEnd,
+    },
+}
+
+enum LogEnd {
+    Threshold {
+        limit: Value,
         endpoint: Option<(usize, Value)>,
+    },
+    Steps {
+        last: usize,
+        endpoint: Option<Value>,
     },
 }
 
@@ -135,6 +210,7 @@ fn log_span(start: Value, stop: Value) -> Value {
 
 impl AcSweep {
     fn new(
+        profile: AcSweepProfile,
         variation: FreqVariation,
         points: usize,
         start: Value,
@@ -145,6 +221,16 @@ impl AcSweep {
         if points == 0 {
             return Err(FrequencyGridError::EmptySweep);
         }
+        let (start, stop) = if profile == AcSweepProfile::Ltspice && stop < start {
+            (stop, start)
+        } else {
+            (start, stop)
+        };
+        let points = if profile == AcSweepProfile::Qspice {
+            points.max(2)
+        } else {
+            points
+        };
         if !start.is_finite() || start < 0.0 || (variation != FreqVariation::Lin && start == 0.0) {
             return Err(FrequencyGridError::InvalidStartFrequency);
         }
@@ -158,6 +244,41 @@ impl AcSweep {
                 return Err(FrequencyGridError::UnrepresentableSpacing);
             }
             return Ok(Self::Linear { start, stop, count });
+        }
+        if profile != AcSweepProfile::Standard {
+            let step = match variation {
+                FreqVariation::Dec => std::f64::consts::LN_10,
+                FreqVariation::Oct => std::f64::consts::LN_2,
+                FreqVariation::Lin => unreachable!(),
+            } / points as Value;
+            let ratio = step.exp();
+            if start * ratio <= start {
+                return Err(FrequencyGridError::UnrepresentableSpacing);
+            }
+            let span = log_span(start, stop) / step;
+            // Do not lose an entire nominal step to a last-bit log or
+            // product error at an integral boundary.
+            let tolerance = (8.0 * Value::EPSILON * span).min(1e-7);
+            let last = match profile {
+                // LTspice 26.1.1 suppresses a short final interval of at
+                // most 1% of a log step, including on sub-step sweeps.
+                AcSweepProfile::Ltspice => (span - 0.01).ceil().max(0.0),
+                AcSweepProfile::Qspice => (span + tolerance).floor().max(1.0),
+                AcSweepProfile::Standard => unreachable!(),
+            };
+            if !last.is_finite() || last >= usize::MAX as Value {
+                return Err(FrequencyGridError::PointCountOverflow);
+            }
+            let endpoint =
+                (profile == AcSweepProfile::Qspice || span <= last + tolerance).then_some(stop);
+            return Ok(Self::Log {
+                start,
+                ratio,
+                end: LogEnd::Steps {
+                    last: last as usize,
+                    endpoint,
+                },
+            });
         }
         let (ratio, endpoint) = match variation {
             FreqVariation::Dec if stop / start < 10.0 => {
@@ -187,8 +308,10 @@ impl AcSweep {
         Ok(Self::Log {
             start,
             ratio,
-            endpoint,
-            limit: if limit.is_finite() { limit } else { stop },
+            end: LogEnd::Threshold {
+                endpoint,
+                limit: if limit.is_finite() { limit } else { stop },
+            },
         })
     }
 
@@ -196,10 +319,15 @@ impl AcSweep {
         match *self {
             Self::Linear { count, .. } => Ok(count),
             Self::Log {
-                start,
-                limit,
-                ratio,
+                end: LogEnd::Steps { last, .. },
                 ..
+            } => last
+                .checked_add(1)
+                .ok_or(FrequencyGridError::PointCountOverflow),
+            Self::Log {
+                start,
+                ratio,
+                end: LogEnd::Threshold { limit, .. },
             } => {
                 // Step zero and one spare slot for repeated-product rounding.
                 let capacity = (log_span(start, limit) / ratio.ln()).ceil() + 2.0;
@@ -245,13 +373,19 @@ impl AcSweep {
                 Self::Log {
                     start,
                     ratio,
-                    limit,
-                    endpoint,
+                    ref end,
                 } => {
-                    let next = if let Some((step, stop)) = endpoint
-                        && index == step
-                    {
-                        // The warped last product can round past even MAX.
+                    let endpoint = match *end {
+                        LogEnd::Steps { last, .. } if index > last => break,
+                        LogEnd::Steps { last, endpoint } if index == last => endpoint,
+                        LogEnd::Threshold {
+                            endpoint: Some((step, stop)),
+                            ..
+                        } if index == step => Some(stop),
+                        _ => None,
+                    };
+                    let next = if let Some(stop) = endpoint {
+                        // The last product can round past even MAX.
                         stop
                     } else if freq.is_subnormal() {
                         // Do not carry the rounding of a subnormal product
@@ -261,7 +395,9 @@ impl AcSweep {
                     } else {
                         freq * ratio
                     };
-                    if next > limit {
+                    if let LogEnd::Threshold { limit, .. } = *end
+                        && next > limit
+                    {
                         break;
                     }
                     next
@@ -388,6 +524,71 @@ mod tests {
 
     fn sweep(variation: FreqVariation, points: usize, start: Value, stop: Value) -> Vec<Value> {
         try_ac_sweep_frequencies(variation, points, start, stop).expect("valid AC sweep")
+    }
+
+    #[test]
+    fn named_ac_profiles_keep_nominal_interior_frequencies_and_distinct_endings() {
+        use AcSweepProfile::{Ltspice, Qspice};
+        use FreqVariation::{Dec, Lin, Oct};
+        let cube = 10.0_f64.cbrt();
+        let root = 10.0_f64.powf(0.25);
+        let decade = &[1., root, root * root, root.powi(3), 10.][..];
+        let octave = &[1., 2.0_f64.sqrt(), 2., 8.0_f64.sqrt(), 4., 6.][..];
+        let partial = &[1., cube, cube * cube, 10., 19.2][..];
+        for (profile, kind, points, start, stop, expected) in [
+            (Ltspice, Dec, 3, 1., 19.2, partial),
+            (Qspice, Dec, 3, 1., 19.2, &[1., cube, cube * cube, 19.2]),
+            (Ltspice, Oct, 1, 5., 1., &[1., 2., 4., 5.]),
+            (Ltspice, Dec, 4, 1., 10.05, decade),
+            (Ltspice, Dec, 1, 1., 1.01, &[1.]),
+            (Ltspice, Lin, 1, 1., 2., &[1.]),
+            (Qspice, Lin, 1, 1., 2., &[1., 2.]),
+            (Qspice, Oct, 1, 1., 6., octave),
+            (Qspice, Dec, 4, 1., 10., decade),
+        ] {
+            let count = expected.len();
+            let grid = profile
+                .frequencies(kind, points, start, stop, count, &NoAbort)
+                .unwrap();
+            assert_eq!(grid.len(), count);
+            for (&actual, &want) in grid.iter().zip(expected) {
+                assert!((actual / want - 1.0).abs() < 1e-14, "{profile:?}: {grid:?}");
+            }
+            assert_eq!(
+                profile
+                    .point_count(kind, points, start, stop, count, &NoAbort)
+                    .unwrap(),
+                count
+            );
+            assert!(matches!(
+                profile.frequencies(kind, points, start, stop, count - 1, &NoAbort),
+                Err(FrequencyGridError::LimitExceeded { requested, .. }) if requested == count
+            ));
+        }
+    }
+
+    #[test]
+    fn named_log_sweeps_cover_extreme_spans_and_stop_before_oversized_allocations() {
+        for profile in [AcSweepProfile::Ltspice, AcSweepProfile::Qspice] {
+            let grid = profile
+                .frequencies(FreqVariation::Dec, 10, 1e-300, 1e300, 6001, &NoAbort)
+                .unwrap();
+            assert_eq!(grid.len(), 6001);
+            assert_eq!(grid[0], 1e-300);
+            assert_eq!(grid[6000], 1e300);
+            assert!(grid.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(matches!(
+                profile.point_count(FreqVariation::Oct, 1_000_000_000, 1., 2., 2, &NoAbort),
+                Err(FrequencyGridError::LimitExceeded {
+                    requested: 3,
+                    limit: 2
+                })
+            ));
+            assert!(matches!(
+                profile.frequencies(FreqVariation::Oct, 1_000_000, 1., 2., 1000, &ImmediateAbort),
+                Err(FrequencyGridError::Aborted)
+            ));
+        }
     }
 
     #[test]

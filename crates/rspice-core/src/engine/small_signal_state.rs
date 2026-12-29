@@ -564,15 +564,16 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<SmallSignalCardResult, SimulationError> {
         let grid = |variation, points, start, stop| {
-            crate::analysis::ac::try_ac_sweep_frequencies_bounded_with_abort(
-                variation,
-                points,
-                start,
-                stop,
-                self.config.resource_limits.max_result_values,
-                abort,
-            )
-            .map_err(SimulationError::from)
+            crate::analysis::ac::AcSweepProfile::for_command(netlist, card)
+                .frequencies(
+                    variation,
+                    points,
+                    start,
+                    stop,
+                    self.config.resource_limits.max_result_values,
+                    abort,
+                )
+                .map_err(SimulationError::from)
         };
         Ok(match card {
             AnalysisCommand::Ac {

@@ -50,6 +50,35 @@ const RC: &str =
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn control_ac_and_noise_use_the_named_source_sweep() {
+    let engine = engine();
+    for (source, count) in [("LTSPICE", 5), ("QSPICE", 4)] {
+        let deck = Netlist::parse(&format!(
+            "{RC}.options rspice_source={source}\n.ac dec 3 1 19.2\n.end\n"
+        ))
+        .unwrap();
+        let mut circuit = ControlCircuit::new(deck).unwrap();
+        execute(&mut circuit, &engine, "run", "").unwrap();
+        execute(&mut circuit, &engine, "noise", "V(out) V1 dec 3 1 19.2").unwrap();
+        let ControlAnalysisResult::Ac(ac) = &circuit.datasets()[0].result else {
+            panic!("AC")
+        };
+        let ControlAnalysisResult::Noise(noise) = &circuit.datasets()[1].result else {
+            panic!("noise")
+        };
+        assert_eq!(ac.len(), count);
+        relative(ac[1].frequency, 10.0_f64.cbrt());
+        assert_eq!(ac[count - 1].frequency, 19.2);
+        assert!(
+            ac.iter()
+                .map(|p| p.frequency)
+                .eq(noise.iter().map(|p| p.frequency))
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn rc_noise_control_matches_direct_and_johnson_nyquist_equations() {
     let engine = engine();
     let netlist = Netlist::parse(&format!("{RC}.noise V(out,ref) V1 dec 2 10 1k\n.end\n")).unwrap();

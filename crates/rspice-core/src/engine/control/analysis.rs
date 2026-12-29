@@ -173,15 +173,16 @@ pub(super) fn frequency(
             );
         }
     };
-    let frequencies = crate::analysis::ac::try_ac_sweep_frequencies_bounded_with_abort(
-        variation,
-        points,
-        start_freq,
-        stop_freq,
-        engine.config().resource_limits.max_result_values,
-        abort,
-    )
-    .map_err(|error| frequency_error(line, error))?;
+    let frequencies = crate::analysis::ac::AcSweepProfile::for_command(netlist, command)
+        .frequencies(
+            variation,
+            points,
+            start_freq,
+            stop_freq,
+            engine.config().resource_limits.max_result_values,
+            abort,
+        )
+        .map_err(|error| frequency_error(line, error))?;
     if let AnalysisCommand::Disto { f2_over_f1, .. } = command {
         let result = engine
             .run_distortion_with_abort(netlist, &frequencies, *f2_over_f1, abort)
