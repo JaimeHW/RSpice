@@ -697,7 +697,7 @@ fn add_element_direction(
 
 /// Assemble one captured parameter direction's forcing `db - dA*x` at
 /// `solution`: every owning element's field derivative, then the RSHUNT
-/// conductances and, at a frequency, the CSHUNT capacitors the builder
+/// conductances, DC-only GSHUNT and, at a frequency, CSHUNT capacitors the builder
 /// generated from a parameter-dependent option. `frequency` is `None` for the
 /// operating-point equations.
 pub(super) fn add_parameter_forcing(
@@ -729,15 +729,21 @@ pub(super) fn add_parameter_forcing(
         rshunt,
         ..
     } = point;
-    if let (Some(direction), Some(resistance)) = (capture.rshunt, rshunt)
-        && direction != 0.0
+    let mut conductance_direction = match (capture.rshunt, rshunt) {
+        (Some(direction), Some(resistance)) => -direction / resistance / resistance,
+        _ => 0.0.into(),
+    };
+    if frequency.is_none()
+        && let Some(direction) = capture.gshunt
     {
-        let conductance_direction = -direction / resistance / resistance;
+        conductance_direction += direction;
+    }
+    if conductance_direction != 0.0 {
         for row in 0..circuit.num_nodes() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            if !circuit.is_non_electrical_state_matrix_index(row) {
+            if circuit.accepts_global_shunt_at(row) {
                 rhs[row] = rhs[row] - times_phasor(conductance_direction, solution[row]);
             }
         }
@@ -1990,14 +1996,28 @@ mod tests {
         let slope = 1e-8;
         let frequency = 1.0 / std::f64::consts::TAU;
         let cases = [
-            (".options rshunt={1+1e-8*p}", slope, 0.0),
-            (".options cshunt={1+1e-8*p}", 0.0, slope),
-            (".options rshunt={1+1e-8*p} cshunt={1+1e-8*p}", slope, slope),
+            (".options rshunt={1+1e-8*p}", slope, 0.0, 0.0),
+            (".options cshunt={1+1e-8*p}", 0.0, slope, 0.0),
+            (
+                ".options rshunt={1+1e-8*p} cshunt={1+1e-8*p}",
+                slope,
+                slope,
+                0.0,
+            ),
+            (".options gshunt={1e-8*p}", 0.0, 0.0, slope),
+            (
+                ".options gshunt={1+2e-8*p} rshunt={1+1e-8*p}",
+                slope,
+                0.0,
+                2.0 * slope,
+            ),
+            (".options gshunt={1+1e-8*p} gshunt=1", 0.0, 0.0, 0.0),
             (
                 ".param q={1+1e-8*p}
 .options rshunt=q
 .param q={1+9e-8*p}",
                 slope,
+                0.0,
                 0.0,
             ),
             (
@@ -2005,15 +2025,17 @@ mod tests {
 .options rshunt=1",
                 0.0,
                 0.0,
+                0.0,
             ),
             (
                 ".options rshunt={aunif(1,0.25)*(1+1e-8*p)} cshunt={aunif(1,0.25)*(1+1e-8*p)}",
                 slope,
                 slope,
+                0.0,
             ),
         ];
         for dialect in [ExpressionDialect::Ngspice, ExpressionDialect::Xyce] {
-            for (options, relative_r_direction, relative_c_direction) in cases {
+            for (options, relative_r_direction, relative_c_direction, gshunt_direction) in cases {
                 // Each isolated unit load has Y = 1 + 1/Rshunt + j*Cshunt at omega=1.
                 // One load is inside a subcircuit, so its shunted node is private.
                 let netlist = Netlist::parse_with_options(
@@ -2043,7 +2065,8 @@ R2 internal 0 1
                 let c = netlist.options.cshunt.unwrap_or(0.0);
                 let dg = -relative_r_direction * g;
                 let dc = relative_c_direction * c;
-                let expected_dc = -dg / (1.0 + g).powi(2);
+                let gshunt = netlist.options.gshunt.unwrap_or(0.0);
+                let expected_dc = -(dg + gshunt_direction) / (1.0 + g + gshunt).powi(2);
                 let expected_ac = -((1.0 + g) * dg + c * dc) / (1.0 + g).hypot(c).powi(3);
                 let circuit = engine.build_circuit(&netlist).unwrap();
                 let next_draw = netlist.params.random().next_uniform();
@@ -2100,6 +2123,7 @@ R2 internal 0 1
                 .unwrap();
                 engine.build_circuit(&directed).unwrap();
                 assert_eq!(directed.options.rshunt, netlist.options.rshunt);
+                assert_eq!(directed.options.gshunt, netlist.options.gshunt);
                 assert_eq!(directed.options.cshunt, netlist.options.cshunt);
                 assert_eq!(directed.params.random().next_uniform(), next_draw);
             }

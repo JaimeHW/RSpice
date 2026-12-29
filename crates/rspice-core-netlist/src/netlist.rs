@@ -1259,6 +1259,7 @@ pub struct ParameterDirectionCapture {
     /// Flat electrical owners, moved from the builder after instantiation.
     pub owners: Vec<Element>,
     pub rshunt: Option<crate::expr::Derivative>,
+    pub gshunt: Option<crate::expr::Derivative>,
     pub cshunt: Option<crate::expr::Derivative>,
     /// Matrix rows receiving the builder's generated CSHUNT capacitors.
     pub cshunt_rows: Vec<usize>,

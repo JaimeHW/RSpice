@@ -388,10 +388,14 @@ impl CircuitData {
         }
     }
 
-    /// Whether this zero-based matrix row owns an authored RSHUNT resistor.
+    /// Whether this zero-based matrix row owns an authored global shunt.
     pub(crate) fn has_global_shunt_at(&self, index: usize) -> bool {
-        self.global_shunt_conductance != 0.0
-            && !self.is_non_electrical_state_matrix_index(index)
+        self.global_shunt_conductance != 0.0 && self.accepts_global_shunt_at(index)
+    }
+
+    /// A shunt with zero nominal conductance can still have a direction.
+    pub(crate) fn accepts_global_shunt_at(&self, index: usize) -> bool {
+        !self.is_non_electrical_state_matrix_index(index)
             && !self.terminal_probe_nodes.contains_key(&(index + 1))
     }
 

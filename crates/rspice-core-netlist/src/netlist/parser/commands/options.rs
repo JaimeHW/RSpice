@@ -981,7 +981,14 @@ pub(in crate::netlist::parser) fn parse_options_command(
                     options.rshunt = Some(parse_positive_real_option("RSHUNT", value, line_num)?);
                 }
                 OptionId::Gshunt => {
-                    let value = expect_value(stream, line_num, params)?;
+                    let value = expect_value_with_direction(
+                        stream,
+                        line_num,
+                        params,
+                        parameter_direction
+                            .as_deref_mut()
+                            .map(|capture| capture.gshunt.insert(0.0.into())),
+                    )?;
                     options.gshunt =
                         Some(parse_non_negative_real_option("GSHUNT", value, line_num)?);
                 }
