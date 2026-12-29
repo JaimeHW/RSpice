@@ -2540,10 +2540,11 @@ pub fn tran_print_digital_trace_index(
     result: &TransientResult,
     operand: &str,
 ) -> Option<usize> {
-    let body = operand
-        .strip_prefix('{')
-        .and_then(|body| body.strip_suffix('}'))
-        .unwrap_or(operand);
+    let operand = operand.trim();
+    let body = match operand.as_bytes() {
+        [b'{', .., b'}'] | [b'\'', .., b'\''] | [b'"', .., b'"'] => &operand[1..operand.len() - 1],
+        _ => operand,
+    };
     let crate::netlist::DigitalOutput::Node(name) = digital::operand(body, &netlist.params)? else {
         return None;
     };

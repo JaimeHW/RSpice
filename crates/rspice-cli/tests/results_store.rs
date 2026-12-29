@@ -323,7 +323,7 @@ a_d2r [din] rout d2r
 Xq din hold
 .param ROUT=0.333
 .func E(x) {x*10}
-.print tran v(out) d(Xq:input) E(ROUT)
+.print tran v(out) d(Xq:input) E(ROUT) 'd(din)' \"d(din)\" {d(din)}
 ";
     for (tag, selection) in [("save", ".save v(out) d(din) e(rout)\n"), ("print", print)] {
         let [streamed, read_back] =
@@ -338,11 +338,8 @@ Xq din hold
                 (values.next().unwrap() - time / 2e-9).abs() < 1e-14,
                 "{row}"
             );
-            assert_eq!(
-                values.next(),
-                Some(if time < 1e-9 { 0.0 } else { 1.0 }),
-                "{row}"
-            );
+            let digital = if time < 1e-9 { 0.0 } else { 1.0 };
+            assert_eq!(values.next(), Some(digital), "{row}");
             let expected = if tag == "print" {
                 3.33
             } else if time < 1e-9 + 100e-12 {
@@ -351,6 +348,9 @@ Xq din hold
                 2.0
             };
             assert_eq!(values.next(), Some(expected), "{row}");
+            if tag == "print" {
+                assert_eq!(values.collect::<Vec<_>>(), [digital; 3], "{row}");
+            }
             rows += 1;
         }
         assert!(rows > 2_000);
