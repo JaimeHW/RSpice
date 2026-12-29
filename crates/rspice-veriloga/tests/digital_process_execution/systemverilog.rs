@@ -1571,6 +1571,62 @@ fn dynamic_rows_are_aligned_to_the_field_and_survive_deferred_restore() {
 }
 
 #[test]
+fn dynamic_packed_indices_only_claim_the_statically_selected_subarray() {
+    for (decl, fixed, dynamic, src, dst) in [
+        ("logic [1:0][7:0] x", "x[0]", "x[1][i]", (0, 8), (8, 16)),
+        ("logic [-2:-1][4:7] x", "x[-1]", "x[-2][i]", (0, 4), (4, 8)),
+        (
+            "logic [2:1][1:0][7:0] x",
+            "x[1][1]",
+            "x[2][i][2]",
+            (8, 16),
+            (16, 32),
+        ),
+        (
+            "logic [2:1][1:0][7:0] x",
+            "x[1][1]",
+            "x[2][i][3+:2]",
+            (8, 16),
+            (16, 32),
+        ),
+        (
+            "typedef struct packed {logic hi; logic [1:0][7:0] data; logic lo;} row_t; row_t x",
+            "x.data[0]",
+            "x.data[1][i]",
+            (1, 9),
+            (9, 17),
+        ),
+    ] {
+        let mut h = fixture(&format!(
+            "{decl}; int i; logic [7:0] d,out,observed;
+             always_comb begin out={fixed}; {dynamic}=d; end
+             always_comb observed={dynamic};
+             always_comb {fixed}='1;"
+        ));
+        let write = expect_suspended(h.start(0));
+        let read = expect_suspended(h.start(1));
+        for (stop, bits) in [(&write, src), (&read, dst)] {
+            let terms = event(stop);
+            assert!(
+                terms.contains(&DigitalSensitivityTerm {
+                    signal: h.signal("x"),
+                    edge: None,
+                    bits: Some(bits)
+                }),
+                "{dynamic}: {terms:?}"
+            );
+            assert!(terms.contains(&DigitalSensitivityTerm::whole(h.signal("i"), None)));
+        }
+        expect_suspended(h.start(2));
+        expect_suspended(h.resume(0, write.resume_state()));
+        assert_eq!(
+            h.get("out"),
+            format!("{:08b}", (1u32 << (src.1 - src.0)) - 1)
+        );
+    }
+}
+
+#[test]
 fn dynamic_packed_members_bound_sensitivity_and_writer_prefixes() {
     let mut h = fixture(
         "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;

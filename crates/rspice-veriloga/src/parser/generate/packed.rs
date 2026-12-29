@@ -525,7 +525,7 @@ impl Shape {
             .filter(|n| (1..=i64::from(MAX_DIGITAL_VECTOR_WIDTH)).contains(n))
             .ok_or_else(|| error(span, "invalid width of a packed slice"))?;
         let mut fixed = 0i64;
-        let field = origin.as_ref().map(|field| {
+        let mut prefix = origin.as_ref().map(|field| {
             let outer = self.axes[0];
             (field.offset, outer.range.width() * outer.stride)
         });
@@ -538,12 +538,17 @@ impl Shape {
             name
         };
         let mut terms = Vec::new();
-        for (&coordinate, &dim) in packed.iter().zip(self.axes.iter()) {
+        for (depth, (&coordinate, &dim)) in packed.iter().zip(self.axes.iter()).enumerate() {
             if let Ok(n) = bound(coordinate)
                 && dim.range.contains(n)
             {
                 fixed += dim.range.position_of(n) * i64::from(dim.stride);
             } else {
+                // IEEE 1800-2017 11.5.3. Preserve the contiguous subarray
+                // before the first runtime index, including inside a field.
+                if depth != 0 && terms.is_empty() {
+                    prefix = Some((fixed as u32, dim.range.width() * dim.stride));
+                }
                 terms.push(dim.displacement(coordinate, span));
             }
         }
@@ -582,6 +587,9 @@ impl Shape {
         if let Some(offset) = offset.filter(|&p| p >= 0 && p <= extent - width) {
             fixed += offset;
         } else if count == 1 {
+            if !packed.is_empty() && dynamic.is_none() {
+                prefix = Some((fixed as u32, extent as u32));
+            }
             let displacement = axis.displacement(last, span);
             dynamic = Some(match dynamic {
                 Some(old) => binary(BinaryOp::Add, old, displacement, span),
@@ -596,7 +604,7 @@ impl Shape {
                     offset: match dynamic.take() {
                         None => IndexedPartOrigin::Fixed(fixed as u32),
                         Some(origin) => {
-                            if let Some((offset, _)) = field {
+                            if let Some((offset, _)) = prefix {
                                 fixed -= i64::from(offset);
                             }
                             let origin = if fixed == 0 {
@@ -606,7 +614,7 @@ impl Shape {
                             };
                             IndexedPartOrigin::Dynamic {
                                 expr: Box::new(origin),
-                                field,
+                                field: prefix,
                             }
                         }
                     },
@@ -636,7 +644,7 @@ impl Shape {
         // Static selectors remain constants for the net-driver planner.
         if member.is_none()
             && (coerce || dynamic.is_some())
-            && let Some((offset, bits)) = field
+            && let Some((offset, bits)) = prefix
         {
             member = Some(Box::new(IndexedPartMember {
                 bounds: (i64::from(bits) - 1, 0),
