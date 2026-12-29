@@ -582,6 +582,16 @@ impl BreakpointManager {
 
     fn neighbours(&self, time: Value, from: usize) -> [Option<Value>; 2] {
         let remaining = self.breakpoints.get(from..).unwrap_or(&[]);
+        // Consecutive source clocks usually append or repeat a shared seam.
+        if self.pending.is_empty()
+            && let Some((&last, prior)) = remaining.split_last()
+        {
+            match last.total_cmp(&time) {
+                Ordering::Less => return [Some(last), None],
+                Ordering::Equal => return [prior.last().copied(), Some(last)],
+                Ordering::Greater => {}
+            }
+        }
         let position = Self::sorted_insert_position(remaining, time);
         let key = BreakpointTimeKey(time);
         let below = [
