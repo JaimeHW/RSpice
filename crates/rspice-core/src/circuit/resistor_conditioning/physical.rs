@@ -269,8 +269,9 @@ impl DcLinkGroups {
         }
         if c.has_global_shunt() {
             for n in 1..=c.num_nodes() {
-                if c.has_global_shunt_at(n - 1) {
-                    add(n, 0, c.global_shunt_conductance * voltage(n));
+                let shunt = c.dc_shunt_at(n - 1);
+                if shunt != 0.0 {
+                    add(n, 0, shunt * voltage(n));
                 }
             }
         }

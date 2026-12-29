@@ -2621,8 +2621,9 @@ impl Engine {
         let small_signal_shunt = circuit.small_signal_shunt_conductance;
         if small_signal_shunt != 0.0 {
             for index in 0..circuit.num_nodes() {
-                if circuit.has_global_shunt_at(index) {
-                    ac_matrix.add_real(index, index, small_signal_shunt);
+                let shunt = circuit.shunt_at(index, small_signal_shunt);
+                if shunt != 0.0 {
+                    ac_matrix.add_real(index, index, shunt);
                 }
             }
         }

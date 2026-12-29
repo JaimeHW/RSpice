@@ -274,14 +274,9 @@ impl Engine {
             // in the perturbation equations, as in the ordinary AC stamp.
             let small_signal_shunt = circuit.small_signal_shunt_conductance;
             for node in 1..=circuit.num_nodes() {
-                if circuit.has_global_shunt_at(node - 1) {
-                    self.hb_stamp_conductance_pair(
-                        solver,
-                        node,
-                        0,
-                        circuit.global_shunt_conductance,
-                        small_signal_shunt,
-                    );
+                let shunt = circuit.dc_shunt_at(node - 1);
+                if shunt != 0.0 {
+                    self.hb_stamp_conductance_pair(solver, node, 0, shunt, small_signal_shunt);
                 }
             }
         }

@@ -729,22 +729,28 @@ pub(super) fn add_parameter_forcing(
         rshunt,
         ..
     } = point;
-    let mut conductance_direction = match (capture.rshunt, rshunt) {
+    let rshunt_direction = match (capture.rshunt, rshunt) {
         (Some(direction), Some(resistance)) => -direction / resistance / resistance,
         _ => 0.0.into(),
     };
+    let mut conductance_direction = rshunt_direction;
     if frequency.is_none()
         && let Some(direction) = capture.gshunt
     {
         conductance_direction += direction;
     }
-    if conductance_direction != 0.0 {
+    if conductance_direction != 0.0 || rshunt_direction != 0.0 {
         for row in 0..circuit.num_nodes() {
             if row.is_multiple_of(64) && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
             if circuit.accepts_global_shunt_at(row) {
-                rhs[row] = rhs[row] - times_phasor(conductance_direction, solution[row]);
+                let direction = if circuit.intrinsic_rshunt_at(row).is_some() {
+                    rshunt_direction
+                } else {
+                    conductance_direction
+                };
+                rhs[row] = rhs[row] - times_phasor(direction, solution[row]);
             }
         }
     }

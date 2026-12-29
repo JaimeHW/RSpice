@@ -57,8 +57,9 @@ impl CircuitData {
             return;
         }
         for index in 0..self.num_nodes {
-            if self.has_global_shunt_at(index) {
-                matrix.add(index, index, self.global_shunt_conductance);
+            let shunt = self.dc_shunt_at(index);
+            if shunt != 0.0 {
+                matrix.add(index, index, shunt);
             }
         }
     }
@@ -79,8 +80,9 @@ impl CircuitData {
             return;
         }
         for index in 0..self.num_nodes {
-            if self.has_global_shunt_at(index) {
-                matrix.push(index, index, self.global_shunt_conductance);
+            let shunt = self.dc_shunt_at(index);
+            if shunt != 0.0 {
+                matrix.push(index, index, shunt);
             }
         }
     }

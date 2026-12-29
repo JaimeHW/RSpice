@@ -377,6 +377,14 @@ impl TwoTerminalStamp {
 // Main Circuit Data Structure
 //=============================================================================
 
+/// LTspice GSHUNT acts at the device terminals. A prime node behind a
+/// model lead still takes the separate electrical-node RSHUNT, if present.
+#[derive(Debug)]
+struct IntrinsicShunts {
+    nodes: rustc_hash::FxHashSet<NodeId>,
+    rshunt: Value,
+}
+
 /// High-performance circuit representation using Struct-of-Arrays
 #[derive(Debug, Clone)]
 pub struct JilesAthertonBinding {
@@ -684,6 +692,7 @@ pub struct CircuitData {
     /// Sorted private junctions behind generated series impedances.
     /// Only the external terminals own global shunts.
     private_series_nodes: Box<[NodeId]>,
+    intrinsic_shunts: Option<std::sync::Arc<IntrinsicShunts>>,
     /// Private meter nodes map to their authored external terminal. They add no
     /// physical shunts and must not become the implicit ground reference.
     pub(crate) terminal_probe_nodes: HashMap<NodeId, NodeId>,

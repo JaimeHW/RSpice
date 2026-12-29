@@ -302,11 +302,7 @@ impl CircuitData {
         self.xyce_linear_f_operator.add_product(solution, f)?;
         for node_row in 0..self.num_nodes {
             if !self.is_non_electrical_state_matrix_index(node_row) {
-                let shunt = if self.has_global_shunt_at(node_row) {
-                    self.global_shunt_conductance
-                } else {
-                    0.0
-                };
+                let shunt = self.dc_shunt_at(node_row);
                 let floor = if self.receives_nodal_gmin(node_row) {
                     nodal_gmin
                 } else {

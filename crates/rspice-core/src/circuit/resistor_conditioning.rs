@@ -1251,6 +1251,11 @@ impl CircuitData {
                 )
             };
         let mut min = if shunt > 0.0 { shunt } else { Value::INFINITY };
+        if let Some(device) = &self.intrinsic_shunts
+            && device.rshunt > 0.0
+        {
+            min = min.min(device.rshunt);
+        }
         let mut max = 0.0_f64;
         scan_magnitudes(conductances, abort, |g| {
             min = min.min(g);
@@ -1366,8 +1371,9 @@ impl CircuitData {
             group[node] = owner;
             if owner != 0 {
                 weakest[owner] = weakest[owner].min(weakest[node]);
-                if shunt > 0. && self.has_global_shunt_at(node - 1) {
-                    weakest[owner] = weakest[owner].min(shunt);
+                let load = self.shunt_at(node - 1, shunt);
+                if load > 0. {
+                    weakest[owner] = weakest[owner].min(load);
                     if !contacts.is_empty() {
                         contacts[node] |= OTHER_RETURN;
                     }

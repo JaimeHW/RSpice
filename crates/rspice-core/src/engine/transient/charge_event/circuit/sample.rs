@@ -68,11 +68,7 @@ impl PreparedEventCircuit<'_> {
                 check_abort(abort)?;
             }
             if !self.circuit.is_non_electrical_state_matrix_index(index) {
-                let physical = if self.circuit.has_global_shunt_at(index) {
-                    self.circuit.global_shunt_conductance()
-                } else {
-                    0.0
-                };
+                let physical = self.circuit.dc_shunt_at(index);
                 let floor = if self.circuit.receives_nodal_gmin(index) {
                     options.nodal_gmin
                 } else {

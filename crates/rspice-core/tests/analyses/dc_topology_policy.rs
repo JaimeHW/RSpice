@@ -844,6 +844,67 @@ fn rshunt_supplies_the_shared_ac_bias_path() {
 }
 
 #[test]
+fn gshunt_loads_the_external_device_pin_before_the_model_lead() {
+    // LTspice, 1 mA into each device at 27 C. The 50 ohm model resistance
+    // does not put another 100 ohm path in parallel with the junction.
+    for (device, expected) in [
+        ("D1 out 0 m\n.model m d(is=1e-14 rs=50)", 0.1),
+        ("Q1 out 0 0 m\n.model m npn(is=1e-14 rc=50)", 0.1),
+        (
+            "M1 out 0 0 0 m L=1u W=10u\n.model m nmos level=1 rd=50",
+            0.1,
+        ),
+        ("J1 out 0 0 m\n.model m njf rd=50", 0.09631060194),
+    ] {
+        let netlist = parse(&format!(
+            "Model lead\nI1 0 out 1m\n{device}\n.options gshunt=.01\n.end"
+        ));
+        let op = engine().run_dc_op(&netlist).unwrap();
+        assert!((voltage(&op, "out") - expected).abs() < 1e-9, "{device}");
+        let tran = engine().run_tran(&netlist, 1e-6, 1e-7).unwrap();
+        let out = waveform(&tran, "out");
+        assert!(
+            !out.is_empty() && out.iter().all(|v| (v - expected).abs() < 1e-9),
+            "{device}"
+        );
+    }
+}
+
+#[test]
+fn gshunt_and_rshunt_keep_distinct_model_lead_derivatives() {
+    let netlist = parse(
+        "Mixed model shunts\n.param g=.01\n.options gshunt={g} rshunt=200\n\
+         I1 0 out 1m\nD1 out 0 m\n.model m d(is=1e-14 rs=50)\n.end",
+    );
+    // The external terminal sees GSHUNT and RSHUNT. Only RSHUNT
+    // remains behind the 50 ohm lead. Junction conductance is negligible.
+    let resistance = 1. / (0.01 + 1. / 200. + 1. / 250.);
+    let engine = engine();
+    let tf = engine
+        .run_transfer_function_with_abort(&netlist, "out", None, false, "I1", &NoAbort)
+        .unwrap();
+    assert!((tf.gain - resistance).abs() < 1e-7);
+    let output = engine
+        .build_circuit(&netlist)
+        .unwrap()
+        .get_node_by_name("out")
+        .unwrap();
+    let sens = engine
+        .run_sensitivity_dc_complete_with_abort(
+            &netlist,
+            rspice_core::analysis::AcSensitivityOutput::Voltage {
+                positive: output,
+                negative: None,
+            },
+            &["PARAM:G".into()],
+            &NoAbort,
+        )
+        .unwrap();
+    assert!((sens.output_value - 1e-3 * resistance).abs() < 1e-10);
+    assert!((sens.get("PARAM:G").unwrap().absolute + 1e-3 * resistance * resistance).abs() < 1e-7);
+}
+
+#[test]
 fn rshunt_is_a_physical_ac_transimpedance_without_a_synthetic_device() {
     let netlist = parse(
         "RSHUNT-only AC transimpedance\n\

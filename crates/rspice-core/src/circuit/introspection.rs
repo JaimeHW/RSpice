@@ -397,7 +397,25 @@ impl CircuitData {
 
     /// Whether this zero-based matrix row owns an authored global shunt.
     pub(crate) fn has_global_shunt_at(&self, index: usize) -> bool {
-        self.global_shunt_conductance != 0.0 && self.accepts_global_shunt_at(index)
+        self.dc_shunt_at(index) != 0.0
+    }
+
+    pub(crate) fn dc_shunt_at(&self, index: usize) -> Value {
+        self.shunt_at(index, self.global_shunt_conductance)
+    }
+
+    /// Apply the selected DC or small-signal loading at a zero-based row.
+    pub(crate) fn shunt_at(&self, index: usize, selected: Value) -> Value {
+        if selected == 0.0 || !self.accepts_global_shunt_at(index) {
+            return 0.0;
+        }
+        self.intrinsic_rshunt_at(index).unwrap_or(selected)
+    }
+
+    /// A model's internal lead takes only RSHUNT, even when it is zero.
+    pub(crate) fn intrinsic_rshunt_at(&self, index: usize) -> Option<Value> {
+        let device = self.intrinsic_shunts.as_deref()?;
+        device.nodes.contains(&(index + 1)).then_some(device.rshunt)
     }
 
     /// A shunt with zero nominal conductance can still have a direction.

@@ -13188,13 +13188,18 @@ impl Engine {
             bypass.abstol,
         )));
 
-        if (has_passive_helpers || !rf_ports.is_empty())
-            && (circuit.global_shunt_conductance() != 0.0
-                || circuit.small_signal_shunt_conductance != 0.0
-                || self.config.cshunt.is_some()
-                || circuit.parameter_direction.is_some())
+        let has_gshunt = netlist.options.gshunt.is_some_and(|g| g != 0.0)
+            || circuit
+                .parameter_direction
+                .as_ref()
+                .is_some_and(|d| d.gshunt.is_some());
+        if has_gshunt
+            || (has_passive_helpers || !rf_ports.is_empty())
+                && (circuit.global_shunt_conductance() != 0.0
+                    || self.config.cshunt.is_some()
+                    || circuit.parameter_direction.is_some())
         {
-            circuit.bind_private_series_nodes(&flat_elements, abort)?;
+            circuit.bind_private_series_nodes(&flat_elements, has_gshunt, abort)?;
         }
 
         // `.OPTIONS CSHUNT`. ngspice realizes this as one real capacitor from

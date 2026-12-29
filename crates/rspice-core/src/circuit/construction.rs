@@ -68,6 +68,7 @@ impl CircuitData {
             global_shunt_conductance: 0.0,
             small_signal_shunt_conductance: 0.0,
             private_series_nodes: Box::default(),
+            intrinsic_shunts: None,
             terminal_probe_nodes: HashMap::new(),
             terminal_probe_source_names: HashSet::new(),
             passive_leads: None,
@@ -319,13 +320,52 @@ impl CircuitData {
     pub(crate) fn bind_private_series_nodes(
         &mut self,
         elements: &[crate::netlist::Element],
+        has_gshunt: bool,
         abort: &dyn crate::abort_signal::AbortSignal,
     ) -> Result<(), crate::SimulationError> {
         use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole as Role};
+        let mut intrinsic = rustc_hash::FxHashSet::default();
+        if has_gshunt {
+            // The builder orients a model's lead from the external pin to
+            // its intrinsic node. Preserve any actual circuit connection.
+            for (index, (owner, stamp)) in self
+                .resistors
+                .device_owners
+                .iter()
+                .zip(&self.resistors.stamps)
+                .enumerate()
+            {
+                if index.is_multiple_of(256) && abort.is_aborted() {
+                    return Err(crate::SimulationError::Aborted);
+                }
+                let node = stamp.nn.row;
+                if owner.is_some() && node != 0 && node != stamp.pp.row {
+                    intrinsic.insert(node);
+                }
+            }
+        }
         let mut private = Vec::new();
         for (index, element) in elements.iter().enumerate() {
             if index.is_multiple_of(256) && abort.is_aborted() {
                 return Err(crate::SimulationError::Aborted);
+            }
+            if !intrinsic.is_empty() {
+                let mut expose = |name: &str| {
+                    if let Some(node) = self.node_map.get(name) {
+                        intrinsic.remove(node);
+                    }
+                };
+                for name in &element.nodes {
+                    expose(name);
+                }
+                if let crate::netlist::ElementKind::Xspice { ports, .. } = &element.kind {
+                    for name in ports
+                        .iter()
+                        .flat_map(crate::netlist::XspicePort::node_names)
+                    {
+                        expose(name);
+                    }
+                }
             }
             if let ElementProvenance::GeneratedPassiveHelper {
                 role: Role::SeriesResistance | Role::SeriesInductance,
@@ -342,6 +382,12 @@ impl CircuitData {
         private.sort_unstable();
         private.dedup();
         self.private_series_nodes = private.into_boxed_slice();
+        if !intrinsic.is_empty() {
+            self.intrinsic_shunts = Some(std::sync::Arc::new(IntrinsicShunts {
+                nodes: intrinsic,
+                rshunt: self.small_signal_shunt_conductance,
+            }));
+        }
         Ok(())
     }
 
