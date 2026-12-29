@@ -1051,11 +1051,10 @@ impl CanonicalDigitalPlan {
                             wait: DigitalWait::Startup,
                             ..
                         } => {
-                            if process
-                                .is_none_or(|p| p.kind == DigitalProcessKind::ContinuousAssign)
-                                || !std::ptr::eq(function, root)
-                                || startup.replace(block.id).is_some()
-                            {
+                            let root_process = process
+                                .is_some_and(|p| p.kind != DigitalProcessKind::ContinuousAssign)
+                                && std::ptr::eq(function, root);
+                            if !root_process || startup.replace(block.id).is_some() {
                                 return Err(error("invalid or repeated process startup boundary"));
                             }
                         }

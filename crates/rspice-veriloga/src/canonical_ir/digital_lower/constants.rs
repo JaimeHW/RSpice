@@ -199,7 +199,7 @@ pub(super) fn constant_value(
             && resolved.non_finite_real(name).is_none()
             // A cast target names a type. The operand's reads still have to
             // be constants and lowering checks the use of the type itself.
-            && !resolved.layouts.get(name.as_str()).is_some_and(|layout| layout.named.is_some()))
+            && resolved.layouts.get(name.as_str()).is_none_or(|layout| layout.named.is_none()))
     }) {
         return None;
     }
