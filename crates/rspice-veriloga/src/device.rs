@@ -638,6 +638,7 @@ mod runtime_checkpoint_codec_tests {
                         origin_value: 0.0,
                         destination: 3.0,
                         end_time: 4.0,
+                        adjustment: None,
                     }),
                     pending: vec![
                         PendingTransitionCheckpoint {
@@ -690,19 +691,48 @@ mod runtime_checkpoint_codec_tests {
         }
     }
 
+    fn decode_version(
+        state: &VerilogADeviceCheckpoint,
+        version: u32,
+    ) -> Result<VerilogADeviceCheckpoint, String> {
+        let mut words = state.to_words();
+        words[0] = u64::from(version);
+        VerilogADeviceCheckpoint::from_words(
+            state.instance_name.clone(),
+            state.model_name.clone(),
+            state.source_digest.clone(),
+            state.shape_identity.clone(),
+            &words,
+        )
+    }
+
+    #[test]
+    fn adjusted_transition_round_trips_and_older_unaffected_devices_still_load() {
+        let mut state = checkpoint_with_slew_entries();
+        assert!(
+            decode_version(&state, 22)
+                .unwrap_err()
+                .contains("restart from time zero")
+        );
+        let segment = state.accepted.transition_filters[0]
+            .active
+            .as_mut()
+            .unwrap();
+        segment.adjustment = Some(crate::vm::TransitionAdjustment {
+            reference: -1.0,
+            width: 4.0,
+        });
+        assert_eq!(
+            decode_version(&state, RUNTIME_CHECKPOINT_STATE_VERSION).unwrap(),
+            state
+        );
+        state.accepted.transition_filters.clear();
+        assert_eq!(decode_version(&state, 22).unwrap(), state);
+    }
+
     #[test]
     fn version_21_upgrades_only_without_obsolete_timing_histories() {
-        let decode = |state: &VerilogADeviceCheckpoint| {
-            let mut words = state.to_words();
-            words[0] = 21;
-            VerilogADeviceCheckpoint::from_words(
-                state.instance_name.clone(),
-                state.model_name.clone(),
-                state.source_digest.clone(),
-                state.shape_identity.clone(),
-                &words,
-            )
-        };
+        let decode = |state: &VerilogADeviceCheckpoint| decode_version(state, 21);
         let mut old = checkpoint_with_slew_entries();
         assert!(decode(&old).unwrap_err().contains("restart from time zero"));
         let slew = std::mem::take(&mut old.accepted.slew_filters);
@@ -1665,8 +1695,9 @@ impl Clone for VerilogADevice {
 /// Older images can have identical shapes and different accepted samples.
 /// Version 21 changes parameter, derivative and mixed-event evaluation.
 /// Version 22 rejects premature transition corners, slew limits and Zi
-/// samples. Version 21 remains readable for devices without those filters.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 22;
+/// samples. Version 23 keeps interrupted transition slopes. Older images
+/// remain readable for devices without the respective filters.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 23;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -1831,12 +1862,18 @@ impl VerilogADeviceCheckpoint {
             encoder.float(state.input);
             encoder.float(state.output);
             encoder.float(state.time);
-            encoder.boolean(state.active.is_some());
             if let Some(active) = state.active {
+                encoder.word(if active.adjustment.is_some() { 2 } else { 1 });
                 encoder.float(active.origin_time);
                 encoder.float(active.origin_value);
                 encoder.float(active.destination);
                 encoder.float(active.end_time);
+                if let Some(slope) = active.adjustment {
+                    encoder.float(slope.reference);
+                    encoder.float(slope.width);
+                }
+            } else {
+                encoder.word(0);
             }
             encoder.word(state.pending.len() as u64);
             for pending in &state.pending {
@@ -1919,7 +1956,7 @@ impl VerilogADeviceCheckpoint {
 
         let mut decoder = CheckpointWordDecoder::new(words);
         let state_version = decoder.u32("state version")?;
-        if !matches!(state_version, 21 | RUNTIME_CHECKPOINT_STATE_VERSION) {
+        if !matches!(state_version, 21 | 22 | RUNTIME_CHECKPOINT_STATE_VERSION) {
             return Err(format!(
                 "unsupported runtime Verilog-A state version {state_version}; expected version {RUNTIME_CHECKPOINT_STATE_VERSION}"
             ));
@@ -1999,14 +2036,20 @@ impl VerilogADeviceCheckpoint {
         }
 
         let transition_count = decoder.length("transition filters", 6)?;
+        if state_version < 23 && transition_count != 0 {
+            return Err(format!(
+                "unsupported runtime Verilog-A state version {state_version} with transition histories, restart from time zero"
+            ));
+        }
         let mut transition_filters = Vec::with_capacity(transition_count);
         for index in 0..transition_count {
             let initialized = decoder.boolean(&format!("transition {index} initialized"))?;
             let input = decoder.float(&format!("transition {index} input"))?;
             let output = decoder.float(&format!("transition {index} output"))?;
             let time = decoder.float(&format!("transition {index} accepted time"))?;
-            let active = if decoder.boolean(&format!("transition {index} active"))? {
-                Some(TransitionSegmentCheckpoint {
+            let active = match decoder.word(&format!("transition {index} segment"))? {
+                0 => None,
+                tag @ (1 | 2) => Some(TransitionSegmentCheckpoint {
                     origin_time: decoder
                         .float(&format!("transition {index} active origin time"))?,
                     origin_value: decoder
@@ -2014,9 +2057,17 @@ impl VerilogADeviceCheckpoint {
                     destination: decoder
                         .float(&format!("transition {index} active destination"))?,
                     end_time: decoder.float(&format!("transition {index} active end time"))?,
-                })
-            } else {
-                None
+                    adjustment: if tag == 2 {
+                        Some(crate::vm::TransitionAdjustment {
+                            reference: decoder
+                                .float(&format!("transition {index} slope reference"))?,
+                            width: decoder.float(&format!("transition {index} slope width"))?,
+                        })
+                    } else {
+                        None
+                    },
+                }),
+                tag => return Err(format!("invalid transition {index} segment tag {tag}")),
             };
             let pending_count = decoder.length(&format!("transition {index} pending"), 4)?;
             let mut pending = Vec::with_capacity(pending_count);
@@ -2112,9 +2163,9 @@ impl VerilogADeviceCheckpoint {
         let zi_count = decoder.length("Zi filters", 12)?;
         // DC continuation can remap a device's terminals and parameters.
         // Reject obsolete samples here, before its shape can be retargeted.
-        if state_version == 21 && (transition_count != 0 || slew_count != 0 || zi_count != 0) {
+        if state_version == 21 && (slew_count != 0 || zi_count != 0) {
             return Err(
-                "unsupported runtime Verilog-A state version 21 with transition, slew or Zi histories, restart from time zero"
+                "unsupported runtime Verilog-A state version 21 with slew or Zi histories, restart from time zero"
                     .into(),
             );
         }

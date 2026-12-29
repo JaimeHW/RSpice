@@ -51,7 +51,7 @@ pub(crate) use charge_ledger::ChargeLedger;
 pub(crate) use filters::timer_event_evaluation;
 pub use filters::{
     CrossCheckpoint, DelayCheckpoint, DelayConfiguration, PendingTransitionCheckpoint,
-    SlewCheckpoint, TransitionCheckpoint, TransitionSegmentCheckpoint,
+    SlewCheckpoint, TransitionAdjustment, TransitionCheckpoint, TransitionSegmentCheckpoint,
 };
 pub use filters::{CrossDetector, DelayBuffer, SlewFilter, TransitionFilter};
 #[cfg(any(

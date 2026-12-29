@@ -18,6 +18,8 @@ const VERSION: f64 = 1.;
 /// can have the right layout and still hold a premature output. Keep the
 /// revision local to instances that actually own one of these filters.
 const TIMING_HISTORY_VERSION: f64 = 3.;
+// Earlier transition segments do not retain the slope at an interruption.
+const TRANSITION_HISTORY_VERSION: f64 = 4.;
 
 #[derive(Clone, Debug)]
 pub struct GeneratedHistories {
@@ -282,10 +284,12 @@ impl GeneratedHistories {
     }
 
     fn version(&self) -> f64 {
-        if self.transition.is_empty() && self.slew.is_empty() && self.zi.is_empty() {
-            VERSION
-        } else {
+        if !self.transition.is_empty() {
+            TRANSITION_HISTORY_VERSION
+        } else if !self.slew.is_empty() || !self.zi.is_empty() {
             TIMING_HISTORY_VERSION
+        } else {
+            VERSION
         }
     }
 
@@ -459,7 +463,8 @@ mod tests {
                 1.,
             ),
             (empty.clone().with_slew(1), 1.),
-            (empty.with_transition(&[None]).unwrap(), 2.),
+            (empty.clone().with_transition(&[None]).unwrap(), 2.),
+            (empty.with_transition(&[None]).unwrap(), 3.),
         ] {
             let mut lanes = Vec::new();
             history.write_accepted(&mut lanes, &[], &[]);

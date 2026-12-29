@@ -11023,6 +11023,7 @@ mod tests {
                     origin_value: 0.0,
                     destination: 1.0,
                     end_time: accepted_time + 1.0e-7,
+                    adjustment: None,
                 }),
                 pending: vec![PendingTransitionCheckpoint {
                     start_time: accepted_time + 1.0,

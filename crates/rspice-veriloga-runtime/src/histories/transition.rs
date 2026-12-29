@@ -5,8 +5,8 @@ use super::Lanes;
 use crate::{
     GeneratedEvalContext, GeneratedFrequencyResponse,
     timing_filters::{
-        PendingTransitionCheckpoint, TransitionCheckpoint, TransitionFilter, TransitionGain,
-        TransitionSegmentCheckpoint,
+        PendingTransitionCheckpoint, TransitionAdjustment, TransitionCheckpoint, TransitionFilter,
+        TransitionGain, TransitionSegmentCheckpoint,
     },
 };
 
@@ -157,10 +157,15 @@ impl GeneratedTransition {
             s.output,
             s.time,
             f64::from(s.initialized),
-            f64::from(s.active.is_some()),
         ]);
         if let Some(a) = s.active {
+            out.push(if a.adjustment.is_some() { 2. } else { 1. });
             out.extend([a.origin_time, a.origin_value, a.destination, a.end_time]);
+            if let Some(slope) = a.adjustment {
+                out.extend([slope.reference, slope.width]);
+            }
+        } else {
+            out.push(0.);
         }
         out.push(s.pending.len() as f64);
         for p in s.pending {
@@ -177,15 +182,23 @@ impl GeneratedTransition {
             output: r.value()?,
             time: r.value()?,
             initialized: r.flag()?,
-            active: if r.flag()? {
-                Some(TransitionSegmentCheckpoint {
+            active: match r.word()? {
+                0 => None,
+                tag @ (1 | 2) => Some(TransitionSegmentCheckpoint {
                     origin_time: r.value()?,
                     origin_value: r.value()?,
                     destination: r.value()?,
                     end_time: r.value()?,
-                })
-            } else {
-                None
+                    adjustment: if tag == 2 {
+                        Some(TransitionAdjustment {
+                            reference: r.value()?,
+                            width: r.value()?,
+                        })
+                    } else {
+                        None
+                    },
+                }),
+                _ => return Err("invalid generated transition segment tag".into()),
             },
             pending: Vec::new(),
         };
@@ -236,6 +249,31 @@ mod tests {
         assert_eq!(site.evaluate(&ctx, time, point, Some([width])), time);
         assert_eq!(site.evaluate(&ctx, time, point, None), time);
         assert_eq!(site.evaluate(&ctx, time, point, Some([-width])), -time);
+    }
+
+    #[test]
+    fn restore_keeps_an_interrupted_ramp_and_checks_its_slope() {
+        let mut site = GeneratedTransition::new(0, None);
+        let width = 4. * f64::EPSILON;
+        for (time, x, t) in [(0., 0., 0.5), (0.875, 1., 0.5), (1., -1., width)] {
+            site.filter.eval(x, time, 0., t, t).unwrap();
+            site.commit();
+        }
+        let mut data = Vec::new();
+        site.write_accepted(&mut data);
+        let mut restored = site.read_accepted(&mut Lanes(&data)).unwrap();
+        assert_eq!(
+            restored
+                .filter
+                .eval(-1., 1.0_f64.next_up(), 0., width, width),
+            Ok(-0.25)
+        );
+        // The adjustment reference and width precede the empty queue.
+        for (offset, value) in [(3, -1.), (2, 0.), (2, -width)] {
+            let mut bad = data.clone();
+            bad[data.len() - offset] = value;
+            assert!(site.read_accepted(&mut Lanes(&bad)).is_err());
+        }
     }
 
     #[test]

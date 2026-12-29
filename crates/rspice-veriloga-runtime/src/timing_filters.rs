@@ -53,12 +53,21 @@ impl TransitionGain {
     }
 }
 
+/// The slope of a readjusted transition is measured from the original
+/// reference, while the line passes through the actual interruption point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransitionAdjustment {
+    pub reference: f64,
+    pub width: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransitionSegmentCheckpoint {
     pub origin_time: f64,
     pub origin_value: f64,
     pub destination: f64,
     pub end_time: f64,
+    pub adjustment: Option<TransitionAdjustment>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -501,9 +510,7 @@ impl TransitionFilter {
         let Some(active) = state.active else {
             return Ok(state.output);
         };
-        // At an interruption the stored output is the exact incoming
-        // value. Reconstructing it from a rounded effective origin can
-        // introduce a jump, including on a retry at the same time.
+        // Repeated evaluations at a landing must give the stored value.
         if time == state.time {
             return Ok(state.output);
         }
@@ -512,6 +519,9 @@ impl TransitionFilter {
         }
         let start = active.origin_value;
         let end = active.destination;
+        if let Some(slope) = active.adjustment {
+            return Self::adjusted_output(active.origin_time, start, end, slope, time);
+        }
         let duration = active.end_time - active.origin_time;
         // Measure from the closer endpoint. The other weight can round to
         // one while a small remaining signal is still representable.
@@ -567,6 +577,43 @@ impl TransitionFilter {
         }
         crate::arithmetic::interpolate_ramp(active.origin_time, active.end_time, time, start, end)
             .map_err(|error| format!("transition ramp is not representable: {error:?}"))
+    }
+
+    /// Apply the prescribed slope at the interruption itself (VAMS 4.5.8).
+    /// The rounded trailing corner is a scheduling boundary. Recomputing a
+    /// slope from its distance to a rounded virtual origin can change the
+    /// output by a large fraction of a short transition.
+    fn adjusted_output(
+        start_time: f64,
+        start: f64,
+        end: f64,
+        slope: TransitionAdjustment,
+        time: f64,
+    ) -> Result<f64, String> {
+        let weight = (time - start_time) / slope.width;
+        let span = end - slope.reference;
+        let result = span.mul_add(weight, start);
+        if weight.is_normal()
+            && span.is_finite()
+            && result.abs() >= 0.75 * start.abs()
+            && ((result >= start && result <= end) || (result >= end && result <= start))
+        {
+            return Ok(result);
+        }
+        // Recover cancellation and extreme scales without forming either
+        // the rate or the time differences in binary64.
+        crate::arithmetic::sum_products_ratio(
+            [
+                (start, slope.width),
+                (end, time),
+                (-end, start_time),
+                (-slope.reference, time),
+                (slope.reference, start_time),
+            ]
+            .into_iter(),
+            [(slope.width, 1.)].into_iter(),
+        )
+        .map_err(|error| format!("transition slope is not representable: {error:?}"))
     }
 
     /// Return the gain from the last queued destination at the trial time.
@@ -662,17 +709,22 @@ impl TransitionFilter {
                 if reverses {
                     active.destination
                 } else {
-                    active.origin_value
+                    active
+                        .adjustment
+                        .map_or(active.origin_value, |slope| slope.reference)
                 }
             }
             _ => output,
         };
-        let (origin_time, mut end_time) = if reference == output {
-            // An uninterrupted ramp already supplies both endpoints.
-            (event.start_time, event.start_time + transition_time)
+        let adjustment = (reference != output).then_some(TransitionAdjustment {
+            reference,
+            width: transition_time,
+        });
+        let mut end_time = if adjustment.is_none() {
+            event.start_time + transition_time
         } else {
             // The interrupted value lies between reference and target.
-            // Both time fractions are bounded even when the slope would
+            // The remaining fraction is bounded even when the slope would
             // overflow. Scale opposite extreme endpoints before subtracting.
             let mut from = reference;
             let mut at = output;
@@ -682,23 +734,20 @@ impl TransitionFilter {
                 at *= 0.5;
                 to *= 0.5;
             }
-            let span = to - from;
-            (
-                event.start_time - crate::arithmetic::product_div(transition_time, at - from, span),
-                event.start_time + crate::arithmetic::product_div(transition_time, to - at, span),
-            )
+            event.start_time + crate::arithmetic::product_div(transition_time, to - at, to - from)
         };
         if end_time == event.start_time {
             end_time = event.start_time.next_up();
         }
-        if !origin_time.is_finite() || !end_time.is_finite() || end_time <= event.start_time {
+        if !end_time.is_finite() || end_time <= event.start_time {
             return Err("transition interruption produced an invalid corner time".into());
         }
         state.active = Some(TransitionSegmentCheckpoint {
-            origin_time,
-            origin_value: reference,
+            origin_time: event.start_time,
+            origin_value: output,
             destination: event.destination,
             end_time,
+            adjustment,
         });
         state.output = output;
         Ok(if time == event.start_time {
@@ -905,9 +954,23 @@ impl TransitionFilter {
             .iter()
             .any(|value| !value.is_finite())
                 || active.end_time <= time
-                || active.end_time <= active.origin_time)
+                || active.end_time <= active.origin_time
+                || active.origin_time > time)
         {
             return Err("transition active segment has invalid corners".into());
+        }
+        if let Some(segment) = active
+            && let Some(slope) = segment.adjustment
+            && (!slope.reference.is_finite()
+                || !slope.width.is_finite()
+                || slope.width <= 0.0
+                || segment.origin_time < 0.0
+                || !((slope.reference < segment.origin_value
+                    && segment.origin_value < segment.destination)
+                    || (slope.reference > segment.origin_value
+                        && segment.origin_value > segment.destination)))
+        {
+            return Err("transition adjustment has an invalid slope or starting point".into());
         }
         let mut previous = time;
         for event in pending {
@@ -1966,6 +2029,34 @@ mod tests {
             filter.eval(-f64::MAX, 1.75, 0., 1., 1.),
             Ok(-0.5 * f64::MAX)
         );
+    }
+
+    #[test]
+    fn interrupted_slopes_run_from_the_actual_landing_even_at_large_clock_times() {
+        let mut filter = seeded_transition(0.);
+        filter.eval(1., 0.875, 0., 0.5, 0.5).unwrap();
+        filter.commit();
+        let tick = f64::EPSILON;
+        let width = 4. * tick;
+        // First land at 0.25 V. Continuing from reference 0 or reversing
+        // from reference 1 moves exactly half a volt at the next tick.
+        for (target, expected) in [(2., 0.75), (-1., -0.25)] {
+            let mut edge = filter.clone();
+            edge.set_input_step_origin(Some(1.));
+            let sample = edge
+                .eval_with_input_coefficient(target, 1. + tick, 0., width, width)
+                .unwrap();
+            assert_eq!((sample.output, sample.input_coefficient), (expected, 0.25));
+            assert_eq!(edge.eval(target, 1., 0., width, width), Ok(0.25));
+            edge.commit();
+            assert_eq!(edge.eval(target, 1. + tick, 0., width, width), Ok(expected));
+        }
+        // A second change in the same direction still refers back to 0 V.
+        filter.eval(2., 1., 0., width, width).unwrap();
+        filter.commit();
+        assert_eq!(filter.eval(3., 1. + tick, 0., 12. * tick, width), Ok(0.75));
+        filter.commit();
+        assert_eq!(filter.eval(3., 1. + 2. * tick, 0., width, width), Ok(1.));
     }
 
     #[test]

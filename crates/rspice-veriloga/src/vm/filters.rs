@@ -11,8 +11,8 @@
 //! last accepted state and exposes a separate commit.
 
 pub use rspice_veriloga_runtime::timing_filters::{
-    PendingTransitionCheckpoint, SlewCheckpoint, SlewFilter, TransitionCheckpoint,
-    TransitionFilter, TransitionSegmentCheckpoint,
+    PendingTransitionCheckpoint, SlewCheckpoint, SlewFilter, TransitionAdjustment,
+    TransitionCheckpoint, TransitionFilter, TransitionSegmentCheckpoint,
 };
 pub use rspice_veriloga_runtime::transport_delay::{
     DelayBuffer, DelayCheckpoint, DelayConfiguration,
