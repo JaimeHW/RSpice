@@ -2,6 +2,8 @@
 
 use super::{DIRECT_BITS, Prbs, PrbsTiming, Value};
 
+mod projection;
+
 impl Prbs {
     // Walk a bounded slice after one jump, including the bit preceding
     // its first edge, even when the source started far before time zero.
@@ -192,6 +194,33 @@ impl Prbs {
                 if recent {
                     dwell[usize::from(self.bit(end))] += prior_age;
                 }
+                continue;
+            }
+            if self.ideal && time.abs().max(short) * (2.0 * Value::EPSILON) >= bit_period {
+                let (changes, occupied, delta) =
+                    self.projected_overlap(start, end, period, time, recent);
+                if long == short {
+                    // With equal durations only the endpoint bits determine
+                    // the slope, even if a tick hides many transitions.
+                    let before = self.bit(if left {
+                        self.latest_corner(time, true, short)
+                    } else {
+                        start
+                    });
+                    let after = self.bit(incoming);
+                    let rates = [u64::from(before && !after), u64::from(!before && after)];
+                    return self.ramp_output(
+                        [occupied[1] / short, occupied[0] / short],
+                        rates,
+                        left,
+                    );
+                }
+                counts[0] += changes[0];
+                counts[1] += changes[1];
+                if recent {
+                    dwell = occupied;
+                }
+                correction += delta;
                 continue;
             }
             // Over complete periods the same transition repeats with

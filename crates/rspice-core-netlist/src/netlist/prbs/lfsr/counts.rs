@@ -92,6 +92,43 @@ impl Register {
         self.count_blocks(start, len)
     }
 
+    // Build one lookup table for many regularly spaced intervals. Each
+    // lookup supplies 32 sampled bits and the state following those bits.
+    pub(in super::super) fn count_spaced(&self, spacing: u64) -> impl Fn(u64, u64) -> u64 + '_ {
+        let step = self.power_of_x(spacing);
+        let mut table = [[0_u64; 256]; 4];
+        for k in 0..self.length {
+            let mut state = 1_u64 << k;
+            let mut word = 0;
+            for i in 0..32 {
+                word |= (state & 1) << i;
+                state = self.jump(state, step);
+            }
+            let value = (state << 32) | word;
+            let byte = &mut table[k as usize / 8];
+            let weight = 1_usize << (k % 8);
+            for index in 0..weight {
+                byte[index + weight] = byte[index] ^ value;
+            }
+        }
+        move |start, len| {
+            let mut state = self.window_at(start) as u32;
+            let mut high = 0;
+            for i in 0..len.div_ceil(32) {
+                let [a, b, c, d] = state.to_le_bytes();
+                let data = table[0][a as usize]
+                    ^ table[1][b as usize]
+                    ^ table[2][c as usize]
+                    ^ table[3][d as usize];
+                let word = data as u32;
+                let used = (len - i * 32).min(32);
+                high += u64::from((word & (u32::MAX >> (32 - used))).count_ones());
+                state = (data >> 32) as u32;
+            }
+            high
+        }
+    }
+
     #[cold]
     fn count_blocks(&self, start: u64, len: u64) -> [u64; 2] {
         // A byte lookup gives that byte's contribution to the following

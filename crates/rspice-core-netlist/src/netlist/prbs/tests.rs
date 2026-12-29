@@ -502,6 +502,79 @@ fn prbs_coincident_starts_hold_the_entering_level_until_the_ramps_advance() {
 }
 
 #[test]
+fn wide_prbs_ramps_count_the_bits_that_occupy_the_projected_clocks() {
+    let delay = 2.0_f64.powi(56);
+    let tick = delay.next_up() - delay;
+    let width = tick * 257.0;
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(delay, tick / 31.0, width, width),
+        &[2, 5],
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    // Every tick ends on bit 15 of a 31-bit pattern. That bit is high,
+    // even though only 16 of the 31 logical bits are high.
+    for left in [true, false] {
+        assert_eq!(prbs.value_and_slope(delay + width, left), (1.0, 0.0));
+    }
+
+    // A slowly drifting phase in a longer pattern and a clock range
+    // crossing the power of two at which the tick doubles. Compare with
+    // a direct walk using independently rounded bit starts.
+    for (origin, period, duration) in [
+        (delay, tick / 1.23, 65_537.0 * tick),
+        (delay - 150.0 * tick, tick / 31.25, 300.0 * tick),
+    ] {
+        let prbs = Prbs::new(
+            [0.0, 1.0],
+            timing(origin, period, duration, duration),
+            standard_taps(17).unwrap(),
+            3,
+            Jitter::default(),
+        )
+        .unwrap();
+        let finish = origin + duration;
+        let mut last = origin;
+        let mut high = 0.0;
+        let bits = prbs.first_bits(((duration + tick) / period).ceil() as usize + 1);
+        for (index, bit) in bits.into_iter().enumerate() {
+            let next = period.mul_add((index + 1) as Value, origin).min(finish);
+            if bit {
+                high += next - last;
+            }
+            last = next;
+        }
+        for left in [true, false] {
+            assert!((prbs.value_and_slope(finish, left).0 - high / duration).abs() < 1e-14);
+        }
+    }
+}
+
+#[test]
+fn projected_prbs_clocks_keep_the_correction_for_unequal_ramps() {
+    let delay = 2.0_f64.powi(56);
+    let tick = delay.next_up() - delay;
+    let fall = 257.0 * tick;
+    let rise = fall.next_up();
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(delay, tick / Value::from(u32::MAX), rise, fall),
+        standard_taps(32).unwrap(),
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    // Each occupied tick ends high and includes one complete sequence.
+    // The 2^30 rising edges per sequence take slightly longer to finish.
+    let difference = (rise - fall) / rise * 2.0_f64.powi(30);
+    let (level, slope) = prbs.value_and_slope(delay + fall, false);
+    assert!((level - (1.0 - 128.0 * difference)).abs() < 1e-14);
+    assert!((slope + 257.0 * difference / fall).abs() < 1e-20);
+}
+
+#[test]
 fn short_overlap_does_not_search_a_large_register_for_its_period() {
     let prbs = Prbs::new(
         [0.0, 1.0],
