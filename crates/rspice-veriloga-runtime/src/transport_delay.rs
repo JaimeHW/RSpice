@@ -158,10 +158,24 @@ pub struct DelayEvaluation {
     // Retain the interval until applying both operand derivatives: the mixed
     // coefficient itself can overflow even when its action is representable.
     mixed_input_delay_numerator: f64,
-    mixed_input_delay_denominator: f64,
+    times: [f64; 2],
 }
 
 impl DelayEvaluation {
+    fn span(&self) -> f64 {
+        self.times[1] - self.times[0]
+    }
+
+    // A rounded time difference can turn a finite ratio into an overflow
+    // or hide an actual overflow. Recheck the highest exponent bin from
+    // both timestamps, as well as products that cancel or exceed the range.
+    #[cold]
+    fn exact_ratio<const N: usize>(&self, terms: [(f64, f64); N]) -> Result<f64, String> {
+        let [start, end] = self.times;
+        sum_products_ratio(terms.into_iter(), [(end, 1.), (start, -1.)].into_iter())
+            .map_err(|err| format!("absdelay derivative is not representable: {err:?}"))
+    }
+
     /// Apply the mixed input/delay partial to two derivative operands.
     ///
     /// Within one interpolation segment the candidate is bilinear in its
@@ -180,16 +194,149 @@ impl DelayEvaluation {
         if self.mixed_input_delay_numerator == 0.0 {
             return Ok(0.0);
         }
-        let result = self.mixed_input_delay_numerator
-            * product_div(
-                input_derivative,
-                delay_derivative,
-                self.mixed_input_delay_denominator,
-            );
-        if !result.is_finite() {
-            return Err("absdelay mixed derivative is not representable".into());
+        let signed_input = self.mixed_input_delay_numerator * input_derivative;
+        let result = product_div(signed_input, delay_derivative, self.span());
+        if result.abs() < 0.5 * f64::MAX {
+            Ok(result)
+        } else {
+            self.exact_ratio([(signed_input, delay_derivative)])
         }
-        Ok(result)
+    }
+}
+
+/// The action requested from a transient or settled delay segment.
+#[derive(Debug, Clone, Copy)]
+pub enum DelayAction {
+    Value,
+    /// Derivatives of the current input and delay in the same direction.
+    First {
+        input: f64,
+        delay: f64,
+    },
+    /// The two factors of the mixed input/delay partial.
+    Mixed {
+        input: f64,
+        delay: f64,
+    },
+}
+
+impl DelayAction {
+    /// No direction requests the signal itself. A first or mixed derivative
+    /// uses the input and delay components of the supplied direction.
+    #[inline]
+    pub fn from_direction(direction: Option<[f64; 2]>, mixed: bool) -> Self {
+        match direction {
+            None => Self::Value,
+            Some([input, delay]) if mixed => Self::Mixed { input, delay },
+            Some([input, delay]) => Self::First { input, delay },
+        }
+    }
+}
+
+/// Keep the two endpoints until the requested action is known. The slope
+/// alone may overflow or round to zero even when its action is ordinary.
+struct DelaySegment {
+    evaluation: DelayEvaluation,
+    // The exact time weight numerator may need all three terms when
+    // the current input and the moving delay act in opposite directions.
+    input_terms: [f64; 3],
+    delay_endpoints: [f64; 2],
+}
+
+impl DelaySegment {
+    fn point(output: f64, input_coefficient: f64) -> Self {
+        Self {
+            evaluation: DelayEvaluation {
+                output,
+                input_coefficient,
+                delay_coefficient: 0.,
+                mixed_input_delay_numerator: 0.,
+                times: [0., 1.],
+            },
+            input_terms: [input_coefficient, 0., 0.],
+            delay_endpoints: [0.; 2],
+        }
+    }
+
+    fn hold_input(&mut self) {
+        self.input_terms = [0.; 3];
+        self.evaluation.input_coefficient = 0.;
+        self.evaluation.mixed_input_delay_numerator = 0.;
+    }
+
+    fn coefficients(mut self) -> Result<DelayEvaluation, String> {
+        self.evaluation.delay_coefficient = self.apply(DelayAction::First {
+            input: 0.,
+            delay: 1.,
+        })?;
+        Ok(self.evaluation)
+    }
+
+    #[cold]
+    fn exact_first(&self, input: f64, delay: f64) -> Result<f64, String> {
+        let [time, offset, residue] = self.input_terms;
+        let [left, right] = self.delay_endpoints;
+        self.evaluation.exact_ratio([
+            (time, input),
+            (offset, input),
+            (residue, input),
+            (left, delay),
+            (right, -delay),
+        ])
+    }
+
+    #[inline(always)]
+    fn apply(&self, action: DelayAction) -> Result<f64, String> {
+        let (input, delay) = match action {
+            DelayAction::Value => return Ok(self.evaluation.output),
+            DelayAction::Mixed { input, delay } => {
+                return self.evaluation.apply_mixed_derivative(input, delay);
+            }
+            DelayAction::First { input, delay } => (input, delay),
+        };
+        if !input.is_finite() || !delay.is_finite() {
+            return Err("absdelay derivative operands must be finite".into());
+        }
+        let [left, right] = self.delay_endpoints;
+        let span = self.evaluation.span();
+        let [time, offset, residue] = self.input_terms;
+        let input_numerator = (time + offset) + residue;
+        let value = if delay == 0. || left == right {
+            let weight = self.evaluation.input_coefficient;
+            if weight.is_normal() || input_numerator == 0. {
+                weight * input
+            } else {
+                product_div(input_numerator, input, span)
+            }
+        } else if input == 0. || input_numerator == 0. {
+            let change = left - right;
+            if change.is_finite() {
+                product_div(change, delay, span)
+            } else {
+                product_sum_div(left, delay, right, -delay, span)
+            }
+        } else {
+            // Both actions contribute. Divide once so an input term can
+            // cancel the control term before either coefficient is rounded.
+            let a = input_numerator * input;
+            let b = (left - right) * delay;
+            let numerator = a + b;
+            // A normal sum rules out nonfinite products. Recover strong
+            // cancellation before rounding either product or the time offset.
+            if numerator.is_normal()
+                && numerator.abs() >= 0.5 * a.abs()
+                && numerator.abs() >= 0.5 * b.abs()
+            {
+                numerator / span
+            } else {
+                return self.exact_first(input, delay);
+            }
+        };
+        if value.abs() < 0.5 * f64::MAX {
+            Ok(value)
+        } else {
+            self.exact_first(input, delay)
+        }
     }
 }
 
@@ -281,9 +428,9 @@ impl DelayBuffer {
         delay: f64,
         max_delay: Option<f64>,
     ) -> Result<f64, String> {
-        Ok(self
-            .eval_with_coefficients(time, value, delay, max_delay)?
-            .output)
+        self.eval_candidate(time, value, delay, max_delay, false, |segment| {
+            segment.apply(DelayAction::Value)
+        })
     }
 
     /// Validate and stage the analysis-wide delay definition at an
@@ -345,7 +492,14 @@ impl DelayBuffer {
         delay: f64,
         max_delay: Option<f64>,
     ) -> Result<DelayEvaluation, String> {
-        self.eval_candidate(time, value, delay, max_delay, false)
+        self.eval_candidate(
+            time,
+            value,
+            delay,
+            max_delay,
+            false,
+            DelaySegment::coefficients,
+        )
     }
 
     /// [`Self::eval_with_coefficients`], reading the incoming side of a
@@ -366,6 +520,27 @@ impl DelayBuffer {
             delay,
             max_delay,
             !self.event_probe.outgoing_arrivals,
+            DelaySegment::coefficients,
+        )
+    }
+
+    /// Stage a sample and evaluate only the requested action, using the
+    /// incoming side at arrivals just like the coefficient interface.
+    pub fn eval_before_arrival(
+        &mut self,
+        time: f64,
+        value: f64,
+        delay: f64,
+        max_delay: Option<f64>,
+        action: DelayAction,
+    ) -> Result<f64, String> {
+        self.eval_candidate(
+            time,
+            value,
+            delay,
+            max_delay,
+            !self.event_probe.outgoing_arrivals,
+            |segment| segment.apply(action),
         )
     }
 
@@ -401,14 +576,16 @@ impl DelayBuffer {
         right
     }
 
-    fn eval_candidate(
+    #[inline]
+    fn eval_candidate<T>(
         &mut self,
         time: f64,
         value: f64,
         delay: f64,
         max_delay: Option<f64>,
         before_arrival: bool,
-    ) -> Result<DelayEvaluation, String> {
+        finish: impl FnOnce(DelaySegment) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.validate_runtime(time, value, delay, max_delay)?;
         if self
             .samples
@@ -446,13 +623,7 @@ impl DelayBuffer {
             None
         };
         let evaluation = match arriving {
-            Some((_, left)) => DelayEvaluation {
-                output: left,
-                input_coefficient: 0.0,
-                delay_coefficient: 0.0,
-                mixed_input_delay_numerator: 0.0,
-                mixed_input_delay_denominator: 1.0,
-            },
+            Some((_, left)) => DelaySegment::point(left, 0.),
             None => {
                 // Interpolation into the incoming interval ends at its left
                 // limit. The new value remains the outgoing sample and is
@@ -469,12 +640,12 @@ impl DelayBuffer {
                     delay_scale,
                 )?;
                 if held.is_some() {
-                    evaluated.input_coefficient = 0.0;
-                    evaluated.mixed_input_delay_numerator = 0.0;
+                    evaluated.hold_input();
                 }
                 evaluated
             }
         };
+        let evaluation = finish(evaluation)?;
         self.candidate = Some(DelayCandidate {
             clock_consistent: self
                 .trajectory
@@ -499,6 +670,30 @@ impl DelayBuffer {
         delay: f64,
         max_delay: Option<f64>,
     ) -> Result<DelayEvaluation, String> {
+        self.static_segment(time, value, delay, max_delay)?
+            .coefficients()
+    }
+
+    /// Apply a single action with the settled current sample held fixed.
+    pub fn static_dae(
+        &self,
+        time: f64,
+        value: f64,
+        delay: f64,
+        max_delay: Option<f64>,
+        action: DelayAction,
+    ) -> Result<f64, String> {
+        self.static_segment(time, value, delay, max_delay)?
+            .apply(action)
+    }
+
+    fn static_segment(
+        &self,
+        time: f64,
+        value: f64,
+        delay: f64,
+        max_delay: Option<f64>,
+    ) -> Result<DelaySegment, String> {
         let configuration = self
             .configuration
             .or_else(|| self.candidate.map(|sample| sample.configuration));
@@ -529,8 +724,7 @@ impl DelayBuffer {
             self.candidate_evaluation(time, retained_value, effective_delay, delay_scale)?;
         // Even when interpolation uses the in-flight endpoint, its value is
         // retained history in this observation rather than the new input.
-        evaluation.input_coefficient = 0.0;
-        evaluation.mixed_input_delay_numerator = 0.0;
+        evaluation.hold_input();
         Ok(evaluation)
     }
 
@@ -853,20 +1047,14 @@ impl DelayBuffer {
         value: f64,
         effective_delay: f64,
         delay_scale: f64,
-    ) -> Result<DelayEvaluation, String> {
+    ) -> Result<DelaySegment, String> {
         if self.samples.is_empty() {
             if time != 0.0 {
                 return Err(format!(
                     "absdelay requires an accepted time-zero anchor before evaluation at {time}"
                 ));
             }
-            return Ok(DelayEvaluation {
-                output: value,
-                input_coefficient: 1.0,
-                delay_coefficient: 0.0,
-                mixed_input_delay_numerator: 0.0,
-                mixed_input_delay_denominator: 1.0,
-            });
+            return Ok(DelaySegment::point(value, 1.));
         }
 
         let target = DelayTarget::new(time, effective_delay);
@@ -913,9 +1101,9 @@ impl DelayBuffer {
         target: DelayTarget,
         candidate: (f64, f64),
         target_delay_derivative: f64,
-    ) -> Result<DelayEvaluation, String> {
+    ) -> Result<DelaySegment, String> {
         let [left, right] = self.interpolation_endpoints(target, (candidate.0, candidate.1, 1.0));
-        let evaluation = match (left, right) {
+        let segment = match (left, right) {
             (
                 Some((left_time, left_value, left_input)),
                 Some((right_time, right_value, right_input)),
@@ -929,13 +1117,13 @@ impl DelayBuffer {
                 // Compute the smaller weight directly. Subtracting a weight
                 // near one would discard the tiny but physically meaningful
                 // contribution from the other endpoint.
-                let (alpha, one_minus_alpha) = if from_left <= from_right {
-                    let alpha = from_left / interval;
-                    (alpha, 1.0 - alpha)
+                let nearer_left = from_left <= from_right;
+                let (distance, near, far) = if nearer_left {
+                    (from_left, left_value, right_value)
                 } else {
-                    let beta = from_right / interval;
-                    (1.0 - beta, beta)
+                    (from_right, right_value, left_value)
                 };
+                let weight = distance / interval;
                 let output = if left_value.to_bits() == right_value.to_bits() {
                     left_value
                 } else if left_value != 0.0
@@ -948,60 +1136,59 @@ impl DelayBuffer {
                         right_time,
                         right_value,
                     )?
-                } else if !alpha.is_normal() && from_left != 0.0 {
+                } else if !weight.is_normal() && distance != 0.0 {
                     // The weight can underflow before multiplication by a
                     // large endpoint would recover a representable signal.
-                    one_minus_alpha
-                        .mul_add(left_value, product_div(from_left, right_value, interval))
-                } else if !one_minus_alpha.is_normal() && from_right != 0.0 {
-                    alpha.mul_add(right_value, product_div(from_right, left_value, interval))
-                } else if from_left <= from_right {
-                    // Interpolate from the nearer endpoint. Independently
-                    // rounded weights can move a nearly flat signal outside
-                    // the bracket, creating a spurious threshold crossing.
-                    alpha.mul_add(right_value - left_value, left_value)
+                    (1.0 - weight).mul_add(near, product_div(distance, far, interval))
                 } else {
-                    one_minus_alpha.mul_add(left_value - right_value, right_value)
+                    // A single offset from the nearer endpoint keeps a
+                    // nearly flat signal inside its interpolation bracket.
+                    weight.mul_add(far - near, near)
                 };
-                // At most one endpoint is the current input. The endpoint
-                // markers are exactly zero or one.
-                let input_coefficient = alpha * right_input + one_minus_alpha * left_input;
-                let delay_coefficient = if target_delay_derivative == 0.0 {
-                    // A fixed/saturated delay has no delay-operand action.
-                    // Its unused slope need not fit in binary64.
-                    0.0
+                // Only the candidate depends on the current input. Keep
+                // the exact time difference for a moving delay action.
+                let (input_coefficient, input_terms) = if right_input != 0.0 {
+                    let w = if nearer_left { weight } else { 1. - weight };
+                    (w, [target.high, -left_time, target.low])
+                } else if left_input != 0.0 {
+                    let w = if nearer_left { 1. - weight } else { weight };
+                    (w, [right_time, -target.high, -target.low])
                 } else {
-                    product_sum_div(right_value, 1.0, left_value, -1.0, interval)
-                        * target_delay_derivative
+                    (0., [0.; 3])
                 };
-                DelayEvaluation {
-                    output,
-                    input_coefficient,
-                    delay_coefficient,
-                    mixed_input_delay_numerator: target_delay_derivative
-                        * (right_input - left_input),
-                    mixed_input_delay_denominator: interval,
+                // Only a moving delay has an action on the time axis. Its
+                // target is time - delay, so the endpoints enter as L - R.
+                DelaySegment {
+                    evaluation: DelayEvaluation {
+                        output,
+                        input_coefficient,
+                        delay_coefficient: 0.,
+                        mixed_input_delay_numerator: target_delay_derivative
+                            * (right_input - left_input),
+                        times: [left_time, right_time],
+                    },
+                    input_terms,
+                    delay_endpoints: if target_delay_derivative == 0.0 {
+                        [0.; 2]
+                    } else {
+                        [left_value, right_value]
+                    },
                 }
             }
             (Some((_, output, input_coefficient)), None)
-            | (None, Some((_, output, input_coefficient))) => DelayEvaluation {
-                output,
-                input_coefficient,
-                delay_coefficient: 0.0,
-                mixed_input_delay_numerator: 0.0,
-                mixed_input_delay_denominator: 1.0,
-            },
+            | (None, Some((_, output, input_coefficient))) => {
+                DelaySegment::point(output, input_coefficient)
+            }
             (None, None) => {
                 return Err("absdelay has no time-zero anchor or candidate sample".into());
             }
         };
-        if !evaluation.output.is_finite()
-            || !evaluation.input_coefficient.is_finite()
-            || !evaluation.delay_coefficient.is_finite()
+        if !segment.evaluation.output.is_finite()
+            || !segment.evaluation.input_coefficient.is_finite()
         {
             return Err("absdelay interpolation produced an unrepresentable result".into());
         }
-        Ok(evaluation)
+        Ok(segment)
     }
 
     /// Start one complete device evaluation pass, rolling back any earlier

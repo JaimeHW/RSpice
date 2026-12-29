@@ -2,7 +2,7 @@
 //! A trial snapshot has constant size, independent of the delay horizon.
 
 use super::{
-    DelayBuffer, DelayCandidate, DelayCheckpoint, DelayConfiguration, DelayEvaluation,
+    DelayAction, DelayBuffer, DelayCandidate, DelayCheckpoint, DelayConfiguration,
     MAX_DELAY_HISTORY_SAMPLES,
 };
 use crate::{
@@ -120,19 +120,6 @@ impl GeneratedDelay {
     fn refusal(&self, ctx: &GeneratedEvalContext<'_>) -> f64 {
         ctx.report_operator_error("absdelay",self.slot,"invalid delay history, timing or interpolation action. Supply a nonnegative delay and an accepted time-zero sample",true)
     }
-    fn action(e: DelayEvaluation, direction: Option<[f64; 2]>, mixed: bool) -> Result<f64, String> {
-        let y = match direction {
-            None => e.output,
-            Some([dx, dt]) if mixed => e.apply_mixed_derivative(dx, dt)?,
-            Some([dx, dt]) => e.delay_coefficient.mul_add(dt, e.input_coefficient * dx),
-        };
-        if y.is_finite() {
-            Ok(y)
-        } else {
-            Err("unrepresentable absdelay action".into())
-        }
-    }
-
     /// In an equilibrium linearization the time-shift perturbation multiplies
     /// a zero slope. Only the input transfer carries a frequency factor.
     pub fn evaluate<const MIXED: bool>(
@@ -148,9 +135,13 @@ impl GeneratedDelay {
             return self.observe::<MIXED>(ctx, time, point, max, direction);
         }
         let result = if ctx.analysis_tran() {
-            self.buffer
-                .eval_before_arrival_with_coefficients(time, x, td, max)
-                .and_then(|evaluation| Self::action(evaluation, direction, MIXED))
+            self.buffer.eval_before_arrival(
+                time,
+                x,
+                td,
+                max,
+                DelayAction::from_direction(direction, MIXED),
+            )
         } else if !ctx.integration_operators_enabled() || direction.is_some() {
             self.buffer
                 .small_signal_delay(time, x, td, max)
@@ -184,9 +175,13 @@ impl GeneratedDelay {
     ) -> f64 {
         let [x, td] = point;
         let result = if !ctx.dynamic_operators_enabled() || ctx.analysis_tran() {
-            self.buffer
-                .static_dae_with_coefficients(time, x, td, max)
-                .and_then(|evaluation| Self::action(evaluation, direction, MIXED))
+            self.buffer.static_dae(
+                time,
+                x,
+                td,
+                max,
+                DelayAction::from_direction(direction, MIXED),
+            )
         } else {
             self.buffer.small_signal_delay(time, x, td, max).map(|_| {
                 if MIXED {

@@ -1,6 +1,8 @@
 //! Physical delay fractions must survive subtraction from absolute time.
 
-use rspice_veriloga_runtime::transport_delay::{DelayBuffer, DelayCheckpoint, DelayConfiguration};
+use rspice_veriloga_runtime::transport_delay::{
+    DelayAction, DelayBuffer, DelayCheckpoint, DelayConfiguration,
+};
 
 fn history(samples: Vec<(f64, f64)>, delay: f64, bounded: bool) -> DelayBuffer {
     let mut buffer = DelayBuffer::new(0);
@@ -31,7 +33,10 @@ fn nearly_flat_interpolation_stays_between_the_endpoints() {
             // The nearer endpoint is less than half an ulp away.
             assert_eq!(b.eval(t, sign * right, delay, None).unwrap(), sign * left);
             let mut b = history(vec![(0., sign * right)], t - delay, false);
-            assert_eq!(b.eval(t, sign * left, t - delay, None).unwrap(), sign * left);
+            assert_eq!(
+                b.eval(t, sign * left, t - delay, None).unwrap(),
+                sign * left
+            );
         }
     }
 }
@@ -142,6 +147,108 @@ fn interpolated_cancellation_retains_the_exact_small_signal() {
         assert_eq!(
             evaluation.delay_coefficient,
             if bounded { 3.0 } else { 0.0 }
+        );
+    }
+}
+
+#[test]
+fn moving_delay_applies_the_direction_before_dividing_by_the_time_interval() {
+    for (scale, time) in [
+        (2_f64.powi(-1000), 2_f64.powi(80)),
+        (2_f64.powi(1000), 2_f64.powi(-32)),
+    ] {
+        let mut b = DelayBuffer::new(0);
+        let delay = time / 2.;
+        b.accept_sample(0., 0., delay, Some(time)).unwrap();
+        let action = DelayAction::First {
+            input: 0.,
+            delay: 1. / scale,
+        };
+        let sample = b
+            .eval_before_arrival(time, scale, delay, Some(time), DelayAction::Value)
+            .unwrap();
+        assert_eq!(sample, scale / 2.);
+        let derivative = b
+            .eval_before_arrival(time, scale, delay, Some(time), action)
+            .unwrap();
+        assert_eq!(derivative, -1. / time);
+        // A settled observation moves through retained history, independent
+        // of the value supplied by the current probe.
+        assert_eq!(
+            b.static_dae(time, 0., delay, Some(time), action).unwrap(),
+            derivative
+        );
+        assert_eq!(b.candidate_value(), Some(scale));
+    }
+}
+
+#[test]
+fn moving_delay_cancels_control_and_input_actions_before_rounding() {
+    let mut b = history(vec![(0., 0.)], 1., true);
+    let action = DelayAction::First {
+        input: 3.,
+        delay: 3.,
+    };
+    // At t=3 the input weight is 2/3 and the delay slope is -2/3.
+    assert_eq!(
+        b.eval_before_arrival(3., 2., 1., Some(4.), action).unwrap(),
+        0.
+    );
+    assert_eq!(b.static_dae(3., 2., 1., Some(4.), action).unwrap(), -2.);
+    // A small physical delay disappears in the rounded value of 1 - td.
+    // The first action is (1 - td) - 1 and must still expose -td.
+    let tiny = 2_f64.powi(-70);
+    let mut b = history(vec![(0., 0.)], tiny, true);
+    let action = DelayAction::First {
+        input: 1.,
+        delay: 1.,
+    };
+    assert_eq!(
+        b.eval_before_arrival(1., 1., tiny, Some(4.), action)
+            .unwrap(),
+        -tiny
+    );
+}
+
+#[test]
+fn failed_delay_action_does_not_replace_a_valid_candidate() {
+    let mut b = history(vec![(0., 0.)], 0.125, true);
+    b.eval(0.25, 1., 0.125, Some(4.)).unwrap();
+    let action = DelayAction::First {
+        input: 0.,
+        delay: 1.,
+    };
+    // The scalar interpolation is finite, but its full derivative is not.
+    assert!(
+        b.eval_before_arrival(0.25, f64::MAX, 0.125, Some(4.), action)
+            .is_err()
+    );
+    assert_eq!(b.candidate_value(), Some(1.));
+    assert!(
+        b.eval_with_coefficients(0.25, f64::MAX, 0.125, Some(4.))
+            .is_err()
+    );
+    assert_eq!(b.candidate_value(), Some(1.));
+    assert_eq!(
+        b.eval(0.25, f64::MAX, 0.125, Some(4.)).unwrap(),
+        f64::MAX / 2.
+    );
+}
+
+#[test]
+fn moving_delay_keeps_a_representable_full_scale_derivative() {
+    for (start, time, delay) in [(0., 0.07, 0.0077), (0.01 * 2_f64.powi(-53), 0.01, 0.0022)] {
+        let mut b = history(vec![(start, 0.)], delay, true);
+        // The endpoint rises by td. The directional numerator is
+        // ((time - start - td) + td) * MAX, with a finite quotient of MAX.
+        let action = DelayAction::First {
+            input: f64::MAX,
+            delay: -f64::MAX,
+        };
+        assert_eq!(
+            b.eval_before_arrival(time, delay, delay, Some(4.), action)
+                .unwrap(),
+            f64::MAX
         );
     }
 }
