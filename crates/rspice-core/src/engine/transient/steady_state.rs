@@ -261,7 +261,10 @@ impl SteadyStateMonitor {
                                 .join(", ")
                         ))
                     })?;
-                Clock::Sources { period, origin }
+                Clock::Sources {
+                    period,
+                    origin: source_clock_origin(origin, period),
+                }
             }
             (None, None) => {
                 return Err(refuse(
@@ -380,9 +383,8 @@ impl SteadyStateMonitor {
         self.high.copy_from_slice(&self.now);
         match &self.clock {
             Clock::Sources { period, origin } => {
-                let cycles = ((self.hold - origin) / period).ceil().max(0.0);
-                let first = period.mul_add(cycles, *origin);
-                self.next_edge = Some(first);
+                self.next_edge = first_source_edge(*origin, *period, self.hold);
+                let first = self.next_edge?;
                 if first <= time + self.tolerances.landing {
                     self.record_edge(time, None);
                     return self.advance_edge();
@@ -505,11 +507,12 @@ impl SteadyStateMonitor {
             return None;
         };
         let edge = self.next_edge?;
-        let cycles = ((edge - origin) / period).round() + 1.0;
+        let cycles = source_clock_cycles(edge, origin, period).round() + 1.0;
         let next = period.mul_add(cycles, origin);
-        self.next_edge = Some(next);
+        // A collapsed clock cannot certify another completed cycle.
+        self.next_edge = (next > edge && next.is_finite()).then_some(next);
         match self.phase {
-            Phase::Searching => Some(next),
+            Phase::Searching => self.next_edge,
             Phase::Found { start } => Some(start),
             Phase::Window { .. } | Phase::Ended { .. } => None,
         }
@@ -742,6 +745,38 @@ pub(super) fn apply(
     Ok(step.stop)
 }
 
+/// Remove complete cycles before the run without rounding away the phase
+/// or a later cycle increment. Keep the signed remainder on or before zero.
+pub(super) fn source_clock_origin(origin: Value, period: Value) -> Value {
+    if origin <= -period {
+        origin % period
+    } else {
+        origin
+    }
+}
+
+/// A distant hold and an advanced origin can differ by more than the
+/// largest float even when the clock and its edge are representable.
+pub(super) fn source_clock_cycles(time: Value, origin: Value, period: Value) -> Value {
+    let elapsed = time - origin;
+    if elapsed.is_finite() {
+        elapsed / period
+    } else {
+        time / period - origin / period
+    }
+}
+
+/// First represented source edge on or after the hold. Rounding the
+/// inverse clock up can skip an edge even when the hold is exactly on it.
+fn first_source_edge(origin: Value, period: Value, hold: Value) -> Option<Value> {
+    let cycle = source_clock_cycles(hold, origin, period).round().max(0.0);
+    let mut edge = period.mul_add(cycle, origin);
+    if edge < hold {
+        edge = period.mul_add(cycle + 1.0, origin);
+    }
+    (edge.is_finite() && edge >= hold).then_some(edge)
+}
+
 /// The smallest span every one of `periods` repeats in, if one fits in `horizon`.
 pub(super) fn common_period(periods: &[Value], horizon: Value) -> Option<Value> {
     let longest = periods.iter().copied().fold(0.0, Value::max);
@@ -791,6 +826,26 @@ fn seconds(value: Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_clock_edge_respects_both_sides_of_a_hold() {
+        let period = 0.1_f64;
+        for origin in [0.0, -0.1, 1.0] {
+            let hold = period.mul_add(3.0, origin);
+            let edge = |time| first_source_edge(origin, period, time);
+            assert_eq!(edge(hold.next_down()), Some(hold));
+            assert_eq!(edge(hold), Some(hold));
+            assert_eq!(edge(hold.next_up()), Some(period.mul_add(4.0, origin)));
+        }
+        let tiny = Value::from_bits(1);
+        assert_eq!(first_source_edge(-tiny, 1e100, 0.0), Some(1e100));
+        assert_eq!(first_source_edge(tiny, 1e100, 0.0), Some(tiny));
+        let huge = 2.0_f64.powi(1023);
+        assert_eq!(
+            first_source_edge(-0.5 * huge, huge, 1.5 * huge),
+            Some(1.5 * huge)
+        );
+    }
 
     #[test]
     fn the_common_period_of_two_tones_is_their_least_common_multiple() {

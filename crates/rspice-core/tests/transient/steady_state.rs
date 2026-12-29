@@ -378,6 +378,37 @@ fn a_run_into_a_sink_keeps_the_same_window_as_one_in_memory() {
 }
 
 #[test]
+fn an_advanced_source_counts_distinct_cycles_for_steady_state_and_energy() {
+    let period = 2.0_f64.powi(-20);
+    let simulate = |cycles: f64, stop: f64, analysis: &str, load: &str| {
+        let stop = stop * period;
+        let step = period / 64.0;
+        let edge = period / 32.0;
+        let width = period * 0.46875;
+        let delay = cycles * period;
+        run(
+            &format!(
+                "advanced source\nV1 ck 0 PULSE(0 1 {delay} {edge} {edge} {width} {period})\n\
+                 R1 ck out 1k\nR2 out 0 1k\n{load}\n.tran {step} {stop} {analysis}\n.end"
+            ),
+            stop,
+            step,
+        )
+    };
+    for cycles in [0.0, -2.0_f64.powi(54)] {
+        // The capacitor is still charging. Counting the same edge at
+        // zero several times would incorrectly certify convergence.
+        let charging = simulate(cycles, 50.0, "steady", "C1 out 0 100n");
+        assert_eq!(steady(&charging).detected_at, None);
+        let settled = simulate(cycles, 20.0, "steady", "*");
+        assert_eq!(steady(&settled).detected_at, Some(4.0 * period));
+        let measured = simulate(cycles, 13.25, "", ".options EFFINPUT=V1 EFFLOAD=R2");
+        let report = measured.energy.unwrap().report.unwrap();
+        assert_eq!(report.window, (12.0 * period, 13.0 * period));
+    }
+}
+
+#[test]
 fn a_node_clock_waits_for_delayed_periodic_drives() {
     let result = run(
         "delayed second clock\nVclk ck 0 PULSE(0 1 0 10n 10n 480n 1u)\nRck ck 0 1k\n\

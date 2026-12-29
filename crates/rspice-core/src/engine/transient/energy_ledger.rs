@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::steady_state::common_period;
+use super::steady_state::{common_period, source_clock_cycles, source_clock_origin};
 use super::*;
 use crate::NodeId;
 use crate::analysis::transient::TransientSteadyState;
@@ -295,7 +295,10 @@ impl EnergyMeter {
             }
         }
         self.clock = origin.and_then(|origin| {
-            common_period(&periods, tstop - origin).map(|period| Clock { period, origin })
+            common_period(&periods, tstop - origin.max(0.0)).map(|period| Clock {
+                period,
+                origin: source_clock_origin(origin, period),
+            })
         });
         let repeats = |name: &str| periodic.contains(&name.to_ascii_uppercase());
 
@@ -1135,8 +1138,9 @@ fn last_period(clock: Clock, first: Value, last: Value) -> Option<(Value, Value)
         return None;
     }
     // An edge a hair past the last point, as a stop time on an edge leaves it, is that edge.
-    let cycles = ((last - origin) / period + 1e-6).floor();
-    let end = (origin + cycles * period).min(last);
+    let cycles = (source_clock_cycles(last, origin, period) + 1e-6).floor();
+    let end = period.mul_add(cycles, origin).min(last);
     let start = end - period;
-    (cycles >= 1.0 && start >= first - 1e-6 * period).then_some((start.max(first), end))
+    (cycles >= 1.0 && start >= first - 1e-6 * period && start.max(first) < end)
+        .then_some((start.max(first), end))
 }
