@@ -115,6 +115,7 @@ pub mod sweep_table;
 pub mod transfer_function;
 #[cfg(feature = "engine-evidence")]
 pub mod transient_checkpoint;
+pub mod two_port;
 pub mod validation;
 #[cfg(feature = "engine-evidence")]
 pub mod verification;
@@ -127,5 +128,6 @@ pub mod waveform;
 pub mod waveform_comparison;
 #[cfg(feature = "engine-evidence")]
 pub mod waveform_envelope;
+#[cfg(feature = "engine-evidence")]
 pub mod waveform_walk;
 pub mod yield_analysis;

@@ -12,7 +12,7 @@ use num_complex::Complex64;
 
 use super::evaluator::EvaluationError;
 use super::value::{CalcValue, ComplexValue, NumericValue, RealValue, finite};
-use crate::network_matrix::two_port::{MaximumGain, TwoPortScattering};
+use crate::two_port::{MaximumGain, TwoPortScattering};
 
 /// The fewest and most arguments a two-port function takes.
 fn arity(name: &str) -> Option<(usize, usize)> {

@@ -8,12 +8,7 @@ use std::collections::BTreeMap;
 pub mod forms;
 pub mod two_port;
 
-/// How far a figure of a retained scattering matrix may stand from a bound
-/// and still be at it. A coefficient of a passive port is at most 1, and the
-/// solve that made it leaves rounding far above its last digit where the
-/// network's impedances differ by many decades; this stands above that, and
-/// far below what a coefficient is ever measured to.
-pub const SCATTERING_TOLERANCE: f64 = 1.0e-10;
+pub use crate::two_port::SCATTERING_TOLERANCE;
 
 /// Convert a physical reflection coefficient to (resistance, reactance) in ohms.
 /// The reference impedance must be the retained reference for that port.
