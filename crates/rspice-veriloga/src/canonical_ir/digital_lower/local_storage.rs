@@ -302,7 +302,7 @@ impl ProcessLowerer<'_> {
             self.mark_explicit_event(event, required);
             if matches!(event.sensitivity, crate::ast::Sensitivity::Implicit) {
                 let mut names = BTreeSet::new();
-                assignment_reads(assign, &mut names);
+                assignment_reads(assign, &mut names, |_| {});
                 self.mark_names(&names, required);
             }
         }
@@ -591,35 +591,35 @@ impl ProcessLowerer<'_> {
     }
     fn event_expression_reads(&mut self, expression: &Expression, reads: &mut BTreeSet<String>) {
         self.validate_analog_event_reads(expression);
-        collect_expression_reads(expression, reads);
+        collect_reads(expression, reads, false);
     }
     fn assignment_event_reads(&mut self, assign: &DigitalAssign, reads: &mut BTreeSet<String>) {
-        self.event_expression_reads(&assign.value, reads);
-        match &assign.timing {
-            Some(TimingControl::Delay(delay)) => self.event_expression_reads(&delay.value, reads),
-            Some(TimingControl::Event(event)) => {
-                if let Some(count) = &event.repeat {
-                    self.event_expression_reads(count, reads);
-                }
-            }
-            None => {}
-        }
-        collect_lvalue_index_reads(&assign.target, reads);
+        assignment_reads(assign, reads, |expr| self.validate_analog_event_reads(expr));
     }
 }
 
-fn assignment_reads(assign: &DigitalAssign, reads: &mut BTreeSet<String>) {
-    collect_expression_reads(&assign.value, reads);
+// Storage allocation and the event itself must use the same runtime reads.
+// A type query can require elaboration without observing the queried signal.
+fn assignment_reads(
+    assign: &DigitalAssign,
+    reads: &mut BTreeSet<String>,
+    mut validate: impl FnMut(&Expression),
+) {
+    let mut add = |expr: &Expression| {
+        validate(expr);
+        collect_reads(expr, reads, false);
+    };
+    add(&assign.value);
     match &assign.timing {
-        Some(TimingControl::Delay(delay)) => collect_expression_reads(&delay.value, reads),
+        Some(TimingControl::Delay(delay)) => add(&delay.value),
         Some(TimingControl::Event(event)) => {
             if let Some(count) = &event.repeat {
-                collect_expression_reads(count, reads);
+                add(count);
             }
         }
         None => {}
     }
-    collect_lvalue_index_reads(&assign.target, reads);
+    collect_index_reads(&assign.target, reads, false);
 }
 
 /// Whether `statement`, or any statement nested in it, satisfies `test`.

@@ -7978,26 +7978,33 @@ fn string_literal_value(text: &str) -> FourStateValue {
 }
 
 fn collect_lvalue_index_reads(target: &DigitalLValue, reads: &mut BTreeSet<String>) {
+    collect_index_reads(target, reads, true);
+}
+
+fn collect_index_reads(target: &DigitalLValue, reads: &mut BTreeSet<String>, include_types: bool) {
+    let mut index_read = |expression: &Expression| {
+        collect_reads(expression, reads, include_types);
+    };
     match target {
         DigitalLValue::Identifier { .. } => {}
-        DigitalLValue::BitSelect { index, .. } => collect_expression_reads(index, reads),
+        DigitalLValue::BitSelect { index, .. } => index_read(index),
         DigitalLValue::ArraySelect(select) => {
             for child in select.children() {
-                collect_expression_reads(child, reads);
+                index_read(child);
             }
         }
         DigitalLValue::PartSelect { msb, lsb, .. } => {
-            collect_expression_reads(msb, reads);
-            collect_expression_reads(lsb, reads);
+            index_read(msb);
+            index_read(lsb);
         }
         DigitalLValue::IndexedPartSelect(select) => {
             for child in select.children() {
-                collect_expression_reads(child, reads);
+                index_read(child);
             }
         }
         DigitalLValue::Concat { elements, .. } => {
             for element in elements {
-                collect_lvalue_index_reads(element, reads);
+                collect_index_reads(element, reads, include_types);
             }
         }
     }

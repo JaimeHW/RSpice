@@ -496,6 +496,41 @@ fn bits_builtin_types_and_expressions_are_self_determined() {
 }
 
 #[test]
+fn implicit_events_skip_query_operands_but_read_dynamic_dimensions() {
+    let mut h = fixture(
+        "logic [3:0] a; logic x; integer axis=1;
+         logic [7:0] fixed, mixed, gated, sample;
+         always @* fixed=$bits(a[x]);
+         always @* mixed[$bits(a)+:2]=$size(a,axis)+x;
+         always @* wait(a) gated=$bits(a)+x;
+         initial sample<=@*($bits(a)+x);",
+    );
+    let fixed = expect_suspended(h.start(0));
+    assert!(event(&fixed).is_empty());
+    assert_eq!(h.get("fixed"), "xxxxxxxx");
+    let mixed = expect_suspended(h.start(1));
+    let mut expected = [h.signal("x"), h.signal("axis")];
+    expected.sort();
+    assert_eq!(
+        event(&mixed)
+            .iter()
+            .map(|term| term.signal)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let gated = expect_suspended(h.start(2));
+    assert_eq!(
+        event(&gated),
+        [DigitalSensitivityTerm::whole(h.signal("x"), None)]
+    );
+    expect_finished(h.start(3));
+    let Some(DigitalWaitRequest::Event(sample)) = &h.store.deferred[0].wait else {
+        panic!("expected implicit NBA wait")
+    };
+    assert_eq!(sample, event(&gated));
+}
+
+#[test]
 fn bits_static_object_queries_do_not_evaluate_arguments_or_read_storage() {
     let mut h = fixture(
         "logic [6:0] bus;
