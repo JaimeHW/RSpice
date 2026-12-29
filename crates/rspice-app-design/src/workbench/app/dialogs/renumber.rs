@@ -319,7 +319,8 @@ pub(in crate::workbench) fn render_renumber_dialog(
     let renames = matches!(plan.outcome, RenumberOutcome::Renames(_));
     let mut dialog = Dialog::new(TITLE, PRIMARY)
         .description(
-            "Parts take new names in the order they lie on each sheet. Each drawing is              numbered on its own.",
+            "Parts take new names in the order they lie on each sheet. Each drawing is numbered \
+             on its own.",
         )
         .size(DialogSize::Manager)
         .flush_body()
