@@ -1496,9 +1496,7 @@ fn level1_jfet_loads_qspice_gate_gmin_in_the_default_dialect() {
             ..Default::default()
         });
         let op = engine.run_dc_op(&deck).expect("JFET deck converges");
-        // QSPICE's 1e-30 A at J1's drain and its 1.25e-45 S at J1's gate are
-        // the junctions alone; the solve resolves currents to some 1e-34 A,
-        // far below the 1e-9 A of GMIN in question.
+        // QSPICE's 1e-30 A at J1's drain comes from the junction alone.
         for (branch, current) in expected {
             let actual = op.branch_current_named(branch).expect("source current");
             assert!(
@@ -1520,9 +1518,55 @@ fn level1_jfet_loads_qspice_gate_gmin_in_the_default_dialect() {
             _ => 2.0e-9,
         };
         assert!(
-            (admittance - expected).abs() <= 1e-6 * expected + 1e-24,
+            (admittance - expected).abs() <= 1e-6 * expected,
             "{dialect:?} AC gate admittance {admittance:.12e} against {expected:.12e}"
         );
+    }
+}
+
+#[test]
+fn native_jfet_reverse_gate_current_slope_and_shot_noise_share_the_exponential_law() {
+    let engine = engine();
+    let q = 1.602_176_634e-19;
+    let vt: f64 = 1.380_649e-23 * 300.15 / q;
+    let junctions = (-0.2 / vt).exp() + (-3.2 / vt).exp();
+    let leakage = 1e-9 * (2. - junctions);
+    for (kind, p) in [("NJF", 1.), ("PJF", -1.)] {
+        for (d, s) in [(3., 0.), (0., 3.)] {
+            let netlist = Netlist::parse(&format!(
+                "Reverse gate junctions\nVg g 0 {} AC 1\nVd d 0 {}\nVs s 0 {}\n\
+                 J1 d g s jm\n.model jm {kind}(BETA=1e-4 VTO=-2 IS=1e-9)\n\
+                 H1 out 0 Vg 1\n.options gmin=1e-9\n.temp 27\n.end\n",
+                -0.2 * p,
+                d * p,
+                s * p
+            ))
+            .unwrap();
+            let op = engine.run_dc_op(&netlist).unwrap();
+            let current = op.branch_current_named("Vg").unwrap();
+            let noise = engine
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "out",
+                    None,
+                    "Vg",
+                    &[1e3],
+                    300.15,
+                    &NoAbort,
+                )
+                .unwrap();
+            // The unit transresistance senses the gate. Only DC includes GMIN/10.
+            for (actual, expected) in [
+                (current, p * (leakage + 0.2e-10)),
+                (noise[0].input_gain_magnitude, 1e-9 * junctions / vt),
+                (noise[0].output_noise_density, 2. * q * leakage),
+            ] {
+                assert!(
+                    (actual / expected - 1.).abs() < 1e-8,
+                    "{kind} Vd={d}, Vs={s}, got {actual:e} vs {expected:e}"
+                );
+            }
+        }
     }
 }
 

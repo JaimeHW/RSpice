@@ -314,6 +314,17 @@ impl Jfet {
         vgd: Value,
         temp: Value,
     ) -> (Value, Value, Value, Value) {
+        self.loaded_gate_junctions(vgs, vgd, vgs - vgd, temp, self.qspice_gate_gmin())
+    }
+
+    pub(super) fn loaded_gate_junctions(
+        &self,
+        vgs: Value,
+        vgd: Value,
+        vds: Value,
+        temp: Value,
+        leak: Value,
+    ) -> (Value, Value, Value, Value) {
         // Both level-2 evaluators resolve TEMP/DTEMP in jfet2_temperature_terms.
         if matches!(self.params.channel_model, JfetChannelModel::ParkerSkellern) {
             return self.jfet2_gate_junctions(vgs, vgd, temp);
@@ -384,9 +395,8 @@ impl Jfet {
         let ((mut igs, mut ggs), (mut igd, mut ggd)) = (law.at(vgs_int), law.at(vgd_int));
         igs *= pol;
         igd *= pol;
-        let leak = self.qspice_gate_gmin();
         if leak > 0.0 {
-            if vgs_int >= vgd_int {
+            if pol * vds >= 0.0 {
                 igs += pol * leak * vgs_int;
                 ggs += leak;
             } else {
@@ -623,8 +633,10 @@ impl Jfet {
         external_vs: Value,
     ) -> Result<[Value; 6], JfetAcError> {
         let (temp_common, ts, td) = self.resolved_temperatures(self.analysis_temperature());
-        let (ids_base, gm_base, gds_base, _, igd_base, ggs, ggd, _, gmg, gmd) =
-            self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs);
+        // Omit the DC-only acting-source shunt before rounding either
+        // junction slope. Subtracting it afterwards can erase the slope.
+        let (ids_base, gm_base, gds_base, _, igd_base, ggs, ggd, _, gmg, gmd) = self
+            .compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs, 0.0);
         // ngspice's hfetacl.c omits the coupled gate terms. The native AC
         // stamp uses the same terminal Jacobian as the DC operating point.
         let (gmg, gmd) = if self.ngspice_hfet {
@@ -632,7 +644,6 @@ impl Jfet {
         } else {
             (gmg, gmd)
         };
-        let (ggs, ggd) = self.without_qspice_gate_gmin(vgs, vgd, ggs, ggd);
 
         let (gm, gds) = match self.params.channel_model {
             JfetChannelModel::ShichmanHodges

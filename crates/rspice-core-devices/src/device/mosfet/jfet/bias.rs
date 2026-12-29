@@ -33,6 +33,8 @@ pub(super) struct GateLaw {
     thermal: Value,
     /// The conductance loaded beside the junction.
     gmin: Value,
+    /// ngspice replaces the reverse exponential below -3 thermal voltages.
+    reverse_tail: bool,
 }
 
 impl GateLaw {
@@ -43,8 +45,9 @@ impl GateLaw {
             saturation,
             thermal,
             gmin,
+            reverse_tail,
         } = *self;
-        let (i, g) = if v_ak < -3.0 * thermal {
+        let (i, g) = if reverse_tail && v_ak < -3.0 * thermal {
             // ngspice `jfetload.c` reverse-bias asymptote:
             // arg = (3*vt/(v*e))^3
             let mut arg = 3.0 * thermal / (v_ak * std::f64::consts::E);
@@ -54,10 +57,17 @@ impl GateLaw {
                 saturation * 3.0 * arg / v_ak + gmin,
             )
         } else {
-            // Clamp exponent for robustness outside pnjlim/fetlim regimes.
-            let exp_term = (v_ak / thermal).clamp(-80.0, 80.0).exp();
+            // QSPICE and LTspice retain the exponential reverse slope.
+            // Limit only the forward exponent outside pnjlim/fetlim regimes.
+            let argument = (v_ak / thermal).clamp(Value::NEG_INFINITY, 80.0);
+            let exp_term = argument.exp();
+            let excess = if !reverse_tail && argument.abs() < 1e-5 {
+                argument.exp_m1()
+            } else {
+                exp_term - 1.0
+            };
             (
-                saturation * (exp_term - 1.0) + gmin * v_ak,
+                saturation * excess + gmin * v_ak,
                 saturation * exp_term / thermal + gmin,
             )
         };
@@ -249,7 +259,7 @@ impl Jfet {
         self.eval_valid = false;
     }
 
-    /// Load a level-1 gate's GMIN as QSPICE does: GMIN/10 times M from the
+    /// Use QSPICE's exponential level-1 gate junctions and GMIN/10 times M from the
     /// gate to whichever of source and drain acts as the source, and none
     /// across the junctions, in DC and transient; AC loads none. With GMIN
     /// at 1e-9 and the gate 1 V below both, QSPICE draws 1.0e-10 A at the
@@ -271,36 +281,19 @@ impl Jfet {
         self.eval_valid = false;
     }
 
+    #[inline]
+    fn uses_native_gate(&self) -> bool {
+        self.qspice_gate_gmin && self.params.channel_model == JfetChannelModel::ShichmanHodges
+    }
+
     /// The conductance QSPICE loads from a level-1 gate to the acting
     /// source, or zero where [`Self::set_qspice_gate_gmin`] does not apply.
     #[inline]
     pub(super) fn qspice_gate_gmin(&self) -> Value {
-        if self.qspice_gate_gmin
-            && matches!(self.params.channel_model, JfetChannelModel::ShichmanHodges)
-        {
+        if self.uses_native_gate() {
             self.junction_gmin.max(0.0) * self.m / 10.0
         } else {
             0.0
-        }
-    }
-
-    /// The gate-source and gate-drain conductances without QSPICE's gate
-    /// GMIN, which it loads in DC and transient but not in AC.
-    #[inline]
-    pub(super) fn without_qspice_gate_gmin(
-        &self,
-        vgs: Value,
-        vgd: Value,
-        ggs: Value,
-        ggd: Value,
-    ) -> (Value, Value) {
-        let leak = self.qspice_gate_gmin();
-        if leak == 0.0 {
-            (ggs, ggd)
-        } else if self.jfet_type.polarity() * (vgs - vgd) >= 0.0 {
-            (ggs - leak, ggd)
-        } else {
-            (ggs, ggd - leak)
         }
     }
 
@@ -539,10 +532,11 @@ impl Jfet {
         }
     }
 
-    /// The gate junctions of ngspice's level-1 JFET at the temperature `temp`,
-    /// each with GMIN beside it.
+    /// Level-1 gate junctions at the resolved temperature. The native
+    /// acting-source shunt is separate from both junctions.
     pub(super) fn gate_law(&self, temp: Value) -> GateLaw {
-        let gmin = if self.qspice_gate_gmin() > 0.0 {
+        let native = self.uses_native_gate();
+        let gmin = if native {
             0.0
         } else {
             self.junction_gmin * self.m
@@ -562,6 +556,7 @@ impl Jfet {
             saturation: (model_isat * self.junction_scale()).max(0.0),
             thermal: nvt,
             gmin,
+            reverse_tail: !native,
         }
     }
 
@@ -1386,7 +1381,14 @@ impl Jfet {
         Value,
         Value,
     ) {
-        self.compute_operating_terms_with_terminals(vgs, vds, vgd, vds, 0.0)
+        self.compute_operating_terms_with_terminals(
+            vgs,
+            vds,
+            vgd,
+            vds,
+            0.0,
+            self.qspice_gate_gmin(),
+        )
     }
 
     #[inline]
@@ -1398,6 +1400,7 @@ impl Jfet {
         vgd: Value,
         external_vd: Value,
         external_vs: Value,
+        gate_leak: Value,
     ) -> (
         Value,
         Value,
@@ -1477,7 +1480,8 @@ impl Jfet {
                 _ => {}
             }
         }
-        let (igs, igd, ggs, ggd) = self.gate_junctions(vgs, vgd, analysis_temp);
+        let (igs, igd, ggs, ggd) =
+            self.loaded_gate_junctions(vgs, vgd, vds, analysis_temp, gate_leak);
         let gds = if gds_raw.is_finite() { gds_raw } else { 0.0 };
         (ids, gm, gds, igs, igd, ggs, ggd, vds_linear, 0.0, 0.0)
     }

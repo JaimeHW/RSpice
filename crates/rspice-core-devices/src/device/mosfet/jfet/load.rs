@@ -168,12 +168,17 @@ impl Jfet {
             }
         };
         let limited = [vgs, vgd] != raw;
-        let vds = vgs - vgd;
+        let vds = if limited {
+            vgs - vgd
+        } else {
+            self.direct_channel_vds(drain, source, vgs, vgd)
+                .unwrap_or(vgs - vgd)
+        };
         let (current, gm, gds) = card.channel.at(vgs, vds);
         let at = [p * vgs, p * vgd];
         let mut junctions = at.map(|voltage| card.gate.at(voltage));
         if card.leak > 0.0 {
-            let acting = usize::from(at[0] < at[1]);
+            let acting = usize::from(p * vds < 0.);
             junctions[acting].0 += card.leak * at[acting];
             junctions[acting].1 += card.leak;
         }

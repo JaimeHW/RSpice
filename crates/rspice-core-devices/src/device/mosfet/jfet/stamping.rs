@@ -46,8 +46,15 @@ impl Jfet {
         external_vs: Value,
         regularize_gate_conductance: bool,
     ) {
-        let (ids, gm, gds, igs, igd, mut ggs, mut ggd, vds_linear, gmg, gmd) =
-            self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs);
+        let (ids, gm, gds, igs, igd, mut ggs, mut ggd, vds_linear, gmg, gmd) = self
+            .compute_operating_terms_with_terminals(
+                vgs,
+                vds,
+                vgd,
+                external_vd,
+                external_vs,
+                self.qspice_gate_gmin(),
+            );
         if regularize_gate_conductance
             && self.has_gate_generation_branch()
             && !self.coupled_hfet_gate()
@@ -330,7 +337,14 @@ impl Jfet {
                 self.eval_gmd,
             )
         } else {
-            self.compute_operating_terms_with_terminals(vgs, vds, vgd, external_vd, external_vs)
+            self.compute_operating_terms_with_terminals(
+                vgs,
+                vds,
+                vgd,
+                external_vd,
+                external_vs,
+                self.qspice_gate_gmin(),
+            )
         };
         let ids_eq = ids - gm * vgs - gds * vds_linear;
         let igs_eq = igs - ggs * vgs;
@@ -947,8 +961,7 @@ mod tests {
         let vgs = second_bias[1];
         let vds = second_bias[0];
         let vgd = vgs - vds;
-        let (expected_ids, ..) =
-            jfet.compute_operating_terms_with_terminals(vgs, vds, vgd, vds, 0.0);
+        let (expected_ids, ..) = jfet.compute_operating_terms(vgs, vds, vgd);
 
         assert_ne!(jfet.eval_ids.to_bits(), first_ids.to_bits());
         assert_eq!(jfet.eval_ids.to_bits(), expected_ids.to_bits());
