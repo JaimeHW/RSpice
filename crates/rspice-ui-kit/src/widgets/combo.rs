@@ -57,6 +57,8 @@ pub fn fit_list<'a>(ui: &mut Ui, entries: impl IntoIterator<Item = &'a egui::tex
 pub struct Combo {
     inner: egui::ComboBox,
     font: FontId,
+    width: Option<f32>,
+    truncates: bool,
 }
 
 impl Combo {
@@ -65,6 +67,8 @@ impl Combo {
         Self {
             inner: egui::ComboBox::from_id_salt(id_salt),
             font: theme::field_sans(),
+            width: None,
+            truncates: false,
         }
     }
 
@@ -77,12 +81,14 @@ impl Combo {
     /// The box's minimum width, its value's room included.
     pub fn width(mut self, width: f32) -> Self {
         self.inner = self.inner.width(width);
+        self.width = Some(width);
         self
     }
 
     /// Shorten a value too wide for the box instead of widening it.
     pub fn truncate(mut self) -> Self {
         self.inner = self.inner.truncate();
+        self.truncates = true;
         self
     }
 
@@ -98,7 +104,12 @@ impl Combo {
         ui: &mut Ui,
         menu_contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
-        let Self { inner, font } = self;
+        let Self {
+            inner,
+            font,
+            width,
+            truncates,
+        } = self;
         let list_font = font.clone();
         let inner = inner
             // A menu's rows: one height, no gap between them.
@@ -120,7 +131,18 @@ impl Combo {
         // box keeps the id it would have had and nothing beside it moves.
         let previous = ui.style().override_font_id.clone();
         ui.style_mut().override_font_id = Some(font);
-        let response = inner.show_ui(ui, menu_contents);
+        // egui shortens a value to the room left in the row, not to the box's
+        // width: a box that shortens is given no more room than its width.
+        let response = match width.filter(|_| truncates) {
+            Some(width) => {
+                ui.scope(|ui| {
+                    ui.set_max_width(width.min(ui.available_width()));
+                    inner.show_ui(ui, menu_contents)
+                })
+                .inner
+            }
+            None => inner.show_ui(ui, menu_contents),
+        };
         ui.style_mut().override_font_id = previous;
         response
     }
