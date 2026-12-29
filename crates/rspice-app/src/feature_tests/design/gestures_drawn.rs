@@ -948,6 +948,60 @@ fn a_dragged_wire_segment_moves_and_its_neighbours_stay_square() {
     assert!(!fixture.app.state.model.schematic.can_undo());
 }
 
+/// A mouse drag must reach the same checked stretch for both kinds of conductor.
+/// In particular a bus must never translate both ends off their pins.
+#[test]
+fn pin_to_pin_wire_and_bus_body_drags_bend_then_undo_in_one_step() {
+    use rspice_app_state::state::{Bus, BusDeclaration};
+    for vector in [false, true] {
+        let mut fixture = Fixture::new(false);
+        let schematic = &mut fixture.app.state.model.schematic;
+        schematic.add_component(ComponentType::Resistor, Point::new(300, 100));
+        let doc = schematic.document_mut_for_test();
+        let start = doc.components[0].terminal_positions()[1].1;
+        let end = doc.components[1].terminal_positions()[0].1;
+        if vector {
+            doc.buses.push(
+                Bus::segment(
+                    9,
+                    start,
+                    end,
+                    Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+                )
+                .unwrap(),
+            );
+        } else {
+            doc.wires.push(Wire::segment(9, start, end));
+        }
+        schematic.recalculate_runtime_state();
+        schematic.clear_undo_history();
+        fixture.app.state.sync_active_schematic_to_workspace();
+        fixture.frame(vec![], true);
+        let press = fixture.origin + egui::vec2(180.0, start.y as f32);
+        drag_from(
+            &mut fixture,
+            press,
+            &[egui::vec2(0.0, 10.0), egui::vec2(10.0, 40.0)],
+        );
+        let schematic = &mut fixture.app.state.model.schematic;
+        let route = |state: &SchematicState| {
+            if vector {
+                state.document().buses[0].points.clone()
+            } else {
+                state.document().wires[0].points.clone()
+            }
+        };
+        let points = route(schematic);
+        assert_eq!(points.len(), 6, "vector {vector}, route {points:?}");
+        assert_eq!((points[0], points[5]), (start, end));
+        assert_eq!(points[2].y, points[3].y);
+        assert!(points[2].y > start.y);
+        assert!(schematic.undo());
+        assert_eq!(route(schematic), [start, end]);
+        assert!(!schematic.can_undo());
+    }
+}
+
 /// A selected group grabbed by one of its wires moves as one and stays
 /// selected; the drag does not start a selection box that replaces it.
 #[test]
