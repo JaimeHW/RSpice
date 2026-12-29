@@ -1323,9 +1323,13 @@ fn normalize_fourier_decomposition(
         .response
         .get(1)
         .map_or(0.0, |component| component.norm());
-    if !fundamental_magnitude.is_finite() || fundamental_magnitude == 0.0 {
+    if decomposition.thd_percent.is_none()
+        || !fundamental_magnitude.is_finite()
+        || fundamental_magnitude == 0.0
+    {
         return Err(ServiceRunError::Failure(
-            "Fourier fundamental component is zero or invalid and cannot be normalized".to_owned(),
+            "Fourier fundamental component is zero, unresolved or invalid and cannot be normalized"
+                .to_owned(),
         ));
     }
     for component in &mut decomposition.response {
@@ -2092,6 +2096,14 @@ mod tests {
                 result.dc_component
             );
         }
+
+        let signal: Vec<_> = time.iter().map(|t| (4. * PI * t).sin()).collect();
+        let normalized = FourierRunConfig {
+            normalize: true,
+            compute_thd: false,
+            ..config
+        };
+        assert!(run_fourier_from_signal_with_abort(&time, &signal, &normalized, &NoAbort).is_err());
     }
 
     #[test]

@@ -91,12 +91,12 @@ pub(super) fn xyce_total_harmonic_distortion(
         grid_size,
     )
     .ok_or(SHORT_WINDOW)?;
+    // Only the centered samples enter the carrier sum. Keep room for
+    // the DC aliases without treating the removed level as roundoff.
     let scale = grid
         .iter()
-        .fold(0.0_f64, |peak, value| peak.max((value + offset).abs()));
-    // A common power of two cancels in THD. Keep the running sums
-    // finite when many near-maximum samples add in phase.
-    let gain = crate::analysis::fourier::binary_unit(scale).recip();
+        .fold(0.0_f64, |peak, value| peak.max(value.abs()));
+    let gain = crate::analysis::fourier::binary_unit(scale.max(offset.abs())).recip();
     let scale = scale * gain;
     let mut bins = Vec::new();
     bins.try_reserve_exact(num_freq)
@@ -179,7 +179,12 @@ mod tests {
             let samples: Vec<_> = (0..=12).map(|i| offset + i.min(12 - i) as Value).collect();
             xyce_total_harmonic_distortion(&time, &samples, 1., 10, 200).unwrap()
         };
-        for level in [2_f64.powi(40), -2_f64.powi(44)] {
+        for level in [
+            2_f64.powi(40),
+            -2_f64.powi(44),
+            2_f64.powi(51),
+            -2_f64.powi(51),
+        ] {
             assert!((thd(level) - thd(0.)).abs() < 1e-12);
         }
     }

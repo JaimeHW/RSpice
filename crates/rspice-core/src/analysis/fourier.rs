@@ -621,6 +621,7 @@ impl FourierAnalysis {
                     .on_uniform_grid(t_start, t_stop)
             }
         };
+        let mut signal_level: Value = 0.;
         for n in 0..=self.config.num_harmonics {
             if abort.is_aborted() {
                 return Err(FourierError::Aborted);
@@ -642,8 +643,11 @@ impl FourierAnalysis {
             } else {
                 0.0
             };
-            let (mag, phase) =
+            let ((mag, phase), level) =
                 quadrature.component_with_impulses(freq, n, constant, impulses, abort)?;
+            if n <= 1 {
+                signal_level = signal_level.max(level);
+            }
 
             harmonics.push(HarmonicComponent {
                 harmonic_number: n,
@@ -665,8 +669,11 @@ impl FourierAnalysis {
             harmonic_norm = harmonic_norm.hypot(harmonic.magnitude);
         }
 
-        let scale = harmonic_norm.max(dc.abs()).max(fundamental);
-        let thd = if !resolved_fundamental(fundamental, scale, window_values.len()) {
+        // A large DC term removed before the transform cannot leak into
+        // the fundamental. Conversely a tone outside the requested bins
+        // can leave roundoff even when all reported coefficients are tiny.
+        let scale = harmonic_norm.max(signal_level).max(fundamental);
+        let thd = if !resolved_fundamental(fundamental, scale, quadrature.time.len()) {
             None
         } else {
             let value = relative_percent(harmonic_norm, fundamental);
@@ -1003,6 +1010,7 @@ impl<'a> FourierQuadrature<'a> {
         abort: &dyn AbortSignal,
     ) -> Result<(Value, Value), FourierError> {
         self.component_with_impulses(frequency, harmonic, 0.0, &[], abort)
+            .map(|(component, _)| component)
     }
 
     fn component_with_impulses(
@@ -1012,7 +1020,7 @@ impl<'a> FourierQuadrature<'a> {
         constant: Value,
         impulses: &[ImpulseContribution<'_>],
         abort: &dyn AbortSignal,
-    ) -> Result<(Value, Value), FourierError> {
+    ) -> Result<((Value, Value), Value), FourierError> {
         let cycles = harmonic_cycles(frequency, self.duration, harmonic, abort)?;
         // Normalize finite and singular contributions together. Choosing a
         // scale from the finite waveform alone can overflow a valid charge
@@ -1053,9 +1061,11 @@ impl<'a> FourierQuadrature<'a> {
             }
         }
         if scale == 0.0 {
-            return Ok((0.0, 0.0));
+            return Ok(((0.0, 0.0), 0.0));
         }
-
+        // Accumulate absolute knot areas on the DC pass. Weighting them
+        // by duration keeps a narrow spike from hiding a resolved tone.
+        let mut level = 0.;
         let mut cosine_integral = constant / scale;
         let mut cosine_correction = 0.0;
         let mut sine_integral = 0.0;
@@ -1081,6 +1091,7 @@ impl<'a> FourierQuadrature<'a> {
             }
             let sample = self.knot_sample(index, scale);
             let (cosine, sine) = if harmonic == 0 {
+                level += sample.abs();
                 (1.0, 0.0)
             } else {
                 let (sine, cosine) =
@@ -1114,6 +1125,7 @@ impl<'a> FourierQuadrature<'a> {
                     0.0,
                 );
                 let (cosine, sine) = if harmonic == 0 {
+                    level += sample.abs();
                     (1.0, 0.0)
                 } else {
                     let (sine, cosine) = impulse_phase(point.time).sin_cos();
@@ -1139,6 +1151,9 @@ impl<'a> FourierQuadrature<'a> {
                     let sample = point
                         .periodic_rate(frequency, term.weight, self.duration, scale)
                         .map_err(|detail| FourierError::CurrentObservation { detail })?;
+                    if harmonic == 1 {
+                        level += sample.abs();
+                    }
                     let (sine, cosine) = impulse_phase(point.time).sin_cos();
                     // (-1)^n times the n-th derivative of the real Fourier
                     // basis. Integer quarter turns preserve exact axis zeros.
@@ -1157,12 +1172,13 @@ impl<'a> FourierQuadrature<'a> {
                 }
             }
         }
-        finish_component(
+        let component = finish_component(
             harmonic,
             (cosine_integral, cosine_correction),
             (sine_integral, sine_correction),
             scale,
-        )
+        )?;
+        Ok((component, level * scale))
     }
 
     /// Knot `index`'s weighted share of the period's integral, its value

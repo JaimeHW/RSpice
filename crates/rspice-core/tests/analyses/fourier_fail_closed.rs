@@ -80,6 +80,7 @@ fn harmonics_of_a_small_ripple_are_independent_of_its_dc_level() {
             assert!(flat.harmonics[1..].iter().all(|h| h.magnitude == 0.));
             let biased: Vec<_> = wave.iter().map(|&v| level + v).collect();
             let result = analysis.analyze(&time, &biased).unwrap();
+            assert!((result.thd.unwrap() - reference.thd.unwrap()).abs() < 1e-11);
             for (actual, expected) in result.harmonics[1..].iter().zip(&reference.harmonics[1..]) {
                 assert!(
                     (actual.magnitude - expected.magnitude).abs() < 2e-13,
@@ -88,6 +89,15 @@ fn harmonics_of_a_small_ripple_are_independent_of_its_dc_level() {
             }
         }
     }
+}
+
+#[test]
+fn a_tone_outside_the_requested_bins_does_not_supply_a_carrier() {
+    let time = [0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.];
+    let wave = [0., 1., 0., -1., 0., 1., 0., -1., 0.];
+    let result = analyzer(1., 1).analyze(&time, &wave).unwrap();
+    assert!(result.fundamental().unwrap().magnitude < 1e-14);
+    assert_eq!(result.thd, None);
 }
 
 #[test]
