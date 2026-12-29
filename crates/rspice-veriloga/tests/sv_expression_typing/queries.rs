@@ -201,6 +201,29 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn conditional_queries_keep_local_unpacked_and_packed_axes() {
+    let source = r#"module m;
+        logic [9:0] result;
+        initial begin
+            logic [0:1][4:1] a[-1:1][3], b[9:7][3];
+            int i;
+            i=0;
+            result={$dimensions(i?a:b)===4,$unpacked_dimensions(i?a:b)===2,
+                $left(i?a:b)===-1,$left(i?b:a)===9,
+                $dimensions(i?a[i++]:b[8])===3,$size(i?a[0]:b[8],3)===4,
+                $left(i?a[0][0:1]:b[8][1:2],3)===4,
+                $left(i?a[0][1]:b[7][2],2)===4,$bits(i?a[0]:b[8])===24,i===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111111111"]);
+    let bad = source.replace("$dimensions(i?a:b)", "$dimensions(~(i?a:b))");
+    let result = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")));
+    assert!(result.is_err());
+}
+
+#[test]
 fn conditional_queries_preserve_selected_packed_rows() {
     let source = r#"module m;
         logic [1:0][4:5] rows;

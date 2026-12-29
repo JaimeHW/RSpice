@@ -217,6 +217,9 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
     // as the operator would consume during execution.
     let scalar = |value: &Expression| {
         value.query_arms().all(|arm| {
+            let Some(arm) = query_source(arm) else {
+                return false;
+            };
             let target = match arm {
                 Expression::Digital(node) => node
                     .range_selection()
@@ -236,6 +239,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 .get_or_insert_with(|| {
                     operand
                         .query_arms()
+                        .filter_map(query_source)
                         .map(std::ptr::from_ref)
                         .collect::<HashSet<_>>()
                 })
@@ -517,11 +521,22 @@ fn operand_type<'a>(
     direct_operand(lowerer, shapes, operand)
 }
 
+fn query_source(operand: &Expression) -> Option<&Expression> {
+    if let Expression::SystemFunction(call) = operand
+        && call.name == crate::ast::PACKED_SUBARRAY
+    {
+        call.args.first()
+    } else {
+        Some(operand)
+    }
+}
+
 fn direct_operand<'a>(
     lowerer: &ProcessLowerer<'_>,
     shapes: &Shapes,
     operand: &'a Expression,
 ) -> Option<QueryOperand<'a>> {
+    let operand = query_source(operand)?;
     if let Expression::Digital(node) = operand
         && let Some((name, consumed, select)) = node.range_selection()
     {

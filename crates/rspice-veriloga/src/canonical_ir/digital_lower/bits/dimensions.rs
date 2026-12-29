@@ -28,28 +28,26 @@ fn bounds(
     shapes: &Shapes,
     operand: &Expression,
 ) -> Option<Dimensions> {
-    // Only the packed axes are stored in the marker. Its source may
-    // still have unpacked axes, including a partially indexed local.
-    // Validate other operands in full, including shifts and exponents.
-    let checked = match operand {
-        Expression::SystemFunction(call) if call.name == crate::ast::PACKED_SUBARRAY => {
-            call.args.first()?
-        }
-        _ => operand,
-    };
-    let mut target = query_operand(lowerer, shapes, checked)?;
+    // Check the entire expression, including an unevaluated shift or
+    // exponent. A packed subarray annotates its source with packed axes,
+    // leaving the remaining unpacked bounds in the source's local storage.
+    let mut target = query_operand(lowerer, shapes, query_source(operand)?)?;
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
-    let source = dimension_source(operand);
+    let mut source = dimension_source(operand);
     if !std::ptr::eq(source, operand) {
-        target.object = object(source);
+        target.object = object(query_source(source)?);
         if target.is_array(lowerer) {
             return None;
         }
     }
     let mut dims = Dimensions::default();
-    if matches!(source, Expression::Conditional(_)) && !target.is_array(lowerer) {
+    if matches!(source, Expression::Conditional(_)) && target.is_array(lowerer) {
+        // Equivalent unpacked choices use the first arm's declared axes.
+        source = source.query_arms().next()?;
+    }
+    if matches!(source, Expression::Conditional(_)) {
         // Matching packed types retain all declared ranges (IEEE 1800
         // 6.22.1). Other integral choices use a normalized result vector.
         let describe = |arm: &Expression, axes: &mut Dimensions| {
@@ -96,13 +94,13 @@ fn fill(
         && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
     {
         let skip = usize::from(ty.name == crate::ast::PACKED_SUBARRAY);
-        let axes = ty.args.get(skip..)?;
-        if let Some((name, consumed)) = target.object
-            && lowerer.lookup_local(name).is_some()
-        {
+        let local = target
+            .object
+            .filter(|(name, _)| lowerer.lookup_local(name).is_some());
+        if let Some((name, consumed)) = local {
             dims.extend_unpacked(lowerer, name, consumed);
         }
-        for pair in axes.chunks_exact(2) {
+        for pair in ty.args.get(skip..)?.chunks_exact(2) {
             dims.ranges.push(VectorBounds {
                 msb: shapes.constant(&pair[0])?,
                 lsb: shapes.constant(&pair[1])?,
@@ -111,10 +109,11 @@ fn fill(
         return Some(
             compare
                 && ty.name == crate::ast::PACKED_SUBARRAY
-                && matches!(
-                    ty.args.first(), Some(Expression::Digital(DigitalExpr::IntegralCast(cast)))
-                        if matches!(cast.target, crate::ast::IntegralCastTarget::TwoStateElement)
-                ),
+                && (local.is_some_and(|(name, _)| lowerer.two_state_name(name))
+                    || matches!(
+                        ty.args.first(), Some(Expression::Digital(DigitalExpr::IntegralCast(cast)))
+                            if matches!(cast.target, crate::ast::IntegralCastTarget::TwoStateElement)
+                    )),
         );
     }
     let shape = target.element;
