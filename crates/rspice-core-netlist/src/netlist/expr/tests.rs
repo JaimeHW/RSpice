@@ -3573,10 +3573,15 @@ fn control_expressions_read_ngspice_word_operators() {
 fn output_operands_recognize_device_parameters_without_changing_ternary_syntax() {
     let ctx = ParamContext::new();
     let text = "enable?yes:no";
-    assert_eq!(
-        ctx.parse_output_operand(text).unwrap(),
-        ctx.parse_expression(text).unwrap()
-    );
+    let Expr::FnCall { name, args } = ctx.parse_output_operand(text).unwrap() else {
+        panic!("expected a conditional");
+    };
+    assert_eq!(name, "IF");
+    assert!(matches!(
+        args.as_slice(),
+        [Expr::Param(c), Expr::Param(a), Expr::Param(b)]
+            if c == "ENABLE" && a == "YES" && b == "NO"
+    ));
     assert!(ctx.parse_expression("r1:R").is_err());
     assert!(matches!(
         ctx.parse_output_operand("r1:ReSiStAnCe").unwrap(),
