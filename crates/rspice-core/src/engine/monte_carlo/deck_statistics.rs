@@ -1,7 +1,7 @@
 //! Reproducible replay of authored statistical expressions and model cards.
 
 use super::*;
-use crate::netlist::{NetlistParseOptions, ParameterOverride, StatisticalParamMode};
+use crate::netlist::StatisticalParamMode;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MonteCarloVariationSource {
@@ -34,38 +34,17 @@ impl Engine {
                 "Deck-statistics Monte Carlo requires the circuit's authored source".into(),
             )
         })?;
-        let overrides = netlist
-            .ast_overlay()
-            .parameters
-            .iter()
-            .map(|(name, value)| ParameterOverride {
-                name: name.clone(),
-                value: *value,
-                global: !netlist.params.has_parameter_binding(name)
-                    && netlist.params.has_any_parameter_binding(name),
-                direction: false,
-                reach: false,
-            })
-            .collect::<Vec<_>>();
-        let parse_options = NetlistParseOptions {
-            explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
-            default_temperature: self
-                .replay_temperature(netlist, None)
-                .parser_default(netlist)?,
-            retain_control_script: netlist.control_script.is_some(),
-            statistical_mode: StatisticalParamMode::Sample,
-            statistical_seed: Some(seed),
-            expression_dialect: netlist.ast_overlay().caller_expressions,
-            spice_dialect: netlist.ast_overlay().caller_dialect,
-            spice_profile: netlist.ast_overlay().caller_profile,
-            parameter_redefinition_policy: netlist.params.parameter_redefinition_policy(),
-            parameter_redefinition_diagnostic_policy: netlist
-                .params
-                .parameter_redefinition_diagnostic_policy(),
-            resource_limits: self.config.resource_limits,
-            skip_unreferenced_models: netlist.skips_unreferenced_models(),
-            read_as_include: false,
-        };
+        let (mut parse_options, overrides) = netlist.replay_bindings(
+            &netlist.ast_overlay().parameters,
+            None,
+            None,
+            self.config.resource_limits,
+        );
+        parse_options.default_temperature = self
+            .replay_temperature(netlist, None)
+            .parser_default(netlist)?;
+        parse_options.statistical_mode = StatisticalParamMode::Sample;
+        parse_options.statistical_seed = Some(seed);
         let mut materialized = netlist
             .replay_root_source_with_parameter_overrides_and_abort(
                 source,
