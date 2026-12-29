@@ -132,6 +132,10 @@ pub trait AnalogFileTable: fmt::Debug + Send + Sync {
     /// descriptor's targets, `None` closes the descriptor.
     fn deliver(&mut self, descriptor: u32, text: Option<&str>) -> Vec<AnalogFileWrite>;
 
+    /// The host writes nothing for one accepted task of `kind`, as at a
+    /// small-signal frequency point: what waits for it still has to happen.
+    fn skip(&mut self, kind: crate::AnalogTaskKind);
+
     /// Deliver one `$fdebug`, which belongs to no accepted evaluation's order.
     fn deliver_debug(&mut self, descriptor: u32, text: &str) -> Vec<AnalogFileWrite>;
 

@@ -160,10 +160,17 @@ fn task_descriptor(event: &AnalogTaskEvent<'_>) -> Option<u32> {
 fn analog_file_records(
     event: &AnalogTaskEvent<'_>,
     point: ModelFinishPoint,
-    files: Option<&mut dyn rspice_veriloga_runtime::AnalogFileTable>,
+    mut files: Option<&mut dyn rspice_veriloga_runtime::AnalogFileTable>,
 ) -> Vec<crate::config::HdlOutputRecord> {
     use crate::config::{HdlOrigin, HdlOutputRecord, HdlSeverity, HdlStream};
-    let Some(point) = output_point(point) else {
+    let descriptor = task_descriptor(event);
+    let point = output_point(point);
+    if (descriptor.is_none() || point.is_none())
+        && let Some(files) = &mut files
+    {
+        files.skip(event.call.kind);
+    }
+    let Some(point) = point else {
         return Vec::new();
     };
     let origin = HdlOrigin {
@@ -190,7 +197,7 @@ fn analog_file_records(
             format!("{}: {text}", analog_file_task_name(event.call.kind)),
         )
     };
-    let Some(descriptor) = task_descriptor(event) else {
+    let Some(descriptor) = descriptor else {
         return vec![warning("the descriptor is not an integer".into())];
     };
     let kind = event.call.kind;

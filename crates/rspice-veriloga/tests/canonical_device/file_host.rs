@@ -50,6 +50,7 @@ impl AnalogFileTable for Files {
         unreachable!()
     }
     fn queued(&mut self, _: AnalogTaskKind, _: u32) {}
+    fn skip(&mut self, _: AnalogTaskKind) {}
     fn deliver_debug(&mut self, _: u32, _: &str) -> Vec<AnalogFileWrite> {
         unreachable!()
     }

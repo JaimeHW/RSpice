@@ -456,6 +456,13 @@ impl AnalogFileTable for AnalogHdlFiles {
         self.delivered(writes)
     }
 
+    fn skip(&mut self, kind: AnalogTaskKind) {
+        if kind != AnalogTaskKind::FileDebug {
+            self.task_delivered();
+            self.candidate.clone_from(&self.accepted);
+        }
+    }
+
     fn deliver_debug(&mut self, descriptor: u32, text: &str) -> Vec<AnalogFileWrite> {
         let writes = self.write(descriptor, text);
         self.delivered(writes)
@@ -696,6 +703,30 @@ mod tests {
         assert_eq!(
             store.written(&directory.join("out.txt")).as_deref(),
             Some(&b"Ybcdefgh"[..])
+        );
+    }
+
+    /// A task the host writes nothing for, as at a small-signal point, still
+    /// counts, so a later move stays between its own two writes.
+    #[test]
+    fn a_skipped_task_does_not_delay_a_later_move() {
+        let directory = &scratch("skipped");
+        let (mut files, store) = table(directory);
+        files.begin_evaluation();
+        let out = opened(&mut files, "out.txt", "w+");
+        files.queued(AnalogTaskKind::FileWrite, out);
+        files.accept();
+        files.skip(AnalogTaskKind::FileWrite);
+        files.begin_evaluation();
+        files.queued(AnalogTaskKind::FileWrite, out);
+        assert_eq!(files.seek(out, 0, 0), 0);
+        files.queued(AnalogTaskKind::FileWrite, out);
+        files.accept();
+        files.deliver(out, Some("abcd"));
+        files.deliver(out, Some("X"));
+        assert_eq!(
+            store.written(&directory.join("out.txt")).as_deref(),
+            Some(&b"Xbcd"[..])
         );
     }
 
