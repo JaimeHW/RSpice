@@ -3984,16 +3984,27 @@ endconnectrules
     for (body, released) in [(explicit, true), (inserted, false)] {
         let source = Source::new(&format!("{drive}{body}"));
         let deck = Netlist::parse(&format!(
-            "* resolved source\nXdrive p top\nRload p 0 400\n.va \"{}\" top module=top\n.end\n",
+            "* resolved source\nXdrive p top\nRload p 0 400\n\
+             Ibias 0 p PWL(0 1m 99p 1m 100p 0 1.9n 0 1.901n 1m 1.92n 1m 1.921n 0)\n\
+             .va \"{}\" top module=top\n.end\n",
             source.path(),
         ))
         .unwrap();
         let result = run(&deck);
+        // A 1 mA probe before the first sample and after release distinguishes
+        // an open output (400 ohms) from a zero-volt source still in parallel.
+        let loaded = 0.001 / (1.0 / 400.0 + 1.0 / 100.0 + 1.0 / 200.0);
         for (time, want) in [
+            (50e-12, if released { 0.4 } else { loaded }),
+            (115e-12, 0.0),
+            (135e-12, before),
             (0.5e-9, before),
             (1.05e-9, before),
             (1.2e-9, after),
             (1.8e-9, after),
+            (1.87e-9, after),
+            (1.88e-9, if released { 0.0 } else { after }),
+            (1.91e-9, if released { 0.4 } else { after + loaded }),
             (1.95e-9, if released { 0.0 } else { after }),
         ] {
             let actual = voltage(&result, "p", time);
