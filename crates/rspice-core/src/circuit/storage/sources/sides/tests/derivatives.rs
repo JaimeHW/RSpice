@@ -515,6 +515,33 @@ fn negative_exp_fall_publishes_the_profile_side_at_the_rise() {
 }
 
 #[test]
+fn physical_exp_keeps_the_small_residual_at_a_slow_return() {
+    use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
+
+    for rule in [Dialect, Ltspice, Qspice] {
+        for time in [81_f64.next_down(), 81., 81_f64.next_up(), 90.] {
+            let rise = (-(time - 1.) / 2.).exp();
+            let fall = -(-(time - 81.).max(0.) / 1e18).exp_m1();
+            let expected = 1. + 1e16 * (rise + fall);
+            for side in [
+                SourceTimeSide::LeftLimit,
+                SourceTimeSide::Published,
+                SourceTimeSide::RightLimit,
+            ] {
+                let level = VoltageSources::exp_limit::<false>(
+                    [1e16, 1.],
+                    [1., 2., 81., 1e18],
+                    rule,
+                    time,
+                    side,
+                );
+                assert!((level - expected).abs() < 1e-14);
+            }
+        }
+    }
+}
+
+#[test]
 fn physical_exp_derivatives_keep_regular_curvature_separate_from_steps() {
     use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
     let make = |v2, timing_rule, [td1, tau1, td2, tau2]: [Value; 4]| {

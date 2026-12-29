@@ -687,6 +687,17 @@ impl VoltageSources {
             )
             .map_or(Value::NAN, |value| value.binary64());
         }
+        // Immediately after a slow fall begins the unit response can
+        // round to one while the residual still matters at the output.
+        if weight >= 1.0 - Value::EPSILON.sqrt() && low.abs() > high.abs() && tau2 > 0.0 {
+            let rise = if tau1 > 0.0 {
+                (-(time - td1) / tau1).exp()
+            } else {
+                0.0
+            };
+            let fall = -(-(time - td2) / tau2).exp_m1();
+            return interpolate(high, low, rise + fall);
+        }
         interpolate(low, high, weight)
     }
 }

@@ -401,17 +401,76 @@ impl ExpTrain {
     }
 
     fn playback_value_and_slope(&self, time: Value, left: bool) -> (Value, Value) {
-        let (shape, slope) = match self.dialect {
+        let (base, shape, slope) = match self.dialect {
             ExpTrainDialect::Qspice => self.qspice_shape(time, left),
-            ExpTrainDialect::Ltspice => self.ltspice_shape(time, left),
+            ExpTrainDialect::Ltspice => {
+                let (shape, slope) = self.ltspice_shape(time, left);
+                if self.near_plateau(shape) && time.is_finite() {
+                    (self.v2, self.ltspice_plateau_delta(time, left), slope)
+                } else {
+                    (self.v1, shape, slope)
+                }
+            }
         };
         let span = self.v2 - self.v1;
-        let value = self.v1 + span * shape;
+        let value = base + span * shape;
         let rate = span * slope;
         if value.is_finite() & slope.is_finite() {
             return (value, rate);
         }
-        self.rescale_response(time, left, shape, value, rate)
+        self.rescale_response(time, left, base, shape, value, rate)
+    }
+
+    #[inline]
+    fn near_plateau(&self, shape: Value) -> bool {
+        (shape - 1.0).abs() <= Value::EPSILON.sqrt() && self.v1.abs() > self.v2.abs()
+    }
+
+    // At the plateau the unit response can round to one while its
+    // residual, multiplied by V1, is still appreciable relative to V2.
+    #[cold]
+    fn ltspice_plateau_delta(&self, time: Value, left: bool) -> Value {
+        if self.large_ltspice_clock(time) {
+            return self
+                .quarter_clock()
+                .ltspice_plateau_delta(time * 0.25, left);
+        }
+        // Sum 1 - response without rounding individual steps
+        // to one first, including tails from earlier pulses.
+        let (mut total, mut correction) = (1.0, 0.0);
+        let mut subtract = |grid| {
+            let mut add = |v| crate::numerics::compensated_add(&mut total, &mut correction, v);
+            if self.long_ltspice_history(grid, time) {
+                add(-self.summed_ltspice_shape(grid, time, left).0);
+                return;
+            }
+            self.visit_ltspice_pulses(grid, time, left, |start| {
+                let x = Self::age(time, start, self.td1);
+                let y = Self::age(time, start, self.td2);
+                let mut settled = true;
+                for (age, tau, sign) in [(x, self.tau1, -1.0), (y, self.tau2, 1.0)] {
+                    if tau > 0.0 && age > tau {
+                        add(sign);
+                        let remaining = (-age / tau).exp();
+                        add(-sign * remaining);
+                        settled &= remaining == 0.0;
+                    } else {
+                        let (level, _, done) = onset(age, tau, left);
+                        add(sign * level);
+                        settled &= done;
+                    }
+                }
+                settled
+            });
+        };
+        subtract(self.grid());
+        if let Some(spacing) = self.short_gap()
+            && let Some(gap) = self.active_gap(time, left, spacing)
+        {
+            subtract(gap.grid);
+        }
+
+        -(total + correction)
     }
 
     // The span or the unit response's slope can overflow even when
@@ -421,6 +480,7 @@ impl ExpTrain {
         &self,
         time: Value,
         left: bool,
+        base: Value,
         shape: Value,
         mut value: Value,
         mut rate: Value,
@@ -430,7 +490,7 @@ impl ExpTrain {
         }
         if !value.is_finite() {
             value = rspice_veriloga_runtime::arithmetic::sum_products(
-                [(self.v1, 1.0), (self.v2, shape), (-self.v1, shape)].into_iter(),
+                [(base, 1.0), (self.v2, shape), (-self.v1, shape)].into_iter(),
             )
             .unwrap_or(value);
         }
@@ -484,17 +544,26 @@ impl ExpTrain {
         Some(local)
     }
 
-    fn qspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+    fn qspice_shape(&self, time: Value, left: bool) -> (Value, Value, Value) {
         let Some((s, falling)) = self.qspice_elapsed(time, left) else {
-            return (0.0, 0.0);
+            return (self.v1, 0.0, 0.0);
         };
         if falling {
+            let fall_age = (s - self.td2).max(0.0);
             let (weight, slope, tau) =
-                Self::exp_tail([s, self.tau1, (s - self.td2).max(0.0), self.tau2], self.td2);
-            return (weight, slope / tau);
+                Self::exp_tail([s, self.tau1, fall_age, self.tau2], self.td2);
+            if self.near_plateau(weight) {
+                let delta = (-fall_age / self.tau2).exp_m1() - (-s / self.tau1).exp();
+                return (self.v2, delta, slope / tau);
+            }
+            return (self.v1, weight, slope / tau);
         }
         let decay = -s / self.tau1;
-        (-decay.exp_m1(), decay.exp() / self.tau1)
+        if decay < -0.5 && self.v1.abs() > self.v2.abs() {
+            let remaining = decay.exp();
+            return (self.v2, -remaining, remaining / self.tau1);
+        }
+        (self.v1, -decay.exp_m1(), decay.exp() / self.tau1)
     }
 
     fn qspice_pulse(&self, time: Value, left: bool) -> (u64, u64, Value) {
@@ -1247,6 +1316,33 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn exp_train_keeps_the_small_difference_from_the_second_level() {
+        for dialect in [ExpTrainDialect::Qspice, ExpTrainDialect::Ltspice] {
+            let train = ExpTrain::new(dialect, [1e16, 1.], [1., 2., 100., 4., 200.], Some(2), None)
+                .unwrap();
+            let expected = 1. + 1e16 * (-40_f64).exp();
+            assert!((train.published_value(81.) - expected).abs() < 1e-14);
+        }
+
+        // The next rise starts before the first fall. Both tails matter
+        // even at adjacent representable clocks.
+        let overlapping = ExpTrain::new(
+            ExpTrainDialect::Ltspice,
+            [1e16, 1.],
+            [1., 2., 100., 4., 80.],
+            Some(2),
+            None,
+        )
+        .unwrap();
+        for at in [81_f64.next_down(), 81., 81_f64.next_up()] {
+            let previous = (-(at - 1.) / 2.).exp();
+            let next = (-((at - 81.).max(0.)) / 2.).exp_m1();
+            let expected = 1. + 1e16 * (previous + next);
+            assert!((overlapping.published_value(at) - expected).abs() < 1e-12);
+        }
     }
 
     #[test]
