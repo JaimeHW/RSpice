@@ -3885,8 +3885,13 @@ fn ac_keeps_the_vdmos_gmin_only_where_its_dialects_simulator_does() {
                 VG1 g1 0 DC 2 AC 1\nVD1 d1 0 DC 0\nM1 d1 g1 0 XF\n\
                 VG2 g2 0 DC 0\nVD2 d2 0 DC 10 AC 1\nM2 d2 g2 0 XF\n\
                 .options gmin=1e-9\n.ac lin 1 1 1\n.end\n";
-    let netlist = Netlist::parse(deck).expect("AC GMIN deck parses");
-    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Ngspice] {
+    for (dialect, gmin) in [
+        (SpiceDialect::BestAvailable, "1e-9"),
+        (SpiceDialect::BestAvailable, "1e-12"),
+        (SpiceDialect::Ngspice, "1e-9"),
+    ] {
+        let netlist = Netlist::parse(&deck.replace("gmin=1e-9", &format!("gmin={gmin}")))
+            .expect("AC GMIN deck parses");
         let point = Engine::new(SimulationConfig::default().with_spice_dialect(dialect))
             .run_ac(&netlist, &[1.0])
             .expect("AC GMIN deck runs")
@@ -3896,17 +3901,18 @@ fn ac_keeps_the_vdmos_gmin_only_where_its_dialects_simulator_does() {
         let drain = -ac_branch_current_named(&point, "vd2").re;
         assert!(
             (gate / 2.343_664e-18 - 1.0).abs() <= 1e-3,
-            "{dialect:?}: real gate admittance {gate:e} S against 2.343664e-18 S"
+            "{dialect:?} at GMIN={gmin}: real gate admittance {gate:e} S against 2.343664e-18 S"
         );
-        // QSPICE's 4.0e-11 S is the leak a QSPICE-dialect VDMOS loads beside
-        // RS; ngspice's is GMIN across the body diode and 7e-15 S of its own.
+        // The QSPICE leakage is 1e-12 times the larger lead
+        // conductance. QSPICE64 rounds this to 4.000000331e-11 S,
+        // QSPICE80 to 3.999999984e-11 S. Check the leakage itself.
         let drain_matches = match dialect {
             SpiceDialect::Ngspice => (drain / 1.000_007_188e-9 - 1.0).abs() <= 1e-5,
-            _ => (drain / 4.000_000_331e-11 - 1.0).abs() <= 1e-9,
+            _ => (drain / (1e-12 / 0.025) - 1.0).abs() <= 1e-9,
         };
         assert!(
             drain_matches,
-            "{dialect:?}: real drain admittance {drain:e} S"
+            "{dialect:?} at GMIN={gmin}: real drain admittance {drain:e} S"
         );
     }
 }
