@@ -56,6 +56,8 @@ pub(super) struct LeadPowerRequest {
 pub(super) struct LeadPowerReads {
     /// The lead nodes, as [`canonical_symbol`] spells them.
     pub(super) nodes: std::collections::HashSet<String>,
+    /// Currents of two-terminal devices, including parameter probes.
+    pub(super) branches: rustc_hash::FxHashSet<String>,
     /// `(device, parameter)` of each transistor lead current.
     pub(super) device_values: Vec<(String, &'static str)>,
 }
@@ -65,7 +67,10 @@ impl LeadPowerReads {
         let mut reads = Self::default();
         for request in requests {
             let (first, second, third, values): (_, _, _, &[&'static str]) = match &request.leads {
-                Leads::TwoTerminal { positive, negative } => (positive, negative, None, &[]),
+                Leads::TwoTerminal { positive, negative } => {
+                    reads.branches.insert(canonical_symbol(&request.device));
+                    (positive, negative, None, &[])
+                }
                 Leads::Bjt {
                     collector,
                     base,
@@ -97,15 +102,11 @@ pub(super) fn is_power_operator(operator: &str) -> bool {
     operator.eq_ignore_ascii_case("P") || operator.eq_ignore_ascii_case("W")
 }
 
-fn requested_devices(netlist: &Netlist) -> Vec<String> {
-    let mut devices: Vec<String> = Vec::new();
+fn requested_devices(netlist: &Netlist) -> rustc_hash::FxHashMap<String, usize> {
+    let mut devices = rustc_hash::FxHashMap::default();
     let mut push = |symbol: &str| {
-        if !devices
-            .iter()
-            .any(|known| canonical_symbol(known) == canonical_symbol(symbol))
-        {
-            devices.push(symbol.trim().to_owned());
-        }
+        let next = devices.len();
+        devices.entry(canonical_symbol(symbol)).or_insert(next);
     };
     for request in &netlist.output_requests {
         if request
@@ -134,6 +135,15 @@ fn requested_devices(netlist: &Netlist) -> Vec<String> {
             }
         }
     }
+    crate::circuit::visit_instance_parameters(
+        netlist,
+        Some(OutputAnalysisKind::Tran),
+        |name, parameter| {
+            if parameter.eq_ignore_ascii_case("P") && !name.contains(['*', '?']) {
+                push(name);
+            }
+        },
+    );
     devices
 }
 
@@ -144,35 +154,26 @@ pub(super) fn requested_lead_power(
     netlist: &Netlist,
     circuit: Option<&crate::circuit::CircuitData>,
 ) -> Result<Vec<LeadPowerRequest>, SimulationError> {
-    let mut devices = requested_devices(netlist);
+    let devices = requested_devices(netlist);
     let saved = netlist.saves.requests_power();
     if devices.is_empty() && !saved {
         return Ok(Vec::new());
     }
     let elements = crate::netlist::flatten_netlist(netlist)
         .map_err(|error| SimulationError::Netlist(error.to_string()))?;
-    // A `.SAVE P(pattern)` asks for each device it names, after the ones
-    // outputs and measures name.
-    if saved {
-        for element in &elements {
-            let key = canonical_symbol(&element.name);
-            if netlist.saves.selects_power(&element.name)
-                && !devices.iter().any(|known| canonical_symbol(known) == key)
-            {
-                devices.push(element.name.clone());
-            }
+    // Resolve all names in a single pass. Preserve first-request order,
+    // then append the additional wildcard matches in deck order.
+    let mut matches = vec![None; devices.len()];
+    for element in &elements {
+        if let Some(&slot) = devices.get(&canonical_symbol(&element.name)) {
+            matches[slot].get_or_insert(element);
+        } else if saved && netlist.saves.selects_power(&element.name) {
+            matches.push(Some(element));
         }
     }
     let policy = netlist.ground_policy();
-    let mut requests = Vec::new();
-    for device in devices {
-        let key = canonical_symbol(&device);
-        let Some(element) = elements
-            .iter()
-            .find(|element| canonical_symbol(&element.name) == key)
-        else {
-            continue;
-        };
+    let mut requests = Vec::with_capacity(matches.len());
+    for element in matches.into_iter().flatten() {
         // Only node 0 means ground after binding. A bare GND may be
         // live, while a source return with any name can be the reference
         // the builder selected for an otherwise floating circuit.

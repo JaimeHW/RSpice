@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::netlist::{
-    Element, ElementKind, FlattenedNetlist, ModelDef, OutputOperandKind, SaveSignal,
-    canonical_symbol,
+    Element, ElementKind, FlattenedNetlist, ModelDef, OutputAnalysisKind, OutputOperandKind,
+    SaveSignal, canonical_symbol,
 };
 
 impl CircuitData {
@@ -269,7 +269,7 @@ pub(crate) fn requested_instance_parameters(
 ) -> Vec<(String, String)> {
     let mut seen = rustc_hash::FxHashSet::default();
     let mut pairs = Vec::new();
-    let mut push = |device: &str, parameter: &str| {
+    visit_instance_parameters(netlist, None, |device, parameter| {
         let (device, parameter) = (device.trim(), parameter.trim());
         if !device.is_empty()
             && !parameter.is_empty()
@@ -279,7 +279,19 @@ pub(crate) fn requested_instance_parameters(
         {
             pairs.push((device.to_owned(), parameter.to_owned()));
         }
-    };
+    });
+    pairs
+}
+
+/// Visit the authored parameter operands without retaining a duplicate
+/// collection for the static and time-varying capture plans.
+pub(crate) fn visit_instance_parameters(
+    netlist: &crate::netlist::Netlist,
+    analysis: Option<OutputAnalysisKind>,
+    mut push: impl FnMut(&str, &str),
+) {
+    let selected =
+        |kind: Option<OutputAnalysisKind>| analysis.is_none() || kind.is_none() || kind == analysis;
     let mut probe = |signal: &SaveSignal| match signal {
         SaveSignal::DeviceParam { device, param } => push(device, param),
         SaveSignal::Raw(raw) => {
@@ -293,7 +305,11 @@ pub(crate) fn requested_instance_parameters(
     for signal in &netlist.saves.signals {
         probe(signal);
     }
-    for request in &netlist.output_requests {
+    for request in netlist
+        .output_requests
+        .iter()
+        .filter(|r| selected(r.analysis))
+    {
         for kind in request.operand_kinds() {
             if let OutputOperandKind::Probe(signal) = kind {
                 probe(signal);
@@ -303,6 +319,7 @@ pub(crate) fn requested_instance_parameters(
     let expressions = netlist
         .output_requests
         .iter()
+        .filter(|r| selected(r.analysis))
         .flat_map(|request| request.operand_kinds())
         .filter_map(|kind| match kind {
             OutputOperandKind::Expression { body } => Some(body.as_str()),
@@ -312,6 +329,7 @@ pub(crate) fn requested_instance_parameters(
         netlist
             .measurements
             .iter()
+            .filter(|m| selected(OutputAnalysisKind::from_keyword(&m.analysis)))
             .flat_map(crate::netlist::measure_texts),
     ) {
         if body.contains(['@', ':']) {
@@ -320,7 +338,6 @@ pub(crate) fn requested_instance_parameters(
             }
         }
     }
-    pairs
 }
 
 /// The `device:param` and `@device[param]` names inside one expression body.

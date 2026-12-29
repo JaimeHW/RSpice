@@ -480,8 +480,12 @@ fn linear_descriptor_observations_prepare_atomically_and_refuse_replay() {
     let mut result = engine.run_tran(&deck, 0.5e-9, 1e-11).unwrap();
     result.current_impulses = None;
     result.voltage_impulses = None;
-    let derived =
-        Engine::derived_transient_branch_currents(&deck, &circuit, &circuit.branch_names_sorted());
+    let derived = Engine::derived_transient_branch_currents(
+        &deck,
+        &circuit,
+        &circuit.branch_names_sorted(),
+        &Default::default(),
+    );
     let last = result.time.last().copied().unwrap_or(f64::INFINITY);
     let (plan, _) = crate::engine::transient::impulses::initialize(
         &mut result,

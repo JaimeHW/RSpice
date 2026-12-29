@@ -262,7 +262,12 @@ mod tests {
             .map(|entry| (entry as Value * 0.7).sin() / 3.0)
             .collect();
         let names = circuit.branch_names_sorted();
-        let derived = Engine::derived_transient_branch_currents(&netlist, &circuit, &names);
+        let derived = Engine::derived_transient_branch_currents(
+            &netlist,
+            &circuit,
+            &names,
+            &Default::default(),
+        );
         let (nodes, solved) = (circuit.num_nodes(), circuit.num_branches());
         let branches = solved + derived.len();
         assert!((0..solved).any(|branch| circuit.branch_shares_its_lead(branch)));

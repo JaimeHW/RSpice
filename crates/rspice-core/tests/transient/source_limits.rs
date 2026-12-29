@@ -649,6 +649,43 @@ fn lead_power_uses_the_solved_reference_and_the_decks_ground_aliases() {
 }
 
 #[test]
+fn power_parameters_retain_only_the_required_passive_leads() {
+    for selection in [
+        ".save @r1[p]",
+        ".save @r*[P]",
+        ".print tran {@R1[p]}",
+        ".save R1:p",
+        ".meas tran energy INTEG {@R1[p]}",
+        ".meas tran energy INTEG R1:p",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Parameter power\nV1 in 0 PWL(0 0 1n 0 1n 2 2n 2 2n 0)\nR1 in 0 1k\n\
+             R2 spare 0 1k\n.save V(in)\n{selection}\n.tran 100p 10n 0 100p\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+        let power = result
+            .try_device_op_waveform_named("R1", "p")
+            .unwrap_or_else(|| panic!("{selection}"));
+        assert!(
+            power.iter().any(|&v| (v - 0.004).abs() < 1e-12),
+            "{selection}"
+        );
+        assert_eq!(
+            result.try_device_op_waveform_named("R2", "p").is_some(),
+            selection.contains('*'),
+            "{selection}"
+        );
+        for item in rspice_core::analysis::evaluate_tran_measurements(&deck, &result) {
+            assert!(
+                item.value.is_some_and(|v| (v / 4e-12 - 1.).abs() < 1e-7),
+                "{selection} {item:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn lead_power_checks_impulses_on_the_observed_device_in_its_own_window() {
     use rspice_core::analysis::evaluate_tran_measurements;
     let netlist = Netlist::parse(

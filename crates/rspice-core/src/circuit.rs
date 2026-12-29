@@ -96,7 +96,7 @@ mod introspection;
 pub use introspection::{
     DcBranchVoltageLoop, DeviceOpEntry, DeviceOpReport, ModuleOpQuantity, ModuleOpReport,
 };
-pub(crate) use introspection::{RowStamp, StampedFamily};
+pub(crate) use introspection::{RowStamp, StampedFamily, visit_instance_parameters};
 mod linear_stamping;
 pub(crate) use linear_stamping::BiasCurrents;
 mod magnetic;

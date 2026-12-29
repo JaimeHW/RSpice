@@ -1713,6 +1713,7 @@ struct TransientNodeNamespace<'a> {
     converter_endpoints: &'a std::collections::BTreeSet<usize>,
     /// Canonical terminal names resolved against the flattened circuit.
     power_nodes: &'a HashSet<String>,
+    power_branches: &'a rustc_hash::FxHashSet<String>,
 }
 
 /// Resolve a run's bus declarations onto the node ids the sample hook keys by.
@@ -2035,6 +2036,7 @@ impl TransientCapturePlan {
             event_only: event_only_nodes,
             converter_endpoints,
             power_nodes,
+            power_branches,
         } = nodes;
         // Measurement evaluation currently happens after integration. Until
         // measurements become online reducers, retain all analog operands for
@@ -2142,7 +2144,7 @@ impl TransientCapturePlan {
                     || is_xyce_voltage_source
                     || netlist.saves.selects(&format!("I({name})"))
                     // A device's power reads its lead current.
-                    || netlist.saves.selects_power(name)
+                    || (!power_branches.is_empty() && power_branches.contains(&crate::netlist::canonical_symbol(name)))
                     || netlist.output_requests.iter().any(|request| request.selects_transient_device_current(name))
             })
             .collect();
@@ -2706,6 +2708,7 @@ impl Engine {
         netlist: &Netlist,
         circuit: &crate::circuit::CircuitData,
         existing_branch_names: &[String],
+        power_branches: &rustc_hash::FxHashSet<String>,
     ) -> Vec<DerivedTransientBranchCurrent> {
         // An empty save set means the public engine API retains every vector.
         // Measurements are evaluated after integration and may reference a
@@ -2716,7 +2719,7 @@ impl Engine {
             .signals
             .iter()
             .any(|signal| matches!(signal, SaveSignal::Current(_)))
-            || netlist.saves.requests_power()
+            || !power_branches.is_empty()
             || netlist
                 .output_requests
                 .iter()
@@ -2736,7 +2739,8 @@ impl Engine {
             retain_all
                 || labels.contains(&name.to_ascii_lowercase())
                 || netlist.saves.selects(&format!("I({name})"))
-                || netlist.saves.selects_power(name)
+                || (!power_branches.is_empty()
+                    && power_branches.contains(&crate::netlist::canonical_symbol(name)))
                 || netlist
                     .output_requests
                     .iter()
@@ -5581,6 +5585,7 @@ impl Engine {
         // reports.
         let lead_power::LeadPowerReads {
             nodes: power_nodes,
+            branches: power_branches,
             device_values: mut requested_values,
         } = lead_power::LeadPowerReads::of(lead_power);
         // A magnetic N() probe retains the underlying accepted vector. Its
@@ -6984,8 +6989,12 @@ impl Engine {
         }
 
         let mut branch_names = circuit.branch_names_sorted();
-        let derived_branch_currents =
-            Self::derived_transient_branch_currents(netlist, &circuit, &branch_names);
+        let derived_branch_currents = Self::derived_transient_branch_currents(
+            netlist,
+            &circuit,
+            &branch_names,
+            &power_branches,
+        );
         branch_names.extend(
             derived_branch_currents
                 .iter()
@@ -7042,6 +7051,7 @@ impl Engine {
             event_only: &event_only_nodes,
             converter_endpoints: &converter_endpoints,
             power_nodes: &power_nodes,
+            power_branches: &power_branches,
         };
         let (esave_variables, esave_nets) = TransientCapturePlan::validate_esave_list(
             netlist,
@@ -7091,6 +7101,7 @@ impl Engine {
             esave_nets.as_ref(),
         );
         drop(power_nodes);
+        drop(power_branches);
         if !magnetic_branches.is_empty() {
             for (name, keep) in branch_names.iter().zip(&mut capture_plan.branch_currents) {
                 *keep |= magnetic_branches.contains(&crate::netlist::canonical_symbol(name));

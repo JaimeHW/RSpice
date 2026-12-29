@@ -10,6 +10,7 @@ use super::*;
 mod dc_branch_loops;
 mod electronic_loads;
 mod instance_parameters;
+pub(crate) use instance_parameters::visit_instance_parameters;
 mod intrinsic_voltages;
 mod nports;
 mod power;

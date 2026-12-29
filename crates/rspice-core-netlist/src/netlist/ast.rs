@@ -1625,6 +1625,13 @@ impl SaveSet {
             SaveSignal::Raw(name) => {
                 power_save_pattern(name).is_some_and(|pattern| pattern_selects(&pattern, &device))
             }
+            SaveSignal::DeviceParam {
+                device: pattern,
+                param,
+            } => {
+                param.eq_ignore_ascii_case("P")
+                    && device_param_selects(pattern, param, &device, "P")
+            }
             _ => false,
         })
     }
@@ -1633,6 +1640,7 @@ impl SaveSet {
     pub fn requests_power(&self) -> bool {
         self.signals.iter().any(|signal| match signal {
             SaveSignal::Raw(name) => power_save_pattern(name).is_some(),
+            SaveSignal::DeviceParam { param, .. } => param.eq_ignore_ascii_case("P"),
             _ => false,
         })
     }
