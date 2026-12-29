@@ -319,10 +319,13 @@ jobs:
           save: false
       - name: Verify both executors run and disagreement is detected
         run: >-
-          python3 tools/ci/checked_tests.py --require rspice_veriloga=4
+          python3 tools/ci/checked_tests.py --require rspice_veriloga=7
           --require rspice_veriloga=digital_oracle_compares_compiled_and_interpreted_activations
           --require rspice_veriloga=digital_oracle_rejects_an_incorrect_interpreted_write
           --require rspice_veriloga=digital_oracle_typed_entry_warm_resume_and_retry
+          --require rspice_veriloga=digital_oracle_enum_step_replays_sparse_encodings
+          --require rspice_veriloga=digital_oracle_shortreal_bit_conversions_preserve_payloads
+          --require rspice_veriloga=digital_oracle_shortreal_arithmetic_and_integer_rounding
           --require rspice_veriloga=digital_oracle_detects_a_corrupted_compiled_sign_bit --
           cargo test --locked --release -p rspice-veriloga --features digital-oracle
           --lib -- digital_oracle_ --nocapture --test-threads=1
