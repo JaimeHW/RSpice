@@ -1,6 +1,6 @@
 //! Schematic object identity, reference counters, and deterministic load repair.
 
-use super::{component_type::ComponentType, document::SchematicDocument};
+use super::{component::Component, component_type::ComponentType, document::SchematicDocument};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -12,7 +12,9 @@ pub struct SchematicIdentity {
     /// The ids that new objects get, while several people draw: each has
     /// their own, so that no two give one id.
     range: Option<Range<u64>>,
-    component_counters: HashMap<&'static str, u32>,
+    /// The highest number given or seen after each prefix, by the prefix in
+    /// capitals.
+    component_counters: HashMap<String, u32>,
 }
 
 /// Live document identities reused when pruning editor references after repair.
@@ -137,23 +139,34 @@ impl SchematicIdentity {
     }
 
     /// The next free reference name for a new part of `kind` in `document`.
+    pub fn generate_name(&mut self, document: &SchematicDocument, kind: ComponentType) -> String {
+        self.next_name(document, kind.spice_prefix())
+    }
+
+    /// The next free reference name for a copy of `part` in `document`.
+    pub fn generate_copy_name(&mut self, document: &SchematicDocument, part: &Component) -> String {
+        self.next_name(document, &part.name_prefix())
+    }
+
+    /// The next free name that starts with `prefix`.
     ///
     /// A number written by a rename or an import counts as used, so the next
     /// name follows the highest one present, and a name already present in
     /// any letter case is never handed out again.
-    pub fn generate_name(&mut self, document: &SchematicDocument, kind: ComponentType) -> String {
-        let prefix = kind.spice_prefix();
+    fn next_name(&mut self, document: &SchematicDocument, prefix: &str) -> String {
         if prefix.is_empty() {
             return String::new();
         }
         let highest = document
             .components
             .iter()
-            .filter_map(|component| reference_number(&component.name, prefix))
+            .filter_map(|component| numbered_name(&component.name))
+            .filter(|(letters, _)| letters.eq_ignore_ascii_case(prefix))
+            .map(|(_, number)| number)
             .max()
             .unwrap_or(0);
-        let counter = self.component_counters.entry(prefix).or_insert(0);
-        *counter = (*counter).max(highest);
+        self.record_component_number(prefix, highest);
+        let counter = self.counter(prefix);
         loop {
             *counter = counter.saturating_add(1);
             let candidate = format!("{prefix}{counter}");
@@ -167,8 +180,13 @@ impl SchematicIdentity {
         }
     }
 
-    pub fn record_component_number(&mut self, prefix: &'static str, number: u32) {
-        let counter = self.component_counters.entry(prefix).or_insert(0);
+    fn counter(&mut self, prefix: &str) -> &mut u32 {
+        let prefix = prefix.to_ascii_uppercase();
+        self.component_counters.entry(prefix).or_insert(0)
+    }
+
+    pub fn record_component_number(&mut self, prefix: &str, number: u32) {
+        let counter = self.counter(prefix);
         *counter = (*counter).max(number);
     }
 
@@ -181,8 +199,7 @@ impl SchematicIdentity {
     /// is given again while some of the parts are out of reach.
     pub fn count_reference_names(&mut self, document: &SchematicDocument) {
         for component in &document.components {
-            let prefix = component.kind.spice_prefix();
-            if let Some(number) = reference_number(&component.name, prefix) {
+            if let Some((prefix, number)) = numbered_name(&component.name) {
                 self.record_component_number(prefix, number);
             }
         }
@@ -372,18 +389,7 @@ impl SchematicIdentity {
 
         // Rebuild component counters from existing component names
         self.component_counters.clear();
-        for comp in &document.components {
-            let prefix = comp.kind.spice_prefix();
-            if !prefix.is_empty() {
-                // Extract number from name like "R1", "C5", etc.
-                if let Some(num_str) = comp.name.strip_prefix(prefix)
-                    && let Ok(num) = num_str.parse::<u32>()
-                {
-                    let counter = self.component_counters.entry(prefix).or_insert(0);
-                    *counter = (*counter).max(num);
-                }
-            }
-        }
+        self.count_reference_names(document);
 
         topology_changes
     }
@@ -394,14 +400,13 @@ fn following(id: u64, first: u64, end: u64) -> u64 {
     id.checked_add(1).filter(|&id| id < end).unwrap_or(first)
 }
 
-/// The number after `prefix` in a reference name such as `R10` or `r10`.
-fn reference_number(name: &str, prefix: &str) -> Option<u32> {
+/// The letters and the number of a reference name such as `R10` or `r10`.
+fn numbered_name(name: &str) -> Option<(&str, u32)> {
     let name = name.trim();
-    let head = name.get(..prefix.len())?;
-    if !head.eq_ignore_ascii_case(prefix) {
-        return None;
-    }
-    name[prefix.len()..].parse().ok()
+    let end = name.find(|character: char| !character.is_ascii_alphabetic())?;
+    let (letters, number) = name.split_at(end);
+    let number = number.parse().ok()?;
+    (!letters.is_empty()).then_some((letters, number))
 }
 
 pub(crate) fn live_id_in_use(document: &SchematicDocument, id: u64) -> bool {

@@ -387,7 +387,7 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
             new_comp.id = new_id;
             new_comp.pos.x = new_comp.pos.x.saturating_add(offset_x);
             new_comp.pos.y = new_comp.pos.y.saturating_add(offset_y);
-            new_comp.name = identity.generate_name(document, new_comp.kind);
+            new_comp.name = identity.generate_copy_name(document, &new_comp);
             copied_components.push(new_comp);
         }
         references.apply(&mut copied_components);
@@ -540,7 +540,9 @@ impl<'document, 'clipboard> ClipboardPaste<'document, 'clipboard> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{component_type::ComponentType, history::SchematicSnapshot};
+    use super::super::{
+        component::LibraryCellInstance, component_type::ComponentType, history::SchematicSnapshot,
+    };
     use super::*;
 
     #[test]
@@ -593,6 +595,45 @@ mod tests {
         assert_eq!(identity.cursor(), 10);
         assert_eq!(document.components.len(), 2);
         assert_eq!(serde_json::to_value(&clipboard).unwrap(), clipboard_before);
+    }
+
+    /// A copy of a placed cell keeps the letters the cell was placed with,
+    /// numbered on from the highest on the drawing.
+    #[test]
+    fn copies_of_placed_cells_keep_the_prefix_of_their_names() {
+        let cell = |id, prefix: Option<&str>, name: &str| {
+            let mut binding = LibraryCellInstance::new("work", "amp", "schematic");
+            binding.reference_prefix = prefix.map(str::to_owned);
+            Component::new(
+                id,
+                ComponentType::CellInstance,
+                Point::new(100 * id as i32, 0),
+            )
+            .with_library_cell(binding)
+            .with_name_value(name, "amp")
+        };
+        let mut document = SchematicDocument::default();
+        document.components = vec![
+            cell(1, Some("U"), "U1"),
+            cell(2, Some("U"), "U4"),
+            cell(3, None, "IC3"),
+            cell(4, None, "X2"),
+        ];
+        let copied = document.components.clone();
+        let clipboard = ClipboardData::from_selection(copied, Vec::new(), Vec::new());
+        let mut identity = SchematicIdentity::with_cursor(9);
+        let pasted = ClipboardPaste::prepare(
+            &mut document,
+            &mut identity,
+            &clipboard,
+            Point::new(0, 400),
+            |_| false,
+        )
+        .unwrap()
+        .unwrap()
+        .commit();
+        let names = pasted.components.iter().map(|part| &*part.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["U5", "U6", "IC4", "X3"]);
     }
 
     /// A copied part keeps its no-connect marks, through the clipboard's

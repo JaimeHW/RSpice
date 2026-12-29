@@ -188,6 +188,9 @@ pub struct KeptPartText {
 pub const ITERATED_INSTANCE_REJECTION: &str =
     "Iterated instances are not supported — place N instances or use the array tool";
 
+/// The most letters a part's reference prefix has.
+const MAX_REFERENCE_PREFIX: usize = 8;
+
 impl LibraryCellInstance {
     /// Create a new library/cell/view binding.
     pub fn new(
@@ -422,7 +425,7 @@ impl LibraryCellInstance {
             .map(str::trim)
             .filter(|prefix| {
                 !prefix.is_empty()
-                    && prefix.len() <= 8
+                    && prefix.len() <= MAX_REFERENCE_PREFIX
                     && prefix
                         .chars()
                         .all(|character| character.is_ascii_alphabetic())
@@ -1664,6 +1667,31 @@ impl Component {
             .unwrap_or_else(|| self.kind.spice_prefix())
     }
 
+    /// The letters a new name of this part starts with: the prefix it was
+    /// placed with, else for a placed cell the letters its name starts with,
+    /// else those of its kind. A number after them always makes a name
+    /// [`Self::validate_reference_designator`] accepts. Empty for a part
+    /// without a reference name.
+    pub fn name_prefix(&self) -> String {
+        let name = self.name.trim();
+        let word = name
+            .find(|character: char| !character.is_ascii_alphabetic())
+            .map_or(name, |end| &name[..end]);
+        let is_cell = self.kind == ComponentType::CellInstance;
+        self.library_cell
+            .as_ref()
+            .and_then(LibraryCellInstance::effective_reference_prefix)
+            .or_else(|| {
+                (is_cell && (1..=MAX_REFERENCE_PREFIX).contains(&word.len())).then_some(word)
+            })
+            .filter(|prefix| {
+                self.validate_reference_designator(&format!("{prefix}1"))
+                    .is_ok()
+            })
+            .unwrap_or_else(|| self.reference_prefix())
+            .to_ascii_uppercase()
+    }
+
     /// Validate against the effective emitted device prefix.
     pub fn validate_reference_designator(&self, value: &str) -> Result<(), String> {
         let prefix = self.reference_prefix();
@@ -1828,6 +1856,38 @@ mod tests {
         assert!(component.validate_reference_designator("M17").is_ok());
         assert!(component.validate_reference_designator("X17").is_err());
         assert!(component.validate_reference_designator("M").is_err());
+    }
+
+    #[test]
+    fn a_new_name_starts_as_the_part_was_placed() {
+        let cell = |prefix: Option<&str>, template: Option<&str>, name: &str| {
+            let mut binding = LibraryCellInstance::new("work", "amp", "schematic");
+            binding.reference_prefix = prefix.map(str::to_owned);
+            binding.netlist_template = template.map(str::to_owned);
+            Component::new(1, ComponentType::CellInstance, Point::origin())
+                .with_library_cell(binding)
+                .with_name_value(name, "amp")
+        };
+        let part =
+            |kind, name: &str| Component::new(1, kind, Point::origin()).with_name_value(name, "1k");
+        let card = Some("Q{name} {nodes} {model}");
+        for (part, prefix) in [
+            (cell(Some("U"), None, "amp_left"), "U"),
+            (cell(Some("Q"), card, "Q4"), "Q"),
+            (cell(None, None, "IC3"), "IC"),
+            (cell(None, None, "X3"), "X"),
+            (cell(None, None, "3rd"), "X"),
+            (cell(None, None, "Preamplifier1"), "X"),
+            (part(ComponentType::Resistor, "Rload"), "R"),
+            (part(ComponentType::VoltageSource, "Vin"), "V"),
+            (part(ComponentType::Ground, ""), ""),
+        ] {
+            assert_eq!(part.name_prefix(), prefix, "{}", part.name);
+            if !prefix.is_empty() {
+                let name = format!("{prefix}12");
+                assert_eq!(part.validate_reference_designator(&name), Ok(()));
+            }
+        }
     }
 
     #[test]
