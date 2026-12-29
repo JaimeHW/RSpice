@@ -25,6 +25,15 @@ pub(crate) enum ExpTrainDialect {
     Ltspice,
 }
 
+/// A QSPICE replacement whose normalized level rounds to one has no
+/// finite recovery time. It holds V1 until the next outer train, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettledRepeat {
+    None,
+    Pulse,
+    Burst,
+}
+
 /// A repeating `EXP` waveform. [`ExpTrain::new`] settles what its values mean.
 #[derive(Clone)]
 pub struct ExpTrain {
@@ -48,6 +57,7 @@ pub struct ExpTrain {
     /// how much further the first pulse of a later train does (QSPICE).
     pulse_shift: Value,
     burst_shift: Value,
+    settled: SettledRepeat,
     /// LTspice defaults that must be recomputed if a prepared circuit is
     /// reused with a different analysis. The parsed deck stays unmodified.
     automatic: Option<[bool; 3]>,
@@ -71,6 +81,9 @@ impl std::fmt::Debug for ExpTrain {
             .field("dialect", &self.dialect)
             .field("pulse_shift", &self.pulse_shift)
             .field("burst_shift", &self.burst_shift);
+        if self.settled != SettledRepeat::None {
+            fields.field("settled", &self.settled);
+        }
         if self.advanced_dc {
             fields.field("advanced_dc", &true);
         }
@@ -193,6 +206,7 @@ impl ExpTrain {
             advanced_dc: false,
             pulse_shift: 0.0,
             burst_shift: 0.0,
+            settled: SettledRepeat::None,
             automatic: None,
         };
         match dialect {
@@ -263,17 +277,21 @@ impl ExpTrain {
                 return Err("EXP: all N1 pulses must start within TPERIOD".to_owned());
             }
         }
-        self.pulse_shift = self.shift_to_level(self.period);
+        let Some(shift) = self.shift_to_level(self.period)? else {
+            // The first replacement returns to V1. Subsequent pulses
+            // cannot change it. A later burst starts fresh.
+            self.settled = SettledRepeat::Pulse;
+            self.pulses = Some(self.pulses.unwrap_or(2).min(2));
+            return Ok(());
+        };
+        self.pulse_shift = shift;
         if let (Some(burst), Some(pulses)) = (self.burst, self.pulses) {
             let elapsed = burst - (pulses - 1) as Value * self.period;
-            self.burst_shift = self.shift_to_level(elapsed + self.pulse_shift);
-        }
-        if !(self.pulse_shift.is_finite() && self.burst_shift.is_finite()) {
-            return Err(
-                "EXP: the pulse reaches V2 where a repeat begins, leaving it \
-                        no level to resume from"
-                    .to_owned(),
-            );
+            if let Some(shift) = self.shift_to_level(elapsed + self.pulse_shift)? {
+                self.burst_shift = shift;
+            } else {
+                self.settled = SettledRepeat::Burst;
+            }
         }
         Ok(())
     }
@@ -281,10 +299,24 @@ impl ExpTrain {
     /// Where on the rise a pulse reaches the level the first pulse had `s`
     /// after it began. QSPICE applies the fall term here at any `s`, even
     /// ahead of `TD2`, unlike on the curve itself.
-    fn shift_to_level(&self, s: Value) -> Value {
+    fn shift_to_level(&self, s: Value) -> Result<Option<Value>, String> {
         let rise = -(-s / self.tau1).exp_m1();
         let fall = -(-(s - self.td2) / self.tau2).exp_m1();
-        -self.tau1 * (1.0 - (rise - fall)).ln()
+        // QSPICE tests the rounded unit response, independently of V1
+        // and V2. Passing the plateau still gives an invalid logarithm.
+        let remaining = 1.0 - (rise - fall);
+        if remaining == 0.0 {
+            return Ok(None);
+        }
+        let shift = -self.tau1 * remaining.ln();
+        if !shift.is_finite() {
+            return Err(
+                "EXP: the pulse reaches V2 where a repeat begins, leaving it \
+                        no level to resume from"
+                    .to_owned(),
+            );
+        }
+        Ok(Some(shift))
     }
 
     /// Equal exponential responses cancel at every repeat. QSPICE
@@ -303,6 +335,9 @@ impl ExpTrain {
     /// this clock, even for a repeated train whose interior steps cancel.
     #[doc(hidden)]
     pub fn last_edge(&self) -> Option<Value> {
+        if self.settled == SettledRepeat::Burst {
+            return Some(self.td1 + self.burst?);
+        }
         if self.burst.is_some() || self.pulses.is_none() {
             return self.joins_ltspice_steps().then(|| self.first_edge());
         }
@@ -348,7 +383,8 @@ impl ExpTrain {
     #[doc(hidden)]
     pub fn published_value(&self, time: Value) -> Value {
         let incoming = self.dialect == ExpTrainDialect::Ltspice && (time > 0.0 || self.td1 == time);
-        self.value_and_slope(time, incoming).0
+        self.value_and_slope(time, incoming || self.settles_at(time))
+            .0
     }
 
     /// At a possible jump, the adjacent instant on the side a published
@@ -357,6 +393,9 @@ impl ExpTrain {
     pub fn adjacent_jump_sample(&self, time: Value) -> Option<Value> {
         if time < 0.0 || !time.is_finite() {
             return None;
+        }
+        if self.settles_at(time) {
+            return Some(time.next_up());
         }
         if time == 0.0 {
             return (self.dialect == ExpTrainDialect::Ltspice && self.td1 == 0.0 && self.td2 < 0.0)
@@ -500,6 +539,26 @@ impl ExpTrain {
         (value, rate)
     }
 
+    fn settled_repeat(&self, train: u64, index: u64) -> bool {
+        match self.settled {
+            SettledRepeat::None => false,
+            SettledRepeat::Pulse => index != 0,
+            SettledRepeat::Burst => train != 0,
+        }
+    }
+
+    fn settles_at(&self, time: Value) -> bool {
+        if self.settled == SettledRepeat::None {
+            return false;
+        }
+        let active = self.advanced_playback(time);
+        let train = active.as_ref().unwrap_or(self);
+        let (row, index, start) = train.qspice_pulse(time, false);
+        // QSPICE also publishes the preceding pulse at the very first
+        // burst boundary, including a one-pulse burst.
+        time == start && (train.settled_repeat(row, index) || (row == 1 && index == 0))
+    }
+
     fn repeat_shift(&self, train: u64, index: u64) -> Value {
         let pulse = if index >= 1 { self.pulse_shift } else { 0.0 };
         let burst = if train >= 1 { self.burst_shift } else { 0.0 };
@@ -571,6 +630,7 @@ impl ExpTrain {
         let spacing = self.burst.unwrap_or(self.period);
         let origin = self.td1;
         if self.dialect != ExpTrainDialect::Qspice
+            || self.settled == SettledRepeat::Burst
             || spacing <= 0.0
             || origin >= -2.0 * spacing
             || from < -spacing
@@ -636,6 +696,9 @@ impl ExpTrain {
         let train = self
             .burst
             .map_or(0, |burst| latest_index(time, self.td1, burst, left));
+        if train != 0 && self.settled == SettledRepeat::Burst {
+            return (1, 0, self.td1 + self.burst.unwrap_or_default());
+        }
         let train_start = self.td1 + train as Value * self.burst.unwrap_or(0.0);
         let mut index = latest_index(time, train_start, self.period, left);
         if let Some(pulses) = self.pulses {
@@ -655,6 +718,9 @@ impl ExpTrain {
             return None;
         }
         let (train, index, start) = self.qspice_pulse(time, left);
+        if self.settled_repeat(train, index) {
+            return None;
+        }
         let shift = self.repeat_shift(train, index);
         let [rise, fall] = self.qspice_onsets(start, shift);
         if time < rise || (left && time == rise) {
@@ -1102,6 +1168,9 @@ impl ExpTrain {
         match self.dialect {
             ExpTrainDialect::Qspice => {
                 let (train, index, start) = self.qspice_pulse(time, false);
+                if self.settled_repeat(train, index) {
+                    return [Some(start), None];
+                }
                 let [rise, fall] = self.qspice_onsets(start, self.repeat_shift(train, index));
                 [rise.max(start), fall.max(start).max(rise)].map(|t| (t <= time).then_some(t))
             }
@@ -1128,6 +1197,11 @@ impl ExpTrain {
     /// Count either the burst starts or one pulse sequence, never both.
     #[doc(hidden)]
     pub fn complete_cycles_between(&self, from: Value, stop: Value) -> Value {
+        let stop = if self.settled == SettledRepeat::Burst {
+            stop.min(self.td1 + self.burst.unwrap_or_default())
+        } else {
+            stop
+        };
         if self.period <= 0.0 || stop <= from || self.joins_ltspice_steps() {
             return 0.0;
         }
@@ -1172,14 +1246,20 @@ impl ExpTrain {
         } else {
             ([active.td1; 2], 0.0)
         };
-        window_indices(origins, grid.spacing, tail, grid.rows, from, stop)
+        let terminal_burst = active.settled == SettledRepeat::Burst;
+        let rows = if terminal_burst { 2 } else { grid.rows };
+        window_indices(origins, grid.spacing, tail, rows, from, stop)
             .flat_map(move |train| {
                 let train_offset = train as Value * grid.spacing;
                 window_indices(
                     origins.map(|edge| edge + train_offset),
                     grid.period,
                     0.0,
-                    grid.columns,
+                    if terminal_burst && train != 0 {
+                        1
+                    } else {
+                        grid.columns
+                    },
                     from,
                     stop,
                 )
@@ -1229,6 +1309,9 @@ impl ExpTrain {
         match self.dialect {
             ExpTrainDialect::Qspice => {
                 let start = self.td1 + train_offset + index as Value * self.period;
+                if self.settled_repeat(train, index) {
+                    return [start, start];
+                }
                 let [rise, fall] = self.qspice_onsets(start, self.repeat_shift(train, index));
                 [start, fall.max(start).max(rise)]
             }
@@ -1992,6 +2075,94 @@ mod tests {
         );
         let early_fall = qspice([1.0, 1.0, 3.0, 20.0, 7.0], Some(2), Some(8.0));
         assert_samples(&early_fall, &[(9.01, 0.948470), (12.0, 0.860030)]);
+    }
+
+    #[test]
+    fn qspice_rounded_plateau_returns_to_v1_on_replacement() {
+        let make = |td1, td2, tau2, p, count, burst| {
+            ExpTrain::new(
+                ExpTrainDialect::Qspice,
+                [0., 1.],
+                [td1, 2., td2, tau2, p],
+                count,
+                burst,
+            )
+            .unwrap()
+        };
+        // QSPICE64 and QSPICE80 round the normalized level to one
+        // between TD2 = PER = 74.8 and 74.9, independently of the levels.
+        assert!(make(1., 74.8, 4., 74.8, None, None).published_value(78.) > 0.8);
+        assert_eq!(
+            make(1., 74.9, 4., 74.9, None, None).published_value(78.),
+            0.
+        );
+        for t in [
+            make(1., 80., 4., 80., None, None),
+            make(1., 79., 1e18, 80., Some(3), None),
+        ] {
+            assert_eq!(t.last_edge(), Some(81.));
+            assert_eq!(t.published_value(81.), 1.);
+            assert_eq!(t.adjacent_jump_sample(81.), Some(81_f64.next_up()));
+            assert_eq!(t.value_and_slope(81., false), (0., 0.));
+            assert_eq!(t.higher_derivative(81., false, 2), Some(0.));
+            assert_eq!(t.recent_edges(1e30), [Some(81.), None]);
+            assert_eq!(
+                t.edges_between(81., 1e30).take(3).collect::<Vec<_>>(),
+                [81.]
+            );
+        }
+        let advanced = make(-80., 80., 4., 80., None, None);
+        assert_eq!(advanced.published_value(0.), 1.);
+        assert_eq!(advanced.published_value(0_f64.next_up()), 0.);
+        let once = make(1., 80., 4., 80., Some(1), None);
+        assert!((once.published_value(85.) - (-1_f64).exp()).abs() < 1e-14);
+    }
+
+    #[test]
+    fn qspice_settled_pulse_restarts_on_a_new_burst_only() {
+        let make = |period, burst| {
+            ExpTrain::new(
+                ExpTrainDialect::Qspice,
+                [3., 7.],
+                [1., 2., 80., 4., period],
+                Some(2),
+                Some(burst),
+            )
+            .unwrap()
+        };
+        let t = make(80., 165.);
+        assert_eq!(
+            t.edges_until(280.).collect::<Vec<_>>(),
+            [1., 81., 166., 246.]
+        );
+        assert_eq!(t.published_value(82.), 3.);
+        assert!(t.published_value(170.) > 6.);
+        assert_eq!(t.published_value(246.), 7.);
+        assert_eq!(t.published_value(247.), 3.);
+        let single = ExpTrain::new(
+            ExpTrainDialect::Qspice,
+            [0., 1.],
+            [1., 2., 80., 4., 80.],
+            Some(1),
+            Some(165.),
+        )
+        .unwrap();
+        assert_eq!(
+            single.published_value(166.),
+            single.value_and_slope(166., true).0
+        );
+        assert_eq!(single.value_and_slope(166., false).0, 0.);
+        let t = make(480., 560.);
+        assert_eq!(t.last_edge(), Some(561.));
+        assert_eq!(
+            t.edges_until(1e30).take(6).collect::<Vec<_>>(),
+            [1., 81., 481., 561.]
+        );
+        assert_eq!(t.published_value(561.), 7.);
+        assert_eq!(t.published_value(562.), 3.);
+        assert_eq!(t.published_value(1100.), 3.);
+        assert_eq!(t.recent_edges(1100.), [Some(561.), None]);
+        assert!(t.complete_cycles_between(0., 1e30) < 3.);
     }
 
     // QSPICE64 build Oct 27 2026 stops on the first three and returns NaN for
