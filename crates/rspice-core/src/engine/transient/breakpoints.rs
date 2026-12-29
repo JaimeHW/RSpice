@@ -1082,6 +1082,12 @@ impl Engine {
     where
         I: IntoIterator<Item = Value>,
     {
+        // A future repeat can collapse onto one represented clock after
+        // shifting by TD. Still schedule the prefix, and require a usable
+        // period only if the repeat is in range (including reverse files).
+        let repeat = repeat.filter(|&(start, period)| {
+            !(period > 0.0 && start > tstop || period < 0.0 && start < breakpoints.minimum_clock())
+        });
         if exact {
             return Self::add_exact_pwl_clock_stream(
                 breakpoints,

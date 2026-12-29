@@ -750,6 +750,43 @@ fn exact_pwl_events_do_not_budget_repetitions_before_activation() {
 }
 
 #[test]
+fn a_future_pwl_repeat_need_not_advance_at_the_delay_clock() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    let path = "rspice-future-repeat.csv";
+    register_table(path, std::sync::Arc::from(&b"0 0\n1 1\n"[..]));
+    let engine = Engine::default();
+    for (source, expected) in [
+        ("PWL(-1.5 0 0 0 1e-18 1) TD=2 R=0", &[0.5][..]),
+        (
+            "PWL(FILE='rspice-future-repeat.csv' TSCALE=1e-18 TD=2 R=0)",
+            &[],
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "delayed train\nV1 v 0 {source}\nT1 v 0 out 0 Z0=50 TD=.1\nR1 out 0 50\n.end"
+        ))
+        .unwrap();
+        let events =
+            |stop| engine.transient_source_event_times_with_abort(&deck, stop, 0.05, &[], &NoAbort);
+        assert_eq!(events(1.).unwrap(), expected);
+        let run = engine.run_tran(&deck, 1., 0.05).unwrap();
+        assert!(
+            run.try_voltage_waveform_named("v")
+                .unwrap()
+                .iter()
+                .all(|v| *v == 0.)
+        );
+        assert!(
+            events(3.)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot advance")
+        );
+    }
+    unregister_table(path);
+}
+
+#[test]
 fn authored_event_catalog_keeps_redundant_flat_pwl_knots() {
     let netlist = Netlist::parse(
         "authored flat events\nV1 in 0 PWL(0 0 1n 0 2n 0 3n 1 4n 0) R=0\nR1 in 0 1k\n.end\n",
