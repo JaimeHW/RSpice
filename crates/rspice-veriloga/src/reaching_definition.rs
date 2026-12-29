@@ -57,7 +57,7 @@
 //! fails closed if the statement sites it is handed are not ascending.
 
 use crate::error::{CodeGenError, CodeGenErrorKind, CompileResult};
-use crate::ir::arena::{self, ExprArena, Heavy, Node};
+use crate::ir::arena::{self, ExprArena, Node};
 use crate::ir::{
     ArrayDef, EquationSnapshotReads, IrAssignmentItem, NodeId, ReachingSnapshotCopy,
     ReachingSnapshotPlan, VarAssignment, VarDef,
@@ -417,14 +417,6 @@ fn rename_variable_reads(
     expr: NodeId,
     renames: &HashMap<SmolStr, Snapshot>,
 ) -> NodeId {
-    fn rename_optional(
-        arena: &mut ExprArena,
-        operand: Option<NodeId>,
-        renames: &HashMap<SmolStr, Snapshot>,
-    ) -> Option<NodeId> {
-        operand.map(|operand| rename_variable_reads(arena, operand, renames))
-    }
-
     arena::rewrite(arena, expr, &mut |arena, node| match node {
         Node::Var(name) => {
             let snapshot = renames.get(arena.name(name))?;
@@ -449,78 +441,9 @@ fn rename_variable_reads(
                 Node::VarIndexed { payload, index }
             })
         }
-        Node::LastCrossing { expr, direction } => {
-            let expr = rename_variable_reads(arena, expr, renames);
-            let direction = rename_optional(arena, direction, renames);
-            Some(Node::LastCrossing { expr, direction })
-        }
-        Node::Heavy(_, id) => {
-            let heavy = arena.heavy(id).clone();
-            let renamed = match heavy {
-                Heavy::WhiteNoise { site, power, name } => Heavy::WhiteNoise {
-                    site,
-                    power: rename_variable_reads(arena, power, renames),
-                    name,
-                },
-                Heavy::FlickerNoise {
-                    site,
-                    power,
-                    exponent,
-                    name,
-                } => Heavy::FlickerNoise {
-                    site,
-                    power: rename_variable_reads(arena, power, renames),
-                    exponent: rename_variable_reads(arena, exponent, renames),
-                    name,
-                },
-                Heavy::Cross {
-                    expr,
-                    direction,
-                    time_tol,
-                    expr_tol,
-                    enable,
-                } => Heavy::Cross {
-                    expr: rename_variable_reads(arena, expr, renames),
-                    direction: rename_optional(arena, direction, renames),
-                    time_tol: rename_optional(arena, time_tol, renames),
-                    expr_tol: rename_optional(arena, expr_tol, renames),
-                    enable: rename_optional(arena, enable, renames),
-                },
-                Heavy::Above {
-                    expr,
-                    time_tol,
-                    expr_tol,
-                    enable,
-                } => Heavy::Above {
-                    expr: rename_variable_reads(arena, expr, renames),
-                    time_tol: rename_optional(arena, time_tol, renames),
-                    expr_tol: rename_optional(arena, expr_tol, renames),
-                    enable: rename_optional(arena, enable, renames),
-                },
-                Heavy::Timer {
-                    start_time,
-                    period,
-                    time_tol,
-                    enable,
-                } => Heavy::Timer {
-                    start_time: rename_variable_reads(arena, start_time, renames),
-                    period: rename_optional(arena, period, renames),
-                    time_tol: rename_optional(arena, time_tol, renames),
-                    enable: rename_optional(arena, enable, renames),
-                },
-                // Every other heavy operator is descended into by `rewrite`
-                // itself, exactly as `map_expr` descended into it.
-                _ => return None,
-            };
-            // `push_heavy` writes the side-table entry *and* a node for it, and
-            // the replacement this closure returns is pushed again — one
-            // redundant node per renamed operator, which is `resolve_ddx`'s
-            // arrangement and for the same reason: the closure hands back a
-            // node, not an id.
-            let pushed = arena.push_heavy(renamed);
-            Some(*arena.node(pushed))
-        }
-        _ => None,
+        _ => arena::rebuild_operator_operands(arena, node, &mut |arena, child| {
+            rename_variable_reads(arena, child, renames)
+        }),
     })
 }
 

@@ -957,10 +957,15 @@ impl ExprArena {
 
     /// Append a heavy payload and the node that addresses it.
     pub fn push_heavy(&mut self, heavy: Heavy) -> NodeId {
+        let node = self.heavy_node(heavy);
+        self.push(node)
+    }
+
+    fn heavy_node(&mut self, heavy: Heavy) -> Node {
         let kind = heavy.kind();
         let id = HeavyId(u32::try_from(self.heavy.len()).expect("heavy count is below u32::MAX"));
         self.heavy.push(heavy);
-        self.push(Node::Heavy(kind, id))
+        Node::Heavy(kind, id)
     }
 
     /// Intern a name.
@@ -2020,6 +2025,91 @@ pub fn rebuild_children(
     }
 }
 
+/// Rewrite the separate operand programs listed by [`operator_operands`].
+/// Ordinary expression rewrites treat their owners as leaves. Passes that
+/// bind a read or an evaluation site also need to visit these programs.
+pub(crate) fn rebuild_operator_operands(
+    arena: &mut ExprArena,
+    node: Node,
+    descend: &mut impl FnMut(&mut ExprArena, NodeId) -> NodeId,
+) -> Option<Node> {
+    let id = match node {
+        Node::LastCrossing { expr, direction } => {
+            return Some(Node::LastCrossing {
+                expr: descend(arena, expr),
+                direction: rebuild_optional(arena, direction, descend),
+            });
+        }
+        Node::Heavy(
+            HeavyKind::WhiteNoise
+            | HeavyKind::FlickerNoise
+            | HeavyKind::Cross
+            | HeavyKind::Above
+            | HeavyKind::Timer,
+            id,
+        ) => id,
+        _ => return None,
+    };
+    let mut op = arena.heavy(id).clone();
+    let mut apply = |arg: &mut NodeId| *arg = descend(arena, *arg);
+    match &mut op {
+        Heavy::WhiteNoise { power, .. } => apply(power),
+        Heavy::FlickerNoise {
+            power, exponent, ..
+        } => {
+            apply(power);
+            apply(exponent);
+        }
+        Heavy::Cross {
+            expr,
+            direction,
+            time_tol,
+            expr_tol,
+            enable,
+        } => {
+            apply(expr);
+            direction
+                .iter_mut()
+                .chain(time_tol)
+                .chain(expr_tol)
+                .chain(enable)
+                .for_each(apply);
+        }
+        Heavy::Above {
+            expr,
+            time_tol,
+            expr_tol,
+            enable,
+        } => {
+            apply(expr);
+            time_tol
+                .iter_mut()
+                .chain(expr_tol)
+                .chain(enable)
+                .for_each(apply);
+        }
+        Heavy::Timer {
+            start_time,
+            period,
+            time_tol,
+            enable,
+        } => {
+            apply(start_time);
+            period
+                .iter_mut()
+                .chain(time_tol)
+                .chain(enable)
+                .for_each(apply);
+        }
+        _ => unreachable!("operator kind matches its payload"),
+    }
+    Some(if &op == arena.heavy(id) {
+        node
+    } else {
+        arena.heavy_node(op)
+    })
+}
+
 fn rebuild_unary(
     arena: &mut ExprArena,
     id: NodeId,
@@ -2042,7 +2132,7 @@ fn rebuild_optional(
     child.map(|child| descend(arena, child))
 }
 
-fn rebuild_heavy(
+pub(super) fn rebuild_heavy(
     arena: &mut ExprArena,
     heavy: &Heavy,
     descend: &mut impl FnMut(&mut ExprArena, NodeId) -> NodeId,

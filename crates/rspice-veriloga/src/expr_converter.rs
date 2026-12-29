@@ -2900,8 +2900,7 @@ mod tests {
         let primal = converter
             .convert(arena, &expression)
             .expect("a transition call must convert to its dynamic operator");
-        let mut next = 0;
-        let primal = crate::ir::autodiff::assign_transition_site_ordinals(arena, primal, &mut next);
+        let primal = crate::ir::autodiff::FilterSiteOrdinals::default().assign(arena, primal);
         let derivative = crate::ir::autodiff::differentiate(
             arena,
             primal,
@@ -3359,8 +3358,7 @@ mod tests {
         let converted = converter
             .convert(arena, &expression)
             .expect("independent zi_nd calls lower");
-        let mut next = 0;
-        let converted = crate::ir::autodiff::assign_zi_site_ordinals(arena, converted, &mut next);
+        let converted = crate::ir::autodiff::FilterSiteOrdinals::default().assign(arena, converted);
 
         let Node::Binary(_, left, right) = *arena.node(converted) else {
             panic!("binary expression must remain binary");

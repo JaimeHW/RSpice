@@ -970,32 +970,8 @@ impl DeviceIR {
         let span = crate::metrics::FineSpan::new("ir.statements");
         let mut items = Vec::with_capacity(module.statements.len());
         Self::convert_statements(&module.statements, &converter, &mut ir.exprs, &mut items)?;
-        let mut zi_site_ordinal = 0_u32;
-        let mut laplace_site_ordinal = 0_u32;
-        let mut slew_site_ordinal = 0_u32;
-        let mut transition_site_ordinal = 0_u32;
-        let mut absdelay_site_ordinal = 0_u32;
-        autodiff::assign_zi_site_ordinals_in_items(&mut ir.exprs, &mut items, &mut zi_site_ordinal);
-        autodiff::assign_laplace_site_ordinals_in_items(
-            &mut ir.exprs,
-            &mut items,
-            &mut laplace_site_ordinal,
-        );
-        autodiff::assign_slew_site_ordinals_in_items(
-            &mut ir.exprs,
-            &mut items,
-            &mut slew_site_ordinal,
-        );
-        autodiff::assign_transition_site_ordinals_in_items(
-            &mut ir.exprs,
-            &mut items,
-            &mut transition_site_ordinal,
-        );
-        autodiff::assign_absdelay_site_ordinals_in_items(
-            &mut ir.exprs,
-            &mut items,
-            &mut absdelay_site_ordinal,
-        );
+        let mut sites = autodiff::FilterSiteOrdinals::default();
+        sites.assign_items(&mut ir.exprs, &mut items);
         span.finish(&format!(
             "module={} statements={}",
             module.name,
@@ -1119,17 +1095,8 @@ impl DeviceIR {
             .flat_map(|contrib| contrib.statements())
         {
             let arena = &mut ir.exprs;
-            let mut expr = converter.convert_contribution(arena, &member.expression)?;
-            expr = autodiff::assign_zi_site_ordinals(arena, expr, &mut zi_site_ordinal);
-            expr = autodiff::assign_laplace_site_ordinals(arena, expr, &mut laplace_site_ordinal);
-            expr = autodiff::assign_slew_site_ordinals(arena, expr, &mut slew_site_ordinal);
-            expr = autodiff::assign_transition_site_ordinals(
-                arena,
-                expr,
-                &mut transition_site_ordinal,
-            );
-            expr = autodiff::assign_absdelay_site_ordinals(arena, expr, &mut absdelay_site_ordinal);
-            converted_contribs.push(expr);
+            let expr = converter.convert_contribution(arena, &member.expression)?;
+            converted_contribs.push(sites.assign(arena, expr));
         }
         span.finish(&format!(
             "module={} contributions={}",
@@ -4828,260 +4795,92 @@ pub mod autodiff {
         arena.contains_ddx(expr)
     }
 
-    /// Number the `zi_filter` sites of one tree in the order they are walked.
-    ///
-    /// # These five walks unfold, and that is the whole of their correctness
-    ///
-    /// A site's ordinal is its position in a **path** walk, not in the DAG:
-    /// where the producer names one arena node from two places, each path
-    /// through it is its own site and takes its own ordinal, exactly as the two
-    /// `Box` trees the boxed converter cloned did. That is why these recurse
-    /// through [`arena::rebuild_children`] instead of memoizing by [`NodeId`] —
-    /// a memo would hand a shared `transition` one ordinal where the emitted
-    /// program needs two, and would then renumber every site after it.
-    ///
-    /// The descent stops where the boxed `map_expr` stopped: a matched node's
-    /// children are **not** walked, so a `zi_filter` nested in another one's
-    /// operand takes no ordinal. [`assign_laplace_site_ordinals`] is the one
-    /// exception and says so.
-    pub(crate) fn assign_zi_site_ordinals(
-        arena: &mut ExprArena,
-        id: NodeId,
-        next: &mut u32,
-    ) -> NodeId {
-        let node = *arena.node(id);
-        if let Node::Heavy(HeavyKind::ZiFilter, heavy) = node {
-            let mut updated = arena.heavy(heavy).clone();
-            if let Heavy::ZiFilter { site, .. } = &mut updated {
-                site.ordinal = *next;
-                *next = next.checked_add(1).expect("Zi site ordinal overflow");
-            }
-            return arena.push_heavy(updated);
-        }
-        arena::rebuild_children(arena, id, node, &mut |arena, child| {
-            assign_zi_site_ordinals(arena, child, next)
-        })
+    /// Number every filter occurrence in source order. An unrolled loop
+    /// can give several sites the same span. Even two paths through a
+    /// shared node need distinct histories, so this walk cannot memoize
+    /// by node ID. Visit the operands of a filter after numbering it.
+    #[derive(Default)]
+    pub(crate) struct FilterSiteOrdinals {
+        zi: u32,
+        laplace: u32,
+        slew: u32,
+        transition: u32,
+        absdelay: u32,
     }
 
-    pub(crate) fn assign_zi_site_ordinals_in_items(
-        arena: &mut ExprArena,
-        items: &mut [IrAssignmentItem],
-        next: &mut u32,
-    ) {
-        for item in items {
-            match item {
-                IrAssignmentItem::Initialization { body, .. } => {
-                    assign_zi_site_ordinals_in_items(arena, body, next)
-                }
-                IrAssignmentItem::Task(task) => {
-                    for expression in task.expressions_mut() {
-                        *expression = assign_zi_site_ordinals(arena, *expression, next);
+    impl FilterSiteOrdinals {
+        pub(crate) fn assign(&mut self, arena: &mut ExprArena, id: NodeId) -> NodeId {
+            let node = *arena.node(id);
+            match node {
+                Node::Heavy(
+                    HeavyKind::ZiFilter
+                    | HeavyKind::LaplaceND
+                    | HeavyKind::LaplaceZP
+                    | HeavyKind::Slew
+                    | HeavyKind::Transition
+                    | HeavyKind::AbsDelay,
+                    heavy,
+                ) => return self.assign_filter(arena, heavy),
+                Node::LastCrossing { .. } | Node::Heavy(..) => {
+                    if let Some(updated) =
+                        arena::rebuild_operator_operands(arena, node, &mut |arena, child| {
+                            self.assign(arena, child)
+                        })
+                    {
+                        return if updated == node {
+                            id
+                        } else {
+                            arena.push(updated)
+                        };
                     }
                 }
-                IrAssignmentItem::Assign(assignment) => {
-                    assignment.expr = assign_zi_site_ordinals(arena, assignment.expr, next);
-                }
-                IrAssignmentItem::Loop { condition, body } => {
-                    *condition = assign_zi_site_ordinals(arena, *condition, next);
-                    assign_zi_site_ordinals_in_items(arena, body, next);
-                }
+                _ => {}
             }
+            arena::rebuild_children(arena, id, node, &mut |arena, child| {
+                self.assign(arena, child)
+            })
         }
-    }
 
-    /// Number the Laplace sites of one tree, descending into a numbered one.
-    ///
-    /// The one walk of the five that enters a matched node: the boxed closure
-    /// recursed into the filtered expression by hand, so a `laplace_*` nested
-    /// in another one's operand *does* take an ordinal, and takes it
-    /// immediately after its parent. The coefficient and root lists are numbers
-    /// and are not walked at all.
-    pub(crate) fn assign_laplace_site_ordinals(
-        arena: &mut ExprArena,
-        id: NodeId,
-        next: &mut u32,
-    ) -> NodeId {
-        let node = *arena.node(id);
-        if let Node::Heavy(HeavyKind::LaplaceND | HeavyKind::LaplaceZP, heavy) = node {
-            let mut updated = arena.heavy(heavy).clone();
-            match &mut updated {
-                Heavy::LaplaceND { site, expr, .. } | Heavy::LaplaceZP { site, expr, .. } => {
-                    site.ordinal = *next;
-                    *next = next.checked_add(1).expect("Laplace site ordinal overflow");
-                    *expr = assign_laplace_site_ordinals(arena, *expr, next);
+        fn assign_filter(&mut self, arena: &mut ExprArena, id: arena::HeavyId) -> NodeId {
+            let mut filter = arena.heavy(id).clone();
+            let (ordinal, next) = match &mut filter {
+                Heavy::ZiFilter { site, .. } => (&mut site.ordinal, &mut self.zi),
+                Heavy::LaplaceND { site, .. } | Heavy::LaplaceZP { site, .. } => {
+                    (&mut site.ordinal, &mut self.laplace)
                 }
-                _ => unreachable!("a Laplace kind carries a Laplace payload"),
-            }
-            return arena.push_heavy(updated);
+                Heavy::Slew { site, .. } => (&mut site.ordinal, &mut self.slew),
+                Heavy::Transition { site, .. } => (&mut site.ordinal, &mut self.transition),
+                Heavy::AbsDelay { site, .. } => (&mut site.ordinal, &mut self.absdelay),
+                _ => unreachable!("filter kind matches its payload"),
+            };
+            *ordinal = *next;
+            *next = next.checked_add(1).expect("filter site ordinal overflow");
+            let updated = arena::rebuild_heavy(arena, &filter, &mut |arena, child| {
+                self.assign(arena, child)
+            });
+            arena.push_heavy(updated)
         }
-        arena::rebuild_children(arena, id, node, &mut |arena, child| {
-            assign_laplace_site_ordinals(arena, child, next)
-        })
-    }
 
-    pub(crate) fn assign_laplace_site_ordinals_in_items(
-        arena: &mut ExprArena,
-        items: &mut [IrAssignmentItem],
-        next: &mut u32,
-    ) {
-        for item in items {
-            match item {
-                IrAssignmentItem::Initialization { body, .. } => {
-                    assign_laplace_site_ordinals_in_items(arena, body, next)
-                }
-                IrAssignmentItem::Task(task) => {
-                    for expression in task.expressions_mut() {
-                        *expression = assign_laplace_site_ordinals(arena, *expression, next);
+        pub(super) fn assign_items(
+            &mut self,
+            arena: &mut ExprArena,
+            items: &mut [IrAssignmentItem],
+        ) {
+            for item in items {
+                match item {
+                    IrAssignmentItem::Initialization { body, .. } => self.assign_items(arena, body),
+                    IrAssignmentItem::Task(task) => {
+                        for expression in task.expressions_mut() {
+                            *expression = self.assign(arena, *expression);
+                        }
                     }
-                }
-                IrAssignmentItem::Assign(assignment) => {
-                    assignment.expr = assign_laplace_site_ordinals(arena, assignment.expr, next);
-                }
-                IrAssignmentItem::Loop { condition, body } => {
-                    *condition = assign_laplace_site_ordinals(arena, *condition, next);
-                    assign_laplace_site_ordinals_in_items(arena, body, next);
-                }
-            }
-        }
-    }
-
-    /// Number the `slew` sites of one tree; see [`assign_zi_site_ordinals`].
-    pub(crate) fn assign_slew_site_ordinals(
-        arena: &mut ExprArena,
-        id: NodeId,
-        next: &mut u32,
-    ) -> NodeId {
-        let node = *arena.node(id);
-        if let Node::Heavy(HeavyKind::Slew, heavy) = node {
-            let mut updated = arena.heavy(heavy).clone();
-            if let Heavy::Slew { site, .. } = &mut updated {
-                site.ordinal = *next;
-                *next = next.checked_add(1).expect("slew site ordinal overflow");
-            }
-            return arena.push_heavy(updated);
-        }
-        arena::rebuild_children(arena, id, node, &mut |arena, child| {
-            assign_slew_site_ordinals(arena, child, next)
-        })
-    }
-
-    pub(crate) fn assign_slew_site_ordinals_in_items(
-        arena: &mut ExprArena,
-        items: &mut [IrAssignmentItem],
-        next: &mut u32,
-    ) {
-        for item in items {
-            match item {
-                IrAssignmentItem::Initialization { body, .. } => {
-                    assign_slew_site_ordinals_in_items(arena, body, next)
-                }
-                IrAssignmentItem::Task(task) => {
-                    for expression in task.expressions_mut() {
-                        *expression = assign_slew_site_ordinals(arena, *expression, next);
+                    IrAssignmentItem::Assign(assignment) => {
+                        assignment.expr = self.assign(arena, assignment.expr);
                     }
-                }
-                IrAssignmentItem::Assign(assignment) => {
-                    assignment.expr = assign_slew_site_ordinals(arena, assignment.expr, next);
-                }
-                IrAssignmentItem::Loop { condition, body } => {
-                    *condition = assign_slew_site_ordinals(arena, *condition, next);
-                    assign_slew_site_ordinals_in_items(arena, body, next);
-                }
-            }
-        }
-    }
-
-    /// Number the `transition` sites of one tree; see
-    /// [`assign_zi_site_ordinals`].
-    pub(crate) fn assign_transition_site_ordinals(
-        arena: &mut ExprArena,
-        id: NodeId,
-        next: &mut u32,
-    ) -> NodeId {
-        let node = *arena.node(id);
-        if let Node::Heavy(HeavyKind::Transition, heavy) = node {
-            let mut updated = arena.heavy(heavy).clone();
-            if let Heavy::Transition { site, .. } = &mut updated {
-                site.ordinal = *next;
-                *next = next
-                    .checked_add(1)
-                    .expect("transition site ordinal overflow");
-            }
-            return arena.push_heavy(updated);
-        }
-        arena::rebuild_children(arena, id, node, &mut |arena, child| {
-            assign_transition_site_ordinals(arena, child, next)
-        })
-    }
-
-    pub(crate) fn assign_transition_site_ordinals_in_items(
-        arena: &mut ExprArena,
-        items: &mut [IrAssignmentItem],
-        next: &mut u32,
-    ) {
-        for item in items {
-            match item {
-                IrAssignmentItem::Initialization { body, .. } => {
-                    assign_transition_site_ordinals_in_items(arena, body, next)
-                }
-                IrAssignmentItem::Task(task) => {
-                    for expression in task.expressions_mut() {
-                        *expression = assign_transition_site_ordinals(arena, *expression, next);
+                    IrAssignmentItem::Loop { condition, body } => {
+                        *condition = self.assign(arena, *condition);
+                        self.assign_items(arena, body);
                     }
-                }
-                IrAssignmentItem::Assign(assignment) => {
-                    assignment.expr = assign_transition_site_ordinals(arena, assignment.expr, next);
-                }
-                IrAssignmentItem::Loop { condition, body } => {
-                    *condition = assign_transition_site_ordinals(arena, *condition, next);
-                    assign_transition_site_ordinals_in_items(arena, body, next);
-                }
-            }
-        }
-    }
-
-    /// Number the `absdelay` sites of one tree; see
-    /// [`assign_zi_site_ordinals`].
-    pub(crate) fn assign_absdelay_site_ordinals(
-        arena: &mut ExprArena,
-        id: NodeId,
-        next: &mut u32,
-    ) -> NodeId {
-        let node = *arena.node(id);
-        if let Node::Heavy(HeavyKind::AbsDelay, heavy) = node {
-            let mut updated = arena.heavy(heavy).clone();
-            if let Heavy::AbsDelay { site, .. } = &mut updated {
-                site.ordinal = *next;
-                *next = next.checked_add(1).expect("absdelay site ordinal overflow");
-            }
-            return arena.push_heavy(updated);
-        }
-        arena::rebuild_children(arena, id, node, &mut |arena, child| {
-            assign_absdelay_site_ordinals(arena, child, next)
-        })
-    }
-
-    pub(crate) fn assign_absdelay_site_ordinals_in_items(
-        arena: &mut ExprArena,
-        items: &mut [IrAssignmentItem],
-        next: &mut u32,
-    ) {
-        for item in items {
-            match item {
-                IrAssignmentItem::Initialization { body, .. } => {
-                    assign_absdelay_site_ordinals_in_items(arena, body, next)
-                }
-                IrAssignmentItem::Task(task) => {
-                    for expression in task.expressions_mut() {
-                        *expression = assign_absdelay_site_ordinals(arena, *expression, next);
-                    }
-                }
-                IrAssignmentItem::Assign(assignment) => {
-                    assignment.expr = assign_absdelay_site_ordinals(arena, assignment.expr, next);
-                }
-                IrAssignmentItem::Loop { condition, body } => {
-                    *condition = assign_absdelay_site_ordinals(arena, *condition, next);
-                    assign_absdelay_site_ordinals_in_items(arena, body, next);
                 }
             }
         }

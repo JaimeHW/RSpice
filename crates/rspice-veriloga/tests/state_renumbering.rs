@@ -163,6 +163,50 @@ fn distinct(slots: &[usize]) -> Vec<usize> {
 }
 
 #[test]
+fn unrolled_nested_filters_have_independent_histories() {
+    use CanonicalStateFamily::*;
+    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    for (family, call, count) in [
+        (
+            TransitionFilter,
+            "transition(transition(V(p)+i,0,1),0,1)",
+            6,
+        ),
+        (
+            DelayBuffer,
+            "absdelay(absdelay(V(p)+i,0.25,0.5),0.25,0.5)",
+            6,
+        ),
+        (SlewFilter, "slew(slew(V(p)+i,1,-1),1,-1)", 6),
+        (
+            ZiFilter,
+            "zi_nd(zi_nd(V(p)+i,'{1},'{1},1,0.1,0),'{1},'{1},1,0.1,0)",
+            6,
+        ),
+        (
+            LaplaceFilter,
+            "laplace_nd(laplace_nd(V(p)+i,'{1},'{1,1}),'{1},'{1,1})",
+            6,
+        ),
+        (
+            TransitionFilter,
+            "last_crossing(transition(V(p)+i,0,1),1)",
+            3,
+        ),
+    ] {
+        let source = format!(
+            "module nested(p); inout p; electrical p; genvar i;
+             analog for(i=0; i<3; i=i+1) I(p)<+{call}; endmodule"
+        );
+        let report = compiler
+            .compile_runtime(&source, None)
+            .unwrap_or_else(|e| panic!("{call}: {e}"));
+        let sites = CanonicalStateLayout::from_hir(&report.canonical_ir.hir);
+        assert_eq!(sites.family_len(family), count, "{call}");
+    }
+}
+
+#[test]
 fn one_canonical_site_owns_one_integration_slot() {
     let (model, artifact) = compile_runtime_pair(TWICE_EMITTED_DDT, "one-site");
     let emitted = integration_slots(&model);
