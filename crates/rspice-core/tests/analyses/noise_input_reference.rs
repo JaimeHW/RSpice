@@ -99,6 +99,7 @@ fn controlled_observations_keep_the_metered_path_gain_and_polarity() {
     let drop = current * 2e-9;
     for (sensor, control, sign, gain) in [
         ("out nz", "E1 y 0 out ref 1", 1., drop),
+        ("nz out", "E1 y 0 out ref -1k", -1., -1e3 * drop),
         ("out nz", "G2 0 y out ref 100u", 1., drop),
         ("out nz", "H1 y 0 Vsen 10k", 1., current * 1e4),
         ("nz out", "F1 y 0 Vsen 1", -1., current * 1e4),

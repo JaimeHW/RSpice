@@ -7853,6 +7853,7 @@ fn driven_branch_component(
     };
     let mut used = vec![false; rhs.len()];
     let mut pending = vec![start];
+    let mut controls = Vec::new();
     used[start] = true;
     while let Some(node) = pending.pop() {
         if observer == Some(node) {
@@ -7900,6 +7901,24 @@ fn driven_branch_component(
                     continue;
                 }
             }
+            // A branch selector drives only one leg. A voltage control
+            // may span the whole network instead. For a sparse device
+            // column, verify its pair after discovering both endpoints.
+            if j != node {
+                let mut opposite = false;
+                let mut count = 0;
+                for (_, y) in entries(operation, j)
+                    .filter(|&(i, _)| i != j && i != node)
+                    .take(4)
+                {
+                    count += 1;
+                    opposite |= y == -x;
+                }
+                if opposite && count < 4 {
+                    controls.push(j);
+                    continue;
+                }
+            }
             if unit && diagonal(j) == Complex64::default() {
                 return None;
             }
@@ -7912,6 +7931,12 @@ fn driven_branch_component(
     }
     if scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale {
         return None;
+    }
+    for j in controls {
+        let mut pins = entries(operation, j).filter(|&(i, _)| used[i]);
+        if used[j] || pins.next()?.1 != -pins.next()?.1 || pins.next().is_some() {
+            return None;
+        }
     }
     used[end].then_some((
         CommonVoltage {
