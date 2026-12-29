@@ -217,14 +217,16 @@ impl PwlWaveform {
         repeat_from: Option<Value>,
         source_delay: Value,
         time: Value,
-    ) -> (impl Fn(Value) -> Value + Copy, Option<(Value, Value)>) {
+    ) -> (impl Fn(Value) -> Value + Copy, Option<(Value, Value)>, bool) {
         let last = self.times[self.times.len() - 1];
         let repeat = crate::numerics::pwl_repeat_geometry(self.times[0], last, repeat_from)
             .map(|(start, period)| (start, period * self.time_scale));
         let absolute = move |raw: Value| self.project_time(raw, source_delay);
         let anchor = repeat.and_then(|(start, period)| {
             let end = absolute(last);
-            if !period.is_finite() || period <= 0.0 || end > -period || time < -period {
+            let direction = period.signum();
+            let period = period.abs();
+            if !period.is_finite() || period == 0.0 || direction * end > -period {
                 return None;
             }
             // Keep a represented whole-period offset on its seam while
@@ -244,14 +246,16 @@ impl PwlWaveform {
             };
             let phase =
                 -reduce(self.time_offset) - reduce(start * self.time_scale) - reduce(source_delay);
-            let prior = -phase.rem_euclid(period);
-            Some(if time < prior { prior - period } else { prior })
+            // Orient the seam search along playback. Reversing the raw
+            // time scale must mirror both the offset and the chosen cycle.
+            let prior = -(direction * phase).rem_euclid(period);
+            (direction * time > prior - period).then_some(direction * prior)
         });
         let physical = move |raw: Value| match anchor {
             Some(end) => crate::numerics::scaled_table_time(raw - last, self.time_scale, end),
             None => absolute(raw),
         };
-        (physical, repeat)
+        (physical, repeat, anchor.is_some())
     }
 
     /// Physical clocks for the same repeated playback used for source values.
@@ -262,7 +266,15 @@ impl PwlWaveform {
         source_delay: Value,
         retain_flat_knots: bool,
     ) -> (impl Iterator<Item = Value> + '_, Option<(Value, Value)>) {
-        let (physical, repeat) = self.playback_clock(repeat_from, source_delay, 0.0);
+        // Reversed playback can start in the future. Keep its
+        // actual clocks when listing events, even when a lookup around zero
+        // uses the far end of the repeated train.
+        let at = if self.time_scale < 0.0 {
+            self.project_time(self.times[0], source_delay)
+        } else {
+            0.0
+        };
+        let (physical, repeat, _) = self.playback_clock(repeat_from, source_delay, at);
         let times = crate::numerics::pwl_event_points(
             self.times.iter().copied().zip(self.values.iter().copied()),
             retain_flat_knots,
@@ -302,7 +314,7 @@ impl PwlWaveform {
         }
         let forward = self.time_scale > 0.0;
         let raw_right = right == forward;
-        let (physical, repeat) = self.playback_clock(repeat_from, source_delay, time);
+        let (physical, repeat, _) = self.playback_clock(repeat_from, source_delay, time);
         let end_clock = physical(self.times[self.times.len() - 1]);
         let mut cycle = 0.0;
         if let Some((_, period)) = repeat.filter(|(_, p)| p.is_finite() && *p != 0.0) {
@@ -405,11 +417,16 @@ impl PwlWaveform {
             return self.time_component::<DERIVATIVE>(time, source_delay, right);
         }
         let last = self.times[self.times.len() - 1];
-        let (physical, repeat) = self.playback_clock(repeat_from, source_delay, time);
+        let (physical, repeat, folded) = self.playback_clock(repeat_from, source_delay, time);
         let end_clock = physical(last);
         if let Some((start, period)) = repeat
             && let Some((phase, cycle)) =
-                crate::numerics::pwl_repeat_phase_and_cycle(time, end_clock, period)
+                crate::numerics::pwl_repeat_phase_and_cycle(time, end_clock, period).or_else(|| {
+                    // The cycle preceding a folded seam is still part of
+                    // the replay. Subtract from the seam itself rather than
+                    // rounding a new clock one period back and adding it again.
+                    folded.then(|| ((time - end_clock) * period.signum(), 0.0))
+                })
         {
             // Evaluate directly in raw table time. Adding the offset back
             // before interpolating would round away the recovered phase.
@@ -1307,6 +1324,44 @@ mod tests {
                 shifted.published_at_repeating::<false>(peak, Some(0.), delay),
                 1.
             );
+        }
+    }
+
+    #[test]
+    fn reversed_pwl_playback_mirrors_advanced_clocks_and_limits() {
+        let table = PwlWaveform::new(vec![(0.0, 2.0), (0.5, 3.0), (1.0, 10.0)]).unwrap();
+        for (scale, offset, delay) in [(1.0, -1000.0, 0.03), (1e-12, -3600.0, 0.0)] {
+            let forward = table.clone().with_scaling(scale, 1.0, offset, 0.0);
+            let reverse = table.clone().with_scaling(-scale, 1.0, -offset, 0.0);
+            let repeat = Some(0.0);
+            let (a, _) = forward.event_clocks(repeat, delay, true);
+            let (mut b, _) = reverse.event_clocks(repeat, -delay, true);
+            assert_eq!(b.next(), Some(-offset - delay));
+            let prior = a.last().unwrap();
+            let seam = prior + 10.0 * scale;
+            for t in [
+                prior.next_down(),
+                prior,
+                prior.next_up(),
+                seam.next_down(),
+                seam,
+                seam.next_up(),
+            ] {
+                assert_eq!(
+                    forward.published_at_repeating::<false>(t, repeat, delay),
+                    reverse.published_at_repeating::<false>(-t, repeat, -delay)
+                );
+                for right in [false, true] {
+                    assert_eq!(
+                        forward.limit_at_repeating(t, repeat, right, delay),
+                        reverse.limit_at_repeating(-t, repeat, !right, -delay)
+                    );
+                    assert_eq!(
+                        forward.derivative_limit_at_repeating(t, repeat, right, delay),
+                        -reverse.derivative_limit_at_repeating(-t, repeat, !right, -delay)
+                    );
+                }
+            }
         }
     }
 
