@@ -4189,25 +4189,23 @@ impl<'a> Flattener<'a> {
                 })
                 .map(str::to_string),
         );
-        let prepared = prepare_behavioral_expression_preserving_parameters_with_abort(
-            expression,
-            scope,
-            &preserved_parameters,
-            abort,
-        );
-        prepared
-            // The value waits, but what it draws is drawn once.
-            .and_then(|prepared| {
-                let drawn = super::expr::draw_random_calls(&prepared, scope, abort)?;
-                Ok(drawn.unwrap_or(prepared))
-            })
-            .map_err(|error| {
+        let refused = |error| {
             map_preparation_error(error, |error| {
                 ParseError::InvalidValue(format!(
                     "model expression for element '{element_path}' could not be prepared: {error}"
                 ))
             })
-        })
+        };
+        let prepared = prepare_behavioral_expression_preserving_parameters_with_abort(
+            expression,
+            scope,
+            &preserved_parameters,
+            abort,
+        )
+        .map_err(refused)?;
+        // The value waits, but what it draws is drawn once.
+        let drawn = super::expr::draw_random_calls(&prepared, scope, abort).map_err(refused)?;
+        Ok(drawn.unwrap_or(prepared))
     }
 
     /// Ready parameter leaves retain complex values and function bindings.
@@ -5605,13 +5603,14 @@ impl<'a> Flattener<'a> {
         scoped_model.real_vector_expr_params.clear();
         super::parser::resolve_tolerance_values(&mut scoped_model.tolerances, scope)?;
 
+        // The card is one instance's own, and so is what it draws.
+        let owner = statistical_draws::is_recording().then(|| {
+            statistical_draws::DrawOwner::Instance(scoped_card_path(element_path, model_name))
+        });
         for (name, expr) in &model_def.expr_params {
-            // The card is one instance's own, and so is what it draws.
-            let drawn = statistical_draws::label(
-                statistical_draws::DrawOwner::Instance(scoped_card_path(element_path, model_name)),
-                name,
-                statistical_draws::DrawKind::Mismatch,
-            );
+            let drawn = owner.as_ref().and_then(|owner| {
+                statistical_draws::label(owner.clone(), name, statistical_draws::DrawKind::Mismatch)
+            });
             if scope.expression_references_spectre_statistics(expr)
                 || scope
                     .model_expression_references_temperature_with_abort(expr, abort)

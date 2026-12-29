@@ -50,6 +50,7 @@ use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::expr::Derivative;
 use crate::numerics::integration::{XYCE_DEFAULT_NLMAX, XYCE_DEFAULT_NLMIN};
+use rspice_core_base::statistical_draws;
 use std::collections::{HashMap, HashSet};
 
 mod analysis_card_scan;
@@ -5606,6 +5607,8 @@ fn resolve_static_model_expression_params_with_abort(
         // resolves nothing new. Bounded by the number of deferred parameters:
         // each round either resolves at least one or stops.
         let mut deferred = std::mem::take(&mut model.expr_params);
+        let owner = statistical_draws::is_recording()
+            .then(|| statistical_draws::DrawOwner::Model(model.name.clone()));
         loop {
             let mut unresolved = Vec::with_capacity(deferred.len());
             let mut progressed = false;
@@ -5626,20 +5629,24 @@ fn resolve_static_model_expression_params_with_abort(
                             ParseError::InvalidValue(error).into()
                         }
                     })?;
-                let label = rspice_core_base::statistical_draws::label(
-                    rspice_core_base::statistical_draws::DrawOwner::Model(model.name.clone()),
-                    &name,
-                    rspice_core_base::statistical_draws::DrawKind::Process,
-                );
+                let label = owner.as_ref().and_then(|owner| {
+                    statistical_draws::label(
+                        owner.clone(),
+                        &name,
+                        statistical_draws::DrawKind::Process,
+                    )
+                });
+                let reads_statistics = state
+                    .spectre_statistics
+                    .references_parameter(&expression, &context);
                 if crate::netlist::expr::behavioral_expression_references_runtime_quantity(
                     &expression,
                 ) || temperature_dependent
-                    || state
-                        .spectre_statistics
-                        .references_parameter(&expression, &context)
+                    || reads_statistics
                 {
-                    // The value waits, but what it draws is drawn once.
-                    let drawn = if temperature_dependent {
+                    // The value waits, but what it draws is drawn once. The
+                    // build draws a value that follows the statistics block.
+                    let drawn = if temperature_dependent && !reads_statistics {
                         super::expr::draw_waiting_model_expression(&expression, &context, abort)
                             .map_err(|error| match error {
                                 super::expr::BehavioralPreparationError::Aborted => {
