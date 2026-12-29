@@ -565,6 +565,12 @@ pub(crate) fn read(
     let size = num_ports * num_ports;
     let mut frequencies = Vec::with_capacity(frequency_count);
     let mut matrices = vec![Complex64::new(0.0, 0.0); size * frequency_count];
+    let unit = match (options.kind, options.data_format, mixed_order.is_none()) {
+        (ParameterKind::S, DataFormat::Ma, true) => Some(1.0),
+        (ParameterKind::S, DataFormat::Db, true) => Some(0.0),
+        _ => None,
+    };
+    let mut unit_waves = Vec::new();
     let positions = matrix_positions(num_ports, matrix_format, two_port_order);
     let mut offset = 0;
     for frequency_index in 0..frequency_count {
@@ -589,10 +595,11 @@ pub(crate) fn read(
 
         let matrix = &mut matrices[frequency_index * size..(frequency_index + 1) * size];
         for &(row, column) in &positions {
+            let first = parse_numeric_token(numeric_tokens[offset], || {
+                format!("Touchstone frequency point {frequency_index}: invalid coefficient")
+            })?;
             let (real, imag) = pair_to_complex(
-                parse_numeric_token(numeric_tokens[offset], || {
-                    format!("Touchstone frequency point {frequency_index}: invalid coefficient")
-                })?,
+                first,
                 parse_numeric_token(numeric_tokens[offset + 1], || {
                     format!("Touchstone frequency point {frequency_index}: invalid coefficient")
                 })?,
@@ -602,6 +609,19 @@ pub(crate) fn read(
             .map_err(|error| format!("Touchstone frequency point {frequency_index}: {error}"))?;
             offset += 2;
             matrix[row * num_ports + column] = Complex64::new(real, imag);
+            if unit == Some(first) {
+                if unit_waves.is_empty() {
+                    unit_waves.resize((size * frequency_count).div_ceil(64), 0_u64);
+                }
+                let mut mark = |i, j| {
+                    let index: usize = frequency_index * size + i * num_ports + j;
+                    unit_waves[index / 64] |= 1 << (index % 64);
+                };
+                mark(row, column);
+                if matrix_format != MatrixFormat::Full {
+                    mark(column, row);
+                }
+            }
         }
         if matrix_format != MatrixFormat::Full {
             for row in 0..num_ports {
@@ -642,6 +662,7 @@ pub(crate) fn read(
         reference_ohms: reference_by_port,
         option_reference_ohms: option_reference,
         matrices,
+        unit_waves,
         mixed_mode_order: mixed_order,
         noise: noise_records,
     })

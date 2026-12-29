@@ -29,6 +29,27 @@ fn a_version_one_two_port_keeps_its_column_order() {
 }
 
 #[test]
+fn polar_unit_waves_follow_the_matrix_layout() {
+    let data = b"[Version] 2.0\n# Hz S MA R 50\n[Number of Ports] 2\n\
+        [Number of Frequencies] 2\n[Two-Port Data Order] 21_12\n[Matrix Format] Lower\n\
+        [Network Data]\n1 0 0 1 35 0 0\n2 0.9999999999999999 0 0 0 1 80\n[End]\n";
+    let network = read("port.s2p", data).unwrap();
+    assert_eq!(network.unit_s_entries().collect::<Vec<_>>(), [1, 2, 7]);
+    let db = read("port.s1p", b"# Hz S DB R 50\n1 0 45\n2 -0.1 0\n").unwrap();
+    assert_eq!(db.unit_s_entries().collect::<Vec<_>>(), [0]);
+    let ri = read("port.s1p", b"# Hz S RI R 50\n1 1 0\n").unwrap();
+    assert_eq!(ri.unit_s_entries().next(), None);
+    let mixed = read(
+        "port.s2p",
+        b"[Version] 2.0\n# Hz S MA R 50\n[Number of Ports] 2\n\
+        [Number of Frequencies] 1\n[Two-Port Data Order] 21_12\n[Mixed-Mode Order] D1,2 C1,2\n\
+        [Network Data]\n1 1 45 0 0 0 0 1 70\n[End]\n",
+    )
+    .unwrap();
+    assert_eq!(mixed.unit_s_entries().next(), None);
+}
+
+#[test]
 fn the_same_series_resistor_reads_alike_in_every_kind_and_version() {
     let (s11, s21) = (SERIES_S[0], SERIES_S[1]);
     let s = format!("# Hz S RI R 50\n1 {s11} 0 {s21} 0 {s21} 0 {s11} 0\n");

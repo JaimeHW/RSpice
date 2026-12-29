@@ -193,6 +193,8 @@ pub struct Network {
     /// One `ports` x `ports` row-major matrix per frequency, in absolute
     /// units (ohms, siemens), single-ended.
     matrices: Vec<Complex64>,
+    /// One bit per entry, only allocated for direct polar S with unit waves.
+    unit_waves: Vec<u64>,
     /// The mixed-mode arrangement the file was written in, if any. The
     /// matrices have already been converted to single-ended ports.
     pub mixed_mode_order: Option<Vec<ModeDescriptor>>,
@@ -204,6 +206,26 @@ impl Network {
     /// Every matrix, frequency after frequency, each row-major.
     pub fn matrices(&self) -> &[Complex64] {
         &self.matrices
+    }
+
+    /// Flat indices in [Self::matrices] written as exactly 1 MA or 0 dB
+    /// before conversion to Cartesian components. Only single-ended S
+    /// samples preserve this information across import.
+    pub fn unit_s_entries(&self) -> impl Iterator<Item = usize> + '_ {
+        self.unit_waves
+            .iter()
+            .enumerate()
+            .flat_map(|(word, &bits)| {
+                let mut remaining = bits;
+                std::iter::from_fn(move || {
+                    if remaining == 0 {
+                        return None;
+                    }
+                    let bit = remaining.trailing_zeros() as usize;
+                    remaining &= remaining - 1;
+                    Some(64 * word + bit)
+                })
+            })
     }
 
     /// The matrix at frequency index `index`, row-major.
