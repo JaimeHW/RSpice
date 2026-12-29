@@ -203,6 +203,7 @@ pub fn document_bar(
                 .max_rect(above_rule)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
+        ui.spacing_mut().interact_size.y = RESULT_BARS.instrument_control;
         ui.spacing_mut().item_spacing.x = DOCUMENT_ACTION_GAP;
         ui.add_space(DOCUMENT_ACTIONS_INSET);
         let document = match source {
