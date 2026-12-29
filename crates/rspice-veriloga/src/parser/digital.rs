@@ -2058,7 +2058,8 @@ impl Parser<'_> {
         let init = if typed {
             self.parameter_scopes
                 .enter(&format!("$for@{}", start.start).into());
-            self.parse_for_declarations(&mut declarations)?
+            self.parse_for_declarations(&mut declarations)?;
+            Box::default()
         } else {
             self.for_assignments(TokenKind::Semicolon, sv)?
         };
@@ -2123,13 +2124,12 @@ impl Parser<'_> {
             || self.digital_keyword_is("time")
     }
 
-    // A loop declaration has automatic lifetime. Its assignment belongs at
-    // the loop's entry on every execution, never in the static initializer.
+    // Keep each initializer on its declaration: it can see earlier loop
+    // names, but a later declarator must not shadow an outer variable yet.
     fn parse_for_declarations(
         &mut self,
         declarations: &mut Vec<DigitalVariableDecl>,
-    ) -> Result<Box<[DigitalAssign]>, ParseError> {
-        let mut init = Vec::new();
+    ) -> Result<(), ParseError> {
         let mut names = std::collections::HashSet::new();
         loop {
             if self.for_declaration_follows() {
@@ -2166,30 +2166,22 @@ impl Parser<'_> {
                     span,
                 ));
             }
-            let declaration = declarations.last_mut().expect("typed for initializer");
-            declaration.items.push(DigitalDeclItem {
-                name: name.clone(),
-                dimensions: Vec::new(),
-                init: None,
-                span,
-            });
             self.parameter_scopes.hide_loop_variable(&name, span)?;
             self.expect(TokenKind::Assign_)?;
             let value = self.parse_expression()?;
-            let assignment = span.extend(self.previous_span());
-            declaration.span = declaration.span.extend(assignment);
-            init.push(DigitalAssign {
-                read_modify_write: false,
-                target: DigitalLValue::Identifier { name, span },
-                timing: None,
-                value,
-                span: assignment,
+            let declaration = declarations.last_mut().expect("typed for initializer");
+            declaration.span = declaration.span.extend(self.previous_span());
+            declaration.items.push(DigitalDeclItem {
+                name,
+                dimensions: Vec::new(),
+                init: Some(value),
+                span,
             });
             if !self.match_token(TokenKind::Comma) {
                 break;
             }
         }
-        Ok(init.into_boxed_slice())
+        Ok(())
     }
 
     fn parse_digital_while(&mut self) -> Result<DigitalStatement, ParseError> {

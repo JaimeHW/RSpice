@@ -4124,6 +4124,13 @@ impl ProcessLowerer<'_> {
         }
     }
 
+    // IEEE 1800-2017 6.21 and 12.7.3. The parser wraps loop declarations
+    // in an implicit block whose variables have automatic lifetime.
+    fn loop_scope(block: &crate::ast::DigitalBlock) -> bool {
+        matches!(block.statements.as_slice(), [DigitalStatement::For(statement)]
+            if matches!(statement.kind, crate::ast::DigitalForKind::Declared | crate::ast::DigitalForKind::Foreach { .. }))
+    }
+
     fn initialize_static_locals(&mut self, entry: BlockId, statement: &DigitalStatement) {
         match statement {
             DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
@@ -4131,16 +4138,7 @@ impl ProcessLowerer<'_> {
                 self.block_path.extend(block.name.clone());
                 let first = self.locals.len();
                 self.declare_block_locals(entry, block);
-                // IEEE 1800-2017 6.21 and 12.7.3. The parser wraps loop
-                // declarations in an implicit block of their own. Each
-                // activation owns its indices even inside a static task.
-                if let [DigitalStatement::For(statement)] = block.statements.as_slice()
-                    && matches!(
-                        statement.kind,
-                        crate::ast::DigitalForKind::Declared
-                            | crate::ast::DigitalForKind::Foreach { .. }
-                    )
-                {
+                if Self::loop_scope(block) {
                     for local in &mut self.locals[first..] {
                         local.loop_index = true;
                     }
@@ -4368,6 +4366,11 @@ impl ProcessLowerer<'_> {
         lifetime: Option<crate::ast::ConstLifetime>,
     ) -> impl Iterator<Item = (u32, &SmolStr, &Expression)> {
         use crate::ast::ConstLifetime::{Automatic, Static};
+        let default = if Self::loop_scope(inner) {
+            Automatic
+        } else {
+            Static
+        };
         let numeric = if lifetime == Some(Automatic) {
             &[][..]
         } else {
@@ -4382,7 +4385,7 @@ impl ProcessLowerer<'_> {
                     .digital_variables
                     .iter()
                     .filter(move |d| {
-                        lifetime.is_none_or(|kind| d.const_lifetime.unwrap_or(Static) == kind)
+                        lifetime.is_none_or(|kind| d.const_lifetime.unwrap_or(default) == kind)
                     })
                     .flat_map(|d| &d.items)
                     .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?))),
@@ -4468,6 +4471,16 @@ impl ProcessLowerer<'_> {
             if stored || static_const {
                 self.initialize_static_scalar(block, local, name, init, &static_values);
                 continue;
+            }
+            // A self-reference at a new loop entry sees the type default,
+            // never the value of the index on the preceding exit.
+            if declaration.loop_index && !matches!(init, Expression::Number(_)) {
+                let mut reads = BTreeSet::new();
+                collect_reads(init, &mut reads, false);
+                if reads.contains(name.as_str()) {
+                    let initial = self.default_local_value(declaration.routine_shape());
+                    self.write_local(block, local, initial);
+                }
             }
             let value = if self.local_is_real(local) {
                 self.real_expression(block, init)

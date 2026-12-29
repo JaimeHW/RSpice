@@ -1290,6 +1290,55 @@ fn overlapping_static_tasks_keep_declared_loop_indices_in_their_own_frames() {
 }
 
 #[test]
+fn typed_for_initializers_bind_in_declaration_order_on_each_entry() {
+    let mut h = fixture(
+        "localparam int j=4;
+         function automatic int folded();
+             int v=0;
+             repeat(2) for(int i=j, j=i+1; i<10; i++) begin
+                 v=100*v+10*i+j; break;
+             end
+             return v;
+         endfunction
+         localparam int VALUE=folded();
+         int folded_value, nested, repeated;
+         initial begin
+             folded_value=VALUE;
+             for(int j=3; j<5; j++) begin
+                 for(int i=j, int j=i+1; i<10; i++) begin
+                     nested=100*nested+10*i+j; break;
+                 end
+             end
+             repeat(2) for(int i=i+1; i<2; i++) repeated++;
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("folded_value"), format!("{:032b}", 4545));
+    assert_eq!(h.get("nested"), format!("{:032b}", 3445));
+    assert_eq!(h.get("repeated"), format!("{:032b}", 2));
+}
+
+#[test]
+fn wildcard_typed_loop_keeps_outer_initializer_reads_only() {
+    let mut h = fixture(
+        "byte seed; int value;
+         always @* begin
+             for(int i=seed, int seed=i+1; i<10; i++) begin
+                 value=10*i+seed; break;
+             end
+         end",
+    );
+    let wait = expect_suspended(h.run());
+    assert_eq!(
+        event(&wait),
+        [DigitalSensitivityTerm::whole(h.signal("seed"), None)]
+    );
+    h.set("seed", "00000011");
+    expect_suspended(h.resume(0, wait.resume_state()));
+    assert_eq!(h.get("value"), format!("{:032b}", 34));
+}
+
+#[test]
 fn typed_for_variables_keep_declared_sign_width_and_constant_function_scope() {
     let mut h = fixture(
         "function automatic int score(input int n);

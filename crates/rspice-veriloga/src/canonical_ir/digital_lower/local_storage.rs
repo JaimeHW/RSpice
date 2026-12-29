@@ -458,7 +458,14 @@ impl ProcessLowerer<'_> {
             for statement in &block.statements {
                 self.scoped_reads(statement, locals, module);
             }
-            self.scopes.pop();
+            let scope = self.scopes.pop().expect("guarded block");
+            if Self::loop_scope(block) {
+                // Only the implicitly declared loop variables leave scope.
+                // An earlier initializer may read an outer name they hide.
+                for id in scope {
+                    locals.remove(&id);
+                }
+            }
             return;
         }
         let mut names = BTreeSet::new();
