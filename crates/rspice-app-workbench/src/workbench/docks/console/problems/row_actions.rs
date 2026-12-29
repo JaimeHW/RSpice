@@ -369,6 +369,7 @@ fn related_route(
             | DiagnosticRoute::PartsNeedingModel { .. }
             | DiagnosticRoute::AddModelFile
             | DiagnosticRoute::MarkNoConnect { .. }
+            | DiagnosticRoute::ConnectToSupply { .. }
             | DiagnosticRoute::UpdateSymbolPins { .. }
             | DiagnosticRoute::Stimulus { .. },
         )

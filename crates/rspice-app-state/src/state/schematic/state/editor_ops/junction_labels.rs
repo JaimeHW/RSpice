@@ -39,6 +39,18 @@ impl SchematicState {
         changed
     }
 
+    /// Make every label that carries `name` beside a supply of that name the
+    /// supply's own symbol, as one undo step. Returns how many: none on a
+    /// read-only view.
+    pub fn connect_labels_to_supply(&mut self, name: &str, sheets: &SheetMembership) -> usize {
+        let mut connected = 0;
+        self.with_undo("connect label to supply", |schematic| {
+            connected = (schematic.design).connect_labels_to_supply(name, |id| sheets.sheet(id));
+            schematic.session.is_dirty |= connected > 0;
+        });
+        connected
+    }
+
     /// Leave the parts `ids` names out of simulation, or put them back, as
     /// one undo step. Returns how many changed: none on a read-only view.
     pub fn set_excluded_from_simulation(&mut self, ids: &[u64], excluded: bool) -> usize {

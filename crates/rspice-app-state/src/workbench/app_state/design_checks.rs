@@ -17,6 +17,8 @@ use crate::state::{
 };
 use rspice_design::drc::{CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViolationType};
 use rspice_design::projection::DesignProjection;
+use rspice_design::schematic::design_note::DesignNoteKind;
+use rspice_design::schematic::spice_directive::global_card_names;
 
 use super::diagnostic_store::DigestStamp;
 pub use super::diagnostic_store::{
@@ -1073,11 +1075,13 @@ fn design_rule_records(
             // A kind of part that needs a model is one finding however many
             // parts it counts: its verbs reach them, and the canvas marks
             // every one without a line for each under the finding. A pin left
-            // open offers to mark it so in its row's menu.
+            // open offers to mark it so in its row's menu, and a label named
+            // like a supply to be connected to it.
             match (
                 violation.parts_needing_model(),
                 route,
-                no_connect_verb(subject, violation),
+                no_connect_verb(subject, violation)
+                    .or_else(|| supply_verb(model, subject, violation)),
             ) {
                 (Some((requirement, parts)), Some(first), _) => record
                     .with_verbs(missing_model_verbs(
@@ -1089,14 +1093,14 @@ fn design_rule_records(
                     ))
                     .with_marked_places(related_places),
                 (Some(_), route, _) => record.with_route(route).with_marked_places(related_places),
-                (None, Some(route), Some(mark)) => record
+                (None, Some(route), Some(fix)) => record
                     .with_verbs(vec![
                         FindingVerb {
                             label: "Follow".to_owned(),
                             description: "Follow this finding to where it is".to_owned(),
                             route,
                         },
-                        mark,
+                        fix,
                     ])
                     .with_related_places(related_places),
                 (None, route, _) => record.with_route(route).with_related_places(related_places),
@@ -1217,6 +1221,39 @@ fn no_connect_verb(
             cell_view: cell_view.clone(),
             component_id: *component_id,
             pin: pin_name.clone(),
+        },
+    })
+}
+
+/// Connect to the supply, for a finding about labels that only share the name
+/// of one. A `.global` card that lists the name joins its labels on every
+/// drawing of the design, and these would leave the others, so none is
+/// offered there.
+fn supply_verb(
+    model: &Model,
+    subject: &CellViewRef,
+    violation: &rspice_design::drc::DrcViolation,
+) -> Option<FindingVerb> {
+    if violation.violation_type != DrcViolationType::SupplyNamedLabel {
+        return None;
+    }
+    let (cell_view, DrcLocation::NetLabel { name }) = drawn_place(subject, &violation.location)
+    else {
+        return None;
+    };
+    let mut cards = (model.workspace.content.schematic_buffers.values())
+        .flat_map(|drawing| &drawing.document().design_notes)
+        .filter(|note| note.kind == DesignNoteKind::SpiceDirective)
+        .flat_map(|note| global_card_names(&note.text));
+    if cards.any(|shared| shared.eq_ignore_ascii_case(name)) {
+        return None;
+    }
+    Some(FindingVerb {
+        label: "Connect to the supply".to_owned(),
+        description: format!("Make the {name} label a supply symbol"),
+        route: DiagnosticRoute::ConnectToSupply {
+            cell_view: cell_view.clone(),
+            name: name.clone(),
         },
     })
 }

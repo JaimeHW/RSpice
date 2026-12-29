@@ -247,6 +247,12 @@ pub enum DiagnosticRoute {
         component_id: u64,
         pin: String,
     },
+    /// The labels named `name` in one view, each made the symbol of the
+    /// supply of that name. They are found again when the route is followed.
+    ConnectToSupply {
+        cell_view: CellViewRef,
+        name: String,
+    },
     /// A symbol opened with its pins brought in step with its cell's
     /// interface, as Update pins does.
     UpdateSymbolPins { symbol: CellViewRef },

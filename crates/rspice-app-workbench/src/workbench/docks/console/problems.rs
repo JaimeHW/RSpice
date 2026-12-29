@@ -947,6 +947,7 @@ const fn lands_on_canvas(route: &DiagnosticRoute) -> bool {
             ..
         } | DiagnosticRoute::PartsNeedingModel { .. }
             | DiagnosticRoute::MarkNoConnect { .. }
+            | DiagnosticRoute::ConnectToSupply { .. }
             | DiagnosticRoute::UpdateSymbolPins { .. }
     )
 }

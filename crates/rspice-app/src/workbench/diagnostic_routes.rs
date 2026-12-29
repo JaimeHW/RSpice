@@ -32,6 +32,8 @@ use rspice_app_state::workbench::app_state::diagnostic_store::{DiagnosticRoute, 
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::requests::SoaCheckRef;
 use rspice_app_workbench::workbench::localization::MessageId;
+use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::schematic::supply_labels::labels_named_like_supply;
 
 /// Apply the route a consumer asked for, if one is outstanding.
 ///
@@ -126,6 +128,9 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             component_id,
             pin,
         } => mark_pin_no_connect(app, &cell_view, component_id, &pin),
+        DiagnosticRoute::ConnectToSupply { cell_view, name } => {
+            connect_to_supply(app, &cell_view, &name);
+        }
         DiagnosticRoute::UpdateSymbolPins { symbol } => update_symbol_pins(app, &symbol),
         DiagnosticRoute::Stimulus { stimulus, field } => open_stimulus_field(app, stimulus, field),
     }
@@ -224,6 +229,42 @@ fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_i
         let refusal = format!("{} is read-only.", cell_view.display_path());
         app.state.prompt_warning(refusal);
         return;
+    };
+    app.state.prompt(notice);
+}
+
+/// Open `cell_view` and make its labels named `name` symbols of the supply of
+/// that name, with one of them on the sheet in view. They are found again
+/// here, in the drawing as it now is.
+fn connect_to_supply(app: &mut RSpiceApp, cell_view: &CellViewRef, name: &str) {
+    if !app.state.navigation().show_sheet(cell_view, None) {
+        return;
+    }
+    let model = &app.state.model;
+    let labels = labels_named_like_supply(model.schematic.document(), name);
+    let sheets = model.open_sheet_membership();
+    let hidden = labels.iter().all(|label| sheets.out_of_view(*label));
+    let sheet = (model.multi_sheet_catalog())
+        .zip(labels.first().filter(|_| hidden))
+        .and_then(|(catalog, label)| catalog.sheet_for_object(*label));
+    if sheet.is_some() && !app.state.navigation().show_sheet(cell_view, sheet) {
+        return;
+    }
+    let refusal = supply_label_refusal(&app.state, cell_view, name);
+    if let Some(refusal) = refusal {
+        app.state.prompt_warning(refusal);
+        return;
+    }
+    let model = &mut app.state.model;
+    let sheets = model.open_sheet_membership();
+    let notice = match model.schematic.connect_labels_to_supply(name, &sheets) {
+        0 => {
+            let refusal = format!("{} is read-only.", cell_view.display_path());
+            app.state.prompt_warning(refusal);
+            return;
+        }
+        1 => format!("Connected the {name} label to the {name} supply."),
+        connected => format!("Connected {connected} {name} labels to the {name} supply."),
     };
     app.state.prompt(notice);
 }
@@ -724,6 +765,9 @@ pub(crate) fn route_refusal(state: &AppState, route: &DiagnosticRoute) -> Option
             component_id,
             ..
         } => mark_no_connect_refusal(state, cell_view, *component_id),
+        DiagnosticRoute::ConnectToSupply { cell_view, name } => {
+            supply_label_refusal(state, cell_view, name)
+        }
         DiagnosticRoute::Stimulus { stimulus, .. } => state
             .model
             .workspace
@@ -889,24 +933,38 @@ fn mark_no_connect_refusal(
     cell_view: &CellViewRef,
     component_id: u64,
 ) -> Option<String> {
+    let gone = "That part is no longer in the drawing.";
+    drawing_edit_refusal(state, cell_view, gone, |drawing| {
+        (drawing.components.iter()).any(|component| component.id == component_id)
+    })
+}
+
+/// Why the labels named `name` in `cell_view` cannot be connected to the
+/// supply of that name: one of the two is no longer in the drawing, or the
+/// drawing cannot be changed here.
+fn supply_label_refusal(state: &AppState, cell_view: &CellViewRef, name: &str) -> Option<String> {
+    let gone = format!("The {name} label or the {name} supply is no longer in the drawing.");
+    drawing_edit_refusal(state, cell_view, &gone, |drawing| {
+        !labels_named_like_supply(drawing, name).is_empty()
+    })
+}
+
+/// Why what a finding names in `cell_view` cannot be edited: `gone` where it
+/// is not `drawn` any more, or that the drawing is read-only.
+fn drawing_edit_refusal(
+    state: &AppState,
+    cell_view: &CellViewRef,
+    gone: &str,
+    drawn: impl Fn(&SchematicDocument) -> bool,
+) -> Option<String> {
     let model = &state.model;
-    let drawn = model
-        .workspace
-        .schematic_of_root(
-            cell_view,
-            &model.workspace.content.active_view,
-            &model.schematic,
-        )
-        .is_some_and(|drawing| {
-            drawing
-                .design
-                .document()
-                .components
-                .iter()
-                .any(|component| component.id == component_id)
-        });
-    if !drawn {
-        return Some("That part is no longer in the drawing.".to_owned());
+    let drawing = model.workspace.schematic_of_root(
+        cell_view,
+        &model.workspace.content.active_view,
+        &model.schematic,
+    );
+    if !drawing.is_some_and(|drawing| drawn(drawing.design.document())) {
+        return Some(gone.to_owned());
     }
     model.live_session_refusal(cell_view).or_else(|| {
         model

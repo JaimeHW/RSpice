@@ -721,6 +721,76 @@ fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
     assert!(!marked(&app), "Undo takes the mark away");
 }
 
+/// A label named like a supply of its drawing offers in its row's menu to be
+/// connected to it. The label becomes the supply's symbol, the finding goes,
+/// and Undo makes it a label again. Where a `.global` card joins the name's
+/// labels on every drawing, one drawing's are not taken from the others.
+#[test]
+fn a_label_named_like_a_supply_is_connected_from_its_row_menu() {
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+    use rspice_design::schematic::design_note::{DesignNote, DesignNoteKind};
+    use rspice_design::schematic::net_label::{NetLabelKind, SupplyGlyph};
+
+    let mut app = design_app();
+    let schematic = &mut app.state.model.schematic;
+    let supply = NetLabelKind::supply(SupplyGlyph::Bar);
+    let mut label = 0;
+    for (x, kind) in [(40, supply), (200, NetLabelKind::Local)] {
+        let part = schematic.add_component(ComponentType::Resistor, Point::new(x, 40));
+        let mut parts = schematic.document().components.iter();
+        let part = parts.find(|other| other.id == part).expect("placed");
+        let at = part.terminal_positions()[0].1;
+        label = schematic.add_net_label_with_kind(at, "VDD".to_owned(), kind);
+    }
+    schematic.clear_undo_history();
+
+    let offers = |app: &mut crate::workbench::RSpiceApp| {
+        app.state.sync_active_schematic_to_workspace();
+        app.state
+            .run_active_design_checks()
+            .expect("the checks run");
+        let content = &app.state.model.workspace.content;
+        let subject = content.active_schematic_reference();
+        let checked = DiagnosticInputs::DesignCheck { subject };
+        let batch = app.state.model.diagnostics.batch(&checked);
+        (batch.expect("the checks published").records.iter())
+            .filter(|record| record.canonical.code.as_ref() == "DRC-SUPPLY-LABEL")
+            .map(|record| record.verbs.iter().map(|verb| verb.label.clone()).collect())
+            .collect::<Vec<Vec<String>>>()
+    };
+    assert_eq!(offers(&mut app), [["Follow", "Connect to the supply"]]);
+
+    let harness = Harness::new();
+    let frame =
+        |app: &mut crate::workbench::RSpiceApp, input| app_frame(&harness.ctx, app, tall(input));
+    let _ = frame(&mut app, egui::RawInput::default());
+    let drawn = frame(&mut app, egui::RawInput::default());
+    let row = right_click_on(&drawn, "Not connected to the VDD supply");
+    let _ = frame(&mut app, row);
+    let _ = frame(&mut app, egui::RawInput::default());
+    let menu = frame(&mut app, egui::RawInput::default());
+    let _ = frame(&mut app, click_exact(&menu, "Connect to the supply"));
+    let kind = |app: &crate::workbench::RSpiceApp| {
+        let mut labels = app.state.model.schematic.document().net_labels.iter();
+        labels.find(|other| other.id == label).expect("drawn").kind
+    };
+    assert!(kind(&app).supply_glyph().is_some());
+    assert_eq!(offers(&mut app), Vec::<Vec<String>>::new());
+
+    app.execute_command_key(ids::UNDO);
+    assert_eq!(kind(&app), NetLabelKind::Local);
+
+    let shared = DesignNote::new(
+        900,
+        Point::new(400, 400),
+        DesignNoteKind::SpiceDirective,
+        ".global VDD",
+    );
+    let drawing = app.state.model.schematic.document_mut_for_test();
+    drawing.design_notes.push(shared.expect("a directive"));
+    assert_eq!(offers(&mut app), [Vec::<String>::new()]);
+}
+
 /// A finding that offers to mark a pin no-connect, on a part since deleted,
 /// cannot be followed: its route is refused with the reason before it is
 /// pressed, so the row and its verb are drawn greyed saying why.
