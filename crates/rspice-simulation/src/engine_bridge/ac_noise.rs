@@ -129,14 +129,15 @@ impl EngineBridge {
                 }
             }
         }
-        let (_, ac_results) = self
+        let table = self
             .engine_for_netlist(netlist)
-            .run_ac_data_with_abort(netlist, table_name, abort)
+            .run_ac_table_with_abort(netlist, table_name, abort)
             .map_err(|error| self.translate_error(error))?;
-        // An accepted model $finish can terminate the authored row sequence.
-        let mut frequencies = rows.iter().map(|row| row.frequency).collect::<Vec<_>>();
-        frequencies.truncate(ac_results.len());
-        Self::finish_ac_run(netlist, frequencies, ac_results, abort)
+        let measurements = rspice_core::analysis::evaluate_ac_table_measurements_with_abort(
+            netlist, &table, abort,
+        )?;
+        let frequencies = table.points.iter().map(|point| point.frequency).collect();
+        Self::ac_result(frequencies, &table.points, measurements, abort)
     }
 
     pub(super) fn finish_ac_run(
@@ -146,7 +147,21 @@ impl EngineBridge {
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
-        validate_ac_results(&frequencies, &ac_results)?;
+        let measurements = rspice_core::analysis::evaluate_ac_measurements_with_abort(
+            netlist,
+            &ac_results,
+            abort,
+        )?;
+        Self::ac_result(frequencies, &ac_results, measurements, abort)
+    }
+
+    fn ac_result(
+        frequencies: Vec<f64>,
+        ac_results: &[rspice_core::analysis::AcResult],
+        measurements: Vec<rspice_core::MeasureResult>,
+        abort: &dyn AbortSignal,
+    ) -> Result<SimulationResult, SimulationError> {
+        validate_ac_results(&frequencies, ac_results)?;
 
         let first_result = &ac_results[0];
         let mut waveforms = HashMap::new();
@@ -156,7 +171,7 @@ impl EngineBridge {
             let mut real_values = Vec::with_capacity(frequencies.len());
             let mut imag_values = Vec::with_capacity(frequencies.len());
 
-            for result in &ac_results {
+            for result in ac_results {
                 ensure_not_aborted(abort)?;
                 let value = result.voltages[node_idx];
                 real_values.push(value.re);
@@ -180,7 +195,7 @@ impl EngineBridge {
             let mut real_values = Vec::with_capacity(frequencies.len());
             let mut imag_values = Vec::with_capacity(frequencies.len());
 
-            for result in &ac_results {
+            for result in ac_results {
                 ensure_not_aborted(abort)?;
                 let value = result.currents[branch_idx];
                 real_values.push(value.re);
@@ -194,8 +209,6 @@ impl EngineBridge {
             waveforms.insert(name, waveform);
         }
 
-        ensure_not_aborted(abort)?;
-        let measurements = rspice_core::analysis::evaluate_ac_measurements(netlist, &ac_results);
         ensure_not_aborted(abort)?;
         Ok(SimulationResult::Ac {
             convergence: None,
@@ -256,9 +269,9 @@ impl EngineBridge {
             }
             _ => netlist,
         };
-        let noise_results = if let Some(table_name) = config.data_table_name.as_deref() {
-            engine
-                .run_noise_data_named_with_input_source_and_abort(
+        if let Some(table_name) = config.data_table_name.as_deref() {
+            let table = engine
+                .run_noise_table_named_with_input_source_and_abort(
                     netlist,
                     output_node,
                     output_reference,
@@ -267,9 +280,13 @@ impl EngineBridge {
                     config.default_temperature(),
                     abort,
                 )
-                .map(|(_, results)| results)
-                .map_err(|e| self.translate_error(e))?
-        } else {
+                .map_err(|e| self.translate_error(e))?;
+            let measurements = rspice_core::analysis::evaluate_noise_table_measurements_with_abort(
+                netlist, &table, abort,
+            )?;
+            return Self::noise_result(config, table.points, measurements, abort);
+        }
+        let noise_results = {
             let frequencies = config.generate_frequencies();
             ensure_not_aborted(abort)?;
             if frequencies.is_empty() {
@@ -302,6 +319,20 @@ impl EngineBridge {
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
 
+        let measurements = rspice_core::analysis::evaluate_noise_measurements_with_abort(
+            netlist,
+            &noise_results,
+            abort,
+        )?;
+        Self::noise_result(config, noise_results, measurements, abort)
+    }
+
+    fn noise_result(
+        config: &NoiseAnalysisConfig,
+        noise_results: Vec<NoiseResult>,
+        measurements: Vec<rspice_core::MeasureResult>,
+        abort: &dyn AbortSignal,
+    ) -> Result<SimulationResult, SimulationError> {
         // The named API above validates the selected independent source and
         // computes a real transfer normalization before returning. Only that
         // successful path is allowed to publish an input-referred spectrum.
@@ -311,8 +342,6 @@ impl EngineBridge {
             .collect::<Vec<_>>();
         let (output_noise, input_noise, contributors) =
             collect_noise_series(&noise_results, true, abort)?;
-        let measurements =
-            rspice_core::analysis::evaluate_noise_measurements(netlist, &noise_results);
 
         // Ranked band-integrated contributor summary — the table the noise
         // viewer's right panel shows. Consumes the per-frequency results
@@ -773,6 +802,51 @@ R3 n 0 3k
                 .values()
                 .all(|wave| wave.is_complex && wave.y_imag.is_some())
         );
+    }
+
+    #[test]
+    fn frequency_table_measurements_use_the_parameters_of_the_solved_row() {
+        let netlist = rspice_core::Netlist::parse(
+            "row parameters\n.param p=1 q={2*p}\nV1 out 0 AC 1\nR1 out 0 {p*1k}\n\
+             .data sweep FREQ p\n10 3\n20 5\n10 7\n.enddata\n\
+             .meas AC ac_q FIND {q} AT=20\n.meas NOISE noise_q FIND {q} AT=20\n.end\n",
+        )
+        .unwrap();
+        let bridge = EngineBridge::new();
+        let axis = vec![10., 20., 10.];
+        let options = rspice_simulation_contract::config::AcDataTableOptions {
+            from_netlist: true,
+            parameter_columns: Vec::new(),
+        };
+        let SimulationResult::Ac {
+            frequencies,
+            measurements,
+            ..
+        } = bridge
+            .run_ac_data(&netlist, "sweep", axis.clone(), &options, &NoAbort)
+            .unwrap()
+        else {
+            panic!("AC result expected")
+        };
+        assert_eq!(frequencies, axis);
+        assert_eq!(measurements[0].value, Some(10.));
+        let noise = NoiseAnalysisConfig {
+            input_source: "V1".into(),
+            output_node: "out".into(),
+            data_table_name: Some("sweep".into()),
+            explicit_frequencies: Some(axis.clone()),
+            ..NoiseAnalysisConfig::default()
+        };
+        let SimulationResult::Noise {
+            frequencies,
+            measurements,
+            ..
+        } = bridge.run_noise(&netlist, &noise, &NoAbort).unwrap()
+        else {
+            panic!("noise result expected")
+        };
+        assert_eq!(frequencies, axis);
+        assert_eq!(measurements[0].value, Some(10.));
     }
 
     #[test]
