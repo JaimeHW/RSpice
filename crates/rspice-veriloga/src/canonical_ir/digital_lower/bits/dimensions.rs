@@ -91,8 +91,8 @@ fn dimension_source<'a>(mut expr: &'a Expression, shifted: &mut bool) -> &'a Exp
 }
 
 // A signed two-state element has a compiler-generated sign view around
-// its state conversion. Source casts keep their own result types.
-fn two_state_element(value: &Expression) -> bool {
+// its state conversion. A packed member may also carry a bound field type.
+fn two_state_element(lowerer: &ProcessLowerer<'_>, value: &Expression) -> bool {
     use crate::ast::IntegralCastTarget;
     let source = match value {
         Expression::Digital(DigitalExpr::IntegralCast(cast))
@@ -102,8 +102,24 @@ fn two_state_element(value: &Expression) -> bool {
         }
         _ => value,
     };
-    matches!(source, Expression::Digital(DigitalExpr::IntegralCast(cast))
-        if matches!(cast.target, IntegralCastTarget::TwoStateElement))
+    match source {
+        Expression::Identifier(id) => lowerer
+            .constants
+            .layouts
+            .get(&id.name)
+            .is_some_and(|layout| layout.two_state),
+        Expression::Digital(DigitalExpr::IntegralCast(cast)) => match &cast.target {
+            IntegralCastTarget::TwoStateElement => true,
+            IntegralCastTarget::Width(ty) => {
+                named_cast_layout(lowerer, ty).is_some_and(|(layout, _)| layout.two_state)
+            }
+            _ => false,
+        },
+        Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => {
+            select.member.as_ref().is_some_and(|member| member.coerce)
+        }
+        _ => false,
+    }
 }
 
 // Reuse the same range buffer for every arm. Only matching a conditional
@@ -142,8 +158,14 @@ fn fill(
         return Some(
             compare
                 && ty.name == crate::ast::PACKED_SUBARRAY
-                && (local.is_some_and(|(name, _)| lowerer.two_state_name(name))
-                    || ty.args.first().is_some_and(two_state_element)),
+                && local.map_or_else(
+                    || {
+                        ty.args
+                            .first()
+                            .is_some_and(|read| two_state_element(lowerer, read))
+                    },
+                    |(name, _)| lowerer.two_state_name(name),
+                ),
         );
     }
     let shape = target.element;

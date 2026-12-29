@@ -330,6 +330,41 @@ fn invalid_package_layouts_are_checked_even_if_not_imported() {
 }
 
 #[test]
+fn choices_retain_matching_field_types_and_check_unevaluated_indices() {
+    let source = r#"module m;
+        typedef struct packed {
+            bit signed [7:4] value;
+            logic [6:6] one;
+            bit [1:0][7:4] rows;
+        } packet_t;
+        typedef struct {bit signed [7:4] value; logic [6:6] one;} record_t;
+        packet_t p, packets[0:1]; record_t r;
+        bit signed [7:4] x; logic signed [7:4] y;
+        logic [6:6] single; bit [1:0][7:4] rows;
+        int i;
+        localparam int LEFT=$left(i?p.value:x);
+        logic [12:0] checks;
+        initial begin
+            i=1;
+            checks={LEFT===7,$right(i?r.value:x)===4,$left(i?x:packets[i++].value)===7,
+                $left(i?p.value:y)===3,$left(i?r.value:y)===3,
+                $left(i?~r.value:(i?p.value:x))===7,$left(i?unsigned'(p.value):x)===3,
+                $dimensions(i?p.one:r.one)===1,$right(i?r.one:single)===6,
+                $dimensions(i?p.rows:rows)===2,$left(i?packets[i++].rows:rows,2)===7,
+                $left(i?p.value:r.value)===7,i===1};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["1111111111111"]);
+    let bad = source.replace("packets[i++].value", "packets[missing].value");
+    assert!(
+        VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .is_err()
+    );
+}
+
+#[test]
 fn named_fields_keep_declared_bounds_and_scalar_rank_in_queries() {
     let source = r#"module m;
         typedef struct packed {

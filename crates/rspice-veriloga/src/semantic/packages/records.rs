@@ -310,20 +310,38 @@ impl RecordAccess {
         let Some(arg) = call.args.first_mut() else {
             return;
         };
-        let arg = if dimensions {
-            arg.dimension_source_mut()
+        if dimensions {
+            arg.visit_dimension_sources_mut(|source, inherited| {
+                self.query_source(source, true, inherited)
+            });
         } else {
-            arg
-        };
+            self.query_source(arg, false, false);
+        }
+    }
+
+    fn query_source(&self, arg: &mut Expression, dimensions: bool, inherited: bool) {
         let Expression::Identifier(id) = arg else {
             return;
         };
         if let Some(member) = self.members.get(&id.name) {
             if dimensions && let Some((left, right)) = member.field.range {
+                let span = id.span;
+                let bounds = [number(left, span), number(right, span)];
+                // A conditional also compares signing and state domains.
+                // Keep its typed field read alongside the original range.
+                let (name, args) = if inherited {
+                    let [msb, lsb] = bounds;
+                    (
+                        PACKED_SUBARRAY,
+                        vec![Expression::Identifier(id.clone()), msb, lsb],
+                    )
+                } else {
+                    (BITS_TYPE, Vec::from(bounds))
+                };
                 *arg = Expression::SystemFunction(SystemFunction {
-                    name: BITS_TYPE.into(),
-                    args: vec![number(left, id.span), number(right, id.span)],
-                    span: id.span,
+                    name: name.into(),
+                    args,
+                    span,
                 });
             }
             return;

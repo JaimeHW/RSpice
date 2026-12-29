@@ -181,12 +181,16 @@ impl<'a> Access<'a> {
         let Some(arg) = function.args.first_mut() else {
             return;
         };
-        let inherited = dimensions && arg.dimension_operand().is_some();
-        let source = if inherited {
-            arg.dimension_source_mut()
+        if dimensions {
+            arg.visit_dimension_sources_mut(|source, inherited| {
+                self.query_source(source, true, inherited)
+            });
         } else {
-            arg
-        };
+            self.query_source(arg, false, false);
+        }
+    }
+
+    fn query_source(&self, source: &mut Expression, dimensions: bool, inherited: bool) {
         if let Expression::Identifier(id) = source
             && let Some(member) = self.fields.get(&id.name)
             && (member.layout.packed.is_none() || !dimensions)

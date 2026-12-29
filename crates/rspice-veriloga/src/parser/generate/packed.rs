@@ -693,18 +693,9 @@ impl Unroller<'_> {
         if bits && self.constants.parameter_array_types.is_none() {
             return;
         }
-        let mut pending = Vec::new();
-        let mut current = Some((operand, false));
-        while let Some((expr, conditional)) = current.take().or_else(|| pending.pop()) {
-            let inherited = conditional || expr.dimension_operand().is_some();
-            match expr.dimension_source_mut() {
-                Expression::Conditional(branch) => {
-                    current = Some((branch.then_expr.as_mut(), true));
-                    pending.push((branch.else_expr.as_mut(), true));
-                }
-                source => self.flatten_query_source(source, inherited, bits),
-            }
-        }
+        operand.visit_dimension_sources_mut(|source, inherited| {
+            self.flatten_query_source(source, inherited, bits)
+        });
     }
 
     fn flatten_query_source(&self, operand: &mut Expression, inherited: bool, bits: bool) {

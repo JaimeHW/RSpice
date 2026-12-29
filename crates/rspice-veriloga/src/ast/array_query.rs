@@ -90,19 +90,30 @@ impl Expression {
         }
     }
 
-    // Preserve only the selected source's type during flattening. Keep
-    // the enclosing operators and other operands for normal type checks.
-    pub(crate) fn dimension_source_mut(&mut self) -> &mut Self {
-        let mut source = self;
-        while source.dimension_operand().is_some() {
-            source = match source {
-                Self::Unary(op) => &mut op.operand,
-                Self::Binary(op) => &mut op.left,
-                Self::Digital(DigitalExpr::ArithmeticShiftRight(op)) => &mut op.left,
-                _ => break,
-            };
+    /// Visit just the leaves supplying packed dimensions, leaving predicates
+    /// and other operands intact for type checking. The flag distinguishes
+    /// an expression arm from a direct reference.
+    pub(crate) fn visit_dimension_sources_mut(&mut self, mut visit: impl FnMut(&mut Self, bool)) {
+        let mut pending = Vec::new();
+        let mut current = Some((self, false));
+        while let Some((mut source, mut inherited)) = current.take().or_else(|| pending.pop()) {
+            while source.dimension_operand().is_some() {
+                inherited = true;
+                source = match source {
+                    Self::Unary(op) => &mut op.operand,
+                    Self::Binary(op) => &mut op.left,
+                    Self::Digital(DigitalExpr::ArithmeticShiftRight(op)) => &mut op.left,
+                    _ => break,
+                };
+            }
+            match source {
+                Self::Conditional(branch) => {
+                    current = Some((branch.then_expr.as_mut(), true));
+                    pending.push((branch.else_expr.as_mut(), true));
+                }
+                leaf => visit(leaf, inherited),
+            }
         }
-        source
     }
 }
 
