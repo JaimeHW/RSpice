@@ -1,7 +1,7 @@
 //! Immutable evaluation of the specifications sealed into a prepared run.
 
 use std::borrow::Borrow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rspice_vocabulary::product::{AnalysisInstanceId, SpecificationId};
 
@@ -15,6 +15,7 @@ use crate::specification::{
     MissingMeasurementPolicy, MonteCarloSpecificationGate, NominalFailurePolicy, SpecPointScope,
     SpecificationPolicy, SpecificationRole,
 };
+use crate::verification::points::RunPoints;
 use crate::waveform::RetainedWaveform;
 
 /// Terminal outcome for one frozen specification.
@@ -43,16 +44,18 @@ pub struct SpecificationVerdict {
     status: SpecificationVerdictStatus,
     worst_value: Option<f64>,
     signed_margin: Option<f64>,
+    /// The points and Monte Carlo trials that answered it, each once however
+    /// many analyses gave its value.
     evidence_count: u64,
-    /// Number of accepted in-bound samples across the governed evidence set.
+    /// How many of those are in bound.
     /// Statistical gating classifies the retained analyses by type at the
     /// acceptance boundary; legacy rows preserve zero because their
     /// historical verdict schema never claimed a passing population.
     #[serde(default)]
     passing_evidence_count: u64,
-    /// Solves the requirement was to be read from that the run never made, or
-    /// that ran and gave it nothing. A requirement with one is not met,
-    /// whatever the others hold.
+    /// The points and trials it was to be read at that the run never solved
+    /// whole, or that ran and gave it nothing. A requirement with one is not
+    /// met, whatever the others hold.
     #[serde(default, skip_serializing_if = "is_zero")]
     missing_count: u64,
     source_instance_id: Option<AnalysisInstanceId>,
@@ -132,8 +135,8 @@ impl SpecificationVerdict {
         self.passing_evidence_count
     }
 
-    /// Solves that were to answer the requirement and did not: never made,
-    /// or ran and gave it nothing.
+    /// Points and trials that were to answer the requirement and did not:
+    /// never solved whole, or ran and gave it nothing.
     #[must_use]
     pub const fn missing_count(&self) -> u64 {
         self.missing_count
@@ -316,25 +319,30 @@ impl PreparedSpecification {
         if analysis.analysis_type != AnalysisType::MonteCarlo {
             return Vec::new();
         }
-        self.judge_trials_of(std::iter::once(analysis))
+        let points = RunPoints::collect([analysis], |_| true, &[]);
+        self.judge_trials_of(&[analysis], &points)
     }
 
     /// Every Monte Carlo trial among `analyses` that answers this
     /// requirement, in retained order, judged as [`Self::judge_trials`]
     /// judges a family's: a family's members and Corners & sweeps' trials,
     /// each an analysis at a point of its own, alike. An analysis that is no
-    /// trial, such as the nominal point's, is none of them.
+    /// trial, such as the nominal point's, is none of them. A trial whose
+    /// value several analyses give is one trial. `points` are those of
+    /// `analyses`.
     #[must_use]
-    pub fn judge_trials_of<'a, W: AsRef<RetainedWaveform> + 'a>(
+    pub(crate) fn judge_trials_of<W: AsRef<RetainedWaveform>>(
         &self,
-        analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
+        analyses: &[&AnalysisResult<W>],
+        points: &RunPoints,
     ) -> Vec<TrialJudgment> {
-        candidates_for(self, analyses, &[])
+        let candidates = candidates_for(self, analyses.iter().copied(), &[]);
+        answers(&candidates, points)
             .iter()
-            .filter(|candidate| candidate.is_monte_carlo)
-            .map(|candidate| TrialJudgment {
-                value: candidate.value,
-                passing: candidate_is_passing(candidate),
+            .filter(|answer| answer.is_a_trials_sample())
+            .map(|answer| TrialJudgment {
+                value: answer.read().and_then(|read| read.value),
+                passing: answer.holds(),
             })
             .collect()
     }
@@ -356,48 +364,49 @@ pub(crate) fn evaluate_specifications<'a, W: AsRef<RetainedWaveform> + 'a>(
     analyses: impl IntoIterator<Item = &'a AnalysisResult<W>> + Clone,
     unrun: &[UnrunSolve<'_>],
 ) -> Vec<SpecificationVerdict> {
+    if specifications.is_empty() {
+        return Vec::new();
+    }
+    let points = RunPoints::collect(
+        analyses.clone(),
+        |analysis| analysis.provenance().is_some(),
+        unrun,
+    );
     specifications
         .iter()
-        .map(|specification| evaluate_specification(specification, analyses.clone(), unrun))
+        .map(|specification| {
+            let candidates = candidates_for(specification, analyses.clone(), unrun);
+            let answers = answers(&candidates, &points);
+            verdict_over(
+                specification,
+                &mut candidates.iter().collect::<Vec<_>>(),
+                &answers,
+            )
+        })
         .collect()
 }
 
-fn evaluate_specification<'a, W: AsRef<RetainedWaveform> + 'a>(
-    specification: &PreparedSpecification,
-    analyses: impl IntoIterator<Item = &'a AnalysisResult<W>>,
-    unrun: &[UnrunSolve<'_>],
-) -> SpecificationVerdict {
-    let mut candidates = candidates_for(specification, analyses, unrun);
-    verdict_over(specification, &mut candidates)
-}
-
-/// The verdict one requirement's candidates answer to.
+/// The verdict one requirement's candidates answer to, counted over the
+/// `answers` they give.
 ///
 /// Sorts the candidates worst first, as [`status_of`] does, so a caller that
 /// placed them itself reads the worst one where the verdict found it.
-pub(crate) fn verdict_over<C: Borrow<Candidate>>(
+pub(crate) fn verdict_over(
     specification: &PreparedSpecification,
-    candidates: &mut [C],
+    candidates: &mut [&Candidate],
+    answers: &[Answer<'_>],
 ) -> SpecificationVerdict {
     let spec = specification.entry();
     let definition = specification.definition();
     let specification_id = definition.map(|definition| definition.id);
     let requirement_key = definition.map(|definition| definition.requirement_key.clone());
-    let missing = candidates
-        .iter()
-        .filter(|candidate| (*candidate).borrow().is_missing())
-        .count();
-    let missing_count = u64::try_from(missing).unwrap_or(u64::MAX);
-    let evidence_count = u64::try_from(candidates.len() - missing).unwrap_or(u64::MAX);
-    let passing_evidence_count = definition.map_or(0, |_| {
-        u64::try_from(
-            candidates
-                .iter()
-                .filter(|candidate| candidate_is_passing((*candidate).borrow()))
-                .count(),
-        )
-        .unwrap_or(u64::MAX)
-    });
+    let count = |of: &dyn Fn(&Answer<'_>) -> bool| {
+        u64::try_from(answers.iter().filter(|answer| of(answer)).count()).unwrap_or(u64::MAX)
+    };
+    let missing = SpecificationVerdictStatus::MissingEvidence;
+    let missing_count = count(&|answer| answer.status == missing);
+    let evidence_count = count(&|answer| answer.status != missing);
+    let passing_evidence_count = definition.map_or(0, |_| count(&|answer| answer.holds()));
     let status = status_of(candidates);
     // The worst of what the run did read: a solve it never made has no value.
     let worst: Option<&Candidate> = worst_read(candidates);
@@ -422,6 +431,82 @@ pub(crate) fn worst_read<C: Borrow<Candidate>>(candidates: &[C]) -> Option<&Cand
         .iter()
         .map(|candidate| -> &Candidate { candidate.borrow() })
         .find(|candidate| !candidate.is_missing())
+}
+
+/// What a run says of a requirement at one place: a point of the run, or one
+/// Monte Carlo trial at a point.
+///
+/// Several analyses of a test can give the same value there, as an operating
+/// point and a transient both give `max(V(out))`. They answer together, the
+/// worst of them for all: a point or a trial is one sample however many
+/// analyses solved it.
+pub(crate) struct Answer<'c> {
+    /// The solves that answer it there, the worst first.
+    solves: Vec<&'c Candidate>,
+    /// What they say together.
+    pub(crate) status: SpecificationVerdictStatus,
+    /// The point, by its place among the run's.
+    pub(crate) point: Option<usize>,
+}
+
+impl Answer<'_> {
+    /// The solve its value is read from: the worst, or where none gave a
+    /// reading, one that ran.
+    pub(crate) fn read(&self) -> Option<&Candidate> {
+        worst_read(&self.solves).or_else(|| self.solves.iter().copied().find(|solve| solve.ran()))
+    }
+
+    /// Whether every solve there holds.
+    pub(crate) fn holds(&self) -> bool {
+        self.status == SpecificationVerdictStatus::Pass
+    }
+
+    /// Whether it is a Monte Carlo trial that says something: one solved
+    /// whole, or one that has failed already. This is the trial as
+    /// [`trial_count`] counts it.
+    pub(crate) fn is_a_trials_sample(&self) -> bool {
+        self.solves.iter().any(|solve| solve.is_monte_carlo)
+            && (self.ran()
+                || self
+                    .solves
+                    .iter()
+                    .any(|solve| solve.ran() && !candidate_is_passing(solve)))
+    }
+
+    /// Whether every solve there was made.
+    pub(crate) fn ran(&self) -> bool {
+        self.solves.iter().all(|solve| solve.ran())
+    }
+}
+
+/// One requirement's candidates by the place they answer it at, in the order
+/// each place first stands among them. A value a Monte Carlo analysis
+/// measured as a whole is no trial's and stands alone.
+pub(crate) fn answers<'c>(candidates: &'c [Candidate], points: &RunPoints) -> Vec<Answer<'c>> {
+    let mut places: Vec<(Option<usize>, Vec<&'c Candidate>)> = Vec::new();
+    let mut found: HashMap<(Option<usize>, Option<Draw<'c>>), usize> = HashMap::new();
+    for candidate in candidates {
+        let point = points.of_candidate(candidate);
+        let draw = candidate.member.as_ref().and_then(draw_of);
+        let alone = candidate.is_monte_carlo && draw.is_none();
+        match found.get(&(point, draw)).filter(|_| !alone) {
+            Some(known) => places[*known].1.push(candidate),
+            None => {
+                if !alone {
+                    found.insert((point, draw), places.len());
+                }
+                places.push((point, vec![candidate]));
+            }
+        }
+    }
+    places
+        .into_iter()
+        .map(|(point, mut solves)| Answer {
+            status: status_of(&mut solves),
+            solves,
+            point,
+        })
+        .collect()
 }
 
 /// Every solve that answers one requirement, or was to, in retained order:
@@ -731,25 +816,32 @@ pub(crate) fn trial_count<C: Borrow<Candidate>>(candidates: &[C]) -> TrialCount 
     }
 }
 
+/// A Monte Carlo trial's draw: its number and seed, and a sequence trial's
+/// policy.
+type Draw<'m> = (usize, u64, Option<&'m str>);
+
+/// The draw a family member is; `None` for one that is no trial.
+fn draw_of(member: &FamilyMemberId) -> Option<Draw<'_>> {
+    match member {
+        FamilyMemberId::MonteCarloTrial { index, seed } => Some((*index, *seed, None)),
+        FamilyMemberId::MonteCarloSequenceTrial {
+            index,
+            seed,
+            policy,
+        } => Some((*index, *seed, Some(policy.as_str()))),
+        FamilyMemberId::SweepPoint { .. } | FamilyMemberId::Corner { .. } => None,
+    }
+}
+
 /// Each Monte Carlo trial once, in the order it first stands in `members`:
 /// the positions that are its draw, at whichever points and from whichever
-/// analyses it was read. A draw is the trial's number and seed, and a
-/// sequence trial's policy; an entry that is no trial's draw, a value an
+/// analyses it was read. An entry that is no trial's draw, a value an
 /// analysis measured as a whole, stands alone.
 pub(crate) fn joined_draws(members: &[Option<&FamilyMemberId>]) -> Vec<Vec<usize>> {
     let mut draws: Vec<Vec<usize>> = Vec::new();
-    let mut found: std::collections::HashMap<(usize, u64, Option<&str>), usize> =
-        std::collections::HashMap::new();
+    let mut found: HashMap<Draw<'_>, usize> = HashMap::new();
     for (at, member) in members.iter().enumerate() {
-        let draw = match member {
-            Some(FamilyMemberId::MonteCarloTrial { index, seed }) => Some((*index, *seed, None)),
-            Some(FamilyMemberId::MonteCarloSequenceTrial {
-                index,
-                seed,
-                policy,
-            }) => Some((*index, *seed, Some(policy.as_str()))),
-            Some(FamilyMemberId::SweepPoint { .. } | FamilyMemberId::Corner { .. }) | None => None,
-        };
+        let draw = member.and_then(draw_of);
         match draw.and_then(|draw| found.get(&draw).copied()) {
             Some(known) => draws[known].push(at),
             None => {

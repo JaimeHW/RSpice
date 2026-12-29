@@ -114,7 +114,7 @@ fn the_nominal_point_heads_the_sheet() {
 }
 
 /// An AC and a transient solved at one point are one column, and the cell
-/// states the worse of their values.
+/// states the worse of their values. The point answered once.
 #[test]
 fn analyses_solved_at_one_point_share_its_column() {
     let specifications = vec![limit("gain", Some(40.0), None, "dB")];
@@ -138,8 +138,10 @@ fn analyses_solved_at_one_point_share_its_column() {
 
     assert_eq!(sheet.points.len(), 2);
     let cell = &sheet.rows[0].cells[0];
-    assert_eq!(cell.evidence_count, 2);
+    assert_eq!(cell.evidence_count, 1);
     assert_eq!(cell.value, Some(43.0));
+    let verdict = sheet.rows[0].verdict.as_ref().expect("a judged row");
+    assert_eq!(verdict.evidence_count(), 2, "two points answered");
     assert_eq!(sheet.rows[0].cells[1].evidence_count, 1);
 }
 

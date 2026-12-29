@@ -13,6 +13,7 @@ use super::{
 use crate::analysis_result::AnalysisResult;
 use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::specification::{PreparedSpecification, SpecEntry, SpecificationDefinition};
+use crate::verification::points::RunPoints;
 use crate::waveform::RetainedWaveform;
 use rspice_vocabulary::product::{DatasetId, RunId};
 
@@ -83,11 +84,16 @@ pub fn judge_monte_carlo_trials<'a, W: AsRef<RetainedWaveform> + 'a>(
     analyses: &[&'a AnalysisResult<W>],
     specifications: &[PreparedSpecification],
 ) -> Vec<YieldResult> {
+    let points = RunPoints::collect(
+        analyses.iter().copied(),
+        |analysis| analysis.provenance().is_some(),
+        &[],
+    );
     specifications
         .iter()
         .filter_map(|specification| {
             judge(analyses, specification, || {
-                specification.judge_trials_of(analyses.iter().copied())
+                specification.judge_trials_of(analyses, &points)
             })
         })
         .collect()

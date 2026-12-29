@@ -12,7 +12,7 @@
 //! HDL severity records, each at the point it ran.
 
 mod checks;
-mod points;
+pub(crate) mod points;
 mod sheet;
 mod spelling;
 mod statistics;

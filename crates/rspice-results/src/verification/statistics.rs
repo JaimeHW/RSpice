@@ -1,13 +1,10 @@
 //! Monte Carlo trials as a sheet states them: the yield the acceptance gate
 //! counts, the distribution behind it, and the trials that failed.
 
-use super::points::RunPoints;
 use super::sheet::Row;
 use crate::family_measurements::FamilyMemberId;
 use crate::population::wilson_interval;
-use crate::specification_verdict::{
-    Candidate, CandidateSource, candidate_is_passing, joined_draws, trial_count,
-};
+use crate::specification_verdict::{Answer, Candidate, CandidateSource, joined_draws, trial_count};
 use crate::yield_analysis::{
     DistributionStats, SpecLimitType, YieldSpec, calculate_distribution_stats,
 };
@@ -15,7 +12,8 @@ use crate::yield_analysis::{
 /// One Monte Carlo trial, as one specification judged it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trial {
-    /// The position in the run of the analysis that ran it.
+    /// The position in the run of the analysis that gave its value: the
+    /// worst of them, where several analyses of the trial gave one.
     pub analysis: usize,
     /// The point the trial ran at.
     pub point: Option<usize>,
@@ -157,21 +155,22 @@ pub(super) fn row_statistics(
     measurement: &str,
     limits: Option<(Option<f64>, Option<f64>)>,
     candidates: &[Candidate],
-    points: &RunPoints,
+    answers: &[Answer<'_>],
 ) -> Option<Statistics> {
-    let trials = candidates
+    let trials = answers
         .iter()
-        .filter(|candidate| candidate.is_monte_carlo)
-        .filter_map(|candidate| {
-            let CandidateSource::Analysis(analysis) = candidate.source else {
+        .filter(|answer| answer.is_a_trials_sample())
+        .filter_map(|answer| {
+            let read = answer.read()?;
+            let CandidateSource::Analysis(analysis) = read.source else {
                 return None;
             };
             Some(Trial {
                 analysis,
-                point: points.of_candidate(candidate),
-                member: candidate.member.clone(),
-                value: candidate.value,
-                passing: candidate_is_passing(candidate),
+                point: answer.point,
+                member: read.member.clone(),
+                value: read.value,
+                passing: answer.holds(),
             })
         })
         .collect::<Vec<_>>();

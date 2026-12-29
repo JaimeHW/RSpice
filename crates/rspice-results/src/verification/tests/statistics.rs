@@ -5,7 +5,7 @@ use crate::population::wilson_interval;
 use crate::provenance::AnalysisResultTrial;
 use crate::specification::MonteCarloSpecificationGate;
 use crate::verification::{Acceptance, JointYield};
-use crate::yield_analysis::judge_monte_carlo;
+use crate::yield_analysis::{judge_monte_carlo, judge_monte_carlo_trials};
 
 /// The statistics a row states are the yield judge's, number for number:
 /// the trial that did not converge is a failing trial with no value.
@@ -188,6 +188,64 @@ fn a_trials_analyses_are_one_draw() {
             points: 1,
         })
     );
+}
+
+/// An operating point and a transient of one trial that both give the value
+/// give it once: the worse of the two, which is what a run of the test
+/// without trials is judged by. The spread, the capability and the counts are
+/// those of the trials, not of the analyses.
+#[test]
+fn a_trial_is_one_sample_however_many_analyses_give_its_value() {
+    let specification = governed(&entry("peak", None, Some(2.6), "V"), |_| {});
+    let specifications = vec![specification];
+    let policy = SpecificationPolicy::default();
+    let trial = |number| {
+        Some(at("TT", 1.8, 27.0, false).with_trial(Some(AnalysisResultTrial { number, seed: 5 })))
+    };
+    // The transient is the worse in the first two, the operating point in
+    // the others.
+    let peaks = [(2.50, 2.52), (2.55, 2.63), (2.48, 2.47), (2.54, 2.50)];
+    let mut analyses = Vec::new();
+    for (number, (operating_point, transient)) in (1..).zip(peaks) {
+        for (kind, peak) in [
+            (AnalysisType::DcOp, operating_point),
+            (AnalysisType::Transient, transient),
+        ] {
+            analyses.push(measured(kind, trial(number), &[("peak", peak)]));
+        }
+    }
+    let judged = judge_monte_carlo_trials(&analyses.iter().collect::<Vec<_>>(), &specifications);
+    let run = history(analyses);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    let row = &sheet.rows[0];
+    let statistics = row.statistics.as_ref().expect("the row has trials");
+    let samples = [2.52, 2.63, 2.48, 2.54];
+    assert_eq!(statistics.samples(), samples);
+    assert_eq!(statistics.draws, 4);
+    let count = statistics.yield_count.expect("a limited row has a yield");
+    assert_eq!((count.passing, count.total), (3, 4));
+    let mean = samples.iter().sum::<f64>() / 4.0;
+    let squares = samples.map(|sample| (sample - mean).powi(2));
+    let sigma = (squares.iter().sum::<f64>() / 3.0).sqrt();
+    let spread = &statistics.distribution;
+    assert!((spread.std_dev - sigma).abs() < 1e-12, "{}", spread.std_dev);
+    let capability = (2.6 - mean) / (3.0 * sigma);
+    let stated = spread.cpk.expect("a limited row has a capability");
+    assert!((stated - capability).abs() < 1e-12, "{stated}");
+    // The analysis whose value it is: trial 2's transient, trial 3's
+    // operating point.
+    assert_eq!(statistics.trials[1].analysis, 3);
+    assert_eq!(statistics.trials[2].analysis, 4);
+    let verdict = row.verdict.as_ref().expect("a judged row");
+    assert_eq!(
+        (verdict.passing_evidence_count(), verdict.evidence_count()),
+        (3, 4)
+    );
+
+    assert_eq!(judged[0].samples, samples);
+    assert_eq!((judged[0].pass_count, judged[0].total_runs), (3, 4));
 }
 
 /// Trials that ran at two points are counted together for the row and

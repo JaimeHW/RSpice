@@ -15,8 +15,8 @@ use crate::specification::{
     SpecificationRole, SpecificationWaiver,
 };
 use crate::specification_verdict::{
-    Candidate, Evidence, SpecificationVerdict, SpecificationVerdictStatus, blocks_acceptance,
-    candidates_for, status_of, verdict_over, worst_read,
+    Candidate, Evidence, SpecificationVerdict, SpecificationVerdictStatus, answers,
+    blocks_acceptance, candidates_for, status_of, verdict_over, worst_read,
 };
 use crate::waveform::RetainedWaveform;
 
@@ -51,8 +51,9 @@ pub struct Cell {
     pub value: Option<f64>,
     /// That value's margin to the guarded limit; negative once broken.
     pub signed_margin: Option<f64>,
-    /// How many solves answered at this point, failed ones among them: more
-    /// than one where analyses or Monte Carlo trials share it.
+    /// How many answers the point gave, failed ones among them: its own,
+    /// however many analyses gave the value, and one for each Monte Carlo
+    /// trial solved there.
     pub evidence_count: usize,
     /// Why the worst of them holds no value, when it holds none and its
     /// producer said: `phaseMargin finds no frequency … crosses 0 dB`.
@@ -432,6 +433,14 @@ fn row<W: AsRef<RetainedWaveform>>(
     let limited = entry.min.is_some() || entry.max.is_some();
     let candidates = candidates_for(specification, analyses.iter().copied(), unrun);
 
+    let answers = answers(&candidates, points);
+    let mut answered = vec![0; points.points.len()];
+    for answer in answers.iter().filter(|answer| answer.read().is_some()) {
+        if let Some(point) = answer.point {
+            answered[point] += 1;
+        }
+    }
+
     let mut at_point: Vec<Vec<&Candidate>> = vec![Vec::new(); points.points.len()];
     for candidate in &candidates {
         if let Some(point) = points.of_candidate(candidate) {
@@ -487,19 +496,17 @@ fn row<W: AsRef<RetainedWaveform>>(
                 };
             }
             let status = status_of(&mut evidence);
-            let ran = evidence.iter().filter(|solve| solve.ran()).count();
+            let all_ran = evidence.iter().all(|solve| solve.ran());
             let worst = worst_read(&evidence);
             let value = worst.and_then(|worst| worst.value);
             Cell {
                 status: match status {
-                    SpecificationVerdictStatus::MissingEvidence if ran < evidence.len() => {
-                        CellStatus::NotRun
-                    }
+                    SpecificationVerdictStatus::MissingEvidence if !all_ran => CellStatus::NotRun,
                     status => cell_status(status, value, entry.min, entry.max, judged),
                 },
                 value,
                 signed_margin: worst.and_then(|worst| worst.signed_margin),
-                evidence_count: ran,
+                evidence_count: answered[point],
                 failure: worst.and_then(|worst| worst.failure.clone()),
                 evidence: worst
                     .and_then(|worst| worst.evidence())
@@ -509,7 +516,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         .collect::<Vec<_>>();
 
     let mut ordered = candidates.iter().collect::<Vec<_>>();
-    let verdict = verdict_over(specification, &mut ordered);
+    let verdict = verdict_over(specification, &mut ordered, &answers);
     let read = worst_read(&ordered);
     let failure = read.and_then(|worst| worst.failure.clone());
     let worst = read.map(|worst| Worst {
@@ -519,7 +526,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         member: worst.member.clone(),
         evidence: worst.evidence(),
     });
-    let ran = candidates.iter().filter(|solve| solve.ran()).count();
+    let ran = answers.iter().filter(|answer| answer.ran()).count();
     let status = judged.then(|| {
         let base = match verdict.status() {
             SpecificationVerdictStatus::Pass => {
@@ -547,7 +554,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         &entry.measurement,
         (judged && limited).then_some((entry.min, entry.max)),
         &candidates,
-        points,
+        &answers,
     );
 
     Row {
@@ -587,9 +594,9 @@ fn row<W: AsRef<RetainedWaveform>>(
         verdict: judged.then_some(verdict),
         statistics,
         failure,
-        points_ran: (ran < candidates.len()).then_some(PointsRan {
+        points_ran: (ran < answers.len()).then_some(PointsRan {
             ran,
-            planned: candidates.len(),
+            planned: answers.len(),
             ended,
         }),
     }
