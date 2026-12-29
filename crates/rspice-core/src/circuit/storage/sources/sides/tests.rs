@@ -191,6 +191,21 @@ fn advanced_fractional_pulse_ends_on_its_residual_clock() {
 }
 
 #[test]
+fn a_collapsed_rise_cannot_restart_a_completed_pulse() {
+    for delay in [0.0, -1.0] {
+        for (count, incoming) in [(2.0, 0.0), (2.25, 1.0)] {
+            let spec = pulse([delay, 1e-17, 0.125, 0.5, 1.0], count);
+            let pair = sources(spec, SpiceDialect::BestAvailable);
+            let end = delay + count;
+            check(&pair, end, [incoming, 0.0]);
+            assert_eq!(pair.0.transient_value_at(0, end.next_down()), incoming);
+            assert_eq!(pair.0.transient_value_at(0, end), incoming);
+            assert_eq!(pair.0.transient_value_at(0, end.next_up()), 0.0);
+        }
+    }
+}
+
+#[test]
 fn bounded_pulse_derivatives_stop_at_the_cutoff() {
     for (delay, count, value, incoming) in [
         (-1.0, 1.0, 0.0, 0.0),

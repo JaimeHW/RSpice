@@ -688,6 +688,18 @@ impl VoltageSources {
                 {
                     return if DERIVATIVE { 0.0 } else { *v1 };
                 }
+                // A positive rise can round onto the same clock as
+                // the start of the next cycle. That cycle does not exist
+                // at a bounded train's cutoff. Keep the incoming level.
+                if time == end && rise > 0.0 && time + rise == time {
+                    return Self::pulse_limit::<false>(
+                        [*v1, *v2],
+                        [delay, rise, fall, width, period],
+                        end,
+                        time,
+                        SourceTimeSide::LeftLimit,
+                    );
+                }
                 let breakpoint_tolerance = || {
                     context
                         .and_then(|context| context.xyce_breakpoint_tolerance)
