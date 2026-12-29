@@ -25,7 +25,6 @@ type FamilyLook<'a> = (&'a str, [u8; 3], Option<(u64, u64)>);
 struct Look<'a> {
     ink: [u8; 3],
     dash: Option<(u64, u64)>,
-    points: bool,
     key: String,
     /// The name, the ink and the dash of the family it is named as one with.
     family: Option<FamilyLook<'a>>,
@@ -166,7 +165,6 @@ fn page_plot(
             looks.push(Look {
                 ink: lane.ink,
                 dash: None,
-                points: false,
                 key: lane.label.clone(),
                 family: None,
                 named_beside: gutter_name(&lane.label) == lane.label,
@@ -203,13 +201,6 @@ fn page_plot(
             named_beside: look.named_beside,
         });
         trace.key = Some(look.key.clone());
-        if look.points {
-            trace.paths = std::mem::take(&mut trace.paths)
-                .into_iter()
-                .flatten()
-                .map(|point| vec![point])
-                .collect();
-        }
     }
     name_families_once(&mut plot, &looks, &axis_of);
     if let Some(frame) = plot.frames.first().filter(|_| !lanes.is_empty()) {
@@ -234,7 +225,6 @@ fn look<'a>(curve: &'a DrawnCurve, unit: Option<&str>) -> Look<'a> {
     Look {
         ink: curve.ink,
         dash,
-        points: curve.join == DrawnJoin::Points,
         // Beside curves of another unit, a name says which axis it reads against.
         key: match unit {
             Some(unit) if !unit.is_empty() => format!("{name} ({unit})"),
@@ -255,7 +245,11 @@ fn joined(points: Vec<(f64, f64)>, join: DrawnJoin) -> Vec<(f64, f64)> {
         .filter(|(x, _)| x.is_finite())
         .map(|(x, y)| (x, if y.is_finite() { y } else { f64::NAN }));
     match join {
-        DrawnJoin::Line | DrawnJoin::Points => placed.collect(),
+        DrawnJoin::Line => placed.collect(),
+        // Joined to nothing, a point off the axis leaves no mark at its edge.
+        DrawnJoin::Points => placed
+            .flat_map(|(x, y)| [(x, y), (x, f64::NAN)])
+            .collect(),
         DrawnJoin::Steps => {
             let mut held: Option<f64> = None;
             placed
