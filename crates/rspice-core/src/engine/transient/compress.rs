@@ -3,6 +3,7 @@
 //! sample checked against the linearly interpolated retained waveform.
 
 use super::*;
+use crate::analysis::transient::compare_output_times;
 use std::collections::hash_map::Entry;
 
 impl Engine {
@@ -720,7 +721,7 @@ fn mandatory_schedule_indices(
             continue;
         }
         let index = times
-            .binary_search_by(|candidate| candidate.total_cmp(&time))
+            .binary_search_by(|&candidate| compare_output_times(candidate, time))
             .map_err(|_| {
                 SimulationError::Circuit(format!(
                     "Cannot compress transient because mandatory output time {time:.17e}s is not an exact accepted solver point"

@@ -419,6 +419,16 @@ impl TransientOutputCoordinate {
     }
 }
 
+/// Programmatic schedules can supply either sign of zero. Treat them as
+/// one clock, preserving exact comparisons for every other timestamp.
+pub(crate) fn compare_output_times(left: Value, right: Value) -> std::cmp::Ordering {
+    if left == right {
+        std::cmp::Ordering::Equal
+    } else {
+        left.total_cmp(&right)
+    }
+}
+
 /// Sample selection and interpolation used by transient output writers.
 ///
 /// The solver result always retains its complete accepted history. This view
@@ -520,7 +530,9 @@ impl TransientOutputProjection {
         )?;
         let mut coordinates = Vec::with_capacity(requested.len());
         for &time in requested {
-            let coordinate = match source_times.binary_search_by(|sample| sample.total_cmp(&time)) {
+            let coordinate = match source_times
+                .binary_search_by(|&sample| compare_output_times(sample, time))
+            {
                 Ok(index) => TransientOutputCoordinate::Accepted(index),
                 Err(current) if current > 0 && current < source_times.len() => {
                     let previous = current - 1;
@@ -669,7 +681,7 @@ impl<'s> TransientOutputWalk<'s> {
                     .collect::<Vec<_>>();
                 requested.push(stop_time);
                 requested.sort_by(Value::total_cmp);
-                requested.dedup_by(|left, right| left.to_bits() == right.to_bits());
+                requested.dedup();
                 crate::resource::ResourceLimitError::ensure(
                     crate::resource::ResourceKind::ResultValues,
                     requested.len(),
@@ -711,13 +723,14 @@ impl<'s> TransientOutputWalk<'s> {
         match &mut self.schedule {
             WalkSchedule::Points { requested, next } => {
                 while let Some(&requested_time) = requested.get(*next) {
-                    match requested_time.total_cmp(&time) {
+                    match compare_output_times(requested_time, time) {
                         std::cmp::Ordering::Less => {
                             return Err(missed_output_time(requested_time));
                         }
                         std::cmp::Ordering::Equal => {
                             emit(TransientOutputRow {
-                                time: requested_time,
+                                // Requests are nonnegative. Publish a canonical +0.
+                                time: requested_time.abs(),
                                 coordinate: TransientOutputCoordinate::Accepted(index),
                             });
                             self.rows += 1;
@@ -3162,6 +3175,15 @@ mod tests {
             .expect("explicit zero and deduplicated stop are valid");
         assert_eq!(projection.times(), &[0.0, 2.0]);
         assert!(projection.project(&[1.0]).is_err());
+
+        let signed = result
+            .output_projection(&[-0.0, 0.0], None, 0.0, 2.0, 2)
+            .unwrap();
+        assert_eq!(signed.times(), projection.times());
+        assert!(signed.times()[0].is_sign_positive());
+        let sampled =
+            TransientOutputProjection::interpolate_times(&result.time, &[-0.0], 1).unwrap();
+        assert_eq!(sampled.project(&[1.0, 2.0, 3.0]).unwrap(), [1.0]);
     }
 
     #[test]

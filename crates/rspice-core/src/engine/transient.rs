@@ -19632,6 +19632,9 @@ D1 D 0 DMOD
             .expect("mandatory accepted output points survive compression");
 
         assert_eq!(compressed.time, [0.0, 0.5, 1.5, 2.0]);
+        let signed_zero = compress_for_test(&result, &config, &[-0.0, 0.5, 1.5], &NoAbort)
+            .expect("signed zero selects the accepted start");
+        assert_eq!(signed_zero.time, compressed.time);
         for output_time in mandatory {
             assert!(
                 compressed
