@@ -640,6 +640,7 @@ impl VoltageSources {
                 v1,
                 v2,
                 pulse_count,
+                timing_rule,
                 ..
             } => {
                 let xyce_boundaries =
@@ -651,11 +652,12 @@ impl VoltageSources {
                 {
                     return if DERIVATIVE { 0.0 } else { *v2 };
                 }
+                let end = Self::pulse_train_end(delay, period, *pulse_count, *timing_rule);
                 if side != SourceTimeSide::Published {
                     return Self::pulse_limit::<DERIVATIVE>(
                         [*v1, *v2],
                         [delay, rise, fall, width, period],
-                        *pulse_count,
+                        end,
                         time,
                         side,
                     );
@@ -666,7 +668,10 @@ impl VoltageSources {
                 // ngspice vsrcload.c: a positive eighth argument bounds the
                 // waveform to that many periods, after which it holds V1 for
                 // the rest of the run.
-                if time > Self::pulse_train_end(delay, period, *pulse_count) {
+                // QSPICE publishes the outgoing value at the cutoff.
+                if time > end
+                    || (time == end && *timing_rule == crate::netlist::PulseTimingRule::Qspice)
+                {
                     return if DERIVATIVE { 0.0 } else { *v1 };
                 }
                 let t_rel = Self::pulse_elapsed(time, delay, period);

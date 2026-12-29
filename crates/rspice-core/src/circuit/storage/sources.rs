@@ -2341,20 +2341,36 @@ impl VoltageSources {
         period: Value,
         maximum_offset: Value,
         pulse_count: Value,
+        timing_rule: crate::netlist::PulseTimingRule,
     ) -> (Value, Value) {
         (
             Self::first_pulse_event_cycle(delay, period, maximum_offset),
-            Self::pulse_train_end(delay, period, pulse_count),
+            Self::pulse_train_end(delay, period, pulse_count, timing_rule),
         )
     }
 
     /// The last clock of a bounded train. Retain the small residual if
     /// the authored count almost cancels a large negative delay.
     #[inline]
-    pub(crate) fn pulse_train_end(delay: Value, period: Value, pulse_count: Value) -> Value {
+    pub(crate) fn pulse_train_end(
+        delay: Value,
+        period: Value,
+        pulse_count: Value,
+        timing_rule: crate::netlist::PulseTimingRule,
+    ) -> Value {
         if pulse_count > 0.0 && period.is_finite() && period > 0.0 {
             if delay < 0.0 {
-                period.mul_add(pulse_count, delay)
+                // QSPICE considers the pulse expired at startup when the
+                // rounded duration exactly equals the advance. A fused
+                // residual here could invent a short pulse after zero.
+                let end = period.mul_add(pulse_count, delay);
+                if end > 0.0
+                    && timing_rule == crate::netlist::PulseTimingRule::Qspice
+                    && period * pulse_count == -delay
+                {
+                    return 0.0;
+                }
+                end
             } else {
                 delay + pulse_count * period
             }

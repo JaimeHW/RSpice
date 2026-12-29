@@ -608,7 +608,11 @@ impl Engine {
             // Every pulse holds V1 before TD. Equal levels have no edges,
             // including a QSPICE pulse with an explicit nonpositive NP.
             SourceSpec::Pulse { v1, v2, .. } if v1 == v2 => {}
-            SourceSpec::Pulse { pulse_count, .. } => {
+            SourceSpec::Pulse {
+                pulse_count,
+                timing_rule,
+                ..
+            } => {
                 // Use the same card and analysis defaults as waveform evaluation.
                 let (td, tr, tf, pw, per) =
                     crate::circuit::VoltageSources::resolve_source_pulse_timing_with_defaults(
@@ -658,6 +662,7 @@ impl Engine {
                         per,
                         maximum_offset,
                         *pulse_count,
+                        *timing_rule,
                     );
                 let last_relevant_start = (tstop - minimum_offset).min(train_end);
                 let mut previous_cycle_start = None;

@@ -933,7 +933,11 @@ pub(super) fn breakpoints_between(
 ) -> Breakpoints {
     let mut collector = Collector::new(from, to, budget);
     match spec {
-        SourceSpec::Pulse { pulse_count, .. } => {
+        SourceSpec::Pulse {
+            pulse_count,
+            timing_rule,
+            ..
+        } => {
             if let Some((delay, rise, fall, width, period)) = pulse_timing(spec, timing) {
                 collector.corner(delay);
                 if period == 0.0 {
@@ -949,6 +953,7 @@ pub(super) fn breakpoints_between(
                         period,
                         offsets.into_iter().fold(0.0, f64::max),
                         *pulse_count,
+                        *timing_rule,
                     );
                     let mut cycle = ((from - origin) / period).floor().max(0.0);
                     while !collector.full() {
@@ -970,6 +975,11 @@ pub(super) fn breakpoints_between(
                         cycle += 1.0;
                     }
                     if *pulse_count > 0.0 {
+                        if *timing_rule == rspice_core::netlist::PulseTimingRule::Qspice
+                            && pulse_count.fract() != 0.0
+                        {
+                            collector.corner(ends.next_down());
+                        }
                         collector.corner(ends);
                     }
                 }
@@ -1735,6 +1745,18 @@ mod tests {
         )
         .unwrap();
         assert!(breakpoints_between(&tiny, timing(3.), 1., 2., 8).saturated);
+
+        let deck = rspice_core::netlist::Netlist::parse(
+            "cutoff\n.options rspice_dialect=qspice\nV1 n 0 PULSE(0 1 0 1 1 4 8 .25)\n.end",
+        )
+        .unwrap();
+        let rspice_core::netlist::ElementKind::VoltageSource(q) = &deck.elements[0].kind else {
+            panic!("expected a source");
+        };
+        let points = breakpoints_between(q, timing(3.), 1.5, 3., 2);
+        assert_eq!(points.times, [2.0_f64.next_down(), 2.0]);
+        assert_eq!(evaluate_at(q, points.times[0], timing(3.)), 1.0);
+        assert_eq!(evaluate_at(q, points.times[1], timing(3.)), 0.0);
     }
 
     /// `PULSE(V1 V2 TD TR TF 0)` resolves to PER = TSTOP, one zero-width

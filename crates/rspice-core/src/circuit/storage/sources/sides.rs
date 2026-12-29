@@ -181,7 +181,7 @@ impl VoltageSources {
     pub(super) fn pulse_limit<const DERIVATIVE: bool>(
         levels: [Value; 2],
         timing: [Value; 5],
-        count: Value,
+        train_end: Value,
         time: Value,
         side: SourceTimeSide,
     ) -> Value {
@@ -191,7 +191,7 @@ impl VoltageSources {
             return if DERIVATIVE { 0.0 } else { low };
         }
         let repeating = period.is_finite() && period > 0.0;
-        if !before(time, Self::pulse_train_end(delay, period, count), side) {
+        if !before(time, train_end, side) {
             return if DERIVATIVE { 0.0 } else { low };
         }
         let elapsed = Self::pulse_elapsed(time, delay, period);

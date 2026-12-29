@@ -219,6 +219,7 @@ impl VoltageSources {
                 v1,
                 v2,
                 pulse_count,
+                timing_rule,
                 ..
             } => {
                 if v1 == v2 {
@@ -233,7 +234,7 @@ impl VoltageSources {
                     }
                 } else if *pulse_count > 0.0 {
                     SteadyDrive::Settles {
-                        at: Self::pulse_train_end(delay, period, *pulse_count),
+                        at: Self::pulse_train_end(delay, period, *pulse_count, *timing_rule),
                     }
                 } else {
                     SteadyDrive::periodic([period], delay)

@@ -135,6 +135,40 @@ fn advanced_fractional_pulse_ends_on_its_residual_clock() {
 }
 
 #[test]
+fn qspice_publishes_the_outgoing_pulse_cutoff_even_at_startup() {
+    use crate::netlist::PulseTimingRule::Qspice;
+    for (delay, period, count, end) in [
+        (-2.0, 8.0, 0.25, 0.0),
+        (0.0, 8.0, 0.25, 2.0),
+        (1.0, 8.0, 0.25, 3.0),
+        (-2.0, 8.0, 1.25, 8.0),
+        (-2.0, 10.0, 0.2, 0.0),
+    ] {
+        let mut spec = pulse([delay, 1.0, 1.0, 4.0, period], count);
+        let SourceSpec::Pulse { timing_rule, .. } = &mut spec else {
+            unreachable!()
+        };
+        *timing_rule = Qspice;
+        let pair = sources(spec, SpiceDialect::BestAvailable);
+        check(&pair, end, [1.0, 0.0]);
+        assert_eq!(pair.0.transient_value_at(0, end), 0.0);
+        assert_eq!(pair.0.transient_value_at(0, end.next_up()), 0.0);
+        if end > 0.0 {
+            assert_eq!(pair.0.transient_value_at(0, end.next_down()), 1.0);
+        }
+    }
+    // An entire billion periods can cancel at zero. A quarter-cycle
+    // beyond that boundary must still keep its accurately fused residual.
+    let bounds = |n| VoltageSources::pulse_event_bounds(-1.0, 1e-9, 1e-9, n, Qspice).1;
+    assert_eq!(bounds(1e9), 0.0);
+    assert_eq!(bounds(1e9 + 0.25), 1e-9_f64.mul_add(1e9 + 0.25, -1.0));
+    assert!(bounds(1e9_f64.next_down()) < 0.0);
+    assert!(bounds(1e9_f64.next_up()) > 0.0);
+    // A cutoff already in the past must not gain a new event at zero.
+    assert!(VoltageSources::pulse_event_bounds(-3.0, 10.0, 6.0, 0.3, Qspice).1 < 0.0);
+}
+
+#[test]
 fn physical_source_sides_preserve_corners_and_truncated_pulse_cycles() {
     for scale in [2.0_f64.powi(-900), 1.0, 2.0_f64.powi(900)] {
         let pair = sources(
