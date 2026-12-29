@@ -208,7 +208,8 @@ impl AsRef<SchematicDocument> for ProjectedSchematic {
 /// Derived design data; cloning shares immutable content, never live edits.
 #[derive(Debug, Clone, Default)]
 pub struct DesignProjectionCache {
-    projection: RefCell<Option<Arc<DesignProjection>>>,
+    /// The design last projected, once for each root it was read from.
+    projections: RefCell<Vec<Arc<DesignProjection>>>,
     materialized: RefCell<HashMap<String, (BufferMemoKey, ProjectedSchematic)>>,
     /// The last measurement of every input, reused whole while no stamp it
     /// was taken at has moved.
@@ -221,12 +222,12 @@ pub struct DesignProjectionCache {
 
 impl DesignProjectionCache {
     pub fn invalidate(&mut self) {
-        self.projection.get_mut().take();
+        self.projections.get_mut().clear();
     }
 
     #[cfg(any(test, feature = "schematic-test-fixtures"))]
     pub fn clear(&self) {
-        self.projection.borrow_mut().take();
+        self.projections.borrow_mut().clear();
         self.materialized.borrow_mut().clear();
         self.inputs.borrow_mut().take();
         self.authority.borrow_mut().take();
@@ -557,6 +558,17 @@ pub struct DesignProjectionKey {
     project_sources_stamp: u64,
 }
 
+impl DesignProjectionKey {
+    /// Whether `other` is of the same design, whatever root it is read from.
+    fn same_design(&self, other: &Self) -> bool {
+        self.design_epoch == other.design_epoch
+            && self.active_key == other.active_key
+            && self.library_revision == other.library_revision
+            && self.project_revision == other.project_revision
+            && self.project_sources_stamp == other.project_sources_stamp
+    }
+}
+
 /// The digested inputs, retained across one call so the projection key and
 /// every per-cell-view memo key are read from the same measurement, and
 /// across calls for as long as every stamp it was taken at stands.
@@ -713,7 +725,7 @@ fn cell_view_digest(schematic: &impl ProjectionSource) -> Option<ContentDigest> 
 pub enum ConfigurationExecutionPlanError {
     #[error("The configuration hierarchy is unresolved: {0}")]
     Unresolved(String),
-    #[error("The configuration root {0} has no materialized schematic buffer")]
+    #[error("The project has no schematic of {0}")]
     MissingRoot(String),
     /// A drawing's sheets do not make one circuit, in words that name the
     /// part whose connection is broken where there is one.
@@ -788,9 +800,10 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             .as_ref()
             .map(|inputs| self.projection_key(libraries, inputs));
         if let Some(key) = key.as_ref() {
-            let cached = self.cache.projection.borrow();
-            if let Some(projection) = cached.as_ref()
-                && projection.key.as_ref() == Some(key)
+            let cached = self.cache.projections.borrow();
+            if let Some(projection) = cached
+                .iter()
+                .find(|projection| projection.key.as_ref() == Some(key))
             {
                 return Ok(Arc::clone(projection));
             }
@@ -802,8 +815,16 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             inputs.as_deref(),
             key,
         )?);
-        if projection.key.is_some() {
-            *self.cache.projection.borrow_mut() = Some(Arc::clone(&projection));
+        if let Some(key) = &projection.key {
+            // What an edit has left behind goes; the same design read from
+            // another root stays.
+            let mut held = self.cache.projections.borrow_mut();
+            held.retain(|held| {
+                held.key
+                    .as_ref()
+                    .is_some_and(|held| held.root != key.root && held.same_design(key))
+            });
+            held.push(Arc::clone(&projection));
         }
         Ok(projection)
     }
