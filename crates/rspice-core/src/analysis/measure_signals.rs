@@ -3636,7 +3636,7 @@ impl DcOutputSeries {
                 // correction can read the original pair of node values.
                 let value = value.or_else(|| {
                     if slot.name.starts_with("V(") {
-                        sweep[row].row().1.try_dc_observable_named(&slot.name)
+                        sweep.get(row)?.row().1.try_dc_observable_named(&slot.name)
                     } else {
                         None
                     }
