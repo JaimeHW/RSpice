@@ -160,8 +160,16 @@ const DIODE_CMC: bool = cfg!(feature = "veriloga-model-diode-cmc");
 /// switches, four interior points replace eight on an otherwise flat
 /// interval. All 976 other points and all 70 digital records keep their
 /// exact times. Both the VM and native JIT give 1072 − 12 × 4 = 1024.
+///
+/// Re-measured at 1024 points, grid 8010023fa2279be5 (was 99a5f9dff6effb38),
+/// when a PULSE edge began to be interpolated between its two corners on their
+/// scheduled clocks. The clock's ramps round differently in the last place, and
+/// so do the crossings found on them: 72 points, on the clock edges and in the
+/// nanosecond after them, land one to three representable instants earlier. The
+/// count and the other 952 points are unchanged. Linux x64 measured the same
+/// hash.
 const DECK_A_POINTS: usize = 1024;
-const DECK_A_GRID_HASH: u64 = 0x99a5_f9df_f6ef_fb38;
+const DECK_A_GRID_HASH: u64 = 0x8010_023f_a227_9be5;
 
 // Deck A pins its point count and grid hash, not a hash of its node waveforms.
 // Its generated diode and its sources run through the platform's libm, which
