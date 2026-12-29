@@ -74,16 +74,22 @@ impl<'a> StatedUnit<'a> {
         if kind == QuantityInputKind::EngineeringScalar {
             return parse_ui_quantity(self.without_unit(text), kind, policy, locale);
         }
-        let completed;
-        let source = match (kind, suffix_of(text)) {
+        let in_this_unit = match (kind, suffix_of(text)) {
             (QuantityInputKind::Angle, "")
             | (QuantityInputKind::Temperature | QuantityInputKind::TemperatureDelta, "" | "°") => {
-                completed = format!("{}{}", text.trim_end_matches('°').trim_end(), self.unit);
-                completed.as_str()
+                Some(text.trim_end_matches('°'))
             }
-            _ => text,
+            (_, unit) if unit == self.unit => text.strip_suffix(self.unit),
+            _ => None,
         };
-        parse_ui_quantity(source, kind, policy, locale).map(|value| self.convert_from_si(value))
+        let Some(number) = in_this_unit.map(str::trim_end) else {
+            return parse_ui_quantity(text, kind, policy, locale)
+                .map(|value| self.convert_from_si(value));
+        };
+        // A number typed in this unit is the value, digit for digit. It is
+        // read as the quantity too, which refuses one below absolute zero.
+        parse_ui_quantity(&format!("{number}{}", self.unit), kind, policy, locale)?;
+        parse_ui_quantity(number, QuantityInputKind::EngineeringScalar, policy, locale)
     }
 
     /// What `text` says, in this unit, in a field that is compared with
