@@ -21,7 +21,13 @@ fn interpolate(left: Value, right: Value, weight: Value) -> Value {
     .unwrap_or(Value::NAN)
 }
 
-fn slope(left: Value, right: Value, width: Value) -> Value {
+#[inline]
+pub(super) fn pulse_slope(left: Value, right: Value, width: Value) -> Value {
+    let delta = right - left;
+    if delta.is_finite() {
+        return delta / width;
+    }
+    // The slope may fit even when the change between finite levels does not.
     rspice_veriloga_runtime::arithmetic::sum_products_ratio(
         [(right, 1.0), (left, -1.0)].into_iter(),
         [(width, 1.0)].into_iter(),
@@ -212,21 +218,21 @@ impl VoltageSources {
             if DERIVATIVE { 0.0 } else { low }
         } else if rise != 0.0 && before(phase, rise, side) {
             if DERIVATIVE {
-                slope(low, high, rise)
+                pulse_slope(low, high, rise)
             } else {
-                interpolate(low, high, phase / rise)
+                crate::numerics::interpolate_segment((0.0, low), (rise, high), phase)
             }
         } else if before(phase, plateau_end, side) {
             if DERIVATIVE { 0.0 } else { high }
         } else if fall != 0.0 {
             if DERIVATIVE {
-                slope(high, low, fall)
+                pulse_slope(high, low, fall)
             } else if phase == end {
                 // Subtracting the plateau from its rounded end clock need
                 // not recover the fall time. The endpoint is exactly low.
                 low
             } else {
-                interpolate(high, low, (phase - plateau_end) / fall)
+                crate::numerics::interpolate_segment((0.0, high), (fall, low), phase - plateau_end)
             }
         } else {
             if DERIVATIVE { 0.0 } else { low }

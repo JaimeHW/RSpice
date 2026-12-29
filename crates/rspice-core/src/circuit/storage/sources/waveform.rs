@@ -701,11 +701,11 @@ impl VoltageSources {
                     } else if t == 0.0 && rise == 0.0 && v1 != v2 {
                         Value::NAN
                     } else if t < rise {
-                        (v2 - v1) / rise
+                        sides::pulse_slope(*v1, *v2, rise)
                     } else if t < rise + width {
                         0.0
                     } else if t < rise + width + fall {
-                        (v1 - v2) / fall
+                        sides::pulse_slope(*v2, *v1, fall)
                     } else if fall == 0.0 && v1 != v2 && xyce_boundaries {
                         Value::NAN
                     } else {
@@ -738,23 +738,36 @@ impl VoltageSources {
                         // falling through would extrapolate the falling edge
                         // backward across the entire pulse width.
                         if rise != 0.0 {
-                            v1 + (v2 - v1) * t / rise
+                            crate::numerics::interpolate_segment((0.0, *v1), (rise, *v2), t)
                         } else {
                             *v1
                         }
                     } else if fall != 0.0 {
-                        v2 + (v1 - v2) * (t - rise_width) / fall
+                        // Subtracting a large plateau clock from its rounded
+                        // end can lose most of the fall duration.
+                        if t == end && end > rise_width {
+                            return *v1;
+                        }
+                        crate::numerics::interpolate_segment(
+                            (0.0, *v2),
+                            (fall, *v1),
+                            t - rise_width,
+                        )
                     } else {
                         *v2
                     }
                 } else if t <= 0.0 || t >= rise + width + fall {
                     *v1
                 } else if t < rise {
-                    v1 + (v2 - v1) * t / rise
+                    crate::numerics::interpolate_segment((0.0, *v1), (rise, *v2), t)
                 } else if t < rise + width {
                     *v2
                 } else if t < rise + width + fall {
-                    v2 + (v1 - v2) * (t - rise - width) / fall
+                    crate::numerics::interpolate_segment(
+                        (0.0, *v2),
+                        (fall, *v1),
+                        t - (rise + width),
+                    )
                 } else {
                     *v1
                 }

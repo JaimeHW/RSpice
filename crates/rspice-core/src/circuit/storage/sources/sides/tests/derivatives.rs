@@ -103,6 +103,42 @@ fn check_slopes(pair: &(VoltageSources, CurrentSources), time: Value, expected: 
 }
 
 #[test]
+fn pulse_ramps_use_the_plateau_clock_and_preserve_finite_slopes() {
+    for dialect in [
+        SpiceDialect::BestAvailable,
+        SpiceDialect::Ngspice,
+        SpiceDialect::Xyce,
+    ] {
+        for width in [0.1, 0.2] {
+            let pair = sources(pulse([0., 1., 3e-16, width, 2.], 0.), dialect);
+            let plateau = 1.0 + width;
+            check(&pair, plateau, [1.0; 2]);
+            assert_eq!(pair.0.transient_value_at(0, plateau), 1.0);
+        }
+
+        let level = 2.0_f64.powi(1023);
+        let mut spec = pulse([0., 4., 4., 2., 10.], 0.);
+        let SourceSpec::Pulse { v1, v2, .. } = &mut spec else {
+            unreachable!()
+        };
+        *v1 = -level;
+        *v2 = level;
+        let pair = sources(spec, dialect);
+        for (time, value, slope) in [
+            (1., -0.5 * level, 0.5 * level),
+            (2., 0., 0.5 * level),
+            (7., 0.5 * level, -0.5 * level),
+            (8., 0., -0.5 * level),
+        ] {
+            check(&pair, time, [value; 2]);
+            check_slopes(&pair, time, [slope; 2]);
+            assert_eq!(pair.0.transient_value_at(0, time), value);
+            assert_eq!(pair.0.time_derivative_at(0, time, 1), Some(slope));
+        }
+    }
+}
+
+#[test]
 fn physical_source_slopes_select_both_pulse_corners_without_clock_perturbation() {
     for scale in [2.0_f64.powi(-900), 1.0, 2.0_f64.powi(900)] {
         let pair = sources(
