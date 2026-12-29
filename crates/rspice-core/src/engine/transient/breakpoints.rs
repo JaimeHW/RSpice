@@ -1403,6 +1403,15 @@ impl Engine {
             }
             let next_cycle = cycle + 1.0;
             let next = origin + period * next_cycle;
+            if !next.is_finite() {
+                // The first clock beyond the window may overflow. Check
+                // without intermediate overflow before dismissing it: a
+                // delay of the opposite sign can pull the event back in.
+                let projected = period.mul_add(next_cycle, origin);
+                if (forward && projected > stop) || (!forward && projected < lower) {
+                    break;
+                }
+            }
             if next_cycle <= cycle
                 || !next.is_finite()
                 || (if forward { next <= at } else { next >= at })
@@ -2451,6 +2460,20 @@ mod tests {
         };
         assert_eq!(schedule(spec.clone(), TimestepPolicy::Native), [2., 5.]);
         assert!(schedule(spec, TimestepPolicy::Xyce).is_empty());
+    }
+
+    #[test]
+    fn pwl_comparison_ignores_overflow_beyond_the_last_active_cycle() {
+        let netlist = crate::netlist::Netlist::parse(
+            "late comparison\nV1 x 0 PWL(0 0 1e308 1) R=0\nRx x 0 1k\n\
+             B1 y 0 V=if(V(x)>0.5,1,0)\nRy y 0 1k\n.end",
+        )
+        .unwrap();
+        let trace = Engine::default()
+            .run_tran(&netlist, 1.5e308, 1.25e307)
+            .unwrap();
+        assert!(trace.time.contains(&5e307));
+        assert!(trace.time.contains(&1e308));
     }
 
     #[test]
