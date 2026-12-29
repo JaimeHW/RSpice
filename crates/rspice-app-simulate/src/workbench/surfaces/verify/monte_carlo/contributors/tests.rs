@@ -305,6 +305,10 @@ fn a_draw_states_its_spread_and_slope_in_its_own_units() {
     );
     assert_eq!(quantity_title(&relative), "nch \u{00b7} u0");
     assert!(is_process(&relative));
+    // A model's own spread is shown by its parameter, which gives the unit.
+    let device = quantity(instance("M1"), "VTO DEV", VariationKind::Mismatch);
+    assert_eq!(draw_unit(&device), "V");
+    assert_eq!(quantity_title(&device), "M1 \u{00b7} VTO");
 }
 
 /// `trials` trials of two quantities, M1's vth0 moving the one

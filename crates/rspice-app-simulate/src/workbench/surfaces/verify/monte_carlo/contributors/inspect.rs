@@ -160,7 +160,7 @@ fn chosen_quantity(
         (
             ScatterSide::of_row(row, log),
             ScatterSide {
-                name: &quantity.parameter,
+                name: parameter_name(quantity),
                 unit,
                 log: false,
                 bounds: Vec::new(),
@@ -325,7 +325,7 @@ fn chosen_owner(ui: &mut Ui, shown: &Shown, (specification, row): (usize, &Row),
     for (index, contribution) in members {
         let _ = property_row(
             ui,
-            &shown.found.quantities[index].parameter,
+            parameter_name(&shown.found.quantities[index]),
             &contribution.map_or_else(
                 || "\u{2014}".to_owned(),
                 |contribution| percent(contribution.share),
@@ -427,7 +427,7 @@ pub(super) fn slope_text(
     match (y_unit.is_empty(), per.is_empty()) {
         (false, false) => format!("{figure} {y_unit} per {per}"),
         (true, false) => format!("{figure} per {per}"),
-        (false, true) => format!("{figure} {y_unit} per unit drawn"),
-        (true, true) => format!("{figure} per unit drawn"),
+        (false, true) => format!("{figure} {y_unit} per unit"),
+        (true, true) => format!("{figure} per unit"),
     }
 }

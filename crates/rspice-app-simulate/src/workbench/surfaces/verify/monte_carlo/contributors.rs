@@ -415,12 +415,24 @@ pub(super) fn quantity_key(quantity: &DrawnQuantity) -> String {
     )
 }
 
+/// The parameter a quantity varies: `BF` for the spread a model card writes
+/// as `BF=100 DEV=5%`, which a run records as `BF DEV`. Its kind says which
+/// of the two spreads it is.
+pub(super) fn parameter_name(quantity: &DrawnQuantity) -> &str {
+    let recorded = quantity.parameter.as_str();
+    recorded
+        .strip_suffix(" DEV")
+        .or_else(|| recorded.strip_suffix(" LOT"))
+        .unwrap_or(recorded)
+}
+
 /// A quantity's name standing alone: `X1.M1 · vth0`, or `vth0` for one of
 /// the circuit's own.
 pub(super) fn quantity_title(quantity: &DrawnQuantity) -> String {
+    let parameter = parameter_name(quantity);
     match quantity.owner.name() {
-        Some(owner) => format!("{owner} \u{00b7} {}", quantity.parameter),
-        None => quantity.parameter.clone(),
+        Some(owner) => format!("{owner} \u{00b7} {parameter}"),
+        None => parameter.to_owned(),
     }
 }
 
@@ -467,7 +479,7 @@ pub(super) fn draw_unit(quantity: &DrawnQuantity) -> &'static str {
     if quantity.relative {
         return "%";
     }
-    let parameter = quantity.parameter.as_str();
+    let parameter = parameter_name(quantity);
     if parameter.eq_ignore_ascii_case("value") {
         let element = match &quantity.owner {
             QuantityOwner::Instance(path) => path.rsplit(['.', '/']).next().unwrap_or(path),
@@ -710,7 +722,7 @@ impl Line {
             } => {
                 let quantity = &found.quantities[*quantity];
                 Cell::runs(vec![
-                    TextRun::Value(quantity.parameter.clone()),
+                    TextRun::Value(parameter_name(quantity).to_owned()),
                     TextRun::Muted(format!("  {}", kind_word(quantity))),
                 ])
                 .indent(level(*nested))
@@ -1104,7 +1116,7 @@ pub(super) fn contributors_csv(sheet: &Sheet, state: &ContributorsState) -> Opti
         };
         let mut fields = vec![
             field(quantity.owner.name().unwrap_or_default()),
-            field(&quantity.parameter),
+            field(parameter_name(quantity)),
             field(kind_name(quantity.kind)),
             field(unit),
         ];
