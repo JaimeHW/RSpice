@@ -30,6 +30,8 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "initial data=$left(data[missing]);",
         "initial data=$bits(data[missing]);",
         "logic [1:0][7:0][2147483647:0] huge;",
+        "localparam logic [65536:0][65536:0] huge='0;",
+        "localparam int [3:0] illegal='0;",
     ] {
         let source = format!("module m; logic [1:0][2:3][7:0] data; {statement} endmodule");
         let result = VerilogACompiler::default()
@@ -268,4 +270,82 @@ fn a_slice_crossing_an_inner_bound_keeps_its_bit_alignment() {
     assert_eq!(low, "101x");
     assert_eq!(high, "xx10");
     assert_eq!(data, format!("{}1000101{}", "0".repeat(14), "0".repeat(35)));
+}
+
+#[test]
+fn packed_parameters_use_the_specialized_outer_bound_exactly_once() {
+    for (rows, value, first) in [(1, "4'h6", "0110"), (3, "12'ha73", "1010")] {
+        let source = format!(
+            r#"module leaf #(
+            parameter int N=2,
+            parameter logic [N-1:0][3:0] TABLE='1,
+            parameter int ROWS=$size(TABLE,1)) ();
+            logic [3:0] first;
+            logic [4:0] facts;
+            initial begin
+                first=TABLE[N-1];
+                facts={{$bits(TABLE)==4*N, ROWS==N, $size(TABLE,2)==4,
+                       $left(TABLE)==N-1, $bits(TABLE[0])==4}};
+            end
+        endmodule
+        module m; leaf #(.N({rows}),.TABLE({value})) u(); endmodule"#
+        );
+        assert_eq!(execute(&source, ["u.first", "u.facts"]), [first, "11111"]);
+    }
+}
+
+#[test]
+fn generation_and_later_dimensions_see_the_same_parameter_rows_as_execution() {
+    let source = r#"module m;
+        localparam logic [1:0][7:0] P=16'h0408;
+        localparam int N=P[1];
+        localparam [N-1:0][P[0]-1:0] MASK='1;
+        logic [P[1]-1:0][P[0]-1:0] data;
+        logic [4:0] facts;
+        if ($bits(P)==16 && P[1]==4 && $size(P,2)==8)
+            initial facts={N==4,$bits(MASK)==32,$bits(data)==32,
+                        $size(MASK)==4,$size(MASK,2)==8};
+        else initial facts='0;
+    endmodule"#;
+    assert_eq!(execute(source, ["facts"]), ["11111"]);
+}
+
+#[test]
+fn parameter_row_indices_respect_direction_and_state_and_do_not_capture_locals() {
+    let source = r#"module m;
+        localparam logic [0:2][4:1] A=12'h1bz, B=12'h3x7;
+        localparam bit [0:2][4:1] C=12'h1xz;
+        logic [3:0] first, last, selected, missing, zero;
+        logic [2:0] facts;
+        integer i;
+        initial begin
+            i=1;
+            first=A[0]; selected=B[i]; last=A[i+1]; missing=A[3]; zero=C[i];
+            begin
+                logic [3:0] A;
+                A=4'b0100;
+                facts={A[2],$dimensions(A)==1,$bits(A)==4};
+            end
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(
+            source,
+            ["first", "selected", "last", "missing", "zero", "facts"]
+        ),
+        ["0001", "xxxx", "zzzz", "xxxx", "0000", "111"]
+    );
+}
+
+#[test]
+fn generated_names_hide_outer_parameter_dimensions_during_queries() {
+    let source = r#"module m;
+        localparam [1:0][3:0] P=8'h34;
+        logic [2:0] facts;
+        if ($dimensions(P)==2 && $bits(P)==8) begin : g
+            localparam [1:0] P=2;
+            initial facts={$dimensions(P)==1, $bits(P)==2, P[1]};
+        end else initial facts=0;
+    endmodule"#;
+    assert_eq!(execute(source, ["facts"]), ["111"]);
 }

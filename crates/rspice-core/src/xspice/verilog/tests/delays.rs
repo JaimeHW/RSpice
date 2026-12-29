@@ -367,3 +367,28 @@ endmodule
         assert_eq!(report.end_tick, end_tick, "{delay_select:?}");
     }
 }
+
+// The high row is 3. Reading flat bit 1 would give a one-tick delay,
+// a one-bit gate array and a different parameter override.
+#[test]
+fn packed_parameter_rows_reach_net_delays_gate_arrays_and_defparams() {
+    let source = r#"module leaf #(parameter int W=1)(output wire [3:0] y);
+    assign y = W;
+endmodule
+module top;
+    localparam [1:0][3:0] P = 8'h36;
+    wire [2:0] bits;
+    buf g[P[1]-1:0](bits,3'b101);
+    wire [3:0] size;
+    leaf u(size);
+    defparam u.W = P[1];
+    wire #(P[1]) delayed;
+    assign delayed=1;
+    initial begin
+        #2 $display("%b %0d %b",bits,size,delayed);
+        #2 $display("%b",delayed);
+    end
+endmodule"#;
+    let report = testbench(&[("rows.sv", source)], &Default::default());
+    assert_eq!(stdout(&report), "101 3 x\n1\n");
+}
