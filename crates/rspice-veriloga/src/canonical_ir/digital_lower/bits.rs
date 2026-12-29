@@ -73,6 +73,7 @@ impl Object {
             element: Shape {
                 width,
                 signed: self.signed,
+                short: false,
                 real: self.real,
             },
             packed,
@@ -302,6 +303,7 @@ fn query_operand<'a>(
                 Shape {
                     width: lowerer.local_width(id),
                     signed: lowerer.local_signed(id),
+                    short: false,
                     real: lowerer.local_is_real(id),
                 }
             } else {
@@ -309,6 +311,7 @@ fn query_operand<'a>(
                 Shape {
                     width: lowerer.width_of(id),
                     signed: lowerer.signed_signal(id),
+                    short: false,
                     real: lowerer.real_signal(id),
                 }
             };
@@ -389,7 +392,7 @@ fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -
         if target.is_array(lowerer) {
             return None;
         }
-        64
+        if target.element.short { 32 } else { 64 }
     } else {
         target.element.width
     };

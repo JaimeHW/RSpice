@@ -3449,7 +3449,7 @@ impl Context {
 
 #[derive(Clone, Copy)]
 enum ConditionalDomain {
-    Real,
+    Real { short: bool },
     FourState(Context),
 }
 
@@ -4704,6 +4704,7 @@ impl ProcessLowerer<'_> {
                 let shape = expressions::Shape {
                     width: context.width,
                     signed: context.signed,
+                    short: false,
                     real,
                 };
                 return this.inside_case_item(current, shape, selector, label);
@@ -4974,7 +4975,7 @@ impl ProcessLowerer<'_> {
         let shapes = expressions::shapes(self, value);
         let shape = shapes.get(value);
         if shape.real {
-            let input = lower_prepared(self, block, value, Mode::Real, &shapes);
+            let input = lower_prepared(self, block, value, expressions::value_mode(shape), &shapes);
             return self.builder.push(
                 block,
                 CfgValueType::FourState { width },

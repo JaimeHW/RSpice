@@ -15,6 +15,7 @@ pub(super) struct ResolvedConstants {
     pub bounds: HashMap<SmolStr, VectorBounds>,
     integers: HashMap<SmolStr, i64>,
     reals: HashMap<SmolStr, f64>,
+    pub(super) short_reals: HashSet<SmolStr>,
     non_finite_reals: HashMap<SmolStr, f64>,
     pub(super) language: SourceLanguage,
     /// The functions a constant expression may call (section 10.4.5).
@@ -32,6 +33,7 @@ impl ResolvedConstants {
         // A static local can hide a parameter of the same name.
         self.integers.remove(name);
         self.reals.remove(name);
+        self.short_reals.remove(name);
         self.non_finite_reals.remove(name);
         self.layouts.remove(name);
         if let Some(range) = bounds {
@@ -256,7 +258,7 @@ pub(super) fn constant_value(
     let shape = shapes.get(expression);
     let signed = shape.signed;
     let mode = if shape.real {
-        expressions::Mode::Real
+        expressions::value_mode(shape)
     } else {
         expressions::Mode::Bits(context)
     };
@@ -503,6 +505,7 @@ fn seeded(source: &DigitalConstants) -> ResolvedConstants {
         bounds: HashMap::new(),
         integers: source.integers.clone(),
         reals: source.reals.clone(),
+        short_reals: HashSet::new(),
         non_finite_reals: source.non_finite_reals.clone(),
         language: source.language,
         functions: source.functions.clone(),
@@ -675,6 +678,7 @@ pub(super) fn parameter_assignments(
             resolved.bounds.extend(complete.bounds);
             resolved.integers.extend(complete.integers);
             resolved.reals.extend(complete.reals);
+            resolved.short_reals.extend(complete.short_reals);
             resolved.non_finite_reals.extend(complete.non_finite_reals);
             resolved_value = true;
         }
@@ -807,23 +811,26 @@ fn resolve_one(
     let width = bounds
         .map(VectorBounds::width)
         .or_else(|| integer.then_some(32));
-    let (value, inferred_signed) = if let Some(width) = width {
+    let (value, inferred_signed, short) = if let Some(width) = width {
         (
             fixed_assignment(&mut lowerer, entry, expression, width),
+            false,
             false,
         )
     } else {
         let shapes = expressions::shapes(&lowerer, expression);
         let shape = shapes.get(expression);
-        let mode = if shape.real
-            || (declaration.type_is_explicit && declaration.param_type == ParamType::Real)
-        {
+        let mode = if declaration.type_is_explicit && declaration.param_type == ParamType::Real {
             expressions::Mode::Real
         } else {
-            expressions::Mode::Bits(Context::SELF_DETERMINED)
+            expressions::value_mode(shape)
         };
         let value = expressions::lower_prepared(&mut lowerer, entry, expression, mode, &shapes);
-        (value, shape.signed)
+        (
+            value,
+            shape.signed,
+            matches!(mode, expressions::Mode::ShortReal),
+        )
     };
     let signed = integer
         || declaration.signedness.map_or(inferred_signed, |signing| {
@@ -860,6 +867,7 @@ fn resolve_one(
     }
     resolved.integers.remove(name);
     resolved.reals.remove(name);
+    resolved.short_reals.remove(name);
     resolved.non_finite_reals.remove(name);
     match value {
         DigitalScalar::FourState(mut value) => {
@@ -882,6 +890,9 @@ fn resolve_one(
             );
         }
         DigitalScalar::Real(value) => {
+            if short {
+                resolved.short_reals.insert(name.into());
+            }
             if value.is_finite() {
                 resolved.reals.insert(name.into(), value);
                 if let Some(integer) = crate::array_index::checked_rounded_i64(value)

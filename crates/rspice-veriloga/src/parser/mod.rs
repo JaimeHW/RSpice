@@ -5007,6 +5007,17 @@ impl<'a> Parser<'a> {
                     return self.parse_type_query(name, start);
                 }
                 if self.language != SourceLanguage::SystemVerilog
+                    && matches!(name.as_str(), "$shortrealtobits" | "$bitstoshortreal")
+                {
+                    return Err(ParseError::new(
+                        ParseErrorKind::UnsupportedConstruct {
+                            context: "SystemVerilog shortreal conversion".into(),
+                            found: name.to_string(),
+                        },
+                        start,
+                    ));
+                }
+                if self.language != SourceLanguage::SystemVerilog
                     && crate::canonical_ir::digital_value::BitQuery::from_name(&name).is_some()
                 {
                     return Err(ParseError::new(

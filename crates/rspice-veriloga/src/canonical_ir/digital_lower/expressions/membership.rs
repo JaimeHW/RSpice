@@ -10,13 +10,14 @@ pub(super) fn common(a: Shape, b: Shape) -> Shape {
     Shape {
         width: a.width.max(b.width),
         signed: a.signed && b.signed,
+        short: a.common_short(b),
         real: a.real || b.real,
     }
 }
 
 pub(super) fn mode(shape: Shape) -> Mode {
     if shape.real {
-        Mode::Real
+        super::value_mode(shape)
     } else {
         Mode::Operand(Context {
             width: shape.width,

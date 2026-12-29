@@ -1000,6 +1000,8 @@ impl SystemFunction {
             | "$unsigned"
             | "$rtoi"
             | "$itor"
+            | "$shortrealtobits"
+            | "$bitstoshortreal"
             | "$clog2" => Some(1),
             name => crate::canonical_ir::digital_value::DigitalMathFunction::from_name(name)
                 .map(|function| function.arity()),

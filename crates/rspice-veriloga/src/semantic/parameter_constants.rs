@@ -62,6 +62,7 @@ impl ExactParameterConstants {
 const REAL: Shape = Shape {
     width: 0,
     signed: true,
+    short: false,
     real: true,
 };
 
@@ -69,6 +70,7 @@ fn integral((width, signed): (u32, bool)) -> Shape {
     Shape {
         width,
         signed,
+        short: false,
         real: false,
     }
 }

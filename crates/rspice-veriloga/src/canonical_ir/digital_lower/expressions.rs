@@ -15,6 +15,14 @@ pub(crate) struct Shape {
     pub width: u32,
     pub signed: bool,
     pub real: bool,
+    /// A shortreal result before assignment context propagates inward.
+    pub short: bool,
+}
+
+impl Shape {
+    fn common_short(self, other: Self) -> bool {
+        (self.short || other.short) && (!self.real || self.short) && (!other.real || other.short)
+    }
 }
 
 fn children(expression: &Expression) -> Vec<&Expression> {
@@ -173,10 +181,12 @@ pub(crate) fn operator_shape(
             Shape {
                 width: left.width.max(right.width),
                 signed: left.signed && right.signed,
+                short: false,
                 real: false,
             }
         }
         Expression::Digital(DigitalExpr::ArithmeticShiftRight(value)) => Shape {
+            short: false,
             real: false,
             ..get(&value.left)
         },
@@ -184,6 +194,7 @@ pub(crate) fn operator_shape(
             let mut shape = Shape {
                 width: 0,
                 signed: true,
+                short: false,
                 real: false,
             };
             for bound in range.lower.iter().chain(&range.upper) {
@@ -199,6 +210,7 @@ pub(crate) fn operator_shape(
         ) => Shape {
             width: 1,
             signed: false,
+            short: false,
             real: false,
         },
         Expression::Binary(value) => {
@@ -236,6 +248,7 @@ pub(crate) fn operator_shape(
             Shape {
                 width,
                 signed,
+                short: arithmetic && left.common_short(right),
                 real: arithmetic && (left.real || right.real),
             }
         }
@@ -245,19 +258,23 @@ pub(crate) fn operator_shape(
                 UnaryOp::ToReal | UnaryOp::ArrayIndex { .. } => Shape {
                     width: 0,
                     signed: true,
+                    short: false,
                     real: true,
                 },
                 UnaryOp::ToInteger => Shape {
                     width: 32,
                     signed: true,
+                    short: false,
                     real: false,
                 },
                 UnaryOp::Not => Shape {
                     width: 1,
                     signed: false,
+                    short: false,
                     real: false,
                 },
                 UnaryOp::BitNot => Shape {
+                    short: false,
                     real: false,
                     ..input
                 },
@@ -270,6 +287,7 @@ pub(crate) fn operator_shape(
             Shape {
                 width: left.width.max(right.width),
                 signed: left.signed && right.signed,
+                short: left.common_short(right),
                 real: left.real || right.real,
             }
         }
@@ -344,6 +362,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                 Shape {
                     width: driver.width(),
                     signed: driver.signed,
+                    short: false,
                     real: driver.real,
                 }
             }
@@ -370,6 +389,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                 Shape {
                     width,
                     signed: cast.signing.map_or(signed, |s| s.is_signed()),
+                    short: false,
                     real: expression.is_real_member(),
                 }
             }
@@ -385,17 +405,20 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     })
                     .unwrap_or(1),
                 signed: false,
+                short: false,
                 real: false,
             },
             Expression::Digital(DigitalExpr::PartSelect(value)) => Shape {
                 width: result.part_width(&value.msb, &value.lsb),
                 signed: false,
+                short: false,
                 real: false,
             },
             // Section 5.5.1: a part-select is unsigned, whatever it selects.
             Expression::Digital(DigitalExpr::IndexedPartSelect(value)) => Shape {
                 width: result.indexed_width(&value.width).unwrap_or(1),
                 signed: false,
+                short: false,
                 real: false,
             },
             Expression::Digital(DigitalExpr::ArraySelect(value)) => {
@@ -408,12 +431,14 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                         Shape {
                             width: lowerer.local_width(local),
                             signed: lowerer.local_signed(local),
+                            short: false,
                             real: lowerer.local_is_real(local),
                         }
                     } else if let Some(array) = lowerer.digital_array(&value.name) {
                         Shape {
                             width: lowerer.width_of(array.base),
                             signed: lowerer.signed_signal(array.base),
+                            short: false,
                             real: lowerer.real_signal(array.base),
                         }
                     } else {
@@ -423,6 +448,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                         Shape {
                             width: 32,
                             signed: true,
+                            short: false,
                             real: quantity
                                 == super::super::digital::DigitalAnalogQuantity::RealVariable,
                         }
@@ -434,6 +460,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                             PackedSelect::Part { msb, lsb } => result.part_width(msb, lsb),
                         },
                         signed: false,
+                        short: false,
                         real: false,
                     }
                 }
@@ -453,12 +480,14 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                         Shape {
                             width: get(left).width.max(get(right).width),
                             signed: get(left).signed && get(right).signed,
+                            short: false,
                             real: false,
                         }
                     }
                     _ => Shape {
                         width: 0,
                         signed: true,
+                        short: false,
                         real: true,
                     },
                 }
@@ -467,11 +496,26 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                 .unwrap_or_else(|| Shape {
                     width: lowerer.self_width_leaf(expression),
                     signed: lowerer.self_signed_leaf(expression),
+                    short: false,
                     real: lowerer.is_real_expression_leaf(expression),
                 }),
+            Expression::Identifier(name)
+                if !lowerer.constants.short_reals.is_empty()
+                    && lowerer.constants.short_reals.contains(&name.name)
+                    && lowerer.lookup_local(&name.name).is_none()
+                    && !lowerer.index.contains_key(name.name.as_str()) =>
+            {
+                Shape {
+                    width: 0,
+                    signed: true,
+                    real: true,
+                    short: true,
+                }
+            }
             _ => Shape {
                 width: lowerer.self_width_leaf(expression),
                 signed: lowerer.self_signed_leaf(expression),
+                short: false,
                 real: lowerer.is_real_expression_leaf(expression),
             },
         };
@@ -497,17 +541,20 @@ fn system_function_shape(
     let integer = |signed| Shape {
         width: 32,
         signed,
+        short: false,
         real: false,
     };
     let real = Shape {
         width: 0,
         signed: true,
+        short: false,
         real: true,
     };
     Some(match function.name.as_str() {
         crate::ast::PACKED_AXIS_INDEX => Shape {
             width: 64,
             signed: false,
+            short: false,
             real: false,
         },
         crate::ast::PACKED_ROW_INDEX => {
@@ -518,6 +565,7 @@ fn system_function_shape(
             Shape {
                 width: operand.width.max(64).saturating_add(extra),
                 signed: true,
+                short: false,
                 real: false,
             }
         }
@@ -527,6 +575,7 @@ fn system_function_shape(
             Shape {
                 width: operand.width,
                 signed: function.name == "$signed",
+                short: false,
                 real: false,
             }
         }
@@ -542,9 +591,15 @@ fn system_function_shape(
         "$isunknown" | "$onehot" | "$onehot0" => Shape {
             width: 1,
             signed: false,
+            short: false,
             real: false,
         },
         "$itor" => real,
+        "$bitstoshortreal" => Shape {
+            short: true,
+            ..real
+        },
+        "$shortrealtobits" => integer(false),
         crate::analog_tasks::CDS_GET_ANALOG_VALUE => real,
         name if DigitalMathFunction::from_name(name).is_some() => real,
         name => match DigitalSystemCallKind::from_name(name) {
@@ -565,7 +620,16 @@ pub(super) enum Mode {
     /// then extend self-determined leaves to that common context.
     Operand(Context),
     Real,
+    ShortReal,
     Condition,
+}
+
+#[derive(Clone, Copy)]
+enum BinaryDomain {
+    Integral,
+    RealComparison,
+    Real,
+    ShortReal,
 }
 
 enum Operation {
@@ -575,7 +639,7 @@ enum Operation {
     Truth,
     RealTruth,
     Unary(UnaryOp, Context, bool),
-    Binary(BinaryOp, Context, bool, bool, bool),
+    Binary(BinaryOp, Context, bool, BinaryDomain),
     Xnor(Context),
     ArithmeticShift(Context),
     CaseEquality(bool, bool),
@@ -584,6 +648,8 @@ enum Operation {
     PackedMath(DigitalMathFunction, Context),
     BitsToReal,
     RealToBits,
+    BitsToShortReal,
+    ShortRealToBits(Option<bool>),
     /// A section 17.11.2 math function over real operands.
     Math(DigitalMathFunction),
     /// `$rtoi`: truncate toward zero, then take the 32-bit integer.
@@ -1001,15 +1067,19 @@ pub(super) fn lower_prepared(
                         Operation::Truth
                     },
                 ));
-                pending.push(Work::Expression(
+                pending.push(Work::Expression(block, expression, value_mode(shape)));
+                continue;
+            }
+            Mode::ShortReal if !shape.real => {
+                // Convert the self-determined integer only once, at the real boundary.
+                pending.push(Work::Apply(block, Operation::BitsToShortReal));
+                push_unary(
+                    &mut pending,
                     block,
+                    Operation::ShortRealToBits(Some(shape.signed)),
                     expression,
-                    if shape.real {
-                        Mode::Real
-                    } else {
-                        Mode::Bits(Context::SELF_DETERMINED)
-                    },
-                ));
+                    Mode::Bits(Context::SELF_DETERMINED),
+                );
                 continue;
             }
             Mode::Real if !shape.real => {
@@ -1033,13 +1103,13 @@ pub(super) fn lower_prepared(
             }
             _ => {}
         }
-        let real = matches!(mode, Mode::Real);
+        let real = matches!(mode, Mode::Real | Mode::ShortReal);
         let context = match mode {
             Mode::Bits(context) => Context {
                 width: shape.width.max(context.width),
                 signed: shape.signed && context.signed,
             },
-            Mode::Real => Context::SELF_DETERMINED,
+            Mode::Real | Mode::ShortReal => Context::SELF_DETERMINED,
             _ => unreachable!(),
         };
         // Push right before left: stack execution preserves source order.
@@ -1289,7 +1359,9 @@ pub(super) fn lower_prepared(
             }
             Expression::Conditional(value) => {
                 let domain = if real {
-                    ConditionalDomain::Real
+                    ConditionalDomain::Real {
+                        short: matches!(mode, Mode::ShortReal),
+                    }
                 } else {
                     ConditionalDomain::FourState(context)
                 };
@@ -1378,6 +1450,50 @@ pub(super) fn lower_prepared(
             Expression::SystemFunction(call) if call.expression_step().is_some() => {
                 let step = call.expression_step().expect("matched expression step");
                 values.push(lowerer.expression_step(block, step, &call.args[0], shape));
+            }
+            Expression::SystemFunction(function) if function.name == "$bitstoshortreal" && real => {
+                let [argument] = function.args.as_slice() else {
+                    lowerer.invalid("$bitstoshortreal takes one argument", function.span);
+                    values.push(lowerer.real_constant(0.0));
+                    continue;
+                };
+                let input = shapes.get(argument);
+                pending.push(Work::Apply(block, Operation::BitsToShortReal));
+                if input.real {
+                    push_unary(
+                        &mut pending,
+                        block,
+                        Operation::RealToInteger(32),
+                        argument,
+                        value_mode(input),
+                    );
+                } else {
+                    pending.push(Work::Expression(
+                        block,
+                        argument,
+                        Mode::Operand(Context {
+                            width: 32,
+                            signed: input.signed,
+                        }),
+                    ));
+                }
+            }
+            Expression::SystemFunction(function)
+                if function.name == "$shortrealtobits" && !real =>
+            {
+                if let [argument] = function.args.as_slice() {
+                    let input = shapes.get(argument);
+                    push_unary(
+                        &mut pending,
+                        block,
+                        Operation::ShortRealToBits((!input.real).then_some(input.signed)),
+                        argument,
+                        value_mode(input),
+                    );
+                } else {
+                    lowerer.invalid("$shortrealtobits takes one argument", function.span);
+                    values.push(lowerer.unknown(32));
+                }
             }
             Expression::SystemFunction(function) if function.name == "$bitstoreal" && real => {
                 if let Some(input) = function.args.first() {
@@ -1587,7 +1703,7 @@ pub(super) fn lower_prepared(
                 }
                 let child_shape = shapes[&key(&value.operand)];
                 let child_mode = if real {
-                    Mode::Real
+                    mode
                 } else if value.op == UnaryOp::Not {
                     if child_shape.real {
                         Mode::Condition
@@ -1641,7 +1757,14 @@ pub(super) fn lower_prepared(
                 let right = shapes[&key(&value.right)];
                 let real_compare = real_compare_op(value.op).is_some() && (left.real || right.real);
                 let (left_mode, right_mode, operation_context) = if real || real_compare {
-                    (Mode::Real, Mode::Real, context)
+                    let child_mode = if real {
+                        mode
+                    } else if left.common_short(right) {
+                        Mode::ShortReal
+                    } else {
+                        Mode::Real
+                    };
+                    (child_mode, child_mode, context)
                 } else {
                     match value.op {
                         BinaryOp::And | BinaryOp::Or => {
@@ -1678,8 +1801,15 @@ pub(super) fn lower_prepared(
                         value.op,
                         operation_context,
                         right.signed,
-                        real,
-                        real_compare,
+                        if real_compare {
+                            BinaryDomain::RealComparison
+                        } else if matches!(mode, Mode::ShortReal) {
+                            BinaryDomain::ShortReal
+                        } else if real {
+                            BinaryDomain::Real
+                        } else {
+                            BinaryDomain::Integral
+                        },
                     ),
                 ));
                 pending.push(Work::Expression(block, &value.right, right_mode));
@@ -1835,7 +1965,7 @@ pub(super) fn lower_prepared(
                 // determines extension. No outer context enters the cast.
                 let mode = if operand.real {
                     pending.push(Work::Apply(block, Operation::RealToInteger(shape.width)));
-                    Mode::Real
+                    value_mode(operand)
                 } else if matches!(cast.target, IntegralCastTarget::Signing(_)) {
                     Mode::Bits(Context::SELF_DETERMINED)
                 } else {
@@ -1876,7 +2006,9 @@ pub(super) fn lower_prepared(
 }
 
 pub(super) fn value_mode(shape: Shape) -> Mode {
-    if shape.real {
+    if shape.short {
+        Mode::ShortReal
+    } else if shape.real {
         Mode::Real
     } else {
         Mode::Bits(Context::SELF_DETERMINED)
@@ -2003,9 +2135,9 @@ fn apply(
             }
             UnaryOp::ToInteger => unreachable!("refused before operand lowering"),
         },
-        Operation::Binary(op, context, right_signed, real, real_compare) => {
+        Operation::Binary(op, context, right_signed, domain) => {
             let left = values.pop().expect("left operand");
-            if real_compare {
+            if matches!(domain, BinaryDomain::RealComparison) {
                 (
                     bits(1),
                     CfgValueKind::DigitalRealCompare {
@@ -2014,7 +2146,7 @@ fn apply(
                         right,
                     },
                 )
-            } else if real {
+            } else if matches!(domain, BinaryDomain::Real | BinaryDomain::ShortReal) {
                 let op = match op {
                     BinaryOp::Add => RealArithmeticOp::Add,
                     BinaryOp::Sub => RealArithmeticOp::Sub,
@@ -2026,7 +2158,14 @@ fn apply(
                 };
                 (
                     CfgValueType::Real,
-                    CfgValueKind::DigitalRealArithmetic { op, left, right },
+                    if matches!(domain, BinaryDomain::ShortReal) {
+                        CfgValueKind::DigitalPure {
+                            function: DigitalPureFunction::ShortRealArithmetic(op),
+                            args: vec![left, right],
+                        }
+                    } else {
+                        CfgValueKind::DigitalRealArithmetic { op, left, right }
+                    },
                 )
             } else {
                 let kind = match op {
@@ -2210,6 +2349,20 @@ fn apply(
                 },
             )
         }
+        Operation::ShortRealToBits(integer_signed) => (
+            bits(32),
+            CfgValueKind::DigitalPure {
+                function: DigitalPureFunction::ShortRealToBits { integer_signed },
+                args: vec![right],
+            },
+        ),
+        Operation::BitsToShortReal => (
+            CfgValueType::Real,
+            CfgValueKind::DigitalPure {
+                function: DigitalPureFunction::BitsToShortReal,
+                args: vec![right],
+            },
+        ),
         Operation::BitsToReal => (
             CfgValueType::Real,
             CfgValueKind::DigitalBitsToReal { input: right },
@@ -2284,7 +2437,8 @@ struct ConditionalFrame {
 
 fn domain_mode(domain: ConditionalDomain) -> Mode {
     match domain {
-        ConditionalDomain::Real => Mode::Real,
+        ConditionalDomain::Real { short: true } => Mode::ShortReal,
+        ConditionalDomain::Real { short: false } => Mode::Real,
         ConditionalDomain::FourState(context) => Mode::Operand(context),
     }
 }
@@ -2366,7 +2520,7 @@ impl ConditionalFrame {
         // needs both operands to distinguish matching Z from conflicting
         // real-net states. Ordinary ambiguous numeric reals still yield zero.
         let placeholder = match self.domain {
-            ConditionalDomain::Real => lowerer.real_constant(0.0),
+            ConditionalDomain::Real { .. } => lowerer.real_constant(0.0),
             ConditionalDomain::FourState(context) => lowerer.unknown(context.width),
         };
         let then_at_else = lowerer.builder.merge_values(
@@ -2385,7 +2539,7 @@ impl ConditionalFrame {
         else_value: ValueId,
     ) -> ValueId {
         let (ty, kind) = match self.domain {
-            ConditionalDomain::Real => (
+            ConditionalDomain::Real { .. } => (
                 CfgValueType::Real,
                 CfgValueKind::DigitalRealSelect {
                     condition: self.condition,
