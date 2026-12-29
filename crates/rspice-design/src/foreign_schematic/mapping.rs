@@ -307,6 +307,7 @@ pub(super) fn ltspice_builtin_definition(base_name: &str) -> Option<ForeignSymbo
                 spice_order: index + 1,
                 position: ForeignPoint::new(*x, *y),
                 default_net: None,
+                own_net: None,
                 name_hidden: false,
                 name_offset: None,
                 name_at: None,

@@ -14,8 +14,8 @@ use rspice_design_model::Point;
 use rspice_design_model::symbol_pin::SymbolPinStyle;
 
 use super::drawing::{
-    add_pins, beside_lead, field_text, foreign_symbol, lead, orientation, pin_number_order,
-    size_percent, unapply,
+    add_pins, beside_lead, field_text, foreign_symbol, lead, orientation, own_net,
+    pin_number_order, size_percent, unapply,
 };
 use super::{Effects, KicadSchematic, LibSymbol, Pin, Symbol, read_kicad_schematic};
 use crate::foreign_schematic::functional::SourceNets;
@@ -938,23 +938,33 @@ impl KicadDesign {
             );
             let pins = library
                 .iter()
-                .flat_map(|library| &library.units)
-                .filter(|part| part.unit == unit.unit)
-                .filter(|part| part.body_style == 0 || part.body_style == drawn.body_style)
-                .flat_map(|part| &part.pins)
-                .map(|pin| {
+                .flat_map(|library| library.units.iter().map(move |part| (library, part)))
+                .filter(|(_, part)| part.unit == unit.unit)
+                .filter(|(_, part)| part.body_style == 0 || part.body_style == drawn.body_style)
+                .flat_map(|(library, part)| part.pins.iter().map(move |pin| (library, pin)))
+                .map(|(library, pin)| {
                     let inward = turn.apply(lead(pin));
                     let tip = PinTip {
                         at: drawn.at.offset(turn.apply(pin.at)),
                         outward: ForeignPoint::new(-inward.x, -inward.y),
                     };
-                    (pin.number.clone(), tip)
+                    (pin.number.clone(), tip, own_net(pin, library))
                 })
                 .collect::<Vec<_>>();
-            for (number, tip) in pins {
+            for (number, tip, own) in pins {
                 let (wanted, at) = (format!("{reference}_{number}"), tip.at);
+                let net = match own {
+                    // No part stands on that sheet to hold the pin's net.
+                    Some(own) => {
+                        if nets.sheets[*sheet].reaches(at) {
+                            nets.give(*sheet, tip, &own, &mut self.elsewhere);
+                        }
+                        Some(own)
+                    }
+                    None => nets.name(*sheet, tip, &wanted, &mut self.elsewhere),
+                };
                 away.push(AwayPin {
-                    net: nets.name(*sheet, tip, &wanted, &mut self.elsewhere),
+                    net,
                     closed: nets.sheets[*sheet].drawing.no_connects.contains(&at),
                     number,
                 });
@@ -1150,19 +1160,25 @@ impl DesignNets {
                     while self.sheets.iter().any(|nets| nets.names(&name)) {
                         name.push('_');
                     }
-                    elsewhere[sheet].flags.push(ForeignFlag {
-                        position: at,
-                        name: name.clone(),
-                        facing: Some(outward),
-                        kind: GLOBAL,
-                        lettering: Some(standard_text((TextEdge::Center, TextEdge::Center))),
-                        ..ForeignFlag::default()
-                    });
-                    name
+                    self.give(sheet, PinTip { at, outward }, &name, elsewhere);
+                    return Some(name);
                 }
             };
             self.sheets[sheet].given.push((at, name.clone()));
             return Some(name);
         }
+    }
+
+    /// Writes the global `name` on the net at the pin on `sheet`.
+    fn give(&mut self, sheet: usize, tip: PinTip, name: &str, elsewhere: &mut [Elsewhere]) {
+        elsewhere[sheet].flags.push(ForeignFlag {
+            position: tip.at,
+            name: name.to_owned(),
+            facing: Some(tip.outward),
+            kind: GLOBAL,
+            lettering: Some(standard_text((TextEdge::Center, TextEdge::Center))),
+            ..ForeignFlag::default()
+        });
+        self.sheets[sheet].given.push((tip.at, name.to_owned()));
     }
 }

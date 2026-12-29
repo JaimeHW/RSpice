@@ -1688,6 +1688,11 @@ impl<'a> Builder<'a> {
         if let Some(document) = own {
             component.set_source_symbol(document);
         }
+        for (pin, name) in definition.ordered_pins().iter().zip(&names) {
+            if let Some(net) = &pin.own_net {
+                component.set_pin_net(name, net);
+            }
+        }
         for (name, point) in names.into_iter().zip(points) {
             self.terminals.push((id, name, point));
         }

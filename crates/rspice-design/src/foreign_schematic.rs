@@ -204,6 +204,9 @@ pub struct ForeignPin {
     /// The net a QSPICE pin joins when nothing is wired to it (`Vdd`,
     /// `GND`).
     pub default_net: Option<String>,
+    /// The global net the pin joins by itself, wired or not: the name of a
+    /// power pin KiCad hides.
+    pub own_net: Option<String>,
     /// The source tool letters no name at this pin.
     pub name_hidden: bool,
     /// How far in from the pin the source tool starts its name, in the

@@ -231,14 +231,7 @@ impl KicadSchematic {
                     .and_then(|definition| definition.pins.first())
             {
                 let value = attribute(&placed.attributes, "Value").unwrap_or_default();
-                let name = if GROUND_NETS
-                    .iter()
-                    .any(|ground| value.eq_ignore_ascii_case(ground))
-                {
-                    "0".to_owned()
-                } else {
-                    super::net_name(value)
-                };
+                let name = power_net(value);
                 // The name stands where the symbol letters its value.
                 let shown = symbol
                     .property("Value")
@@ -1086,6 +1079,26 @@ pub(super) fn add_pins(
     }
 }
 
+/// The net a power symbol or a power pin named `name` is on.
+fn power_net(name: &str) -> String {
+    let ground = GROUND_NETS
+        .iter()
+        .any(|ground| name.eq_ignore_ascii_case(ground));
+    if ground {
+        "0".to_owned()
+    } else {
+        super::net_name(name)
+    }
+}
+
+/// The net that a part's pin joins by its own name, on every sheet and wired
+/// or not: KiCad reads a hidden power input so (`SCH_PIN::IsGlobalPower`).
+pub(super) fn own_net(pin: &Pin, library: &LibSymbol) -> Option<String> {
+    let named = !matches!(pin.name.trim(), "" | "~");
+    let joins = pin.hidden && pin.electrical == PinType::PowerIn && library.power.is_none();
+    (named && joins).then(|| power_net(pin.name.trim()))
+}
+
 fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
     let lead = lead(pin);
     let offset = name_offset(library);
@@ -1124,6 +1137,7 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         spice_order: 0,
         position: pin.at,
         default_net: None,
+        own_net: own_net(pin, library),
         name_hidden: pin.hidden || library.pin_names_hidden || pin.name.trim().is_empty(),
         name_offset,
         name_at,

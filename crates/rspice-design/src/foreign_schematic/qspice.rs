@@ -247,6 +247,7 @@ fn component(node: &Node) -> Result<ForeignSymbol, ForeignParseError> {
                     name,
                     spice_order: definition.pins.len() + 1,
                     default_net,
+                    own_net: None,
                     name_hidden: !pin_name_lettered(
                         numbers_after_points(fields).get(1).map(String::as_str),
                     ),

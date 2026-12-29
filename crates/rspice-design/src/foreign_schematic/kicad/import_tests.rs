@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use rspice_design_model::Point;
 
-use crate::connectivity::extract;
+use crate::connectivity::{ExtractedConnectivity, extract};
 use crate::foreign_schematic::{
     ForeignFlagKind, ForeignImport, ForeignLabelShape, ForeignLibrary, ForeignModelFile,
-    ForeignSymbolSource, import_foreign_schematic, parse_kicad_sch,
+    ForeignSymbolSource, KicadDesign, import_foreign_schematic, parse_kicad_sch,
 };
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::schematic::component_type::ComponentType;
@@ -93,14 +93,14 @@ pub(super) fn import(text: &str) -> ForeignImport {
     import_foreign_schematic(&drawing, "imported", &Embedded)
 }
 
-/// Each terminal's net and place, by part name and pin.
-pub(super) fn terminals(imported: &ForeignImport) -> BTreeMap<(String, String), (String, Point)> {
+/// The drawing's nets, with each part's pins where its cell puts them.
+fn connectivity(imported: &ForeignImport) -> ExtractedConnectivity {
     let cells = imported
         .cells
         .iter()
         .map(|cell| (cell.cell.clone(), cell))
         .collect::<HashMap<_, _>>();
-    let connectivity = extract(
+    extract(
         &imported.document,
         |binding| {
             cells.get(&binding.cell).map(|cell| {
@@ -108,8 +108,12 @@ pub(super) fn terminals(imported: &ForeignImport) -> BTreeMap<(String, String), 
             })
         },
         |_| None,
-    );
-    connectivity
+    )
+}
+
+/// Each terminal's net and place, by part name and pin.
+pub(super) fn terminals(imported: &ForeignImport) -> BTreeMap<(String, String), (String, Point)> {
+    connectivity(imported)
         .terminals
         .iter()
         .filter_map(|terminal| {
@@ -1289,6 +1293,13 @@ fn library_pin(at: &str, name: &str, number: &str) -> String {
     )
 }
 
+/// The same for a pin of KiCad's type `kind` that it hides.
+fn hidden_pin(kind: &str, at: &str, name: &str, number: &str) -> String {
+    library_pin(at, name, number)
+        .replacen("(pin passive", &format!("(pin {kind}"), 1)
+        .replacen("(length 2.54)", "(length 0) (hide yes)", 1)
+}
+
 /// The two pins of a connector fit their wires whichever side of them its
 /// body stands on: it stands on the side KiCad draws it.
 #[test]
@@ -1576,6 +1587,127 @@ fn the_pin_numbers_of_a_turned_part_stand_over_or_left_of_its_leads() {
             assert!((-6..=-4).contains(&off), "turn {turn}: {at:?}");
         }
     }
+}
+
+/// KiCad joins a hidden power input to the net of its name, wired or not, and
+/// no other hidden pin. The part holds the net, and the sheet draws nothing.
+#[test]
+fn a_hidden_power_pin_joins_the_net_of_its_name() {
+    let library = format!(
+        r#"(symbol "Test:IC" (symbol "IC_1_1" {} {} {} {} {} {}))"#,
+        library_pin("-7.62 0 0", "IN", "1"),
+        hidden_pin("power_in", "0 5.08 270", "VCC", "2"),
+        hidden_pin("power_in", "0 -5.08 90", "GND", "3"),
+        // A second ground at the place of the first.
+        hidden_pin("power_in", "0 -5.08 90", "GND", "4"),
+        hidden_pin("passive", "2.54 5.08 270", "VCC", "5"),
+        hidden_pin("power_in", "5.08 0 180", "VPP", "6"),
+    );
+    let imported = import(&schematic_with(
+        &library,
+        &[
+            placed("Test:IC", "U1", "IC", "101.6 101.6 0"),
+            placed("Test:IC", "U2", "IC", "152.4 101.6 0"),
+            placed("Device:R", "R1", "1k", "50.8 101.6 0"),
+            placed("power:VCC", "#PWR01", "VCC", "50.8 97.79 0"),
+            placed("power:GND", "#PWR02", "GND", "50.8 105.41 0"),
+            wire((157.48, 101.6), (165.1, 101.6)),
+            r#"(label "programming" (at 165.1 101.6 0) (effects (font (size 1.27 1.27))))"#
+                .to_owned(),
+        ],
+    ));
+    let terminals = terminals(&imported);
+    let net = |part: &str, pin: &str| {
+        let (_, (net, _)) = terminals
+            .iter()
+            .find(|((name, terminal), _)| name == part && terminal == pin)
+            .unwrap_or_else(|| panic!("{part}.{pin} in {terminals:#?}"));
+        net.as_str()
+    };
+    let (supply, ground) = (net("R1", "+"), net("R1", "-"));
+    assert_ne!(supply, ground);
+    let pins = |part: &str| {
+        let names = imported.cells[0].symbol.pins.iter().map(|pin| &pin.name);
+        names
+            .map(|name| net(part, name).to_owned())
+            .collect::<Vec<_>>()
+    };
+    for part in ["U1", "U2"] {
+        let nets = pins(part);
+        assert_eq!(nets[1..4], [supply, ground, ground], "{part}: {nets:?}");
+        assert_ne!(nets[4], supply, "a passive pin joins nothing by its name");
+        assert_eq!(nets[5], pins("U1")[5], "one VPP");
+    }
+    let labels = imported.document.net_labels.iter();
+    let drawn = labels.map(|label| label.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(drawn, ["programming", "VCC"]);
+    let grounds = imported.document.components.iter();
+    let grounds = grounds.filter(|part| part.kind == ComponentType::Ground);
+    assert_eq!(grounds.count(), 1);
+    // Nothing on the sheet shows VPP, so the check says which pin brings it.
+    let found = connectivity(&imported).diagnostics;
+    let said = found.iter().map(|found| found.message.as_str());
+    let said = said.collect::<Vec<_>>();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("Pin 'VPP' of U1 joins 'VPP' by itself. "),
+        "{said:?}"
+    );
+}
+
+/// Renaming a supply takes the pins that join it by themselves along.
+#[test]
+fn a_renamed_supply_keeps_the_pins_that_join_it_by_themselves() {
+    use crate::schematic::component::Component;
+
+    let mut part = Component::new(1, ComponentType::Resistor, Point::new(0, 0));
+    part.set_pin_net("+", "VCC!");
+    part.set_pin_net("-", "GND");
+    part.rename_pin_net("vcc!", "VDD");
+    assert_eq!(
+        part.pin_nets().collect::<Vec<_>>(),
+        [("+", "VDD"), ("-", "GND")]
+    );
+    assert_eq!(part.pin_net_declarations().collect::<Vec<_>>(), ["VDD!"]);
+}
+
+/// The hidden power pins of a unit on another sheet join the nets of their
+/// names at the part, which another sheet carries.
+#[test]
+fn a_hidden_power_pin_of_a_unit_on_another_sheet_joins_its_net() {
+    let library = format!(
+        r#"(symbol "Test:TWO" (symbol "TWO_1_1" {}) (symbol "TWO_2_1" {} {}))"#,
+        library_pin("-7.62 0 0", "IN", "1"),
+        hidden_pin("power_in", "0 5.08 270", "VCC", "2"),
+        hidden_pin("power_in", "0 -5.08 90", "GND", "3"),
+    );
+    let unit = |unit: u32| {
+        placed("Test:TWO", "U1", "TWO", "101.6 101.6 0")
+            .replace("(unit 1)", &format!("(unit {unit})"))
+    };
+    let top = schematic_with(
+        &library,
+        &[
+            unit(1),
+            placed("power:VCC", "#PWR01", "VCC", "50.8 97.79 0"),
+            placed("Device:R", "R1", "1k", "50.8 101.6 0"),
+            placed("power:GND", "#PWR02", "GND", "50.8 105.41 0"),
+            sheet("rest", "rest.kicad_sch", (152.4, 45.72), (15.24, 10.16)),
+        ],
+    );
+    let rest = schematic_with(&library, &[unit(2)]);
+    let file = std::path::Path::new("top.kicad_sch");
+    let design = KicadDesign::read(
+        file,
+        |_, name| Some(name.into()),
+        |path| Some(if path == file { &top } else { &rest }.clone()),
+    );
+    let drawing = design.drawing(file, None).expect("the root sheet");
+    let imported = import_foreign_schematic(&drawing, "imported", &Embedded);
+    let terminals = terminals(&imported);
+    let net = |part: &str, pin: &str| &terminals[&(part.to_owned(), pin.to_owned())].0;
+    assert_eq!(net("U1", "VCC"), net("R1", "+"));
+    assert_eq!(net("U1", "GND"), net("R1", "-"));
 }
 
 /// KiCad draws nothing at a hidden pin; the import keeps its terminal.

@@ -179,6 +179,7 @@ pub fn parse_asy(source: &str) -> Result<ForeignSymbolDefinition, ForeignParseEr
                     spice_order: 0,
                     position,
                     default_net: None,
+                    own_net: None,
                     // The label's justification; `NONE` letters no name.
                     name_hidden: words
                         .get(3)
