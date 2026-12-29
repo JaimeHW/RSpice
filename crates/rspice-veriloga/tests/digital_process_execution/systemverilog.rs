@@ -300,6 +300,33 @@ fn static_reads_and_writes_are_subtracted_in_storage_order() {
 }
 
 #[test]
+fn clipped_signed_indices_preserve_the_unwritten_bits_of_a_packed_row() {
+    for (base, written, untouched) in [
+        ("3'sd2", (10, 16), (8, 10)),
+        ("-2", (8, 13), (13, 16)),
+        ("-8'sd2", (8, 13), (13, 16)),
+    ] {
+        let mut h = fixture(&format!(
+            "logic [1:0][7:0] x; logic [7:0] out; logic [6:0] selected;
+             always_comb begin out=x[1]; x[1][{base}+:7]='1; end
+             always_comb selected=x[1][{base}+:7];"
+        ));
+        for (id, bits) in [(0, untouched), (1, written)] {
+            let stop = expect_suspended(h.start(id));
+            assert_eq!(
+                event(&stop),
+                [DigitalSensitivityTerm {
+                    signal: h.signal("x"),
+                    edge: None,
+                    bits: Some(bits)
+                }],
+                "{base}"
+            );
+        }
+    }
+}
+
+#[test]
 fn part_selects_filter_both_four_state_planes_across_word_boundaries() {
     for width in [1u32, 31, 32, 33, 64, 65, 129] {
         let low = if width == 1 { 0 } else { width / 3 };

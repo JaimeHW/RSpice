@@ -80,6 +80,7 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
         } => width,
         _ => return None,
     };
+    let remaining = *budget;
     let mut bits = |id| constant_bits(values, id, budget);
     let value = match &node.kind {
         FourStateConstant(v) => v.clone(),
@@ -115,6 +116,27 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
             digital_value::part_select(&bits(*input)?, *msb, *lsb)
         }
         DigitalConcat { parts } if parts.len() <= width as usize => {
+            // A signed resize repeats one SSA sign extraction. Charge for
+            // each reference, but evaluate the shared source only once.
+            if let Some((source, fill)) = parts.split_last()
+                && let Some(sign) = fill.first()
+                && let Some(DigitalPartSelect {
+                    input,
+                    msb,
+                    lsb,
+                    resize: true,
+                }) = values.get(usize::from(*sign)).map(|v| &v.kind)
+                && source == input
+                && msb == lsb
+                && fill.len() <= remaining
+                && fill.iter().all(|id| id == sign)
+            {
+                *budget -= fill.len();
+                let source = constant_bits(values, *source, budget)?;
+                return (i64::from(source.width()) - 1 == *msb
+                    && source.width() as usize + fill.len() == width as usize)
+                    .then(|| source.extended(width, true));
+            }
             let parts = parts
                 .iter()
                 .map(|id| bits(*id))
