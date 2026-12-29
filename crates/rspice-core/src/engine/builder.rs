@@ -7169,8 +7169,6 @@ impl Engine {
         netlist: &Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<CircuitData, SimulationError> {
-        let rebound = self.ambient_deck(netlist, abort)?;
-        let netlist = rebound.as_deref().unwrap_or(netlist);
         self.build_circuit_with_rf_ports(netlist, &[], abort)
             .map(|built| built.circuit)
     }
@@ -7235,6 +7233,10 @@ impl Engine {
         request: Option<BranchRequest<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<BuiltRfCircuit, SimulationError> {
+        // Covers RF ports, transient stop times and branch requests too.
+        // FlattenedDeck::reusable_for checks the actual root by identity.
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         self.settle_circuit(
             netlist,
             default_ports,

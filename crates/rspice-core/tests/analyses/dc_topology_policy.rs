@@ -51,6 +51,20 @@ fn floating_resistive_loop_cannot_load_an_independent_petaohm_divider() {
     }
 }
 
+#[test]
+fn run_temperature_selects_the_same_branch_for_bias_and_transient() {
+    let deck =
+        parse("Thermal branch\n.if (TEMP > 50)\nV1 x 0 {TEMP}\n.else\nV2 x 0 1\n.endif\n.end");
+    let engine = Engine::new(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    assert!((voltage(&engine.run_dc_op(&deck).unwrap(), "x") - 75.).abs() < 1e-10);
+    let tran = engine.run_tran(&deck, 1e-6, 1e-7).unwrap();
+    let values = waveform(&tran, "x");
+    assert!(!values.is_empty() && values.iter().all(|&v| (v - 75.).abs() < 1e-10));
+}
+
 fn check_cancelling_currents(sources: &str, resistance: &str) {
     let deck = parse(&format!(
         "Current cancellation\n{sources}\nR1 x 0 {resistance}\n.options abstol=1e-19 reltol=1e-7\n.end\n"

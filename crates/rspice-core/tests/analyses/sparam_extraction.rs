@@ -18,6 +18,25 @@ use rspice_core::engine::{Engine, SimulationConfig, SimulationError};
 use rspice_core::netlist::Netlist;
 
 #[test]
+fn port_scattering_and_noise_read_the_load_at_run_temperature() {
+    let netlist = Netlist::parse(
+        "RF ambient\n.param load={TEMP}\nV1 out 0 portnum=1 z0=50\nR1 out 0 {load}\n.end",
+    )
+    .unwrap();
+    let run = Engine::new(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    })
+    .run_sp_over_grid_with_abort(&netlist, &[1.], true, &NoAbort)
+    .unwrap();
+    let reflection = run.scattering.data[0].get(1, 1);
+    assert!((reflection - 0.2).norm() < 1e-12);
+    let expected = 4. * rspice_core::constants::K_BOLTZMANN * 348.15 / 75.;
+    let density = run.port_noise.unwrap().points[0].current_correlation[0][0];
+    assert!((density / expected - 1.).norm() < 1e-12);
+}
+
+#[test]
 fn configured_ports_are_resolved_after_hierarchy_and_shared_with_noise() {
     let defaults = [Port::single_ended(1, "p", 50.0)];
     for declaration in [
