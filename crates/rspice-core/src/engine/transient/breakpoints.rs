@@ -1254,14 +1254,14 @@ impl Engine {
         // A negative file offset can put millions of complete cycles
         // before zero. Keep a neighbouring cycle for quotient rounding,
         // and the original cycle index for every represented knot clock.
-        let mut cycle = (((lower - last) / period).floor() - 1.0).max(1.0);
-        let mut previous_seam = last + period * (cycle - 1.0);
+        let mut cycle =
+            (crate::numerics::source_cycle_position(lower, last, period).floor() - 1.0).max(1.0);
+        let mut previous_seam = crate::numerics::scaled_table_time(cycle - 1.0, period, last);
         loop {
             if (cycle as usize).is_multiple_of(1024) {
                 Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;
             }
-            let cycle_offset = period * cycle;
-            let next_seam = last + cycle_offset;
+            let next_seam = crate::numerics::scaled_table_time(cycle, period, last);
             if !cycle.is_finite() || (previous_seam < tstop && next_seam <= previous_seam) {
                 return Err(crate::engine::SimulationError::Circuit(format!(
                     "transient PWL period {period:.17e} cannot advance a represented source-event clock near {previous_seam:.17e}"
@@ -1375,7 +1375,7 @@ impl Engine {
         if (forward && edge > end) || (!forward && edge < end) {
             return Self::check_source_breakpoint_collection(clocks, abort, max_points);
         }
-        let distance = (edge - origin) / period;
+        let distance = crate::numerics::source_cycle_position(edge, origin, period);
         if !distance.is_finite() {
             return Err(SimulationError::Circuit(
                 "physical PWL initial cycle is not representable".into(),
@@ -1386,9 +1386,9 @@ impl Engine {
         // multiply-then-add event clock as sided waveform evaluation.
         let mut cycle = (distance.floor() - 1.0).max(first_cycle);
         Self::check_periodic_source_schedule((end - edge) / period, 1, max_points)?;
+        let mut at = crate::numerics::scaled_table_time(cycle, period, origin);
         loop {
             Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
-            let at = origin + period * cycle;
             if (forward && at > stop) || (!forward && at < lower) {
                 break;
             }
@@ -1402,25 +1402,14 @@ impl Engine {
                 break;
             }
             let next_cycle = cycle + 1.0;
-            let next = origin + period * next_cycle;
-            if !next.is_finite() {
-                // The first clock beyond the window may overflow. Check
-                // without intermediate overflow before dismissing it: a
-                // delay of the opposite sign can pull the event back in.
-                let projected = period.mul_add(next_cycle, origin);
-                if (forward && projected > stop) || (!forward && projected < lower) {
-                    break;
-                }
-            }
-            if next_cycle <= cycle
-                || !next.is_finite()
-                || (if forward { next <= at } else { next >= at })
-            {
+            let next = crate::numerics::scaled_table_time(next_cycle, period, origin);
+            if next_cycle <= cycle || (if forward { next <= at } else { next >= at }) {
                 return Err(SimulationError::Circuit(format!(
                     "physical PWL period {period:.17e} cannot advance a represented source-event clock near {at:.17e}"
                 )));
             }
             cycle = next_cycle;
+            at = next;
         }
         Self::check_source_breakpoint_collection(clocks, abort, max_points)
     }

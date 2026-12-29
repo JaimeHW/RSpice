@@ -478,6 +478,20 @@ pub fn is_integral_cycle_count(cycles: Value) -> bool {
         && cycles.round() >= 1.0
 }
 
+/// Periods since a source's origin, including the fractional part.
+/// A negative delay can overflow the subtraction even when the sample
+/// is only a few periods after the origin.
+#[doc(hidden)]
+#[inline]
+pub fn source_cycle_position(time: Value, origin: Value, period: Value) -> Value {
+    let age = time - origin;
+    if age.is_infinite() && time.is_finite() && origin.is_finite() {
+        (time * 0.5 - origin * 0.5) / (period * 0.5)
+    } else {
+        age / period
+    }
+}
+
 /// Project a table clock with the scheduler's separately rounded product
 /// and sum. Fuse only if the product overflowed before an opposing offset.
 #[doc(hidden)]
@@ -768,7 +782,7 @@ pub fn pwl_repeat_phase_and_cycle(
             } else {
                 -1.0
             };
-        let adjacent = time - (end + period * next);
+        let adjacent = time - scaled_table_time(next, period, end);
         if adjacent.abs() < distance.abs() {
             distance = adjacent;
             cycle = next;
@@ -777,13 +791,28 @@ pub fn pwl_repeat_phase_and_cycle(
     if distance.abs() < period.abs() {
         Some((if period > 0.0 { distance } else { -distance }, cycle))
     } else {
-        // A direct lookup can reach a quotient beyond the represented
-        // event train, including one that overflows to infinity.
-        let phase = (elapsed % period).abs();
-        phase
-            .is_finite()
-            .then_some((phase, (elapsed / period).floor()))
+        pwl_distant_phase(time, end, period)
     }
+}
+
+// The elapsed time or the cycle product can overflow before an opposing
+// offset brings the selected seam back into range.
+#[cold]
+fn pwl_distant_phase(time: Value, end: Value, period: Value) -> Option<(Value, Value)> {
+    let position = source_cycle_position(time, end, period);
+    let cycle = position.round();
+    let distance = time - scaled_table_time(cycle, period, end);
+    if distance.abs() < period.abs() {
+        return Some((if period > 0.0 { distance } else { -distance }, cycle));
+    }
+    // A direct lookup can reach a quotient beyond the represented event train.
+    let elapsed = time - end;
+    let phase = if elapsed.is_finite() {
+        (elapsed % period).abs()
+    } else {
+        ((time % period - end % period) % period).abs()
+    };
+    phase.is_finite().then_some((phase, position.floor()))
 }
 
 /// Resolve a repeat span before applying any offset to its source clock.
@@ -810,9 +839,9 @@ pub fn pwl_event_clock(
     cycle: Value,
 ) -> Value {
     if point == start && cycle > 0.0 {
-        end + period * (cycle - 1.0)
+        scaled_table_time(cycle - 1.0, period, end)
     } else {
-        point + period * cycle
+        scaled_table_time(cycle, period, point)
     }
 }
 

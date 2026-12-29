@@ -478,6 +478,38 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
 }
 
 #[test]
+fn advanced_pwl_keeps_finite_clocks_after_a_repeat_product_overflows() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+
+    let path = "rspice-advanced-large-pwl-events.csv";
+    register_table(path, std::sync::Arc::from(&b"0 0\n4 1\n8 0\n"[..]));
+    // The second cycle offset, 16 * scale, overflows before the
+    // negative table offset brings both the peak and seam back in range.
+    let scale = 2.0_f64.powi(1020);
+    let offset = -12. * scale;
+    let stop = 14. * scale;
+    let deck = Netlist::parse(&format!(
+        "advanced triangle\nV1 x 0 PWL(FILE='{path}' TSCALE={scale:e} TOFFSET={offset:e} R=0)\n\
+         Rx x 0 1k\nB1 y 0 V=if(V(x)>0.5,1,0)\nRy y 0 1k\n.end"
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let events = engine
+        .transient_source_event_times_with_abort(&deck, stop, scale, &[], &NoAbort)
+        .unwrap();
+    assert_eq!(events, [0., 4. * scale, 8. * scale, 12. * scale]);
+    let trace = engine.run_tran(&deck, stop, scale).unwrap();
+    unregister_table(path);
+    assert!(events.iter().all(|t| trace.time.contains(t)));
+    let values = trace.try_voltage_waveform_named("x").unwrap();
+    for (&time, &value) in trace.time.iter().zip(values) {
+        let phase = (time / scale) % 8.;
+        let expected = (phase - 4.).abs() / 4.;
+        assert!((value - expected).abs() < 1e-14, "t={time:e} v={value}");
+    }
+}
+
+#[test]
 fn ltspice_exp_uses_the_original_initial_step_for_omissions() {
     use rspice_core::engine::{TransientCheckpoint, TransientCheckpointEncoding};
 

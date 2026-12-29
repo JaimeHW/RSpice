@@ -330,10 +330,11 @@ impl PwlWaveform {
         let end_clock = physical(self.times[self.times.len() - 1]);
         let mut cycle = 0.0;
         if let Some((_, period)) = repeat.filter(|(_, p)| p.is_finite() && *p != 0.0) {
-            let center = ((time - end_clock) / period).round() + 1.0;
+            let center =
+                crate::numerics::source_cycle_position(time, end_clock, period).round() + 1.0;
             for delta in [-1.0, 0.0, 1.0] {
                 let candidate = center + delta;
-                let at = end_clock + period * (candidate - 1.0);
+                let at = crate::numerics::scaled_table_time(candidate - 1.0, period, end_clock);
                 if candidate.is_finite()
                     && candidate >= 1.0
                     && candidate > cycle
@@ -509,9 +510,9 @@ impl PwlWaveform {
                 right,
                 |raw| {
                     if raw == start {
-                        end_clock + period * (cycle - 1.0)
+                        crate::numerics::scaled_table_time(cycle - 1.0, period, end_clock)
                     } else {
-                        physical(raw) + period * cycle
+                        crate::numerics::scaled_table_time(cycle, period, physical(raw))
                     }
                 },
             );
