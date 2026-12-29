@@ -230,10 +230,7 @@ impl Mosfet {
         }
         let (mut sum, mut tail) = (gss, 0.);
         for slope in [-gds, -gm, -gmb] {
-            let next = sum + slope;
-            let z = next - sum;
-            tail += (sum - (next - z)) + (slope - z);
-            sum = next;
+            crate::numerics::compensated_add(&mut sum, &mut tail, slope);
         }
         let column = if self.polarity() * vds < 0.0 {
             self.node_drain

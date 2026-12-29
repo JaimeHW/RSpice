@@ -1049,6 +1049,7 @@ impl Engine {
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
         at: &[Value],
+        offsets: &[(usize, Value)],
     ) -> Result<Vec<Value>, SimulationError> {
         let size = circuit.matrix_size();
         if at.len() != size || at.iter().any(|value| !value.is_finite()) {
@@ -1062,13 +1063,25 @@ impl Engine {
                 let gmin_floor = self.dc_nodal_gmin_floor(circuit);
                 self.stamp_dc_static_probe_system(circuit, probe, rhs, at, gmin_floor)?;
                 // Correction coordinates already hold `b - J x` in the RHS.
-                if self.requires_operating_point_correction_form(circuit) {
-                    return Ok(rhs.to_vec());
+                let mut residual = if self.requires_operating_point_correction_form(circuit) {
+                    rhs.to_vec()
+                } else {
+                    let mut values = Vec::with_capacity(size);
+                    probe
+                        .correction_rhs_into(rhs, at, &mut values)
+                        .map_err(SimulationError::Solver)?;
+                    values
+                };
+                // At a fixed point x = at + offsets, the residual is
+                // b - J at - J offsets, in either assembly convention.
+                for &(column, offset) in offsets {
+                    for (row, slope) in probe
+                        .column_entries(column)
+                        .map_err(SimulationError::Solver)?
+                    {
+                        residual[row] = (-slope).mul_add(offset, residual[row]);
+                    }
                 }
-                let mut residual = Vec::with_capacity(size);
-                probe
-                    .correction_rhs_into(rhs, at, &mut residual)
-                    .map_err(SimulationError::Solver)?;
                 Ok(residual)
             });
         circuit.restore_nonlinear_state(snapshot);

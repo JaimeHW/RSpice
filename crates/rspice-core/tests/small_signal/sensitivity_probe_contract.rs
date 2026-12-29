@@ -307,6 +307,27 @@ fn a_bjt_model_row_is_the_slope_of_the_operating_point() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn diode_model_sensitivity_keeps_the_bias_across_a_floating_source_stack() {
+    let slope = |bias| {
+        let deck = Netlist::parse(&format!(
+            "Floating diode\nV1 c d 0.2\nV2 r 0 {bias}\nV3 d r -0.1\nD1 c d DM\n\
+             .model DM D(IS=1n)\n.sens I(V1) DM:IS\n.end\n"
+        ))
+        .unwrap();
+        let SensitivityCardResult::Dc(result) = Engine::default()
+            .run_sensitivity_from_card_with_abort(&deck, &deck.analyses[0], &NoAbort)
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        result.get("DM:IS").unwrap().absolute
+    };
+    let reference = slope(0.);
+    assert!(reference < 0. && (slope(1e18) / reference - 1.).abs() < 1e-8);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn grounded_positive_sensitivity_has_the_signed_rc_derivative() {
     let omega = std::f64::consts::TAU * 1000.0;
     let denominator = ComplexValue::new(2000.0, omega * 1e-3);

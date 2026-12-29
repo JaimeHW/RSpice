@@ -805,6 +805,48 @@ Q1 c b e QN
     }
 
     #[test]
+    fn residual_gradients_hold_the_same_physical_bias_across_parameter_replays() {
+        let context = ctx(&NoAbort);
+        let sample = |deck: &str, variables: &[(&str, f64)], common: &str| {
+            let config = voltage_config("out", variables);
+            let point = variables
+                .iter()
+                .map(|&(name, v)| (name.to_owned(), v))
+                .collect();
+            let netlist = context
+                .parse(&format!(
+                    "Fixed residual bias\n{deck}\nV2 d 0 {common}\nRout out 0 1\n.op\n.end\n"
+                ))
+                .unwrap();
+            let (objective, derivatives) =
+                evaluate_voltage_objective_with_derivatives(&netlist, &config, context, &point)
+                    .unwrap();
+            std::iter::once(objective)
+                .chain(derivatives.unwrap().into_iter().map(Result::unwrap))
+                .collect::<Vec<_>>()
+        };
+        let gain = sample(
+            ".param z=1m\nV1 c d 1\nB1 0 out I={z*V(c,d)}",
+            &[("z", 1e-3)],
+            "1e18",
+        );
+        assert!((gain[0] - 1e-3).abs() < 1e-12);
+        assert!((gain[1] - 1.).abs() < 1e-8);
+        let diode =
+            ".param a=0.2 isat=1n\nV1 c d {a}\nD1 c d DM\n.model DM D(IS={isat})\nF1 0 out V1 1";
+        let vars = &[("a", 0.2), ("isat", 1e-9)];
+        let grounded = sample(diode, vars, "0");
+        for common in ["1e12", "-1e18"] {
+            for (actual, &expected) in sample(diode, vars, common).iter().zip(&grounded) {
+                assert!(
+                    expected < 0. && (actual / expected - 1.).abs() < 1e-7,
+                    "{actual} vs {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn exact_objective_derivatives_match_central_differences_of_resolved_operating_points() {
         // The reference re-solves the operating point at 1e-3 and 5e-4 of
         // each parameter, so it carries the solves' convergence error over

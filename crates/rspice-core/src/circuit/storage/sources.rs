@@ -1350,6 +1350,47 @@ impl VoltageSources {
         })
     }
 
+    /// Low coordinates of the accepted point for residual differences.
+    /// Follow an imposed voltage only where the two node coordinates lost
+    /// the drop, then carry its low part along the same source stack.
+    pub(crate) fn dc_residual_offsets(&self, at: &[Value]) -> Vec<(usize, Value)> {
+        let mut offsets = Vec::new();
+        let VoltageConstraintProjectionState::Ready(tree) = &self.constraint_projection else {
+            return offsets;
+        };
+        if tree.held_nodes.is_some() {
+            return offsets;
+        }
+        for component in &tree.components {
+            let Some((root, nodes)) = component.nodes.split_first() else {
+                continue;
+            };
+            root.relative
+                .set(root.node.checked_sub(1).map_or(0., |i| at[i]));
+            root.remainder.set(0.);
+            for entry in nodes {
+                let edge = entry.parent.expect("a non-root voltage constraint");
+                let parent = &component.nodes[edge.node_index];
+                let target = edge.target_sign * self.dc_values[edge.source_index];
+                let raw = at[entry.node - 1];
+                let mut offset = 0.;
+                if parent.remainder.get() != 0.
+                    || crate::circuit::DcVoltageDrops::improves(raw, parent.relative.get(), target)
+                {
+                    entry.extend(parent, target);
+                    let low = (entry.relative.get() - raw) + entry.remainder.get();
+                    if low != 0. && low.abs() <= 64. * Value::EPSILON * raw.abs() {
+                        offset = low;
+                        offsets.push((entry.node - 1, low));
+                    }
+                }
+                entry.relative.set(raw);
+                entry.remainder.set(offset);
+            }
+        }
+        offsets
+    }
+
     /// Grounded voltages and their constraint rows when a stack cancels
     /// or a shared current row has low bits to recover. Ordinary sources
     /// need no shift and allocate nothing.

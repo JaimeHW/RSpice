@@ -161,6 +161,25 @@ impl UnknownLayout {
     }
 }
 
+/// A replay perturbs the equations, but the point at which we evaluate
+/// every device (including a directly clamped junction) stays fixed.
+pub(super) struct ResidualPoint<'a> {
+    solution: &'a [Value],
+    offsets: Vec<(usize, Value)>,
+    sources: &'a crate::circuit::VoltageSources,
+}
+
+impl<'a> ResidualPoint<'a> {
+    pub(super) fn new(circuit: &'a CircuitData, solution: &'a [Value]) -> Self {
+        let sources = &circuit.voltage_sources;
+        Self {
+            solution,
+            offsets: sources.dc_residual_offsets(solution),
+            sources,
+        }
+    }
+}
+
 /// A circuit built and prepared from one deck, on which the operating-point
 /// residual is assembled at a solution another circuit converged to.
 struct ResidualProbe {
@@ -192,7 +211,7 @@ impl ResidualProbe {
     fn residual(
         &mut self,
         engine: &Engine,
-        solution: &[Value],
+        point: &ResidualPoint<'_>,
     ) -> Result<Option<Vec<Value>>, SimulationError> {
         // The residual restores every device state its assembly moves. A
         // BJT is the exception: this circuit never iterated to `solution`,
@@ -205,15 +224,48 @@ impl ResidualProbe {
             &mut self.circuit
         } else {
             copy = self.circuit.clone();
-            copy.update_bjt_static_linearizations(solution);
+            copy.update_bjt_static_linearizations(point.solution);
             &mut copy
         };
-        Ok(sensitivity_trial(engine.dc_operating_point_residual(
+        // A perturbed source changes its branch equation only. Keep the
+        // nominal drive while evaluating a device at a sub-ULP bias and
+        // restore the perturbed voltage even if assembly fails.
+        let mut changed = Vec::new();
+        let sources = &mut circuit.voltage_sources;
+        if !point.offsets.is_empty() && sources.dc_values != point.sources.dc_values {
+            if sources.branch_indices != point.sources.branch_indices
+                || sources.node_pos != point.sources.node_pos
+                || sources.node_neg != point.sources.node_neg
+            {
+                return Ok(None);
+            }
+            for (index, (value, &held)) in sources
+                .dc_values
+                .iter_mut()
+                .zip(&point.sources.dc_values)
+                .enumerate()
+            {
+                if *value != held {
+                    changed.push((index, std::mem::replace(value, held)));
+                }
+            }
+        }
+        let mut result = engine.dc_operating_point_residual(
             circuit,
             &mut self.matrix,
-            solution,
-        ))?
-        .ok())
+            point.solution,
+            &point.offsets,
+        );
+        let mut finite = true;
+        for (index, value) in changed {
+            let held = std::mem::replace(&mut circuit.voltage_sources.dc_values[index], value);
+            if let Ok(residual) = &mut result {
+                let row = circuit.num_nodes() + point.sources.branch_indices[index] - 1;
+                residual[row] += value - held;
+                finite &= residual[row].is_finite();
+            }
+        }
+        Ok(sensitivity_trial(result)?.ok().filter(|_| finite))
     }
 }
 
@@ -225,11 +277,11 @@ impl Engine {
         engine: &Engine,
         netlist: &Netlist,
         layout: &UnknownLayout,
-        solution: &[Value],
+        point: &ResidualPoint<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<Option<Vec<Value>>, SimulationError> {
         match ResidualProbe::build(engine, netlist, layout, abort)? {
-            Some(mut probe) => probe.residual(engine, solution),
+            Some(mut probe) => probe.residual(engine, point),
             None => Ok(None),
         }
     }
@@ -417,8 +469,9 @@ impl DcSensitivityDeck {
                 .saturating_add(1)
                 .saturating_mul(circuit.matrix_size())
                 <= RETAINED_PROBE_UNKNOWNS;
+            let point = ResidualPoint::new(circuit, solution);
             if let Some(nominal) = probes.nominal.as_mut()
-                && let Some(nominal) = nominal.residual(engine, solution)?
+                && let Some(nominal) = nominal.residual(engine, &point)?
             {
                 let difference = |left: &[Value], right: &[Value]| {
                     left.iter()
@@ -432,11 +485,11 @@ impl DcSensitivityDeck {
                     let mut sides = [[None, None], [None, None]];
                     for (level, [upper, lower]) in levels.iter_mut().enumerate() {
                         let upper = match upper {
-                            Some(probe) => probe.residual(engine, solution)?,
+                            Some(probe) => probe.residual(engine, &point)?,
                             None => None,
                         };
                         let lower = match lower {
-                            Some(probe) => probe.residual(engine, solution)?,
+                            Some(probe) => probe.residual(engine, &point)?,
                             None => None,
                         };
                         if level == 0 {

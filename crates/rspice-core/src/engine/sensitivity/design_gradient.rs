@@ -383,7 +383,8 @@ impl Engine {
             return refuse_all("the deck retains no source to replay with a parameter moved");
         }
         let layout = UnknownLayout::of(circuit);
-        let Some(nominal) = Self::dc_rebuilt_residual(engine, netlist, &layout, solution, abort)?
+        let fixed = super::dc_tangents::ResidualPoint::new(circuit, solution);
+        let Some(nominal) = Self::dc_rebuilt_residual(engine, netlist, &layout, &fixed, abort)?
         else {
             return refuse_all("the solved circuit cannot be reassembled at its operating point");
         };
@@ -400,7 +401,7 @@ impl Engine {
             abort,
         ))? {
             Ok((replayed, _))
-                if Self::dc_rebuilt_residual(engine, &replayed, &layout, solution, abort)?
+                if Self::dc_rebuilt_residual(engine, &replayed, &layout, &fixed, abort)?
                     .as_deref()
                     == Some(nominal.as_slice()) => {}
             _ => return refuse_all("replaying the deck does not reproduce the solved circuit"),
@@ -432,7 +433,7 @@ impl Engine {
                     abort,
                 ))? {
                     Ok((perturbed, _)) => {
-                        Self::dc_rebuilt_residual(engine, &perturbed, &layout, solution, abort)
+                        Self::dc_rebuilt_residual(engine, &perturbed, &layout, &fixed, abort)
                     }
                     Err(_) => Ok(None),
                 }
