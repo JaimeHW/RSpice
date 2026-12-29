@@ -30,16 +30,51 @@ impl Parser<'_> {
         if has_pattern(value)
             && let Some((name, ..)) = destination(target)
         {
-            self.pattern_targets.insert(name.clone());
+            let target = self
+                .hierarchical_names
+                .get(name)
+                .and_then(|path| path.segments.last())
+                .map_or(name, |terminal| &terminal.name);
+            self.pattern_targets.insert(target.clone());
         }
     }
 
     // Keep modules with no vector pattern on the ordinary elaboration path.
     // One range covers every name in a comma-separated declaration.
+    fn mark_generated_vectors(&self, constructs: &mut [GenerateConstruct]) {
+        let mark = |block: &mut GenerateBlock| {
+            self.mark_pattern_vectors(&mut block.items);
+            self.mark_generated_vectors(&mut block.nested);
+        };
+        for construct in constructs {
+            match construct {
+                GenerateConstruct::Loop(v) => mark(&mut v.body),
+                GenerateConstruct::Block(v) => mark(v),
+                GenerateConstruct::Conditional(v) => {
+                    mark(&mut v.then_block);
+                    if let Some(block) = &mut v.else_block {
+                        mark(block);
+                    }
+                }
+                GenerateConstruct::Case(v) => {
+                    for item in &mut v.items {
+                        mark(&mut item.block);
+                    }
+                    if let Some(block) = &mut v.default {
+                        mark(block);
+                    }
+                }
+            }
+        }
+    }
+
     pub(in crate::parser) fn mark_pattern_vectors(&self, module: &mut Module) {
         if self.pattern_targets.is_empty() {
             return;
         }
+        // A hierarchical write can follow the generate block it targets.
+        // Visit declarations after reading all assignments in this module.
+        self.mark_generated_vectors(&mut module.generates);
         let nets = module.digital_nets.iter().map(|d| &d.items);
         let vars = module
             .digital_variables

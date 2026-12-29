@@ -373,7 +373,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
 
     let mut unroller = Unroller {
         aggregates: None,
-        cast_types: packed::cast_types(module),
+        cast_types: packed::cast_types(module).or_else(|| module.sv_types.clone()),
         parameter_actual: false,
         records: None,
         calls: None,
@@ -406,16 +406,39 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     if let Some(error) = unroller.packed_error.take() {
         return Err(error);
     }
-    // Generated bodies have already had parameter reads rewritten.
-    unroller.packed.clear();
+    // Ordinary parameter reads have already been rewritten. Hierarchical
+    // references still have unique temporary symbols until resolution.
+    let parameters = std::mem::take(&mut unroller.packed);
+    let generated_bounds = !expanded.localparams.is_empty()
+        && (!expanded.packed_rows.is_empty() || module.pattern_targets.is_some());
     absorb(module, expanded);
+    if generated_bounds {
+        unroller.constants = module_constants(module);
+    }
     expand_instance_arrays(module)?;
     if !unroller.hierarchy.authored.is_empty() {
         unroller.rewrite_items(module);
         let (resolved, pending) = unroller.hierarchy.resolve()?;
-        unroller.scoped_names = resolved;
         module.pending_hierarchical_references = pending;
         unroller.hierarchy.authored.clear();
+        // Rewrite only these aliases before substituting their resolved
+        // names. A second pass over the parameter itself would turn an
+        // already flattened part select into another row selection.
+        if !parameters.is_empty() {
+            for (symbol, name) in &resolved {
+                if let Some(shape) = parameters.get(name) {
+                    unroller.packed.insert(symbol.clone(), shape.clone());
+                }
+            }
+            if !unroller.packed.is_empty() {
+                unroller.rewrite_items(module);
+                if let Some(error) = unroller.packed_error.take() {
+                    return Err(error);
+                }
+                unroller.packed.clear();
+            }
+        }
+        unroller.scoped_names = resolved;
         unroller.rewrite_items(module);
     }
     packed::prepare_routine_patterns(module)?;
@@ -551,6 +574,7 @@ fn module_constants(module: &Module) -> crate::semantic::DigitalConstants {
 /// separate identities. Analog blocks retain source order across the boundary
 /// between generated and directly authored statements.
 fn absorb(module: &mut Module, expanded: Module) {
+    module.packed_rows.extend(expanded.packed_rows);
     module.digital_nets.extend(expanded.digital_nets);
     module.net_delays.extend(expanded.net_delays);
     module.digital_variables.extend(expanded.digital_variables);
@@ -981,6 +1005,19 @@ impl Unroller<'_> {
             })
             .collect::<Vec<_>>();
         self.expand_items(&block.items, out, true);
+        for (name, inner) in &block.items.packed_rows {
+            let mut qualified = name.clone();
+            self.rename(&mut qualified);
+            if self.packed.contains_key(&qualified) {
+                continue; // A generated localparam was sized before its first use.
+            }
+            let mut ranges = inner.clone();
+            for axis in &mut ranges {
+                self.substitute(&mut axis.msb);
+                self.substitute(&mut axis.lsb);
+            }
+            out.packed_rows.insert(qualified, ranges);
+        }
         if let Some(bindings) = self
             .query_types
             .as_deref()
@@ -1047,7 +1084,7 @@ impl Unroller<'_> {
     }
 
     fn expand_items(&mut self, items: &Module, out: &mut Module, fresh_processes: bool) {
-        self.expand_scoped_declarations(items, out);
+        self.expand_scoped_declarations(items, out, fresh_processes);
         for declaration in &items.digital_nets {
             let mut copy = declaration.clone();
             if let Some(range) = &mut copy.range {

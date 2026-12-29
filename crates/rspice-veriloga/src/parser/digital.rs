@@ -359,7 +359,10 @@ impl Parser<'_> {
         module: Option<&Module>,
     ) -> Result<Vec<VectorRange>, ParseError> {
         let mut ranges = Vec::new();
-        if self.language == SourceLanguage::VerilogAms || module.is_none_or(|m| m.name.is_empty()) {
+        if self.language == SourceLanguage::VerilogAms
+            || module
+                .is_none_or(|m| m.name.is_empty() && self.language != SourceLanguage::SystemVerilog)
+        {
             return Ok(ranges);
         }
         while let Some(axis) = self.parse_optional_vector_range()? {

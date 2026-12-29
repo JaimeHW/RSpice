@@ -308,7 +308,7 @@ pub(super) fn record_error(module: &mut Module, error: ParseError) -> Result<(),
 
 // Resolve an integral alias once. The aggregate pass must not interpret a
 // flattened bit select as another select of the original outer dimension.
-fn prepare_declared(
+pub(super) fn prepare_declared(
     resolver: &mut Unroller<'_>,
     slot: usize,
     parameter: &mut ParameterDecl,
@@ -575,12 +575,12 @@ impl Unroller<'_> {
         let Some(operand) = function.args.first_mut() else {
             return;
         };
+        // Queries run before their operands are rewritten into bit selects.
+        // Consult the active generate scope without renaming the operand yet.
+        let lookup = |name: &SmolStr| self.packed.get(self.scoped_names.get(name).unwrap_or(name));
         let (name, depth, slice) = match &*operand {
             Expression::Identifier(id)
-                if self
-                    .packed
-                    .get(&id.name)
-                    .is_some_and(|shape| shape.usage == ShapeUse::Parameter)
+                if lookup(&id.name).is_some_and(|shape| shape.usage == ShapeUse::Parameter)
                     || self
                         .aggregates
                         .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
@@ -604,7 +604,7 @@ impl Unroller<'_> {
             }
             _ => return,
         };
-        let Some(shape) = self.packed.get(name) else {
+        let Some(shape) = lookup(name) else {
             return;
         };
         // Query operands have not been renamed yet. A declaration in a
@@ -613,7 +613,7 @@ impl Unroller<'_> {
             return;
         }
         if shape.usage == ShapeUse::Parameter
-            && (self.scoped_names.contains_key(name) || self.bindings.contains_key(name))
+            && (self.scoped_names.get(name) == Some(name) || self.bindings.contains_key(name))
         {
             return;
         }

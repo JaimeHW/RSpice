@@ -10,7 +10,12 @@ pub(super) type Shadow = (
 );
 
 impl Unroller<'_> {
-    pub(super) fn expand_scoped_declarations(&mut self, items: &Module, out: &mut Module) {
+    pub(super) fn expand_scoped_declarations(
+        &mut self,
+        items: &Module,
+        out: &mut Module,
+        generated: bool,
+    ) {
         for declaration in &items.localparams {
             let mut copy = declaration.clone();
             self.rename(&mut copy.name);
@@ -37,7 +42,20 @@ impl Unroller<'_> {
                     self.substitute(value);
                 }
             }
+            let slot = self.constants.definitions.len();
             self.constants.definitions.push(copy.clone());
+            if generated && let Some(inner) = items.packed_rows.get(&declaration.name) {
+                let types = self.cast_types.clone();
+                if let Err(err) = packed::prepare_declared(
+                    self,
+                    slot,
+                    &mut copy,
+                    Some(inner.clone()),
+                    types.as_deref(),
+                ) {
+                    self.packed_error.get_mut().get_or_insert(err);
+                }
+            }
             out.localparams.push(copy);
         }
         for declaration in &items.genvars {
