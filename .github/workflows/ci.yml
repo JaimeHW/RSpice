@@ -104,9 +104,9 @@ jobs:
       - name: Browser module loading tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: node --test tools/ci/test_wasm_loader.mjs
-      - name: Published page script tests
+      - name: Published page program tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        run: node --test tools/ci/test_publish_page.mjs
+        run: node --test crates/rspice-publication/tests/page.test.mjs
       - name: Native release packager tests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: python3 tools/release/test_package_native.py

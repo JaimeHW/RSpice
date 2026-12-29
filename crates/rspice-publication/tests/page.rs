@@ -138,3 +138,19 @@ fn a_page_names_only_files_that_exist() {
     }
     assert!(names.len() > 5);
 }
+
+#[test]
+fn every_file_of_the_program_is_served() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("page");
+    let mut written: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    let mut served: Vec<_> = assets()
+        .map(|asset| asset.name)
+        .filter(|name| name.ends_with(".js") || name.ends_with(".css"))
+        .collect();
+    served.sort();
+    assert_eq!(served, written);
+}
