@@ -227,7 +227,12 @@ impl Steps {
     /// Each step's level with the part of `[lower, upper)` it holds over, for
     /// the steps that hold over a nonempty part.
     fn pieces(&self, lower: Value, upper: Value) -> impl Iterator<Item = (Value, Value, Level)> {
-        (0..self.levels.len()).filter_map(move |index| {
+        let first = self
+            .instants
+            .partition_point(|&at| at <= lower)
+            .saturating_sub(1);
+        let end = self.instants.partition_point(|&at| at < upper);
+        (first..end).filter_map(move |index| {
             let next = self.instants.get(index + 1).copied().unwrap_or(self.end);
             let from = self.instants[index].max(lower);
             let to = next.min(upper);
@@ -1342,25 +1347,37 @@ impl Evaluation<'_, '_, '_> {
         (lower <= upper).then_some((lower, upper))
     }
 
-    /// The known pieces of `signal` over `[lower, upper)`, refusing the
-    /// first undefined one.
-    fn known_pieces(
+    /// Visit each level held for a nonempty part of `[lower, upper)`, or
+    /// just the value at a one-instant window for extrema. An unknown
+    /// level fails the reading at the first stretch it occupies.
+    fn visit_window(
         &self,
         signal: &str,
-        steps: &Steps,
-        lower: Value,
-        upper: Value,
-    ) -> Result<Vec<(Value, Value, Value)>, String> {
-        steps
-            .pieces(lower, upper)
-            .map(|(from, to, level)| match level {
-                Level::Known(value) => Ok((from, to, value)),
-                Level::Undefined(state) => Err(format!(
-                    "{} is {state} over [{from:e} s, {to:e} s), inside the measurement window",
-                    signal.trim()
-                )),
-            })
-            .collect()
+        from: Option<Value>,
+        to: Option<Value>,
+        include_single_point: bool,
+        mut visit: impl FnMut(Value, Value, Value),
+    ) -> Result<(), String> {
+        let steps = self.steps(signal)?;
+        let Some((lower, upper)) = self.window(steps, from, to) else {
+            return Err("Empty range".into());
+        };
+        if include_single_point && lower == upper {
+            visit(lower, upper, self.value_at(signal, lower)?);
+            return Ok(());
+        }
+        for (from, to, level) in steps.pieces(lower, upper) {
+            match level {
+                Level::Known(value) => visit(from, to, value),
+                Level::Undefined(state) => {
+                    return Err(format!(
+                        "{} is {state} over [{from:e} s, {to:e} s), inside the measurement window",
+                        signal.trim()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn aggregate(
@@ -1373,52 +1390,21 @@ impl Evaluation<'_, '_, '_> {
         if matches!((from, to), (Some(from), Some(to)) if from > to) {
             return self.failed("Empty range");
         }
-        let steps = match self.steps(signal) {
-            Ok(steps) => steps,
-            Err(error) => return self.failed(&error),
-        };
-        let Some((lower, upper)) = self.window(steps, from, to) else {
-            return self.failed("Empty range");
-        };
-        let pieces = match self.known_pieces(signal, steps, lower, upper) {
-            Ok(pieces) => pieces,
-            Err(error) => return self.failed(&error),
-        };
         let mut window = WindowedIntegral::default();
-        for (from, to, value) in pieces {
+        if let Err(error) = self.visit_window(signal, from, to, false, |from, to, value| {
             window.add(
                 aggregate,
                 value,
                 value,
                 ScaledValue::new(to).plus(ScaledValue::new(-from)),
             );
+        }) {
+            return self.failed(&error);
         }
         match window.value(aggregate, 1.0) {
             Some(value) => MeasureResult::success(self.name(), value),
             None => self.failed("Empty range"),
         }
-    }
-
-    /// The values `signal` takes over `[lower, upper)`, each with the instant
-    /// it begins there; at a window of one instant, the value at it.
-    fn window_values(
-        &self,
-        signal: &str,
-        from: Option<Value>,
-        to: Option<Value>,
-    ) -> Result<Vec<(Value, Value)>, String> {
-        let steps = self.steps(signal)?;
-        let Some((lower, upper)) = self.window(steps, from, to) else {
-            return Err("Empty range".to_string());
-        };
-        if lower == upper {
-            return Ok(vec![(lower, self.value_at(signal, lower)?)]);
-        }
-        Ok(self
-            .known_pieces(signal, steps, lower, upper)?
-            .into_iter()
-            .map(|(from, _, value)| (from, value))
-            .collect())
     }
 
     fn extremum(
@@ -1429,12 +1415,8 @@ impl Evaluation<'_, '_, '_> {
         output: ExtremaOutput,
         is_max: bool,
     ) -> MeasureResult {
-        let values = match self.window_values(signal, from, to) {
-            Ok(values) => values,
-            Err(error) => return self.failed(&error),
-        };
         let mut selected: Option<(Value, Value)> = None;
-        for (instant, value) in values {
+        if let Err(error) = self.visit_window(signal, from, to, true, |instant, _, value| {
             let replaces = selected.is_none_or(|(_, extreme)| {
                 if is_max {
                     value > extreme
@@ -1445,6 +1427,8 @@ impl Evaluation<'_, '_, '_> {
             if replaces {
                 selected = Some((instant, value));
             }
+        }) {
+            return self.failed(&error);
         }
         let Some((instant, value)) = selected else {
             return self.failed("Empty range");
@@ -1457,21 +1441,13 @@ impl Evaluation<'_, '_, '_> {
     }
 
     fn peak_to_peak(&self, signal: &str, from: Option<Value>, to: Option<Value>) -> MeasureResult {
-        let values = match self.window_values(signal, from, to) {
-            Ok(values) => values,
-            Err(error) => return self.failed(&error),
-        };
-        if values.is_empty() {
-            return self.failed("Empty range");
+        let (mut minimum, mut maximum) = (Value::INFINITY, Value::NEG_INFINITY);
+        if let Err(error) = self.visit_window(signal, from, to, true, |_, _, value| {
+            minimum = minimum.min(value);
+            maximum = maximum.max(value);
+        }) {
+            return self.failed(&error);
         }
-        let minimum = values
-            .iter()
-            .map(|(_, value)| *value)
-            .fold(Value::INFINITY, Value::min);
-        let maximum = values
-            .iter()
-            .map(|(_, value)| *value)
-            .fold(Value::NEG_INFINITY, Value::max);
         MeasureResult::success(self.name(), maximum - minimum)
     }
 }
@@ -1512,6 +1488,26 @@ mod tests {
         assert_eq!(series.level_at(4.999), zero);
         assert_eq!(series.level_at(5.0), one);
         assert_eq!(series.level_at(10.0), one);
+    }
+
+    #[test]
+    fn pieces_clip_the_held_step_and_exclude_a_change_at_the_upper_bound() {
+        let high = Level::Known(1.0);
+        let low = Level::Known(0.0);
+        let series = steps(
+            &[(2.0, high), (5.0, low), (7.0, Level::Undefined('z'))],
+            10.0,
+        );
+        let before = 5.0_f64.next_down();
+        assert_eq!(
+            series.pieces(before, 7.0).collect::<Vec<_>>(),
+            [(before, 5.0, high), (5.0, 7.0, low)]
+        );
+        assert_eq!(
+            series.pieces(5.0, 6.0).collect::<Vec<_>>(),
+            [(5.0, 6.0, low)]
+        );
+        assert!(series.pieces(5.0, 5.0).next().is_none());
     }
 
     #[test]
