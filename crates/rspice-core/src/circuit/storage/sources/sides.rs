@@ -383,9 +383,13 @@ impl VoltageSources {
     ) -> Value {
         let [low, high] = levels;
         let [td1, tau1, td2, tau2] = timing;
-        // Published EXP values take the incoming limit at an ideal step.
-        // Published regular derivatives start at the outgoing edge.
-        let side = if side == SourceTimeSide::Published && !DERIVATIVE {
+        // QSPICE publishes an already decaying pulse at TD1 when its
+        // relative TD2 is negative. Otherwise the value at an ideal step
+        // is incoming. Regular derivatives use the outgoing edge.
+        let side = if side == SourceTimeSide::Published
+            && !DERIVATIVE
+            && !(rule == crate::netlist::ExpTimingRule::Qspice && td2 < td1)
+        {
             SourceTimeSide::LeftLimit
         } else {
             side

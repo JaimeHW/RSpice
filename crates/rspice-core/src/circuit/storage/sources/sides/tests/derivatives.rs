@@ -349,6 +349,36 @@ fn sine_burst_sides_keep_the_authored_phase_and_selected_envelope() {
 }
 
 #[test]
+fn negative_exp_fall_publishes_the_profile_side_at_the_rise() {
+    use crate::netlist::ExpTimingRule::{Ltspice, Qspice};
+    for td1 in [-0.0, 1.0] {
+        for timing_rule in [Ltspice, Qspice] {
+            let pair = sources(
+                SourceSpec::Exp {
+                    v1: 0.0,
+                    v2: 1.0,
+                    td1,
+                    tau1: 1.0,
+                    td2: -1.0,
+                    tau2: 1.0,
+                    timing_rule,
+                },
+                SpiceDialect::BestAvailable,
+            );
+            let qspice = timing_rule == Qspice;
+            let tail = (if qspice { -1.0 } else { -1.0 - td1 }).exp_m1();
+            check(&pair, td1, [0.0, tail]);
+            check_slopes(&pair, td1, [0.0, -tail]);
+            check_derivatives(&pair, td1, 2, [0.0, tail]);
+            assert_eq!(
+                pair.0.transient_value_at(0, td1),
+                if qspice { tail } else { 0.0 }
+            );
+        }
+    }
+}
+
+#[test]
 fn physical_exp_derivatives_keep_regular_curvature_separate_from_steps() {
     use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
     let make = |v2, timing_rule, [td1, tau1, td2, tau2]: [Value; 4]| {

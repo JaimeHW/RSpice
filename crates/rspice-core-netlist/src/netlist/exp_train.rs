@@ -311,11 +311,12 @@ impl ExpTrain {
         }
     }
 
-    /// LTspice publishes the incoming value at a jump after startup.
+    /// LTspice publishes the incoming value at a jump. Only a rise
+    /// already in progress before startup contributes at zero.
     #[doc(hidden)]
     pub fn published_value(&self, time: Value) -> Value {
-        self.value_and_slope(time, time > 0.0 && self.dialect == ExpTrainDialect::Ltspice)
-            .0
+        let incoming = self.dialect == ExpTrainDialect::Ltspice && (time > 0.0 || self.td1 == time);
+        self.value_and_slope(time, incoming).0
     }
 
     /// At a possible jump, the adjacent instant on the side a published
@@ -1503,6 +1504,9 @@ mod tests {
         assert_eq!(held.edges_until(11.0).collect::<Vec<_>>(), [1., 6., 11.]);
         assert_eq!(held.published_value(1.0), 0.0);
         assert_eq!(advanced.published_value(0.0), -(-1.0_f64).exp_m1());
+        let at_zero = make(-0.0, -1.0);
+        assert_eq!(at_zero.published_value(0.0), 0.0);
+        assert_eq!(at_zero.value_and_slope(0.0, false).0, (-1.0_f64).exp_m1());
         let mut tiny = make(-1e-20, 1.0);
         tiny.tau1 = 1e-20;
         tiny.tau2 = 1e-20;
