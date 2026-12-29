@@ -112,12 +112,18 @@ fn continuous_repeat(points: &[(Value, Value)], start: Value) -> bool {
         super::sorted_pwl_times(points),
         false,
     ) == last_value
-        && points.windows(2).all(|pair| {
-            let dt = pair[1].0 - pair[0].0;
-            dt >= 0.0
-                && (pair[0].1 == pair[1].1
-                    || (dt > 0.0 && ((pair[1].1 - pair[0].1) / dt).is_finite()))
-        })
+        && points
+            .windows(2)
+            .all(|pair| valid_linear_segment(pair[0], pair[1], true))
+}
+
+fn valid_linear_segment(
+    (t0, v0): (Value, Value),
+    (t1, v1): (Value, Value),
+    require_continuity: bool,
+) -> bool {
+    let dt = t1 - t0;
+    dt >= 0.0 && (!require_continuity || v0 == v1 || (dt > 0.0 && ((v1 - v0) / dt).is_finite()))
 }
 
 /// How an independent source drives a circuit whose steady state a
@@ -343,23 +349,30 @@ impl VoltageSources {
                 }
                 let period = count as Value * sample;
                 if *repeat_count < 0 {
-                    // The initial hold replaces the ramp out of the seam
-                    // until the first plateau of the first pattern.
-                    let (value, edge) = if first == b'1' {
-                        (*vhi, *rise)
-                    } else {
-                        (*vlo, *fall)
-                    };
-                    let from = if Self::pat_seam_value(*vhi, *vlo, first, last) == value {
-                        *delay
-                    } else {
-                        delay + 0.5 * edge
-                    };
+                    let from =
+                        Self::pat_periodic_from([*vhi, *vlo], [*delay, *rise, *fall], first, last);
                     SteadyDrive::periodic([period], from)
                 } else {
-                    SteadyDrive::Settles {
-                        at: delay + (Value::from(*repeat_count) + 1.0) * period,
-                    }
+                    let (_, final_start) = Self::pat_cycle_bounds(*delay, period, *repeat_count);
+                    // The last pattern holds its final bit instead of
+                    // traversing another seam. Ignore a trailing run of
+                    // equal bits, but keep the bound for overlapping edges.
+                    let plateau = 0.5 * if first == b'1' { rise } else { fall };
+                    let at = if *rise > *sample || *fall > *sample {
+                        (final_start + period).max(delay + plateau)
+                    } else if vhi == vlo {
+                        // Only the ramp out of the final seam can move.
+                        final_start + plateau
+                    } else {
+                        let trailing = data.as_bytes()[1..]
+                            .iter()
+                            .rev()
+                            .take_while(|&&bit| bit == last)
+                            .count();
+                        let edge = if last == b'1' { rise } else { fall };
+                        final_start + ((count - trailing) as Value * sample + 0.5 * edge)
+                    };
+                    SteadyDrive::Settles { at }
                 }
             }
             SourceSpec::Exp {
@@ -450,6 +463,23 @@ impl VoltageSources {
 
     fn sine_is_constant(amplitude: Value, frequency: Value, damping: Value, phase: Value) -> bool {
         amplitude == 0.0 || (frequency == 0.0 && (damping == 0.0 || phase.sin() == 0.0))
+    }
+
+    // Until the initial plateau, PAT holds the first bit instead
+    // of playing the ramp out of the repeated seam.
+    fn pat_periodic_from(levels: [Value; 2], timing: [Value; 3], first: u8, last: u8) -> Value {
+        let [high, low] = levels;
+        let [delay, rise, fall] = timing;
+        let (value, edge) = if first == b'1' {
+            (high, rise)
+        } else {
+            (low, fall)
+        };
+        if Self::pat_seam_value(high, low, first, last) == value {
+            delay
+        } else {
+            delay + 0.5 * edge
+        }
     }
 
     /// A PAT whose bits differ at the seam uses half the difference
@@ -1122,25 +1152,24 @@ impl VoltageSources {
                 if Self::pat_is_constant(*vhi, *vlo, data, *repeat_count) {
                     return true;
                 }
-                let mut points = Vec::new();
+                if *repeat_count >= 0
+                    || !integral_cycles(period / (count as Value * sample))
+                    || Self::pat_periodic_from([*vhi, *vlo], [*delay, *rise, *fall], first, last)
+                        > 0.0
+                {
+                    return false;
+                }
+                // The generated pattern starts and ends at the same
+                // seam value. Check its segments without copying the table.
+                let mut previous = None;
+                let mut valid = true;
                 Self::visit_pat_points(*vhi, *vlo, *rise, *fall, *sample, data, |time, value| {
-                    points.push((time, value))
+                    let point = (time, value);
+                    valid &= previous
+                        .is_none_or(|prior| valid_linear_segment(prior, point, require_continuity));
+                    previous = Some(point);
                 });
-                // The initial half-symbol is a hold; it equals the repeated
-                // profile when the end bits agree. Other startup prefixes
-                // need an explicit settled source-time origin.
-                first == last
-                    && *repeat_count < 0
-                    && *delay <= 0.0
-                    && integral_cycles(period / (count as Value * sample))
-                    && periodic_linear_points(
-                        &points,
-                        period,
-                        *delay,
-                        Some(0.0),
-                        require_continuity,
-                        false,
-                    )
+                valid && previous.is_some()
             }
             SourceSpec::Exp { v1, v2, .. } => v1 == v2,
             SourceSpec::ExpTrain(train) => train.v1 == train.v2,
@@ -1682,6 +1711,41 @@ mod tests {
                 );
                 assert_eq!(VoltageSources::minimum_pss_interval(spec, None, pwl), None);
             }
+        }
+    }
+
+    #[test]
+    fn advanced_pat_uses_the_initial_plateau_and_last_changing_bit() {
+        let source = |high, low, delay, data: &str, repeat_count| crate::netlist::SourceSpec::Pat {
+            vhi: high,
+            vlo: low,
+            delay,
+            rise: 0.25,
+            fall: 0.25,
+            sample: 1.0,
+            data: data.into(),
+            repeat_count,
+        };
+        let pwl = PwlSnapshot::default();
+        let repeats = |spec: &crate::netlist::SourceSpec| {
+            VoltageSources::periodic_waveform(spec, 2.0, None, pwl, true)
+        };
+        for data in ["B01", "B10"] {
+            assert!(!repeats(&source(1., 0., -0.0625, data, -1)));
+            assert!(repeats(&source(1., 0., -0.125, data, -1)));
+            assert!(repeats(&source(1., 0., -2., data, -1)));
+        }
+        assert!(repeats(&source(1., -1., 0., "B10", -1)));
+        for (spec, end) in [
+            (source(1., 0., -11., "B1000", 2), -1.875),
+            (source(1., 0., -9.0625, "B0111", 2), 0.0625),
+            (source(0.5, 0.5, -8.25, "B1000", 2), -0.125),
+        ] {
+            assert_eq!(
+                VoltageSources::steady_drive(&spec, None, pwl),
+                SteadyDrive::Settles { at: end }
+            );
+            assert_eq!(repeats(&spec), end < 0.0);
         }
     }
 
