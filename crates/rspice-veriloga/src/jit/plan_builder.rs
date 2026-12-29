@@ -2962,7 +2962,7 @@ pub(crate) fn live_canonical_assignment_slots(
             if !have_entries {
                 mark_canonical_entry_variable_roots(model, mir, limits, true, &mut live)?;
             }
-            mark_event_detector_assignment_roots(&model.assignment_steps, &mut live);
+            mark_effect_assignment_roots(model, &model.assignment_steps, &mut live);
         }
         AssignmentRootPolicy::CfgPreludeSlots => {
             mark_cfg_plan_variable_roots(model, mir, limits, &mut live)?;
@@ -4325,12 +4325,12 @@ pub(crate) fn native_assignment_roots(model: &CompiledModel) -> Vec<bool> {
     let mut live = vec![false; model.num_variables];
     mark_observable_variable_roots(model, &mut live);
     mark_bytecode_entry_variable_roots(model, &mut live);
-    mark_event_detector_assignment_roots(&model.assignment_steps, &mut live);
+    mark_effect_assignment_roots(model, &model.assignment_steps, &mut live);
     live
 }
 
-/// Every slot whose assignment runs an event detector: `cross`, `above` or
-/// `timer`.
+/// Every slot whose assignment does more than give its value: it runs an
+/// event detector (`cross`, `above` or `timer`), or a call that reads a file.
 ///
 /// A detector is evaluated for what it asks of the stepper — a refinement
 /// point at a crossing, a timer's next breakpoint — whether or not anything
@@ -4340,22 +4340,34 @@ pub(crate) fn native_assignment_roots(model: &CompiledModel) -> Vec<bool> {
 /// snapshot as dead and put no point at the crossing, where the interpreter,
 /// which drops nothing, does. The CFG plan keeps the same detectors through
 /// its own dead-code roots.
-fn mark_event_detector_assignment_roots(steps: &[AssignmentStep], live: &mut [bool]) {
-    fn runs_detector(program: &BytecodeProgram) -> bool {
-        program.instructions.iter().any(|instruction| {
-            matches!(
-                instruction,
+///
+/// A file call moves the position the next one reads from, so
+/// `$fgets(line, fd);` skips a line though nothing reads what it returned.
+fn mark_effect_assignment_roots(
+    model: &CompiledModel,
+    steps: &[AssignmentStep],
+    live: &mut [bool],
+) {
+    let has_effect = |program: &BytecodeProgram| {
+        program
+            .instructions
+            .iter()
+            .any(|instruction| match instruction {
                 Instruction::CrossState(_)
-                    | Instruction::AboveState(_)
-                    | Instruction::TimerState(_)
-            )
-        })
-    }
+                | Instruction::AboveState(_)
+                | Instruction::TimerState(_) => true,
+                Instruction::SystemCall { site, .. } => model
+                    .analog_system_calls
+                    .get(*site as usize)
+                    .is_some_and(|call| call.site.function.uses_file_table()),
+                _ => false,
+            })
+    };
     for step in steps {
         match step {
             AssignmentStep::Initialization { .. } | AssignmentStep::Task(_) => {}
             AssignmentStep::Assign(assignment) => {
-                if runs_detector(&assignment.program)
+                if has_effect(&assignment.program)
                     && let Some(slot) = live.get_mut(assignment.var_index)
                 {
                     *slot = true;
@@ -4368,7 +4380,7 @@ fn mark_event_detector_assignment_roots(steps: &[AssignmentStep], live: &mut [bo
                 value,
                 ..
             } => {
-                if runs_detector(index) || runs_detector(value) {
+                if has_effect(index) || has_effect(value) {
                     let end = base.saturating_add(*len).min(live.len());
                     live.iter_mut()
                         .take(end)
@@ -4376,7 +4388,7 @@ fn mark_event_detector_assignment_roots(steps: &[AssignmentStep], live: &mut [bo
                         .for_each(|slot| *slot = true);
                 }
             }
-            AssignmentStep::Loop { body, .. } => mark_event_detector_assignment_roots(body, live),
+            AssignmentStep::Loop { body, .. } => mark_effect_assignment_roots(model, body, live),
         }
     }
 }
