@@ -348,7 +348,7 @@ fn baseline_point<'a>(
     holds_point(point).then_some((other, point))
 }
 
-/// An operating point as the bar names it: its run, and the point where the
+/// An operating point in words: its run, and the point where the
 /// run solved more than one.
 fn point_label(run: &SimulationRun, analysis: &AnalysisResult) -> String {
     let name = run_label(run);
@@ -365,8 +365,22 @@ fn point_label(run: &SimulationRun, analysis: &AnalysisResult) -> String {
     format!("{name} \u{b7} {point}")
 }
 
-/// A run as the bar names it: by its number, and its label unless the label
-/// already starts with that number.
+/// [`point_label`] without the date a run is labelled with until the reader
+/// names it: the bar has room for the number and the point.
+fn bar_label(run: &SimulationRun, analysis: &AnalysisResult) -> String {
+    let (label, number) = (point_label(run, analysis), format!("Run {}", run.id));
+    let dated = label
+        .strip_prefix(&number)
+        .filter(|rest| rest.starts_with(" ("))
+        .and_then(|rest| rest.split_once(')'));
+    match dated {
+        Some((_, point)) => format!("{number}{point}"),
+        None => label,
+    }
+}
+
+/// A run as it is named beside its point: by its number, and its label unless
+/// the label already starts with that number.
 fn run_label(run: &SimulationRun) -> String {
     let name = format!("Run {}", run.id);
     let label = run.label.trim();
@@ -398,7 +412,7 @@ fn baseline_candidates(state: ResultsReads<'_>) -> Vec<(OpBaselinePoint, String)
         if run.dataset_id != active.dataset_id
             && let Some((_, point)) = baseline_point(simulation, active, analysis, same)
         {
-            candidates.push((same, point_label(run, point)));
+            candidates.push((same, bar_label(run, point)));
             continue;
         }
         candidates.extend(
@@ -407,7 +421,7 @@ fn baseline_candidates(state: ResultsReads<'_>) -> Vec<(OpBaselinePoint, String)
                 .filter(|point| holds_point(point))
                 .map(|point| (AnalysisPresentationKey::new(run.dataset_id, point), point))
                 .filter(|(key, _)| *key != shown)
-                .map(|(key, point)| (OpBaselinePoint::Point(key), point_label(run, point))),
+                .map(|(key, point)| (OpBaselinePoint::Point(key), bar_label(run, point))),
         );
     }
     candidates
