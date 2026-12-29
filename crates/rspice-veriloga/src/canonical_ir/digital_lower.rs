@@ -4881,23 +4881,22 @@ impl ProcessLowerer<'_> {
                 nonblocking,
             );
         }
-        if nonblocking && let Some(control) = &assign.timing {
+        let block = if let Some(control) = &assign.timing {
             let wait = match control {
                 TimingControl::Delay(delay) => DigitalWait::Delay(self.delay(block, &delay.value)),
-                TimingControl::Event(event) => self.event_wait(
-                    block,
-                    event,
-                    Some(&DigitalStatement::BlockingAssign(assign.clone())),
-                ),
+                TimingControl::Event(event) => {
+                    self.assignment_event_wait(block, event, assign, nonblocking)
+                }
             };
-            for (target, value) in targets.iter().zip(&carried) {
-                self.write_with_wait(block, target, *value, true, Some(wait.clone()));
+            if nonblocking {
+                for (target, value) in targets.iter().zip(&carried) {
+                    self.write_with_wait(block, target, *value, true, Some(wait.clone()));
+                }
+                return block;
             }
-            return block;
-        }
-        let block = match &assign.timing {
-            Some(control) => self.wait(block, control, None, &mut carried),
-            None => block,
+            self.suspend(block, wait, &mut carried)
+        } else {
+            block
         };
         for (target, value) in targets.iter().zip(carried) {
             self.write(block, target, value, nonblocking);
@@ -4943,13 +4942,7 @@ impl ProcessLowerer<'_> {
         self.builder.seal_block(immediate);
         // A zero count bypasses evaluation of the event expression entirely.
         // The RHS was already sampled, so both paths use the same captured value.
-        let mut guarded = assign.clone();
-        guarded.timing = None;
-        let event_wait = self.event_wait(
-            waiting,
-            event,
-            Some(&DigitalStatement::BlockingAssign(guarded)),
-        );
+        let event_wait = self.assignment_event_wait(waiting, event, assign, nonblocking);
         let wait = DigitalWait::Repeat {
             count: waiting_count,
             event: Box::new(event_wait),

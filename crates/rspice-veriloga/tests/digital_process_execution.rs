@@ -2172,6 +2172,71 @@ fn delayed_nonblocking_writes_capture_values_and_continue_without_suspending() {
 }
 
 #[test]
+fn implicit_intra_assignment_events_wait_for_changes_after_sampling_the_rhs() {
+    for control in ["@*", "@(*)", "repeat (1) @*"] {
+        let mut h = Harness::from_source(&format!(
+            "module events; reg [7:0] data,q;
+             initial begin data=8'h42; q={control} data; end endmodule"
+        ));
+        let stop = expect_suspended(h.run());
+        let wait = match stop.wait() {
+            DigitalWaitRequest::Repeated { event, .. } => event.as_ref(),
+            other => other,
+        };
+        let DigitalWaitRequest::Event(terms) = wait else {
+            panic!("expected an event")
+        };
+        assert_eq!(terms.len(), 1);
+        assert_eq!(terms[0].signal, h.signal("data"));
+        h.set("data", "10011001");
+        expect_finished(h.resume(0, stop.resume_state()));
+        assert_eq!(h.get("q"), "01000010");
+    }
+}
+
+#[test]
+fn implicit_nonblocking_waits_cannot_retain_automatic_observers() {
+    for assignment in ["q <= @* n;", "q <= repeat(1) @* n;", "q[n] <= @* data;"] {
+        let error = VerilogACompiler::default()
+            .compile_canonical_ir(&format!(
+                "module bad; reg [7:0] q,data;
+                 task automatic send(input integer n); {assignment} endtask
+                 initial send(1); endmodule"
+            ))
+            .map(|_| ())
+            .expect_err("a deferred wait would outlive the task");
+        assert!(
+            error.to_string().contains("event control cannot use `n`"),
+            "{error}"
+        );
+    }
+    let mut h = Harness::from_source(
+        "module events; reg [7:0] data,q;
+         task automatic send(input integer n);
+             begin
+                 q <= repeat(n) @* data;
+                 q <= @(data) n;
+             end
+         endtask
+         initial send(2); endmodule",
+    );
+    expect_finished(h.run());
+    let Some(DigitalWaitRequest::Repeated { count, event }) = &h.store.deferred[0].wait else {
+        panic!("expected a repeated event")
+    };
+    assert_eq!(count.remaining().to_u64(), Some(2));
+    let DigitalWaitRequest::Event(terms) = event.as_ref() else {
+        panic!("expected an event")
+    };
+    assert_eq!(terms.len(), 1);
+    assert_eq!(terms[0].signal, h.signal("data"));
+    assert_eq!(
+        h.store.deferred[1].value,
+        DigitalUpdate::FourState(FourStateValue::from_u64(8, 2))
+    );
+}
+
+#[test]
 fn event_nonblocking_writes_capture_values_sensitivities_and_continue() {
     let mut h = Harness::from_source(
         "module events; reg a,b,done; reg [7:0] data,q,implicit_q; wreal changed; real held;

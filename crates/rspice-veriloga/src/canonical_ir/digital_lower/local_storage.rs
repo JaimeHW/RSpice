@@ -302,7 +302,7 @@ impl ProcessLowerer<'_> {
             self.mark_explicit_event(event, required);
             if matches!(event.sensitivity, crate::ast::Sensitivity::Implicit) {
                 let mut names = BTreeSet::new();
-                assignment_reads(assign, &mut names, |_| {});
+                assignment_reads(assign, &mut names);
                 self.mark_names(&names, required);
             }
         }
@@ -598,12 +598,52 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         statement: Option<&DigitalStatement>,
     ) -> DigitalWait {
-        use super::super::digital::DigitalEventExpression;
         let mut locals = BTreeSet::new();
         let mut module = BTreeSet::new();
         if let Some(statement) = statement {
             self.scoped_reads(statement, &mut locals, &mut module);
         }
+        self.wait_for_reads(block, &locals, module)
+    }
+
+    pub(super) fn assignment_event_wait(
+        &mut self,
+        block: BlockId,
+        event: &crate::ast::EventControl,
+        assign: &DigitalAssign,
+        nonblocking: bool,
+    ) -> DigitalWait {
+        if !matches!(event.sensitivity, crate::ast::Sensitivity::Implicit) {
+            return self.event_wait(block, event, None);
+        }
+        // The count and RHS were sampled at encounter. Only the RHS and
+        // target selectors contribute to the implicit event, even for repeat.
+        self.validate_analog_event_reads(&assign.value);
+        let mut reads = BTreeSet::new();
+        assignment_reads(assign, &mut reads);
+        if nonblocking
+            && let Some(name) = reads.iter().find(|name| {
+                self.lookup_local(name)
+                    .is_some_and(|id| self.locals[usize::from(id)].slot.is_some())
+            })
+        {
+            // IEEE 1800-2017 13.3.2. The observer could outlive the activation.
+            self.error(format!("a nonblocking assignment event control cannot use `{name}`, an automatic variable"), event.span);
+            return DigitalWait::Event(Vec::new());
+        }
+        let mut locals = BTreeSet::new();
+        let mut module = BTreeSet::new();
+        self.bind_event_reads(reads, &mut locals, &mut module);
+        self.wait_for_reads(block, &locals, module)
+    }
+
+    fn wait_for_reads(
+        &mut self,
+        block: BlockId,
+        locals: &BTreeSet<DigitalLocalId>,
+        module: BTreeSet<String>,
+    ) -> DigitalWait {
+        use super::super::digital::DigitalEventExpression;
         let signals: BTreeSet<_> = locals
             .iter()
             .flat_map(|&local| self.local_read_dependencies(local))
@@ -677,31 +717,24 @@ impl ProcessLowerer<'_> {
         collect_reads(expression, reads, false);
     }
     fn assignment_event_reads(&mut self, assign: &DigitalAssign, reads: &mut BTreeSet<String>) {
-        assignment_reads(assign, reads, |expr| self.validate_analog_event_reads(expr));
+        self.validate_analog_event_reads(&assign.value);
+        assignment_reads(assign, reads);
+        match &assign.timing {
+            Some(TimingControl::Delay(delay)) => self.event_expression_reads(&delay.value, reads),
+            Some(TimingControl::Event(event)) => {
+                if let Some(count) = &event.repeat {
+                    self.event_expression_reads(count, reads);
+                }
+            }
+            None => {}
+        }
     }
 }
 
 // Storage allocation and the event itself must use the same runtime reads.
 // A type query can require elaboration without observing the queried signal.
-fn assignment_reads(
-    assign: &DigitalAssign,
-    reads: &mut BTreeSet<String>,
-    mut validate: impl FnMut(&Expression),
-) {
-    let mut add = |expr: &Expression| {
-        validate(expr);
-        collect_reads(expr, reads, false);
-    };
-    add(&assign.value);
-    match &assign.timing {
-        Some(TimingControl::Delay(delay)) => add(&delay.value),
-        Some(TimingControl::Event(event)) => {
-            if let Some(count) = &event.repeat {
-                add(count);
-            }
-        }
-        None => {}
-    }
+fn assignment_reads(assign: &DigitalAssign, reads: &mut BTreeSet<String>) {
+    collect_reads(&assign.value, reads, false);
     collect_index_reads(&assign.target, reads, false);
 }
 
