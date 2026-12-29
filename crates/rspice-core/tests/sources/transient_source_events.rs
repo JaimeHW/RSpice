@@ -742,6 +742,57 @@ fn native_physical_events_preserve_a_resolvable_attosecond_tail() {
 }
 
 #[test]
+fn native_output_breakpoints_and_accurate_fft_keep_resolvable_sample_clocks() {
+    for first in [1_f64, 1e-9] {
+        let landing = first.next_up();
+        let ulp = landing.next_up() - landing;
+        let stop = landing + 4096. * ulp;
+        let step = first / 8.;
+        let width = 9. * ulp;
+        let sample = landing + width;
+        let run = |options: &str| {
+            let deck = Netlist::parse(&format!(
+                "authored clocks\n\
+                 V1 x 0 PWL(0 0 0 1 {stop:e} 1) TD={first:e}\nRx x 0 1k\n\
+                 I2 0 v PWL(0 0 0 1 {stop:e} 1) TD={landing:e}\nC1 v 0 {width:e}\nR1 v 0 1e18\n\
+                 .tran {step:e} {stop:e}\n{options}\n.end"
+            ))
+            .unwrap();
+            Engine::default().run_tran(&deck, stop, step)
+        };
+        let fft = format!(".fft V(v) START={sample:e} STOP={stop:e} NP=8");
+        for option in [
+            format!(".options output outputtimepoints={sample:e}"),
+            format!(".options timeint breakpoints={sample:e}"),
+            fft.clone(),
+        ] {
+            let trace = run(&option).unwrap();
+            assert!(trace.time.contains(&landing));
+            let row = trace.time.iter().position(|&time| time == sample).unwrap();
+            let volts = trace.try_voltage_waveform_named("v").unwrap();
+            assert!(volts.iter().all(|v| v.is_finite()));
+            // A 1 A pulse drives C = elapsed time, giving exactly 1 V.
+            assert!((volts[row] - 1.).abs() < 1e-12);
+            if option == fft {
+                let spacing = (stop - sample) / 8.;
+                for i in 0..8 {
+                    assert!(trace.time.contains(&(sample + i as f64 * spacing)));
+                }
+            } else if option.contains("outputtimepoints") {
+                let selected = trace
+                    .output_projection(&[sample], None, 0., stop, 2)
+                    .unwrap();
+                assert_eq!(selected.times(), &[sample, stop]);
+            }
+        }
+        let off = run(&format!(".options fft fft_accurate=0\n{fft}")).unwrap();
+        assert_eq!(off.time, run("").unwrap().time);
+        let error = run(&format!(".options output outputtimepoints={first:e}")).unwrap_err();
+        assert!(error.to_string().contains("OUTPUTTIMEPOINTS"));
+    }
+}
+
+#[test]
 fn native_adjacent_current_jumps_cancel_in_either_source_order() {
     use rspice_core::engine::TransientStartupMode;
     for first in [1e-9_f64, 1., 1.25] {

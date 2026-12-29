@@ -1476,14 +1476,70 @@ impl Engine {
         Ok(())
     }
 
+    /// Reserve room around native sample clocks. A soft breakpoint
+    /// inside the clock floor cannot displace a source. OUTPUTTIMEPOINTS
+    /// needs an exact row and must report such a conflict at admission.
+    fn fit_native_user_clocks(
+        retained: &mut Vec<Value>,
+        existing: &[Value],
+        output: &[Value],
+        stop: Value,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<Value, crate::engine::SimulationError> {
+        use crate::numerics::integration::{clock_resolution, coincides_before};
+        let same_clock = |a, b| coincides_before(a, b, clock_resolution(a));
+        let mut tightest = Value::INFINITY;
+        let mut cursor = 0;
+        let mut previous: Value = 0.;
+        let mut keep = 0;
+        for i in 0..retained.len() {
+            if i % 256 == 0 && abort.is_aborted() {
+                return Err(crate::engine::SimulationError::Aborted);
+            }
+            let time = retained[i];
+            while cursor < existing.len() && existing[cursor] < time {
+                cursor += 1;
+            }
+            let left = previous.max(existing[..cursor].last().copied().unwrap_or(0.));
+            let right = existing.get(cursor).copied().unwrap_or(stop);
+            if same_clock(left, time) || same_clock(time, right) {
+                if output.binary_search_by(|v| v.total_cmp(&time)).is_ok() {
+                    return Err(crate::engine::SimulationError::Circuit(format!(
+                        "OUTPUTTIMEPOINTS time {time:e} is not exactly representable beside a native breakpoint"
+                    )));
+                }
+                continue;
+            }
+            if left < time {
+                tightest = tightest.min(time - left);
+            }
+            if time < right {
+                tightest = tightest.min(right - time);
+            }
+            retained[keep] = time;
+            keep += 1;
+            previous = time;
+        }
+        retained.truncate(keep);
+        Ok(tightest)
+    }
+
     pub(super) fn add_user_transient_breakpoints(
         breakpoints: &mut BreakpointManager,
         netlist: &crate::netlist::Netlist,
-        tstop: Value,
+        window: BreakpointWindow,
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
         source_values: usize,
     ) -> Result<(), crate::engine::SimulationError> {
+        let tstop = window.tstop;
+        let native = window.timestep == TimestepPolicy::Native
+            && window.rules.dialect == SpiceDialect::BestAvailable;
+        let equality = if native {
+            0.
+        } else {
+            crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
+        };
         if !netlist.options.output_time_points.is_empty() {
             let transient_analyses = netlist
                 .analyses
@@ -1512,11 +1568,12 @@ impl Engine {
                     "OUTPUTTIMEPOINTS time {time} exceeds the selected transient stop {tstop}"
                 )));
             }
-            if netlist.options.output_time_points.windows(2).any(|times| {
-                times[0].to_bits() != times[1].to_bits()
-                    && (times[1] - times[0]).abs()
-                        <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
-            }) {
+            if !native
+                && netlist.options.output_time_points.windows(2).any(|times| {
+                    times[0].to_bits() != times[1].to_bits()
+                        && (times[1] - times[0]).abs() <= equality
+                })
+            {
                 return Err(crate::engine::SimulationError::Circuit(
                     "OUTPUTTIMEPOINTS contains distinct times inside the Xyce breakpoint equality tolerance"
                         .to_string(),
@@ -1530,14 +1587,15 @@ impl Engine {
                     .flatten()
                     .any(|candidate| {
                         candidate.to_bits() != time.to_bits()
-                            && (*candidate - time).abs()
-                                <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
+                            && (*candidate - time).abs() <= equality
                     })
             };
-            if netlist.options.output_time_points.iter().any(|time| {
-                conflicts_with(*time, breakpoints.times())
-                    || conflicts_with(*time, &netlist.options.timeint_breakpoints)
-            }) {
+            if !native
+                && netlist.options.output_time_points.iter().any(|time| {
+                    conflicts_with(*time, breakpoints.times())
+                        || conflicts_with(*time, &netlist.options.timeint_breakpoints)
+                })
+            {
                 return Err(crate::engine::SimulationError::Circuit(
                     "OUTPUTTIMEPOINTS is not exactly representable beside an existing Xyce breakpoint"
                         .to_string(),
@@ -1563,6 +1621,13 @@ impl Engine {
             .len()
             .saturating_add(netlist.options.timeint_breakpoints.len())
             .saturating_add(accurate_fft_points);
+        if requested == 0 {
+            return Self::check_source_breakpoint_count(
+                breakpoints.times().len().saturating_add(source_values),
+                abort,
+                max_points,
+            );
+        }
         crate::resource::ResourceLimitError::ensure(
             crate::resource::ResourceKind::ResultValues,
             requested.saturating_add(source_values),
@@ -1610,59 +1675,74 @@ impl Engine {
             }
         }
         retained.sort_by(Value::total_cmp);
-        retained.dedup_by(|left, right| {
-            (*left - *right).abs() <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
-        });
+        retained.dedup_by(|left, right| (*left - *right).abs() <= equality);
         let existing = breakpoints.times();
-        let mut existing_index = 0usize;
-        let mut retained_index = 0usize;
-        let mut union_count = 0usize;
-        let mut last: Option<Value> = None;
-        while existing_index < existing.len() || retained_index < retained.len() {
-            let value = match (
-                existing.get(existing_index).copied(),
-                retained.get(retained_index).copied(),
-            ) {
-                (Some(established), Some(candidate))
-                    if (established - candidate).abs()
-                        <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE =>
-                {
-                    existing_index += 1;
-                    retained_index += 1;
-                    established
+        let tightest = if native {
+            Self::fit_native_user_clocks(
+                &mut retained,
+                existing,
+                &netlist.options.output_time_points,
+                tstop,
+                abort,
+            )?
+        } else {
+            Value::INFINITY
+        };
+        let upper_bound = existing
+            .len()
+            .saturating_add(retained.len())
+            .saturating_add(source_values);
+        if upper_bound > max_points {
+            let mut existing_index = 0usize;
+            let mut retained_index = 0usize;
+            let mut union_count = 0usize;
+            let mut last: Option<Value> = None;
+            while existing_index < existing.len() || retained_index < retained.len() {
+                let value = match (
+                    existing.get(existing_index).copied(),
+                    retained.get(retained_index).copied(),
+                ) {
+                    (Some(established), Some(candidate))
+                        if (established - candidate).abs() <= equality =>
+                    {
+                        existing_index += 1;
+                        retained_index += 1;
+                        established
+                    }
+                    (Some(established), Some(candidate))
+                        if established.total_cmp(&candidate).is_le() =>
+                    {
+                        existing_index += 1;
+                        established
+                    }
+                    (Some(_), Some(candidate)) => {
+                        retained_index += 1;
+                        candidate
+                    }
+                    (Some(established), None) => {
+                        existing_index += 1;
+                        established
+                    }
+                    (None, Some(candidate)) => {
+                        retained_index += 1;
+                        candidate
+                    }
+                    (None, None) => break,
+                };
+                if last.is_none_or(|last| (value - last).abs() > equality) {
+                    union_count = union_count.saturating_add(1);
+                    last = Some(value);
                 }
-                (Some(established), Some(candidate))
-                    if established.total_cmp(&candidate).is_le() =>
-                {
-                    existing_index += 1;
-                    established
-                }
-                (Some(_), Some(candidate)) => {
-                    retained_index += 1;
-                    candidate
-                }
-                (Some(established), None) => {
-                    existing_index += 1;
-                    established
-                }
-                (None, Some(candidate)) => {
-                    retained_index += 1;
-                    candidate
-                }
-                (None, None) => break,
-            };
-            if last.is_none_or(|last| {
-                (value - last).abs() > crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
-            }) {
-                union_count = union_count.saturating_add(1);
-                last = Some(value);
             }
+            crate::resource::ResourceLimitError::ensure(
+                crate::resource::ResourceKind::ResultValues,
+                union_count.saturating_add(source_values),
+                max_points,
+            )?;
         }
-        crate::resource::ResourceLimitError::ensure(
-            crate::resource::ResourceKind::ResultValues,
-            union_count.saturating_add(source_values),
-            max_points,
-        )?;
+        if tightest.is_finite() {
+            breakpoints.preserve_native_gap(tightest);
+        }
         breakpoints.extend(retained);
         Self::check_source_breakpoint_count(
             breakpoints.clock_count().saturating_add(source_values),
@@ -2453,7 +2533,12 @@ mod tests {
                 Engine::add_user_transient_breakpoints(
                     schedule,
                     &netlist,
-                    3.0,
+                    BreakpointWindow {
+                        tstop: 3.0,
+                        tstep_hint: 1.0,
+                        timestep: TimestepPolicy::Native,
+                        rules: SpiceDialect::BestAvailable.into(),
+                    },
                     &crate::abort_signal::NoAbort,
                     limit,
                     source_values,

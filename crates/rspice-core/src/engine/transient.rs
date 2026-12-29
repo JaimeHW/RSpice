@@ -6591,7 +6591,7 @@ impl Engine {
         Self::add_user_transient_breakpoints(
             &mut breakpoints,
             netlist,
-            tstop,
+            source_window,
             abort,
             schedule_limit,
             source_values,

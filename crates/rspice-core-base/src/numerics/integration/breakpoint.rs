@@ -345,6 +345,14 @@ impl BreakpointManager {
         self.tolerance
     }
 
+    /// Reserve the same room for a native user-clock interval as a source gap.
+    #[doc(hidden)]
+    pub fn preserve_native_gap(&mut self, gap: Value) {
+        if gap.is_finite() && gap > 0. {
+            self.tolerance = self.tolerance.min(gap * 0.125);
+        }
+    }
+
     /// Declare the solver's hard minimum step, the shortest interval it can
     /// advance by.
     ///
