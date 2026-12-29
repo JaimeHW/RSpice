@@ -29,8 +29,14 @@ pub(super) fn validate_renumber_request(
                 object.object.clone(),
             ));
         }
-        validate_reference_designator(&object.current_reference)?;
-        validate_name("annotation device family", &object.device_family)?;
+        // Any name a part has can be replaced, whatever it is made of.
+        if object.current_reference.trim().is_empty() {
+            return Err(DesignManagementError::InvalidText {
+                field: "reference designator",
+                value: object.current_reference.clone(),
+            });
+        }
+        validate_prefix(&object.prefix)?;
         if let Some(sheet_id) = object.sheet_id {
             require_non_nil(sheet_id.as_uuid(), "annotation sheet")?;
         }
@@ -79,30 +85,6 @@ pub(super) fn sort_annotation_objects(objects: &mut [&AnnotationObject], order: 
         page.then(within)
             .then_with(|| left.object.cmp(&right.object))
     });
-}
-
-/// The letters a part's new name starts with: its device family's, such as
-/// `R` for a resistor, or else the letters its current name starts with.
-pub(super) fn annotation_prefix(
-    object: &AnnotationObject,
-) -> Result<String, DesignManagementError> {
-    let family = object
-        .device_family
-        .chars()
-        .filter(char::is_ascii_alphabetic)
-        .collect::<String>();
-    let candidate = if family.is_empty() {
-        object
-            .current_reference
-            .chars()
-            .take_while(|character| character.is_ascii_alphabetic())
-            .collect::<String>()
-    } else {
-        family
-    };
-    let prefix = normalize_prefix(&candidate);
-    validate_prefix(&prefix)?;
-    Ok(prefix)
 }
 
 /// The lowest-numbered name with `prefix` that is not `occupied`.
@@ -232,29 +214,6 @@ pub(super) fn validate_prefix(prefix: &str) -> Result<(), DesignManagementError>
     {
         return Err(DesignManagementError::InvalidAnnotationPrefix(
             prefix.to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_reference_designator(value: &str) -> Result<(), DesignManagementError> {
-    validate_name("reference designator", value)?;
-    let prefix_len = value
-        .chars()
-        .take_while(|character| character.is_ascii_alphabetic())
-        .count();
-    let (prefix, number) = value.split_at(prefix_len);
-    validate_prefix(&normalize_prefix(prefix))?;
-    if number.is_empty()
-        || !number.chars().all(|character| character.is_ascii_digit())
-        || number
-            .parse::<u32>()
-            .ok()
-            .filter(|number| *number > 0)
-            .is_none()
-    {
-        return Err(DesignManagementError::InvalidReferenceDesignator(
-            value.to_owned(),
         ));
     }
     Ok(())

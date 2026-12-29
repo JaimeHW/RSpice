@@ -44,7 +44,8 @@ pub struct AnnotationPosition {
 pub struct AnnotationObject {
     pub object: SchematicObjectKey,
     pub current_reference: String,
-    pub device_family: String,
+    /// The letters its new name starts with, in capitals.
+    pub prefix: String,
     pub sheet_id: Option<SheetId>,
     pub position: AnnotationPosition,
     /// The part keeps its name, and no other part of its drawing is given it.
@@ -124,8 +125,7 @@ pub fn preview_renumbering(
         if object.keep {
             continue;
         }
-        let prefix = annotation_prefix(object)?;
-        let new_reference = allocate_reference(&prefix, |candidate| {
+        let new_reference = allocate_reference(&object.prefix, |candidate| {
             occupied.contains(&name_in_drawing(object, candidate))
         })?;
         occupied.insert(name_in_drawing(object, &new_reference));

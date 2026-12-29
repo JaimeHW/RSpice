@@ -191,6 +191,45 @@ fn a_kept_part_keeps_its_name() {
     assert_eq!(names(&app, &top), ["R5", "R1", "R2", "X1"]);
 }
 
+/// Every part is listed. One named by a word starts with Keep ticked and
+/// takes a number once it is unticked, and a placed cell keeps the letters it
+/// was placed with, or else those of its name.
+#[test]
+fn a_word_is_kept_until_it_is_unticked_and_a_cell_keeps_its_letters() {
+    let (mut app, top, block, _) = project();
+    let schematic = &mut app.state.model.schematic;
+    let mut op_amp = LibraryCellInstance::new(&block.library, &block.cell, &block.view);
+    op_amp.reference_prefix = Some("U".to_owned());
+    schematic.add_library_cell_component(Point::new(500, 0), op_amp);
+    let components = &mut schematic.document_mut_for_test().components;
+    components[1].name = "Rload".to_owned();
+    components[3].name = "IC4".to_owned();
+    components[4].name = "U7".to_owned();
+    let load = components[1].id;
+    app.state.sync_active_schematic_to_workspace();
+
+    let mut dialog = RenumberDialogState::default();
+    dialog.choose_scope(1);
+    let plan = dialog.plan(&app.state.model);
+    let rows = (plan.rows.iter())
+        .map(|row| (&*row.name, &*row.new_name, row.keep))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("Rload", "Rload", true),
+            ("R9", "R1", false),
+            ("R5", "R2", false),
+            ("IC4", "IC1", false),
+            ("U7", "U1", false),
+        ]
+    );
+
+    dialog.keep_part(&SchematicObjectKey::new(&top.key(), load).unwrap(), false);
+    assert_eq!(apply_renumbering(&mut dialog, &mut app.state.model), Ok(5));
+    assert_eq!(names(&app, &top), ["R3", "R1", "R2", "IC1", "U1"]);
+}
+
 /// The probe and the saved output that read the part follow it to its new
 /// name, and one Undo takes every name in every drawing back with them.
 #[test]

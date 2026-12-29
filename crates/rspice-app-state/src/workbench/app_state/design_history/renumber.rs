@@ -27,14 +27,15 @@ pub enum RenumberExtent {
 
 impl Model {
     /// What Renumber parts numbers over `extent` in `order`: every named
-    /// part of each drawing it reaches, the parts in `keep` keeping their
-    /// names. Each drawing is numbered on its own, so a block's `R1` and
-    /// the `R1` of the drawing that places it are two parts.
+    /// part of each drawing it reaches. `keep` says of a part whether it
+    /// keeps its name; one it does not mention keeps a name without a number
+    /// at its end, such as `Vin`. Each drawing is numbered on its own, so a
+    /// block's `R1` and the `R1` of the drawing that places it are two parts.
     pub fn renumber_request(
         &self,
         extent: RenumberExtent,
         order: RenumberOrder,
-        keep: &BTreeSet<SchematicObjectKey>,
+        keep: &BTreeMap<SchematicObjectKey, bool>,
     ) -> Result<RenumberRequest, String> {
         let active = self.workspace.content.active_schematic_reference().key();
         let drawings = match extent {
@@ -53,7 +54,7 @@ impl Model {
             };
             let sheets = sheet_layouts(catalog, key);
             for component in &source.design.document().components {
-                let prefix = component.kind.spice_prefix();
+                let prefix = component.name_prefix();
                 if prefix.is_empty() || component.name.trim().is_empty() {
                     continue;
                 }
@@ -63,11 +64,15 @@ impl Model {
                 let (page, zones) = sheet_id
                     .and_then(|id| sheets.get(&id))
                     .map_or((0, None), |(page, zones)| (*page, zones.as_ref()));
+                let is_numbered = component
+                    .name
+                    .trim()
+                    .ends_with(|end: char| end.is_ascii_digit());
                 objects.push(AnnotationObject {
-                    keep: keep.contains(&object),
+                    keep: keep.get(&object).copied().unwrap_or(!is_numbered),
                     object,
                     current_reference: component.name.clone(),
-                    device_family: prefix.to_owned(),
+                    prefix,
                     sheet_id,
                     position: AnnotationPosition {
                         page,

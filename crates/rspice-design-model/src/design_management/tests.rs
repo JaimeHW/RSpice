@@ -709,7 +709,7 @@ fn annotation_object(id: u64, reference: &str, x: i64) -> AnnotationObject {
     AnnotationObject {
         object: object_key(id),
         current_reference: reference.to_owned(),
-        device_family: "R".to_owned(),
+        prefix: "R".to_owned(),
         sheet_id: None,
         position: AnnotationPosition {
             x,

@@ -10,6 +10,17 @@ fn request(objects: Vec<AnnotationObject>) -> RenumberRequest {
     }
 }
 
+/// A part named by a word, or by letters after its number, is numbered like
+/// any other and stops no other from being numbered.
+#[test]
+fn any_present_name_can_be_replaced() {
+    let parts = [(1, "Rload"), (2, "R7"), (3, "M1a")];
+    let objects = parts.map(|(id, name)| annotation_object(id, name, id as i64));
+    let preview = preview_renumbering(&request(objects.to_vec())).unwrap();
+    let names = (preview.mappings.values()).map(|mapping| &*mapping.new_reference);
+    assert_eq!(names.collect::<Vec<_>>(), ["R1", "R2", "R3"]);
+}
+
 #[test]
 fn a_kept_name_is_taken_before_any_other_part_is_numbered() {
     for order in [RenumberOrder::AcrossThenDown, RenumberOrder::DownThenAcross] {

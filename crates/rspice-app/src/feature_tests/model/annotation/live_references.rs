@@ -434,7 +434,7 @@ fn history_resolves_current_configuration_roots_before_rewriting_shared_output_t
             fixture.request = renumber_request(vec![AnnotationObject {
                 object: SchematicObjectKey::new(&child.key(), fixture.sources[0]).unwrap(),
                 current_reference: "V42".to_owned(),
-                device_family: "V".to_owned(),
+                prefix: "V".to_owned(),
                 sheet_id: None,
                 position: AnnotationPosition::default(),
                 keep: false,

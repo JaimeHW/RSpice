@@ -94,8 +94,6 @@ pub enum DesignManagementError {
     EmptySelection,
     #[error("annotation prefix {0:?} must contain 1..={MAX_PREFIX_BYTES} ASCII letters")]
     InvalidAnnotationPrefix(String),
-    #[error("reference designator {0:?} is invalid")]
-    InvalidReferenceDesignator(String),
     #[error("reference designator {0:?} is duplicated")]
     DuplicateReferenceDesignator(String),
     #[error("renumber scope contains no eligible objects")]

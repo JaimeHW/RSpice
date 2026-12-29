@@ -94,7 +94,7 @@ fn fixture(names: &[&str]) -> Fixture {
         objects.push(AnnotationObject {
             object: SchematicObjectKey::new(&owner.key(), id).unwrap(),
             current_reference: (*name).to_owned(),
-            device_family: "V".to_owned(),
+            prefix: "V".to_owned(),
             sheet_id: None,
             position: AnnotationPosition {
                 x: x.into(),
@@ -525,7 +525,7 @@ fn verify_reused_master_annotation(original_names: [&str; 2]) {
     let mut objects = vec![AnnotationObject {
         object: SchematicObjectKey::new(&child_ref.key(), fixture.sources[0]).unwrap(),
         current_reference: "V42".to_owned(),
-        device_family: "V".to_owned(),
+        prefix: "V".to_owned(),
         sheet_id: None,
         position: AnnotationPosition::default(),
         keep: false,
@@ -540,7 +540,7 @@ fn verify_reused_master_annotation(original_names: [&str; 2]) {
             .map(|component| AnnotationObject {
                 object: SchematicObjectKey::new(&root.key(), component.id).unwrap(),
                 current_reference: component.name.clone(),
-                device_family: "X".to_owned(),
+                prefix: "X".to_owned(),
                 sheet_id: None,
                 position: AnnotationPosition {
                     x: component.pos.x.into(),

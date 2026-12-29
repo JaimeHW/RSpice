@@ -2,13 +2,14 @@
 //!
 //! The left of the dialog says what is numbered and in which order; the
 //! right lists every part in reach with the name it would get, and a part
-//! whose Keep box is ticked keeps its own. Each drawing is numbered on its
+//! whose Keep box is ticked keeps its own. The box of a name without a number
+//! at its end, such as `Vin`, starts ticked. Each drawing is numbered on its
 //! own, as Virtuoso names each cell view's instances on their own: a block's
 //! `R1` and the `R1` of the drawing that places it are two parts. Renumber
 //! gives the new names at once, with every probe, output and setup name that
 //! follows a renamed part, as one undo step.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use egui::{Align, Context, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, Group, RowKey, TableState};
@@ -43,8 +44,8 @@ pub struct RenumberDialogState {
     scope: usize,
     /// Which of [`ORDERS`] is chosen.
     order: usize,
-    /// The parts whose Keep box is ticked.
-    keep: BTreeSet<SchematicObjectKey>,
+    /// Each Keep box the reader has set, and whether it is ticked.
+    keep: BTreeMap<SchematicObjectKey, bool>,
     table: TableState,
     /// The list as last worked out; `None` until it is worked out again.
     plan: Option<RenumberPlan>,
@@ -72,11 +73,7 @@ impl RenumberDialogState {
 
     /// Tick or clear the Keep box of `object`.
     pub fn keep_part(&mut self, object: &SchematicObjectKey, kept: bool) {
-        if kept {
-            self.keep.insert(object.clone());
-        } else {
-            self.keep.remove(object);
-        }
+        self.keep.insert(object.clone(), kept);
         self.plan = None;
     }
 
@@ -147,7 +144,7 @@ impl RenumberPlan {
         model: &Model,
         scope: usize,
         order: usize,
-        keep: &BTreeSet<SchematicObjectKey>,
+        keep: &BTreeMap<SchematicObjectKey, bool>,
     ) -> Self {
         let request = match model.renumber_request(
             RenumberDialogState::extent(scope),
