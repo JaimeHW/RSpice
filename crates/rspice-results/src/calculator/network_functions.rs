@@ -12,6 +12,7 @@ use num_complex::Complex64;
 
 use super::evaluator::EvaluationError;
 use super::value::{CalcValue, ComplexValue, NumericValue, RealValue, finite};
+use crate::network_matrix::two_port::{MaximumGain, TwoPortScattering};
 
 /// The fewest and most arguments a two-port function takes.
 fn arity(name: &str) -> Option<(usize, usize)> {
@@ -115,20 +116,18 @@ impl TwoPort {
                 + (self.s12 * self.s21).norm())
     }
 
-    /// MAG = |S21|/|S12|·(K − √(K² − 1)) when μ > 1, else MSG = |S21|/|S12|.
-    /// Undefined (a hole) where neither exists.
+    /// MAG = |S21|/|S12|·(K − √(K² − 1)) of an unconditionally stable
+    /// two-port, else MSG = |S21|/|S12|, as the Smith chart's details give
+    /// it. Undefined (a hole) where neither exists.
     fn maximum_gain(&self) -> f64 {
-        let forward = self.s21.norm_sqr();
-        let reverse = (self.s12 * self.s21).norm();
-        if self.mu_load() > 1.0 {
-            let numerator = self.rollett_numerator();
-            let discriminant = numerator * numerator - 4.0 * reverse * reverse;
-            if numerator <= 0.0 || discriminant < 0.0 {
-                return f64::NAN;
-            }
-            return 2.0 * forward / (numerator + discriminant.sqrt());
+        TwoPortScattering {
+            s11: self.s11,
+            s12: self.s12,
+            s21: self.s21,
+            s22: self.s22,
         }
-        self.s21.norm() / self.s12.norm()
+        .maximum_gain()
+        .map_or(f64::NAN, MaximumGain::linear)
     }
 
     fn input_reflection(&self, load: Complex64) -> Complex64 {

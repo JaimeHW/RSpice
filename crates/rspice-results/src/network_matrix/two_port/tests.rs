@@ -153,6 +153,55 @@ fn the_maximum_gain_is_the_available_gain_of_a_stable_device() {
     assert!((stable / (17.973 / 0.030) - 1.0).abs() < 1.0e-12);
 }
 
+/// A lone series or shunt element, and a lossless ladder in its passband and
+/// its stopband, have K = μ = 1: rounding leaves μ on either side of it, and
+/// each reads as unconditionally stable with a maximum gain of 1. A device
+/// past the bound by a part in a million does not.
+#[test]
+fn a_passive_two_port_at_the_stability_bound_is_unconditionally_stable() {
+    let series = |z: Complex64| {
+        let a = z / (z + 100.0);
+        TwoPortScattering {
+            s11: a,
+            s12: 1.0 - a,
+            s21: 1.0 - a,
+            s22: a,
+        }
+    };
+    let shunt = |z: Complex64| {
+        let a = -50.0 / (2.0 * z + 50.0);
+        TwoPortScattering {
+            s11: a,
+            s12: 1.0 + a,
+            s21: 1.0 + a,
+            s22: a,
+        }
+    };
+    let mut below = 0;
+    for decade in 0..240 {
+        let ohms = 10f64.powf(f64::from(decade) / 40.0 - 2.0);
+        for device in [
+            series(Complex64::new(ohms, 0.0)),
+            series(Complex64::new(0.0, ohms)),
+            shunt(Complex64::new(ohms, 0.0)),
+            shunt(Complex64::new(0.0, -ohms)),
+        ] {
+            below += usize::from(device.mu_load() < 1.0);
+            assert!(device.is_unconditionally_stable(), "{ohms}: {device:?}");
+            let Some(MaximumGain::Available(gain)) = device.maximum_gain() else {
+                panic!("{ohms}: {:?}", device.maximum_gain());
+            };
+            assert!((gain - 1.0).abs() < 1.0e-9, "{ohms}: {gain}");
+        }
+    }
+    assert!(below > 0, "rounding puts some of them under 1");
+
+    let mut past = series(Complex64::new(10.0, 0.0));
+    past.s21 *= 1.0 + 1.0e-6;
+    assert!(!past.is_unconditionally_stable());
+    assert!(matches!(past.maximum_gain(), Some(MaximumGain::Stable(_))));
+}
+
 #[test]
 fn the_noise_circle_matches_the_published_example() {
     // Fmin = 1.6 dB, Γopt = 0.62 ∠ 100°, RN = 20 Ω, Z0 = 50 Ω; the 3 dB

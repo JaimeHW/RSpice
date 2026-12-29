@@ -114,9 +114,22 @@ impl TwoPortScattering {
             / ((self.s11 - delta * self.s22.conj()).norm() + (self.s12 * self.s21).norm())
     }
 
-    /// Whether every passive source and load keeps both ports stable.
+    /// By how much the numerator of μ exceeds its denominator: positive
+    /// exactly when μ > 1. A difference of coefficients of the order of 1,
+    /// so its rounding is theirs; μ itself divides that rounding by a
+    /// denominator that vanishes in a stopband.
+    fn stability_surplus(&self) -> f64 {
+        let delta = self.determinant();
+        (1.0 - self.s11.norm_sqr())
+            - ((self.s22 - delta * self.s11.conj()).norm() + (self.s12 * self.s21).norm())
+    }
+
+    /// Whether every passive source and load keeps both ports stable. A
+    /// lossless network and a lone series or shunt element have μ = 1
+    /// exactly, which rounding puts on either side of it: at the bound, no
+    /// passive termination reflects more than it is sent.
     pub fn is_unconditionally_stable(&self) -> bool {
-        self.mu_load() > 1.0
+        self.stability_surplus() >= -super::SCATTERING_TOLERANCE
     }
 
     /// The reflection looking into port 1 with port 2 terminated in `load`.
@@ -148,7 +161,9 @@ impl TwoPortScattering {
     pub fn maximum_gain(&self) -> Option<MaximumGain> {
         let forward = self.s21.norm_sqr();
         let reverse = (self.s12 * self.s21).norm();
-        if self.is_unconditionally_stable() {
+        // At K = 1 the two are one figure, |S21|/|S12|, which the ratio
+        // gives without the difference MAG is written with.
+        if self.stability_surplus() > super::SCATTERING_TOLERANCE {
             // MAG = |S21|/|S12|·(K − √(K² − 1)), written without the division
             // by |S12| so a unilateral two-port reads |S21|²/((1−|S11|²)(1−|S22|²)).
             let numerator = self.rollett_numerator();
@@ -160,7 +175,11 @@ impl TwoPortScattering {
             return gain.is_finite().then_some(MaximumGain::Available(gain));
         }
         let ratio = self.s21.norm() / self.s12.norm();
-        (ratio.is_finite() && ratio > 0.0).then_some(MaximumGain::Stable(ratio))
+        (ratio.is_finite() && ratio > 0.0).then_some(if self.is_unconditionally_stable() {
+            MaximumGain::Available(ratio)
+        } else {
+            MaximumGain::Stable(ratio)
+        })
     }
 
     /// Available power gain with port 1 driven from `source` and port 2

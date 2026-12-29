@@ -373,7 +373,11 @@ fn passivity(
         })
         .collect::<Vec<_>>();
     let at = fmt_si_significant(frequency, "Hz", significant_digits);
-    let (line, detail) = match network_quality_with_abort(&values, 1e-10, &NoAbort) {
+    let (line, detail) = match network_quality_with_abort(
+        &values,
+        rspice_results::network_matrix::SCATTERING_TOLERANCE,
+        &NoAbort,
+    ) {
         Ok(quality) => {
             let verdict = match quality.passivity {
                 SampledPassivity::Passive => "passive",
