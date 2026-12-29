@@ -392,33 +392,94 @@ mod maximum_step_tests {
 enum TransientOutputCoordinate {
     Accepted(usize),
     Linear {
-        previous: usize,
-        current: usize,
-        from_current: Value,
+        // The previous row is always current - 1. A nonzero index also
+        // leaves room for the Accepted variant without enlarging the row.
+        current: std::num::NonZeroUsize,
+        left: Value,
+        right: Value,
+        fraction: Value,
     },
 }
 
 impl TransientOutputCoordinate {
-    /// The sample of a series whose accepted sample `index` is `value(index)`, reading the
-    /// accepted samples in increasing order. Interval schedules use the same current-side
-    /// linear formula as Xyce 7.10's transient integration methods; an exact accepted sample is
-    /// copied without arithmetic so its IEEE-754 value is unchanged.
-    fn sample(self, mut value: impl FnMut(usize) -> Value) -> Value {
+    fn between(
+        current: usize,
+        left: Value,
+        right: Value,
+        target: Value,
+        xyce_interval: bool,
+    ) -> Result<Self, OutputScheduleError> {
+        let current = std::num::NonZeroUsize::new(current)
+            .ok_or("transient interpolation has no preceding sample")?;
+        if target == left {
+            return Ok(Self::Accepted(current.get() - 1));
+        }
+        if target == right {
+            return Ok(Self::Accepted(current.get()));
+        }
+        let width = right - left;
+        let from_previous = target - left;
+        let from_current = target - right;
+        if from_previous < 0.0 || from_current > 0.0 {
+            return Err("sampled output has an invalid interpolation bracket".into());
+        }
+        // Reuse the weight for every signal. Ordinary Xyce interval rows
+        // use current-side arithmetic, except where subtracting from the
+        // far end loses the short distance from the previous row.
+        let near_left = if xyce_interval {
+            from_previous <= width * Value::EPSILON.sqrt()
+        } else {
+            from_previous <= -from_current
+        };
+        let fraction = (if near_left {
+            from_previous
+        } else {
+            from_current
+        }) / width;
+        Ok(Self::Linear {
+            current,
+            left,
+            right,
+            fraction,
+        })
+    }
+
+    /// Read samples in increasing order. An exact accepted sample is copied
+    /// without arithmetic so its IEEE-754 value is unchanged.
+    #[inline]
+    fn sample(self, time: impl FnOnce() -> Value, mut value: impl FnMut(usize) -> Value) -> Value {
         match self {
             Self::Accepted(index) => value(index),
             Self::Linear {
-                previous,
                 current,
-                from_current,
+                left,
+                right,
+                fraction,
             } => {
-                let previous_value = value(previous);
-                let current_value = value(current);
-                current_value + from_current * (current_value - previous_value)
+                let previous_value = value(current.get() - 1);
+                let current_value = value(current.get());
+                let base = if fraction > 0.0 {
+                    previous_value
+                } else {
+                    current_value
+                };
+                let result = base + fraction * (current_value - previous_value);
+                if result.is_finite()
+                    && fraction.is_normal()
+                    && result.abs() >= base.abs() * Value::EPSILON.sqrt()
+                {
+                    return result;
+                }
+                Self::recover((left, previous_value), (right, current_value), time())
             }
         }
     }
-}
 
+    #[cold]
+    fn recover(left: (Value, Value), right: (Value, Value), time: Value) -> Value {
+        crate::numerics::interpolate_segment(left, right, time)
+    }
+}
 /// Programmatic schedules can supply either sign of zero. Treat them as
 /// one clock, preserving exact comparisons for every other timestamp.
 pub(crate) fn compare_output_times(left: Value, right: Value) -> std::cmp::Ordering {
@@ -535,20 +596,13 @@ impl TransientOutputProjection {
             {
                 Ok(index) => TransientOutputCoordinate::Accepted(index),
                 Err(current) if current > 0 && current < source_times.len() => {
-                    let previous = current - 1;
-                    let width = source_times[current] - source_times[previous];
-                    let from_current = (time - source_times[current]) / width;
-                    if !width.is_finite()
-                        || !from_current.is_finite()
-                        || !(-1.0..=0.0).contains(&from_current)
-                    {
-                        return Err("sampled output has an invalid interpolation bracket".into());
-                    }
-                    TransientOutputCoordinate::Linear {
-                        previous,
+                    TransientOutputCoordinate::between(
                         current,
-                        from_current,
-                    }
+                        source_times[current - 1],
+                        source_times[current],
+                        time,
+                        false,
+                    )?
                 }
                 _ => {
                     return Err(
@@ -583,7 +637,8 @@ impl TransientOutputProjection {
         Ok(self
             .coordinates
             .iter()
-            .map(|coordinate| coordinate.sample(|index| values[index]))
+            .enumerate()
+            .map(|(row, coordinate)| coordinate.sample(|| self.times[row], |index| values[index]))
             .collect())
     }
 }
@@ -606,7 +661,7 @@ impl TransientOutputRow {
     /// `value(index)`, as [`TransientOutputProjection::project`] projects the
     /// whole series; the accepted samples are read in increasing order.
     pub fn sample(&self, value: impl FnMut(usize) -> Value) -> Value {
-        self.coordinate.sample(value)
+        self.coordinate.sample(|| self.time, value)
     }
 }
 
@@ -875,18 +930,7 @@ fn interpolation_bracket(
         )
         .into());
     };
-    let width = time - previous_time;
-    let from_current = (target - time) / width;
-    if !from_current.is_finite() || !(-1.0..=0.0).contains(&from_current) {
-        return Err(
-            format!("transient output time {target} has an invalid interpolation bracket").into(),
-        );
-    }
-    Ok(TransientOutputCoordinate::Linear {
-        previous: current - 1,
-        current,
-        from_current,
-    })
+    TransientOutputCoordinate::between(current, previous_time, time, target, true)
 }
 
 /// One accepted digital event sample for a named XSPICE digital node.
@@ -3081,6 +3125,45 @@ mod tests {
         assert_eq!(result.try_voltage_at(1, 1), Some(2.0));
         assert_eq!(result.try_voltage_at(1, 2), None);
         assert_eq!(result.try_voltage_at(2, 0), None);
+    }
+
+    #[test]
+    fn sampled_output_preserves_finite_values_at_extreme_scales() {
+        let project = |times: &[Value], requested: &[Value], values: &[Value]| {
+            TransientOutputProjection::interpolate_times(times, requested, requested.len())
+                .unwrap()
+                .project(values)
+                .unwrap()
+        };
+        let tiny = Value::from_bits(1);
+        for (times, sample, values) in [
+            ([0., 2.], tiny, [0., 1e308]),
+            ([-2., 0.], -tiny, [1e308, 0.]),
+        ] {
+            // The fraction underflows, but its product with the signal does not.
+            assert_eq!(project(&times, &[sample], &values), [tiny * 5e307]);
+        }
+        assert_eq!(project(&[0., 1.], &[1e-20], &[0., 1e20]), [1.]);
+        let huge = [-1e308, 1e308];
+        assert_eq!(project(&huge, &[0.], &huge), [0.]);
+        assert_eq!(project(&[0., 1.], &[0.25, 0.5], &huge), [-5e307, 0.]);
+        let schedule = XyceOutputIntervalSchedule {
+            initial_interval: 0.25,
+            intervals: vec![],
+        };
+        let interval = TransientOutputProjection::from_accepted_times(
+            &[0., 1.],
+            &[],
+            Some(&schedule),
+            0.,
+            1.,
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            interval.project(&huge).unwrap(),
+            [-1e308, -5e307, 0., 5e307, 1e308]
+        );
     }
 
     #[test]
