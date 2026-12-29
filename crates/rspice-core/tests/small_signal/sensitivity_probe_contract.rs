@@ -67,6 +67,44 @@ fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn linearized_sensitivity_reads_cancelled_bias_and_adjoint_drops_from_branches() {
+    let engine = Engine::default();
+    let netlist = Netlist::parse(
+        "Floating resistor\nV1 d s -.1\nVG s 0 1e18\nR1 s d 1k\nF1 0 out V1 1\nR2 out 0 1\n.end\n",
+    )
+    .unwrap();
+    let circuit = engine.build_circuit(&netlist).unwrap();
+    let node = |name| circuit.get_node_by_name(name).unwrap();
+    for (a, b, v) in [("d", "s", -0.1), ("s", "d", 0.1), ("d", "d", 0.)] {
+        let pair = engine
+            .run_sensitivity_linearized(&netlist, node(a), Some(node(b)))
+            .unwrap();
+        close(pair.output_value.into(), v.into());
+    }
+    let slope = engine
+        .run_sensitivity_linearized(&netlist, node("out"), None)
+        .unwrap();
+    close(slope.get("R1").unwrap().absolute.into(), (-1e-7).into());
+
+    // H1 observes V1's current. Its gain is too small to survive in
+    // the difference of the two 1 Gohm adjoint values.
+    let netlist = Netlist::parse(
+        "Adjoint\nV1 d s .1\nI1 s d 0\nR1 d s 1k\nR2 s 0 1e9\nI2 0 s 1e-9\nH1 out s V1 1e-9\n.end\n"
+    ).unwrap();
+    let out = engine
+        .build_circuit(&netlist)
+        .unwrap()
+        .get_node_by_name("out")
+        .unwrap();
+    let slope = engine
+        .run_sensitivity_linearized(&netlist, out, None)
+        .unwrap();
+    close(slope.get("I1").unwrap().absolute.into(), 1e-9.into());
+    close(slope.get("R1").unwrap().absolute.into(), 1e-16.into());
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn dc_fet_sensitivity_includes_the_operating_point_shunts_omitted_from_ac() {
     let engine = Engine::default();
     let forward = "VD d 0 3\nJ1 d out 0 fm\n.model fm NJF(VTO=-2 IS=1e-30)";

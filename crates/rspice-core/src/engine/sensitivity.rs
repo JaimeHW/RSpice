@@ -438,6 +438,7 @@ impl Engine {
             super::small_signal_bias::BiasSource::OperatingPoint,
             abort,
         )?;
+        let drops = circuit.dc_voltage_drops(&dc_solution);
         circuit.linearize_the_operating_point();
         progress.report(0.6)?;
         let derivatives = progress.stage(0.6, 0.95);
@@ -487,8 +488,9 @@ impl Engine {
         small_signal
             .solve_transpose_into(&observation, &mut complex_adjoint)
             .map_err(SimulationError::Solver)?;
+        drop(observation);
         let mut adjoint = Vec::with_capacity(matrix_size);
-        for value in complex_adjoint {
+        for &value in &complex_adjoint {
             let imaginary_tolerance = 64.0 * Value::EPSILON * value.re.abs().max(1.0);
             if !value.re.is_finite()
                 || !value.im.is_finite()
@@ -502,8 +504,7 @@ impl Engine {
             adjoint.push(value.re);
         }
 
-        let output_value = output_index.map_or(0.0, |index| dc_solution[index])
-            - reference_index.map_or(0.0, |index| dc_solution[index]);
+        let output_value = drops.voltage(&dc_solution, output_pos, output_neg.unwrap_or(0));
         let output_name = Self::sensitivity_output_name(
             &AcSensitivityOutput::Voltage {
                 positive: output_pos,
@@ -516,7 +517,24 @@ impl Engine {
                 SimulationError::Solver(crate::solver::SolverError::SingularMatrix),
             )?;
         let result = analyzer
-            .build_result_with_abort(&output_name, output_value, abort)
+            .build_result_with_abort(&output_name, output_value, abort, |p, n| {
+                // This API observes a node pair, so no branch row is driven
+                // on the right-hand side of the transposed system.
+                let adjoint =
+                    if super::transfer::cancellation(complex_adjoint[p], complex_adjoint[n]) {
+                        super::transfer::adjoint_branch_drop(
+                            &small_signal,
+                            &circuit,
+                            [p, n],
+                            &complex_adjoint,
+                            &[],
+                        )
+                        .map(|drop| drop.re)
+                    } else {
+                        None
+                    };
+                (drops.get(p + 1, n + 1), adjoint)
+            })
             .map_err(|error| match error {
                 SensitivityAnalysisError::Aborted => SimulationError::Aborted,
             })?

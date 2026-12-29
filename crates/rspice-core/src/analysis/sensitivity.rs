@@ -834,7 +834,12 @@ impl SensitivityAnalyzer {
     /// ∂V/∂R = -λᵀ · (∂G/∂R · V)
     ///       = -λᵀ · (-1/R² · stamps) · V
     ///       = (1/R²) · (λᵢ - λⱼ) · (Vᵢ - Vⱼ)
-    fn resistor_sensitivity(&self, elem: &ElementDesc) -> Value {
+    fn resistor_sensitivity(
+        &self,
+        elem: &ElementDesc,
+        voltage: Option<Value>,
+        adjoint: Option<Value>,
+    ) -> Value {
         if let Some(branch) = elem.branch_index {
             // Vp - Vn - R*I = 0: -lambda^T (dG/dR) x = lambda_branch * I.
             return ScaledValue::new(self.adjoint[branch])
@@ -842,7 +847,10 @@ impl SensitivityAnalyzer {
                 .binary64();
         }
         let r = elem.value;
-        let difference = |values: &[Value]| {
+        let difference = |values: &[Value], resolved: Option<Value>| {
+            if let Some(value) = resolved {
+                return ScaledValue::new(value);
+            }
             ScaledValue::product_sum(
                 ScaledValue::new(elem.node_pos.map_or(0.0, |index| values[index])),
                 ScaledValue::new(1.0),
@@ -853,9 +861,9 @@ impl SensitivityAnalyzer {
 
         // ∂G/∂R = -G² = -1/R²
         // Sensitivity = -λᵀ · (∂G/∂R · V) = (1/R²) · (λᵢ - λⱼ) · (Vᵢ - Vⱼ)
-        difference(&self.adjoint)
+        difference(&self.adjoint, adjoint)
             .divide(ScaledValue::new(r))
-            .multiply(difference(&self.solution).divide(ScaledValue::new(r)))
+            .multiply(difference(&self.solution, voltage).divide(ScaledValue::new(r)))
             .binary64()
     }
 
@@ -872,8 +880,8 @@ impl SensitivityAnalyzer {
     ///
     /// With residual form Gx - b = 0:
     /// d(output)/dI = lambda^T * db/dI = -(lambda_pos - lambda_neg)
-    fn current_source_sensitivity(&self, elem: &ElementDesc) -> Value {
-        -self.adjoint_difference(elem.node_pos, elem.node_neg)
+    fn current_source_sensitivity(&self, elem: &ElementDesc, adjoint: Option<Value>) -> Value {
+        -adjoint.unwrap_or_else(|| self.adjoint_difference(elem.node_pos, elem.node_neg))
     }
 
     /// Compute sensitivity of an independent voltage source DC value.
@@ -979,6 +987,7 @@ impl SensitivityAnalyzer {
             &Self::voltage_output_name(output_node, output_ref),
             output_value,
             abort,
+            |_, _| (None, None),
         )
     }
 
@@ -1017,6 +1026,7 @@ impl SensitivityAnalyzer {
             &Self::voltage_output_name(output_node, output_ref),
             output_value,
             abort,
+            |_, _| (None, None),
         )
     }
 
@@ -1043,11 +1053,14 @@ impl SensitivityAnalyzer {
         Ok(true)
     }
 
+    /// A sparse caller can resolve bias and adjoint drops from the original
+    /// branch equations when their node values no longer distinguish them.
     pub(crate) fn build_result_with_abort(
         &self,
         output_name: &str,
         output_value: Value,
         abort: &dyn AbortSignal,
+        drops: impl Fn(usize, usize) -> (Option<Value>, Option<Value>),
     ) -> Result<Option<SensitivityResult>, SensitivityAnalysisError> {
         ensure_sensitivity_not_aborted(abort)?;
         if !output_value.is_finite() {
@@ -1070,10 +1083,18 @@ impl SensitivityAnalyzer {
             {
                 return Ok(None);
             }
+            let (bias, adjoint) = match (elem.element_type, elem.node_pos, elem.node_neg) {
+                (ElementType::Resistor | ElementType::CurrentSource, Some(p), Some(n))
+                    if p != n && elem.branch_index.is_none() =>
+                {
+                    drops(p, n)
+                }
+                _ => (None, None),
+            };
             let absolute = match elem.element_type {
-                ElementType::Resistor => self.resistor_sensitivity(elem),
+                ElementType::Resistor => self.resistor_sensitivity(elem, bias, adjoint),
                 ElementType::Capacitor | ElementType::Inductor => self.capacitor_sensitivity(elem),
-                ElementType::CurrentSource => self.current_source_sensitivity(elem),
+                ElementType::CurrentSource => self.current_source_sensitivity(elem, adjoint),
                 ElementType::VoltageSource => self.voltage_source_sensitivity(elem),
                 ElementType::Transconductance
                 | ElementType::Transresistance
