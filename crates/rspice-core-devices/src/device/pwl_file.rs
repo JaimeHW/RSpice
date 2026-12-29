@@ -21,6 +21,7 @@
 //! Uses binary search for O(log n) interpolation on large datasets.
 
 use crate::Value;
+use crate::netlist::PwlDataRule;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek};
@@ -89,6 +90,8 @@ pub struct PwlWaveform {
     times: Vec<Value>,
     /// Value points (corresponding to times)
     values: Vec<Value>,
+    /// Number charged to the input budget, before any profile merges rows.
+    input_rows: usize,
     /// Time scaling factor
     pub time_scale: Value,
     /// Value scaling factor
@@ -102,6 +105,15 @@ pub struct PwlWaveform {
 impl PwlWaveform {
     /// Create a new PWL waveform from time-value pairs
     pub fn new(points: Vec<(Value, Value)>) -> Result<Self, PwlFileError> {
+        Self::from_points(points, PwlDataRule::Native)
+    }
+
+    fn from_points(
+        mut points: Vec<(Value, Value)>,
+        rule: PwlDataRule,
+    ) -> Result<Self, PwlFileError> {
+        let input_rows = points.len();
+        rule.normalize_table(&mut points);
         if points.is_empty() {
             return Err(PwlFileError::EmptyData);
         }
@@ -123,6 +135,7 @@ impl PwlWaveform {
         Ok(Self {
             times,
             values,
+            input_rows,
             time_scale: 1.0,
             value_scale: 1.0,
             time_offset: 0.0,
@@ -679,6 +692,12 @@ impl PwlWaveform {
         self.times.len()
     }
 
+    /// A cached table must satisfy the same input limit as a fresh read.
+    #[doc(hidden)]
+    pub fn input_rows(&self) -> usize {
+        self.input_rows
+    }
+
     #[doc(hidden)]
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -794,7 +813,18 @@ pub fn load_csv_with_limits<P: AsRef<Path>>(
     path: P,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<Vec<(Value, Value)>, PwlFileError> {
-    let file = File::open(path.as_ref())?;
+    let points = load_csv_rows(path.as_ref(), resource_limits)?;
+    if points.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
+        return Err(PwlFileError::NonMonotonic);
+    }
+    Ok(points)
+}
+
+fn load_csv_rows(
+    path: &Path,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<Vec<(Value, Value)>, PwlFileError> {
+    let file = File::open(path)?;
     let metadata_bytes = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
     crate::resource::ResourceLimitError::ensure(
         crate::resource::ResourceKind::ExternalDataBytes,
@@ -807,8 +837,8 @@ pub fn load_csv_with_limits<P: AsRef<Path>>(
     read_csv_points(BufReader::new(file.take(read_limit)), resource_limits)
 }
 
-/// The points of a CSV or whitespace table read from `reader`, as
-/// [`load_csv_with_limits`] reads a file's.
+/// Read the rows as authored. The card's profile decides which of them
+/// are ordered, merged, or rejected after the input limits have been checked.
 fn read_csv_points(
     mut reader: impl BufRead,
     resource_limits: crate::resource::ResourceLimits,
@@ -889,13 +919,6 @@ fn read_csv_points(
 
     if points.is_empty() {
         return Err(PwlFileError::EmptyData);
-    }
-
-    // Verify monotonicity
-    for i in 1..points.len() {
-        if points[i].0 <= points[i - 1].0 {
-            return Err(PwlFileError::NonMonotonic);
-        }
     }
 
     Ok(points)
@@ -985,17 +1008,30 @@ pub fn load_pwl_file_with_limits<P: AsRef<Path>>(
     wav_channel: Option<u16>,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<PwlWaveform, PwlFileError> {
-    let path_ref = path.as_ref();
-    if let Some(table) = path_ref.to_str().and_then(registered_table) {
-        return load_pwl_bytes_with_limits(path_ref, table.bytes(), wav_channel, resource_limits);
-    }
-    let points = match (wav_channel, reads_as_wav(path_ref)) {
-        (Some(channel), _) => load_wav_with_limits(path_ref, channel, resource_limits)?,
-        (None, true) => load_wav_with_limits(path_ref, 0, resource_limits)?,
-        (None, false) => load_csv_with_limits(path_ref, resource_limits)?,
-    };
+    load_pwl_file_with_rule(path, wav_channel, PwlDataRule::Native, resource_limits)
+}
 
-    PwlWaveform::new(points)
+/// Read a PWL source under the card's table policy, including registered
+/// tables. Audio frames retain their original sample clock in all profiles.
+#[doc(hidden)]
+pub fn load_pwl_file_with_rule(
+    path: impl AsRef<Path>,
+    wav_channel: Option<u16>,
+    rule: PwlDataRule,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<PwlWaveform, PwlFileError> {
+    let path = path.as_ref();
+    if let Some(table) = path.to_str().and_then(registered_table) {
+        return load_pwl_bytes_with_rule(path, table.bytes(), wav_channel, rule, resource_limits);
+    }
+    if wav_channel.is_some() || reads_as_wav(path) {
+        return PwlWaveform::new(load_wav_with_limits(
+            path,
+            wav_channel.unwrap_or(0),
+            resource_limits,
+        )?);
+    }
+    PwlWaveform::from_points(load_csv_rows(path, resource_limits)?, rule)
 }
 
 /// Load the table `bytes` hold, read as a file at `path` holding them is read
@@ -1007,19 +1043,35 @@ pub fn load_pwl_bytes_with_limits(
     wav_channel: Option<u16>,
     resource_limits: crate::resource::ResourceLimits,
 ) -> Result<PwlWaveform, PwlFileError> {
+    load_pwl_bytes_with_rule(
+        path.as_ref(),
+        bytes,
+        wav_channel,
+        PwlDataRule::Native,
+        resource_limits,
+    )
+}
+
+fn load_pwl_bytes_with_rule(
+    path: &Path,
+    bytes: &[u8],
+    wav_channel: Option<u16>,
+    rule: PwlDataRule,
+    resource_limits: crate::resource::ResourceLimits,
+) -> Result<PwlWaveform, PwlFileError> {
     crate::resource::ResourceLimitError::ensure(
         crate::resource::ResourceKind::ExternalDataBytes,
         bytes.len(),
         resource_limits.max_external_data_bytes,
     )?;
-    let points = match (wav_channel, reads_as_wav(path.as_ref())) {
-        (Some(channel), _) => {
-            read_wav_points(&mut std::io::Cursor::new(bytes), channel, resource_limits)?
-        }
-        (None, true) => read_wav_points(&mut std::io::Cursor::new(bytes), 0, resource_limits)?,
-        (None, false) => read_csv_points(bytes, resource_limits)?,
-    };
-    PwlWaveform::new(points)
+    if wav_channel.is_some() || reads_as_wav(path) {
+        return PwlWaveform::new(read_wav_points(
+            &mut std::io::Cursor::new(bytes),
+            wav_channel.unwrap_or(0),
+            resource_limits,
+        )?);
+    }
+    PwlWaveform::from_points(read_csv_points(bytes, resource_limits)?, rule)
 }
 
 /// Whether a file at `path` with no channel named is read as a recording: a
@@ -1688,6 +1740,33 @@ mod tests {
         let played = load_pwl_file_with_limits(&recording, None, limits).expect("the recording");
         unregister_table(&recording);
         assert_eq!(played.value_at(1e-3), 0.5);
+    }
+
+    #[test]
+    fn table_profiles_apply_to_disk_and_registered_rows_before_scaling() {
+        use PwlDataRule::{Ltspice, Native, Qspice};
+
+        let text = "t,v\n-1u,2\n0,1\n1u,10\n500n,5\n1u,2\n2u,3\n";
+        let file = write_temp_csv("pwl-rules", text);
+        let kept = format!("kept-{}/rule.csv", std::process::id());
+        register_table(kept.clone(), Arc::from(text.as_bytes()));
+        let limits = crate::resource::ResourceLimits::default();
+        for path in [file.as_path(), Path::new(&kept)] {
+            let read = |rule| load_pwl_file_with_rule(path, None, rule, limits);
+            assert!(matches!(read(Native), Err(PwlFileError::NonMonotonic)));
+            for (rule, first, rows, peak) in
+                [(Ltspice, 0.0, 3, 6.0), (Qspice, -1e-6, 4, 17.0 / 3.0)]
+            {
+                let data = read(rule).unwrap();
+                assert_eq!(data.input_rows(), 6);
+                assert_eq!(data.len(), rows);
+                assert_eq!(data.time_range().0, first);
+                let scaled = data.with_scaling(2.0, 3.0, 0.0, -1.0);
+                assert_eq!(scaled.value_at(2e-6), peak * 3.0 - 1.0);
+            }
+        }
+        let _ = fs::remove_file(file);
+        unregister_table(&kept);
     }
 
     #[test]
