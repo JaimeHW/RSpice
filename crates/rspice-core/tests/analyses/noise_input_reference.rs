@@ -54,18 +54,32 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn parallel_metered_paths_keep_the_differential_transfer_and_noise_reference() {
     let engine = Engine::default();
-    for (feed, count, drive, load) in [
-        ("G1 0 out in 0 1u", 3, 1e-6, 0.),
-        ("RL in out 1Meg", 5, 0.5e-6, 0.5e-6),
-        ("RL in out 1Meg\nV2 ref 0 0", 5, 1e-6, 1e-6),
+    for (feed, count, r, drive, load) in [
+        ("G1 0 out in 0 1u", 3, 1e-9, 1e-6, 0.),
+        ("RL in out 1Meg", 5, 1e-9, 0.5e-6, 0.5e-6),
+        ("RL in out 1Meg\nV2 ref 0 0", 5, 1e-9, 1e-6, 1e-6),
+        (
+            "G1 0 out in 0 1u\nRout out 0 10",
+            3,
+            1e-5,
+            1e-5 / (1e6 + 10.),
+            1. / (1e6 + 10.),
+        ),
+        (
+            "G1 0 out in 0 1u\nRout 0 out 1\n.options device zeroresistancetol=1",
+            5,
+            0.1,
+            1e-6 / (1e6 + 1.),
+            1. / (1e6 + 1.),
+        ),
     ] {
         let links = (0..count)
-            .map(|i| format!("R{i} out z{i} 1n\nRB{i} z{i} ref 1n\n"))
+            .map(|i| format!("R{i} out z{i} {r}\nRB{i} z{i} ref {r}\n"))
             .collect::<String>();
         let deck = format!("Parallel paths\nV1 in 0 AC 1\n{feed}\nR0ref ref 0 1Meg\n{links}.end");
         // The feed's Norton equivalent at the port gives the current
         // per input volt and its shunt conductance.
-        let path = 2e-9 / count as f64;
+        let path = 2. * r / count as f64;
         let resistance = path / (1. + path * load);
         let gain = resistance * drive;
         let thermal = 4. * 1.380649e-23 * 300.15 * resistance;

@@ -7886,6 +7886,7 @@ fn driven_branch_component(
     let mut controls = Vec::new();
     let mut merged_control: Option<(usize, bool, Complex64, Value)> = None;
     let mut shunted_control = None;
+    let mut weak_return = false;
     used[start] = true;
     while let Some(node) = pending.pop() {
         if observer == Some(node) {
@@ -7981,6 +7982,23 @@ fn driven_branch_component(
             count_load(j, x);
         }
         let margin = 32. * Value::EPSILON.sqrt() * strong;
+        // A weak return can share a terminal with a floating load.
+        // Count its net shunt only after verifying the reciprocal pair.
+        if !weak_return
+            && adjoint
+            && net.re >= 0.
+            && net != Complex64::ZERO
+            && complex_abs1(net) < margin
+        {
+            weak_return = match (terms, cross) {
+                (1, None) => true,
+                (2, Some((j, x))) => {
+                    diagonal(j) == -x
+                        && find_csc_offset(csc, node, j).is_some_and(|k| values[k] == x)
+                }
+                _ => false,
+            }
+        }
         // A shunt on the other sense terminal is independent of the
         // control. Separate it only for a unilateral coefficient that
         // cancels against its own diagonal, leaving a weak return.
@@ -8052,9 +8070,39 @@ fn driven_branch_component(
         linked = true;
         root = Some(reference);
     }
-    if merged_control.is_some()
-        || (!linked && scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale)
-    {
+    // A single stronger shunt can nearly extinguish the signal at a
+    // weakly grounded terminal. Keep that strong shunt as the reference.
+    if let Some((row, on_diagonal, x, _)) = merged_control {
+        if !weak_return {
+            return None;
+        }
+        if on_diagonal {
+            if x.re < 0. {
+                return None;
+            }
+            root = Some(row);
+        } else {
+            // A grounded resistor may itself have a meter. Its current
+            // must occur only at its one terminal, in both operators.
+            let z = diagonal(row);
+            if z.re >= 0. || z.im != 0. || x.re.abs() != 1. || x.im != 0. {
+                return None;
+            }
+            let mut pins = entries(operation, row).filter(|&(i, _)| i != row);
+            let (terminal, y) = pins.next()?;
+            if pins.next().is_some()
+                || y != x
+                || !used[terminal]
+                || !entries(rows, row)
+                    .filter(|&(i, _)| i != row)
+                    .eq([(terminal, x)])
+            {
+                return None;
+            }
+            root = Some(terminal);
+        }
+    }
+    if !linked && scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale {
         return None;
     }
     for j in controls {
