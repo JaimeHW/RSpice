@@ -332,12 +332,11 @@ impl EngineBridge {
         // The named API above validates the selected independent source and
         // computes a real transfer normalization before returning. Only that
         // successful path is allowed to publish an input-referred spectrum.
+        validate_noise_results(noise_results, abort)?;
         let frequencies = noise_results
             .iter()
             .map(|result| result.frequency)
             .collect::<Vec<_>>();
-        let (output_noise, input_noise, contributors) =
-            collect_noise_series(noise_results, true, abort)?;
 
         let band = frequencies.iter().copied().fold(
             (f64::INFINITY, f64::NEG_INFINITY),
@@ -353,11 +352,20 @@ impl EngineBridge {
         } else {
             NoiseIntegrationMode::Disabled
         };
-        let (contribution_summary, output_rms) = if integrate {
+        let limit = match config.contribution_detail {
+            NoiseContributionDetail::AllContributors => usize::MAX,
+            NoiseContributionDetail::Top50 => 50,
+            NoiseContributionDetail::Top20 => 20,
+            NoiseContributionDetail::SummaryOnly => 0,
+        };
+        let (mut contribution_summary, output_rms) = if integrate && limit != 0 {
             integrated.contribution_summary_with_total()
+        } else if mode != NoiseIntegrationMode::Disabled {
+            (Vec::new(), integrated.total_output_noise())
         } else {
             (Vec::new(), 0.)
         };
+        contribution_summary.truncate(limit);
         ensure_not_aborted(abort)?;
         let mut rows = Vec::with_capacity(contribution_summary.len());
         for contribution in contribution_summary {
@@ -369,8 +377,8 @@ impl EngineBridge {
                 share_pct: contribution.percentage,
             });
         }
-        let (rows, contributors) =
-            retain_contribution_evidence(rows, contributors, config.contribution_detail);
+        let (output_noise, input_noise, contributors) =
+            collect_noise_series(noise_results, true, &rows, limit, abort)?;
         let (total_rms, input_rms) = retain_integrated_totals(
             output_rms,
             input_noise
@@ -673,6 +681,8 @@ fn validate_noise_results(
             || result.output_noise_density < 0.0
             || !result.input_referred_density.is_finite()
             || result.input_referred_density < 0.0
+            || !result.input_gain_magnitude.is_finite()
+            || result.input_gain_magnitude < 0.0
             || !result.input_gain_squared.is_finite()
             || result.input_gain_squared < 0.0
         {
@@ -718,15 +728,26 @@ type NoiseSeries = (Vec<f64>, Option<Vec<f64>>, HashMap<String, Vec<f64>>);
 fn collect_noise_series(
     results: &[NoiseResult],
     input_is_normalized: bool,
+    rows: &[rspice_results::noise::NoiseContributorRow],
+    limit: usize,
     abort: &dyn AbortSignal,
 ) -> Result<NoiseSeries, SimulationError> {
-    validate_noise_results(results, abort)?;
     let point_count = results.len();
     let mut output_noise = Vec::with_capacity(point_count);
     let mut input_noise = (input_is_normalized
         && results.iter().all(|point| point.input_referral_available()))
     .then(|| Vec::with_capacity(point_count));
-    let mut contributors: HashMap<String, Vec<f64>> = HashMap::new();
+    // On a ranked sweep allocate just the retained waveforms. Keep borrowed
+    // identities until publication so each label is formatted only once.
+    let ranked = !rows.is_empty();
+    let mut contributors = HashMap::with_capacity(rows.len());
+    for row in rows {
+        contributors.insert(
+            (row.device.as_str(), row.mechanism.as_str()),
+            vec![0.; point_count],
+        );
+    }
+    let mut skip = limit == 0;
 
     for (point_index, result) in results.iter().enumerate() {
         ensure_not_aborted(abort)?;
@@ -735,6 +756,9 @@ fn collect_noise_series(
             input_noise.push(result.input_referred_density);
         }
 
+        if skip {
+            continue;
+        }
         for contribution in &result.contributions {
             ensure_not_aborted(abort)?;
             let mechanism = contribution
@@ -742,47 +766,42 @@ fn collect_noise_series(
                 .mechanism
                 .as_deref()
                 .unwrap_or_else(|| contribution.noise_type.label());
-            let values = contributors
-                .entry(contributor_key(&contribution.identity.device, mechanism))
-                .or_insert_with(|| vec![0.0; point_count]);
+            let key = (contribution.identity.device.as_str(), mechanism);
+            let values = if ranked {
+                let Some(values) = contributors.get_mut(&key) else {
+                    continue;
+                };
+                values
+            } else {
+                // Single points and mixed-bias tables have no ranking. Keep
+                // all traces if they fit, with no arbitrary subset on overflow.
+                if contributors.len() == limit && !contributors.contains_key(&key) {
+                    contributors.clear();
+                    skip = true;
+                    break;
+                }
+                contributors
+                    .entry(key)
+                    .or_insert_with(|| vec![0.; point_count])
+            };
             values[point_index] += contribution.output_contribution;
         }
     }
 
-    Ok((output_noise, input_noise, contributors))
+    let mut traces = HashMap::with_capacity(contributors.len());
+    for ((device, mechanism), values) in contributors {
+        let label = contributor_key(device, mechanism);
+        if traces.insert(label, values).is_some() {
+            return Err(SimulationError::SolverError(
+                "noise contributors have ambiguous display names".into(),
+            ));
+        }
+    }
+    Ok((output_noise, input_noise, traces))
 }
 
 fn contributor_key(device: &str, mechanism: &str) -> String {
     format!("{device} · {mechanism}")
-}
-
-fn retain_contribution_evidence(
-    mut rows: Vec<rspice_results::noise::NoiseContributorRow>,
-    mut contributors: HashMap<String, Vec<f64>>,
-    detail: NoiseContributionDetail,
-) -> (
-    Vec<rspice_results::noise::NoiseContributorRow>,
-    HashMap<String, Vec<f64>>,
-) {
-    let retain_count = match detail {
-        NoiseContributionDetail::AllContributors => rows.len(),
-        NoiseContributionDetail::Top50 => 50,
-        NoiseContributionDetail::Top20 => 20,
-        NoiseContributionDetail::SummaryOnly => 0,
-    };
-    rows.truncate(retain_count);
-    if detail == NoiseContributionDetail::SummaryOnly {
-        contributors.clear();
-    } else if detail != NoiseContributionDetail::AllContributors
-        && contributors.len() > retain_count
-    {
-        let retained = rows
-            .iter()
-            .map(|row| contributor_key(&row.device, &row.mechanism))
-            .collect::<std::collections::HashSet<_>>();
-        contributors.retain(|name, _| retained.contains(name));
-    }
-    (rows, contributors)
 }
 
 fn retain_integrated_totals(
@@ -1092,17 +1111,35 @@ R3 n 0 3k
         second.contributions[1].output_contribution = 6.0;
 
         second.contributions.reverse();
+        let mut bad_gain = second.clone();
+        bad_gain.input_gain_magnitude = f64::NAN;
+        let summary_only = NoiseAnalysisConfig {
+            contribution_detail: NoiseContributionDetail::SummaryOnly,
+            ..exact_noise_config("V1")
+        };
+        assert!(
+            EngineBridge::noise_result(&summary_only, &[bad_gain], vec![], true, &NoAbort).is_err()
+        );
+        let unranked = |limit| {
+            collect_noise_series(std::slice::from_ref(&point), false, &[], limit, &NoAbort)
+                .unwrap()
+                .2
+        };
+        assert_eq!(unranked(2).len(), 2);
+        assert!(unranked(1).is_empty());
+
         let mut missing = second.clone();
         missing.contributions[1].identity = NoiseSourceIdentity::device("absent");
         assert!(
-            collect_noise_series(&[missing], false, &NoAbort)
+            validate_noise_results(&[missing], &NoAbort)
                 .unwrap_err()
                 .to_string()
                 .contains("uncataloged")
         );
 
         let (output, input, contributors) =
-            collect_noise_series(&[point, second], false, &NoAbort).expect("conversion succeeds");
+            collect_noise_series(&[point, second], false, &[], usize::MAX, &NoAbort)
+                .expect("conversion succeeds");
 
         assert_eq!(output, vec![7.0, 13.0]);
         assert_eq!(
@@ -1147,7 +1184,7 @@ R3 n 0 3k
         second.frequency = 2.0e3;
         second.contribution_catalog = vec![NoiseSourceIdentity::mechanism("M2", "thermal")].into();
 
-        let error = collect_noise_series(&[point, second], true, &NoAbort)
+        let error = validate_noise_results(&[point, second], &NoAbort)
             .expect_err("catalog drift must not produce sparse zero-filled contributor traces");
 
         assert!(matches!(error, SimulationError::SolverError(_)));
@@ -1156,53 +1193,55 @@ R3 n 0 3k
 
     #[test]
     fn noise_retention_and_integration_policies_are_enforced_exactly() {
-        let rows = (0..60)
-            .map(|index| rspice_results::noise::NoiseContributorRow {
-                device: format!("R{index}"),
-                mechanism: "thermal".to_owned(),
-                power: (60 - index) as f64,
-                share_pct: (60 - index) as f64 / 18.3,
-            })
-            .collect::<Vec<_>>();
-        let contributors = rows
-            .iter()
-            .map(|row| {
-                (
-                    contributor_key(&row.device, &row.mechanism),
-                    vec![row.power],
-                )
-            })
-            .collect::<HashMap<_, _>>();
-
+        let mut source = String::from("ranking\nV1 in 0 AC 1\nR0 in p 1k\n");
+        for i in 1..60 {
+            source.push_str(&format!("R{i} p 0 {i}k\n"));
+        }
+        let netlist = rspice_core::Netlist::parse(&format!("{source}.end\n")).unwrap();
+        let bridge = EngineBridge::new();
+        let run = |detail| {
+            let config = NoiseAnalysisConfig {
+                reference_node: "0".into(),
+                contribution_detail: detail,
+                ..exact_noise_config("V1")
+            };
+            let SimulationResult::Noise {
+                summary: Some(summary),
+                contributors,
+                output_noise,
+                input_noise,
+                ..
+            } = bridge.run_noise(&netlist, &config, &NoAbort).unwrap()
+            else {
+                panic!("noise result expected");
+            };
+            (summary, contributors, output_noise, input_noise)
+        };
+        let (all, traces, output, input) = run(NoiseContributionDetail::AllContributors);
+        assert_eq!(all.rows.len(), 60);
+        assert_eq!(traces.len(), 60);
+        assert!(
+            all.rows
+                .windows(2)
+                .all(|rows| rows[0].power >= rows[1].power)
+        );
         for (detail, expected) in [
             (NoiseContributionDetail::Top20, 20),
             (NoiseContributionDetail::Top50, 50),
+            (NoiseContributionDetail::SummaryOnly, 0),
         ] {
-            let (retained_rows, retained_contributors) =
-                retain_contribution_evidence(rows.clone(), contributors.clone(), detail);
-            assert_eq!(retained_rows.len(), expected);
-            assert_eq!(retained_contributors.len(), expected);
-            assert!(
-                retained_rows
-                    .windows(2)
-                    .all(|rows| rows[0].power >= rows[1].power)
-            );
+            let (summary, retained, output_noise, input_noise) = run(detail);
+            assert_eq!(summary.rows, all.rows[..expected]);
+            assert_eq!(summary.total_rms, all.total_rms);
+            assert_eq!(summary.input_rms, all.input_rms);
+            assert_eq!(output_noise, output);
+            assert_eq!(input_noise, input);
+            assert_eq!(retained.len(), expected);
+            for row in summary.rows {
+                let label = contributor_key(&row.device, &row.mechanism);
+                assert_eq!(retained[&label], traces[&label]);
+            }
         }
-
-        let (summary_rows, summary_contributors) = retain_contribution_evidence(
-            rows.clone(),
-            contributors.clone(),
-            NoiseContributionDetail::SummaryOnly,
-        );
-        assert!(summary_rows.is_empty());
-        assert!(summary_contributors.is_empty());
-        let (all_rows, all_contributors) = retain_contribution_evidence(
-            rows,
-            contributors,
-            NoiseContributionDetail::AllContributors,
-        );
-        assert_eq!(all_rows.len(), 60);
-        assert_eq!(all_contributors.len(), 60);
 
         assert_eq!(
             retain_integrated_totals(3.0, Some(2.0), NoiseIntegrationMode::Enabled),
