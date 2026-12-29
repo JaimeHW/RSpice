@@ -1823,6 +1823,15 @@ impl SharedNodes {
                 (label.name.clone(), marks)
             });
         }
+        // A global that only a part's own pin writes there is shown nowhere.
+        let pins = schematic
+            .components
+            .iter()
+            .flat_map(Component::pin_net_declarations);
+        for global in pins.filter(|name| renamed.contains(&name.to_ascii_lowercase())) {
+            let entry = self.drawn.entry((view, global.to_ascii_lowercase()));
+            entry.or_insert_with(|| (global.trim_end_matches('!').to_owned(), Default::default()));
+        }
     }
 
     /// Each global that would be more than one node of the deck, at the first

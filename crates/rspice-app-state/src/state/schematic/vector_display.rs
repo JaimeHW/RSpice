@@ -180,6 +180,9 @@ impl Notations {
                 if !component.kind.spice_prefix().is_empty() {
                     spell(&mut elements, &component.engine_element_name());
                 }
+                for global in component.pin_net_declarations() {
+                    spell(&mut drawn, &global);
+                }
             }
             let buses = sheet.buses.iter().filter_map(|bus| bus.declaration.clone());
             let ports = sheet.interface_ports();

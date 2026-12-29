@@ -447,17 +447,18 @@ fn build_instance_replacement(
     replacement.value = target.value().to_owned();
     replacement.symbol_variant = target.symbol_variant().map(str::to_owned);
     replacement.library_cell = target.library_binding().cloned();
-    // A no-connect mark stays on its pin under the name the new master gives
-    // it, and goes with a pin the new master does not have.
-    let dropped_no_connects = replacement
-        .carry_no_connects(|pin| {
-            let pin = normalized(pin);
-            mappings
-                .iter()
-                .find(|mapping| normalized(&mapping.source) == pin)
-                .and_then(|mapping| mapping.target.clone())
-        })
-        .len();
+    // A no-connect mark, and the net a pin joins by itself, stay on the pin
+    // under the name the new master gives it, and go with a pin the new
+    // master does not have.
+    let carried = |pin: &str| {
+        let pin = normalized(pin);
+        mappings
+            .iter()
+            .find(|mapping| normalized(&mapping.source) == pin)
+            .and_then(|mapping| mapping.target.clone())
+    };
+    let dropped_no_connects = replacement.carry_no_connects(carried).len();
+    replacement.carry_pin_nets(carried);
     replacement.params = format_replacement_parameters(&part.parameters.values);
     // Artwork the old part drew, brought by its drawing or made for a
     // converter's settings, stands on the old part's pins.

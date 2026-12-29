@@ -32,10 +32,15 @@ impl<S: AsRef<SchematicDocument>> SchematicBuffers for HashMap<String, S> {
         crate::symbol_resolver::SymbolResolver::new(libraries, self).resolve_binding(binding)
     }
     fn explicit_global_declarations(&self) -> Vec<String> {
-        let mut declarations = self
-            .values()
-            .flat_map(|schematic| schematic.as_ref().net_labels.iter())
-            .filter_map(crate::schematic::net_label::NetLabel::global_declaration)
+        let documents = self.values().map(AsRef::as_ref);
+        let mut declarations = documents
+            .flat_map(|document| {
+                let labels = document.net_labels.iter();
+                let parts = document.components.iter();
+                labels
+                    .filter_map(crate::schematic::net_label::NetLabel::global_declaration)
+                    .chain(parts.flat_map(|part| part.pin_net_declarations()))
+            })
             .collect::<Vec<_>>();
         declarations.sort();
         declarations.dedup();

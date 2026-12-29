@@ -2316,6 +2316,9 @@ pub fn terminals_section(
         .map(|(pin, net)| {
             let pin_cell = Cell::text(pin_as_drawn(pin));
             let net_cell = match net {
+                Some(name) if component.pin_net(pin).is_some() => Cell::code(name).hint(format!(
+                    "The part joins this pin to {name} without a wire. Click to select the net"
+                )),
                 Some(name) => Cell::code(name).hint(format!("Select net {name} on the sheet")),
                 None if component.is_no_connect(pin) => {
                     Cell::faint("no connect").hint("Marked no-connect, meant to stay open")

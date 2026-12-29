@@ -5,6 +5,7 @@
 mod card_names;
 mod named_definition;
 mod no_connect;
+mod pin_net;
 mod simulation_exclusion;
 mod unchosen_model;
 mod written_name;
@@ -649,6 +650,11 @@ pub struct Component {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     no_connect_pins: std::collections::BTreeSet<String>,
 
+    /// The net each of these pins joins by itself, by terminal name.
+    /// See [`Component::pin_net`].
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pin_nets: std::collections::BTreeMap<String, String>,
+
     /// The author left this part out of simulation: it stays on the sheet,
     /// drawn dimmed, and neither it nor its connections reach a netlist.
     /// See [`Component::is_excluded_from_simulation`].
@@ -700,6 +706,8 @@ struct PersistedComponent {
     #[serde(default)]
     no_connect_pins: std::collections::BTreeSet<String>,
     #[serde(default)]
+    pin_nets: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     excluded_from_simulation: bool,
 }
 
@@ -741,6 +749,7 @@ impl From<PersistedComponent> for Component {
             multiplicity: persisted.multiplicity,
             follows: persisted.follows,
             no_connect_pins: persisted.no_connect_pins,
+            pin_nets: persisted.pin_nets,
             excluded_from_simulation: persisted.excluded_from_simulation,
         };
         component.adopt_params_multiplicity();
@@ -774,6 +783,7 @@ impl Component {
             multiplicity,
             follows,
             no_connect_pins,
+            pin_nets,
             excluded_from_simulation: _,
         } = self;
         *rotation == other.rotation
@@ -795,6 +805,7 @@ impl Component {
             && *multiplicity == other.multiplicity
             && *follows == other.follows
             && *no_connect_pins == other.no_connect_pins
+            && *pin_nets == other.pin_nets
     }
 
     /// Create a new component with default values
@@ -830,6 +841,7 @@ impl Component {
             multiplicity: None,
             follows: None,
             no_connect_pins: std::collections::BTreeSet::new(),
+            pin_nets: std::collections::BTreeMap::new(),
             excluded_from_simulation: false,
         }
     }

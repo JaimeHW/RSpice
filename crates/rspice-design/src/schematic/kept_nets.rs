@@ -203,8 +203,8 @@ impl KeptNets {
     }
 }
 
-/// Make one net of those that carry one name: a label, a ground symbol or an
-/// interface pin written on each.
+/// Make one net of those that carry one name: a label, a ground symbol, an
+/// interface pin or a pin that joins a net by itself written on each.
 fn join_by_name(
     document: &SchematicDocument,
     placed: &HashSet<u64>,
@@ -217,14 +217,28 @@ fn join_by_name(
         .iter()
         .filter(|label| !placed.contains(&label.id))
         .map(|label| (name_key(&label.name), label.pos));
-    let named_parts = document.components.iter().filter_map(|component| {
+    let mut named_pins = Vec::new();
+    for component in &document.components {
         let name = if component.kind == ComponentType::Ground {
-            "0".to_owned()
+            Some("0".to_owned())
         } else {
-            name_key(&component.port_spec()?.name)
+            component.port_spec().map(|port| name_key(&port.name))
         };
-        Some((name, *pins(component).first()?))
-    });
+        let by_itself = component.pin_nets().next().is_some();
+        if name.is_none() && !by_itself {
+            continue;
+        }
+        let points = pins(component);
+        named_pins.extend(name.zip(points.first().copied()));
+        if by_itself {
+            let named = component.named_terminal_positions(None).into_iter();
+            named_pins.extend(
+                named.zip(points).filter_map(|((pin, _), point)| {
+                    Some((name_key(component.pin_net(&pin)?), point))
+                }),
+            );
+        }
+    }
     let mut one = (0..=nets).collect::<Vec<_>>();
     let root = |one: &[usize], mut net: usize| {
         while one[net] != net {
@@ -233,7 +247,7 @@ fn join_by_name(
         net
     };
     let mut by_name = FastMap::<String, usize>::default();
-    for (name, point) in labels.chain(named_parts) {
+    for (name, point) in labels.chain(named_pins) {
         let Some(&net) = net_at.get(&point) else {
             continue;
         };

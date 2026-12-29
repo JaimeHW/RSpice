@@ -532,6 +532,13 @@ fn summarize(
             power_labelled.insert(net.id);
         }
     }
+    // So does a pin that joins its supply by itself.
+    let supplied = schematic
+        .components
+        .iter()
+        .flat_map(Component::pin_net_declarations)
+        .filter_map(|name| extracted.net_named(&name));
+    power_labelled.extend(supplied.map(|net| net.id));
 
     let mut other_names = extracted.other_names();
     let mut nets: Vec<(DesignNet, NetEndpoints)> = extracted

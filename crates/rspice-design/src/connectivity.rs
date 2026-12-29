@@ -333,11 +333,12 @@ where
     G: Fn(&str) -> Option<String>,
 {
     let mut pass = Pass::new(schematic, resolve_symbol, promote_label);
-    let phases: [fn(&mut Pass<'a, S, G>); 5] = [
+    let phases: [fn(&mut Pass<'a, S, G>); 6] = [
         Pass::trace_conductors,
         Pass::project_vector_nets,
         Pass::apply_interface_ports,
         Pass::apply_net_labels,
+        Pass::apply_pin_nets,
         Pass::identify_ground,
     ];
     for phase in phases {
@@ -424,6 +425,10 @@ struct NetAssignments {
     renamed_globals: Vec<(String, usize)>,
     numbered: Vec<Option<usize>>,
 }
+
+/// The order of a name a pin writes by itself: after every name of its right
+/// that the drawing shows.
+const BY_ITSELF: u64 = u64::MAX;
 
 /// The extraction in progress.
 ///
@@ -876,6 +881,45 @@ where
         }
     }
 
+    /// Write the net each pin joins by itself, ground or a global, onto its own.
+    /// What the drawing writes there comes before it.
+    fn apply_pin_nets(&mut self) {
+        for (component, terminals) in self.schematic.components.iter().zip(&self.terminals) {
+            for (pin, point) in terminals {
+                if let Some(name) = component.pin_net(pin)
+                    && let Some(&net) = self.point_to_net.get(point)
+                {
+                    if is_ground_reference(name) {
+                        self.names.write(net, "0", Writer::GroundSymbol, BY_ITSELF);
+                    } else {
+                        let global = (self.promote_label)(&format!("{name}!"));
+                        let (name, writer) = match &global {
+                            Some(global) => (global.as_str(), Writer::Global),
+                            None => (name, Writer::Label),
+                        };
+                        self.names.write(net, name, writer, BY_ITSELF);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The pin that puts `net` on the net of name `key` by itself, as its
+    /// part and its name.
+    fn pin_joining(&self, net: usize, key: &str) -> Option<(&'a Component, &str)> {
+        let parts = self.schematic.components.iter().zip(&self.terminals);
+        parts
+            .flat_map(|(part, pins)| pins.iter().map(move |pin| (part, pin)))
+            .find(|(part, (pin, point))| {
+                let joins = part.pin_net(pin).is_some_and(|name| {
+                    let own = if is_ground_reference(name) { "0" } else { name };
+                    net_name_key(own) == key.trim_end_matches('!')
+                });
+                joins && self.point_to_net.get(point) == Some(&net)
+            })
+            .map(|(part, (pin, _))| (part, pin.as_str()))
+    }
+
     /// Write node 0 onto the net of every ground symbol.
     ///
     /// Separate ground symbols are one electrical node even with no drawn wire
@@ -1059,6 +1103,19 @@ where
                 .iter()
                 .find(|label| name.right != Right::Bit && label.id == name.order);
             let to_ground = kept.right == Right::Ground;
+            // Nothing on the sheet says what a pin joins by itself.
+            let by_itself = [kept, name].map(|name| {
+                let pin = (name.order == BY_ITSELF)
+                    .then(|| self.pin_joining(name.net, &name.key))
+                    .flatten()?;
+                Some(format!(
+                    "Pin '{}' of {} joins '{}' by itself. ",
+                    pin.1,
+                    pin.0.name,
+                    shown(name)
+                ))
+            });
+            let by_itself = by_itself.into_iter().flatten().collect::<String>();
             let (kept, other) = (shown(kept), shown(name));
             let anchor = label.map_or_else(
                 || ConnectivityAnchor::Net(other.clone()),
@@ -1068,9 +1125,11 @@ where
                 ConnectivityDiagnosticKind::JoinedNetNames,
                 false,
                 if to_ground {
-                    format!("'{other}' is connected to ground, so the netlist calls it 0")
+                    format!("{by_itself}'{other}' is connected to ground, so the netlist calls it 0")
                 } else {
-                    format!("'{kept}' and '{other}' name one net; the netlist calls it '{kept}'")
+                    format!(
+                        "{by_itself}'{kept}' and '{other}' name one net; the netlist calls it '{kept}'"
+                    )
                 },
                 anchor,
                 vec![ConnectivityAnchor::Net(kept)],
@@ -1138,6 +1197,12 @@ where
             .iter()
             .map(|label| label.pos)
             .chain(self.buses.scalar_taps.iter().map(|binding| binding.point))
+            .chain(schematic.components.iter().zip(&self.terminals).flat_map(
+                |(component, terminals)| {
+                    let joined = |(pin, _): &&(String, Point)| component.pin_net(pin).is_some();
+                    terminals.iter().filter(joined).map(|(_, point)| *point)
+                },
+            ))
             .collect();
 
         // A vector terminal joins the vector net of the bus beneath it, which

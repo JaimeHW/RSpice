@@ -205,6 +205,37 @@ fn reject_external_name_collision(
             "Another interface port is already named `{candidate}`; merging nets is not a rename."
         ));
     }
+    reject_pin_net_collision(schematic, target, candidate)
+}
+
+/// Refuse a new name that would join the net to one some part's pins join by
+/// themselves, or part it from them: only a global is a net such a pin joins.
+fn reject_pin_net_collision(
+    schematic: &SchematicDocument,
+    target: &NamedNetTarget,
+    candidate: &str,
+) -> Result<(), String> {
+    let rail = |name: &str| name.trim_end_matches('!').to_ascii_lowercase();
+    let joined = |name: &str| {
+        let pins = schematic.components.iter().flat_map(Component::pin_nets);
+        pins.map(|(_, net)| net).any(|net| rail(net) == rail(name))
+    };
+    let stays_global = candidate.ends_with('!')
+        || target
+            .labels
+            .iter()
+            .any(|label| label.kind.supply_glyph().is_some());
+    if stays_global && rail(candidate) != rail(&target.name) && joined(candidate) {
+        return Err(format!(
+            "The pins of a part already join a net named `{candidate}`; merging nets is not a rename."
+        ));
+    }
+    if !stays_global && target.name.ends_with('!') && joined(&target.name) {
+        return Err(format!(
+            "The pins of a part join `{}` by its name, so its new name has to end in `!` too.",
+            target.name
+        ));
+    }
     Ok(())
 }
 
@@ -239,6 +270,10 @@ pub fn apply_named_net_rename(
     for component in &mut schematic.document.components {
         if port_ids.contains(&component.id) {
             component.value = candidate.clone();
+        }
+        // A pin that joins the net by its name keeps its connection.
+        if target.name.ends_with('!') {
+            component.rename_pin_net(&target.name, &candidate);
         }
     }
     schematic.invalidate_topology();

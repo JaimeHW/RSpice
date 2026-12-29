@@ -2211,6 +2211,7 @@ pub fn conform_functional_inputs(component: &mut Component) -> Result<(), String
                 .to_owned()
         };
         component.carry_no_connects(|pin| Some(shown_as(pin)));
+        component.carry_pin_nets(|pin| Some(shown_as(pin)));
         if let Some(binding) = component.library_cell.as_mut() {
             for pin in &mut binding.terminal_order {
                 *pin = shown_as(pin);
