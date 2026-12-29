@@ -740,7 +740,17 @@ impl PwlWaveform {
     /// relative precision, not a duration below which a ramp becomes a hold.
     #[doc(hidden)]
     pub fn has_finite_segment_slopes(&self) -> bool {
-        (1..self.times.len()).all(|upper| self.segment_slope(upper).is_finite())
+        self.has_finite_segment_slopes_from(None)
+    }
+
+    /// Check the played suffix, including the segment arriving at the
+    /// repeat mark. The mark is in authored time, before scaling.
+    #[doc(hidden)]
+    pub fn has_finite_segment_slopes_from(&self, repeat_from: Option<Value>) -> bool {
+        let first = repeat_from
+            .filter(|&start| start < self.times[self.times.len() - 1])
+            .map_or(1, |start| self.times.partition_point(|&t| t < start).max(1));
+        (first..self.times.len()).all(|upper| self.segment_slope(upper).is_finite())
     }
 
     /// Check if waveform is empty

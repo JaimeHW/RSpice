@@ -110,17 +110,20 @@ fn continuous_repeat(points: &[(Value, Value)], start: Value) -> bool {
     let (Some(&(first_time, _)), Some(&(_, last_value))) = (points.first(), points.last()) else {
         return true;
     };
+    let start = start.max(first_time);
     VoltageSources::pwl_time_component::<false>(
         points,
-        start.max(first_time),
+        start,
         0.0,
         None,
         super::sorted_pwl_times(points),
         false,
     ) == last_value
+        // Only the repeat and its incoming seam recur. Keep checking
+        // the whole table's order, even across a discarded startup step.
         && points
             .windows(2)
-            .all(|pair| valid_linear_segment(pair[0], pair[1], true))
+            .all(|pair| valid_linear_segment(pair[0], pair[1], pair[1].0 >= start))
 }
 
 fn valid_linear_segment(
@@ -1012,7 +1015,8 @@ impl VoltageSources {
                 repeat_from: Some(start),
                 ..
             } => pwl.file.is_some_and(|pwl| {
-                !pwl.has_finite_segment_slopes() || !pwl.repeat_values_match(*start)
+                !pwl.has_finite_segment_slopes_from(Some(*start))
+                    || !pwl.repeat_values_match(*start)
             }),
             _ => false,
         }
@@ -1138,7 +1142,7 @@ impl VoltageSources {
             ),
             SourceSpec::PwlFile { repeat_from, .. } => {
                 let Some(file) = pwl.file else { return false };
-                if file.time_scale <= 0.0 || !file.has_finite_segment_slopes() {
+                if file.time_scale <= 0.0 || !file.has_finite_segment_slopes_from(*repeat_from) {
                     return false;
                 }
                 match Self::steady_drive(spec, context, pwl) {
@@ -1557,6 +1561,55 @@ mod tests {
                 assert!(rejected(from.next_down()));
             }
         }
+    }
+
+    #[test]
+    fn prescribed_pwl_current_checks_the_played_suffix_and_its_seam() {
+        let history = [
+            (-2., 1.),
+            (-1., 0.),
+            (-1., 1.),
+            (0., 1.),
+            (0.5, 0.),
+            (1., 1.),
+        ];
+        for start in [-0.5, 0.] {
+            assert!(periodic_linear_points(
+                &history,
+                1. - start,
+                0.,
+                Some(start),
+                true,
+                false
+            ));
+        }
+        // A jump at the mark, inside the repeat or at the return still
+        // forces a voltage impulse across a prescribed winding current.
+        assert!(!continuous_repeat(&history, -1.));
+        assert!(!continuous_repeat(&history, -2.));
+        assert!(!continuous_repeat(&history, 0.25));
+        let spec = crate::netlist::SourceSpec::Pwl {
+            points: history.to_vec(),
+            delay: 0.,
+            repeat_from: Some(0.),
+        };
+        assert!(!VoltageSources::jumps_as_it_repeats(
+            &spec,
+            None,
+            PwlSnapshot::default()
+        ));
+
+        let file = crate::device::pwl_file::PwlWaveform::new(vec![
+            (-2e-309, 0.),
+            (-1e-309, 1.),
+            (0., 1.),
+            (0.5, 0.),
+            (1., 1.),
+        ])
+        .unwrap();
+        assert!(!file.has_finite_segment_slopes());
+        assert!(!file.has_finite_segment_slopes_from(Some(-1e-309)));
+        assert!(file.has_finite_segment_slopes_from(Some(0.)));
     }
 
     #[test]
