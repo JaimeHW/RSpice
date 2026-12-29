@@ -110,6 +110,29 @@ fn static_const_initializers_cannot_read_runtime_values() {
 }
 
 #[test]
+fn static_initializers_cannot_read_automatic_storage_before_entry() {
+    for body in [
+        "initial begin const automatic int a=7; static int n=a; end",
+        "final begin const automatic bit a[2]='{0,1}; static int n=a[1]; end",
+        "task t; const automatic int a=7; static int n=a+1; q=n; endtask initial t();",
+        "function int f(); const automatic int a=7; static int n=a; return n; endfunction initial q=f();",
+        "initial for(int a=0; a<2; a++) begin static int n=a; end",
+        "int data[2]; initial foreach(data[a]) begin static int n=data[a]; end",
+    ] {
+        let error = top(body).unwrap_err().to_string();
+        assert!(error.contains("automatic variable `a`"), "{body}: {error}");
+    }
+    for body in [
+        "initial begin const automatic int a[2]='{0,1}; static int n=$bits(a)+$size(a); end",
+        "initial begin const automatic int a=7; begin static int a=8; static int n=a; end end",
+        "initial for(int a=0; a<2; a++) begin static int n=$bits(a); end",
+        "initial begin int a; for(a=0; a<2; a++) begin static int n=a; end end",
+    ] {
+        top(body).unwrap();
+    }
+}
+
+#[test]
 fn imported_constants_remain_read_only_variables() {
     for body in [
         "initial P::x=2;",

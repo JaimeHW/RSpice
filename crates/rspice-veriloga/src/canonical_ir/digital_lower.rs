@@ -4426,6 +4426,25 @@ impl ProcessLowerer<'_> {
                 == Some(crate::ast::ConstLifetime::Static)
                 && declaration.slot.is_none();
             let stored = declaration.shared.is_some() && self.process.is_none();
+            // IEEE 1800-2017 6.21 and 10.5. An automatic variable has no
+            // value until its scope is entered. Type queries may still name
+            // it. A static const initializer has a stronger check below.
+            if !static_const && (!entering || stored) && self.sv_visible_through.is_some() {
+                let mut reads = BTreeSet::new();
+                collect_reads(init, &mut reads, false);
+                if let Some(read) = reads.into_iter().find(|read| {
+                    self.lookup_local(read).is_some_and(|id| {
+                        let source = &self.locals[usize::from(id)];
+                        source.loop_index || source.const_lifetime == Some(Automatic)
+                    })
+                }) {
+                    self.error(
+                        format!("A static initializer cannot read automatic variable `{read}`."),
+                        init.span(),
+                    );
+                    continue;
+                }
+            }
             if (stored || static_const)
                 && let Err(detail) =
                     self.static_dependencies(init, &mut static_values, static_const)
