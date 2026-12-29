@@ -209,51 +209,90 @@ fn create_rename_and_activate_preserve_identity() {
     assert_eq!(setup.active_plan_name().as_str(), "Renamed source");
 }
 
-/// Each plan keeps the configuration its design runs under: switching plans
-/// swaps it with the rest of the plan, a copy keeps it, a fresh plan follows
-/// the mark for runs, and an export carries it.
+/// Each plan keeps the cell it simulates and the configuration its design
+/// runs under: switching plans swaps them with the rest of the plan, a copy
+/// keeps them, a fresh plan simulates the project's top cell under the mark
+/// for runs, and an export and a saved project carry them.
 #[test]
-fn a_plans_configuration_travels_with_the_plan() {
-    use crate::design_configuration::DesignConfiguration;
+fn a_plans_design_travels_with_the_plan() {
+    use crate::design_configuration::{DesignConfiguration, PlanDesign};
+    use rspice_design_model::cell_view::CellViewRef;
     use rspice_design_model::primitives::ConfigurationSetId;
 
-    let extracted = ConfigurationSetId::new();
+    let stage = CellViewRef::new("user", "output_stage", "schematic");
+    let extracted = PlanDesign {
+        cell: Some(&stage),
+        configuration: DesignConfiguration::Named(ConfigurationSetId::new()),
+    };
     let mut setup = new_setup();
     let schematic_plan = setup.analysis_plan.as_ref().unwrap().id();
     let extracted_plan = setup.create_plan("Extracted").expect("fresh plan commits");
-    assert_eq!(setup.design_configuration, DesignConfiguration::UsedForRuns);
-    setup.design_configuration = DesignConfiguration::Named(extracted);
+    assert_eq!(setup.design(), PlanDesign::default());
+    setup.simulated_cell = extracted.cell.cloned();
+    setup.design_configuration = extracted.configuration;
 
     setup
         .activate_plan(schematic_plan)
         .expect("the first plan activates");
-    assert_eq!(setup.design_configuration, DesignConfiguration::UsedForRuns);
-    assert_eq!(
-        setup.inactive_plans()[0].design_configuration(),
-        DesignConfiguration::Named(extracted)
-    );
-    assert_eq!(
-        setup
-            .export_plan(extracted_plan)
-            .expect("the stored plan exports")
-            .design_configuration,
-        DesignConfiguration::Named(extracted)
-    );
+    assert_eq!(setup.design(), PlanDesign::default());
+    assert_eq!(setup.design_of_plan(extracted_plan), Some(extracted));
+    let exported = setup
+        .export_plan(extracted_plan)
+        .expect("the stored plan exports");
+    assert_eq!(exported.simulated_cell.as_ref(), extracted.cell);
+    assert_eq!(exported.design_configuration, extracted.configuration);
+    let saved = serde_json::to_string(&setup).expect("the setup is written");
+    let mut setup: SimulationSetupDocument =
+        serde_json::from_str(&saved).expect("the setup is read back");
 
     setup
         .activate_plan(extracted_plan)
         .expect("the second plan activates");
-    assert_eq!(
-        setup.design_configuration,
-        DesignConfiguration::Named(extracted)
-    );
+    assert_eq!(setup.design(), extracted);
     setup
         .duplicate_plan(extracted_plan, "Extracted copy")
         .expect("the copy commits");
+    assert_eq!(setup.design(), extracted);
+    setup
+        .create_plan("Another")
+        .expect("another fresh plan commits");
+    assert_eq!(setup.design(), PlanDesign::default());
+}
+
+/// A cell given to one plan is that plan's alone, whichever plan is active,
+/// and moves its revision, so a check made before it no longer stands.
+#[test]
+fn a_cell_is_given_to_one_plan() {
+    use rspice_design_model::cell_view::CellViewRef;
+
+    let stage = CellViewRef::new("user", "output_stage", "schematic");
+    let mut setup = new_setup();
+    let first = setup.analysis_plan.as_ref().unwrap().id();
+    let second = setup.create_plan("Second").expect("fresh plan commits");
+    let revision = setup.inactive_plans()[0].revision();
+
+    setup
+        .set_plan_simulated_cell(
+            first,
+            Some(stage.clone()),
+            "The test simulates output_stage.",
+        )
+        .expect("a stored plan takes a cell");
     assert_eq!(
-        setup.design_configuration,
-        DesignConfiguration::Named(extracted)
+        setup.design_of_plan(first).and_then(|design| design.cell),
+        Some(&stage)
     );
+    assert_eq!(setup.design_of_plan(second).unwrap().cell, None);
+    assert!(setup.inactive_plans()[0].revision() > revision);
+
+    setup
+        .set_plan_simulated_cell(
+            second,
+            Some(stage.clone()),
+            "The test simulates output_stage.",
+        )
+        .expect("the active plan takes a cell");
+    assert_eq!(setup.design().cell, Some(&stage));
 }
 
 fn names(setup: &SimulationSetupDocument) -> Vec<String> {
@@ -342,6 +381,11 @@ fn a_duplicate_copies_every_part_of_the_setup() {
     setup.options.reltol = 2.5e-5;
     setup.save_policy.levels = Some(7);
     setup.reference_pvt.temperature_celsius = 85.0;
+    setup.simulated_cell = Some(rspice_design_model::cell_view::CellViewRef::new(
+        "user",
+        "ota_bench",
+        "schematic",
+    ));
     setup.design_configuration = DesignConfiguration::Named(ConfigurationSetId::new());
     setup
         .model_file_choices

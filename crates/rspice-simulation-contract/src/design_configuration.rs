@@ -1,11 +1,14 @@
-//! Which hierarchy configuration a simulation plan's design elaborates under.
+//! Which design a simulation plan runs: the cell it simulates and the
+//! hierarchy configuration that cell elaborates under.
 //!
 //! A plan is a test: it names the design it simulates the way an ADE test
-//! names its lib/cell/config view, so two plans in one project can run the
-//! schematic hierarchy and the extracted one side by side. The project marks
+//! names its lib/cell/config view, so two plans in one project can run two
+//! drawings, or the schematic hierarchy and the extracted one, side by side.
+//! A plan that names no cell runs the project's top cell. The project marks
 //! one configuration "Used for runs"; a plan follows that mark unless it names
 //! a configuration of its own.
 
+use rspice_design_model::cell_view::CellViewRef;
 use rspice_design_model::primitives::ConfigurationSetId;
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +35,17 @@ impl DesignConfiguration {
     pub const fn follows_runs(&self) -> bool {
         matches!(self, Self::UsedForRuns)
     }
+}
+
+/// The design one plan runs, as the plan names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanDesign<'a> {
+    /// The cell view it simulates; `None` simulates the project's top cell.
+    pub cell: Option<&'a CellViewRef>,
+    /// The configuration its hierarchy elaborates under. A configuration
+    /// belongs to one top cell, so a plan that names a cell runs only in a
+    /// configuration of that cell.
+    pub configuration: DesignConfiguration,
 }
 
 #[cfg(test)]

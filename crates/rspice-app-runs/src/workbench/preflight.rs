@@ -69,10 +69,11 @@ pub fn settle_after_edit(state: &mut impl RunHost, controller: &mut SimulationCo
     }
 }
 
-/// Check Design: the configured design, walked from the simulation root,
-/// with every schematic of the project's own libraries it never reaches.
+/// Check Design: the design the open test runs, walked from the cell it
+/// simulates, with every schematic of the project's own libraries that no
+/// test reaches.
 pub fn check_design(host: &mut impl RunHost) -> Result<rspice_design::drc::DrcResult, String> {
-    let root = host.model().workspace.content.simulation_root_reference();
+    let root = host.model().plan_root_reference();
     run_design_check(host, root, CheckScope::Design)
 }
 
@@ -284,7 +285,7 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
 /// when the pass is stopped after it. The open view is not checked: it is
 /// not what the run executes.
 fn check_configured_design(model: &mut Model, facts: SlotFacts) -> DesignCheckRun {
-    let root = model.workspace.content.simulation_root_reference();
+    let root = model.plan_root_reference();
     model
         .current_design_check(&root, CheckScope::Design, facts)
         .is_none()
@@ -997,7 +998,7 @@ fn retained_run_is_runnable(state: &impl RunHost) -> bool {
 #[cfg(any(test, feature = "test-support"))]
 pub fn collect_report(state: &(impl RunHost + Clone)) -> PreflightReport {
     let mut state = state.clone();
-    let root = state.model().workspace.content.simulation_root_reference();
+    let root = state.model().plan_root_reference();
     let _ = state.ensure_design_check(root);
     state.model_mut().look_at_model_files();
     collect(state.model(), state.slot_facts()).expect("only a run's worker is told to stop")
@@ -1053,7 +1054,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     // projection that fails for it says nothing more.
     let plan_configuration = model
         .workspace
-        .plan_configuration_sets(model.sim_setup.design_configuration)
+        .plan_configuration_sets(model.sim_setup.design())
         .err();
     if let Some(error) = &plan_configuration {
         blockers.push(PreflightIssue {
@@ -1067,8 +1068,19 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
         });
     }
 
+    // A cell the project no longer holds is the test's to choose again.
+    let gone = model
+        .plan_root_refusal()
+        .filter(|refusal| matches!(refusal, crate::state::PlanRootRefusal::Gone { .. }));
     match &execution_projection {
         Err(_) if plan_configuration.is_some() => {}
+        Err(_) if let Some(gone) = &gone => blockers.push(PreflightIssue {
+            check: "Design".to_owned(),
+            headline: None,
+            observed: gone.run_sentence(),
+            required: None,
+            remediation: PreflightRemediation::SimulationPlan { analysis: None },
+        }),
         Err(error) => blockers.push(PreflightIssue {
             check: "Design".to_owned(),
             // The chip points at the finding, which Problems states whole.
@@ -1161,14 +1173,11 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
 
     unless_stopped()?;
     if execution_projection.is_ok() {
-        // Check Design's own receipt for the configured design: the
+        // Check Design's own receipt for the design the test runs: the
         // configuration and the waivers the page states its findings under.
-        // Check Design walks the design the project marks for runs; a plan on
-        // another configuration has its own root checked again by the run's
-        // source gate as it is prepared.
-        let checked_root = model.workspace.content.simulation_root_reference();
-        if let Some(result) = model.current_design_check(&checked_root, CheckScope::Design, facts) {
-            blockers.extend(design_rule_blocker(&checked_root, result));
+        if let Some(result) = model.current_design_check(&root_reference, CheckScope::Design, facts)
+        {
+            blockers.extend(design_rule_blocker(&root_reference, result));
         } else {
             blockers.push(PreflightIssue {
                 check: "Design checks".to_owned(),

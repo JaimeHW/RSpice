@@ -381,18 +381,13 @@ fn open_code_document(
 /// Open the destination a dispatch finding named for itself.
 pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemediation) {
     match remediation {
-        // What the design checks found about the configured design, where it is
-        // drawn: the configured root opens, the Problems page lists its
+        // What the design checks found about the design the test runs, where
+        // it is drawn: the cell it simulates opens, the Problems page lists its
         // findings, and the worst of them is the current one. Nothing is
         // re-run, so the evidence the reader was following stays in front of
         // them.
         PreflightRemediation::DesignChecks | PreflightRemediation::DesignRuleErrors => {
-            let root = app
-                .state
-                .model
-                .workspace
-                .content
-                .simulation_root_reference();
+            let root = app.state.model.plan_root_reference();
             app.state.open_workspace_view(root.clone());
             app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
             if let Some(worst) = app.state.model.worst_design_rule_finding(&root) {

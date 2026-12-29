@@ -3,6 +3,10 @@
 #[cfg(any(test, feature = "test-support"))]
 use super::catalog::validate_hardcopy_source_set_catalog;
 use super::*;
+use rspice_design::configuration_set::{
+    ConfigurationSet, ConfigurationSetCatalog, ConfigurationSetId,
+};
+use rspice_simulation_contract::design_configuration::{DesignConfiguration, PlanDesign};
 
 impl ProjectWorkspace {
     /// Exact testbench root selected for simulation: the active
@@ -17,7 +21,7 @@ impl ProjectWorkspace {
     /// the project's own: a configuration's edits before they are applied.
     pub fn simulation_root_under(
         &self,
-        configuration_sets: &rspice_design::configuration_set::ConfigurationSetCatalog,
+        configuration_sets: &ConfigurationSetCatalog,
     ) -> CellViewRef {
         configuration_sets.active().map_or_else(
             || self.project.top_reference(),
@@ -25,38 +29,81 @@ impl ProjectWorkspace {
         )
     }
 
-    /// The configuration catalog a plan naming `design` elaborates under:
-    /// `None` when that is the project's own as it stands, which is so for a
-    /// plan that follows "Used for runs" and for one naming the configuration
-    /// already used for runs; otherwise a copy of the catalog with the plan's
-    /// configuration marked for runs, so everything downstream of the mark
-    /// elaborates, netlists and records the plan's. A configuration the
-    /// catalog no longer holds is refused, never followed by another.
-    pub fn configuration_sets_for(
+    /// The configuration the design a plan names elaborates under, `None`
+    /// for the built-in default. A configuration belongs to its top cell:
+    /// its instance paths start there. So a plan that names a cell follows
+    /// "Used for runs" only to a configuration of that cell, and one that
+    /// names a configuration of another cell is refused, as is one that
+    /// names a configuration the catalog no longer holds; neither is ever
+    /// answered with another configuration.
+    pub fn plan_configuration(
         &self,
-        design: rspice_simulation_contract::design_configuration::DesignConfiguration,
-    ) -> Result<
-        Option<rspice_design::configuration_set::ConfigurationSetCatalog>,
-        PlanConfigurationError,
-    > {
-        use rspice_simulation_contract::design_configuration::DesignConfiguration;
+        design: PlanDesign<'_>,
+    ) -> Result<Option<ConfigurationSetId>, PlanConfigurationError> {
         let catalog = &*self.configuration_sets;
-        let marked = catalog.active_configuration_id();
-        let mut candidate = match design {
-            DesignConfiguration::UsedForRuns => return Ok(None),
-            DesignConfiguration::BuiltIn if marked.is_none() => return Ok(None),
-            DesignConfiguration::Named(id) if marked == Some(id) => return Ok(None),
-            DesignConfiguration::Named(id) if catalog.find(id).is_none() => {
-                return Err(PlanConfigurationError::Missing(id));
-            }
-            DesignConfiguration::BuiltIn | DesignConfiguration::Named(_) => catalog.clone(),
+        let of_the_cell = |configuration: &ConfigurationSet| {
+            design
+                .cell
+                .is_none_or(|cell| configuration.root().key().eq_ignore_ascii_case(&cell.key()))
         };
-        match design {
-            DesignConfiguration::Named(id) => candidate.activate(id),
-            _ => candidate.deactivate(),
+        match design.configuration {
+            DesignConfiguration::UsedForRuns => Ok(catalog
+                .active()
+                .filter(|marked| of_the_cell(marked))
+                .map(ConfigurationSet::id)),
+            DesignConfiguration::BuiltIn => Ok(None),
+            DesignConfiguration::Named(id) => {
+                let named = catalog
+                    .find(id)
+                    .ok_or(PlanConfigurationError::Missing(id))?;
+                match design.cell {
+                    Some(cell) if !of_the_cell(named) => {
+                        Err(PlanConfigurationError::OfAnotherCell {
+                            configuration: named.name().to_owned(),
+                            root: named.root().cell.clone(),
+                            cell: cell.cell.clone(),
+                        })
+                    }
+                    _ => Ok(Some(id)),
+                }
+            }
+        }
+    }
+
+    /// The project's configuration catalog with `configuration` marked for
+    /// runs in place of its own mark, so everything downstream of the mark
+    /// elaborates, netlists and records that one: `None` when that is the
+    /// catalog as it stands.
+    pub fn configuration_sets_with(
+        &self,
+        configuration: Option<ConfigurationSetId>,
+    ) -> Result<Option<ConfigurationSetCatalog>, PlanConfigurationError> {
+        let catalog = &*self.configuration_sets;
+        if catalog.active_configuration_id() == configuration {
+            return Ok(None);
+        }
+        let mut candidate = catalog.clone();
+        match configuration {
+            Some(id) => candidate.activate(id),
+            None => candidate.deactivate(),
         }
         .map_err(|error| PlanConfigurationError::Invalid(error.to_string()))?;
         Ok(Some(candidate))
+    }
+
+    /// The root a plan naming `design` runs under `configuration_sets`, the
+    /// catalog marked with its own configuration: the cell it names, or the
+    /// configuration's root, which is the project's top cell under the
+    /// built-in default.
+    pub fn plan_root_under(
+        &self,
+        design: PlanDesign<'_>,
+        configuration_sets: &ConfigurationSetCatalog,
+    ) -> CellViewRef {
+        design.cell.map_or_else(
+            || self.simulation_root_under(configuration_sets),
+            CellViewRef::clone,
+        )
     }
 
     /// Publish an independently mutated catalog and the owning project

@@ -134,7 +134,7 @@ pub struct WorkspaceSession {
     pub symbol_sessions:
         HashMap<String, rspice_schematic_editor::symbol_editor::session::SymbolEditorSession>,
     design_projection_cache: rspice_design::projection::DesignProjectionCache,
-    /// The active plan's view of the configuration catalog when it names a
+    /// The active plan's view of the configuration catalog when it runs in a
     /// configuration other than the one used for runs, and the projections
     /// made under it, kept apart so neither displaces the project's own.
     plan_configuration: plan_configuration::PlanConfigurationMemo,

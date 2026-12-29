@@ -592,16 +592,22 @@ impl Model {
     }
 
     /// Whether Run runs the project's deck as written: the project holds
-    /// decks and the schematic its simulation starts from draws nothing.
+    /// decks, the open test names no cell to simulate, and the schematic its
+    /// simulation starts from draws nothing.
     ///
     /// A schematic created beside the deck is one to draw on, not what runs:
-    /// the deck runs until a drawn schematic is the top cell, which is
-    /// chosen, never guessed.
+    /// the deck runs until a drawn schematic is the top cell or the cell the
+    /// test simulates, which is chosen, never guessed.
     pub fn runs_its_deck(&self) -> bool {
         !self.workspace.content.decks.is_empty()
+            && self.sim_setup.simulated_cell.is_none()
             && self
                 .workspace
-                .simulation_root_schematic(&self.workspace.content.active_view, &self.schematic)
+                .schematic_of_root(
+                    &self.plan_root_reference(),
+                    &self.workspace.content.active_view,
+                    &self.schematic,
+                )
                 .is_none_or(|root| !root.as_ref().holds_objects())
     }
 }

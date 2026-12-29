@@ -45,12 +45,13 @@ pub fn run_preflight_block_reason(
     if enabled.is_empty() {
         return Some("No analysis in this test is switched on.".to_owned());
     }
-    // The design the plan runs: a plan naming a configuration the project no
-    // longer holds is refused here, before anything is prepared or solved.
-    if let Err(error) = workspace.plan_configuration_sets(sim_setup.design_configuration) {
+    // The design the plan runs: a plan naming a cell or a configuration the
+    // project no longer holds is refused here, before anything is prepared or
+    // solved.
+    if let Err(error) = workspace.plan_configuration_sets(sim_setup.design()) {
         return Some(error.to_string());
     }
-    if let Some(refusal) = workspace.plan_root_refusal(sim_setup.design_configuration, schematic) {
+    if let Some(refusal) = workspace.plan_root_refusal(sim_setup.design(), schematic) {
         return Some(refusal.run_sentence());
     }
     if let Some(issue) = plan.validation_issues().first() {
@@ -80,7 +81,7 @@ pub fn run_preflight_block_reason(
     // preflight/controller pipeline, so an unrelated editor tab must not
     // block (or clear) the configured design's run eligibility.
     let configured_root_is_active = workspace
-        .plan_simulation_root(sim_setup.design_configuration)
+        .plan_simulation_root(sim_setup.design())
         .key()
         .eq_ignore_ascii_case(&workspace.content.active_view.key());
     if configured_root_is_active && let Some(result) = blocking_drc {

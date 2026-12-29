@@ -975,7 +975,7 @@ fn dispatched_setup_digest(
     digest_of(&(
         model.workspace.content.project.id(),
         identity,
-        model.workspace.content.simulation_root_reference().key(),
+        model.plan_root_reference().key(),
         scope.configured_content()?,
         model.active_plan_revision(),
         model.sim_setup.options_block(),

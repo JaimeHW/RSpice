@@ -1,6 +1,8 @@
 //! Atomic operations on the persisted active and inactive plan catalog.
 
 use super::SimulationSetupDocument;
+use rspice_design_model::cell_view::CellViewRef;
+
 use crate::design_configuration::DesignConfiguration;
 use crate::options::SimulationOptions;
 use crate::plan_catalog::{
@@ -303,6 +305,7 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = source.reference_pvt;
         candidate.run_set = source.run_set;
         candidate.model_file_choices = source.model_file_choices;
+        candidate.simulated_cell = source.simulated_cell;
         candidate.design_configuration = source.design_configuration;
         candidate.save_policy = source.save_policy;
         candidate.options = source.options;
@@ -333,6 +336,7 @@ impl SimulationSetupDocument {
                 reference_pvt: self.reference_pvt,
                 run_set: self.run_set.clone(),
                 model_file_choices: self.model_file_choices.clone(),
+                simulated_cell: self.simulated_cell.clone(),
                 design_configuration: self.design_configuration,
                 save_policy: self.save_policy,
                 options: self.options.clone(),
@@ -377,6 +381,7 @@ impl SimulationSetupDocument {
         candidate.run_set = RunSetState::default();
         // A new test reads the project's model files as the open test does,
         // so a process library's chosen sections carry over to it.
+        candidate.simulated_cell = None;
         candidate.design_configuration = DesignConfiguration::UsedForRuns;
         candidate.save_policy = crate::output_policy::SimulationSavePolicy::default();
         candidate.options = SimulationOptions::default();
@@ -458,6 +463,7 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = document.reference_pvt;
         candidate.run_set = document.run_set;
         candidate.model_file_choices = document.model_file_choices;
+        candidate.simulated_cell = document.simulated_cell;
         candidate.design_configuration = document.design_configuration;
         candidate.save_policy = document.save_policy;
         candidate.options = document.options;
@@ -523,6 +529,7 @@ impl SimulationSetupDocument {
         candidate.reference_pvt = target.reference_pvt;
         candidate.run_set = target.run_set;
         candidate.model_file_choices = target.model_file_choices;
+        candidate.simulated_cell = target.simulated_cell;
         candidate.design_configuration = target.design_configuration;
         candidate.save_policy = target.save_policy;
         candidate.options = target.options;
@@ -661,6 +668,28 @@ impl SimulationSetupDocument {
         Ok(())
     }
 
+    /// Make `cell` the cell the plan `id` simulates, active or not, and
+    /// commit it: a run it made before is no longer current.
+    pub fn set_plan_simulated_cell(
+        &mut self,
+        id: SimulationPlanId,
+        cell: Option<CellViewRef>,
+        detail: impl Into<String>,
+    ) -> Result<(), SimulationPlanCatalogError> {
+        let mut candidate = self.clone();
+        candidate.commit_plan_configuration_change(id, detail)?;
+        match candidate
+            .inactive_plans
+            .iter_mut()
+            .find(|plan| plan.id() == id)
+        {
+            Some(plan) => plan.replace_simulated_cell(cell),
+            None => candidate.simulated_cell = cell,
+        }
+        *self = candidate;
+        Ok(())
+    }
+
     pub fn prepare_plan_catalog_after_restore(&mut self) {
         for plan in &mut self.inactive_plans {
             plan.prepare_after_restore();
@@ -746,6 +775,7 @@ fn take_active_plan_for_storage(
         reference_pvt: setup.reference_pvt,
         run_set: setup.run_set.clone(),
         model_file_choices: setup.model_file_choices.clone(),
+        simulated_cell: setup.simulated_cell.clone(),
         design_configuration: setup.design_configuration,
         save_policy: setup.save_policy,
         options: setup.options.clone(),

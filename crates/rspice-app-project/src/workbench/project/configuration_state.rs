@@ -896,7 +896,7 @@ impl ConfigurationResolution {
         } = inputs;
         let catalog: &ConfigurationSetCatalog = &workspace.content.configuration_sets;
         let cells = hierarchy.as_ref().map(cell_rows).unwrap_or_default();
-        let top_cells = top_cell_choices(workspace, libraries);
+        let top_cells = workspace.drawn_cells(libraries);
         let view_names = project_view_names(libraries);
         let shown = match selection {
             ConfigurationSelection::Configuration(id) => {
@@ -1659,35 +1659,6 @@ pub(crate) fn cell_view_names(
         .collect::<Vec<_>>();
     names.sort_by_key(|name| name.to_lowercase());
     names
-}
-
-/// The schematic and testbench views a configuration can take as its top
-/// cell: those open in the project, so they can be netlisted.
-fn top_cell_choices(workspace: &ProjectWorkspace, libraries: &LibraryManager) -> Vec<CellViewRef> {
-    let mut roots = Vec::new();
-    for (library_key, library) in libraries.libraries_by_key() {
-        for (cell_key, cell) in &library.cells {
-            for (view_key, view) in &cell.views {
-                if !matches!(view.view_type, ViewType::Schematic | ViewType::Testbench) {
-                    continue;
-                }
-                let reference = CellViewRef::new(library_key, cell_key, view_key);
-                let open = reference
-                    .key()
-                    .eq_ignore_ascii_case(&workspace.content.active_view.key())
-                    || workspace
-                        .content
-                        .schematic_buffers
-                        .keys()
-                        .any(|key| key.eq_ignore_ascii_case(&reference.key()));
-                if open {
-                    roots.push(reference);
-                }
-            }
-        }
-    }
-    roots.sort_by_key(|reference| reference.key().to_lowercase());
-    roots
 }
 
 /// A refusal from the configuration model, in the page's words: what is

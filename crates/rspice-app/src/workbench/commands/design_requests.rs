@@ -171,7 +171,7 @@ pub(in crate::workbench) fn show_signal_in_its_occurrence(
     state: &mut AppState,
     request: ShowSignalOnSchematic,
 ) {
-    use rspice_app_design::workbench::design::navigator::hierarchy_tree::open_occurrence;
+    use rspice_app_design::workbench::design::navigator::hierarchy_tree::open_occurrence_in;
     use rspice_app_state::state::InstancePath;
 
     let ShowSignalOnSchematic {
@@ -179,40 +179,59 @@ pub(in crate::workbench) fn show_signal_in_its_occurrence(
         scope,
         from,
     } = request;
-    let drawn = if scope.is_root() {
-        // The root is the first step of the breadcrumb the tab descended by.
-        state.navigation().focus_workspace_breadcrumb(0);
-        InstancePath::root()
-    } else {
-        let drawn = state
-            .model
-            .workspace
-            .design_projection(
-                &state.model.library_manager,
-                &state.model.workspace.content.active_view,
-                &state.model.schematic,
-            )
-            .ok()
-            .and_then(|projection| {
-                projection
-                    .plan()
-                    .engine_occurrence(&scope)
-                    .map(|occurrence| occurrence.instance_path().clone())
-            });
-        let Some(drawn) = drawn else {
+    // The design the shown run ran, which its test names: the open test may
+    // simulate another.
+    let model = &state.model;
+    let setup = model
+        .simulation
+        .active_run()
+        .and_then(|run| model.run_setup(run.run_id).ok());
+    let design = setup.as_ref().map_or_else(
+        || model.sim_setup.design(),
+        |(_, setup)| setup.document.design(),
+    );
+    let projection = model
+        .workspace
+        .plan_execution_projection(
+            design,
+            &model.library_manager,
+            &model.workspace.content.active_view,
+            &model.schematic,
+        )
+        .ok();
+    let drawn = projection.as_ref().and_then(|projection| {
+        if scope.is_root() {
+            return Some(InstancePath::root());
+        }
+        projection
+            .plan()
+            .engine_occurrence(&scope)
+            .map(|occurrence| occurrence.instance_path().clone())
+    });
+    let drawn = match (projection, drawn) {
+        (Some(projection), Some(drawn)) => {
+            open_occurrence_in(
+                &mut state.design,
+                &mut state.model,
+                &mut state.workbench,
+                &state.runs,
+                &projection,
+                &drawn,
+            );
+            drawn
+        }
+        _ if scope.is_root() => {
+            // The root is the first step of the breadcrumb the tab descended
+            // by.
+            state.navigation().focus_workspace_breadcrumb(0);
+            InstancePath::root()
+        }
+        _ => {
             state.prompt_warning(format!(
                 "{from} is read inside {scope}, which this design does not draw."
             ));
             return;
-        };
-        open_occurrence(
-            &mut state.design,
-            &mut state.model,
-            &mut state.workbench,
-            &state.runs,
-            &drawn,
-        );
-        drawn
+        }
     };
     if !state
         .model

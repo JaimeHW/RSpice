@@ -12,17 +12,35 @@ use std::sync::Arc;
 
 use super::{Model, SlotFacts};
 use crate::product::ContentDigest;
-use crate::state::ViewType;
 use crate::state::workspace::{ConfigurationExecutionPlanError, DesignProjection};
+use crate::state::{CellViewRef, ViewType};
 use crate::workbench::app_state::diagnostic_store::digest_of;
+use rspice_simulation_contract::design_configuration::{DesignConfiguration, PlanDesign};
 
 /// The projection the rails last read, or why the design did not resolve,
 /// with the open view and the stamps of everything but the drawing it was
-/// read under. Runtime only: a copy of the model reads its own.
+/// read under; and, beside the project's own design, each design a test
+/// simulates that was read under them. Runtime only: a copy of the model
+/// reads its own.
 #[derive(Debug, Default)]
 pub struct HeldProjection {
-    read: RefCell<Option<(HoldKey, Projected)>>,
+    read: RefCell<Option<(HoldKey, Vec<(HeldDesign, Projected)>)>>,
     asked: Option<Asked>,
+}
+
+/// Which design was read: the project's own, or the cell and configuration
+/// a test names.
+type HeldDesign = Option<(Option<CellViewRef>, DesignConfiguration)>;
+
+/// Whether `held` is the design `asked` names.
+fn holds(held: &HeldDesign, asked: Option<PlanDesign<'_>>) -> bool {
+    match (held, asked) {
+        (None, None) => true,
+        (Some((cell, configuration)), Some(asked)) => {
+            cell.as_ref() == asked.cell && *configuration == asked.configuration
+        }
+        _ => false,
+    }
 }
 
 /// The last answer to whether the open drawing's design resolves, and what it
@@ -57,19 +75,68 @@ impl Model {
     /// drawing has moved since. A design that did not resolve before the
     /// gesture is not projected again until it ends either.
     pub fn design_projection_through_gesture(&self) -> Projected {
+        self.projection_through_gesture(None)
+    }
+
+    /// The design the open test simulates, held through a canvas gesture as
+    /// [`Self::design_projection_through_gesture`] holds the project's.
+    pub fn plan_projection_through_gesture(&self) -> Projected {
+        self.checked_design_through_gesture(&self.plan_root_reference())
+    }
+
+    /// The design a check of `subject` reads it in, held through a canvas
+    /// gesture as [`Self::design_projection_through_gesture`] holds the
+    /// project's: the design a test simulates it in, else the project's.
+    pub(in crate::workbench::app_state) fn checked_design_through_gesture(
+        &self,
+        subject: &CellViewRef,
+    ) -> Projected {
+        self.projection_through_gesture(self.checked_design(subject))
+    }
+
+    /// The design a test simulates `subject` in, where that is not the
+    /// design the project itself is read as.
+    pub(in crate::workbench::app_state) fn checked_design(
+        &self,
+        subject: &CellViewRef,
+    ) -> Option<PlanDesign<'_>> {
+        self.design_simulating(subject)
+            .filter(|design| !self.workspace.runs_the_projects_design(*design))
+    }
+
+    fn projection_through_gesture(&self, design: Option<PlanDesign<'_>>) -> Projected {
         let key = self.hold_key();
         if self.canvas_gesture_in_progress()
             && let Some((held_key, held)) = &*self.held_projection.read.borrow()
             && *held_key == key
+            && let Some((_, projection)) = held.iter().find(|(held, _)| holds(held, design))
         {
-            return held.clone();
+            return projection.clone();
         }
-        let projection = self.blame_unread_library(self.workspace.inspect_design_projection(
-            &self.library_manager,
-            &self.workspace.content.active_view,
-            &self.schematic,
+        let view = &self.workspace.content.active_view;
+        let projection = self.blame_unread_library(match design {
+            Some(design) => self.workspace.plan_inspect_design_projection(
+                design,
+                &self.library_manager,
+                view,
+                &self.schematic,
+            ),
+            None => self.workspace.inspect_design_projection(
+                &self.library_manager,
+                view,
+                &self.schematic,
+            ),
+        });
+        let mut read = self.held_projection.read.borrow_mut();
+        let held = match &mut *read {
+            Some((held_key, held)) if *held_key == key => held,
+            read => &mut read.insert((key, Vec::new())).1,
+        };
+        held.retain(|(held, _)| !holds(held, design));
+        held.push((
+            design.map(|design| (design.cell.cloned(), design.configuration)),
+            projection.clone(),
         ));
-        *self.held_projection.read.borrow_mut() = Some((key, projection.clone()));
         projection
     }
 

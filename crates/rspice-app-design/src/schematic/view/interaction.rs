@@ -2277,10 +2277,10 @@ fn probe_edit_identity_is_current(state: &CanvasParts<'_>) -> Result<(), String>
 /// Whether the drawing in front is the root the plan simulates or an
 /// occurrence descended from it: whether a net of it is a net of the run.
 fn in_the_simulated_design(model: &Model) -> bool {
-    let content = &model.workspace.content;
-    content
-        .active_occurrence()
-        .map_or(&content.active_view, |occurrence| &occurrence.root)
+    model
+        .workspace
+        .content
+        .occurrence_root()
         .key()
         .eq_ignore_ascii_case(&model.plan_root_reference().key())
 }
@@ -2296,7 +2296,7 @@ fn outside_the_simulated_design(model: &Model) -> Option<String> {
     let root = model.plan_root_reference().cell;
     let cell = &model.workspace.content.active_view;
     let used = model
-        .design_projection_through_gesture()
+        .plan_projection_through_gesture()
         .is_ok_and(|projection| !projection.occurrences_of(cell).is_empty());
     let cell = &cell.cell;
     Some(if used {
@@ -2410,7 +2410,8 @@ fn retain_probe_flag(
     Ok(probe_id)
 }
 
-/// Nets of the open view as the configured design resolves it.
+/// Nets of the open view as the configured design resolves it: the test's,
+/// for a drawing of the design it simulates, else the project's.
 ///
 /// A configuration that does not resolve yields no name at all rather than
 /// the editor buffer's answer: a probe carries its net name into a run
@@ -2418,11 +2419,16 @@ fn retain_probe_flag(
 /// wrong rather than approximate. The reason is logged so the gesture that
 /// found no name is explicable.
 pub(crate) fn live_design_nets(model: &Model) -> std::sync::Arc<Vec<DesignNet>> {
-    match model.workspace.design_projection(
-        &model.library_manager,
-        &model.workspace.content.active_view,
-        &model.schematic,
-    ) {
+    let projection = if in_the_simulated_design(model) {
+        model.plan_execution_projection()
+    } else {
+        model.workspace.design_projection(
+            &model.library_manager,
+            &model.workspace.content.active_view,
+            &model.schematic,
+        )
+    };
+    match projection {
         Ok(projection) => projection_nets(
             model.library_manager.catalog(),
             &projection,

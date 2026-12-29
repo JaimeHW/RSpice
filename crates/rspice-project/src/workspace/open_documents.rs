@@ -47,6 +47,13 @@ impl ProjectWorkspace {
             .map(|open| &open.occurrence)
     }
 
+    /// The cell view at the top of the occurrence the active document is
+    /// editing: itself, unless it was descended into from another.
+    pub fn occurrence_root(&self) -> &CellViewRef {
+        self.active_occurrence()
+            .map_or(&self.active_view, |occurrence| &occurrence.root)
+    }
+
     /// The active document's occurrence, or the root occurrence its reference
     /// implies while no document claims it.
     pub fn active_occurrence_or_root(&self) -> DocumentOccurrence {

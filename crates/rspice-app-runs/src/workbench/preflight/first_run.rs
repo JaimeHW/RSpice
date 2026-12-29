@@ -119,9 +119,12 @@ pub(crate) fn first_analysis_plan(
     // The design the run starts from, not the sheet on screen: a reader
     // descended into a block still runs the testbench above it.
     let choice = {
-        let root = model
-            .workspace
-            .simulation_root_schematic(&model.workspace.content.active_view, &model.schematic)?;
+        let testbench = model.plan_root_reference();
+        let root = model.workspace.schematic_of_root(
+            &testbench,
+            &model.workspace.content.active_view,
+            &model.schematic,
+        )?;
         let components = &root.document().components;
         if components.is_empty() {
             return None;
@@ -129,7 +132,6 @@ pub(crate) fn first_analysis_plan(
         // A source following a stimulus, or one the test chooses a stimulus
         // for, asks for what that stimulus drives.
         let stimuli = model.test_stimuli();
-        let testbench = model.plan_root_reference();
         let driven = components
             .iter()
             .map(|component| stimuli.driven(Some(&testbench), component))

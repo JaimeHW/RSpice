@@ -93,8 +93,14 @@ impl Design {
     }
 
     fn uses_with(&self, stimuli: &TestStimuli<'_>) -> Arc<DesignParameterUses> {
-        design_parameter_uses(&self.libraries, &self.workspace, &self.root, stimuli)
-            .expect("the fixture design resolves")
+        design_parameter_uses(
+            &self.libraries,
+            &self.workspace,
+            PlanDesign::default(),
+            &self.root,
+            stimuli,
+        )
+        .expect("the fixture design resolves")
     }
 }
 

@@ -112,6 +112,7 @@ impl Model {
                 .cross_probe
                 .on_sheet_at(
                     &self.workspace.content.active_view,
+                    self.workspace.content.occurrence_root(),
                     &occurrence,
                     topology,
                     sheet,
@@ -174,6 +175,7 @@ impl Model {
                 .cross_probe
                 .on_sheet_at(
                     &self.workspace.content.active_view,
+                    self.workspace.content.occurrence_root(),
                     &occurrence,
                     topology,
                     sheet,
@@ -187,12 +189,30 @@ impl Model {
         })
     }
 
-    /// The scope `signal` is read in when it is not the occurrence the tab
-    /// in front is editing, as the engine spells it. `None` when the signal
-    /// is read here, or names nothing the schematic draws.
+    /// The scope the shown run read `signal` in when it is not the occurrence
+    /// the tab in front is editing, as the engine spells it. `None` when the
+    /// signal is read here, or names nothing the schematic draws.
     pub fn signal_read_elsewhere(&self, signal: &str) -> Option<crate::state::InstancePath> {
+        let ran = self.simulation.source.cross_probe.source_reference.as_ref();
+        self.signal_read_outside(ran, signal)
+    }
+
+    /// [`Self::signal_read_elsewhere`] for a signal of the design drawn from
+    /// `root`, where that is known.
+    pub fn signal_read_outside(
+        &self,
+        root: Option<&CellViewRef>,
+        signal: &str,
+    ) -> Option<crate::state::InstancePath> {
         let scope = cross_probe::signal_scope(signal)?;
-        (!scope.same_engine_scope(&self.workspace.content.occurrence_path())).then_some(scope)
+        let content = &self.workspace.content;
+        let in_front = root.is_none_or(|root| {
+            content
+                .occurrence_root()
+                .key()
+                .eq_ignore_ascii_case(&root.key())
+        }) && scope.same_engine_scope(&content.occurrence_path());
+        (!in_front).then_some(scope)
     }
 
     /// The drawn part a current trace is read through, on the open drawing
@@ -223,6 +243,7 @@ impl Model {
     pub fn result_mapping_is_current(&self) -> bool {
         self.simulation.source.cross_probe.is_current_at(
             &self.workspace.content.active_view,
+            self.workspace.content.occurrence_root(),
             &self.workspace.content.occurrence_path(),
             self.schematic.topology_version(),
         )
@@ -230,7 +251,7 @@ impl Model {
 
     /// The topology revision `reference` is drawn at now: the drawing in
     /// front's own, or the buffer the workspace keeps of it.
-    fn drawn_topology(&self, reference: &CellViewRef) -> Option<u64> {
+    pub(in crate::workbench) fn drawn_topology(&self, reference: &CellViewRef) -> Option<u64> {
         if *reference == self.workspace.content.active_view {
             return Some(self.schematic.topology_version());
         }
@@ -301,6 +322,7 @@ impl Model {
     fn current_sheet_net_geometry(&self, sheet: Option<SheetId>) -> Option<&SheetNetGeometry> {
         self.simulation.source.cross_probe.on_sheet_at(
             &self.workspace.content.active_view,
+            self.workspace.content.occurrence_root(),
             &self.workspace.content.occurrence_path(),
             self.schematic.topology_version(),
             sheet,

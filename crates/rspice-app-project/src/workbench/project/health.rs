@@ -49,15 +49,10 @@ impl SubjectStatus {
     }
 }
 
-/// The checks of the cell view runs start from: the configuration's root
-/// when one is used for runs, else the project's top schematic.
+/// The checks of the cell view the open test's runs start from.
 pub fn schematic_checks(model: &Model, facts: SlotFacts) -> SubjectStatus {
-    let root = model
-        .workspace
-        .content
-        .simulation_root_reference()
-        .display_path();
-    match model.simulation_root_design_check_status(facts) {
+    let root = model.plan_root_reference().display_path();
+    match model.plan_root_design_check_status(facts) {
         DesignCheckStatus::Current(receipt) => {
             let summary = receipt.result.summary();
             let errors = summary.critical + summary.errors;
@@ -143,7 +138,7 @@ pub fn configuration(ctx: &egui::Context, model: &Model) -> SubjectStatus {
     }
     let plan = match model
         .workspace
-        .plan_configuration_sets(model.sim_setup.design_configuration)
+        .plan_configuration_sets(model.sim_setup.design())
     {
         Ok(plan) => plan,
         Err(error) => {

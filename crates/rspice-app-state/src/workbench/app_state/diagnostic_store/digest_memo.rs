@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::product::{ContentDigest, ObjectRevision, ProjectId, SimulationPlanId};
+use crate::state::CellViewRef;
 use crate::state::workspace::DesignProjectionKey;
 
 use super::{DiagnosticInputs, Model, SlotFacts};
@@ -22,13 +23,15 @@ use super::{DiagnosticInputs, Model, SlotFacts};
 /// What one batch's digest was taken from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DigestKey {
-    /// The configured design, which covers every cellview, authority and
-    /// binding the check's walk may read, the deck it was checked under, and
-    /// where a transistor's model is looked up.
+    /// The design it is checked in, which covers every cellview, authority
+    /// and binding the check's walk may read, the deck it was checked under,
+    /// where a transistor's model is looked up, and the drawings the tests
+    /// simulate, which are designs of their own.
     DesignCheck {
         design: DesignProjectionKey,
         deck: u64,
         models: u64,
+        simulated: Vec<CellViewRef>,
         project: ProjectId,
     },
     /// A symbol's published artwork and editor metadata, which the library
@@ -100,35 +103,45 @@ impl DigestKey {
                 &model.schematic,
             )
         };
+        // What a run solves is the design its test names.
+        let run_design = || model.plan_design_projection_key();
         match inputs {
-            DiagnosticInputs::DesignCheck { .. } | DiagnosticInputs::LiveCheck { .. } => {
-                Some(Self::DesignCheck {
-                    design: design()?,
-                    deck: model.workspace.content.design_rules.stamp(),
-                    models: model.model_lookup_key(),
-                    project,
-                })
-            }
+            DiagnosticInputs::DesignCheck { subject } => Some(Self::DesignCheck {
+                design: match model.checked_design(subject) {
+                    Some(checked) => model.workspace.plan_design_projection_key(
+                        checked,
+                        &model.library_manager,
+                        &model.workspace.content.active_view,
+                        &model.schematic,
+                    ),
+                    None => design(),
+                }?,
+                deck: model.workspace.content.design_rules.stamp(),
+                models: model.model_lookup_key(),
+                simulated: model.simulated_cells(),
+                project,
+            }),
+            DiagnosticInputs::LiveCheck { .. } => Some(Self::DesignCheck {
+                design: design()?,
+                deck: model.workspace.content.design_rules.stamp(),
+                models: model.model_lookup_key(),
+                simulated: Vec::new(),
+                project,
+            }),
             DiagnosticInputs::SymbolPins { subject } => Some(Self::SymbolPins {
                 library: model.library_manager.revision(),
                 contract: model.symbol_contract_stamp(subject),
                 project,
             }),
             DiagnosticInputs::Dispatch => Some(Self::Dispatch {
-                design: design()?,
-                root_topology: model
-                    .workspace
-                    .simulation_root_schematic(
-                        &model.workspace.content.active_view,
-                        &model.schematic,
-                    )
-                    .map(|source| source.design.topology_version()),
+                design: run_design()?,
+                root_topology: model.drawn_topology(&model.plan_root_reference()),
                 plan: model.active_plan_revision(),
                 preflight: facts.preflight_report_retained,
                 project,
             }),
             DiagnosticInputs::Run { run_sequence } => Some(Self::Run {
-                design: design()?,
+                design: run_design()?,
                 retained: model
                     .simulation
                     .retained
@@ -143,7 +156,7 @@ impl DigestKey {
             }),
             DiagnosticInputs::CampaignMember { .. } | DiagnosticInputs::GeneratedNetlist => {
                 Some(Self::Run {
-                    design: design()?,
+                    design: run_design()?,
                     retained: false,
                     plan: model.active_plan_revision(),
                     options: model.sim_setup.options_block(),

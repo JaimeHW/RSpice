@@ -5,13 +5,15 @@
 
 mod catalog;
 
-use crate::design_configuration::DesignConfiguration;
+use crate::design_configuration::{DesignConfiguration, PlanDesign};
 use crate::design_variable::DesignVariable;
 use crate::effective_variables::EffectiveDesignVariables;
 use crate::output_policy::SimulationSavePolicy;
 use crate::plan_catalog::StoredSimulationPlan;
 use crate::plan_model::SimulationPlan;
 use crate::run_set::{ReferencePoint as ReferencePvtPoint, RunSetState};
+use rspice_design_model::cell_view::CellViewRef;
+use rspice_vocabulary::product::SimulationPlanId;
 
 /// Flat, portable simulation plan state saved with the project.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -27,6 +29,9 @@ pub struct SimulationSetupDocument {
     /// it reads the file, and which sections. A file it makes no choice
     /// for is read under the section it was added with.
     pub model_file_choices: Vec<rspice_model_library::ModelFileChoice>,
+    /// The cell this plan simulates; none simulates the project's top cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulated_cell: Option<CellViewRef>,
     /// The hierarchy configuration this plan's design elaborates under.
     #[serde(default, skip_serializing_if = "DesignConfiguration::follows_runs")]
     pub design_configuration: DesignConfiguration,
@@ -70,5 +75,38 @@ impl SimulationSetupDocument {
     #[must_use]
     pub fn variables_of(&self, own: &[DesignVariable]) -> EffectiveDesignVariables {
         EffectiveDesignVariables::of(&self.shared_variables, own)
+    }
+
+    /// The design the active plan runs: its cell, and the hierarchy
+    /// configuration the cell elaborates under.
+    #[must_use]
+    pub const fn design(&self) -> PlanDesign<'_> {
+        PlanDesign {
+            cell: self.simulated_cell.as_ref(),
+            configuration: self.design_configuration,
+        }
+    }
+
+    /// The design the plan `id` runs, active or not; `None` where there is
+    /// no such plan.
+    #[must_use]
+    pub fn design_of_plan(&self, id: SimulationPlanId) -> Option<PlanDesign<'_>> {
+        if self
+            .analysis_plan
+            .as_ref()
+            .is_some_and(|plan| plan.id() == id)
+        {
+            return Some(self.design());
+        }
+        self.inactive_plans
+            .iter()
+            .find(|plan| plan.id() == id)
+            .map(StoredSimulationPlan::design)
+    }
+
+    /// The design every plan runs, the active plan's first.
+    pub fn designs(&self) -> impl Iterator<Item = PlanDesign<'_>> {
+        std::iter::once(self.design())
+            .chain(self.inactive_plans.iter().map(StoredSimulationPlan::design))
     }
 }

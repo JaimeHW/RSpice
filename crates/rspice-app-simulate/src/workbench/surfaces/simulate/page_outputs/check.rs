@@ -55,11 +55,7 @@ impl OutputCheckKey {
     fn of(model: &Model) -> Option<Self> {
         Some(Self {
             plan: model.active_plan_revision(),
-            design: model.workspace.design_projection_key(
-                &model.library_manager,
-                &model.workspace.content.active_view,
-                &model.schematic,
-            )?,
+            design: model.plan_design_projection_key()?,
             models: model.model_library_manager.design_inspection_catalog_key(),
             save: model.sim_setup.save_policy,
         })

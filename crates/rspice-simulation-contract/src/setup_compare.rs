@@ -24,6 +24,7 @@ use crate::plan_model::AnalysisInstance;
 use crate::plan_payload::SimulationPlanPayload;
 use crate::run_set::{RunSetCompositionMode, RunSetDimensionKind};
 use crate::run_setup::TestSetup;
+use rspice_design_model::cell_view::CellViewRef;
 use rspice_design_model::stimulus::StimulusChoice;
 
 /// The pages a setting is grouped under, in the order a test is set up.
@@ -148,13 +149,21 @@ pub fn differ(first: &TestSetup, second: &TestSetup) -> bool {
 /// read from a run after it, so a change to them, or an output added since,
 /// leaves the run as it was; a Save tick turned on an output the run held
 /// does not, since a rerun would keep other signals.
+///
+/// Nor is the name of the cell the test simulates compared: a cell renamed
+/// since the run is the same circuit, and a test that names none may
+/// simulate the one the other names. Whether the two simulate one circuit is
+/// for the circuits to say, which are compared beside the setups.
 #[must_use]
 pub fn compute_alike(ran: &TestSetup, now: &TestSetup) -> bool {
     ran.payload.runs_keep_the_same(&now.payload)
         && differences(ran, now)
             .iter()
-            .all(|row| GROUPS[row.group] == "Outputs")
+            .all(|row| GROUPS[row.group] == "Outputs" || row.setting == SIMULATES)
 }
+
+/// The row that says which cell a test simulates.
+const SIMULATES: &str = "Simulates";
 
 /// The settings `first` and `second` set differently, with no values and
 /// no analysis line to read.
@@ -628,6 +637,13 @@ fn models(setup: &TestSetup) -> Vec<Record> {
         },
         &["file", "enabled", "sections"],
     );
+    records.push(Record::plain(
+        SIMULATES,
+        document.simulated_cell.as_ref().map_or_else(
+            || "the project's top cell".to_owned(),
+            CellViewRef::display_path,
+        ),
+    ));
     records.extend(plain_records(
         "Design configuration",
         &document.design_configuration,

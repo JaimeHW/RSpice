@@ -27,7 +27,7 @@ use super::test_catalog::{TestCatalogHistory, TestCatalogRecord, Way};
 use super::*;
 use crate::product::SimulationPlanId;
 use crate::simulation::plan::{OptionsDialogState, SimulationPlan};
-use crate::state::{UndoSequence, next_undo_sequence};
+use crate::state::{CellViewRef, UndoSequence, next_undo_sequence};
 use rspice_model_library::ModelFileChoice;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
 use rspice_simulation_contract::options::SimulationOptions;
@@ -69,8 +69,9 @@ impl SetupParts {
     pub const RUN_SET: Self = Self(1 << 5);
     /// The reference process and temperature the nominal run takes.
     pub const REFERENCE_PVT: Self = Self(1 << 6);
-    /// The hierarchy configuration the plan's design elaborates under.
-    pub const DESIGN_CONFIGURATION: Self = Self(1 << 7);
+    /// The design the plan runs: the cell it simulates and the hierarchy
+    /// configuration the cell elaborates under.
+    pub const DESIGN: Self = Self(1 << 7);
     /// The safe-operating-area limits the plan checks its transients against.
     pub const SOA_CHECKS: Self = Self(1 << 8);
 
@@ -97,7 +98,7 @@ pub struct SetupSnapshot {
     analyses: Option<Box<SimulationPlan>>,
     run_set: Option<Box<RunSetSnapshot>>,
     reference_pvt: Option<ReferencePoint>,
-    design_configuration: Option<DesignConfiguration>,
+    design: Option<(Option<CellViewRef>, DesignConfiguration)>,
     /// The plan's SOA limits, `None` inside when it checks none.
     soa_checks: Option<Option<Box<SoaDialogState>>>,
 }
@@ -112,7 +113,7 @@ impl SetupSnapshot {
             && self.analyses.is_none()
             && self.run_set.is_none()
             && self.reference_pvt.is_none()
-            && self.design_configuration.is_none()
+            && self.design.is_none()
             && self.soa_checks.is_none()
     }
 }
@@ -396,9 +397,9 @@ impl Model {
             reference_pvt: parts
                 .has(SetupParts::REFERENCE_PVT)
                 .then_some(setup.reference_pvt),
-            design_configuration: parts
-                .has(SetupParts::DESIGN_CONFIGURATION)
-                .then_some(setup.design_configuration),
+            design: parts
+                .has(SetupParts::DESIGN)
+                .then(|| (setup.simulated_cell.clone(), setup.design_configuration)),
             soa_checks: parts
                 .has(SetupParts::SOA_CHECKS)
                 .then(|| setup.soa_checks.clone().map(Box::new)),
@@ -793,8 +794,9 @@ fn restore(
     if let Some(run_set) = &side.run_set {
         setup.run_set.restore_snapshot((**run_set).clone());
     }
-    if let Some(design) = side.design_configuration {
-        setup.design_configuration = design;
+    if let Some((cell, configuration)) = &side.design {
+        setup.simulated_cell.clone_from(cell);
+        setup.design_configuration = *configuration;
     }
     if let Some(limits) = &side.soa_checks {
         setup.soa_checks = limits.as_deref().cloned();
@@ -1026,7 +1028,7 @@ mod tests {
             analyses: None,
             run_set: None,
             reference_pvt: None,
-            design_configuration: None,
+            design: None,
             soa_checks: None,
         };
         SimulationSetupRecord {

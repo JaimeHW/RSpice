@@ -56,6 +56,8 @@ pub(super) mod saved_outputs;
 mod saved_plan;
 mod setup_tab;
 mod shared_variables;
+#[cfg(not(target_arch = "wasm32"))]
+mod simulated_cell;
 mod stage;
 mod statement;
 mod studio;

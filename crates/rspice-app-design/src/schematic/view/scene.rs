@@ -298,6 +298,7 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
     if !state.design.schematic_visibility.match_plot_colors
         || !state.model.simulation.source.cross_probe.is_current_at(
             &state.model.workspace.content.active_view,
+            state.model.workspace.content.occurrence_root(),
             &state.model.workspace.content.occurrence_path(),
             state.model.schematic.topology_version(),
         )
@@ -1009,6 +1010,7 @@ fn run_map_answers_for_tab(state: &CanvasFacts<'_>) -> bool {
         && map.captured_topology_of(view).is_some_and(|captured| {
             map.is_current_at(
                 view,
+                state.model.workspace.content.occurrence_root(),
                 &state.model.workspace.content.occurrence_path(),
                 captured,
             )

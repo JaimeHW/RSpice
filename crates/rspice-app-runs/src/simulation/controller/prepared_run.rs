@@ -72,8 +72,24 @@ fn plan_configuration_sets(
 ) -> Result<crate::state::workspace::PlanConfigurationSets<'_>, PreparationError> {
     model
         .workspace
-        .plan_configuration_sets(model.sim_setup.design_configuration)
+        .plan_configuration_sets(model.sim_setup.design())
         .map_err(|error| PreparationError::new(PreparationStage::DesignChecks, error.to_string()))
+}
+
+/// The design the active plan's runs execute, or why they cannot: a test
+/// whose cell is gone says so in the words Run refuses it with.
+fn plan_projection(
+    model: &Model,
+) -> Result<rspice_design::projection::ConfigurationExecutionProjection, PreparationError> {
+    model.plan_execution_projection().map_err(|error| {
+        let gone = model
+            .plan_root_refusal()
+            .filter(|refusal| matches!(refusal, crate::state::PlanRootRefusal::Gone { .. }));
+        PreparationError::new(
+            PreparationStage::DesignChecks,
+            gone.map_or_else(|| error.to_string(), |gone| gone.run_sentence()),
+        )
+    })
 }
 
 type RunPreparationInputs<'a> = crate::simulation::execution::preparation::RunPreparationInputs<
@@ -224,9 +240,7 @@ impl FrozenRunPreparation {
         compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
         machine_memory: Option<rspice_simulation::execution::preparation::MachineMemory>,
     ) -> Result<Self, PreparationError> {
-        let projection = model.plan_execution_projection().map_err(|error| {
-            PreparationError::new(PreparationStage::DesignChecks, error.to_string())
-        })?;
+        let projection = plan_projection(model)?;
         let runs = model.simulation.retained.runs.to_vec();
         let active_run = model.simulation.active_run().and_then(|active| {
             model
@@ -1055,16 +1069,7 @@ impl SimulationController {
         PreparationError,
     > {
         let selection_mode = model.sim_setup.save_policy.output_selection_mode;
-        let projection = model.plan_execution_projection().map_err(|error| {
-            PreparationError::new(PreparationStage::DesignChecks, error.to_string())
-        })?;
-        if projection.root_schematic().is_none() {
-            return Err(PreparationError::new(
-                PreparationStage::DesignChecks,
-                "The design this test simulates is no longer in the project; choose its design \
-                 again",
-            ));
-        }
+        let projection = plan_projection(model)?;
         let plan = model
             .sim_setup
             .stable_analysis_plan()
@@ -1145,15 +1150,15 @@ impl SimulationController {
     /// [`Self::design_run_deck`], netlisted and not yet bound to the model
     /// files.
     fn design_netlist(model: &Model) -> Result<DesignNetlist, PreparationError> {
-        let projection = model.plan_execution_projection().map_err(|error| {
-            PreparationError::new(PreparationStage::DesignChecks, error.to_string())
-        })?;
+        let projection = plan_projection(model)?;
         let root_reference = projection.root().clone();
         let root_schematic = projection.root_schematic().ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::DesignChecks,
-                "The design this test simulates is no longer in the project; choose its design \
-                 again",
+                format!(
+                    "The project has no schematic of {}",
+                    root_reference.display_path()
+                ),
             )
         })?;
         let named_sources = named_model_sources(model.library_manager.catalog(), &projection)?;
@@ -1767,9 +1772,7 @@ impl SimulationController {
         #[cfg(any(test, feature = "test-support"))]
         thread_preparations::record(SimulationRunIntent::SimulateRunSet);
         let model = state.model();
-        let execution_projection = model.plan_execution_projection().map_err(|error| {
-            PreparationError::new(PreparationStage::DesignChecks, error.to_string())
-        })?;
+        let execution_projection = plan_projection(model)?;
         let read = DesignRead::of(model, &execution_projection);
         let configuration_sets = plan_configuration_sets(model)?;
         crate::simulation::execution::preparation::build_prepared_run_set(

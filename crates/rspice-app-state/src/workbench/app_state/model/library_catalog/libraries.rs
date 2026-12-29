@@ -131,7 +131,7 @@ impl Model {
             remap_ref(&mut open.reference);
         }
         self.workspace.content.remap_occurrence_masters(&remap_ref);
-        self.remap_test_choices(remap_ref);
+        self.remap_tests(remap_ref);
 
         let remapped = self.remap_instance_bindings(|schematic| {
             schematic.rename_library_bindings(library, new_name)

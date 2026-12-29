@@ -489,17 +489,24 @@ fn join_project(
         project.top_view.clone_from(&reference.view);
     }
     let model_files = models.add_to(&mut app.state, &mut notices);
-    let (plan, replaced) = commit_plan(
+    let plan = commit_plan(
         app,
-        &reference.cell,
+        &reference,
         &plan,
         analyses,
         model_files,
         adopted || !keeps_the_projects.contains(&ImportTopic::ActiveTest),
         &mut notices,
     );
-    if !adopted {
-        simulate_on_replace(&mut app.state, &reference, replaced, &mut notices);
+    if !adopted && plan.is_none() {
+        notices.push((
+            ForeignNoticeSeverity::Notice,
+            format!(
+                "No test simulates the imported schematic. To run it, choose {} beside a test's \
+                 name in Simulate.",
+                reference.cell
+            ),
+        ));
     }
 
     let refusals = notices
@@ -1524,54 +1531,23 @@ fn spice_view(
     Ok(view)
 }
 
-/// Whether the project's top cell draws nothing. The project then simulates
-/// the imported cell; any other keeps its top cell until the reader says
-/// which test runs.
+/// Whether the project's top cell and the cell its active test simulates
+/// draw nothing. The imported cell then becomes the project's top cell; any
+/// other project keeps its own.
 fn simulates_nothing(state: &AppState) -> bool {
-    let content = &state.model.workspace.content;
+    let workspace = &state.model.workspace;
+    let content = &workspace.content;
     content.configuration_sets.active().is_none()
-        && state
-            .model
-            .workspace
-            .simulation_root_schematic(&content.active_view, &state.model.schematic)
-            .is_none_or(|schematic| schematic.design.document().components.is_empty())
-}
-
-/// For a drawing the project did not adopt: a replaced plan simulates the
-/// imported cell, which becomes the project's top cell, as an ADE test runs
-/// the design it names; a kept one leaves the project on its design, and the
-/// log says how to simulate the import.
-fn simulate_on_replace(
-    state: &mut AppState,
-    reference: &CellViewRef,
-    replaced: bool,
-    notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) {
-    let top = state.model.workspace.content.simulation_root_reference();
-    if !replaced {
-        notices.push((
-            ForeignNoticeSeverity::Notice,
-            format!(
-                "The project simulates {}; make {} its top cell to simulate the imported schematic.",
-                top.display_path(),
-                reference.display_path()
-            ),
-        ));
-        return;
-    }
-    if let Err(error) = state
-        .model
-        .set_project_top(&reference.library, &reference.cell)
-    {
-        notices.push((
-            ForeignNoticeSeverity::Refusal,
-            format!(
-                "The project still simulates {}: {} could not become its top cell: {error}",
-                top.display_path(),
-                reference.display_path()
-            ),
-        ));
-    }
+        && [
+            content.simulation_root_reference(),
+            state.model.plan_root_reference(),
+        ]
+        .iter()
+        .all(|root| {
+            workspace
+                .schematic_of_root(root, &content.active_view, &state.model.schematic)
+                .is_none_or(|schematic| schematic.design.document().components.is_empty())
+        })
 }
 
 /// The model library whose text holds `card` word for word, on lines of its
@@ -1996,21 +1972,22 @@ fn read_in_active_test(
     }
 }
 
-/// Makes a simulation plan named after the cell, holding the drawing's
+/// Makes a simulation plan of the imported `cell`, named after it, holding
+/// the drawing's
 /// `analyses`, options, temperature, design variables, run-set axes and
 /// measurements. A drawing with no analysis leaves the active plan as it is.
 /// The new plan is the active one when `replace` says so; otherwise it joins
 /// the project beside it. Returns what the import's summary says of the plan,
-/// if it made one, and whether it is the active plan.
+/// if it made one.
 fn commit_plan(
     app: &mut RSpiceApp,
-    cell: &str,
+    cell: &CellViewRef,
     plan: &ForeignPlan,
     analyses: SimulationPlan,
     model_files: Vec<ModelFileChoice>,
     replace: bool,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) -> (Option<String>, bool) {
+) -> Option<String> {
     if analyses.instances().is_empty() {
         notices.push((
             ForeignNoticeSeverity::Notice,
@@ -2018,27 +1995,11 @@ fn commit_plan(
                 .to_owned(),
         ));
         read_in_active_test(app, model_files, notices);
-        return (None, false);
+        return None;
     }
     let stated = analyses.instances().len();
-    let name = free_plan_name(app, cell);
+    let name = free_plan_name(app, &cell.cell);
     let active = app.state.model.sim_setup.active_plan_name().to_string();
-    // An active plan runs the imported cell, which becomes the top cell; with
-    // a configuration marked for runs it runs the top cell regardless.
-    let design = if replace
-        && app
-            .state
-            .model
-            .workspace
-            .content
-            .configuration_sets
-            .active()
-            .is_some()
-    {
-        rspice_simulation_contract::design_configuration::DesignConfiguration::BuiltIn
-    } else {
-        rspice_simulation_contract::design_configuration::DesignConfiguration::UsedForRuns
-    };
     let mut variables = Vec::new();
     for (name, value) in &plan.variables {
         match DesignVariable::new(
@@ -2088,7 +2049,7 @@ fn commit_plan(
             .into_iter()
             .filter(|file| !file.sections.is_empty())
             .collect(),
-        design,
+        cell,
         replace,
     ) {
         Ok(()) => {
@@ -2116,21 +2077,18 @@ fn commit_plan(
                     )
                 ),
             ));
-            (
-                Some(format!(
-                    "its {} {} {role} \u{201c}{name}\u{201d}{stays}",
-                    rspice_ui_kit::accessibility::counted(stated, "analysis", "analyses"),
-                    if stated == 1 { "is" } else { "are" }
-                )),
-                replace,
-            )
+            Some(format!(
+                "its {} {} {role} \u{201c}{name}\u{201d}{stays}",
+                rspice_ui_kit::accessibility::counted(stated, "analysis", "analyses"),
+                if stated == 1 { "is" } else { "are" }
+            ))
         }
         Err(error) => {
             notices.push((
                 ForeignNoticeSeverity::Refusal,
                 format!("The schematic's analyses could not become a test: {error}"),
             ));
-            (None, false)
+            None
         }
     }
 }
@@ -2180,12 +2138,7 @@ fn active_test_question(app: &RSpiceApp, analyses: &SimulationPlan) -> ImportQue
     let ours = setup
         .stable_analysis_plan()
         .map_or_else(|_| "its analyses".to_owned(), listed);
-    let top = app
-        .state
-        .model
-        .workspace
-        .content
-        .simulation_root_reference();
+    let simulated = app.state.model.plan_root_reference();
     ImportQuestion {
         topic: ImportTopic::ActiveTest,
         label: "The project runs",
@@ -2197,12 +2150,13 @@ fn active_test_question(app: &RSpiceApp, analyses: &SimulationPlan) -> ImportQue
             "The schematic's test runs {} on the schematic. \u{201c}{active}\u{201d} runs {ours} \
              on {}. The project keeps both tests.",
             listed(analyses),
-            top.display_path()
+            simulated.display_path()
         ),
     }
 }
 
-/// Imports the drawing's plan under `name`, making it the active plan when
+/// Imports the drawing's plan under `name`, simulating the imported `cell`
+/// whichever cell the project's top is, and making it the active plan when
 /// `activate` says so; otherwise it joins the project beside the active
 /// plan, which stays.
 fn commit_plan_document(
@@ -2214,7 +2168,7 @@ fn commit_plan_document(
     run_set: RunSetState,
     payload: &rspice_app_state::state::SimulationPlanPayload,
     model_file_choices: Vec<ModelFileChoice>,
-    design_configuration: rspice_simulation_contract::design_configuration::DesignConfiguration,
+    cell: &CellViewRef,
     activate: bool,
 ) -> Result<(), String> {
     use rspice_app_state::workbench::app_state::sim_setup::plan_catalog::SimulationPlanName;
@@ -2230,7 +2184,8 @@ fn commit_plan_document(
         // Every model file of the project serves a new test, the drawing's
         // own among them, each file at the section the drawing names of it.
         model_file_choices,
-        design_configuration,
+        simulated_cell: Some(cell.clone()),
+        design_configuration: Default::default(),
         // A deck's `.save` and `.probe` cards are not carried over, so the
         // plan keeps every waveform the run produces.
         save_policy: rspice_app_state::workbench::app_state::sim_setup::SimulationSavePolicy {

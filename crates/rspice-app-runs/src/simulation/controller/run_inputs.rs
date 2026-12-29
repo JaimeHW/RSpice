@@ -476,13 +476,10 @@ fn stimuli_read(model: &Model) -> BTreeMap<String, ContentDigest> {
         .collect()
 }
 
-/// The configured root's projection key; `None` when it cannot be taken.
+/// The projection key of the design the open test runs; `None` when it
+/// cannot be taken.
 fn projection_key(model: &Model) -> Option<rspice_design::projection::DesignProjectionKey> {
-    model.workspace.design_projection_key(
-        &model.library_manager,
-        &model.workspace.content.active_view,
-        &model.schematic,
-    )
+    model.plan_design_projection_key()
 }
 
 /// The topology revision of every open schematic buffer and, last, of the

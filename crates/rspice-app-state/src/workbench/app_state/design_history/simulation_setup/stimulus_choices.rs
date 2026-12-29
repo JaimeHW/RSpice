@@ -21,6 +21,9 @@ const STIMULI_PAGE: &str = "Stimuli";
 /// What moved a test's choices when a rename moved its testbench.
 const TESTBENCH_RENAMED: &str = "The testbench this test chooses stimuli on was renamed.";
 
+/// What a rename of the cell a test simulates is committed as.
+const CELL_RENAMED: &str = "The cell this test simulates was renamed.";
+
 /// Why no choice changes while the project is open read-only.
 const READ_ONLY: &str = "The project is read-only, so this test's stimuli cannot be changed.";
 
@@ -422,11 +425,24 @@ impl Model {
         }
     }
 
-    /// Rewrite the testbench every test's stimulus choices name, as a rename
+    /// Rewrite the cell every test simulates, and the testbench its stimulus
+    /// choices name, as a rename
     /// of a library, a cell or a view, or a cell's move to another library,
     /// rewrites the references it moves with `remap`: in the same step, so
-    /// no choice is left naming a cell view the project no longer has.
-    pub(crate) fn remap_test_choices(&mut self, remap: impl Fn(&mut crate::state::CellViewRef)) {
+    /// no test is left naming a cell view the project no longer has.
+    pub(crate) fn remap_tests(&mut self, remap: impl Fn(&mut CellViewRef)) {
+        let simulated = self
+            .simulated_by_test()
+            .into_iter()
+            .filter_map(|(test, was)| {
+                let mut is = was.clone();
+                remap(&mut is);
+                (is != was).then_some((test, is))
+            })
+            .collect::<Vec<_>>();
+        for (test, cell) in simulated {
+            self.restore_renamed_cell(test, &cell);
+        }
         let moved = self
             .workspace
             .content
@@ -442,6 +458,33 @@ impl Model {
             .collect::<Vec<_>>();
         for (test, choices) in moved {
             self.rewrite_test_choices(test, &choices, TESTBENCH_RENAMED);
+        }
+    }
+
+    /// The cell each test that names one simulates, by test.
+    pub(crate) fn simulated_by_test(&self) -> Vec<(crate::product::SimulationPlanId, CellViewRef)> {
+        self.sim_setup
+            .plan_order()
+            .into_iter()
+            .filter_map(|test| {
+                let cell = self.sim_setup.design_of_plan(test)?.cell?;
+                Some((test, cell.clone()))
+            })
+            .collect()
+    }
+
+    /// Make `cell` the cell `test` simulates, as a rename of that cell and
+    /// its Undo or Redo do.
+    pub(crate) fn restore_renamed_cell(
+        &mut self,
+        test: crate::product::SimulationPlanId,
+        cell: &CellViewRef,
+    ) {
+        if let Err(error) =
+            self.sim_setup
+                .set_plan_simulated_cell(test, Some(cell.clone()), CELL_RENAMED)
+        {
+            log::warn!("a test did not follow the cell it simulates: {error}");
         }
     }
 

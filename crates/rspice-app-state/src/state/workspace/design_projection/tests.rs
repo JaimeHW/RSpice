@@ -138,6 +138,69 @@ fn projection_of(
         .expect("the fixture resolves into a design projection")
 }
 
+/// A test that names a cell runs it from its own root and in one of its own
+/// configurations: the mark for runs is followed only to a configuration of
+/// that cell, and one of another cell is refused. The projection made for it
+/// and the project's own are kept side by side, so a page that reads both
+/// builds neither again.
+#[test]
+fn a_plan_on_another_cell_is_projected_from_it_beside_the_projects_own() {
+    use rspice_project::PlanConfigurationError;
+    use rspice_simulation_contract::design_configuration::{DesignConfiguration, PlanDesign};
+
+    let (mut workspace, libraries, top, active) = workspace_with_two_cell_views();
+    let amp = CellViewRef::from_key(&child_key()).expect("the child's key reads");
+    let of_the_top = workspace.content.configuration_sets.configurations()[0].id();
+    let mut catalog = (*workspace.content.configuration_sets).clone();
+    catalog.activate(of_the_top).expect("it is marked for runs");
+    *workspace.content.configuration_sets = catalog;
+
+    let on = |cell, configuration| PlanDesign {
+        cell: Some(cell),
+        configuration,
+    };
+    let resolved = |design| workspace.content.plan_configuration(design);
+    let follows = DesignConfiguration::UsedForRuns;
+    assert_eq!(resolved(on(&top, follows)), Ok(Some(of_the_top)));
+    assert_eq!(resolved(on(&amp, follows)), Ok(None));
+    let named = DesignConfiguration::Named(of_the_top);
+    assert_eq!(resolved(on(&top, named)), Ok(Some(of_the_top)));
+    assert!(matches!(
+        resolved(on(&amp, named)),
+        Err(PlanConfigurationError::OfAnotherCell { .. })
+    ));
+
+    let of_plan = |design| {
+        workspace
+            .plan_inspect_design_projection(design, &libraries, &top, &active)
+            .expect("the design is projected")
+    };
+    let project = projection_of(&workspace, &libraries, &top, &active);
+    assert_eq!(project.root(), &top);
+    let plan = of_plan(on(&amp, follows));
+    assert_eq!(plan.root(), &amp);
+    assert!(Arc::ptr_eq(
+        &project,
+        &projection_of(&workspace, &libraries, &top, &active)
+    ));
+    assert!(Arc::ptr_eq(&plan, &of_plan(on(&amp, follows))));
+    assert!(Arc::ptr_eq(&project, &of_plan(PlanDesign::default())));
+
+    // Under one catalog the two roots share the project's own cache.
+    let mut catalog = (*workspace.content.configuration_sets).clone();
+    catalog.deactivate().expect("no configuration is marked");
+    *workspace.content.configuration_sets = catalog;
+    let project = projection_of(&workspace, &libraries, &top, &active);
+    let plan = workspace
+        .plan_inspect_design_projection(on(&amp, follows), &libraries, &top, &active)
+        .expect("the design is projected");
+    assert!(Arc::ptr_eq(
+        &project,
+        &projection_of(&workspace, &libraries, &top, &active)
+    ));
+    assert_eq!((project.root(), plan.root()), (&top, &amp));
+}
+
 #[test]
 fn projection_is_not_rebuilt_without_a_key_change() {
     let (mut workspace, libraries, reference, mut active) = workspace_with_two_cell_views();

@@ -714,6 +714,7 @@ fn using_rload(harness: &mut FeatureHarness<SimulateFeature>) -> Option<Arc<Desi
     design_parameter_uses(
         &harness.model.library_manager,
         &harness.model.workspace,
+        harness.model.sim_setup.design(),
         &harness.model.schematic,
         &harness.model.test_stimuli(),
     )
@@ -755,6 +756,7 @@ fn a_name_the_design_uses_and_the_test_does_not_define_waits_as_a_row_for_its_va
     let uses = design_parameter_uses(
         &harness.model.library_manager,
         &harness.model.workspace,
+        harness.model.sim_setup.design(),
         &harness.model.schematic,
         &harness.model.test_stimuli(),
     );

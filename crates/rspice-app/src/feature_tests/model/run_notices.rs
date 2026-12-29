@@ -490,7 +490,7 @@ fn an_engine_name_in_a_sub_cell_locates_the_drawn_instance_under_its_occurrence(
 
     let located = state
         .model
-        .locate_engine_element("xamp.m1")
+        .locate_engine_element(state.model.sim_setup.design(), "xamp.m1")
         .expect("XAMP.M1 is the M1 that /amp draws");
     assert_eq!(located.occurrence.to_string(), "/amp");
     assert_eq!(located.cell_view.key(), amp.key());
@@ -499,12 +499,14 @@ fn an_engine_name_in_a_sub_cell_locates_the_drawn_instance_under_its_occurrence(
     assert_eq!(
         state
             .model
-            .locate_engine_element("XAMP2.M1")
+            .locate_engine_element(state.model.sim_setup.design(), "XAMP2.M1")
             .map(|located| (located.occurrence.to_string(), located.component)),
         Some(("/amp2".to_owned(), 10))
     );
     assert_eq!(
-        state.model.locate_engine_element("m1"),
+        state
+            .model
+            .locate_engine_element(state.model.sim_setup.design(), "m1"),
         None,
         "no M1 at the root"
     );
@@ -561,16 +563,21 @@ fn a_memristor_is_located_by_the_name_the_engine_knows_it_by() {
     assert_eq!(
         state
             .model
-            .locate_engine_element("YMEMRISTOR!MR1")
+            .locate_engine_element(state.model.sim_setup.design(), "YMEMRISTOR!MR1")
             .map(|located| located.component),
         Some(2)
     );
     assert_eq!(
         state
             .model
-            .locate_engine_element("xamp.ymemristor!mr1")
+            .locate_engine_element(state.model.sim_setup.design(), "xamp.ymemristor!mr1")
             .map(|located| located.component),
         Some(11)
     );
-    assert_eq!(state.model.locate_engine_element("MR1"), None);
+    assert_eq!(
+        state
+            .model
+            .locate_engine_element(state.model.sim_setup.design(), "MR1"),
+        None
+    );
 }

@@ -1,10 +1,11 @@
 //! Complete inactive-plan records and portable import documents.
 
+use rspice_design_model::cell_view::CellViewRef;
 use rspice_model_library::ModelFileChoice;
 use rspice_vocabulary::product::{ObjectRevision, SimulationPlanId};
 use serde::{Deserialize, Serialize};
 
-use crate::design_configuration::DesignConfiguration;
+use crate::design_configuration::{DesignConfiguration, PlanDesign};
 use crate::options::SimulationOptions;
 use crate::output_policy::SimulationSavePolicy;
 use crate::plan_model::SimulationPlan;
@@ -27,6 +28,9 @@ pub struct StoredSimulationPlan {
     run_set: RunSetState,
     /// What this test does with each of the project's model files.
     model_file_choices: Vec<ModelFileChoice>,
+    /// The cell this plan simulates; none simulates the project's top cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    simulated_cell: Option<CellViewRef>,
     /// The hierarchy configuration this plan's design elaborates under.
     #[serde(default, skip_serializing_if = "DesignConfiguration::follows_runs")]
     design_configuration: DesignConfiguration,
@@ -57,6 +61,7 @@ impl StoredSimulationPlan {
             reference_pvt: document.reference_pvt,
             run_set: document.run_set,
             model_file_choices: document.model_file_choices,
+            simulated_cell: document.simulated_cell,
             design_configuration: document.design_configuration,
             save_policy: document.save_policy,
             disabled: false,
@@ -76,6 +81,7 @@ impl StoredSimulationPlan {
             reference_pvt: self.reference_pvt,
             run_set: self.run_set.clone(),
             model_file_choices: self.model_file_choices.clone(),
+            simulated_cell: self.simulated_cell.clone(),
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
             options: self.options.clone(),
@@ -94,6 +100,7 @@ impl StoredSimulationPlan {
             reference_pvt: self.reference_pvt,
             run_set: self.run_set,
             model_file_choices: self.model_file_choices,
+            simulated_cell: self.simulated_cell,
             design_configuration: self.design_configuration,
             save_policy: self.save_policy,
             options: self.options,
@@ -123,6 +130,10 @@ impl StoredSimulationPlan {
 
     pub fn replace_model_file_choices(&mut self, choices: Vec<ModelFileChoice>) {
         self.model_file_choices = choices;
+    }
+
+    pub(crate) fn replace_simulated_cell(&mut self, cell: Option<CellViewRef>) {
+        self.simulated_cell = cell;
     }
 
     pub fn prepare_after_restore(&mut self) {
@@ -170,10 +181,14 @@ impl StoredSimulationPlan {
         &self.model_file_choices
     }
 
-    /// The hierarchy configuration this plan's design elaborates under.
+    /// The design this plan runs: its cell, and the hierarchy configuration
+    /// the cell elaborates under.
     #[must_use]
-    pub const fn design_configuration(&self) -> DesignConfiguration {
-        self.design_configuration
+    pub const fn design(&self) -> PlanDesign<'_> {
+        PlanDesign {
+            cell: self.simulated_cell.as_ref(),
+            configuration: self.design_configuration,
+        }
     }
 
     #[must_use]
@@ -203,6 +218,11 @@ pub struct SimulationPlanImportDocument {
     /// What the test does with each of the project's model files. A file
     /// the destination project does not hold is passed over.
     pub model_file_choices: Vec<ModelFileChoice>,
+    /// The cell the plan simulates; none simulates the project's top cell.
+    /// A plan carried to a project without that cell says so until the
+    /// reader chooses another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simulated_cell: Option<CellViewRef>,
     /// The hierarchy configuration the plan's design elaborates under. A
     /// configuration identity is the project's own, so a plan carried to
     /// another project names one that is not there until the reader chooses.
@@ -213,4 +233,16 @@ pub struct SimulationPlanImportDocument {
     pub options: SimulationOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soa_checks: Option<SoaDialogState>,
+}
+
+impl SimulationPlanImportDocument {
+    /// The design the plan runs: its cell, and the hierarchy configuration
+    /// the cell elaborates under.
+    #[must_use]
+    pub const fn design(&self) -> PlanDesign<'_> {
+        PlanDesign {
+            cell: self.simulated_cell.as_ref(),
+            configuration: self.design_configuration,
+        }
+    }
 }

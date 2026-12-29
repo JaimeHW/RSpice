@@ -249,6 +249,7 @@ pub(crate) fn select_failure_sites(
             .cross_probe
             .on_sheet_at(
                 &model.workspace.content.active_view,
+                model.workspace.content.occurrence_root(),
                 &occurrence,
                 topology,
                 sheet,

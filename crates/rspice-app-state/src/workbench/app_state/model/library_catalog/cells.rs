@@ -396,7 +396,7 @@ impl Model {
             remap_ref(&mut open.reference);
         }
         self.workspace.content.remap_occurrence_masters(&remap_ref);
-        self.remap_test_choices(remap_ref);
+        self.remap_tests(remap_ref);
 
         // Instance bindings follow — in every buffer and the live sheet.
         let mut remapped = 0usize;
@@ -530,7 +530,7 @@ impl Model {
             remap_ref(&mut open.reference);
         }
         self.workspace.content.remap_occurrence_masters(&remap_ref);
-        self.remap_test_choices(remap_ref);
+        self.remap_tests(remap_ref);
 
         let remapped = self.remap_instance_bindings(|schematic| {
             schematic.rename_view_bindings(library, cell, view, new_name)

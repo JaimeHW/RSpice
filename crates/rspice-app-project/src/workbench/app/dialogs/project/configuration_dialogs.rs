@@ -13,7 +13,7 @@ use crate::services::recent_files::RecentKind;
 use crate::state::{
     CellViewRef, ConfigurationBlackBoxPolicy, ConfigurationModelProfile, ConfigurationSetCatalog,
     ConfigurationSetDefinition, ConfigurationSetId, DEFAULT_STOP_VIEW_TYPES, InstancePath,
-    UnresolvedBindingPolicy, ViewType, default_view_search_order,
+    UnresolvedBindingPolicy, default_view_search_order,
 };
 use crate::ui::widgets::{CommandForm, Dialog, DialogChoice, DialogSize, DialogTransactionTone};
 use crate::workbench::app::ConfirmationAction;
@@ -537,7 +537,7 @@ fn new_dialog(
     write_allowed: bool,
     refusal: Option<String>,
 ) -> (DialogChoice, Option<ConfigurationTransaction>) {
-    let choices = top_cells(model);
+    let choices = model.workspace.drawn_cells(&model.library_manager);
     let Some(ConfigurationDialog::New {
         name,
         start,
@@ -815,36 +815,6 @@ fn revert_dialog(
         .destructive()
         .ghost("Keep editing")
         .show(ctx, |ui| consequence_text(ui, &consequence))
-}
-
-/// The schematic and testbench views a new configuration can take as its
-/// top cell.
-fn top_cells(model: &Model) -> Vec<CellViewRef> {
-    let workspace = &model.workspace;
-    let mut roots = Vec::new();
-    for (library_key, library) in model.library_manager.libraries_by_key() {
-        for (cell_key, cell) in &library.cells {
-            for (view_key, view) in &cell.views {
-                if !matches!(view.view_type, ViewType::Schematic | ViewType::Testbench) {
-                    continue;
-                }
-                let reference = CellViewRef::new(library_key, cell_key, view_key);
-                let open = reference
-                    .key()
-                    .eq_ignore_ascii_case(&workspace.content.active_view.key())
-                    || workspace
-                        .content
-                        .schematic_buffers
-                        .keys()
-                        .any(|key| key.eq_ignore_ascii_case(&reference.key()));
-                if open {
-                    roots.push(reference);
-                }
-            }
-        }
-    }
-    roots.sort_by_key(|reference| reference.key().to_lowercase());
-    roots
 }
 
 /// The instance a new configuration takes as its DUT: the lowest-named

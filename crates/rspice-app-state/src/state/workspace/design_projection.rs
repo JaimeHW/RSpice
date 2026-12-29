@@ -55,13 +55,28 @@ impl ProjectWorkspace {
         active_schematic: &impl ProjectionSource,
         cache: &DesignProjectionCache,
     ) -> Result<Arc<DesignProjection>, ConfigurationExecutionPlanError> {
+        self.candidate_context(
+            configuration_sets,
+            self.content.simulation_root_under(configuration_sets),
+            cache,
+        )
+        .inspect_design_projection(libraries.catalog(), active_reference, active_schematic)
+    }
+
+    /// The project read from `root` under `configuration_sets`, remembered
+    /// in `cache`.
+    pub(super) fn candidate_context<'a>(
+        &'a self,
+        configuration_sets: &'a Stamped<rspice_design::configuration_set::ConfigurationSetCatalog>,
+        root: CellViewRef,
+        cache: &'a DesignProjectionCache,
+    ) -> ProjectionContext<'a, WorkspaceProjectionSources<'a>, WorkspaceSourceFiles> {
         ProjectionContext {
             configuration_sets,
-            root: self.content.simulation_root_under(configuration_sets),
+            root,
             cache,
             ..self.projection_context()
         }
-        .inspect_design_projection(libraries.catalog(), active_reference, active_schematic)
     }
 
     /// A cache for candidate projections, starting from every drawing the

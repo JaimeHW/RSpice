@@ -915,12 +915,9 @@ fn revision(model: &Model, listed: u64) -> u64 {
     // placed from a model file, and what its symbol was made from.
     model.library_manager.content_stamp().hash(&mut hasher);
     drawings_read(model).key.hash(&mut hasher);
-    // The top drawing, whose directives define models for every other.
-    model
-        .workspace
-        .content
-        .simulation_root_reference()
-        .hash(&mut hasher);
+    // The top drawings, whose directives define models for every drawing
+    // under them.
+    model.simulated_cells().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1033,16 +1030,19 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
     // The file each cell placed came from, read once for each cell.
     let mut symbols: BTreeMap<[&str; 3], Option<String>> = BTreeMap::new();
     // What the directives of each drawing define. A part that names no file
-    // runs what its own sheet defines, or the top one, and uses no file's.
+    // runs what its own sheet defines, or a top one a test simulates, and
+    // uses no file's.
     let on_sheets = drawings
         .iter()
         .map(|drawing| super::model::definitions_on_sheet(drawing.document))
         .collect::<Vec<_>>();
-    let top = model.workspace.content.simulation_root_reference();
+    let tops = model.simulated_cells();
     let on_top = drawings
         .iter()
-        .position(|drawing| drawing.cell_view == top)
-        .map(|place| &on_sheets[place]);
+        .zip(&on_sheets)
+        .filter(|(drawing, _)| tops.contains(&drawing.cell_view))
+        .map(|(_, defined)| defined)
+        .collect::<Vec<_>>();
     for (drawn_in, component) in users::components(&drawings) {
         let Some(definition) = component.named_definition() else {
             continue;
@@ -1060,7 +1060,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 .entry(upper.clone())
                 .or_insert_with(|| library.clone());
         } else if on_sheets[drawn_in.place].contains(&upper)
-            || on_top.is_some_and(|defined| defined.contains(&upper))
+            || on_top.iter().any(|defined| defined.contains(&upper))
         {
             continue;
         }

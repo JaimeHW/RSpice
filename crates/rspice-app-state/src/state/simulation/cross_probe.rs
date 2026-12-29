@@ -354,18 +354,21 @@ impl CrossProbeMapping {
     }
 
     /// Whether this map answers for the tab in front: `reference` drawn as it
-    /// was at `topology_version`, edited at `occurrence`. The root's geometry
-    /// answers at the design root; a master's answers in a block descended
-    /// into, where the occurrence names which instance's signals it reads.
-    /// A master opened on its own stands at no one occurrence, so nothing
-    /// answers for it.
+    /// was at `topology_version`, edited at `occurrence` of `root`. The root's
+    /// geometry answers at the design root; a master's answers in a block
+    /// descended into, where the occurrence names which instance's signals it
+    /// reads. A master opened on its own stands at no one occurrence, and one
+    /// descended into from a drawing the run did not start from is no
+    /// occurrence of the run's, so nothing answers for either.
     pub fn is_current_at(
         &self,
         reference: &CellViewRef,
+        root: &CellViewRef,
         occurrence: &InstancePath,
         topology_version: u64,
     ) -> bool {
         self.sheets_for(reference, topology_version).is_some()
+            && self.is_captured_from(root)
             && occurrence.is_root() == self.is_captured_from(reference)
     }
 
@@ -374,11 +377,12 @@ impl CrossProbeMapping {
     pub fn on_sheet_at(
         &self,
         reference: &CellViewRef,
+        root: &CellViewRef,
         occurrence: &InstancePath,
         topology_version: u64,
         sheet: Option<SheetId>,
     ) -> Option<&SheetNetGeometry> {
-        if !self.is_current_at(reference, occurrence, topology_version) {
+        if !self.is_current_at(reference, root, occurrence, topology_version) {
             return None;
         }
         self.sheets_for(reference, topology_version)
@@ -676,22 +680,35 @@ mod tests {
         let root = InstancePath::root();
         let x1 = InstancePath::parse("/X1").expect("instance path");
 
-        assert!(mapping.is_current_at(&top, &root, 3));
+        assert!(mapping.is_current_at(&top, &top, &root, 3));
         assert!(
-            !mapping.is_current_at(&top, &root, 4),
+            !mapping.is_current_at(&top, &top, &root, 4),
             "the root was edited"
         );
-        assert!(mapping.is_current_at(&amp, &x1, 7));
-        assert!(!mapping.is_current_at(&amp, &x1, 8), "the block was edited");
+        assert!(mapping.is_current_at(&amp, &top, &x1, 7));
         assert!(
-            !mapping.is_current_at(&amp, &root, 7),
+            !mapping.is_current_at(&amp, &top, &x1, 8),
+            "the block was edited"
+        );
+        assert!(
+            !mapping.is_current_at(&amp, &amp, &root, 7),
             "a master opened on its own is no occurrence the run solved"
         );
-        assert!(!mapping.is_current_at(&top, &x1, 3));
+        assert!(!mapping.is_current_at(&top, &top, &x1, 3));
+        let other = CellViewRef::new("user", "other_bench", "schematic");
+        assert!(
+            !mapping.is_current_at(&amp, &other, &x1, 7),
+            "the X1 of another bench is not the X1 the run solved"
+        );
 
         let nets_at = |reference: &CellViewRef, occurrence: &InstancePath, topology| {
+            let rooted = if occurrence.is_root() {
+                reference
+            } else {
+                &top
+            };
             mapping
-                .on_sheet_at(reference, occurrence, topology, None)
+                .on_sheet_at(reference, rooted, occurrence, topology, None)
                 .map(|geometry| geometry.net_to_points.keys().cloned().collect::<Vec<_>>())
         };
         assert_eq!(nets_at(&amp, &x1, 7), Some(vec!["N1".to_owned()]));

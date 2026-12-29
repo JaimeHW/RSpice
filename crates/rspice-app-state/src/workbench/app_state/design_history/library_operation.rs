@@ -4,9 +4,9 @@
 //! one step. The step holds, on each side of the operation, only what the
 //! operation changed: the catalog's libraries and cells, the drawings and
 //! the placements in them, the open tabs, the configuration roots, the
-//! sheets of the drawings and the sources it moved, the project top and the
-//! testbench each test's stimulus choices name. Undo makes those what they
-//! were and Redo what they became.
+//! sheets of the drawings and the sources it moved, the project top, the
+//! cell each test simulates and the testbench its stimulus choices name.
+//! Undo makes those what they were and Redo what they became.
 //!
 //! Each crossing is a library transaction of its own, as the operation was:
 //! the project's revision and the catalog's only move forward, and the
@@ -51,6 +51,8 @@ pub struct LibraryOperationStart {
     sources: ProjectSourceRegistry,
     /// Every test's stimulus choices, which name the testbench a rename moves.
     choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
+    /// The cell each test that names one simulates.
+    simulated: Vec<(SimulationPlanId, CellViewRef)>,
 }
 
 impl LibraryOperationStart {
@@ -88,6 +90,8 @@ struct Side {
     top: Option<CellViewRef>,
     /// Each test whose stimulus choices the operation rewrote.
     choices: Vec<(SimulationPlanId, Vec<StimulusChoice>)>,
+    /// Each test whose cell the operation renamed.
+    simulated: Vec<(SimulationPlanId, CellViewRef)>,
 }
 
 /// One drawing on one side of a step.
@@ -169,6 +173,7 @@ impl Model {
             design_management: (*content.design_management).clone(),
             sources: content.project_sources.clone(),
             choices: test_choices(self),
+            simulated: self.simulated_by_test(),
         })
     }
 
@@ -485,6 +490,9 @@ impl Crossing {
         for (test, choices) in &side.choices {
             state.restore_renamed_test_choices(*test, choices);
         }
+        for (test, cell) in &side.simulated {
+            state.restore_renamed_cell(*test, cell);
+        }
         // The editor takes up the drawing in front only when the crossing
         // put back that drawing or brought another to the front; otherwise
         // what it shows, and how, is left as it is.
@@ -518,6 +526,7 @@ impl Side {
             && self.sources.is_empty()
             && self.top.is_none()
             && self.choices.is_empty()
+            && self.simulated.is_empty()
     }
 
     /// Whether everything this side holds exists in the project as it has
@@ -582,6 +591,12 @@ impl Side {
                     .content
                     .plan_data(*test)
                     .is_some_and(|payload| payload.stimulus_choices == *choices)
+            })
+            && self.simulated.iter().all(|(test, cell)| {
+                state
+                    .sim_setup
+                    .design_of_plan(*test)
+                    .is_some_and(|design| design.cell == Some(cell))
             })
     }
 }
@@ -800,6 +815,15 @@ fn sides(state: &Model, start: &LibraryOperationStart) -> (Side, Side) {
         {
             before.choices.push((*test, was.clone()));
             after.choices.push((*test, is.clone()));
+        }
+    }
+    let simulated = state.simulated_by_test();
+    for (test, was) in &start.simulated {
+        if let Some((_, is)) = simulated.iter().find(|(held, _)| held == test)
+            && is != was
+        {
+            before.simulated.push((*test, was.clone()));
+            after.simulated.push((*test, is.clone()));
         }
     }
     (before, after)

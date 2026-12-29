@@ -24,6 +24,7 @@ use rspice_core::notice::{
     overlapping_corners_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
+use rspice_simulation_contract::design_configuration::PlanDesign;
 
 use crate::quantity::engineering::{EngineeringPrecision, format_engineering_display_with};
 use crate::state::PreflightRemediation;
@@ -422,16 +423,32 @@ impl Model {
                     == rspice_results::provenance::AnalysisResultSourceDomain::ManualDeck
             });
         let project = self.workspace.content.project.id();
+        // The run's own test says which drawing its elements are on, not the
+        // test that is open.
+        let setup = self
+            .simulation
+            .retained
+            .run_by_sequence(run_sequence)
+            .and_then(|run| self.run_setup(run.run_id).ok());
+        let design = setup.as_ref().map_or_else(
+            || self.sim_setup.design(),
+            |(_, setup)| setup.document.design(),
+        );
         let notice_records: Vec<DiagnosticRecord> = gathered
             .iter()
             .zip(canonicals)
             .map(|(condition, canonical)| {
-                self.notice_record(project, condition, canonical, manual_deck)
-                    .with_log_place(
-                        condition
-                            .line
-                            .map(|line| super::RunLogPlace { run_sequence, line }),
-                    )
+                self.notice_record(
+                    project,
+                    condition,
+                    canonical,
+                    (!manual_deck).then_some(design),
+                )
+                .with_log_place(
+                    condition
+                        .line
+                        .map(|line| super::RunLogPlace { run_sequence, line }),
+                )
             })
             .collect();
 
@@ -471,10 +488,11 @@ impl Model {
         project: crate::product::ProjectId,
         condition: &Gathered<'_>,
         canonical: rspice_vocabulary::diagnostics::CanonicalDiagnosticMetadata,
-        manual_deck: bool,
+        design: Option<PlanDesign<'_>>,
     ) -> DiagnosticRecord {
         // A manual deck is not the drawing, so nothing it names is looked
         // for there; its notices are repaired in the deck.
+        let manual_deck = design.is_none();
         let deck = || DiagnosticRoute::Repair(PreflightRemediation::NetlistSource { line: None });
         let plan = || {
             if manual_deck {
@@ -485,8 +503,8 @@ impl Model {
         };
         let locate = |element: Option<&str>| {
             element
-                .filter(|_| !manual_deck)
-                .and_then(|element| self.locate_engine_element(element))
+                .zip(design)
+                .and_then(|(element, design)| self.locate_engine_element(design, element))
         };
         let (level, object, located, message, fallback) = match condition.first {
             RunNotice::Engine(recorded) => match &recorded.notice {
@@ -818,20 +836,25 @@ impl Model {
             .with_route(route)
     }
 
-    /// The component the engine names `element`, drawn in the configured
-    /// design, and the cell view it is drawn in.
+    /// The component the engine names `element`, drawn in `design`, and the
+    /// cell view it is drawn in.
     ///
     /// The engine's name carries the written names of every instance above
     /// the element, `XAMP.M1`; the occurrence they spell is found among the
-    /// ones the configured design binds, and the element among the
+    /// ones the design binds, and the element among the
     /// components its master draws, by the name each writes into the deck.
-    pub fn locate_engine_element(&self, element: &str) -> Option<DrawnElement> {
+    pub fn locate_engine_element(
+        &self,
+        design: PlanDesign<'_>,
+        element: &str,
+    ) -> Option<DrawnElement> {
         let element = element.trim();
         let scope = rspice_vocabulary::hierarchy_path::ProbeTarget::parse(element)
             .map_or_else(|_| InstancePath::root(), |target| target.scope);
         let projection = self
             .workspace
-            .design_projection(
+            .plan_execution_projection(
+                design,
                 &self.library_manager,
                 &self.workspace.content.active_view,
                 &self.schematic,

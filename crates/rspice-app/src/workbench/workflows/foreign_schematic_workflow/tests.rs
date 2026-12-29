@@ -954,14 +954,6 @@ fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files
         let folder = drawing_folder();
         let mut app = RSpiceApp::test_instance();
         app.state.open_project_session();
-        let library = app
-            .state
-            .model
-            .workspace
-            .content
-            .active_view
-            .library
-            .clone();
         let mut plans = Vec::new();
         for (name, text, parts, _) in order.map(|index| &drawings[index]) {
             let beside = folder.join(name);
@@ -988,16 +980,13 @@ fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files
         assert_eq!(model_files(&app), files);
         for place in [1, 0] {
             let (name, _, _, expected) = &drawings[order[place]];
-            let model = &mut app.state.model;
-            if place == 0 {
-                model
-                    .sim_setup
-                    .activate_plan(plans[place])
-                    .expect("the first drawing's plan is retained");
-                model
-                    .set_project_top(&library, name)
-                    .expect("the first drawing is the top cell again");
-            }
+            // The first drawing's test runs it again without the project's
+            // top cell being touched.
+            app.state
+                .model
+                .sim_setup
+                .activate_plan(plans[place])
+                .expect("each drawing's plan is retained");
             run_the_active_plan(&mut app);
             let current = v1_current(&app);
             assert!(
@@ -1600,11 +1589,131 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
     );
 }
 
+/// Two imported drawings, each with a test of its own, run as the project's
+/// enabled tests: each run solves its own test's drawing, whichever drawing
+/// is open and whichever is the project's top cell. A signal of the first
+/// one's run, shown on the schematic from the second's drawing, opens the
+/// drawing the run solved.
+#[test]
+fn the_enabled_tests_run_each_on_its_own_drawing() {
+    use crate::workbench::commands::show_signal_in_its_occurrence;
+    use rspice_app_results::workbench::commands::schematic_cross_probe::ShowSignalOnSchematic;
+
+    let folder = drawing_folder();
+    let drawings = [("one", 1e3), ("two", 4e3)];
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    for (name, resistance) in drawings {
+        let file = folder.join(format!("{name}.asc"));
+        std::fs::write(
+            &file,
+            format!(
+                "Version 4\nSHEET 1 880 680\nWIRE 192 96 32 96\n\
+                 FLAG 32 176 0\nFLAG 192 176 0\nFLAG 192 96 out\n\
+                 SYMBOL voltage 32 80 R0\nSYMATTR InstName V1\nSYMATTR Value 2\n\
+                 SYMBOL res 176 80 R0\nSYMATTR InstName R1\nSYMATTR Value {resistance}\n\
+                 TEXT 32 240 Left 2 !.op\n"
+            ),
+        )
+        .expect("schematic");
+        import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut |_| {
+            ImportAnswer::Project
+        })
+        .expect("the schematic imports");
+    }
+    std::fs::remove_dir_all(&folder).ok();
+    let model = &app.state.model;
+    assert_eq!(model.workspace.content.project.top_cell, "one");
+    assert_eq!(model.workspace.content.active_view.cell, "two");
+    let tests = drawings.map(|(name, _)| {
+        let setup = &model.sim_setup;
+        if setup.active_plan_name().as_str() == name {
+            return setup.stable_analysis_plan().expect("a test is open").id();
+        }
+        setup
+            .inactive_plans()
+            .iter()
+            .find(|plan| plan.name().as_str() == name)
+            .unwrap_or_else(|| panic!("the drawing {name} brought a test"))
+            .id()
+    });
+
+    app.simulation_controller
+        .update(&mut app.state, &*app.export_workflow_io);
+    app.simulation_controller
+        .prepare_and_start_tests(&mut app.state, &tests)
+        .expect("each test prepares on its own drawing");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let finished = |app: &RSpiceApp| {
+        app.simulation_controller.active_campaign.is_none()
+            && app
+                .state
+                .model
+                .simulation
+                .retained
+                .runs
+                .iter()
+                .all(|run| run.lifecycle.is_terminal())
+    };
+    while !finished(&app) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tests never ended"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        app.simulation_controller
+            .update(&mut app.state, &*app.export_workflow_io);
+    }
+
+    for (test, (name, resistance)) in tests.into_iter().zip(drawings) {
+        let runs = &app.state.model.simulation.retained.runs;
+        let index = runs
+            .iter()
+            .position(|run| {
+                run.prepared_receipt()
+                    .is_some_and(|receipt| receipt.simulation_plan_id() == Some(test))
+            })
+            .unwrap_or_else(|| panic!("the test {name} ran"));
+        assert!(app.state.model.simulation.select_run(index));
+        let current = v1_current(&app);
+        let expected = 2.0 / resistance;
+        assert!(
+            (current / expected - 1.0).abs() < 1e-6,
+            "{name}: {current} against {expected}"
+        );
+    }
+
+    let shown = app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .position(|run| {
+            run.prepared_receipt()
+                .is_some_and(|receipt| receipt.simulation_plan_id() == Some(tests[0]))
+        })
+        .expect("the first test ran");
+    assert!(app.state.model.simulation.select_run(shown));
+    show_signal_in_its_occurrence(
+        &mut app.state,
+        ShowSignalOnSchematic {
+            signal: "V(out)".to_owned(),
+            scope: rspice_app_state::state::InstancePath::root(),
+            from: "V(out)".to_owned(),
+        },
+    );
+    assert_eq!(app.state.model.workspace.content.active_view.cell, "one");
+}
+
 /// A drawing imported into a project that goes on simulating another design
 /// asks before its analyses replace the active plan, naming both plans'
 /// analyses. Kept, the active plan stays as it was and the drawing's plan
 /// joins the project beside it; replaced, the drawing's plan is the one Run
-/// runs. A drawing the project adopts as its top cell asks nothing.
+/// runs. Either way the new plan simulates the drawing it came with, every
+/// other plan goes on simulating its own, and the project's top cell stays.
+/// A drawing the project adopts as its top cell asks nothing.
 #[test]
 fn an_import_asks_before_its_analyses_replace_the_active_plan() {
     let folder = drawing_folder();
@@ -1641,7 +1750,20 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
             .map(|plan| plan.name().to_string())
             .collect::<Vec<_>>()
     };
-    let simulated = |app: &RSpiceApp| {
+    let simulated = |app: &RSpiceApp| app.state.model.plan_root_reference().cell;
+    let beside = |app: &RSpiceApp| {
+        app.state
+            .model
+            .sim_setup
+            .inactive_plans()
+            .iter()
+            .map(|plan| {
+                let cell = plan.design().cell.map(|cell| cell.cell.clone());
+                (plan.name().to_string(), cell)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let top = |app: &RSpiceApp| {
         app.state
             .model
             .workspace
@@ -1707,6 +1829,7 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         "one",
         "the kept plan runs the design it ran"
     );
+    assert_eq!(beside(&app)["two"].as_deref(), Some("two"));
     assert!(
         said.ends_with(
             "1 part; its 1 analysis is the test \u{201c}two\u{201d}, and \u{201c}one\u{201d} stays active."
@@ -1731,6 +1854,9 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         "three",
         "a replaced plan runs the drawing whose analyses it took"
     );
+    assert_eq!(beside(&app)["one"].as_deref(), Some("one"));
+    assert_eq!(beside(&app)["two"].as_deref(), Some("two"));
+    assert_eq!(top(&app), "one", "no import changes the project's top cell");
     let mut kept = others(&app);
     kept.sort();
     assert_eq!(kept, ["Default test", "one", "two"]);

@@ -872,7 +872,7 @@ fn schematic_cross_probe_unavailability(
             rspice_schematic_editor::view::cross_probe::LocateSignalError::NotANet.message(signal),
         );
     }
-    if !model.result_mapping_is_current() {
+    if model.signal_read_elsewhere(signal).is_none() && !model.result_mapping_is_current() {
         return Some(
             "The schematic changed since this result was produced; run again to cross-probe it."
                 .to_owned(),

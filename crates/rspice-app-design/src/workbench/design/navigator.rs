@@ -1880,23 +1880,15 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
 /// signal read there. What has no one place on the drawing opens its row in
 /// the test's outputs, and a notice says why.
 fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expression: &str) {
-    if let Some(scope) = cx.model.signal_read_elsewhere(expression) {
-        let drawn = cx
-            .model
-            .workspace
-            .design_projection(
-                &cx.model.library_manager,
-                &cx.model.workspace.content.active_view,
-                &cx.model.schematic,
-            )
-            .ok()
-            .and_then(|projection| {
-                projection
-                    .plan()
-                    .engine_occurrence(&scope)
-                    .map(|occurrence| occurrence.instance_path().clone())
-            });
-        let Some(drawn) = drawn else {
+    let testbench = cx.model.plan_root_reference();
+    if let Some(scope) = cx.model.signal_read_outside(Some(&testbench), expression) {
+        let projection = cx.model.plan_execution_projection().ok();
+        let drawn = projection.and_then(|projection| {
+            let occurrence = projection.plan().engine_occurrence(&scope)?;
+            let drawn = occurrence.instance_path().clone();
+            Some((projection, drawn))
+        });
+        let Some((projection, drawn)) = drawn else {
             outputs_instead(
                 cx,
                 name,
@@ -1904,7 +1896,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expressio
             );
             return;
         };
-        hierarchy_tree::open_occurrence(cx.state, cx.model, cx.wb, cx.runs, &drawn);
+        hierarchy_tree::open_occurrence_in(cx.state, cx.model, cx.wb, cx.runs, &projection, &drawn);
         if !cx
             .model
             .workspace
@@ -1956,12 +1948,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expressio
             show_navigator_component(cx, id, position);
         }
         RawProbeTarget::Voltage { positive, negative } => {
-            let resolved = cx.model.workspace.design_projection(
-                &cx.model.library_manager,
-                &cx.model.workspace.content.active_view,
-                &cx.model.schematic,
-            );
-            let projection = match resolved {
+            let projection = match cx.model.plan_execution_projection() {
                 Ok(projection) => projection,
                 Err(error) => {
                     outputs_instead(cx, name, &error.to_string());

@@ -308,6 +308,26 @@ fn a_choice_renamed_since_leaves_a_run_computing_alike() {
     assert!(!compute_alike(&ran, &other));
 }
 
+/// The cell a test simulates is listed as a setting of it, and left to the
+/// circuits to compare: a cell renamed since a run is the circuit it ran.
+#[test]
+fn the_cell_a_test_simulates_is_listed_and_not_judged() {
+    use rspice_design_model::cell_view::CellViewRef;
+
+    let ran = setup();
+    let mut now = ran.clone();
+    now.document.simulated_cell = Some(CellViewRef::new("work", "bench", "schematic"));
+    assert!(differ(&ran, &now));
+    let rows = differences(&ran, &now);
+    let [row] = rows.as_slice() else {
+        panic!("one setting differs: {rows:?}");
+    };
+    assert_eq!(row.setting, "Simulates");
+    assert_eq!(row.first.as_deref(), Some("the project's top cell"));
+    assert_eq!(row.second.as_deref(), Some("work/bench/schematic"));
+    assert!(compute_alike(&ran, &now));
+}
+
 /// A Save tick turned on an output the run held makes a rerun keep other
 /// signals, so the run no longer computes and keeps what its test would.
 /// An output added since is read from the run whatever its tick says.

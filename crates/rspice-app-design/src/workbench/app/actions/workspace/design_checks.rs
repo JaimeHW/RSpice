@@ -134,11 +134,11 @@ fn check_layout(model: &mut Model, facts: SlotFacts) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Check Design: the configured design, walked from the simulation root,
-/// with every schematic of the project's own libraries it never reaches;
-/// and say what it found.
+/// Check Design: the design the open test runs, walked from the cell it
+/// simulates, with every schematic of the project's own libraries that no
+/// test reaches; and say what it found.
 pub(crate) fn check_design(model: &mut Model, wb: &mut WorkbenchSession, facts: SlotFacts) {
-    let root = model.workspace.content.simulation_root_reference();
+    let root = model.plan_root_reference();
     let checked = run_design_check(model, wb, root, CheckScope::Design, facts);
     report(model, wb, "Design checks", checked);
 }

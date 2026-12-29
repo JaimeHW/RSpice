@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_project::registry::SchematicDocumentContent;
+use rspice_simulation_contract::design_configuration::PlanDesign;
 use sha2::{Digest, Sha256};
 
 use crate::product::ContentDigest;
@@ -26,10 +27,41 @@ use crate::state::ComponentType;
 use crate::workbench::app_state::model::Model;
 
 impl Model {
-    /// The root the active plan runs: its configuration's root.
+    /// The root the active plan runs: the cell it simulates.
     pub fn plan_root_reference(&self) -> crate::state::CellViewRef {
-        self.workspace
-            .plan_simulation_root(self.sim_setup.design_configuration)
+        self.workspace.plan_simulation_root(self.sim_setup.design())
+    }
+
+    /// The design `subject` is simulated in, where a plan simulates it as
+    /// its own: the active plan's first, then each other plan that names it.
+    pub(crate) fn design_simulating(
+        &self,
+        subject: &crate::state::CellViewRef,
+    ) -> Option<PlanDesign<'_>> {
+        let key = subject.key();
+        let is_subject = |cell: &crate::state::CellViewRef| cell.key().eq_ignore_ascii_case(&key);
+        if is_subject(&self.plan_root_reference()) {
+            return Some(self.sim_setup.design());
+        }
+        self.sim_setup
+            .designs()
+            .find(|design| design.cell.is_some_and(is_subject))
+    }
+
+    /// Every cell the plans simulate and the project's own top cell, each
+    /// once: the drawings that are designs of their own.
+    pub fn simulated_cells(&self) -> Vec<crate::state::CellViewRef> {
+        let mut cells = vec![self.workspace.content.simulation_root_reference()];
+        for design in self.sim_setup.designs() {
+            let root = self.workspace.plan_simulation_root(design);
+            if !cells
+                .iter()
+                .any(|cell| cell.key().eq_ignore_ascii_case(&root.key()))
+            {
+                cells.push(root);
+            }
+        }
+        cells
     }
 
     /// The top drawing of the design the active plan runs, as the editor
@@ -62,7 +94,7 @@ impl Model {
     /// parts.
     pub fn plan_root_refusal(&self) -> Option<crate::state::workspace::PlanRootRefusal> {
         self.workspace
-            .plan_root_refusal(self.sim_setup.design_configuration, &self.schematic)
+            .plan_root_refusal(self.sim_setup.design(), &self.schematic)
     }
 
     /// The executable projection of the design the active plan runs, under
@@ -85,7 +117,20 @@ impl Model {
         crate::state::workspace::ConfigurationExecutionPlanError,
     > {
         self.workspace.plan_inspect_design_projection(
-            self.sim_setup.design_configuration,
+            self.sim_setup.design(),
+            &self.library_manager,
+            &self.workspace.content.active_view,
+            &self.schematic,
+        )
+    }
+
+    /// What identifies the design the active plan runs, as
+    /// [`Self::plan_inspect_design_projection`] projects it.
+    pub fn plan_design_projection_key(
+        &self,
+    ) -> Option<crate::state::workspace::DesignProjectionKey> {
+        self.workspace.plan_design_projection_key(
+            self.sim_setup.design(),
             &self.library_manager,
             &self.workspace.content.active_view,
             &self.schematic,

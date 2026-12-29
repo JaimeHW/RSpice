@@ -22,7 +22,7 @@ impl SetupParts {
         .and(Self::ANALYSES)
         .and(Self::RUN_SET)
         .and(Self::REFERENCE_PVT)
-        .and(Self::DESIGN_CONFIGURATION)
+        .and(Self::DESIGN)
         .and(Self::SOA_CHECKS);
 }
 
@@ -41,7 +41,10 @@ impl SetupSnapshot {
             analyses: Some(Box::new(document.analysis_plan.clone())),
             run_set: Some(Box::new(document.run_set.snapshot())),
             reference_pvt: Some(document.reference_pvt),
-            design_configuration: Some(document.design_configuration),
+            design: Some((
+                document.simulated_cell.clone(),
+                document.design_configuration,
+            )),
             soa_checks: Some(document.soa_checks.clone().map(Box::new)),
         }
     }
@@ -89,7 +92,7 @@ impl Model {
         let projection = self
             .workspace
             .plan_inspect_design_projection(
-                setup.document.design_configuration,
+                setup.document.design(),
                 &self.library_manager,
                 &self.workspace.content.active_view,
                 &self.schematic,
@@ -188,9 +191,13 @@ impl Model {
                 Some((
                     run,
                     RunChanges {
-                        // A design either side could not digest is not a
-                        // change.
-                        circuit: kept.design.zip(design).is_some_and(|(ran, now)| ran != now),
+                        // Where either side could not digest its design, a
+                        // test that simulates another cell is the only
+                        // change that shows.
+                        circuit: kept.design.zip(design).map_or_else(
+                            || ran.document.simulated_cell != now.document.simulated_cell,
+                            |(ran, now)| ran != now,
+                        ),
                         test: !rspice_simulation_contract::setup_compare::compute_alike(&ran, &now),
                         models: self.sources_changed(&kept.sources),
                     },

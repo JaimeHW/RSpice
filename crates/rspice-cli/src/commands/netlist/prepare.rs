@@ -70,13 +70,14 @@ pub(super) fn prepare(
     }
     let workspace = &file.workspace;
     let configuration_sets = workspace
-        .configuration_sets_for(setup.design_configuration)
+        .plan_configuration(setup.design())
+        .and_then(|configuration| workspace.configuration_sets_with(configuration))
         .map_err(|e| invalid(e.to_string()))?
         .map(Into::into);
     let configurations = configuration_sets
         .as_ref()
         .unwrap_or(&workspace.configuration_sets);
-    let saved = workspace.simulation_root_under(configurations);
+    let saved = workspace.plan_root_under(setup.design(), configurations);
     let root = match &args.top {
         Some(top) => reference_from_key(top).map_err(invalid)?,
         None => saved.clone(),
@@ -337,6 +338,36 @@ mod tests {
         results::SimulationResult,
         runner::SimulationRunner,
     };
+
+    /// A saved test that names a cell is exported from that cell, whichever
+    /// cell the project's top is.
+    #[test]
+    fn export_starts_from_the_cell_the_saved_test_simulates() {
+        let config = Config::default();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/cli_release/bench.rspiceproj");
+        let args = ProjectNetlistArgs {
+            project: path.clone(),
+            top: None,
+            includes: vec![],
+            output: "test.cir".into(),
+            summary: None,
+        };
+        let load = || super::super::input::load(&path, &config).unwrap().file;
+        let of_the_top = prepare(&mut load(), &args, &config).expect("export route");
+
+        let mut file = load();
+        file.workspace.project.top_cell = "load".to_owned();
+        let context = file.execution_context.as_mut().expect("a saved test");
+        context.simulation_plan.simulated_cell =
+            Some(reference_from_key("user/top/schematic").expect("a cell view"));
+        let of_the_test = prepare(&mut file, &args, &config).expect("export route");
+        assert_eq!(of_the_test.projection.root().key(), "user/top/schematic");
+        assert_eq!(
+            of_the_test.snapshot.executable_netlist(),
+            of_the_top.snapshot.executable_netlist()
+        );
+    }
 
     #[test]
     fn export_preserves_the_applications_sealed_hierarchy_and_operating_point() {

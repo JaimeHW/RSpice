@@ -1238,13 +1238,25 @@ pub fn open_occurrence(
     runs: &RunsState,
     path: &InstancePath,
 ) {
-    let Ok(projection) = model.workspace.design_projection(
+    if let Ok(projection) = model.workspace.design_projection(
         &model.library_manager,
         &model.workspace.content.active_view,
         &model.schematic,
-    ) else {
-        return;
-    };
+    ) {
+        open_occurrence_in(design, model, wb, runs, &projection, path);
+    }
+}
+
+/// [`open_occurrence`] of the design `projection` resolves, which a test may
+/// simulate beside the project's own.
+pub fn open_occurrence_in(
+    design: &mut DesignState,
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    runs: &RunsState,
+    projection: &DesignProjection,
+    path: &InstancePath,
+) {
     let plan = projection.plan();
     let Some(root) = plan
         .binding(&InstancePath::root())
@@ -1264,7 +1276,6 @@ pub fn open_occurrence(
         steps.push((segment.clone(), binding.resolved_reference().clone()));
         prefix = next;
     }
-    drop(projection);
     if let Some((_, terminal)) = steps.last()
         && !authored_view(&model.library_manager, terminal)
     {

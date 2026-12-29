@@ -384,7 +384,7 @@ fn dependencies(ctx: &egui::Context, cx: &Cx<'_, ProjectFeature>) -> SummaryFact
 fn checks(cx: &Cx<'_, ProjectFeature>) -> SummaryFact {
     let model = &*cx.model;
     let facts = cx.runs.slot_facts();
-    let status = model.simulation_root_design_check_status(facts);
+    let status = model.plan_root_design_check_status(facts);
     let run_checks = Action::new(
         "Run checks",
         OverviewIntent::CheckSimulationRoot,

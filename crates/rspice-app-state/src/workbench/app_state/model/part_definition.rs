@@ -133,10 +133,10 @@ impl Model {
         })
     }
 
-    /// Whether a SPICE directive on the open drawing, or on the project's top
-    /// drawing, defines what `component`, a part of the open drawing, names.
-    /// A run reads it there before it looks in any model file, unless the
-    /// part names a file.
+    /// Whether a SPICE directive on the open drawing, or on a top drawing a
+    /// test simulates, defines what `component`, a part of the open drawing,
+    /// names. A run reads it there before it looks in any model file, unless
+    /// the part names a file.
     #[must_use]
     pub fn defined_on_a_sheet(&self, component: &Component) -> bool {
         let Some(definition) = component.named_definition() else {
@@ -146,8 +146,10 @@ impl Model {
         self.model_file_named_by(component).is_none()
             && (definitions_on_sheet(self.schematic.document()).contains(&name)
                 || self
-                    .drawing(&self.workspace.content.simulation_root_reference())
-                    .is_some_and(|top| definitions_on_sheet(top.document).contains(&name)))
+                    .simulated_cells()
+                    .iter()
+                    .filter_map(|top| self.drawing(top))
+                    .any(|top| definitions_on_sheet(top.document).contains(&name)))
     }
 
     /// Whether a SPICE directive on the top drawing of the open test holds

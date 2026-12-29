@@ -47,6 +47,7 @@ use rspice_design::schematic::transfer::LAPLACE_FIELD;
 use rspice_design::stimulus_library::test_choice::TestStimuli;
 use rspice_design_model::stimulus::StimulusChoice;
 use rspice_simulation::netlist_gen::{defined_parameters, directive_cards};
+use rspice_simulation_contract::design_configuration::PlanDesign;
 use rspice_simulation_contract::design_variable_resolution::{
     is_known_to_the_engine, parameters_named_in,
 };
@@ -141,17 +142,23 @@ thread_local! {
     static RETAINED: RefCell<Option<Retained>> = const { RefCell::new(None) };
 }
 
-/// Every parameter the configured design names, its sources read as they
+/// Every parameter `design` names, its sources read as they
 /// drive under `stimuli`, or `None` when the design does not resolve: a page
 /// then says nothing about uses rather than calling every variable unused.
 pub fn design_parameter_uses(
     libraries: &LibraryManager,
     workspace: &crate::state::ProjectWorkspace,
+    design: PlanDesign<'_>,
     active_schematic: &SchematicState,
     stimuli: &TestStimuli<'_>,
 ) -> Option<Arc<DesignParameterUses>> {
     let projection = workspace
-        .design_projection(libraries, &workspace.content.active_view, active_schematic)
+        .plan_execution_projection(
+            design,
+            libraries,
+            &workspace.content.active_view,
+            active_schematic,
+        )
         .ok()?;
     Some(parameter_uses_in(libraries, &projection, stimuli))
 }

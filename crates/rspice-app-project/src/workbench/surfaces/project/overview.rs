@@ -93,7 +93,7 @@ impl OverviewIntent {
         match self {
             Self::Command(key) => cx.execute(key),
             Self::CheckSimulationRoot => {
-                let root = cx.model.workspace.content.simulation_root_reference();
+                let root = cx.model.plan_root_reference();
                 cx.wb.outbox.push(ProjectRequest::OpenRootAndCheck(root));
             }
             Self::OpenProjectDeck => cx.wb.outbox.push(ShowProjectDeck),

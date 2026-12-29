@@ -17,7 +17,7 @@ impl Model {
             &self.workspace,
             &self.schematic,
             self.workspace.plan_execution_projection(
-                self.sim_setup.design_configuration,
+                self.sim_setup.design(),
                 &self.library_manager,
                 &self.workspace.content.active_view,
                 &self.schematic,

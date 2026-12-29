@@ -128,6 +128,12 @@ pub(crate) fn read_test_setup(text: &str) -> Result<ReadSetup, String> {
             .unwrap_or_default(),
         run_set: part(test, "run_set", "corners and sweeps", &mut unread).unwrap_or_default(),
         model_file_choices: items(test, "model_file_choices", "model files", &mut unread),
+        simulated_cell: part(
+            test,
+            "simulated_cell",
+            "cell the test simulates",
+            &mut unread,
+        ),
         design_configuration: part(
             test,
             "design_configuration",
@@ -262,6 +268,21 @@ pub(crate) fn import_test_setup(
         }
         held
     });
+    // The cell is kept where this project has none by its name, so the test
+    // never runs another drawing in its place: its row and its Run say so.
+    if let Some(cell) = &test.simulated_cell
+        && !cx
+            .model
+            .workspace
+            .drawn_cells(&cx.model.library_manager)
+            .iter()
+            .any(|drawn| drawn.key().eq_ignore_ascii_case(&cell.key()))
+    {
+        unread.push(format!(
+            "The test simulates {}, which is not in this project; choose the cell it simulates.",
+            cell.cell
+        ));
+    }
     if let rspice_simulation_contract::design_configuration::DesignConfiguration::Named(id) =
         test.design_configuration
         && cx

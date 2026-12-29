@@ -237,6 +237,15 @@ pub enum PlanConfigurationError {
         "The configuration this test runs was deleted. Choose a configuration for the test on its Analyses page."
     )]
     Missing(rspice_design_model::primitives::ConfigurationSetId),
+    /// The plan simulates one cell in a configuration of another.
+    #[error(
+        "This test simulates '{cell}', but its configuration '{configuration}' is for '{root}'. Choose another configuration for the test on its Analyses page."
+    )]
+    OfAnotherCell {
+        configuration: String,
+        root: String,
+        cell: String,
+    },
     /// The project's configuration catalog does not validate.
     #[error("The project's configurations are invalid: {0}")]
     Invalid(String),

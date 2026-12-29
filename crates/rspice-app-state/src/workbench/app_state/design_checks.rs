@@ -16,6 +16,7 @@ use crate::state::{
     CanonicalCellViewOwnerKey, CellViewRef, ViewType, canonical_cell_view_owner_key,
 };
 use rspice_design::drc::{CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViolationType};
+use rspice_design::projection::DesignProjection;
 
 use super::diagnostic_store::DigestStamp;
 pub use super::diagnostic_store::{
@@ -402,14 +403,7 @@ impl Model {
         // buffer. That is what makes two sheets with coincident authored
         // coordinates two nets: the projection namespaces the pages apart
         // before anything electrical is read off them.
-        let projection = self
-            .workspace
-            .design_projection(
-                &self.library_manager,
-                &self.workspace.content.active_view,
-                &self.schematic,
-            )
-            .map_err(|error| error.to_string())?;
+        let projection = self.checked_projection(&subject)?;
         if_stopped()?;
         let checked = projected_buffer(&projection, &subject)?;
         let hierarchy = rspice_design::hierarchy::HierarchySource::from_design_projection(
@@ -425,7 +419,16 @@ impl Model {
         );
         if_stopped()?;
         if scope == CheckScope::Design {
-            let reads = rspice_design::drc::check_reads(checked, &subject, &hierarchy);
+            let mut reads = rspice_design::drc::check_reads(checked, &subject, &hierarchy);
+            // A drawing another test simulates, or one its design places, is
+            // used too.
+            for simulated in self.simulated_cells() {
+                if owner_key(&simulated) != owner_key(&subject) {
+                    reads
+                        .reached
+                        .extend(reached_cellviews(self, &simulated).unwrap_or_default());
+                }
+            }
             rspice_design::drc::append_unused_cellviews(
                 &mut result,
                 &subject,
@@ -435,6 +438,29 @@ impl Model {
             );
         }
         self.work_out_publication(subject, config, result, scope, facts)
+    }
+
+    /// The design `subject` is checked in, resolved: the one a test
+    /// simulates it in, so a check of a test's drawing reads what its run
+    /// reads, else the project's.
+    fn checked_projection(
+        &self,
+        subject: &CellViewRef,
+    ) -> Result<crate::state::workspace::ConfigurationExecutionProjection, String> {
+        let active = &self.workspace.content.active_view;
+        match self.checked_design(subject) {
+            Some(design) => self.workspace.plan_execution_projection(
+                design,
+                &self.library_manager,
+                active,
+                &self.schematic,
+            ),
+            None => {
+                self.workspace
+                    .design_projection(&self.library_manager, active, &self.schematic)
+            }
+        }
+        .map_err(|error| error.to_string())
     }
 
     pub fn publish_active_design_check_result(
@@ -472,7 +498,7 @@ impl Model {
         result: DrcResult,
         facts: SlotFacts,
     ) -> Result<(), String> {
-        let subject = self.workspace.content.simulation_root_reference();
+        let subject = self.plan_root_reference();
         let config = self.design_check_config(&subject);
         self.publish_design_check_result(subject, config, result, CheckScope::Design, facts)
     }
@@ -717,10 +743,10 @@ impl Model {
         self.design_check_status(&self.workspace.content.active_schematic_reference(), facts)
     }
 
-    /// Where Check Design's evidence about the configured design stands: the
-    /// receipt is filed under the simulation root it walked from.
-    pub fn simulation_root_design_check_status(&self, facts: SlotFacts) -> DesignCheckStatus<'_> {
-        self.design_check_status(&self.workspace.content.simulation_root_reference(), facts)
+    /// Where Check Design's evidence about the design the active plan runs
+    /// stands: the receipt is filed under the cell it walked from.
+    pub fn plan_root_design_check_status(&self, facts: SlotFacts) -> DesignCheckStatus<'_> {
+        self.design_check_status(&self.plan_root_reference(), facts)
     }
 
     pub fn clear_active_design_check(&mut self, facts: SlotFacts) {
@@ -1332,14 +1358,7 @@ fn check_coverage(
 /// The cellviews a check of `subject` descends into, `subject` among them,
 /// read off the same projected design and walk the check takes.
 fn reached_cellviews(model: &Model, subject: &CellViewRef) -> Result<Vec<CellViewRef>, String> {
-    let projection = model
-        .workspace
-        .design_projection(
-            &model.library_manager,
-            &model.workspace.content.active_view,
-            &model.schematic,
-        )
-        .map_err(|error| error.to_string())?;
+    let projection = model.checked_projection(subject)?;
     let checked = projected_buffer(&projection, subject)?;
     let hierarchy = rspice_design::hierarchy::HierarchySource::from_design_projection(
         model.library_manager.catalog(),
@@ -1390,7 +1409,7 @@ fn deck_reads(model: &Model, subject: &CellViewRef) -> std::collections::BTreeSe
     let Some(block) = model.sim_setup.options.written_connect_rule_block() else {
         return std::collections::BTreeSet::new();
     };
-    if owner_key(subject) != owner_key(&model.workspace.content.simulation_root_reference()) {
+    if owner_key(subject) != owner_key(&model.plan_root_reference()) {
         return std::collections::BTreeSet::new();
     }
     block.supply_nets().map(str::to_owned).collect()
@@ -1398,7 +1417,8 @@ fn deck_reads(model: &Model, subject: &CellViewRef) -> std::collections::BTreeSe
 
 /// Whether `subject` is a design of its own, which must reach a reference.
 ///
-/// The configured simulation root always is. Any other cellview the root's
+/// The project's top cell and every cell a test simulates always are. Any
+/// other cellview the root's
 /// walk places is a cell, which takes its reference from whatever places it,
 /// and so is one that presents an interface: its ground arrives through its
 /// ports. One the root does not place, that presents no interface or is a
@@ -1408,7 +1428,11 @@ fn deck_reads(model: &Model, subject: &CellViewRef) -> std::collections::BTreeSe
 /// without resolving the configured hierarchy.
 fn asks_for_ground(model: &Model, subject: &CellViewRef) -> bool {
     let subject_key = owner_key(subject);
-    if subject_key == owner_key(&model.workspace.content.simulation_root_reference()) {
+    if model
+        .simulated_cells()
+        .iter()
+        .any(|simulated| owner_key(simulated) == subject_key)
+    {
         return true;
     }
     let testbench = model
@@ -1424,21 +1448,30 @@ fn asks_for_ground(model: &Model, subject: &CellViewRef) -> bool {
     // A hierarchy that does not resolve places nothing that can be found, so
     // the subject is asked: the stricter answer, where the looser one would
     // pass a design nobody could tell was grounded.
+    let active = &model.workspace.content.active_view;
+    let places = |projection: Arc<DesignProjection>| {
+        projection
+            .hierarchy_resolution()
+            .bindings
+            .iter()
+            .any(|binding| {
+                binding.status.is_resolved() && owner_key(&binding.reference) == subject_key
+            })
+    };
     let placed = model
         .workspace
-        .inspect_design_projection(
-            &model.library_manager,
-            &model.workspace.content.active_view,
-            &model.schematic,
-        )
-        .is_ok_and(|projection| {
-            projection
-                .hierarchy_resolution()
-                .bindings
-                .iter()
-                .any(|binding| {
-                    binding.status.is_resolved() && owner_key(&binding.reference) == subject_key
-                })
+        .inspect_design_projection(&model.library_manager, active, &model.schematic)
+        .is_ok_and(places)
+        || model.sim_setup.designs().any(|design| {
+            model
+                .workspace
+                .plan_inspect_design_projection(
+                    design,
+                    &model.library_manager,
+                    active,
+                    &model.schematic,
+                )
+                .is_ok_and(places)
         });
     !placed
 }
@@ -1510,7 +1543,7 @@ fn design_check_input_digest(
     // Through a canvas gesture, the findings stand as they stood before
     // it, and are judged again at the drop.
     let projection = model
-        .design_projection_through_gesture()
+        .checked_design_through_gesture(subject)
         .map_err(|error| error.to_string())?;
     let buffer = |key: &str| {
         projection
@@ -1564,6 +1597,8 @@ fn design_check_input_digest(
         &config.deck_reads,
         &config.subcircuit_models,
         &config.pin_order_changes,
+        // Which cellviews are used is judged against each of these.
+        model.simulated_cells(),
     );
     // Each cellview is digested as projected, not as stored: a page
     // assignment changes what was checked without touching a single
