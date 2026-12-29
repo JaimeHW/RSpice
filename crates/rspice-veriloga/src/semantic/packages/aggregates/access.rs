@@ -191,9 +191,9 @@ impl<'a> Access<'a> {
             && let Some(member) = self.fields.get(&id.name)
             && (member.layout.packed.is_none() || !dimensions)
         {
-            if inherited {
-                // Operators require an expression, so preserve the read
-                // with a cast to the field's declared packed type.
+            if inherited || member.array_index.is_some() {
+                // Keep the expression and any unevaluated array index for
+                // validation with the field's declared packed type.
                 let span = id.span;
                 let read = std::mem::replace(source, number(0, span));
                 *source = member.layout.cast(read);

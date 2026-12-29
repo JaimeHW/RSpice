@@ -233,6 +233,40 @@ fn integral_unary_and_shift_queries_keep_the_operand_axes() {
 }
 
 #[test]
+fn queries_check_but_do_not_execute_packed_member_indices() {
+    let source = r#"module m;
+        typedef struct packed {logic [7:4] data; logic [1:0][2:0] lanes;} word;
+        word words[0:1];
+        int calls;
+        function automatic int pick(); calls++; return 1; endfunction
+        logic [3:0] result;
+        initial begin
+            calls=0;
+            result={$left(words[pick()].data)===7, $bits(words[pick()].lanes)===6,
+                    $dimensions(words[pick()].data)===1, calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111"]);
+    for (access, index) in [
+        ("data", "missing"),
+        ("lanes", "missing()"),
+        ("data", "3.14"),
+    ] {
+        let bad = source.replace(
+            &format!("words[pick()].{access}"),
+            &format!("words[{index}].{access}"),
+        );
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{index}"
+        );
+    }
+}
+
+#[test]
 fn dimension_queries_keep_declared_member_axes_under_integral_operators() {
     let source = r#"module m;
         typedef struct packed {logic [4:7] data; logic [1:0][5:2] matrix;} packet_t;
