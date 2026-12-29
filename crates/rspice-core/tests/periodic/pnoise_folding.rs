@@ -410,6 +410,53 @@ fn pnoise_names_and_models_finite_branch_form_resistor_noise() {
 }
 
 #[test]
+fn pnoise_branch_current_includes_thermal_and_flicker_fluctuations() {
+    // The voltage clamp fixes the terminal voltage. Both current
+    // observations convert the intrinsic branch noise at 1 kOhm.
+    for sense in ["H1 out 0 R1 1k", "F1 out 0 R1 1\nR2 out 0 1k noiseless"] {
+        let deck = Netlist::parse(&format!(
+            "sensed branch\nV1 in 0 1 AC 1\nR1 in 0 rm 0.5 AC=2\n{sense}\n\
+             .model rm R(KF=1e-14 AF=2 EF=1)\n.options device zeroresistancetol=2\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_pnoise(&deck, 1e6, &[1e3], "out", None, Some("V1"), 1)
+            .unwrap();
+        let thermal = 1e6 * 4.0 * K_B * T_REF / 2.0;
+        let flicker = 1e6 * 1e-14 * 2.0 * 2.0 / 1e3;
+        for (label, expected) in [("R1 thermal", thermal), ("R1 flicker", flicker)] {
+            let actual = result
+                .contributors
+                .iter()
+                .find(|(name, _)| name == label)
+                .unwrap()
+                .1[0];
+            assert!(
+                (actual / expected - 1.0).abs() < 1e-12,
+                "{sense} {label}: {actual}"
+            );
+        }
+        assert!((result.output_noise[0] / (thermal + flicker) - 1.0).abs() < 1e-12);
+        assert!(
+            (result.input_noise.unwrap()[0] * 500.0_f64.powi(2) / (thermal + flicker) - 1.0).abs()
+                < 1e-12
+        );
+    }
+}
+
+#[test]
+fn pnoise_branch_noise_survives_equal_rounded_terminal_gains() {
+    let deck = Netlist::parse(
+        "weak return\nI1 0 out AC 1\nR1 out a 1\nR2 a 0 1e18 noiseless\nR3 out 0 1e18 noiseless\n.end"
+    ).unwrap();
+    let result = Engine::default()
+        .run_pnoise(&deck, 1e6, &[1e3], "out", None, None, 0)
+        .unwrap();
+    // The two equal returns divide R1's noise voltage in half.
+    assert!((result.output_noise[0] / (K_B * T_REF) - 1.0).abs() < 1e-12);
+}
+
+#[test]
 fn pnoise_resistor_thermal_density_preserves_extreme_scaling() {
     let resistance = 1.0e154;
     let temperature = 1.0e-150;

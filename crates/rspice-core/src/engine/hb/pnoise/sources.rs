@@ -274,8 +274,7 @@ impl Engine {
                     "pnoise branch-form resistor '{name}' has invalid noise resistance {resistance}"
                 )));
             }
-            // An exact ideal short has zero Thevenin noise voltage, and a
-            // parallel Norton source cannot perturb its constrained terminals.
+            // An exact ideal short has zero Thevenin noise voltage.
             if resistance == 0.0 {
                 continue;
             }
@@ -285,23 +284,38 @@ impl Engine {
                     "pnoise branch-form resistor '{name}' absolute noise temperature must be finite and positive, got {source_temperature} K"
                 )));
             }
-            let thermal_density = checked_scaled_positive_ratio(
-                &[4.0, k_b, source_temperature],
-                resistance,
+            let branch = circuit.resistor_branches.branch_indices[i]
+                .checked_sub(1)
+                .ok_or_else(|| {
+                    SimulationError::Circuit(format!(
+                        "pnoise resistor '{name}' has an invalid branch ordinal"
+                    ))
+                })?;
+            if branch_names.get(branch) != Some(name) {
+                return Err(SimulationError::Circuit(format!(
+                    "pnoise resistor '{name}' has misaligned branch-current metadata"
+                )));
+            }
+            // Inject a series voltage as in QPNoise. A parallel current
+            // misses the fluctuation in the resistor's own branch current
+            // and can lose the transfer when the terminal gains nearly agree.
+            let series_voltage = || {
+                vec![PeriodicNoiseRow {
+                    row: num_nodes + branch,
+                    gain: 1.0,
+                    charge: 0.0,
+                }]
+            };
+            let thermal_density = checked_scaled_positive_product(
+                &[4.0, k_b, source_temperature, resistance],
                 &format!("pnoise branch-form resistor '{name}' thermal-noise density"),
             )?;
             sources.push(PeriodicNoiseSource {
                 correlated: None,
                 name: format!("{name} thermal"),
-                node_pos: Self::hb_node_to_solver_index(
-                    circuit.resistor_branches.node_pos[i],
-                    num_nodes,
-                ),
-                node_neg: Self::hb_node_to_solver_index(
-                    circuit.resistor_branches.node_neg[i],
-                    num_nodes,
-                ),
-                further_rows: Vec::new(),
+                node_pos: usize::MAX,
+                node_neg: usize::MAX,
+                further_rows: series_voltage(),
                 psd: vec![Complex64::new(thermal_density.mantissa, 0.0)],
                 binary_scale_exponent: thermal_density.exponent,
                 nport: None,
@@ -315,18 +329,10 @@ impl Engine {
             }) = circuit.resistor_branches.flicker[i]
                 && coefficient != 0.0
             {
-                let branch = circuit.resistor_branches.branch_indices[i]
-                    .checked_sub(1)
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(format!(
-                            "pnoise resistor '{name}' has an invalid branch ordinal"
-                        ))
-                    })?;
-                if branch_names.get(branch) != Some(name) {
-                    return Err(SimulationError::Circuit(format!(
-                        "pnoise resistor '{name}' has misaligned branch-current metadata"
-                    )));
-                }
+                let density = checked_scaled_positive_product(
+                    &[coefficient, resistance, resistance],
+                    &format!("pnoise branch-form resistor '{name}' flicker coefficient"),
+                )?;
                 let current = state.mna_branch_currents.get(branch).ok_or_else(|| {
                     SimulationError::Circuit(format!(
                         "pnoise resistor '{name}' lacks its periodic branch current"
@@ -344,20 +350,16 @@ impl Engine {
                 sources.push(PeriodicNoiseSource {
                     correlated: None,
                     name: format!("{name} flicker"),
-                    node_pos: Self::hb_node_to_solver_index(
-                        circuit.resistor_branches.node_pos[i],
-                        num_nodes,
-                    ),
-                    node_neg: Self::hb_node_to_solver_index(
-                        circuit.resistor_branches.node_neg[i],
-                        num_nodes,
-                    ),
-                    further_rows: Vec::new(),
+                    node_pos: usize::MAX,
+                    node_neg: usize::MAX,
+                    further_rows: series_voltage(),
                     psd: vec![Complex64::default()],
-                    binary_scale_exponent: binary_scale,
+                    binary_scale_exponent: density.exponent.checked_add(binary_scale).ok_or_else(|| {
+                        SimulationError::Circuit(format!("pnoise resistor '{name}' coefficient exceeds the retained binary exponent range"))
+                    })?,
                     nport: None,
                     flicker: Some(PeriodicFlickerNoise {
-                        coefficient,
+                        coefficient: density.mantissa,
                         exponent,
                         modulation,
                     }),
