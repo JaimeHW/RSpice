@@ -1266,6 +1266,42 @@ fn ltspice_2611_parameters_and_b_sources_share_boolean_and_power_precedence() {
 }
 
 #[test]
+fn qspice_soft_limits_bind_to_the_defining_profile_and_keep_their_slopes() {
+    use crate::netlist::Netlist;
+    let mut q = Netlist::parse("Q limits\n.options rspice_dialect=qspice\n.end")
+        .unwrap()
+        .params;
+    let mut native = ParamContext::new();
+    // QSPICE64 operating points and small-signal gains, including the knee.
+    let up = [
+        (-1., -1., 1.),
+        (-0.5, -0.5, 1.),
+        (0.5, 0., 0.25),
+        (2.5, 0.25, 0.0625),
+    ];
+    check_behavioral_value_and_slope("uplim(V(in),0.5,1)", &q, &up);
+    check_behavioral_value_and_slope(
+        "dnlim(V(in),0.5,1)",
+        &q,
+        &up.map(|(x, y, d)| (1. - x, 1. - y, d)),
+    );
+    check_behavioral_value_and_slope(
+        "uplim(1,0.5,V(in))",
+        &q,
+        &[(0., 0.5, 0.), (0.25, 0.4375, -0.375)],
+    );
+    q.define_function("bend", vec!["x".into()], "uplim(x,0.5,1)");
+    native.import_function(q.get_function("bend").unwrap().clone());
+    check_behavioral_value_and_slope("bend(V(in))", &native, &up);
+    native.define_function("other", vec!["x".into()], "dnlim(x,0.5,1)");
+    q.import_function(native.get_function("other").unwrap().clone());
+    let at_limit = (-1_f64).exp();
+    check_behavioral_value_and_slope("other(V(in))", &q, &[(0.5, 0.5 + at_limit, at_limit)]);
+    q.define_function("uplim", vec!["x".into(), "p".into(), "z".into()], "2*x");
+    check_behavioral_value_and_slope("uplim(V(in),0.5,1)", &q, &[(2., 4., 2.)]);
+}
+
+#[test]
 fn function_operators_and_logarithm_belong_to_the_definition_source() {
     let mut library = ParamContext::new();
     library.set_expression_dialect(ExpressionDialect::Xyce);

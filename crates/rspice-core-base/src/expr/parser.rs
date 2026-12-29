@@ -877,8 +877,14 @@ impl<'a> Parser<'a> {
                 }
                 return Expr::Function { func: f, args };
             }
-            if upper == "UPLIM" || upper == "DNLIM" {
-                return self.soft_limit(name, upper == "UPLIM", args);
+            // The netlist reader binds the law where a behavioral expression
+            // is defined, even when its caller uses another input profile.
+            match upper.as_str() {
+                "UPLIM" | "RSPICE_LTUPLIM" => return self.soft_limit(name, true, false, args),
+                "DNLIM" | "RSPICE_LTDNLIM" => return self.soft_limit(name, false, false, args),
+                "RSPICE_QUPLIM" => return self.soft_limit(name, true, true, args),
+                "RSPICE_QDNLIM" => return self.soft_limit(name, false, true, args),
+                _ => {}
             }
             if upper == "INV" {
                 return self.logical_inverse(name, args);
@@ -902,7 +908,7 @@ impl<'a> Parser<'a> {
     /// law, the one chip makers' models are written against; QSPICE bends as
     /// `p − z²/(x − p + 2z)`. Written out with `if`, every evaluator and
     /// derivative reads it exactly.
-    fn soft_limit(&mut self, name: &str, upper: bool, args: Vec<Expr>) -> Expr {
+    fn soft_limit(&mut self, name: &str, upper: bool, rational: bool, args: Vec<Expr>) -> Expr {
         let Ok([x, limit, zone]) = <[Expr; 3]>::try_from(args) else {
             self.errors
                 .push(format!("{name} expects 3 arguments (value, limit, zone)"));
@@ -926,14 +932,20 @@ impl<'a> Parser<'a> {
                 otherwise,
             ],
         };
-        let decay = Expr::Function {
-            func: Function::Exp,
-            args: vec![Expr::Unary {
-                op: UnaryOp::Neg,
-                operand: Box::new(Expr::div(past.clone(), zone.clone())),
-            }],
+        let distance = Expr::div(past.clone(), zone.clone());
+        let bend = if rational {
+            // Normalize first to avoid squaring a very large or small width.
+            Expr::div(zone.clone(), Expr::add(Expr::Const(1.0), distance))
+        } else {
+            let decay = Expr::Function {
+                func: Function::Exp,
+                args: vec![Expr::Unary {
+                    op: UnaryOp::Neg,
+                    operand: Box::new(distance),
+                }],
+            };
+            Expr::mul(zone.clone(), decay)
         };
-        let bend = Expr::mul(zone.clone(), decay);
         let soft = if upper {
             Expr::sub(limit.clone(), bend)
         } else {

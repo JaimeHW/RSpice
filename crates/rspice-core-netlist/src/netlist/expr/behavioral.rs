@@ -1443,7 +1443,7 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                         )?;
                     }
                 }
-                Task::ApplyFunction(name, arg_count, depth) => {
+                Task::ApplyFunction(mut name, arg_count, depth) => {
                     if values.len() < arg_count {
                         return Err("Internal behavioral argument stack underflow"
                             .to_string()
@@ -1460,6 +1460,9 @@ impl<'a, 'p> FunctionExpander<'a, 'p> {
                         // LTspice 26.1.1 and QSPICE64 use magnitude PWR
                         // in B sources. ngspice 46 uses signed magnitude
                         // here, even though all read .PARAM as magnitude.
+                        if self.params.qspice_operators {
+                            bind_soft_limit(&mut name, self.params);
+                        }
                         if (self.params.ltspice_operators() || self.params.qspice_operators)
                             && name == "PWR"
                             && arg_count == 2
@@ -2333,6 +2336,23 @@ fn folds_left_into(inner: BinOpKind, outer: BinOpKind) -> bool {
     )
 }
 
+// Carry a behavioral limiter's source law through deferred expression
+// parsing, including calls expanded under a different input profile.
+fn bind_soft_limit(name: &mut String, params: &ParamContext) -> bool {
+    let bound = match (name.as_str(), params.qspice_operators) {
+        ("UPLIM", true) => "RSPICE_QUPLIM",
+        ("DNLIM", true) => "RSPICE_QDNLIM",
+        ("UPLIM", false) => "RSPICE_LTUPLIM",
+        ("DNLIM", false) => "RSPICE_LTDNLIM",
+        _ => return false,
+    };
+    if params.has_function(name) {
+        return false;
+    }
+    *name = bound.into();
+    true
+}
+
 fn magnitude_power(base: NetExpr, exponent: NetExpr) -> NetExpr {
     NetExpr::BinOp {
         op: BinOpKind::Pow,
@@ -2371,14 +2391,18 @@ pub(super) fn definition_body(
             .windows(3)
             .any(|part| part.eq_ignore_ascii_case(b"pwr"))
         && !params.has_function("PWR");
-    if !operators && !logarithm && !bind_pwr {
+    let limiter = body
+        .as_bytes()
+        .windows(5)
+        .any(|part| part.eq_ignore_ascii_case(b"uplim") || part.eq_ignore_ascii_case(b"dnlim"));
+    if !operators && !logarithm && !bind_pwr && !limiter {
         return None;
     }
     let mut protector = ProbeProtector::default();
     let protected = protector.protect_with_abort(body, &NoAbort).ok()?;
     let mut tree = params.parse_expression(&protected).ok()?;
     let mut changed = operators;
-    if logarithm || bind_pwr {
+    if logarithm || bind_pwr || limiter {
         let builtin = match params.expression_dialect() {
             crate::config::ExpressionDialect::Xyce => "LOG10",
             crate::config::ExpressionDialect::Ngspice => "LN",
@@ -2398,6 +2422,9 @@ pub(super) fn definition_body(
             }
             match node {
                 NetExpr::FnCall { name, args } => {
+                    if limiter {
+                        changed |= bind_soft_limit(name, params);
+                    }
                     if logarithm && name == "LOG" {
                         *name = builtin.to_owned();
                         changed = true;

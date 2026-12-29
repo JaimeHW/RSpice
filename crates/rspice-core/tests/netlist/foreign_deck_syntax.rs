@@ -595,6 +595,26 @@ fn a_capacitors_parallel_parts_sit_outside_its_series_ones() {
 
 // QSPICE: V(cc)=4.432971, V(d)=3.858144. LTspice: 4.432987, 3.858142.
 #[test]
+fn qspice_soft_limits_match_dc_and_small_signal_response() {
+    let deck = parse(
+        "rational limits\n.options rspice_dialect=qspice\n\
+        Vin in 0 1 AC 1\nVz z 0 1\n.func soften(x) {uplim(x,0.5,1)}\n\
+        B1 up 0 V=soften(V(in))\nB2 dn 0 V=dnlim(V(in),0.5,V(z))\n\
+        R1 up 0 1k\nR2 dn 0 1k\n.end",
+    );
+    let ac = Engine::default().run_ac(&deck, &[1.]).unwrap();
+    for (node, value, gain) in [("up", 0.1, 0.16), ("dn", 0.5 + 2. / 3., 4. / 9.)] {
+        assert_close(node, op_voltage(&deck, node), value, 1e-12);
+        let i = ac[0]
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(node))
+            .unwrap();
+        assert_close(node, (ac[0].voltages[i] - gain).norm(), 0., 1e-12);
+    }
+}
+
+#[test]
 fn qspice_connects_a_capacitors_leakage_across_the_plates() {
     // QSPICE64. One card resolves its series and shunt values per instance.
     for (part, body) in [

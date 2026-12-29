@@ -21,7 +21,9 @@ pub(super) fn notes(netlist: &Netlist) -> Vec<ParseDiagnostic> {
     let read = authored_elements(netlist)
         .filter(|(scope, _)| scope.is_none_or(|scope| bodies.reads(scope)));
     for (scope, element) in read {
-        if expression(&element.kind).is_some_and(calls_a_soft_limit) {
+        if !netlist.params.qspice_operators
+            && expression(&element.kind).is_some_and(calls_a_soft_limit)
+        {
             limited.push((scope, element.name.as_str()));
         }
         if let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance
@@ -61,7 +63,7 @@ pub(super) fn notes(netlist: &Netlist) -> Vec<ParseDiagnostic> {
         note(
             &limited,
             "uplim and dnlim approach their limit exponentially, as in LTspice. QSPICE approaches \
-             it more slowly, so its results differ near the limit.",
+             it more slowly. Select the QSPICE input profile to use its curve.",
         ),
         note(
             &capacitors,
@@ -146,7 +148,7 @@ L1 a b 1m Rser=1 Rpar=1k
         assert!(told[0].1.starts_with("B1 and 1 other element: uplim"));
         assert_eq!(told[1].0, 4);
         assert!(told[1].1.starts_with("C1: Rpar and Cpar"));
-        assert_eq!(notes(".options rspice_dialect=qspice").len(), 1);
+        assert!(notes(".options rspice_dialect=qspice").is_empty());
         assert!(notes(".options rspice_source=ltspice").is_empty());
         assert!(notes("").is_empty());
     }
