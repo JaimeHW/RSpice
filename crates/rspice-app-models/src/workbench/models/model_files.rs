@@ -14,12 +14,14 @@
 //! Once read, the sheet is a plain list of the files, one row each, drawn as
 //! the Models navigator draws its rows: the file's icon, its name, and what
 //! it holds in one phrase. A file that cannot be added says so in place of
-//! the phrase, with why on a second line. The navigator names what each file
-//! holds once it is added. Under the list stand only the choices that apply,
-//! each made once for every file: whether the files on this computer are
-//! copied into the project or linked where they are, and the design library
-//! the cells of the Verilog-A files are made in. Add puts every file that can
-//! be added into the project.
+//! the phrase, with why on a second line. A file whose name the project has
+//! already asks on its row what becomes of the two: it takes the place of the
+//! project's, both are kept, or, unless the engineer says otherwise, it is
+//! left out. The navigator names what each file holds once it is added. Under
+//! the list stand only the choices that apply, each made once for every file:
+//! whether the files on this computer are copied into the project or linked
+//! where they are, and the design library the cells of the Verilog-A files
+//! are made in. Add puts every file that can be added into the project.
 
 use crate::diagnostics::display_source_path;
 use std::collections::{BTreeSet, HashSet};
@@ -44,7 +46,7 @@ use crate::ui::widgets::table::scroll_room;
 use crate::ui::widgets::{
     CHECK_BOX_SIDE, CheckState, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize,
     DialogTransactionTone, PROBLEM_MARK_SIDE, Problem, SettingGrid, list_row_height,
-    paint_check_box, paint_problem_mark, select,
+    paint_check_box, paint_problem_mark, select, select_width,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::publish_model_library_set_candidate;
@@ -65,6 +67,8 @@ const FOLDER_ROWS: f32 = 16.0;
 /// What the row of a file that cannot be added says in place of what it
 /// holds.
 const NOT_ADDED: &str = "Not added";
+/// Why a file the project has as it is now is not added.
+const HELD: &str = "It is already in the project.";
 /// How the refusal of a file the reader could not read starts, before the
 /// reader's own words.
 const NOT_READ: &str = "It was not read: ";
@@ -77,6 +81,8 @@ const LEAD_GAP: f32 = 8.0;
 const PHRASE_GAP: f32 = 24.0;
 /// The air between a refused row's name and why under it.
 const REASON_GAP: f32 = 1.0;
+/// The air between what a file holds and the choice under it.
+const ASK_GAP: f32 = tokens::SP_2;
 /// The air above and below the list.
 const LIST_PAD: f32 = tokens::SP_2;
 /// The air above and below the Keep files options, between the rule under
@@ -88,9 +94,13 @@ const OPTION_GAP: f32 = tokens::SP_4;
 /// down; less than half the air between two options, so no two touch.
 const OPTION_REACH: Vec2 = vec2(tokens::SP_3, 3.0);
 /// The labels of the choices under the list. The label column is as wide as
-/// the wider, whichever of them shows.
+/// the widest, whichever of them shows.
 const KEEP_LABEL: &str = "Keep files";
 const LIBRARY_LABEL: &str = "Library";
+/// What can become of a file whose name the project has already.
+const REPLACE: &str = "Replace the project's file";
+const KEEP_BOTH: &str = "Keep both";
+const SKIP: &str = "Skip";
 /// The label of the row that ticks every file of a folder at once.
 const ALL_FILES: &str = "All files";
 
@@ -129,8 +139,12 @@ pub struct ModelFilesState {
     reading: Option<ModelFileReading>,
     read: Option<Vec<ModelFileRead>>,
     /// What a copy of each file read comes to in the project folder, as the
-    /// folder was when they were read.
+    /// folder was when they were read and as `same_name` says.
     copying: Vec<Copying>,
+    /// The model file of the project each file read could take the place of.
+    rivals: Vec<Option<Rival>>,
+    /// What becomes of each file read whose name the project has already.
+    same_name: Vec<WhenTaken>,
     /// Whether the project keeps a copy of each file it could link where it
     /// is, one choice for them all.
     copy: bool,
@@ -172,6 +186,69 @@ impl ModelFilesState {
     }
 }
 
+/// A model file of the project that a file read could take the place of:
+/// one called the same, or one whose name it would take and whose parts it
+/// defines, as the next version of a maker's file does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Rival {
+    /// The model library the project has of it.
+    library: String,
+    /// What it is called.
+    file: String,
+}
+
+/// The model file of `held` each of the files `read` could take the place
+/// of, none twice. A file the project holds as it is now, or reads where it
+/// is, has none.
+fn rivals(read: &[ModelFileRead], held: &ModelLibraryManager) -> Vec<Option<Rival>> {
+    let mut given = BTreeSet::new();
+    let mut rival = |file: &ModelFileRead| {
+        let library = file.outcome.as_ref().ok()?.library.as_ref()?;
+        let path = library.root_path.as_deref().unwrap_or(&file.path);
+        let held = held.lookup_order();
+        let read_before = |kept: &ModelLibrary| {
+            can_link(kept) && can_link(library) && kept.root_path == library.root_path
+        };
+        if held
+            .iter()
+            .any(|kept| read_before(kept) || is_same_file(kept, library))
+        {
+            return None;
+        }
+        let stem = path.file_stem()?.to_string_lossy();
+        let could = |kept: &&&ModelLibrary| {
+            let root = kept.root_path.as_deref();
+            let root = root.filter(|_| !kept.source_authority.is_project_owned());
+            !given.contains(&kept.name)
+                && root.is_some_and(|root| {
+                    same_file_name(root, path)
+                        || kept.name.eq_ignore_ascii_case(&stem) && share_a_part(kept, library)
+                })
+        };
+        let mut kept = held.iter().filter(could).collect::<Vec<_>>();
+        kept.sort_by_key(|kept| !share_a_part(kept, library));
+        let kept = kept.first()?;
+        given.insert(kept.name.clone());
+        Some(Rival {
+            library: kept.name.clone(),
+            file: file_name(kept.root_path.as_deref()?),
+        })
+    };
+    read.iter().map(&mut rival).collect()
+}
+
+/// Whether two model files define a model or a subcircuit of one name.
+fn share_a_part(one: &ModelLibrary, other: &ModelLibrary) -> bool {
+    let names = |library: &ModelLibrary| {
+        let models = library.models.keys();
+        models
+            .chain(library.subcircuits.keys())
+            .map(|name| name.to_ascii_lowercase())
+            .collect::<HashSet<_>>()
+    };
+    !names(one).is_disjoint(&names(other))
+}
+
 /// What a copy of a file into the project folder comes to, for the
 /// Verilog-A files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,14 +258,38 @@ enum Copying {
     None,
     /// The file is copied with those it includes.
     Free,
+    /// The project reads a copy of the file as it is now.
+    Held,
     /// The folder has another file of one of their names, or a file above
-    /// brings one: what the file's row says of it.
-    Taken(String),
+    /// brings one.
+    Met(Met),
 }
 
-/// What copying each of the files `read` into the folder `project` comes to,
-/// each after the ones above it.
-fn copying(read: &[ModelFileRead], writable: &[String], project: Option<&Path>) -> Vec<Copying> {
+/// A copy that meets another file of its name, and what becomes of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Met {
+    choice: WhenTaken,
+    /// Whether the copy can take the place of the other file: not of one that
+    /// a file above brings.
+    can_replace: bool,
+    /// The files of the project folder it takes the places of.
+    over: Vec<PathBuf>,
+    /// Whether it is not added though the engineer chose to add it.
+    refused: bool,
+    /// What its row says of it.
+    note: String,
+}
+
+/// What copying each of the files `read` into the folder of `model`'s project
+/// comes to, each after the ones above it. `choices` says what becomes of
+/// each one that meets another file of its name there.
+fn copying(
+    read: &[ModelFileRead],
+    writable: &[String],
+    choices: &[WhenTaken],
+    model: &Model,
+) -> Vec<Copying> {
+    let project = model.workspace.content.project.data_root();
     let mut before = Vec::new();
     let plan = |file: &ModelFileRead| {
         let read = file.outcome.as_ref().ok()?;
@@ -203,25 +304,125 @@ fn copying(read: &[ModelFileRead], writable: &[String], project: Option<&Path>) 
         )
     };
     read.iter()
-        .map(|file| {
+        .enumerate()
+        .map(|(index, file)| {
             let planned = refusal(file, writable).is_none().then(|| plan(file));
             let Some(copy) = planned.flatten() else {
                 return Copying::None;
             };
-            if let Some(there) = copy.clash(&before) {
-                let already = if copy.clash(&[]).is_some() {
-                    format!("The project folder already has {there}")
-                } else {
-                    format!("A file above brings another {there} into the project folder")
-                };
-                return Copying::Taken(format!(
-                    "{already}, so this one can only be linked by path."
-                ));
+            let Some(there) = copy.clash(&before).map(str::to_owned) else {
+                before.push(copy);
+                return Copying::Free;
+            };
+            if is_held(&copy, model) {
+                return Copying::Held;
             }
-            before.push(copy);
-            Copying::Free
+            let above = copy.clash_with_copies(&before).is_some();
+            let choice = match choices.get(index) {
+                Some(WhenTaken::Replace) if above => WhenTaken::Skip,
+                chosen => chosen.copied().unwrap_or_default(),
+            };
+            let (met, copy) = meet(copy, &there, choice, above, &before, model);
+            if !met.refused && choice != WhenTaken::Skip {
+                before.push(copy);
+            }
+            Copying::Met(met)
         })
         .collect()
+}
+
+/// Whether a source of the project is kept in the file `copy` goes to, which
+/// holds what the copy would write there, as every file it includes does.
+fn is_held(copy: &VerilogACopy, model: &Model) -> bool {
+    let same = |from: &Path, to: &Path| matches!((std::fs::read(from), std::fs::read(to)), (Ok(from), Ok(to)) if from == to);
+    copy.files
+        .first()
+        .is_some_and(|(_, _, to)| !model.sources_kept_in(to).is_empty())
+        && copy.files_to_write().all(|(_, from, to)| same(from, to))
+}
+
+/// What becomes of `copy`, which meets the file `there` in the project
+/// folder, or one that a file `above` brings, once the engineer made
+/// `choice`; and the copy as it is then made.
+fn meet(
+    copy: VerilogACopy,
+    there: &str,
+    choice: WhenTaken,
+    above: bool,
+    before: &[VerilogACopy],
+    model: &Model,
+) -> (Met, VerilogACopy) {
+    let own = copy.files.first().map(|(name, _, _)| name.clone());
+    let own = own.unwrap_or_default();
+    let mut met = Met {
+        choice,
+        can_replace: !above,
+        over: Vec::new(),
+        refused: false,
+        note: String::new(),
+    };
+    match choice {
+        WhenTaken::Skip => {
+            met.note = if above {
+                format!(
+                    "A file above brings another {there} into the project folder, so this file is \
+                     not added."
+                )
+            } else if copy.isolated || there == own {
+                format!("The project folder already has {there}, so this file is not added.")
+            } else {
+                format!(
+                    "It includes {there}, and the project folder has another file of that name, \
+                     so this file is not added."
+                )
+            };
+            (met, copy)
+        }
+        WhenTaken::Replace => {
+            let over = copy.written_over();
+            let (names, over): (Vec<_>, Vec<_>) =
+                over.map(|(name, _, to)| (name.clone(), to.clone())).unzip();
+            let unsaved = model.unsaved_source_file(over.iter().map(PathBuf::as_path));
+            met.note = match unsaved {
+                Some(unsaved) => format!(
+                    "{} has changes on the Code page that are not saved, so it is not replaced. \
+                     Save it, then add this file.",
+                    file_name(unsaved)
+                ),
+                None => match names.as_slice() {
+                    [included] if *included != own => {
+                        format!("Its {included} takes the place of another in the project folder.")
+                    }
+                    [one] => format!("Takes the place of {one} in the project folder."),
+                    [first @ .., last] => format!(
+                        "Takes the places of {} and {last} in the project folder.",
+                        first.join(", ")
+                    ),
+                    [] => format!("Takes the place of {there} in the project folder."),
+                },
+            };
+            met.refused = unsaved.is_some();
+            met.over = over;
+            (met, copy)
+        }
+        WhenTaken::KeepBoth => {
+            let folder = copy.destination.clone();
+            let copy = copy.kept_beside(before);
+            met.note = if copy.destination == folder {
+                let kept = copy.files.first().map(|(_, _, to)| file_name(to));
+                format!(
+                    "Kept beside {there} in the project folder, as {}.",
+                    kept.unwrap_or_default()
+                )
+            } else {
+                format!(
+                    "Kept in a folder of its own in the project folder, {}.",
+                    file_name(&copy.destination)
+                )
+            };
+            (met, copy)
+        }
+    }
 }
 
 /// The files of a folder, and which of its model files are ticked to add.
@@ -432,8 +633,9 @@ impl ModelsFeature {
                     .filter_map(linkable)
                     .all(|read| read.contents.copied_by_default());
                 state.library = cell_library(cx.model, &writable);
-                let folder = cx.model.workspace.content.project.data_root();
-                state.copying = copying(&read, &writable, folder);
+                state.same_name = vec![WhenTaken::Skip; read.len()];
+                state.copying = copying(&read, &writable, &state.same_name, cx.model);
+                state.rivals = rivals(&read, &cx.model.model_library_manager);
                 state.read = Some(read);
             }
         }
@@ -448,12 +650,17 @@ impl ModelsFeature {
         let copying = state.copying(cx.model).map(<[_]>::to_vec);
         let copied = copying.as_deref().filter(|_| state.copy);
         let places = state.read.as_ref().map_or_else(Vec::new, |read| {
-            places(read, &writable, &cx.model.model_library_manager, copied)
+            let held = &cx.model.model_library_manager;
+            places(
+                read,
+                &writable,
+                held,
+                copied,
+                &state.rivals,
+                &state.same_name,
+            )
         });
-        let addable = places
-            .iter()
-            .filter(|place| place.refused().is_none())
-            .count();
+        let addable = places.iter().filter(|place| place.is_added()).count();
         let listed = state
             .read
             .as_ref()
@@ -476,9 +683,13 @@ impl ModelsFeature {
                 format!("{done} of {total} files read."),
             );
         }
+        let mut chose = false;
         let choice = dialog.show(ctx, |ui| {
-            sheet_body(ui, state, &places, copying.as_deref(), &writable);
+            chose = sheet_body(ui, state, &places, copying.as_deref(), &writable);
         });
+        if chose && let Some(read) = &state.read {
+            state.copying = self::copying(read, &writable, &state.same_name, cx.model);
+        }
         match choice {
             DialogChoice::Primary => add_read_files(cx),
             DialogChoice::Ghost | DialogChoice::Cancelled => {
@@ -553,6 +764,8 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
             name: file.clone(),
             phrase: String::new(),
             reason: None,
+            note: None,
+            ask: None,
             hover: None,
         })
         .collect::<Vec<_>>();
@@ -566,6 +779,8 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
         name: ALL_FILES.to_owned(),
         phrase: String::new(),
         reason: None,
+        note: None,
+        ask: None,
         hover: None,
     };
     match file_list(
@@ -581,7 +796,8 @@ fn folder_body(ui: &mut Ui, choice: &mut FolderChoice) {
                 *tick = !*tick;
             }
         }
-        None => {}
+        // A file of a folder is ticked or not: it has no choice to make.
+        Some(Pressed::Choice(..)) | None => {}
     }
 }
 
@@ -629,20 +845,57 @@ fn linkable(file: &ModelFileRead) -> Option<&ReadModelFile> {
 /// What Add does with one of the files read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
-    /// It is not added, for this.
+    /// It cannot be added, for this.
     Refused(String),
+    /// The project has a file of its name and this one is left out, as this
+    /// says.
+    Skipped(String),
     /// A Verilog-A file: its cells go into the design library chosen.
     Cells,
-    /// A model file: the project's model library of this name.
-    Library(String),
+    /// A model file: a new model library of the project, of this name.
+    New(String),
+    /// A model file in the place of the one the project has: its model
+    /// library of this name.
+    Over(String),
 }
 
 impl Place {
-    /// Why the file is not added, where it is not.
+    /// Why the file cannot be added, where it cannot.
     fn refused(&self) -> Option<&str> {
         match self {
             Self::Refused(why) => Some(why),
-            Self::Cells | Self::Library(_) => None,
+            Self::Skipped(_) | Self::Cells | Self::New(_) | Self::Over(_) => None,
+        }
+    }
+
+    /// Whether Add brings the file into the project.
+    const fn is_added(&self) -> bool {
+        !matches!(self, Self::Refused(_) | Self::Skipped(_))
+    }
+
+    /// What the row of the file `path` says of the name it takes, where the
+    /// project or a file above has that name already: `rival` is the model
+    /// file it could take the place of.
+    fn note(&self, path: &Path, rival: Option<&Rival>) -> Option<String> {
+        match (self, rival) {
+            (Self::Over(_), Some(rival)) => {
+                Some(format!("Takes the place of {} in the project.", rival.file))
+            }
+            (Self::Over(_), None) => Some(
+                "It has changed since the project read it, so the project reads it again."
+                    .to_owned(),
+            ),
+            (Self::New(called), Some(rival)) => Some(format!(
+                "Kept beside {} in the project, as {called}.",
+                rival.file
+            )),
+            (Self::New(called), None) => {
+                let own = [path.file_stem(), path.file_name()];
+                let own = own.into_iter().flatten().any(|own| *own == **called);
+                (!own).then(|| format!("Added as {called}."))
+            }
+            (Self::Skipped(why), _) => Some(why.clone()),
+            (Self::Refused(_) | Self::Cells, _) => None,
         }
     }
 }
@@ -652,23 +905,30 @@ impl Place {
 /// takes, gets the next name [`model_file_name`] has for it; a file the
 /// project holds as it is now is not added again; and one that changed since
 /// the project read it is read again under the name it has. `copied` is what
-/// the copies come to, while the files are copied.
+/// the copies come to, while the files are copied, and `rivals` the model
+/// files that those read could take the places of, which `choices` settles.
 fn places(
     read: &[ModelFileRead],
     writable: &[String],
     held: &ModelLibraryManager,
     copied: Option<&[Copying]>,
+    rivals: &[Option<Rival>],
+    choices: &[WhenTaken],
 ) -> Vec<Place> {
     let held = held.catalog();
     let mut above: Vec<(&Path, String)> = Vec::new();
     let mut places = Vec::with_capacity(read.len());
     for (index, file) in read.iter().enumerate() {
-        let taken = || match copied?.get(index)? {
-            Copying::Taken(why) => Some(why.clone()),
-            Copying::None | Copying::Free => None,
+        let met = || match copied?.get(index)? {
+            Copying::Held => Some(Place::Refused(HELD.to_owned())),
+            Copying::Met(met) if met.refused => Some(Place::Refused(met.note.clone())),
+            Copying::Met(met) if met.choice == WhenTaken::Skip => {
+                Some(Place::Skipped(met.note.clone()))
+            }
+            Copying::None | Copying::Free | Copying::Met(_) => None,
         };
-        if let Some(refused) = refusal(file, writable).or_else(taken) {
-            places.push(Place::Refused(refused));
+        if let Some(out) = refusal(file, writable).map(Place::Refused).or_else(met) {
+            places.push(out);
             continue;
         }
         let read = file.outcome.as_ref().ok();
@@ -680,25 +940,35 @@ fn places(
         places.push(if above.iter().any(|(listed, _)| *listed == path) {
             Place::Refused("It is in the list above already.".to_owned())
         } else if held.libraries().any(|kept| is_same_file(kept, library)) {
-            Place::Refused("It is already in the project.".to_owned())
+            Place::Refused(HELD.to_owned())
         } else {
             let read_before = held
                 .get_library(&library.name)
                 .is_some_and(|kept| kept.root_path == library.root_path);
-            let name = if read_before {
-                library.name.clone()
+            let rival = rivals.get(index).and_then(Option::as_ref);
+            let choice = choices.get(index).copied().unwrap_or_default();
+            let place = if let Some(rival) = rival.filter(|_| choice == WhenTaken::Skip) {
+                Place::Skipped(format!(
+                    "The project already has {}, so this file is not added.",
+                    rival.file
+                ))
+            } else if let Some(rival) = rival.filter(|_| choice == WhenTaken::Replace) {
+                Place::Over(rival.library.clone())
+            } else if read_before {
+                Place::Over(library.name.clone())
             } else {
                 let mut listed = above.iter();
                 let alike = held.has_file_called(path)
                     || listed.any(|(listed, _)| same_file_name(listed, path));
-                model_file_name(path, alike, |name| {
+                Place::New(model_file_name(path, alike, |name| {
                     let mut given = above.iter();
-                    held.has_name(name)
-                        || given.any(|(_, given)| given.eq_ignore_ascii_case(name))
-                })
+                    held.has_name(name) || given.any(|(_, given)| given.eq_ignore_ascii_case(name))
+                }))
             };
-            above.push((path, name.clone()));
-            Place::Library(name)
+            if let Place::New(name) | Place::Over(name) = &place {
+                above.push((path, name.clone()));
+            }
+            place
         });
     }
     places
@@ -928,6 +1198,29 @@ enum Lead {
     Blank,
 }
 
+/// What becomes of a file whose name the project has already, as its row asks.
+#[derive(Debug, Clone, Copy)]
+struct NameChoice {
+    chosen: WhenTaken,
+    can_replace: bool,
+}
+
+impl NameChoice {
+    /// The choices the row offers, each as it is said.
+    fn offered(self) -> (Vec<WhenTaken>, Vec<String>) {
+        let choices = [
+            (WhenTaken::Replace, REPLACE),
+            (WhenTaken::KeepBoth, KEEP_BOTH),
+            (WhenTaken::Skip, SKIP),
+        ];
+        choices
+            .into_iter()
+            .filter(|(choice, _)| self.can_replace || *choice != WhenTaken::Replace)
+            .map(|(choice, said)| (choice, said.to_owned()))
+            .unzip()
+    }
+}
+
 /// One row of a list of files.
 #[derive(Debug)]
 struct FileRow {
@@ -942,15 +1235,40 @@ struct FileRow {
     phrase: String,
     /// Why the file cannot be added, on a second line under its name.
     reason: Option<String>,
+    /// What becomes of a file whose name the project has already, there.
+    note: Option<String>,
+    /// The choice of that, at the row's right end under what the file holds.
+    ask: Option<NameChoice>,
     /// What the pointer resting on the row says: where the file is, and
     /// the whole of a reason the second line says the start of.
     hover: Option<String>,
 }
 
 impl FileRow {
-    /// The row of `file`, one of the files `read` together, which is not
-    /// added for `refused` where that is given.
-    fn of(read: &[ModelFileRead], file: &ModelFileRead, refused: Option<&str>) -> Self {
+    /// The row of `file`, one of the files `read` together, which goes to
+    /// `place`; `rival` is the model file it could take the place of, `met`
+    /// how its copy meets another file, and `choice` what the engineer chose
+    /// of the two.
+    fn of(
+        read: &[ModelFileRead],
+        file: &ModelFileRead,
+        place: &Place,
+        rival: Option<&Rival>,
+        met: Option<&Met>,
+        choice: WhenTaken,
+    ) -> Self {
+        let refused = place.refused();
+        let ask = match (met, rival) {
+            (Some(met), _) => Some(NameChoice {
+                chosen: met.choice,
+                can_replace: met.can_replace,
+            }),
+            (None, Some(_)) if refused.is_none() => Some(NameChoice {
+                chosen: choice,
+                can_replace: true,
+            }),
+            (None, _) => None,
+        };
         let name = listed_name(read, file);
         let located = file
             .path
@@ -964,6 +1282,10 @@ impl FileRow {
                 name,
                 phrase: holds(read),
                 reason: None,
+                note: place
+                    .note(&file.path, rival)
+                    .or_else(|| met.map(|met| met.note.clone())),
+                ask,
                 hover: located,
             },
             (None, refused) => {
@@ -977,6 +1299,8 @@ impl FileRow {
                     name,
                     phrase: NOT_ADDED.to_owned(),
                     reason: Some(line),
+                    note: None,
+                    ask,
                     hover: (!hover.is_empty()).then(|| hover.join("\n")),
                 }
             }
@@ -984,44 +1308,63 @@ impl FileRow {
     }
 }
 
-/// The files read, one row each, then the choices that apply to them.
+/// The files read, one row each, then the choices that apply to them. Whether
+/// the engineer has just chosen what becomes of a file whose name the project
+/// has.
 fn sheet_body(
     ui: &mut Ui,
     state: &mut ModelFilesState,
     places: &[Place],
     copying: Option<&[Copying]>,
     writable: &[String],
-) {
+) -> bool {
     let Some(read) = &state.read else {
-        return;
+        return false;
     };
     ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let rival = |index: usize| state.rivals.get(index).and_then(Option::as_ref);
+    let copy_of = |index: usize| copying.and_then(|copying| copying.get(index));
+    let met = |index: usize| match copy_of(index) {
+        Some(Copying::Met(met)) if state.copy => Some(met),
+        _ => None,
+    };
     let rows = read
         .iter()
         .zip(places)
-        .map(|(file, place)| FileRow::of(read, file, place.refused()))
+        .enumerate()
+        .map(|(index, (file, place))| {
+            let choice = state.same_name.get(index).copied().unwrap_or_default();
+            FileRow::of(read, file, place, rival(index), met(index), choice)
+        })
         .collect::<Vec<_>>();
-    let copy_of = |index: usize| copying.and_then(|copying| copying.get(index));
     // A file that only its copy stands in the way of can still be linked.
     let added = || {
         read.iter()
             .zip(places)
             .enumerate()
             .filter(|(index, (_, place))| {
-                place.refused().is_none() || matches!(copy_of(*index), Some(Copying::Taken(_)))
+                place.refused().is_none()
+                    || matches!(copy_of(*index), Some(Copying::Met(_) | Copying::Held))
             })
             .filter_map(|(index, (file, _))| Some((index, file.outcome.as_ref().ok()?)))
     };
     let linked = added()
         .filter(|(index, read)| {
             read.library.as_ref().is_some_and(can_link)
-                || matches!(copy_of(*index), Some(Copying::Free | Copying::Taken(_)))
+                || !matches!(copy_of(*index), None | Some(Copying::None))
         })
         .count();
     let veriloga = added().any(|(_, read)| read.veriloga.is_some());
-    file_list(ui, "models.model-files.files", FILE_ROWS, None, &rows);
+    let pressed = file_list(ui, "models.model-files.files", FILE_ROWS, None, &rows);
+    let mut chose = false;
+    if let Some(Pressed::Choice(index, choice)) = pressed
+        && let Some(held) = state.same_name.get_mut(index)
+    {
+        chose = *held != choice;
+        *held = choice;
+    }
     if linked == 0 && !veriloga {
-        return;
+        return chose;
     }
     // A rule from edge to edge closes the list over the choices.
     let t = Tokens::get(ui.ctx());
@@ -1032,7 +1375,8 @@ fn sheet_body(
     );
     let grid = SettingGrid::new(ui, &[KEEP_LABEL, LIBRARY_LABEL], 0.0);
     if linked > 0 {
-        keep_choice(ui, &grid, &mut state.copy, linked > 1);
+        let options = keep_options(linked > 1);
+        stacked_choice(ui, &grid, KEEP_LABEL, options, &mut state.copy);
     }
     if veriloga {
         choice_row(
@@ -1056,6 +1400,7 @@ fn sheet_body(
             },
         );
     }
+    chose
 }
 
 /// What a press on a list of files chose.
@@ -1064,13 +1409,15 @@ enum Pressed {
     Head,
     /// The row of the file at this index.
     Row(usize),
+    /// What becomes of the file at this index, whose name the project has.
+    Choice(usize, WhenTaken),
 }
 
 /// `rows` one under another: as tall as they are, up to `most` one-line
 /// rows, then scrolling, with the room the scroll bar floats in kept clear
 /// at their right end; under `head`, where there is one, which stands
 /// above them as one of them and does not scroll. Returns the row pressed,
-/// of rows with a tick.
+/// of rows with a tick, or the choice made on one.
 fn file_list(
     ui: &mut Ui,
     id: &str,
@@ -1089,7 +1436,7 @@ fn file_list(
     let mut pressed = None;
     ui.add_space(LIST_PAD);
     if let Some(head) = head
-        && file_row(ui, head, 0.0).clicked()
+        && file_row(ui, head, 0.0).0.clicked()
     {
         pressed = Some(Pressed::Head);
     }
@@ -1100,8 +1447,12 @@ fn file_list(
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (index, row) in rows.iter().enumerate() {
-                if file_row(ui, row, room).clicked() {
+                let (response, choice) = ui.push_id(index, |ui| file_row(ui, row, room)).inner;
+                if response.clicked() {
                     pressed = Some(Pressed::Row(index));
+                }
+                if let Some(choice) = choice {
+                    pressed = Some(Pressed::Choice(index, choice));
                 }
             }
         })
@@ -1120,8 +1471,9 @@ fn name_left(row: &FileRow) -> f32 {
     DIALOG_BODY_INSET + tick + LEAD_SIDE + LEAD_GAP
 }
 
-/// Why a refused row's file is not added, laid out to the room under its
-/// name in a row `width` wide whose right end keeps `room` clear.
+/// The line under a row's name, why its file is not added or what becomes
+/// of one whose name is taken, laid out to the room there in a row `width`
+/// wide whose right end keeps `room` clear.
 fn reason_galley(
     ui: &Ui,
     row: &FileRow,
@@ -1129,30 +1481,51 @@ fn reason_galley(
     room: f32,
 ) -> Option<std::sync::Arc<egui::Galley>> {
     let t = Tokens::get(ui.ctx());
-    let wrap = (width - room - DIALOG_BODY_INSET - name_left(row)).max(1.0);
-    row.reason.as_ref().map(|reason| {
+    let ask = row.ask.map_or(0.0, |ask| ask_width(ui, ask) + LEAD_GAP);
+    let wrap = (width - room - DIALOG_BODY_INSET - name_left(row) - ask).max(1.0);
+    row.reason.as_ref().or(row.note.as_ref()).map(|reason| {
         ui.painter()
             .layout(reason.clone(), reason_font(), t.color.text_dim, wrap)
     })
 }
 
+/// How wide the choice of what becomes of a file stands: every choice whole.
+fn ask_width(ui: &Ui, ask: NameChoice) -> f32 {
+    select_width(ui, &ask.offered().1)
+}
+
 /// How tall `row` stands in a list `width` wide: a navigator row's line,
-/// and the lines of why under the name of a file that cannot be added.
+/// and the lines under its name.
 fn row_height(ui: &Ui, row: &FileRow, width: f32) -> f32 {
     let t = Tokens::get(ui.ctx());
-    list_row_height(&t, false)
-        + reason_galley(ui, row, width, 0.0).map_or(0.0, |galley| galley.size().y)
+    let reason = reason_galley(ui, row, width, 0.0);
+    list_row_height(&t, false) + under_height(&t, row, reason.as_deref())
+}
+
+/// How tall what stands under a row's name is: the lines there, or the choice
+/// beside them where that is taller.
+fn under_height(t: &Tokens, row: &FileRow, reason: Option<&egui::Galley>) -> f32 {
+    let lines = reason.map_or(0.0, |galley| galley.size().y);
+    let ask = if row.ask.is_some() {
+        t.metrics.ctl_h + ASK_GAP
+    } else {
+        0.0
+    };
+    lines.max(ask)
 }
 
 /// One row, as the Models navigator draws one: the pointer's hover across
 /// it and no rule; the tick where it has one, the icon or the warning's
 /// mark, the name, and at the right end, `room` clear of it, what the file
-/// holds. Why a file cannot be added stands under its name.
-fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
+/// holds. Why a file cannot be added, or what becomes of one whose name is
+/// taken, stands under its name, and the choice of that beside it. Returns
+/// the choice made there too.
+fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> (egui::Response, Option<WhenTaken>) {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width().max(1.0);
     let reason = reason_galley(ui, row, width, room);
-    let height = list_row_height(&t, false) + reason.as_ref().map_or(0.0, |galley| galley.size().y);
+    let under = under_height(&t, row, reason.as_deref());
+    let height = list_row_height(&t, false) + under;
     let sense = if row.tick.is_some() {
         Sense::click()
     } else {
@@ -1166,6 +1539,10 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
         (None, true) => row.name.clone(),
         (None, false) => format!("{}, {}", row.name, row.phrase),
     };
+    let spoken = match &row.note {
+        Some(note) => format!("{spoken}. {note}"),
+        None => spoken,
+    };
     response.widget_info(|| match row.tick {
         Some(tick) => WidgetInfo::selected(
             WidgetType::Checkbox,
@@ -1175,17 +1552,19 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
         ),
         None => WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), &spoken),
     });
+    let font = name_font();
+    let name_h = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    // A row of two lines centres its name and what is under it together.
+    let middle = if under > 0.0 {
+        rect.center().y - (name_h + REASON_GAP + under) * 0.5 + name_h * 0.5
+    } else {
+        rect.center().y
+    };
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if response.hovered() {
             painter.rect_filled(rect, 0.0, t.color.bg_hover);
         }
-        let font = name_font();
-        let name_h = ui.fonts_mut(|fonts| fonts.row_height(&font));
-        // A row of two lines centres its name and why together.
-        let middle = reason.as_ref().map_or(rect.center().y, |galley| {
-            rect.center().y - (name_h + REASON_GAP + galley.size().y) * 0.5 + name_h * 0.5
-        });
         let mut left = rect.left() + DIALOG_BODY_INSET;
         if let Some(tick) = row.tick {
             paint_check_box(
@@ -1240,19 +1619,35 @@ fn file_row(ui: &mut Ui, row: &FileRow, room: f32) -> egui::Response {
             t.color.text,
         );
         if let Some(galley) = reason {
-            painter.galley(
-                pos2(left, middle + name_h * 0.5 + REASON_GAP),
-                galley,
-                t.color.text_dim,
-            );
+            // Level with the choice beside it where that is the taller.
+            let top = middle + name_h * 0.5 + REASON_GAP + (under - galley.size().y) * 0.5;
+            painter.galley(pos2(left, top), galley, t.color.text_dim);
         }
     }
+    let choice = row.ask.and_then(|ask| {
+        let (choices, said) = ask.offered();
+        let right = rect.right() - DIALOG_BODY_INSET - room;
+        let width = ask_width(ui, ask);
+        let top = middle + name_h * 0.5 + REASON_GAP + (under - t.metrics.ctl_h + ASK_GAP) * 0.5;
+        let well = Rect::from_min_size(pos2(right - width, top), vec2(width, t.metrics.ctl_h));
+        let mut control = ui.new_child(egui::UiBuilder::new().max_rect(well));
+        let at = choices.iter().position(|choice| *choice == ask.chosen);
+        let picked = select(
+            &mut control,
+            "models.model-files.same-name",
+            &format!("What becomes of {}", row.name),
+            at.and_then(|at| said.get(at)).map_or("", String::as_str),
+            &said,
+            width,
+        );
+        picked.and_then(|index| choices.get(index).copied())
+    });
     let response = match &row.hover {
         Some(words) => response.on_hover_text(words),
         None => response,
     };
     theme::paint_focus_ring(ui, &response, rect);
-    response
+    (response, choice)
 }
 
 /// The two ways of keeping the files, each a name and what it means for
@@ -1277,12 +1672,18 @@ const fn keep_options(several: bool) -> [(&'static str, &'static str); 2] {
     }
 }
 
-/// Keep files: the label in the grid's label column, and in its control
-/// column the two ways of keeping the files one under the other, each its
+/// A choice of two ways for every file: `label` in the grid's label column,
+/// and in its control column the two `options` one under the other, each its
 /// radio mark, its name and what it means under the name, wrapped at the
 /// body's right inset. A press anywhere on an option, or Space or Enter on
-/// it, chooses it: Copy into project sets `copy`, Link by path clears it.
-fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) {
+/// it, chooses it: the first sets `first`, the second clears it.
+fn stacked_choice(
+    ui: &mut Ui,
+    grid: &SettingGrid,
+    label: &str,
+    options: [(&'static str, &'static str); 2],
+    first: &mut bool,
+) {
     let t = Tokens::get(ui.ctx());
     let enabled = ui.is_enabled();
     let font = name_font();
@@ -1292,7 +1693,7 @@ fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) 
     let mark_left = left + grid.control_left();
     let words_left = mark_left + CHECK_BOX_SIDE + LEAD_GAP;
     let wrap = (left + width - DIALOG_BODY_INSET - words_left).max(1.0);
-    let options = keep_options(several).map(|(name, meaning)| {
+    let options = options.map(|(name, meaning)| {
         let galley =
             ui.painter()
                 .layout(meaning.to_owned(), reason_font(), t.color.text_faint, wrap);
@@ -1305,17 +1706,17 @@ fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) 
         + OPTION_GAP * (options.len() - 1) as f32
         + 2.0 * OPTIONS_PAD;
     let (rect, group) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
-    group.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, enabled, KEEP_LABEL));
+    group.widget_info(|| WidgetInfo::labeled(WidgetType::RadioGroup, enabled, label));
     ui.ctx().accesskit_node_builder(group.id, |node| {
         node.set_role(egui::accesskit::Role::RadioGroup);
-        node.set_label(KEEP_LABEL);
+        node.set_label(label);
     });
     // The label stands level with the first option's name.
-    let first = rect.top() + OPTIONS_PAD + name_h * 0.5;
+    let level = rect.top() + OPTIONS_PAD + name_h * 0.5;
     ui.painter().text(
-        pos2(rect.left() + DIALOG_BODY_INSET, first),
+        pos2(rect.left() + DIALOG_BODY_INSET, level),
         egui::Align2::LEFT_CENTER,
-        KEEP_LABEL,
+        label,
         font.clone(),
         t.color.text,
     );
@@ -1326,8 +1727,8 @@ fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) 
     );
     let mut top = rect.top() + OPTIONS_PAD;
     for (index, (name, meaning, galley)) in options.into_iter().enumerate() {
-        let copies = index == 0;
-        let chosen = copies == *copy;
+        let sets = index == 0;
+        let chosen = sets == *first;
         // The option spans the column to the right inset, where its words
         // wrap, so the hover lies on it as on a row.
         let right = left + width - DIALOG_BODY_INSET;
@@ -1344,7 +1745,7 @@ fn keep_choice(ui: &mut Ui, grid: &SettingGrid, copy: &mut bool, several: bool) 
             node.set_selected(chosen);
         });
         if response.clicked() {
-            *copy = copies;
+            *first = sets;
         }
         let painter = host.painter();
         if response.hovered() {
@@ -1460,6 +1861,15 @@ fn text_width(ui: &Ui, text: &str, font: &egui::FontId) -> f32 {
         .x
 }
 
+/// A model file Add brought into the project.
+struct Added {
+    name: String,
+    path: PathBuf,
+    /// Whether it took the place of one the project had.
+    over: bool,
+    skipped: Vec<SkippedDefinition>,
+}
+
 /// Add every file the sheet read into the project, each as a model library
 /// of its own and all of them as one step of Undo, and say which were not
 /// added and why.
@@ -1470,15 +1880,29 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
     cx.state.model_files.handed = None;
     let copy = cx.state.model_files.copy;
     let writable = writable_libraries(cx.model);
-    let copied = cx.state.model_files.copying(cx.model).filter(|_| copy);
-    let places = places(&read, &writable, &cx.model.model_library_manager, copied);
+    let state = &cx.state.model_files;
+    let copied = state.copying(cx.model).filter(|_| copy).map(<[_]>::to_vec);
+    let held = &cx.model.model_library_manager;
+    let places = places(
+        &read,
+        &writable,
+        held,
+        copied.as_deref(),
+        &state.rivals,
+        &state.same_name,
+    );
     let cells_in = std::mem::take(&mut cx.state.model_files.library);
     let mut candidate = cx.model.model_library_manager.clone();
     let mut added = Vec::new();
     let mut failed = Vec::new();
     let mut veriloga = Vec::new();
-    for (file, place) in read.into_iter().zip(places) {
+    for (index, (file, place)) in read.into_iter().zip(places).enumerate() {
         let name = file_name(&file.path);
+        if let Place::Skipped(why) = &place {
+            let line = format!("{name} was left out. {why}");
+            cx.model.record(LogSeverity::Info, LogSource::Studio, line);
+            continue;
+        }
         if let Some(refused) = place.refused() {
             cx.model.record(
                 LogSeverity::Warning,
@@ -1491,13 +1915,20 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
         let Ok(read) = file.outcome else {
             continue;
         };
-        let (Some(mut library), Place::Library(called)) = (read.library, place) else {
+        let over = matches!(place, Place::Over(_));
+        let (Some(mut library), Place::New(called) | Place::Over(called)) = (read.library, place)
+        else {
+            let copying = copied.as_ref().and_then(|copied| copied.get(index));
+            let (when_taken, told_of) = match copying {
+                Some(Copying::Met(met)) => (met.choice, met.over.clone()),
+                _ => Default::default(),
+            };
             veriloga.push(VerilogAFileToImport {
                 path: file.path,
                 library: cells_in.clone(),
                 copy,
-                when_taken: WhenTaken::Skip,
-                told_of: Vec::new(),
+                when_taken,
+                told_of,
                 handed_sources: read.handed_sources,
             });
             continue;
@@ -1512,10 +1943,18 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
             };
         }
         candidate.replace_library(&called, library);
-        added.push((name, file.path, read.contents.skipped));
+        added.push(Added {
+            name,
+            path: file.path,
+            over,
+            skipped: read.contents.skipped,
+        });
     }
     let step = match added.as_slice() {
-        [(_, path, _)] => format!("add model file {}", display_source_path(path)),
+        [only] => {
+            let what = if only.over { "replace" } else { "add" };
+            format!("{what} model file {}", display_source_path(&only.path))
+        }
         many => format!("add {} model files", many.len()),
     };
     let published = if added.is_empty() {
@@ -1527,7 +1966,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
         Ok(())
     };
     if let Err(error) = published {
-        failed.extend(added.drain(..).map(|(name, ..)| (name, error.clone())));
+        failed.extend(added.drain(..).map(|added| (added.name, error.clone())));
     }
     report_not_added(cx.model, &failed);
     if !veriloga.is_empty() {
@@ -1535,14 +1974,21 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
     }
     for line in added
         .iter()
-        .flat_map(|(name, _, skipped)| passed_over(name, skipped))
+        .flat_map(|added| passed_over(&added.name, &added.skipped))
     {
         cx.model
             .record(LogSeverity::Warning, LogSource::Studio, line);
     }
     if !added.is_empty() {
-        let names = added.iter().map(|(name, ..)| name.as_str());
-        let receipt = format!("Added {}.", names.collect::<Vec<_>>().join(", "));
+        let receipt = [("Added", false), ("Replaced", true)]
+            .into_iter()
+            .filter_map(|(did, over)| {
+                let names = added.iter().filter(|added| added.over == over);
+                let names = names.map(|added| added.name.as_str()).collect::<Vec<_>>();
+                (!names.is_empty()).then(|| format!("{did} {}.", names.join(", ")))
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         cx.model
             .record(LogSeverity::Info, LogSource::Studio, receipt.clone());
         cx.wb.prompt(receipt);

@@ -244,6 +244,12 @@ fn a_file_dropped_on_the_sheet_joins_the_one_that_includes_it() {
 
 /// Add these files, handed over together, through the sheet.
 fn add_together(replay: &mut Replay, files: &[(&str, &str)]) {
+    list_together(replay, files);
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+}
+
+/// List these files, handed over together, on the sheet.
+fn list_together(replay: &mut Replay, files: &[(&str, &str)]) {
     let files = files
         .iter()
         .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()));
@@ -252,7 +258,6 @@ fn add_together(replay: &mut Replay, files: &[(&str, &str)]) {
         HandedModelFiles::picked(files.collect()),
     );
     wait_until_read(replay);
-    replay.key(Key::Enter, egui::Modifiers::NONE);
 }
 
 /// The project's model files, by name, in its order.
@@ -289,6 +294,72 @@ fn files_of_one_name_are_both_added_and_one_undo_takes_them_back() {
         .expect("Undo succeeds")
         .expect("the Add is one step of the project's history");
     assert_eq!(held(&replay), before, "one Undo takes both files back");
+}
+
+/// Choose what becomes of the file `name` on the sheet, whose name the
+/// project has already.
+fn choose(replay: &mut Replay, name: &str, choice: &str) {
+    let asks = format!("What becomes of {name}");
+    replay.click(&asks, Role::ComboBox);
+    replay.click(choice, Role::ListBoxOption);
+}
+
+/// Whether the sheet says `words` of a file.
+fn says(replay: &mut Replay, words: &str) -> bool {
+    let shown = replay.frames(Vec::new());
+    shown.iter().any(|control| {
+        [&control.label, &control.value]
+            .into_iter()
+            .any(|said| said.contains(words))
+    })
+}
+
+/// A file called as one the project has asks on its row what becomes of the
+/// two, and is left out until the engineer says. It can take the place of
+/// the project's, under its name, and one Undo brings that back; or both are
+/// kept.
+#[test]
+fn a_file_called_as_one_the_project_has_replaces_it_or_is_kept_beside_it() {
+    let mut replay = on_models();
+    replay.app.state.open_project_session();
+    let mut names = held(&replay);
+    let version = |value: &str| format!(".subckt OPA INP OUT\nR1 INP OUT {value}\n.ends\n");
+    let holds = |replay: &Replay, name: &str, value: &str| {
+        let text = kept(replay, name).source_contents[0].text();
+        text.contains(value)
+    };
+    add_together(&mut replay, &[("opa.lib", &version("1k"))]);
+    names.push("opa".to_owned());
+
+    list_together(&mut replay, &[("opa.lib", &version("2k"))]);
+    assert!(says(&mut replay, "The project already has opa.lib"));
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        replay.app.state.models.model_files.is_open(),
+        "nothing is added until the engineer says so"
+    );
+    choose(&mut replay, "opa.lib", "Replace the project's file");
+    assert!(says(&mut replay, "Takes the place of opa.lib"));
+    replay.click("Add file", Role::Button);
+    assert_eq!(held(&replay), names, "the project has one file of the name");
+    assert!(holds(&replay, "opa", "2k"));
+    let undone = replay.app.state.undo_project_design();
+    undone
+        .expect("Undo succeeds")
+        .expect("it is one step of the project's history");
+    assert!(holds(&replay, "opa", "1k"));
+
+    list_together(&mut replay, &[("opa.lib", &version("2k"))]);
+    choose(&mut replay, "opa.lib", "Keep both");
+    replay.click("Add file", Role::Button);
+    names.push("opa.lib-2".to_owned());
+    assert_eq!(held(&replay), names);
+    assert!(holds(&replay, "opa", "1k") && holds(&replay, "opa.lib-2", "2k"));
+
+    let another = ".model OTHER D(IS=1n)\n";
+    add_together(&mut replay, &[("opa.lib", another), ("other.lib", another)]);
+    names.push("other".to_owned());
+    assert_eq!(held(&replay), names, "the file left out is not added");
 }
 
 /// A stage of gain `GAIN`, whose header is shared by the models beside it.
@@ -356,43 +427,42 @@ fn every_veriloga_file_of_one_add_becomes_a_cell() {
     }
 }
 
-/// A Verilog-A file whose copy would take the place of another in the
-/// project folder says so on its row before anything is added, and links
-/// where it is once the reader chooses that.
+/// A Verilog-A file whose copy would meet another in the project folder asks
+/// on its row what becomes of the two, before anything is added. The header
+/// that would take the place of another with it is named there. Linked where
+/// it is, it asks nothing.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_veriloga_file_the_project_folder_has_is_refused_on_its_row_until_it_is_linked() {
+fn a_veriloga_file_the_project_folder_has_asks_on_its_row_what_becomes_of_it() {
     let (vendor, project) = (folder("taken"), folder("taken-project"));
     write(&vendor, "common.vams", "`define GAIN 2\n");
     let file = write(&vendor, "first.va", &stage("first"));
     let there = write(&project, "first.va", "// another model\n");
+    let header = write(&project, "common.vams", "`define GAIN 1\n");
     let mut replay = sheet_of(std::slice::from_ref(&file), &project);
-    let refused = |replay: &mut Replay| {
-        let shown = replay.frames(Vec::new());
-        shown.iter().any(|control| {
-            [&control.label, &control.value]
-                .into_iter()
-                .any(|said| said.contains("The project folder already has first.va"))
-        })
-    };
 
-    assert!(refused(&mut replay), "the row says why");
+    assert!(says(&mut replay, "The project folder already has first.va"));
     replay.key(Key::Enter, egui::Modifiers::NONE);
     assert!(
         replay.app.state.models.model_files.is_open(),
-        "there is nothing to add yet"
+        "there is nothing to add until the engineer says so"
     );
+    choose(&mut replay, "first.va", "Keep both");
+    assert!(says(&mut replay, "first.va.sources"));
+    choose(&mut replay, "first.va", "Replace the project's file");
+    assert!(says(&mut replay, "places of first.va and common.vams"));
     replay.click("Link by path", Role::RadioButton);
-    assert!(!refused(&mut replay), "a linked file is not copied");
-    replay.key(Key::Enter, egui::Modifiers::NONE);
-    replay.frames(Vec::new());
-    assert_eq!(veriloga_files(&replay), [("first".to_owned(), file)]);
+    assert!(!says(&mut replay, "What becomes of"), "a link asks nothing");
+    replay.click("Copy into project", Role::RadioButton);
+    let text = |at: &Path| std::fs::read_to_string(at).unwrap();
+    assert_eq!(text(&there), "// another model\n", "nothing is written yet");
+    replay.click("Add file", Role::Button);
+    assert_eq!(text(&there), stage("first"));
+    assert_eq!(text(&header), "`define GAIN 2\n");
     assert_eq!(
-        std::fs::read_to_string(there).unwrap(),
-        "// another model\n",
-        "nothing is written over"
+        veriloga_files(&replay),
+        [("first".to_owned(), "first.va".into())]
     );
-    assert!(!project.join("common.vams").exists(), "nothing is copied");
     for folder in [vendor, project] {
         std::fs::remove_dir_all(folder).ok();
     }
