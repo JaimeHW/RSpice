@@ -6839,11 +6839,18 @@ endmodule"#
     }
 }
 
-/// The last activation and the horizon are less than one floor apart.
-/// A pulse can leave a separate copy of that activation in the breakpoint
-/// list. Fitting to that copy would leave an unsupported final interval.
+/// A pulse can leave a second copy of the last activation in the breakpoint
+/// list. The stepper must fit to the edge only if the remaining interval is
+/// resolvable under the active timestep policy.
 #[test]
 fn fitting_a_clock_next_to_a_source_preserves_its_horizon_landing() {
+    use rspice_core::config::{NumericalPolicy, TimestepPolicy};
+
+    let resolution = TimeResolution::new(-15).unwrap();
+    let coarse = SimulationConfig::default().with_numerical_policy(NumericalPolicy {
+        timestep: TimestepPolicy::Ngspice,
+        ..NumericalPolicy::NATIVE
+    });
     for (gap, stop) in [(8, 0.010000000000023), (19, 0.010000000000047)] {
         let model = ModelFile::new(
             "last_clock",
@@ -6865,17 +6872,38 @@ endmodule"#
              Vpulse m 0 PULSE(0 1 10m 1m 1m 2.5m 20m)\nX1 p u last_clock\n.end\n",
             model.deck_path()
         );
-        let result = run(&deck, stop, 0.001);
-        assert_eq!(result.time.last(), Some(&stop));
-        let u = result.node_index_named("u").unwrap();
-        let stamps = result.try_voltage_waveform(u).unwrap();
-        let tolerance = 2.0 * f64::EPSILON * stop;
-        for (&at, &stamp) in result.time.iter().zip(stamps) {
-            assert!((at - stamp).abs() <= tolerance, "{at:e} vs {stamp:e}");
+        let netlist = Netlist::parse(&deck).unwrap();
+        let due = resolution
+            .ticks_to_seconds(10_000_000_000_000 + 2 * gap)
+            .unwrap();
+        // A 1 ms maximum step gives a 10 fs floor with the ngspice policy.
+        // Native tightens that floor near the pulse, resolving the 7/9 fs
+        // tail. One ULP of tail must still fold into the horizon.
+        for (config, end, separate) in [
+            (coarse.clone(), stop, false),
+            (SimulationConfig::default(), stop, true),
+            (SimulationConfig::default(), due.next_up(), false),
+        ] {
+            let result = Engine::new(config).run_tran(&netlist, end, 0.001).unwrap();
+            digital_trace_invariants::assert_one_digital_value_per_instant(&result, &deck);
+            assert_eq!(result.time.last(), Some(&end));
+            let u = result.node_index_named("u").unwrap();
+            let stamps = result.try_voltage_waveform(u).unwrap();
+            let tolerance = 2.0 * f64::EPSILON * end;
+            for (&at, &stamp) in result.time.iter().zip(stamps) {
+                assert!((at - stamp).abs() <= tolerance, "{at:e} vs {stamp:e}");
+            }
+            // The edge's own point still carries the incoming analog drive.
+            let p = result.node_index_named("p").unwrap();
+            let drive = result.try_voltage_waveform(p).unwrap();
+            let edge = result.time.partition_point(|&t| t < due);
+            assert_eq!(result.time[edge], if separate { due } else { end });
+            assert_eq!(drive[edge], 2.0);
+            if separate {
+                assert!(edge + 1 < drive.len());
+                assert!(drive[edge + 1..].iter().all(|&v| v == 3.0));
+            }
         }
-        // The edge's own point still carries the incoming analog drive.
-        let p = result.node_index_named("p").unwrap();
-        assert_eq!(result.try_voltage_waveform(p).unwrap().last(), Some(&2.0));
     }
 }
 
