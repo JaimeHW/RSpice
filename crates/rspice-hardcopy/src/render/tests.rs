@@ -211,6 +211,7 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
             )
             .unwrap(),
         },
+        OutputFormat::BrowserPrintDocument => RenderTarget::BrowserPrintDialog,
         _ => RenderTarget::ExportArtifact,
     };
     let setup = HardcopySetup::try_new(
@@ -1044,6 +1045,38 @@ fn each_sheet_exported_is_a_file_named_after_the_sheet() {
     assert_eq!(safe_file_stem("top / schematic"), "top-schematic");
     assert_eq!(safe_file_stem("***"), "rspice-hardcopy");
     assert_eq!(safe_file_stem("afe--out"), "afe-out");
+}
+
+/// Every page of a print from the browser is one document's: each keeps its
+/// drawing inside its own printable area, not inside the first page's.
+#[test]
+fn each_page_of_a_browser_print_is_cut_to_its_own_printable_area() {
+    let (plan, scene) = aggregate_plan_and_scene(OutputFormat::BrowserPrintDocument);
+    let publication = HardcopyRenderer::render(&plan, &scene).unwrap();
+    let html = std::str::from_utf8(publication.single_part().unwrap().bytes()).unwrap();
+    let pages = plan.pagination().pages();
+    assert_eq!(pages.len(), 2);
+    for page in pages {
+        let area = page.geometry().content_rect();
+        let name = format!("content-clip-{}", page.number());
+        assert!(html.contains(&format!(
+            "<clipPath id=\"{name}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+            area.x.micrometres(),
+            area.y.micrometres(),
+            area.width.micrometres(),
+            area.height.micrometres()
+        )));
+        assert_eq!(html.matches(&format!("url(#{name})")).count(), 1);
+    }
+    let mut names = html
+        .split(" id=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect::<Vec<_>>();
+    let all = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), all, "a name stands for one thing: {names:?}");
 }
 
 #[test]

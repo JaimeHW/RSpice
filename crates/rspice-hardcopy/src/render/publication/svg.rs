@@ -71,14 +71,21 @@ pub(super) fn render_page_svg(
     };
     write!(
         output,
-        "<defs><clipPath id=\"content-clip\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath></defs>",
+        "<defs><clipPath id=\"content-clip-{}\"><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/></clipPath></defs>",
+        page.number(),
         clip.x.micrometres(),
         clip.y.micrometres(),
         clip.width.micrometres(),
         clip.height.micrometres()
     )
     .expect("write to string");
-    write_svg_hatch_defs(&mut output, plan, &primitives, page_legend(scene, page)?);
+    write_svg_hatch_defs(
+        &mut output,
+        page.number(),
+        plan,
+        &primitives,
+        page_legend(scene, page)?,
+    );
     if let Some(background) = background_color(plan) {
         write!(
             output,
@@ -87,7 +94,12 @@ pub(super) fn render_page_svg(
         )
         .expect("write to string");
     }
-    output.push_str("<g clip-path=\"url(#content-clip)\">");
+    write!(
+        output,
+        "<g clip-path=\"url(#content-clip-{})\">",
+        page.number()
+    )
+    .expect("write to string");
     let transform = page_transform(page);
     for primitive in primitives {
         write_svg_primitive(&mut output, &mut faces, plan, transform, primitive);
@@ -280,7 +292,7 @@ pub(super) fn write_svg_primitive(
             }
             output.push('"');
             write_svg_stroke(output, resolve_stroke(plan, transform, *stroke));
-            write_svg_fill(output, plan, *fill);
+            write_svg_fill(output, faces.page, plan, *fill);
             output.push_str("/>");
         }
         ScenePrimitive::Rect { rect, stroke, fill } => {
@@ -297,7 +309,7 @@ pub(super) fn write_svg_primitive(
             } else {
                 output.push_str(" stroke=\"none\"");
             }
-            write_svg_fill(output, plan, *fill);
+            write_svg_fill(output, faces.page, plan, *fill);
             output.push_str("/>");
         }
         ScenePrimitive::Circle {
@@ -318,7 +330,7 @@ pub(super) fn write_svg_primitive(
             } else {
                 output.push_str(" stroke=\"none\"");
             }
-            write_svg_fill(output, plan, *fill);
+            write_svg_fill(output, faces.page, plan, *fill);
             output.push_str("/>");
         }
         ScenePrimitive::Ellipse {
@@ -354,7 +366,7 @@ pub(super) fn write_svg_primitive(
                 .expect("write to string");
             }
             write_svg_stroke(output, resolve_stroke(plan, transform, *stroke));
-            write_svg_fill(output, plan, None);
+            write_svg_fill(output, faces.page, plan, None);
             output.push_str("/>");
         }
         ScenePrimitive::RasterImage {
@@ -467,6 +479,7 @@ pub(super) fn svg_dash_pattern(pattern: StrokePattern, width: f64) -> Option<Str
 
 pub(super) fn write_svg_hatch_defs(
     output: &mut String,
+    page: u32,
     plan: &HardcopyPlan,
     primitives: &[&ScenePrimitive],
     legend: &[LegendEntry],
@@ -486,7 +499,7 @@ pub(super) fn write_svg_hatch_defs(
         else {
             continue;
         };
-        let id = hatch_pattern_id(fill);
+        let id = hatch_pattern_id(page, fill);
         if seen.iter().any(|existing| existing == &id) {
             continue;
         }
@@ -526,7 +539,9 @@ pub(super) fn primitive_fill(primitive: &ScenePrimitive) -> Option<SceneFill> {
     }
 }
 
-pub(super) fn hatch_pattern_id(fill: SceneFill) -> String {
+/// The name of `fill`'s hatching on `page`. A document for the browser holds
+/// every page, and a name in it stands for the first thing that has it.
+pub(super) fn hatch_pattern_id(page: u32, fill: SceneFill) -> String {
     match fill {
         SceneFill::CrossHatch {
             color,
@@ -536,7 +551,7 @@ pub(super) fn hatch_pattern_id(fill: SceneFill) -> String {
             let encoded = serde_json::to_vec(&color).expect("semantic color serialization");
             let digest = Sha256::digest(encoded);
             format!(
-                "hatch-{:02x}{:02x}{:02x}{:02x}-{}-{}",
+                "hatch-{page}-{:02x}{:02x}{:02x}{:02x}-{}-{}",
                 digest[0],
                 digest[1],
                 digest[2],
@@ -551,7 +566,12 @@ pub(super) fn hatch_pattern_id(fill: SceneFill) -> String {
     }
 }
 
-pub(super) fn write_svg_fill(output: &mut String, plan: &HardcopyPlan, fill: Option<SceneFill>) {
+pub(super) fn write_svg_fill(
+    output: &mut String,
+    page: u32,
+    plan: &HardcopyPlan,
+    fill: Option<SceneFill>,
+) {
     match fill {
         Some(SceneFill::Solid { color }) => write!(
             output,
@@ -564,7 +584,8 @@ pub(super) fn write_svg_fill(output: &mut String, plan: &HardcopyPlan, fill: Opt
                 .expect("write to string")
         }
         Some(fill @ SceneFill::CrossHatch { .. }) => {
-            write!(output, " fill=\"url(#{})\"", hatch_pattern_id(fill)).expect("write to string")
+            write!(output, " fill=\"url(#{})\"", hatch_pattern_id(page, fill))
+                .expect("write to string")
         }
         Some(SceneFill::Paper) => match background_color(plan) {
             Some(paper) => {
@@ -886,7 +907,7 @@ pub(super) fn write_svg_decorations(
                 )
                 .expect("write to string");
                 write_svg_stroke(output, stroke);
-                write_svg_fill(output, plan, entry.fill);
+                write_svg_fill(output, page.number(), plan, entry.fill);
                 output.push_str("/>");
             } else {
                 write!(
