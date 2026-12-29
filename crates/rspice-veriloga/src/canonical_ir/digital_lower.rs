@@ -4252,6 +4252,8 @@ impl ProcessLowerer<'_> {
         names: &BTreeSet<String>,
     ) {
         let signed = declaration.signedness.is_signed();
+        let outer = (self.sv_visible_through.is_some() && declaration.inherited_bounds())
+            .then(|| std::mem::take(&mut self.scopes));
         let bounds = match &declaration.range {
             None => Some(VectorBounds::SCALAR),
             Some(range) => match (self.constant(&range.msb), self.constant(&range.lsb)) {
@@ -4265,6 +4267,9 @@ impl ProcessLowerer<'_> {
                 }
             },
         };
+        if let Some(scopes) = outer {
+            self.scopes = scopes;
+        }
         let Some(bounds) = bounds else { return };
         if bounds.width() > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
             self.error(

@@ -351,6 +351,33 @@ fn local_queries_can_size_declarations_and_fixed_or_indexed_selects() {
 }
 
 #[test]
+fn local_typedefs_keep_the_bounds_at_the_type_definition() {
+    let src = r#"module m;
+        parameter integer W=4, N=2;
+        typedef logic [W-1:0] word_t;
+        typedef logic [$bits(N)-1:0] bits_t;
+        function automatic integer f(input logic [2:0] N);
+            logic [5:3] W;
+            word_t word;
+            bits_t bits;
+            return $bits(word)*16+$bits(bits);
+        endfunction
+        task automatic size(output integer value);
+            logic [2:0] N;
+            bits_t bits[1:0];
+            value=$bits(bits);
+        endtask
+        localparam integer FOLDED=f(0);
+        logic [7:0] live, folded, task_size;
+        initial begin live=f(0); folded=FOLDED; size(task_size); end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["live", "folded", "task_size"]),
+        ["01100000", "01100000", "01000000"]
+    );
+}
+
+#[test]
 fn routine_arguments_query_earlier_formals_in_their_own_scope() {
     let src = r#"module m;
         parameter integer W=4;

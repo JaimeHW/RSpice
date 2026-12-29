@@ -1367,9 +1367,16 @@ fn collect_declarations(
 ) -> BTreeSet<String> {
     // Packed bounds and unpacked extents are resolved before the new
     // local names enter the scope used for declaration assignments.
-    for range in digital_variables.iter().filter_map(|d| d.range.as_ref()) {
-        collect_visible(&range.msb, &locals, reads);
-        collect_visible(&range.lsb, &locals, reads);
+    for declaration in digital_variables {
+        if let Some(range) = &declaration.range {
+            for bound in [&range.msb, &range.lsb] {
+                if sv && declaration.inherited_bounds() {
+                    collect_expression_reads(bound, reads);
+                } else {
+                    collect_visible(bound, &locals, reads);
+                }
+            }
+        }
     }
     let items = variables
         .iter()

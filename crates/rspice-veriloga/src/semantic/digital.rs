@@ -909,6 +909,18 @@ impl ProcessLocalKind {
     }
 }
 
+impl DigitalVariableDecl {
+    /// Binding a routine-local typedef copies its range from the type
+    /// definition. Only an inline range resolves in the routine's scope.
+    pub(crate) fn inherited_bounds(&self) -> bool {
+        self.range.as_ref().is_some_and(|range| {
+            range.span.source != self.span.source
+                || range.span.start < self.span.start
+                || range.span.end > self.span.end
+        })
+    }
+}
+
 pub(crate) enum BlockDeclaration<'a> {
     Numeric(&'a VariableDecl),
     Packed(&'a DigitalVariableDecl),
@@ -3351,7 +3363,13 @@ impl SemanticAnalyzer {
                     }
                 }
                 BlockDeclaration::Packed(declaration) => {
+                    let outer = (self.module_language == SourceLanguage::SystemVerilog
+                        && declaration.inherited_bounds())
+                    .then(|| std::mem::take(&mut self.digital_scopes));
                     let range = self.resolve_vector_range(declaration.range.as_ref(), "reg");
+                    if let Some(scopes) = outer {
+                        self.digital_scopes = scopes;
+                    }
                     let kind = if declaration.kind == DigitalVariableKind::Event {
                         ProcessLocalKind::Event
                     } else {
