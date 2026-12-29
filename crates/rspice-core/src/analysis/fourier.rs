@@ -759,9 +759,13 @@ impl FourierAnalysis {
             t_end - window_duration
         };
         if let Some(earliest) = self.config.earliest_start {
-            let tolerance =
-                64.0 * Value::EPSILON * t_start.abs().max(earliest.abs()).max(Value::MIN_POSITIVE);
-            if !earliest.is_finite() || t_start + tolerance < earliest {
+            // Subtracting a long period from TO can erase significant digits
+            // of a small FROM. Conversely a large absolute clock should
+            // never admit a shorter window. Compare durations on a miss.
+            let tolerance = 64.0 * Value::EPSILON * window_duration.max(Value::MIN_POSITIVE);
+            if !earliest.is_finite()
+                || (t_start < earliest && t_end - earliest + tolerance < window_duration)
+            {
                 return Err(FourierError::WindowStartsBeforeEarliestStart {
                     start: t_start,
                     earliest,

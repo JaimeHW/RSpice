@@ -931,6 +931,27 @@ fn a_window_that_starts_before_from_is_refused_by_name() {
         .expect("a window that starts exactly at FROM is admissible");
 }
 
+#[test]
+fn the_from_guard_is_measured_against_the_requested_duration() {
+    let mut config = windowed(1., 2, 1);
+    config.earliest_start = Some(0.005);
+    config.window_stop = Some(1.005);
+    FourierAnalysis::new(config)
+        .analyze(&[0., 0.25, 0.75, 1.25], &[0., 1., -1., 0.])
+        .expect("one full period, despite rounding in TO minus the period");
+
+    let base = 2_f64.powi(40);
+    let mut config = windowed(1., 2, 1);
+    config.earliest_start = Some(base + 1. / 128.);
+    assert!(matches!(
+        FourierAnalysis::new(config).analyze(
+            &[base, base + 0.25, base + 0.75, base + 1.],
+            &[0., 1., -1., 0.]
+        ),
+        Err(FourierError::WindowStartsBeforeEarliestStart { .. })
+    ));
+}
+
 /// Oracle 5b. A window end the run never reached is refused, naming the record
 /// it would have had to lie inside, rather than silently becoming the last
 /// accepted time and reporting a different spectrum.
