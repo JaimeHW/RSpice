@@ -1324,35 +1324,77 @@ pub fn shift(op: ShiftOp, value: &FourStateValue, count: &FourStateValue) -> Fou
     if count.has_unknown() {
         return FourStateValue::splat(width, FourStateBit::Unknown);
     }
-    // A known wide count is still known: saturate a value beyond u64 because
-    // every such count already shifts out the whole (u32-sized) vector.
-    let count = if count.width() <= 64 {
-        count.to_u64().expect("known narrow count")
-    } else if count.aval().iter().skip(2).any(|word| *word != 0) {
-        u64::MAX
-    } else {
-        count.resized(64).to_u64().expect("known low count bits")
+    // The width is a u32. A count with any higher word set shifts out
+    // every bit, even when the low word alone would be in range.
+    let count = match count.aval() {
+        [] => 0,
+        [low, high @ ..] if high.iter().all(|&word| word == 0) => *low,
+        _ => u32::MAX,
     };
-    let fill = match op {
-        ShiftOp::Left | ShiftOp::Right => FourStateBit::Zero,
-        ShiftOp::ArithmeticRight => value.sign_bit(),
-    };
-    let mut out = FourStateValue::splat(width, fill);
-    if count >= u64::from(width) {
-        return out;
+    if count == 0 {
+        return value.clone();
     }
-    let count = count as u32;
-    for index in 0..width {
-        let source = match op {
-            ShiftOp::Left => index.checked_sub(count),
-            ShiftOp::Right | ShiftOp::ArithmeticRight => {
-                index.checked_add(count).filter(|source| *source < width)
+    if count >= width {
+        let fill = if op == ShiftOp::ArithmeticRight {
+            value.sign_bit()
+        } else {
+            FourStateBit::Zero
+        };
+        return FourStateValue::splat(width, fill);
+    }
+    // Sign-extend each plane independently, including an X or Z sign bit.
+    if let Some((a, b)) = value.narrow_planes() {
+        let apply = |plane: u64| match op {
+            ShiftOp::Left => plane << count,
+            ShiftOp::Right => plane >> count,
+            ShiftOp::ArithmeticRight => {
+                let align = 64 - width;
+                (((plane << align) as i64) >> (align + count)) as u64
             }
         };
-        if let Some(source) = source {
-            out.set_bit(index, value.bit(source));
+        return FourStateValue::from_narrow_planes(width, apply(a), apply(b));
+    }
+
+    let mut out = value.clone();
+    let (skip, bits) = FourStateValue::position(count);
+    let (a, b) = out.plane_words_mut();
+    for plane in [a, b] {
+        let keep = plane.len() - skip;
+        if op == ShiftOp::Left {
+            plane.copy_within(..keep, skip);
+            plane[..skip].fill(0);
+            if bits != 0 {
+                let mut carry = 0;
+                for word in &mut plane[skip..] {
+                    let next = *word >> (PLANE_WORD_BITS - bits);
+                    *word = (*word << bits) | carry;
+                    carry = next;
+                }
+            }
+        } else {
+            // Fill the unused high bits of the top word before they can
+            // move into range, then shift from most to least significant.
+            let top = plane.last_mut().unwrap();
+            let sign = (width - 1) % PLANE_WORD_BITS;
+            let fill = if op == ShiftOp::ArithmeticRight && *top >> sign != 0 {
+                u32::MAX
+            } else {
+                0
+            };
+            *top |= fill << sign;
+            plane.copy_within(skip.., 0);
+            plane[keep..].fill(fill);
+            if bits != 0 {
+                let mut carry = fill << (PLANE_WORD_BITS - bits);
+                for word in plane[..keep].iter_mut().rev() {
+                    let next = *word << (PLANE_WORD_BITS - bits);
+                    *word = (*word >> bits) | carry;
+                    carry = next;
+                }
+            }
         }
     }
+    out.mask_top_word();
     out
 }
 
@@ -2157,6 +2199,40 @@ mod tests {
             arithmetic(ArithmeticOp::Sub, &parse("0101"), &parse("0011"), false).spelling(),
             "0010"
         );
+    }
+
+    #[test]
+    fn shifts_cross_plane_words_and_fill_partial_sign_words() {
+        let data = "z10xx01".repeat(19);
+        for width in [0, 1, 31, 32, 63, 64, 65, 96, 97, 129] {
+            let text = &data[..width];
+            let value = parse(text);
+            for amount in [0, 1, 31, 32, 33, 63, 64, width, width + 1] {
+                let count = FourStateValue::from_u64(129, amount as u64);
+                let n = width.min(amount);
+                let low = &text[..width - n];
+                let high = &text[n..];
+                let zeros = "0".repeat(n);
+                let signs = "z".repeat(n);
+                assert_eq!(
+                    shift(ShiftOp::Left, &value, &count),
+                    parse(&format!("{high}{zeros}"))
+                );
+                assert_eq!(
+                    shift(ShiftOp::Right, &value, &count),
+                    parse(&format!("{zeros}{low}"))
+                );
+                assert_eq!(
+                    shift(ShiftOp::ArithmeticRight, &value, &count),
+                    parse(&format!("{signs}{low}"))
+                );
+            }
+        }
+        let mut count = FourStateValue::from_u64(129, 1);
+        count.set_bit(96, FourStateBit::One);
+        assert_eq!(shift(ShiftOp::Left, &parse("101"), &count), parse("000"));
+        count.set_bit(64, FourStateBit::HighImpedance);
+        assert_eq!(shift(ShiftOp::Right, &parse("101"), &count), parse("xxx"));
     }
 
     /// IEEE 1364-2005 section 5.1.12: zero-fill, keep the left width, and an
