@@ -473,7 +473,6 @@ fn a_comparison_over_a_document_is_kept_with_it() {
     show_document(&mut app, document_id);
 
     let outcome = run_comparison(&mut app);
-    assert_eq!(outcome.rows_compared, 3);
     assert_eq!(verdict_of(&outcome, "V(out)"), Verdict::Fail);
     assert_eq!(verdict_of(&outcome, "V(in)"), Verdict::Pass);
 

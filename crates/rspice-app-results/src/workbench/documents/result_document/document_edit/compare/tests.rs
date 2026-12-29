@@ -182,7 +182,7 @@ fn a_comparison_of_three_chosen_signals_reads_only_those() {
     draft.signals = ["V(n3)", "V(n7)", "V(n12)"].map(str::to_owned).to_vec();
     draft.absolute_tolerance = "1".to_owned();
     let outcome = compare_draft(&mut host, draft);
-    assert_eq!(outcome.rows_compared, rows);
+    assert_eq!(rows_compared(&host), rows);
     assert_eq!(
         outcome
             .signals
@@ -220,6 +220,16 @@ fn a_comparison_of_three_chosen_signals_reads_only_those() {
         !running(host.results_reads()),
         "the answered comparison is held"
     );
+}
+
+/// How many X values the comparison that last answered read.
+fn rows_compared(host: &ResultsTestHost) -> usize {
+    let finished = host.results.results.last_comparison.as_ref();
+    finished
+        .expect("a comparison answered")
+        .outcome
+        .receipt
+        .rows_compared
 }
 
 /// Two runs of six samples whose V(out) parts by more than 100 mV from 1 ms
@@ -300,45 +310,168 @@ fn the_report_lists_every_place_the_runs_part() {
         ],
         "{text}"
     );
+    // What the window states stands at the head of the report.
+    let head = text.lines().take(3).collect::<Vec<_>>();
+    assert_eq!(
+        head,
+        [
+            "Run 1 compared with Run 2",
+            "The signal is outside the tolerance.",
+            "TRAN, 0 to 5 ms",
+        ]
+    );
     assert!(text.contains("Aligned by X value"), "{text}");
-    assert!(text.contains("V(out)  3 of 6"), "{text}");
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("V(out)"))
+        .expect("the table lists the signal");
+    assert_eq!(
+        row.split("  ")
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .collect::<Vec<_>>(),
+        ["V(out)", "2.000 V", "5 ms", "100 mV", "Fail"]
+    );
 }
 
-/// The form and the report say where the runs were compared and how much of
-/// each that is, and the form warns where it is not all of both.
+/// What the open form shows of the comparison that ran.
+fn shown(host: &mut ResultsTestHost) -> CompareOutcome {
+    match host.results_parts().result_document_dialog.clone() {
+        Some(ResultDocumentDialog::Compare(draft)) => draft.outcome.expect("it answered"),
+        _ => panic!("the form stays open on its outcome"),
+    }
+}
+
+/// The window and the report name the stretch compared and what one run has
+/// beyond it, and the report says how many samples of each run that is.
 #[test]
-fn a_comparison_states_how_much_of_each_run_it_read() {
+fn a_comparison_states_what_it_left_out_of_either_run() {
     let time = vec![0.0, 1.0e-3, 2.0e-3, 3.0e-3, 4.0e-3, 5.0e-3];
     let line = |time: &[f64], volts: f64| (time.to_vec(), vec![volts; time.len()]);
-    for (baseline, whole, sentence) in [
+    for (baseline, compared, left_out, sentence) in [
         (
             vec![0.0, 1.5e-3, 3.0e-3],
-            false,
+            "TRAN, 0 to 3 ms",
+            Some("Run 1 goes on to 5 ms. Only the part both runs have is compared."),
             "Compared at 5 X values from 0 s to 3 ms, where both runs have data. \
              That is 4 of 6 samples of Run 1 and all 3 samples of Run 2.",
         ),
         (
+            vec![1.0e-3, 4.0e-3, 9.0e-3],
+            "TRAN, 1 ms to 5 ms",
+            Some(
+                "Run 1 starts at 0 s. Run 2 goes on to 9 ms. \
+                 Only the part both runs have is compared.",
+            ),
+            "Compared at 5 X values from 1 ms to 5 ms, where both runs have data. \
+             That is 5 of 6 samples of Run 1 and 2 of 3 samples of Run 2.",
+        ),
+        (
             vec![0.0, 2.5e-3, 5.0e-3],
-            true,
+            "TRAN, 0 to 5 ms",
+            None,
             "Compared at 7 X values from 0 s to 5 ms: every sample of both runs.",
         ),
     ] {
         let mut host = compared_runs([line(&time, 1.0), line(&baseline, 0.0)]);
-        let shown = match host.results_parts().result_document_dialog.clone() {
-            Some(ResultDocumentDialog::Compare(draft)) => draft.outcome.expect("it answered"),
-            _ => panic!("the form stays open on its outcome"),
-        };
-        assert_eq!(shown.coverage, sentence);
-        assert_eq!(shown.covers_both_runs, whole);
+        let shown = shown(&mut host);
+        assert_eq!(shown.compared, compared);
+        assert_eq!(shown.not_compared.as_deref(), left_out);
         let io = crate::workbench::documents::result_document::test_fixtures::MockExportWorkflowIo::default();
         save_report_with_io(&mut host.results_parts(), &io);
         let files = io.text_files.borrow();
-        assert!(
-            files[0].1.lines().any(|line| line == sentence),
-            "{}",
-            files[0].1
-        );
+        let written = |said: &str| files[0].1.lines().any(|line| line == said);
+        assert!(written(sentence), "{}", files[0].1);
+        assert!(left_out.is_none_or(written), "{}", files[0].1);
     }
+}
+
+/// The signals outside the tolerance are listed first, each with the place it
+/// differs most at; the ones that agree keep no place.
+#[test]
+fn the_signals_outside_the_tolerance_are_listed_first() {
+    let time = vec![0.0, 1.0e-3, 2.0e-3];
+    let mut host = ResultsTestHost::default();
+    let runs = [(1, [0.0, 0.0, 0.0]), (2, [0.0, 0.3, 0.0])].map(|(id, late)| {
+        let mut run = SimulationRun::new(id);
+        let trace = |name: &str, values: Vec<f64>| {
+            crate::state::RetainedTrace::new(name, time.clone(), values, "#fff")
+        };
+        run.add_analysis(
+            crate::state::AnalysisResult::new(1, crate::state::AnalysisType::Transient, "TRAN")
+                .with_waveforms(vec![
+                    trace("V(a)", vec![1.0; 3]),
+                    trace("V(b)", late.to_vec()),
+                ]),
+        );
+        run
+    });
+    host.model.simulation.retained.runs = Vec::from(runs).into();
+    assert!(host.model.simulation.select_run(0));
+    assert!(host.model.simulation.select_analysis(0));
+    host.workbench.workspace = Workspace::Results;
+    let mut draft = open_draft(&mut host);
+    draft.absolute_tolerance = "10m".to_owned();
+    draft.relative_tolerance = "1m".to_owned();
+    let outcome = compare_draft(&mut host, draft);
+    let rows = outcome
+        .signals
+        .iter()
+        .map(|signal| {
+            (
+                signal.name.as_str(),
+                signal.at.as_ref().map(|at| at.text.as_str()),
+                signal.tolerance.as_str(),
+                signal.verdict,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("V(b)", Some("1 ms"), "10 mV + 0.1 %", Verdict::Fail),
+            ("V(a)", None, "10 mV + 0.1 %", Verdict::Pass),
+        ]
+    );
+    assert_eq!(
+        outcome.verdict().1,
+        "1 of 2 signals is outside the tolerance."
+    );
+}
+
+/// Two datasets can hold a run of one number, one brought in with another
+/// project's history: each then goes by its own name too.
+#[test]
+fn compared_runs_of_one_number_are_told_apart_by_name() {
+    let run = |id: u64, label: &str| {
+        let mut run = SimulationRun::new(id);
+        run.label = label.to_owned();
+        run
+    };
+    assert_eq!(
+        run_names(&run(2, "Run 2 \u{b7} after trim"), &run(1, "Run 1")),
+        ("Run 2".to_owned(), "Run 1".to_owned())
+    );
+    assert_eq!(
+        run_names(&run(2, "Run 2 \u{b7} after trim"), &run(2, "bench.raw")),
+        (
+            "Run 2 \u{b7} after trim".to_owned(),
+            "Run 2 \u{b7} bench.raw".to_owned()
+        )
+    );
+    let started = |timestamp: f64| {
+        let mut run = run(2, "");
+        run.timestamp = timestamp;
+        run.label = format!("Run 2 ({})", run.start_stamp().expect("it started"));
+        run
+    };
+    let (first, second) = (started(1.79e9), started(1.8e9));
+    let (named, baseline) = run_names(&first, &second);
+    assert_eq!(
+        (named, baseline),
+        (first.label.clone(), second.label.clone())
+    );
+    assert_ne!(first.label, second.label);
 }
 
 /// Next difference moves the stepping cursor to the first sample outside
@@ -435,8 +568,10 @@ fn a_comparison_runs_as_a_job_and_its_frames_read_no_sample() {
     settle_comparison(&mut parts);
     match parts.result_document_dialog.clone() {
         Some(ResultDocumentDialog::Compare(draft)) => {
-            assert_eq!(draft.outcome.expect("it answered").rows_compared, 20_000);
+            assert!(draft.outcome.is_some(), "it answered");
         }
         _ => panic!("the form stays open on its outcome"),
     }
+    drop(parts);
+    assert_eq!(rows_compared(&host), 20_000);
 }

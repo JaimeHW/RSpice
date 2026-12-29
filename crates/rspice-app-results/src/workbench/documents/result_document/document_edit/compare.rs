@@ -17,7 +17,7 @@ use rspice_results::waveform_comparison::{
     ComparisonAlignmentDraft, ComparisonOutcome, comparison_signal_names,
 };
 use rspice_results_ui::document_dialogs::compare::{
-    CompareChoices, CompareDraft, CompareOutcome, SignalOutcome, Verdict,
+    CompareChoices, CompareDraft, CompareOutcome, Figure, SignalOutcome, Verdict,
 };
 
 use super::super::{AnalysisPresentationKey, SourceWaveformPresentationKey};
@@ -387,10 +387,10 @@ pub(crate) struct Finished {
     bands: Mutex<HashMap<String, DrawnBand>>,
     /// The X span of each place, a list per compared signal.
     place_spans: Vec<Arc<[(f64, f64)]>>,
-    candidate: String,
-    baseline: String,
     alignment: String,
     tolerance: String,
+    /// How many X values were compared, and how much of each run they are.
+    coverage: String,
     /// The compared signals' units, as the outcome writes them.
     units: Vec<String>,
     x_unit: String,
@@ -579,7 +579,13 @@ fn finish(
         let gone = || "The compared runs are no longer available.".to_owned();
         let (run, analysis) = resolve(request.candidate).ok_or_else(gone)?;
         let (baseline, baseline_analysis) = resolve(request.baseline).ok_or_else(gone)?;
-        let finished = finished(reads, (run, analysis), baseline, request, found);
+        let finished = finished(
+            reads,
+            (run, analysis),
+            (baseline, baseline_analysis),
+            request,
+            found,
+        );
         let edits = match request.document {
             Some(document_id) => {
                 let document = project_document(reads, document_id)?;
@@ -627,7 +633,7 @@ fn finish(
 fn finished(
     state: ResultsReads<'_>,
     (run, analysis): (&SimulationRun, &AnalysisResult),
-    baseline: &SimulationRun,
+    (baseline, baseline_analysis): (&SimulationRun, &AnalysisResult),
     request: &Request,
     outcome: ComparisonOutcome,
 ) -> Finished {
@@ -646,31 +652,36 @@ fn finished(
             super::super::browser_signal_unit(name, unit.as_deref(), analysis_unit).to_owned()
         })
         .collect::<Vec<_>>();
-    let signals = outcome
+    let x_unit = outcome.coordinate_unit.clone().unwrap_or_default();
+    let x = |value: f64| fmt_si_significant(value, &x_unit, digits);
+    let mut signals = outcome
         .receipt
         .signals
         .iter()
         .zip(outcome.signals.iter().zip(&units))
         .map(|(signal, (name, unit))| SignalOutcome {
             name: name.clone(),
-            compared_rows: signal.compared_rows,
-            failed_rows: signal.failed_rows,
-            maximum_error: rspice_results::number_format::fmt_column_reading(
-                signal.maximum_absolute_error,
-                unit,
-                digits,
-            ),
-            verdict: Verdict::of(
-                signal.failed_rows,
-                signal.maximum_absolute_error,
-                signal.maximum_relative_error,
-                request.absolute_tolerance,
-                request.relative_tolerance,
-            ),
+            largest_difference: Figure {
+                text: rspice_results::number_format::fmt_column_reading(
+                    signal.maximum_absolute_error,
+                    unit,
+                    digits,
+                ),
+                value: signal.maximum_absolute_error,
+            },
+            at: signal.maximum_error_at.map(|at| Figure {
+                text: x(at),
+                value: at,
+            }),
+            tolerance: tolerance_words(request, unit, digits),
+            verdict: if signal.failed_rows > 0 {
+                Verdict::Fail
+            } else {
+                Verdict::Pass
+            },
         })
-        .collect();
-    let x_unit = outcome.coordinate_unit.clone().unwrap_or_default();
-    let x = |value: f64| fmt_si_significant(value, &x_unit, digits);
+        .collect::<Vec<_>>();
+    signals.sort_by_key(|signal| signal.verdict == Verdict::Pass);
     let alignment = match &outcome.receipt.policy.execution.alignment {
         ComparisonAlignmentMethod::AbsoluteXAxis => "Aligned by X value.".to_owned(),
         ComparisonAlignmentMethod::FirstThresholdCrossing {
@@ -702,6 +713,21 @@ fn finished(
         fmt_si_significant(request.relative_tolerance, "", digits),
     );
     let coverage = coverage_sentence(&outcome.receipt, (run.id, baseline.id), x);
+    let (name, baseline_name) = run_names(run, baseline);
+    let first = outcome.signals.first().map_or("", String::as_str);
+    let not_compared = not_compared(
+        &outcome.receipt,
+        (&name, analysis_ends(analysis, first)),
+        (&baseline_name, analysis_ends(baseline_analysis, first)),
+        &x_unit,
+        x,
+    );
+    let compared = &outcome.receipt.coverage;
+    let compared = if compared.first == compared.last {
+        format!("at {}", x(compared.first))
+    } else {
+        range_words((compared.first, compared.last), &x_unit)
+    };
     Finished {
         candidate_id: run.dataset_id,
         baseline_id: baseline.dataset_id,
@@ -719,22 +745,110 @@ fn finished(
                     .collect()
             })
             .collect(),
-        candidate: format!("{} · {}", run_label(run), analysis.label),
-        baseline: run_label(baseline),
         alignment,
         tolerance,
+        coverage,
         units,
         x_unit,
         digits,
         shown: CompareOutcome {
-            baseline: run_label(baseline),
-            coverage,
-            covers_both_runs: outcome.receipt.coverage.is_whole(),
-            rows_compared: outcome.receipt.rows_compared,
+            title: format!("{name} compared with {baseline_name}"),
+            compared: format!(
+                "{}, {compared}",
+                crate::workbench::docks::navigator::results::analysis_label(analysis)
+            ),
+            not_compared,
             signals,
         },
         outcome,
     }
+}
+
+/// The two compared runs by their numbers. Where one number names both, as
+/// it can in datasets of two projects, each goes by its own name after it,
+/// and by when it started where that is one name too.
+fn run_names(run: &SimulationRun, baseline: &SimulationRun) -> (String, String) {
+    if run.id != baseline.id {
+        return (format!("Run {}", run.id), format!("Run {}", baseline.id));
+    }
+    if run.own_name() == baseline.own_name() {
+        return (run_label(run), run_label(baseline));
+    }
+    let named = |run: &SimulationRun| match run.own_name() {
+        Some(name) => format!("Run {} \u{b7} {name}", run.id),
+        None => format!("Run {}", run.id),
+    };
+    (named(run), named(baseline))
+}
+
+/// What a signal in `unit` may differ by: the absolute tolerance, the
+/// relative one as a share of the baseline, or their sum where both are set.
+fn tolerance_words(request: &Request, unit: &str, digits: usize) -> String {
+    let absolute = fmt_si_significant(request.absolute_tolerance, unit, digits);
+    if request.relative_tolerance == 0.0 {
+        return absolute;
+    }
+    let relative = fmt_si_significant(request.relative_tolerance * 100.0, "%", digits);
+    if request.absolute_tolerance == 0.0 {
+        relative
+    } else {
+        format!("{absolute} + {relative}")
+    }
+}
+
+/// A stretch of X in a sentence: `0 to 50 µs`.
+fn range_words(range: (f64, f64), unit: &str) -> String {
+    super::super::axis_range::format_axis_range(range, unit).replacen(" \u{2026} ", " to ", 1)
+}
+
+/// The first and last X `signal` holds, which reads those two samples alone.
+fn analysis_ends(analysis: &AnalysisResult, signal: &str) -> Option<(f64, f64)> {
+    let waveform = analysis
+        .waveforms
+        .iter()
+        .find(|waveform| waveform.name == signal)?;
+    waveform.x.ends()
+}
+
+/// What either run holds outside the stretch compared, each on its own X
+/// axis: `Run 1 goes on to 100 µs. Only the part both runs have is compared.`
+/// `None` where both hold that stretch and no more.
+fn not_compared(
+    receipt: &ComparisonReceipt,
+    candidate: (&str, Option<(f64, f64)>),
+    baseline: (&str, Option<(f64, f64)>),
+    unit: &str,
+    x: impl Fn(f64) -> String,
+) -> Option<String> {
+    let shift = match &receipt.policy.execution.alignment {
+        ComparisonAlignmentMethod::AbsoluteXAxis => 0.0,
+        ComparisonAlignmentMethod::FirstThresholdCrossing {
+            baseline_crossing,
+            candidate_crossing,
+            ..
+        } => candidate_crossing - baseline_crossing,
+        ComparisonAlignmentMethod::CrossCorrelation { baseline_shift, .. } => *baseline_shift,
+    };
+    let coverage = &receipt.coverage;
+    let mut sentences = Vec::new();
+    for ((run, ends), shift) in [(candidate, 0.0), (baseline, shift)] {
+        let Some((first, last)) = ends else {
+            continue;
+        };
+        let earlier = first + shift < coverage.first;
+        let later = last + shift > coverage.last;
+        sentences.push(match (earlier, later) {
+            (false, false) => continue,
+            (true, false) => format!("{run} starts at {}.", x(first)),
+            (false, true) => format!("{run} goes on to {}.", x(last)),
+            (true, true) => format!("{run} runs from {}.", range_words((first, last), unit)),
+        });
+    }
+    if sentences.is_empty() {
+        return None;
+    }
+    sentences.push("Only the part both runs have is compared.".to_owned());
+    Some(sentences.join(" "))
 }
 
 /// Where on X two runs were compared and how much of each that is: `Compared
@@ -779,33 +893,41 @@ fn coverage_sentence(
     )
 }
 
-/// The comparison written out as text: what was compared and how, each
-/// signal's verdict, and every place the runs part by more than the
+/// The comparison written out as text: what its window states, how the runs
+/// were lined up and read, and every place they part by more than the
 /// tolerance.
 fn report(finished: &Finished) -> String {
     use std::fmt::Write as _;
 
     let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "Comparison of {} with {}",
-        finished.candidate, finished.baseline
-    );
+    let shown = &finished.shown;
+    let _ = writeln!(text, "{}", shown.title);
+    let _ = writeln!(text, "{}", shown.verdict().1);
+    let _ = writeln!(text, "{}", shown.compared);
+    if let Some(rest) = &shown.not_compared {
+        let _ = writeln!(text, "{rest}");
+    }
+    let _ = writeln!(text);
     let _ = writeln!(text, "{}", finished.alignment);
     let _ = writeln!(text, "{}", finished.tolerance);
-    let _ = writeln!(text, "{}", finished.shown.coverage);
+    let _ = writeln!(text, "{}", finished.coverage);
     let _ = writeln!(text);
     let mut table = vec![[
         "Signal".to_owned(),
-        "Rows outside".to_owned(),
-        "Max error".to_owned(),
-        "Verdict".to_owned(),
+        "Largest difference".to_owned(),
+        "At".to_owned(),
+        "Tolerance".to_owned(),
+        "Result".to_owned(),
     ]];
-    table.extend(finished.shown.signals.iter().map(|signal| {
+    table.extend(shown.signals.iter().map(|signal| {
         [
             signal.name.clone(),
-            format!("{} of {}", signal.failed_rows, signal.compared_rows),
-            signal.maximum_error.clone(),
+            signal.largest_difference.text.clone(),
+            signal
+                .at
+                .as_ref()
+                .map_or_else(|| "\u{2014}".to_owned(), |at| at.text.clone()),
+            signal.tolerance.clone(),
             signal.verdict.label().to_owned(),
         ]
     }));
