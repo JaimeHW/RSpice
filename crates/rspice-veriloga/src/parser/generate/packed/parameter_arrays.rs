@@ -265,6 +265,24 @@ impl Unroller<'_> {
         &self,
         function: &mut SystemFunction,
     ) -> bool {
+        // A whole array's packed storage already has the exact bit count.
+        // Keep the bound name for specialization and skip building axes.
+        if function.name == "$bits"
+            && self.constants.parameter_array_types.is_some()
+            && let [Expression::Identifier(id)] = function.args.as_mut_slice()
+        {
+            let bound = self.scoped_names.get(&id.name);
+            if bound != Some(&id.name)
+                && !self.bindings.contains_key(&id.name)
+                && self
+                    .packed
+                    .get(bound.unwrap_or(&id.name))
+                    .is_some_and(|shape| matches!(shape.usage, ShapeUse::ArrayParameter(_)))
+            {
+                self.rename(&mut id.name);
+                return true;
+            }
+        }
         if function.name != PARAMETER_SUBARRAY {
             return false;
         }

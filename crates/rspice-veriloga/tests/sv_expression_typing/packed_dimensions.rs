@@ -1083,6 +1083,30 @@ fn signed_parameter_elements_keep_their_two_state_type_in_choices() {
 }
 
 #[test]
+fn whole_parameter_array_bit_counts_follow_the_bound_name() {
+    let source = r#"module leaf #(parameter int W=3, D=1,
+        parameter logic [W:1] A[D]='{default:'0}, parameter int N=$bits(A))();
+        if (1) begin : lane
+            localparam bit [2:0] A[2]='{1,2};
+        end
+        logic [4:0] checks;
+        initial begin
+            checks='0;
+            checks[0]=N==W*D;
+            checks[1]=$bits(lane.A)==6;
+            begin : inner
+                logic [6:0] A;
+                checks[2]=$bits(A)==7;
+            end
+            for (int A=0; A<1; A++) checks[3]=$bits(A)==32;
+            checks[4]=$bits(A)==W*D;
+        end
+    endmodule
+    module m; leaf #(.W(4),.D(3)) u(); endmodule"#;
+    assert_eq!(execute(source, ["u.checks"]), ["11111"]);
+}
+
+#[test]
 fn conditional_queries_use_the_specialized_parameter_array_type() {
     let source = r#"module leaf #(parameter int W=4, parameter int LAST=5)();
         localparam logic [W:1] A[1:0][-2:0]='{default:'{default:0}};
