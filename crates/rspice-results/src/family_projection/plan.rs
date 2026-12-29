@@ -450,8 +450,22 @@ pub struct FamilyRenderGroup {
     identity_values: Vec<CanonicalFamilyValue>,
 }
 
+/// What a member is among its family's curves of one signal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FamilyPart {
+    /// One of the values, points or corners the family steps through.
+    #[default]
+    Member,
+    /// The nominal a Monte Carlo study's trials spread around.
+    Nominal,
+    /// One of those trials, `beside_nominal` where the study solved the
+    /// nominal as well.
+    Trial { beside_nominal: bool },
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FamilyTraceStyle {
+    pub part: FamilyPart,
     pub color: Option<FamilyColorStyle>,
     pub dash_ordinal: Option<usize>,
     pub marker_ordinal: Option<usize>,

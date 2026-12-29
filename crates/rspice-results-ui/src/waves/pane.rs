@@ -7,7 +7,7 @@ use super::{
     trace_key,
 };
 use egui::Ui;
-use rspice_results::family_projection::FamilyTraceStyle;
+use rspice_results::family_projection::{FamilyPart, FamilyTraceStyle};
 use rspice_results::result_presentation::{MarkerKind, ResultPart, WaveformPresentationKey};
 use rspice_results::visualization_document::TraceStyle;
 use rspice_results::waveform::SharedWaveformValues;
@@ -194,11 +194,52 @@ fn curve_samples<'t>(
     )
 }
 
+/// What `trace` is among its family's curves; a plain member outside one.
+pub(crate) fn family_part(trace: &StripTrace) -> FamilyPart {
+    trace.family_style.unwrap_or_default().part
+}
+
+/// `traces`, by their places among `model`'s, in the order they are stroked
+/// over one another: a Monte Carlo study's nominals over its trials.
+pub(crate) fn nominals_last(model: &StripModel, traces: &[usize]) -> Vec<usize> {
+    let (nominals, mut others): (Vec<usize>, Vec<usize>) = traces.iter().partition(|index| {
+        model
+            .traces
+            .get(**index)
+            .is_some_and(|trace| family_part(trace) == FamilyPart::Nominal)
+    });
+    others.extend(nominals);
+    others
+}
+
+/// The ink of `trace` before its place among others steps it back: a trial
+/// beside its nominal is drawn fainter than its signal.
+pub(crate) fn full_ink(trace: &StripTrace) -> egui::Color32 {
+    match family_part(trace) {
+        FamilyPart::Trial { .. } => trace.signal_color,
+        FamilyPart::Member | FamilyPart::Nominal => trace.color,
+    }
+}
+
+/// The ink of the band that stands for `members`: their quantity's own hue,
+/// not the one a family encoding happened to colour the first; stepped back
+/// as the trials are where a nominal is drawn over them.
+fn band_ink(members: &[(usize, &StripTrace)]) -> egui::Color32 {
+    let trial = members
+        .iter()
+        .find(|(_, trace)| matches!(family_part(trace), FamilyPart::Trial { .. }));
+    match trial {
+        Some((_, trial)) => trial.color,
+        None => members[0].1.signal_color,
+    }
+}
+
 /// The curves of `traces`, `model`'s, as a pane strokes them. Run owns
 /// weight: overlay traces keep the signal hue at reduced alpha and stroke,
-/// painted first so the active run draws at full strength on top. A member
-/// `highlighted` is stroked last, over everything it was among; one of a
-/// family `banded` is left to its band unless it is highlighted.
+/// painted first so the active run draws at full strength on top. A nominal
+/// is stroked over its trials, and a member `highlighted` last, over
+/// everything it was among; one of a family `banded` is left to its band
+/// unless it is highlighted.
 fn pane_curves<'m>(
     model: &'m StripModel,
     traces: &[(usize, &'m StripTrace)],
@@ -227,15 +268,18 @@ fn pane_curves<'m>(
     let mut curves = Vec::new();
     // Where curves overlap, the one the legend names first is the one seen:
     // the plain curves are stroked last-named first.
+    let plain = |nominal: bool| {
+        traces.iter().rev().filter(move |(index, trace)| {
+            !trace.overlay
+                && !highlighted.contains(index)
+                && (family_part(trace) == FamilyPart::Nominal) == nominal
+        })
+    };
     let draw_order = traces
         .iter()
         .filter(|(_, trace)| trace.overlay)
-        .chain(
-            traces
-                .iter()
-                .rev()
-                .filter(|(index, trace)| !trace.overlay && !highlighted.contains(index)),
-        )
+        .chain(plain(false))
+        .chain(plain(true))
         .chain(
             traces
                 .iter()
@@ -246,11 +290,22 @@ fn pane_curves<'m>(
         // While one member of a family that is stroked member by member is
         // highlighted, its siblings step back to an overlay's weight: members
         // of one quantity share its hue, and a wider stroke alone is lost
-        // among them.
+        // among them. A nominal stays as it is, for a trial to be read
+        // against, and its trials have stepped back already.
         let lifted = highlighted.contains(index) && !banded.contains(index);
-        let sibling = !lifted && sibling_of_highlight(trace);
+        let sibling = !lifted
+            && matches!(
+                family_part(trace),
+                FamilyPart::Member
+                    | FamilyPart::Trial {
+                        beside_nominal: false
+                    }
+            )
+            && sibling_of_highlight(trace);
         let color = if trace.overlay || sibling {
-            trace.color.gamma_multiply(OVERLAY_ALPHA)
+            full_ink(trace).gamma_multiply(OVERLAY_ALPHA)
+        } else if highlighted.contains(index) {
+            full_ink(trace)
         } else {
             trace.color
         };
@@ -593,11 +648,12 @@ pub(crate) fn same_family(member: &StripTrace, trace: &StripTrace) -> bool {
 /// Only a family folds into a band. Curves of different quantities are never
 /// one band however many share a pane: a band says its members are one
 /// quantity spread by what varied between them, which is false of unrelated
-/// node voltages, so they are always stroked one by one.
+/// node voltages, so they are always stroked one by one. The nominal of a
+/// band of trials is stroked over it, and is no part of it.
 pub(crate) fn family_bands<'a>(pane_traces: &[(usize, &'a StripTrace)]) -> Vec<FamilyBand<'a>> {
     let mut families: Vec<FamilyBand<'a>> = Vec::new();
     for &(index, trace) in pane_traces {
-        if trace.family_group_ordinal.is_none() {
+        if trace.family_group_ordinal.is_none() || family_part(trace) == FamilyPart::Nominal {
             continue;
         }
         match families
@@ -1317,17 +1373,15 @@ pub fn show_plot<'a>(
         };
         let mut bands = Vec::with_capacity(families.len() + enveloped.len());
         for family in &families {
-            // The quantity's own hue: a band stands for every member, not for
-            // the one a family encoding happened to colour first.
-            let color = family.members[0].1.signal_color;
-            bands.push((
-                band(&family.members),
-                if family.overlay {
-                    color.gamma_multiply(OVERLAY_ALPHA)
-                } else {
-                    color
-                },
-            ));
+            let color = if family.overlay {
+                family.members[0]
+                    .1
+                    .signal_color
+                    .gamma_multiply(OVERLAY_ALPHA)
+            } else {
+                band_ink(&family.members)
+            };
+            bands.push((band(&family.members), color));
             banded.extend(family.members.iter().map(|(index, _)| *index));
             if let Some(position) = pointer.filter(|_| !family.overlay) {
                 let x = spec.x_scale.denormalize(
@@ -1380,7 +1434,7 @@ pub fn show_plot<'a>(
             if members.iter().all(|(index, _)| banded.contains(index)) {
                 continue;
             }
-            bands.push((band(members), members[0].1.signal_color));
+            bands.push((band(members), band_ink(members)));
         }
         // The member of a family the pointer is on is the one the reader is
         // reading: it strokes over its siblings at the active run's width and
@@ -1497,16 +1551,16 @@ pub fn show_plot<'a>(
                 max: axis.range.1,
                 scale: XScale::Linear,
             };
-            for index in axis.traces {
-                let Some(trace) = model.traces.get(*index) else {
+            for index in nominals_last(model, axis.traces) {
+                let Some(trace) = model.traces.get(index) else {
                     continue;
                 };
                 let color = if trace.overlay {
-                    trace.color.gamma_multiply(OVERLAY_ALPHA)
+                    full_ink(trace).gamma_multiply(OVERLAY_ALPHA)
                 } else {
                     trace.color
                 };
-                let Some(samples) = curve_samples(trace, *index, &held_traces, color) else {
+                let Some(samples) = curve_samples(trace, index, &held_traces, color) else {
                     continue;
                 };
                 let width = trace
@@ -1868,10 +1922,8 @@ mod tests {
     #[test]
     fn a_curve_without_a_palette_slot_draws_the_symbol_its_chip_shows() {
         let style = FamilyTraceStyle {
-            color: None,
-            dash_ordinal: None,
-            marker_ordinal: None,
             width_points: Some(1.2),
+            ..FamilyTraceStyle::default()
         };
         for waveform_index in 0..12 {
             let chip = SwatchStyle {

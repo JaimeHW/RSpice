@@ -8,6 +8,7 @@ use super::{
 };
 use crate::derived::DerivedSeries;
 use crate::waveform::waveform_color;
+use rspice_results::family_projection::FamilyPart;
 
 mod strip_projection;
 use rspice_results::analysis_payload::AnalysisResultPayload;
@@ -117,7 +118,8 @@ fn projected_family_series<'a>(
 /// hue in its category's place, in order, so the one palette that colours
 /// every other curve colours a family's members too, colour-safe and light
 /// themes included. `fallback`, the signal's own colour, when the policy
-/// colours by no dimension.
+/// colours by no dimension; a trial beside its nominal takes that colour
+/// stepped back, so the nominal is the curve seen among them.
 pub fn family_color(
     style: FamilyTraceStyle,
     fallback: egui::Color32,
@@ -125,6 +127,13 @@ pub fn family_color(
 ) -> egui::Color32 {
     match style.color {
         Some(color) if !traces.is_empty() => traces[color.ordinal % traces.len()],
+        _ if style.part
+            == (FamilyPart::Trial {
+                beside_nominal: true,
+            }) =>
+        {
+            fallback.gamma_multiply(super::pane::OVERLAY_ALPHA)
+        }
         _ => fallback,
     }
 }

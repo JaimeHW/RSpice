@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashSet};
 
 mod plan;
 pub use plan::{
-    FamilyColorStyle, FamilyRenderGroup, FamilyRenderPlan, FamilyTraceStyle, FamilyXAxis,
-    SourceSampleSelection,
+    FamilyColorStyle, FamilyPart, FamilyRenderGroup, FamilyRenderPlan, FamilyTraceStyle,
+    FamilyXAxis, SourceSampleSelection,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

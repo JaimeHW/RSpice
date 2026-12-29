@@ -29,7 +29,7 @@ use std::collections::HashMap;
 
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
-use rspice_results::family_projection::FamilyColorStyle;
+use rspice_results::family_projection::{FamilyColorStyle, FamilyPart};
 use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
 use rspice_results::sweep_table::{NOMINAL_POINT, SweptAxis, point_axes, point_names};
 use rspice_results::waveform::RetainedTrace;
@@ -121,9 +121,11 @@ impl Family {
 }
 
 /// A trial is one draw of a population: every trial of a signal takes the
-/// signal's hue, thinner, so the population reads as a band.
-const fn trial_style() -> FamilyTraceStyle {
+/// signal's hue, thinner, so the population reads as a band, and fainter
+/// where its nominal is among them.
+const fn trial_style(beside_nominal: bool) -> FamilyTraceStyle {
     FamilyTraceStyle {
+        part: FamilyPart::Trial { beside_nominal },
         color: None,
         dash_ordinal: None,
         marker_ordinal: None,
@@ -211,7 +213,7 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
                         analysis,
                         label: member.label(),
                         key: member_key(member),
-                        style: trial_style(),
+                        style: trial_style(false),
                     })
                     .collect(),
             });
@@ -254,9 +256,11 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             .map(|row| points[row])
             .collect();
         let mut styles = swept_styles(&swept).into_iter();
+        let nominal =
+            kind == MemberKind::Trial && (0..points.len()).any(|row| trial(row).is_none());
         host(Family {
             kind,
-            nominal: kind == MemberKind::Trial && (0..points.len()).any(|row| trial(row).is_none()),
+            nominal,
             members: family
                 .iter()
                 .enumerate()
@@ -265,9 +269,12 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
                     // quantity names is the nominal, or is numbered as what
                     // the family's points are.
                     let (style, label) = if let Some(trial) = trial(row) {
-                        (trial_style(), format!("trial {}", trial.number))
+                        (trial_style(nominal), format!("trial {}", trial.number))
                     } else {
-                        let (style, label) = styles.next().unwrap_or_default();
+                        let (mut style, label) = styles.next().unwrap_or_default();
+                        if nominal {
+                            style.part = FamilyPart::Nominal;
+                        }
                         let label = if !label.is_empty() {
                             label
                         } else if pvt_point(points[row])
@@ -348,6 +355,7 @@ fn swept_styles(points: &[&AnalysisResult<RetainedTrace>]) -> Vec<(FamilyTraceSt
         .map(|(row, name)| {
             let level = |axis: usize| levels.get(axis)?.get(row).copied();
             let style = FamilyTraceStyle {
+                part: FamilyPart::Member,
                 color: level(0).map(|ordinal| FamilyColorStyle { ordinal }),
                 dash_ordinal: level(1),
                 marker_ordinal: level(2),

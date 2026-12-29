@@ -7,7 +7,7 @@ use super::dock::marker_label;
 use super::header::curve_words;
 use super::lanes::{self, BusReader};
 use super::logic::{BusLane, LaneRow, LogicLane, LogicLevel};
-use super::pane::{ResolvedExpr, SwatchStyle, same_family};
+use super::pane::{ResolvedExpr, SwatchStyle, nominals_last, same_family};
 use super::stack::{
     by_pane, expression_extremes, expression_hue_slot, log_y_drawn, maximized_or_all,
     model_is_visible, pane_trace_extremes, reads_on_another_axis, shared_x_view, strips_of,
@@ -228,7 +228,12 @@ fn drawn_axes(
             unit: plain_unit(axis.unit),
             logarithmic: false,
             range: pinned(axis.slot),
-            curves: drawn_curves(model, &axis.traces, &expressions, with),
+            curves: drawn_curves(
+                model,
+                &nominals_last(model, &axis.traces),
+                &expressions,
+                with,
+            ),
         }
     });
     std::iter::once(DrawnAxis {
@@ -236,7 +241,7 @@ fn drawn_axes(
         unit: plain_unit(pane.axis_unit()),
         logarithmic,
         range: pinned(pane.slot),
-        curves: drawn_curves(model, &pane.traces, &first, with),
+        curves: drawn_curves(model, &nominals_last(model, &pane.traces), &first, with),
     })
     .chain(further)
     .filter(|axis| !axis.curves.is_empty())
@@ -316,7 +321,7 @@ fn drawn_curves(
             let (of_run, ink) = if trace.overlay {
                 (
                     format!(" \u{b7} {}", (with.run_name)(trace.run_id)),
-                    trace.color.gamma_multiply(super::pane::OVERLAY_ALPHA),
+                    super::pane::full_ink(trace).gamma_multiply(super::pane::OVERLAY_ALPHA),
                 )
             } else {
                 (String::new(), trace.color)

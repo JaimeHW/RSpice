@@ -930,13 +930,23 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             .map(|trace| &trace.name)
             .collect::<Vec<_>>()
     );
-    // The trials are one population in their signal's own hue, thinner than
-    // the nominal's curve beside them.
+    // The trials are one population in their signal's own hue, thinner and
+    // fainter than the nominal's curve, which is stroked over them.
     for (place, &trace) in curve.iter().enumerate() {
-        let style = strip.traces[trace].family_style.expect("a member's style");
+        let trace = &strip.traces[trace];
+        let style = trace.family_style.expect("a member's style");
         assert_eq!(style.color, None, "member {place}");
         assert_eq!(style.width_points, (place > 0).then_some(1.0));
+        assert_eq!(trace.color == trace.signal_color, place == 0);
     }
+    let stroked = crate::waves::pane::nominals_last(strip, &curve);
+    assert_eq!(stroked.last(), curve.first());
+    assert_eq!(stroked.len(), 13);
+    // The legend row names the nominal, and the twelve trials once.
+    let (named, trials) = crate::waves::header::trials_as_one(strip, &curve);
+    assert_eq!(named, curve[..2]);
+    assert_eq!(trials.len(), 1);
+    assert_eq!(trials[&curve[1]], curve[1..]);
     assert_eq!(
         strip.family.as_ref().map(|family| family.count()),
         Some("nominal and 12 trials".to_owned())
@@ -959,4 +969,12 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
     let trials_alone = family_of(&run.analyses, 0).expect("the trials draw as one family");
     assert_eq!(trials_alone.pane_name("AC"), "AC (3\u{a0}trials)");
     assert_eq!(labels(&trials_alone), ["trial 1", "trial 2", "trial 3"]);
+    // With no nominal to read them against, the trials keep their full ink.
+    let built = models(&run, &HashSet::new());
+    assert!(
+        built[0]
+            .traces
+            .iter()
+            .all(|trace| trace.color == trace.signal_color)
+    );
 }

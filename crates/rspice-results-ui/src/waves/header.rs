@@ -5,6 +5,7 @@ use super::{ReadoutPolicy, StripModel, StripTrace, TraceKind, UnitPane, cursor_i
 use crate::strip::{self, HEADER_PADDING_X};
 use egui::Ui;
 use rspice_results::calculator::signal_name::signal_formula;
+use rspice_results::family_projection::FamilyPart;
 use rspice_results::visualization_document::{Abscissa, Strip};
 use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
@@ -497,6 +498,21 @@ pub fn show_header(
         .copied()
         .filter(|index| !coincidence.folded.contains(index))
         .collect();
+    // The row names a signal's trials once, by how many they are, beside
+    // its nominal; the trace list names each.
+    let row_names: Vec<usize> = order
+        .named
+        .iter()
+        .copied()
+        .filter(|index| !coincidence.folded.contains(index))
+        .collect();
+    let trials_at = |at: usize| -> Option<&[usize]> {
+        let lead = row_names.get(at)?;
+        if coincidence.leads.contains_key(lead) {
+            return None;
+        }
+        order.trials.get(lead).map(Vec::as_slice)
+    };
     // A pane whose row cannot show every curve it has ends the row with its
     // trace list's control, in one place, so the row's entries run up to it
     // and stop there.
@@ -538,17 +554,26 @@ pub fn show_header(
     // The pane names every curve it draws: its signals, then the strip's
     // expressions routed to it. Only the entries the row has room for are
     // looked at on a frame; the whole list only when the reader opens it.
-    let entry_count = plotted.len() + drawn_expressions.len();
-    let entry = |at: usize| match plotted.get(at) {
+    let entry_count = row_names.len() + drawn_expressions.len();
+    let entry = |at: usize| match row_names.get(at) {
         Some(index) => Entry::Signal(&model.traces[*index]),
-        None => Entry::Expression(drawn_expressions[at - plotted.len()]),
+        None => Entry::Expression(drawn_expressions[at - row_names.len()]),
     };
-    // The members a coincident family's entry stands for besides its own.
-    let also = |at: usize| -> &[&StripTrace] {
-        plotted
+    // The curves an entry stands for besides its own: a coincident family's
+    // members, or a signal's trials.
+    let also = |at: usize| -> Cow<'_, [&StripTrace]> {
+        if let Some(trials) = trials_at(at) {
+            return trials[1..]
+                .iter()
+                .map(|index| &model.traces[*index])
+                .collect();
+        }
+        row_names
             .get(at)
             .and_then(|index| coincidence.leads.get(index))
-            .map_or(&[], |merged| merged.also.as_slice())
+            .map_or(Cow::Borrowed(&[]), |merged| {
+                Cow::Borrowed(merged.also.as_slice())
+            })
     };
     // A name gives way only past a share of the row: hierarchical names keep
     // their leaf, cut from the middle as ViVA cuts them. The share is of
@@ -573,9 +598,10 @@ pub fn show_header(
         let mut chip = match entry(at) {
             Entry::Signal(trace) => {
                 let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
-                let merged = plotted
+                let merged = row_names
                     .get(at)
                     .and_then(|index| coincidence.leads.get(index));
+                let trials = trials_at(at);
                 let name = match merged {
                     Some(merged) => {
                         family = None;
@@ -585,11 +611,22 @@ pub fn show_header(
                         let group = family_member(trace, &shown)
                             .map(|(title, quantity, _)| (title, quantity));
                         member = group.is_some() && group == family;
+                        let words = match (trials, &group) {
+                            (Some(trials), Some((title, _))) => {
+                                format!("{title} \u{b7} {} trials", trials.len())
+                            }
+                            _ => shown,
+                        };
                         family = group;
-                        shown
+                        words
                     }
                 };
-                legend_entry(ui, model, trace, &cursor_a_value, name_budget, &name)
+                // Trials have as many values at the cursor as they are.
+                let cursor = match trials {
+                    Some(_) => &None,
+                    None => &cursor_a_value,
+                };
+                legend_entry(ui, model, trace, cursor, name_budget, &name)
             }
             Entry::Expression(expression) => {
                 family = None;
@@ -608,7 +645,8 @@ pub fn show_header(
     // A row that names every curve of the pane, with none hidden and every
     // axis drawn, has nothing behind a control: it runs to the row's end.
     // An open list keeps its control until it closes, so a toggle in it
-    // that brings the last curve back onto the row does not shut it.
+    // that brings the last curve back onto the row does not shut it. One
+    // whose row names trials by their number keeps the list that names each.
     let list_open_id = ui
         .id()
         .with(("pane-trace-list-open", model.analysis_key, pane.unit));
@@ -619,6 +657,7 @@ pub fn show_header(
     let names_all = !list_open
         && counts.hidden == 0
         && counts.folded == 0
+        && !(0..row_names.len().min(chips.len())).any(|at| trials_at(at).is_some())
         && fitted_chips(&chips, whole_row.width()) == entry_count;
     let section = section.filter(|_| !names_all);
     let legend_rect = if section.is_some() {
@@ -637,12 +676,18 @@ pub fn show_header(
             ui.set_clip_rect(legend_rect);
             entry_spacing(ui);
             let fitted = fitted_chips(&chips, legend_rect.width());
-            counts.unnamed = entry_count - fitted;
+            counts.unnamed = if order.trials.is_empty() {
+                entry_count - fitted
+            } else {
+                (fitted..entry_count)
+                    .map(|at| trials_at(at).map_or(1, <[usize]>::len))
+                    .sum()
+            };
             for (at, chip) in chips.iter().enumerate().take(fitted) {
                 ui.add_space(chip.gap);
                 entry(at).show(
                     ui,
-                    (chip, also(at)),
+                    (chip, &also(at)),
                     (model, arrange, dimmed),
                     &display_name,
                     host,
@@ -1095,6 +1140,43 @@ fn sweep_member(name: &str) -> Option<(&str, &str, f64)> {
 struct LegendOrder {
     plotted: Vec<usize>,
     hidden: Vec<usize>,
+    /// The plotted curves the row names one by one: each signal's trials by
+    /// the first of them.
+    named: Vec<usize>,
+    /// The plotted trials of each signal that has several, the first of
+    /// them, which is their place in `named`, leading.
+    trials: std::collections::HashMap<usize, Vec<usize>>,
+}
+
+/// The curves of `plotted` a legend row names, and the trials it names by
+/// the first of them, by that one.
+pub(crate) fn trials_as_one(
+    model: &StripModel,
+    plotted: &[usize],
+) -> (Vec<usize>, std::collections::HashMap<usize, Vec<usize>>) {
+    let mut named = Vec::with_capacity(plotted.len());
+    let mut lead_of = std::collections::HashMap::new();
+    let mut trials: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for &index in plotted {
+        let trace = &model.traces[index];
+        if !matches!(super::pane::family_part(trace), FamilyPart::Trial { .. }) {
+            named.push(index);
+            continue;
+        }
+        let signal = (
+            trace.run_id,
+            trace.overlay,
+            trace.kind,
+            trace.source_waveform_name.as_str(),
+        );
+        let lead = *lead_of.entry(signal).or_insert_with(|| {
+            named.push(index);
+            index
+        });
+        trials.entry(lead).or_default().push(index);
+    }
+    trials.retain(|_, trials| trials.len() > 1);
+    (named, trials)
 }
 
 /// The legend order of `pane`, kept while its strip, its curves and the
@@ -1152,7 +1234,13 @@ fn legend_order(
     let name = |index: &usize| model.traces[*index].source_waveform_name.as_str();
     sweep_members_in_value_order(&mut plotted, name);
     sweep_members_in_value_order(&mut hidden, name);
-    let order = std::sync::Arc::new(LegendOrder { plotted, hidden });
+    let (named, trials) = trials_as_one(model, &plotted);
+    let order = std::sync::Arc::new(LegendOrder {
+        plotted,
+        hidden,
+        named,
+        trials,
+    });
     ui.data_mut(|data| data.insert_temp(id, (key, std::sync::Arc::clone(&order))));
     order
 }
@@ -1614,7 +1702,13 @@ fn legend_chip(
     output: &mut UnitPaneHeaderResponse,
 ) {
     let t = Tokens::get(ui.ctx());
-    let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
+    let trials =
+        !also.is_empty() && matches!(super::pane::family_part(trace), FamilyPart::Trial { .. });
+    let shown = if trials {
+        entry.label.clone()
+    } else {
+        curve_words(&display_name(&trace.name), trace.kind).into_owned()
+    };
     let (swatch, swatch_response) = curve_swatch(
         ui,
         trace.color,
@@ -1742,6 +1836,9 @@ fn trace_menu(
                 output.arrange = Some(strips);
             }
             host.toggle_trace_visibility(trace);
+            for member in also {
+                host.toggle_trace_visibility(member);
+            }
             ui.close();
         }
     }
