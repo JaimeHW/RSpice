@@ -245,6 +245,34 @@ fn physical_source_sides_preserve_pwl_duplicate_knots_and_repeat_seams() {
 }
 
 #[test]
+fn fractional_pwl_repeat_keeps_the_authored_slope_through_duplicate_knots() {
+    use SourceTimeSide::{LeftLimit, RightLimit};
+
+    let high = 1.0 + Value::EPSILON;
+    let points = [(0.0, 1.0), (1.0, high), (1.0, 1.5), (2.0, 1.0), (2.0, 5.0)];
+    let delay = 0.125;
+    let value =
+        |t, side| VoltageSources::pwl_limit::<false>(&points, t, delay, Some(0.75), side, false);
+    let slope =
+        |t, side| VoltageSources::pwl_limit::<true>(&points, t, delay, Some(0.75), side, false);
+    assert_eq!(slope(delay + 0.75, RightLimit), Value::EPSILON);
+    for cycle in [0.0, 1.0, 3.0] {
+        let seam = delay + 2.0 + cycle * 1.25;
+        // The repeat starts 3/4 of the way up the first ramp. Its level
+        // already rounds to `high`, but the slope is still nonzero.
+        assert_eq!(value(seam, LeftLimit), 1.0);
+        assert_eq!(value(seam, RightLimit), high);
+        assert_eq!(slope(seam, LeftLimit), -0.5);
+        assert_eq!(slope(seam, RightLimit), Value::EPSILON);
+        for side in [LeftLimit, RightLimit] {
+            assert_eq!(slope(seam + 0.125, side), Value::EPSILON);
+        }
+        assert_eq!(slope(seam + 0.25, LeftLimit), Value::EPSILON);
+        assert_eq!(slope(seam + 0.25, RightLimit), -0.5);
+    }
+}
+
+#[test]
 fn physical_source_sides_preserve_file_scaling_and_reversed_repeat_orientation() {
     use crate::device::pwl_file::PwlWaveform;
     for (scale, time, expected) in [(1.0, 12.0, [23.0, 5.0]), (-1.0, 8.0, [5.0, 23.0])] {

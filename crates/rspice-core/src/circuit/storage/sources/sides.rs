@@ -295,24 +295,25 @@ impl VoltageSources {
                 tail[tail.partition_point(|point| clock(point.0) <= time) - 1].1
             };
         }
+        // A fractional repeat start is inside an authored segment. Reuse
+        // both original endpoints, as the file-backed source does. Rounding
+        // the level at the start of a short tail can erase its entire slope.
+        let upper = first_index + upper;
         if upper == 0 {
-            let Some((start, period)) = active else {
-                return if DERIVATIVE { 0.0 } else { points[0].1 };
-            };
-            let value = Self::pwl_raw_limit(points, start, SourceTimeSide::RightLimit);
-            if !DERIVATIVE && time <= base {
-                return value;
-            }
-            if DERIVATIVE {
-                return segment_component::<true>(start, (start, value), tail[0]);
-            }
-            return shifted_segment_value(time, delay, period, cycle, (start, value), tail[0]);
+            return if DERIVATIVE { 0.0 } else { points[0].1 };
         }
-        if upper == tail.len() {
-            return if DERIVATIVE { 0.0 } else { tail[upper - 1].1 };
+        if upper == points.len() {
+            return if DERIVATIVE { 0.0 } else { points[upper - 1].1 };
         }
-        let (t0, v0) = tail[upper - 1];
-        let (t1, v1) = tail[upper];
+        let (t0, v0) = points[upper - 1];
+        let (t1, v1) = points[upper];
+        if !DERIVATIVE
+            && upper == first_index
+            && time == base
+            && let Some((start, _)) = active
+        {
+            return segment_component::<false>(start, (t0, v0), (t1, v1));
+        }
         if DERIVATIVE || (delay == 0.0 && cycle == 0.0) {
             // Absolute event clocks choose the side, but rounding a large
             // delay into those clocks must not change the authored slope.
@@ -327,26 +328,6 @@ impl VoltageSources {
                 (t1, v1),
             )
         }
-    }
-
-    fn pwl_raw_limit(points: &[(Value, Value)], time: Value, side: SourceTimeSide) -> Value {
-        let upper = points.partition_point(|point| point.0 < time);
-        if let Some(&(at, value)) = points.get(upper)
-            && at == time
-        {
-            return if side == SourceTimeSide::LeftLimit {
-                value
-            } else {
-                points[points.partition_point(|point| point.0 <= time) - 1].1
-            };
-        }
-        if upper == 0 {
-            return points[0].1;
-        }
-        if upper == points.len() {
-            return points[upper - 1].1;
-        }
-        crate::numerics::interpolate_segment(points[upper - 1], points[upper], time)
     }
 
     pub(super) fn pwl_file_limit<const DERIVATIVE: bool>(
