@@ -388,13 +388,14 @@ impl Engine {
         // Temperature participates in parameters, model expressions and source
         // conditionals. Resolve it before sampling nominal values or replaying
         // statistical expressions; supply scaling still occurs once per trial.
-        let temperature_netlist = environment
-            .map(|point| {
-                self.step_temperature_netlist(netlist, point.temperature_celsius, abort)
-                    .map(|(netlist, _)| netlist)
-            })
-            .transpose()?;
-        let netlist = temperature_netlist.as_ref().unwrap_or(netlist);
+        let temperature_netlist = match environment {
+            Some(point) => Some(Box::new(
+                self.step_temperature_netlist(netlist, point.temperature_celsius, abort)?
+                    .0,
+            )),
+            None => self.ambient_deck(netlist, abort)?,
+        };
+        let netlist = temperature_netlist.as_deref().unwrap_or(netlist);
         let normalized_filter: Option<HashSet<String>> = parameter_filter.and_then(|params| {
             let normalized: HashSet<String> = params
                 .iter()
@@ -437,12 +438,9 @@ impl Engine {
                     // An ordinary .param VT (or TNOM) still owns its own draw.
                     if matches!(name.as_str(), "TEMP" | "TEMPER" | "VT" | "TNOM")
                         && netlist.params.is_temperature_default(name)
+                        && (name != "TNOM" || normalized_filter.is_none())
                     {
-                        let selectable =
-                            name == "TNOM" || (name == "TEMP" && environment.is_none());
-                        if !selectable || normalized_filter.is_none() {
-                            return false;
-                        }
+                        return false;
                     }
                     value.is_finite()
                         && value.abs() > 0.0
@@ -453,6 +451,20 @@ impl Engine {
                 })
                 .collect()
         };
+        // A TC-only device can consume the run temperature without ever
+        // asking the parser to install TEMP. An explicit draw starts at the
+        // actual operating temperature in either case.
+        if environment.is_none()
+            && normalized_filter
+                .as_ref()
+                .is_some_and(|filter| filter.contains("TEMP"))
+            && netlist.params.is_temperature_default("TEMP")
+        {
+            let nominal = self.monte_carlo_temperature(netlist);
+            if nominal.is_finite() && nominal != 0.0 {
+                all_eligible_params.push(("TEMP".into(), nominal));
+            }
+        }
         // A part tolerance states its own spread, so its parameter leaves the
         // shared one and varies under either source by its own distribution.
         // A worst-case study pushes each part to an end of its stated band.
@@ -600,106 +612,49 @@ impl Engine {
             }
         }
 
-        let resource_limits = self.config.resource_limits;
         let inherited_statistical_axes = netlist
             .spectre_statistical_coordinate
             .as_ref()
             .map(|coordinate| coordinate.axes.clone())
             .unwrap_or_default();
+        let temperature_column = monte_params.iter().position(|(name, _, _)| name == "TEMP");
+        let physical_temperature = |offset: usize| {
+            environment
+                .map(|point| point.temperature_celsius)
+                .or_else(|| temperature_column.map(|column| run_variations[offset][column]))
+        };
         let materialize_run =
             |offset: usize| -> Result<std::borrow::Cow<'_, Netlist>, SimulationError> {
+                use std::borrow::Cow;
                 let run_index = first_trial + offset;
-                if variation_source == MonteCarloVariationSource::DeckStatistics {
-                    let mut materialized = self.materialize_monte_carlo_deck_statistics(
+                let mut trial = if variation_source == MonteCarloVariationSource::DeckStatistics {
+                    Cow::Owned(self.materialize_monte_carlo_deck_statistics(
                         netlist,
                         monte_carlo_deck_trial_seed(seed, run_index),
                         abort,
-                    )?;
-                    if let Some(environment) = environment {
-                        Self::apply_monte_carlo_environment(&mut materialized, environment, abort)?;
-                    }
-                    if !monte_params.is_empty() {
-                        let overrides = monte_params
-                            .iter()
-                            .zip(&run_variations[offset])
-                            .map(|((name, _, _), value)| (name.clone(), *value))
-                            .collect::<Vec<_>>();
-                        materialized = Self::create_perturbed_netlist_multi_with_limits_and_abort(
-                            &materialized,
-                            &overrides,
-                            resource_limits,
-                            abort,
-                        )?
-                        .0;
-                    }
-                    if has_spectre_statistics {
-                        materialized.spectre_statistical_coordinate =
-                            Some(crate::netlist::SpectreStatisticalCoordinate {
-                                seed,
-                                monte_carlo_run: run_index as u64,
-                                temperature_celsius: environment
-                                    .map(|environment| environment.temperature_celsius)
-                                    .or(materialized.options.temp)
-                                    .unwrap_or_else(|| {
-                                        crate::constants::kelvin_to_celsius(self.config.temperature)
-                                    }),
-                                axes: inherited_statistical_axes.clone(),
-                                sampling: Default::default(),
-                            });
-                    }
-                    return Ok(std::borrow::Cow::Owned(materialized));
+                    )?)
+                } else {
+                    Cow::Borrowed(netlist)
+                };
+                if !monte_params.is_empty() {
+                    let overrides = monte_params
+                        .iter()
+                        .zip(&run_variations[offset])
+                        .map(|((name, _, _), value)| (name.clone(), *value))
+                        .collect::<Vec<_>>();
+                    trial = Cow::Owned(
+                        self.replay_sweep_parameters(&trial, &overrides, None, None, abort)?
+                            .0,
+                    );
                 }
-                if monte_params.is_empty() {
-                    if environment.is_none() && !has_spectre_statistics {
-                        return Ok(std::borrow::Cow::Borrowed(netlist));
-                    }
-                    let mut materialized = netlist.clone();
-                    if let Some(environment) = environment.as_ref() {
-                        Self::apply_monte_carlo_environment(&mut materialized, environment, abort)?;
-                    }
-                    if has_spectre_statistics {
-                        let temperature_celsius = environment
-                            .as_ref()
-                            .map(|environment| environment.temperature_celsius)
-                            .or(materialized.options.temp)
-                            .unwrap_or_else(|| {
-                                crate::constants::kelvin_to_celsius(self.config.temperature)
-                            });
-                        materialized.spectre_statistical_coordinate =
-                            Some(crate::netlist::SpectreStatisticalCoordinate {
-                                seed,
-                                monte_carlo_run: run_index as u64,
-                                temperature_celsius,
-                                axes: inherited_statistical_axes.clone(),
-                                sampling: Default::default(),
-                            });
-                    }
-                    return Ok(std::borrow::Cow::Owned(materialized));
-                }
-                let overrides = monte_params
-                    .iter()
-                    .zip(&run_variations[offset])
-                    .map(|((name, _, _), value)| (name.clone(), *value))
-                    .collect::<Vec<_>>();
-                let (mut perturbed, _) =
-                    Self::create_perturbed_netlist_multi_with_limits_and_abort(
-                        netlist,
-                        &overrides,
-                        resource_limits,
-                        abort,
-                    )?;
-                if let Some(environment) = environment.as_ref() {
-                    Self::apply_monte_carlo_environment(&mut perturbed, environment, abort)?;
+                // Apply the supply only after the last replay, including part tolerances.
+                if let Some(environment) = environment {
+                    Self::apply_monte_carlo_environment(trial.to_mut(), environment, abort)?;
                 }
                 if has_spectre_statistics {
-                    let temperature_celsius = environment
-                        .as_ref()
-                        .map(|environment| environment.temperature_celsius)
-                        .or(perturbed.options.temp)
-                        .unwrap_or_else(|| {
-                            crate::constants::kelvin_to_celsius(self.config.temperature)
-                        });
-                    perturbed.spectre_statistical_coordinate =
+                    let temperature_celsius = physical_temperature(offset)
+                        .unwrap_or_else(|| self.monte_carlo_temperature(&trial));
+                    trial.to_mut().spectre_statistical_coordinate =
                         Some(crate::netlist::SpectreStatisticalCoordinate {
                             seed,
                             monte_carlo_run: run_index as u64,
@@ -708,7 +663,7 @@ impl Engine {
                             sampling: Default::default(),
                         });
                 }
-                Ok(std::borrow::Cow::Owned(perturbed))
+                Ok(trial)
             };
 
         // Phase 2 (parallel): solve the independent runs across worker
@@ -752,7 +707,10 @@ impl Engine {
                 return Ok(outcome);
             }
             let trial = materialize_run(offset)?;
-            let outcome = evaluate(engine, &trial, index, abort);
+            let selected = physical_temperature(offset)
+                .map(|celsius| engine.temperature_point_engine(&trial, celsius))
+                .transpose()?;
+            let outcome = evaluate(selected.as_ref().unwrap_or(engine), &trial, index, abort);
             keep_draws();
             let outcome = match outcome {
                 Ok(values) => Some(values),
@@ -799,22 +757,15 @@ impl Engine {
             let log_scope = crate::log_scope::capture();
 
             std::thread::scope(|scope| {
+                let (next, stopped, slots, log_scope, evaluate_run) =
+                    (&next, &stopped, &slots, &log_scope, &evaluate_run);
                 for _ in 0..workers {
-                    scope.spawn(|| {
+                    // Retain the run's override precedence and diagnostic sinks.
+                    let engine = self.try_sweep_engine(worker_config.clone(), None)?;
+                    scope.spawn(move || {
                         let _log_scope = crate::log_scope::enter(log_scope.clone());
                         // The run's Stop reaches a Verilog-A loop on this thread too.
                         super::with_loop_abort(abort, || {
-                            let mut engine = Self::new(worker_config.clone());
-                            engine.converter_observer = self.converter_observer.clone();
-                            // A sample's compiler findings are the run's, reported
-                            // once across every worker.
-                            #[cfg(feature = "veriloga")]
-                            {
-                                engine.compiler_diagnostics =
-                                    std::sync::Arc::clone(&self.compiler_diagnostics);
-                                engine.compiler_diagnostic_handler =
-                                    self.compiler_diagnostic_handler.clone();
-                            }
                             loop {
                                 if stopped.load(Ordering::Acquire) || abort.is_aborted() {
                                     break;
@@ -834,7 +785,8 @@ impl Engine {
                         })
                     });
                 }
-            });
+                Ok::<_, SimulationError>(())
+            })?;
 
             run_outcomes = slots
                 .into_iter()
@@ -876,6 +828,17 @@ impl Engine {
             },
             (!draws.quantities.is_empty()).then_some(draws),
         ))
+    }
+
+    fn monte_carlo_temperature(&self, netlist: &Netlist) -> Value {
+        let kelvin = self.config_for_deck(netlist).temperature;
+        // The coordinate hashes Celsius bits. Keep an exact authored
+        // reading when it agrees with the resolved device temperature.
+        netlist
+            .options
+            .temp
+            .filter(|&c| crate::constants::celsius_to_kelvin(c) == kelvin)
+            .unwrap_or_else(|| crate::constants::kelvin_to_celsius(kelvin))
     }
 
     fn apply_monte_carlo_environment(

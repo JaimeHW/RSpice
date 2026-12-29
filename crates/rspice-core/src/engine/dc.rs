@@ -2471,7 +2471,7 @@ impl Engine {
     /// analysis variable, so it sets the circuit temperature even for a caller
     /// that resolved its configuration up front (the command line folds `.temp`
     /// and `--temp` in once); every other resolved policy is kept.
-    fn temperature_point_engine(
+    pub(super) fn temperature_point_engine(
         &self,
         point: &Netlist,
         celsius: Value,

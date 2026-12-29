@@ -88,6 +88,21 @@ pub(super) struct ReplayTemperature {
     pub(super) fallback: Option<crate::netlist::DefaultTemperature>,
 }
 
+impl ReplayTemperature {
+    pub(super) fn parser_default(
+        self,
+        netlist: &Netlist,
+    ) -> Result<Option<crate::netlist::DefaultTemperature>, SimulationError> {
+        Ok(self
+            .fixed
+            .map(crate::netlist::DefaultTemperature::fixed_for_run)
+            .transpose()
+            .map_err(|error| SimulationError::Circuit(error.to_string()))?
+            .or(netlist.ast_overlay().default_temperature)
+            .or(self.fallback))
+    }
+}
+
 /// The input that selected both the circuit and its options for this run.
 /// Keep the uncommon replay boxed so the netlist stays off the solver stack.
 pub(super) enum RunNetlist<'a> {

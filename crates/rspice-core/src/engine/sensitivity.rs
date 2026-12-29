@@ -810,13 +810,7 @@ impl Engine {
         };
         let parse_options = crate::netlist::NetlistParseOptions {
             explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
-            default_temperature: temperature
-                .fixed
-                .map(crate::netlist::DefaultTemperature::fixed_for_run)
-                .transpose()
-                .map_err(|error| SimulationError::Circuit(error.to_string()))?
-                .or(netlist.ast_overlay().default_temperature)
-                .or(temperature.fallback),
+            default_temperature: temperature.parser_default(netlist)?,
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: netlist.params.statistical_mode(),
             statistical_seed: Some(statistical_seed.unwrap_or(netlist.params.random().seed())),

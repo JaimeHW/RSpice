@@ -49,7 +49,9 @@ impl Engine {
             .collect::<Vec<_>>();
         let parse_options = NetlistParseOptions {
             explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
-            default_temperature: netlist.ast_overlay().default_temperature,
+            default_temperature: self
+                .replay_temperature(netlist, None)
+                .parser_default(netlist)?,
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: StatisticalParamMode::Sample,
             statistical_seed: Some(seed),
@@ -81,6 +83,12 @@ impl Engine {
                 ),
             })?;
         Self::reapply_ast_overlay_with_abort(&mut materialized, netlist.ast_overlay(), abort)?;
+        // A caller can attach a plan to a plain deck after parsing it.
+        if materialized.spectre_statistics == Default::default() {
+            materialized
+                .spectre_statistics
+                .clone_from(&netlist.spectre_statistics);
+        }
         Ok(materialized)
     }
 }

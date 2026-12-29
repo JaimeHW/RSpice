@@ -2,6 +2,101 @@
 use super::*;
 
 #[test]
+fn monte_carlo_trials_solve_at_the_same_temperature_as_their_expressions() {
+    use crate::{SimulationConfig, SimulationConfigOverrides};
+    let environment = MonteCarloEnvironment {
+        temperature_celsius: 17.0,
+        supply_voltage: Some(2.0),
+        nominal_supply_voltage: Some(1.0),
+        supply_source_names: vec!["VS".into()],
+    };
+    let mut reference = None;
+    for workers in [1, 2] {
+        for authored in ["", ".temp 40"] {
+            let deck = Netlist::parse(&format!(
+                "thermal trials\n{authored}\n.param p=1\n.tolerance p 0.1 uniform\n\
+                 V1 out 0 {{TEMP*p}}\nV2 gain 0 {{p}}\nVS s 0 1\n\
+                 I1 0 c 1m\nR3 c 0 1k TC=0.01\n.op\n.end"
+            ))
+            .unwrap();
+            let mut config = SimulationConfig::default();
+            config.resource_limits.max_parallel_workers = workers;
+            let engine = Engine::try_new_for_netlist(
+                config,
+                &deck,
+                SimulationConfigOverrides {
+                    temperature_kelvin: Some(348.15),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for variation_source in [
+                MonteCarloVariationSource::ParameterTolerance,
+                MonteCarloVariationSource::DeckStatistics,
+            ] {
+                for environment in [None, Some(&environment)] {
+                    let trial = MonteCarloRunConfig {
+                        first_trial: 0,
+                        num_runs: 3,
+                        seed: 31,
+                        distribution: Distribution::Uniform { tolerance: 0.1 },
+                        variation_source,
+                        parameter_filter: None,
+                        environment,
+                    };
+                    let values = engine
+                        .run_monte_carlo_voltages_with_abort(&deck, &trial, &NoAbort)
+                        .unwrap()
+                        .variables;
+                    let p = &values["V(GAIN)"].samples;
+                    assert_eq!(p.len(), 3);
+                    assert_ne!(p[0], p[1]);
+                    assert_eq!(reference.get_or_insert_with(|| p.clone()), p);
+                    let expected = environment.map_or(75.0, |env| env.temperature_celsius);
+                    for (i, gain) in p.iter().enumerate() {
+                        assert!((values["V(OUT)"].samples[i] / gain - expected).abs() < 1e-10);
+                        assert!(
+                            (values["V(C)"].samples[i] - (1.0 + (expected - 27.0) * 0.01)).abs()
+                                < 1e-10
+                        );
+                        assert_eq!(
+                            values["V(S)"].samples[i],
+                            if environment.is_some() { 2.0 } else { 1.0 }
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_temperature_draw_overrides_the_host_for_tc_only_devices() {
+    let engine = Engine::new_with_resolved_config(crate::SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    let deck =
+        Netlist::parse("temperature draw\n.temp 40\nI1 0 c 1m\nR1 c 0 1k TC=.01\n.end").unwrap();
+    let result = engine
+        .run_monte_carlo_with_options(
+            &deck,
+            3,
+            31,
+            Distribution::Uniform { tolerance: 0.1 },
+            Some(&["TEMP".into()]),
+        )
+        .unwrap();
+    let samples = &result.variables["V(C)"].samples;
+    assert_eq!(samples.len(), 3);
+    assert_ne!(samples[0], samples[1]);
+    for voltage in samples {
+        let temp = 27.0 + (voltage - 1.0) * 100.0;
+        assert!((67.5..=82.5).contains(&temp), "{temp}");
+    }
+}
+
+#[test]
 fn automatic_temperature_bindings_do_not_draw_random_samples() {
     let engine = Engine::default();
     let deck = Netlist::parse(
