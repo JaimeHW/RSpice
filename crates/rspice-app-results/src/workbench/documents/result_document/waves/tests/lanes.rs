@@ -836,55 +836,81 @@ pub(super) fn well(ui: &mut Ui) {
         .rect_filled(well, 0.0, Tokens::get(ui.ctx()).color.canvas_bg);
 }
 
-/// On the dock's Plot page the lanes do not scroll: a dock too short for
-/// them all draws the ones that fit whole and counts the rest on the line
-/// above its ruler, and a tall one draws every lane and counts none.
+/// Expanding the last bus used to hide its own disclosure control along
+/// with every member, even when part of the bus would have fit.
 #[test]
-fn a_fitted_strip_counts_the_lanes_it_has_no_room_for() {
-    let (mut state, _) = sar_strip(BusRadix::Hex, true);
-    let ctx = theme_context();
-    ctx.enable_accesskit();
-    let mut names = |height: f32| -> Vec<String> {
-        let mut names = Vec::new();
-        for _ in 0..3 {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(FRAME.x, height),
-                )),
-                ..Default::default()
-            };
-            let output = ctx.run_headless(input, |ui| {
+fn a_short_plot_dock_keeps_the_bus_and_scrolls_its_members() {
+    for digital_only in [false, true] {
+        let (mut state, _) = sar_strip(BusRadix::Hex, false);
+        if digital_only {
+            for analysis in &mut state.model.simulation.retained.runs[0].analyses {
+                for waveform in &mut analysis.waveforms {
+                    waveform.visible = false;
+                }
+            }
+            state.model.simulation.view.data_version += 1;
+        }
+        let ctx = theme_context();
+        let mut draw = |height: f32, events: Vec<egui::Event>| {
+            let mut input = rspice_ui_kit::raster::display_input(egui::vec2(FRAME.x, height), 1.0);
+            input.events = events;
+            ctx.run_headless(input, |ui| {
                 well(ui);
                 show_compact(ui, &mut state.results_parts(), None);
-            });
-            names = output
-                .platform_output
-                .accesskit_update
-                .map(|update| {
-                    update
-                        .nodes
-                        .iter()
-                        .filter_map(|(_, node)| node.label().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|shape| {
+                let egui::Shape::Text(text) = shape.shape else {
+                    return None;
+                };
+                let point = text.pos + text.galley.size() * 0.5;
+                shape
+                    .clip_rect
+                    .contains(point)
+                    .then(|| (text.galley.text().to_owned(), point))
+            })
+            .collect::<Vec<_>>()
+        };
+        let height = if digital_only { 160. } else { 240. };
+        let _ = draw(height, vec![]);
+        let collapsed = draw(height, vec![]);
+        let bus = |names: &[(String, egui::Pos2)]| {
+            names
+                .iter()
+                .find(|(name, _)| name.contains("code"))
+                .unwrap_or_else(|| panic!("{names:?}"))
+                .1
+        };
+        let at = egui::pos2(7., bus(&collapsed).y);
+        let _ = draw(height, vec![egui::Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            let _ = draw(
+                height,
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
         }
-        names
-    };
-    let counted = |names: &[String]| {
-        names
-            .iter()
-            .find(|name| name.starts_with("Open in Results: +"))
-            .cloned()
-    };
-    // SAMP and EOC fit in half of the strip; the expanded code bus does not.
-    let short = names(240.0);
-    assert_eq!(
-        counted(&short).as_deref(),
-        Some("Open in Results: +1 lane"),
-        "{short:?}"
-    );
-    let tall = names(FRAME.y * 2.0);
-    assert_eq!(counted(&tall), None, "every lane fits: {tall:?}");
+        for _ in 0..12 {
+            let _ = draw(height, vec![]);
+        }
+        let short = draw(height, vec![]);
+        assert!(bus(&short).y < height);
+        assert!(
+            short.iter().any(|(name, _)| name.contains("B7")),
+            "{short:?}"
+        );
+        let _ = draw(FRAME.y, vec![]);
+        let tall = draw(FRAME.y, vec![]);
+        for bit in BITS {
+            assert!(
+                tall.iter().any(|(name, _)| name.contains(bit)),
+                "{bit}: {tall:?}"
+            );
+        }
+    }
 }
