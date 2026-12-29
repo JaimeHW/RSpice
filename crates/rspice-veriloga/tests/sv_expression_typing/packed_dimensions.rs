@@ -229,6 +229,28 @@ fn runtime_row_and_slice_bases_are_independent_and_evaluated_once() {
 }
 
 #[test]
+fn unaligned_indexed_reads_copy_both_planes_and_clip_to_the_selected_row() {
+    let source = r#"module m;
+        logic [1:0][-40:40] data;
+        logic [66:0] up, down;
+        logic [7:0] clipped;
+        integer row, i;
+        initial begin
+            data='1;
+            data[1]={8'b0,{16{4'b1xz0}},3'b10z,6'b0};
+            row=1; i=-32;
+            up=data[row][i+:67];
+            down=data[row][i+66-:67];
+            i=37; clipped=data[row][i+:8];
+        end
+    endmodule"#;
+    let [up, down, clipped] = execute(source, ["up", "down", "clipped"]);
+    assert_eq!(up, format!("{}10z", "1xz0".repeat(16)));
+    assert_eq!(down, up);
+    assert_eq!(clipped, "0000xxxx");
+}
+
+#[test]
 fn a_slice_crossing_an_inner_bound_keeps_its_bit_alignment() {
     let source = r#"module m;
         logic [1:0][0:3][6:0] data;
