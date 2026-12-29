@@ -666,9 +666,18 @@ pub fn wilson_interval(passing: usize, total: usize) -> Option<(f64, f64)> {
     let denominator = 1.0 + Z * Z / n;
     let centre = (p + Z * Z / (2.0 * n)) / denominator;
     let spread = Z * ((p * (1.0 - p) / n) + Z * Z / (4.0 * n * n)).sqrt() / denominator;
+    // With no trial passing the centre and the spread are one figure, and
+    // with every trial passing they add to 1: the interval ends exactly
+    // there, which their rounding would miss.
+    let low = if passing == 0 { 0.0 } else { centre - spread };
+    let high = if passing == total {
+        1.0
+    } else {
+        centre + spread
+    };
     Some((
-        ((centre - spread) * 100.0).clamp(0.0, 100.0),
-        ((centre + spread) * 100.0).clamp(0.0, 100.0),
+        (low * 100.0).clamp(0.0, 100.0),
+        (high * 100.0).clamp(0.0, 100.0),
     ))
 }
 

@@ -195,6 +195,14 @@ fn the_yield_interval_is_the_wilson_score_interval() {
         );
     }
     assert_eq!(wilson_interval(0, 0), None);
+    // With none or all of the trials passing, the end it reaches is exact.
+    for total in 1..2_000 {
+        assert_eq!(wilson_interval(0, total).map(|(low, _)| low), Some(0.0));
+        assert_eq!(
+            wilson_interval(total, total).map(|(_, high)| high),
+            Some(100.0)
+        );
+    }
 }
 
 #[test]
