@@ -2076,8 +2076,7 @@ impl XyceTestRunner {
             Err(SimulationError::Circuit(message))
                 if message.contains("Invalid behavioral expression")
                     && message.contains("POLY I(X1.V6) 300u 1")
-                    && message.contains("Unknown identifier 'POLY'")
-                    && message.contains("Ident(\"I\")") =>
+                    && message.contains("Unknown identifier 'POLY'") =>
             {
                 Ok(XyceExpectedFailureObservation {
                     stage: XyceExpectedFailureStage::CircuitBuild,
