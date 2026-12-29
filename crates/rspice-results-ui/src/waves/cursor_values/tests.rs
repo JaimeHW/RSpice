@@ -10,6 +10,8 @@ fn a_slope_carries_an_si_prefix_unless_its_unit_carries_its_own_scale() {
     // A decibel slope is never prefixed ("kdB" is no unit) and reads to
     // the hundredth like every decibel.
     assert_eq!(slope_text(-20.0, "dB", "dec", 4), "\u{2212}20.00 dB/dec");
+    // Over an axis of plain numbers there is nothing to divide the unit by.
+    assert_eq!(slope_text(2.0, "V", "", 4), "2.000 V");
 }
 
 #[test]

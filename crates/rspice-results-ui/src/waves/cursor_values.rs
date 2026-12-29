@@ -190,6 +190,7 @@ pub fn x_reciprocal(
     Some(match model.x_unit.as_str() {
         "s" => frequency_text(inverse, significant_digits, quantity_policy),
         "Hz" => fmt_column_reading(inverse, "s", significant_digits),
+        "" => fmt_column_reading(inverse, "", significant_digits),
         unit => fmt_column_reading(inverse, &format!("/{unit}"), significant_digits),
     })
 }
@@ -214,5 +215,10 @@ fn frequency_text(
 /// one (`2 MV/s`, `15 mA/V`), plain digits on one that carries its own scale
 /// (`-20 dB/dec`, `45 °/kHz`).
 pub fn slope_text(slope: f64, y_unit: &str, x_unit: &str, significant_digits: usize) -> String {
-    fmt_column_reading(slope, &format!("{y_unit}/{x_unit}"), significant_digits)
+    let unit = if x_unit.is_empty() {
+        y_unit.to_owned()
+    } else {
+        format!("{y_unit}/{x_unit}")
+    };
+    fmt_column_reading(slope, &unit, significant_digits)
 }
