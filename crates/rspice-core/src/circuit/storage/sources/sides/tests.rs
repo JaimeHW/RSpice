@@ -152,6 +152,24 @@ fn published_pulse_corners_match_their_one_sided_clocks() {
 }
 
 #[test]
+fn a_late_pulse_endpoint_cannot_overwrite_the_next_rise() {
+    let period = 0.1_f64;
+    let reset = 13.0 * period;
+    let old_end = 12.0 * period + period;
+    assert_eq!(old_end, reset.next_up());
+    for (ticks, expected) in [(1.0, 1.0), (2.0, 0.5)] {
+        let rise = ticks * (old_end - reset);
+        let width = (period - 0.025) - rise;
+        let pair = sources(
+            pulse([0.0, rise, 0.025, width, period], 0.0),
+            SpiceDialect::BestAvailable,
+        );
+        check(&pair, old_end, [expected; 2]);
+        assert_eq!(pair.0.transient_value_at(0, old_end), expected);
+    }
+}
+
+#[test]
 fn advanced_pulses_keep_the_first_visible_ramp_below_one_period_ulp() {
     let period = 1024.0_f64;
     let edge = 2.0_f64.powi(-50);

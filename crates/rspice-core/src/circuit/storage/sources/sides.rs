@@ -272,6 +272,16 @@ impl VoltageSources {
             } else {
                 origin
             };
+            let reset = if repeating {
+                period.mul_add(cycle + 1.0, origin)
+            } else {
+                Value::INFINITY
+            };
+            // A late endpoint of the previous cycle can round a clock
+            // past its reset. Only the next pulse owns that instant.
+            if time > reset {
+                continue;
+            }
             if base <= time && preceding_start.is_none_or(|old| base > old) {
                 preceding_start = Some(base);
             }
@@ -287,11 +297,7 @@ impl VoltageSources {
                 {
                     continue;
                 }
-                let event = if index == 4 {
-                    period.mul_add(cycle + 1.0, origin)
-                } else {
-                    base + offset
-                };
+                let event = if index == 4 { reset } else { base + offset };
                 if event != time {
                     continue;
                 }

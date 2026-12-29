@@ -780,15 +780,11 @@ impl Engine {
                 // a floating count. Decimal inputs can make
                 // floor((last-first)/PER) one too small even when the final
                 // fused cycle start is representably inside the interval.
+                let mut cycle_start = first_cycle_start;
                 for cycle in 0usize.. {
                     if cycle % 1024 == 0 {
                         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;
                     }
-                    let cycle_start = if per_valid {
-                        per.mul_add(cycle as Value, first_cycle_start)
-                    } else {
-                        first_cycle_start
-                    };
                     if !cycle_start.is_finite() {
                         return Err(crate::engine::SimulationError::Circuit(format!(
                             "transient PULSE source-event cycle {cycle} is not finite"
@@ -807,11 +803,15 @@ impl Engine {
                     previous_cycle_start = Some(cycle_start);
                     let clocks =
                         crate::circuit::VoltageSources::pulse_event_clocks(cycle_start, tr, tf, pw);
+                    // The reset is independently projected. Adding PER
+                    // to a rounded start can land a clock past it.
+                    let reset = if per_valid {
+                        per.mul_add(cycle as Value + 1.0, first_cycle_start)
+                    } else {
+                        Value::INFINITY
+                    };
                     for (offset, clock) in edge_offsets.into_iter().zip(clocks) {
-                        if (per_valid
-                            && (offset > per || (cycle_start < 0.0 && clock > cycle_start + per)))
-                            || clock > train_end
-                        {
+                        if (per_valid && offset > per) || clock > reset || clock > train_end {
                             continue;
                         }
                         Self::add_source_clock_if_in_range(breakpoints, clock, tstop);
@@ -819,6 +819,7 @@ impl Engine {
                     if !per_valid {
                         break;
                     }
+                    cycle_start = reset;
                 }
                 // A fractional NP can stop midway through a ramp or
                 // plateau. Every schedule must land on that cutoff.
@@ -2934,6 +2935,23 @@ mod tests {
             );
             assert_eq!(times, [tick, tick + fall]);
         }
+    }
+
+    #[test]
+    fn a_late_pulse_endpoint_does_not_schedule_an_extra_step() {
+        let reset = 1.3_f64;
+        let rise = 2.0 * (reset.next_up() - reset);
+        let times = source_breakpoints(
+            1e-21,
+            &pulse([0., 1., 0., rise, 0.025, (0.1 - 0.025) - rise, 0.1, 0.]),
+            1.31,
+            0.001,
+            crate::engine::SpiceDialect::BestAvailable,
+        );
+        assert_eq!(
+            &times[times.partition_point(|&at| at < 1.29)..],
+            &[reset, reset + rise]
+        );
     }
 
     #[test]
