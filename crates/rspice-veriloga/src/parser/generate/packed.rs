@@ -4,6 +4,7 @@
 //! existing four-state arithmetic, including X/Z rows and dynamic writes.
 
 mod pattern;
+pub(super) use pattern::cast_types;
 pub(in crate::parser) use pattern::vector_pattern_default;
 pub(crate) use pattern::{has_pattern, size_packed_override};
 
@@ -180,12 +181,13 @@ pub(in crate::parser) fn has_parameters(module: &Module) -> bool {
 
 /// Named patterns have to wait for package and compilation-unit bindings.
 pub(crate) fn patterns_need_types(module: &Module) -> bool {
-    !module.packed_rows.is_empty()
-        && module
-            .parameters
-            .iter()
-            .chain(&module.localparams)
-            .any(|p| p.sv_type.is_some() && module.packed_rows.contains_key(&p.name))
+    module.has_type_casts
+        || !module.packed_rows.is_empty()
+            && module
+                .parameters
+                .iter()
+                .chain(&module.localparams)
+                .any(|p| p.sv_type.is_some() && module.packed_rows.contains_key(&p.name))
 }
 
 /// A generate condition, a later parameter or a signal bound can select
@@ -195,6 +197,11 @@ pub(crate) fn patterns_need_types(module: &Module) -> bool {
 pub(super) fn prepare_parameters(
     module: &mut Module,
 ) -> Result<HashMap<SmolStr, Shape>, ParseError> {
+    if (!module.parameters.is_empty() || !module.localparams.is_empty())
+        && let Some(types) = cast_types(module)
+    {
+        pattern::prepare_casts(module, types)?;
+    }
     if !has_parameters(module) {
         return Ok(HashMap::new());
     }

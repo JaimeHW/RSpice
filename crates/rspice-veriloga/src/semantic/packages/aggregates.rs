@@ -420,7 +420,8 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         .chain(&module.localparams)
         .any(|p| p.sv_type.is_some());
     let mut methods = enum_methods::bind(module)?;
-    let mut needs_layout = has_named_params || module.named_patterns || !methods.sites.is_empty();
+    let mut needs_layout =
+        has_named_params || module.needs_pattern_types || !methods.sites.is_empty();
     if let Some(types) = &module.sv_types {
         let mut arrays = None;
         for data in types.aliases.values() {
@@ -517,7 +518,11 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             layout.pattern(expr, extra, &shapes)?;
         }
     }
-    if layouts.is_empty() && rows.is_empty() && !module.named_patterns && methods.sites.is_empty() {
+    if layouts.is_empty()
+        && rows.is_empty()
+        && !module.needs_pattern_types
+        && methods.sites.is_empty()
+    {
         return Ok(());
     }
     let range = |key: &SmolStr| {

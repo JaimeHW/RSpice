@@ -229,6 +229,11 @@ fn malformed_record_declarations_and_patterns_are_rejected() {
         ("logic [7:0] plain='{field:1};", "struct destination"),
         ("typedef struct packed {logic a,a;} t;", "duplicate"),
         (
+            "typedef logic [3:0] t; t r; initial r=t'{1,0,1};",
+            "needs 4 elements",
+        ),
+        ("logic [3:0] r; initial r=4'('{1,0,1,1});", "size cast"),
+        (
             "typedef struct packed {logic a;} t; t r='{a:'{1}};",
             "single bit",
         ),
@@ -280,6 +285,27 @@ fn scoped_parameter_rows_and_typed_patterns_keep_declared_index_order() {
     assert_eq!(
         execute(source, ["left", "right", "first", "cast_value"]),
         ["0010", "1101", "001", "1001"]
+    );
+}
+
+#[test]
+fn explicit_pattern_types_supply_element_widths_before_the_outer_assignment() {
+    let source = r#"package p;
+        typedef logic [0:3] nib;
+    endpackage
+    module m;
+        typedef bit [3:0] word_t;
+        logic [7:0] direct, wrapped, repeated, builtins;
+        initial begin
+            direct={p::nib'{1,0,1,1},word_t'{1,'z,'x,0}};
+            wrapped=p::nib'('{0,1,0,1});
+            repeated=word_t'{2{1,0}};
+            builtins=byte'{default:1} & int'('{default:1});
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["direct", "wrapped", "repeated", "builtins"]),
+        ["10111000", "00000101", "00001010", "11111111"]
     );
 }
 

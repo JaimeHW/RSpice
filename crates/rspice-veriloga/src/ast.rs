@@ -574,9 +574,11 @@ pub struct Module {
     pub(crate) packed_query_axes: Option<std::sync::Arc<PackedQueryAxes>>,
     /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
-    /// Named assignment patterns must be resolved against a destination
+    /// Named and explicitly typed patterns must be resolved against a destination
     /// type before the value can be lowered as a concatenation.
-    pub(crate) named_patterns: bool,
+    pub(crate) needs_pattern_types: bool,
+    /// A named cast in a generate condition must wait for typedef binding.
+    pub(crate) has_type_casts: bool,
     /// Provider data carried through generate expansion and instance specialization.
     pub(crate) noise_resources: Option<std::sync::Arc<crate::noise_spectrum::Resources>>,
     /// Structured source references, interned under collision-free AST symbols.
@@ -846,7 +848,8 @@ impl Module {
             packed_rows: Default::default(),
             packed_query_axes: None,
             queries_bits: false,
-            named_patterns: false,
+            needs_pattern_types: false,
+            has_type_casts: false,
             noise_resources: None,
             hierarchical_scopes: Default::default(),
             pending_hierarchical_references: Default::default(),

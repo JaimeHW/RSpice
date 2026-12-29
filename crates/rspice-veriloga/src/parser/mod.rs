@@ -76,6 +76,8 @@ pub struct Parser<'a> {
     net_defaults: Vec<(u32, Option<DigitalNetKind>)>,
     hierarchical_names: std::collections::BTreeMap<SmolStr, HierarchicalName>,
     pattern_targets: std::collections::HashSet<SmolStr>,
+    pattern_cast: bool,
+    named_cast: bool,
     reserved_names: std::collections::HashSet<SmolStr>,
     next_reference_id: usize,
     reference_symbols: std::collections::HashMap<Span, SmolStr>,
@@ -147,6 +149,8 @@ impl<'a> Parser<'a> {
             net_defaults: Vec::new(),
             hierarchical_names: Default::default(),
             pattern_targets: Default::default(),
+            pattern_cast: false,
+            named_cast: false,
             reserved_names: Default::default(),
             authored_identifiers,
             escaped_cell_names: Default::default(),
@@ -1015,6 +1019,8 @@ impl<'a> Parser<'a> {
         self.next_process_id = 0;
         self.hierarchical_names.clear();
         self.pattern_targets.clear();
+        self.pattern_cast = false;
+        self.named_cast = false;
         self.clockvars.clear();
         self.escaped_cell_names.clear();
         self.reference_symbols.clear();
@@ -1136,9 +1142,11 @@ impl<'a> Parser<'a> {
         if module.language == SourceLanguage::SystemVerilog {
             self.mark_pattern_vectors(&mut module);
             module.identifier_uses = self.identifier_uses(first_token);
-            module.named_patterns = self.tokens[first_token..self.pos].windows(3).any(|s| {
-                s[0].kind == TokenKind::AssignmentPatternStart && s[2].kind == TokenKind::Colon
-            });
+            module.has_type_casts = self.pattern_cast || self.named_cast;
+            module.needs_pattern_types = self.pattern_cast
+                || self.tokens[first_token..self.pos].windows(3).any(|s| {
+                    s[0].kind == TokenKind::AssignmentPatternStart && s[2].kind == TokenKind::Colon
+                });
             module.queries_bits = self.tokens[first_token..self.pos].iter().any(|token| {
                 (token.kind == TokenKind::SvReserved && token.text.as_deref() == Some("foreach"))
                     || token.kind == TokenKind::SystemIdentifier
@@ -4721,7 +4729,9 @@ impl<'a> Parser<'a> {
                 .tokens
                 .get(self.pos + 2)
                 .is_some_and(|token| token.kind == TokenKind::CastQuote);
-        let builtin = if self.peek_is(TokenKind::CastQuote) || qualifier {
+        let pattern = self.language == SourceLanguage::SystemVerilog
+            && self.peek_is(TokenKind::AssignmentPatternStart);
+        let builtin = if pattern || self.peek_is(TokenKind::CastQuote) || qualifier {
             match self.current().kind {
                 TokenKind::Signed if !qualifier => Some(Target::Signing(true)),
                 TokenKind::Unsigned if !qualifier => Some(Target::Signing(false)),
@@ -4738,27 +4748,23 @@ impl<'a> Parser<'a> {
             (target, qualifier.then(|| self.parse_signedness()))
         } else {
             let atom = self.parse_primary_atom()?;
-            if self.language == SourceLanguage::SystemVerilog
+            let typed_pattern = self.language == SourceLanguage::SystemVerilog
                 && self.check(TokenKind::AssignmentPatternStart)
-                && matches!(atom, Expression::Identifier(_))
-            {
-                let operand = Box::new(self.parse_primary_atom()?);
-                let span = start.extend(operand.span());
-                return Ok(Expression::Digital(DigitalExpr::IntegralCast(
-                    IntegralCastExpr {
-                        target: Target::Width(Box::new(atom)),
-                        signing: None,
-                        operand,
-                        span,
-                    },
-                )));
-            }
-            if !self.check(TokenKind::CastQuote) {
+                && matches!(atom, Expression::Identifier(_));
+            if !typed_pattern && !self.check(TokenKind::CastQuote) {
                 return Ok(atom);
             }
+            self.named_cast |= matches!(atom, Expression::Identifier(_));
             (Target::Width(Box::new(atom)), None)
         };
-        let (operand, span) = self.parse_cast_operand(start)?;
+        let (operand, span) = if self.check(TokenKind::AssignmentPatternStart) {
+            let operand = Box::new(self.parse_primary_atom()?);
+            let span = start.extend(operand.span());
+            (operand, span)
+        } else {
+            self.parse_cast_operand(start)?
+        };
+        self.pattern_cast |= assignment_pattern(&operand);
         Ok(Expression::Digital(DigitalExpr::IntegralCast(
             IntegralCastExpr {
                 target,

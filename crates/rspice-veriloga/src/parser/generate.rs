@@ -357,6 +357,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     if module.generates.is_empty()
         && module.hierarchical_names.is_empty()
         && module.packed_rows.is_empty()
+        && !module.has_type_casts
     {
         return expand_instance_arrays(module);
     }
@@ -372,6 +373,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
 
     let mut unroller = Unroller {
         aggregates: None,
+        cast_types: packed::cast_types(module),
         parameter_actual: false,
         records: None,
         calls: None,
@@ -509,6 +511,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     let mut next_process_id = 0;
     let mut unroller = Unroller {
         aggregates: None,
+        cast_types: None,
         parameter_actual: false,
         records: None,
         calls: None,
@@ -636,7 +639,8 @@ pub(crate) fn rewrite_aggregate_accesses(
         .map(|(name, (rows, columns))| (name, packed::Shape::pair(rows, columns)))
         .chain(bindings.packed_members())
         .collect();
-    if !resolver.packed.is_empty() {
+    resolver.cast_types = packed::cast_types(module);
+    if !resolver.packed.is_empty() || resolver.cast_types.is_some() {
         resolver.time_scale = module.time_scale;
         resolver.constants = module_constants(module);
     }
@@ -654,6 +658,7 @@ impl<'a> Unroller<'a> {
     fn for_bindings(next_process_id: &'a mut u32) -> Self {
         Unroller {
             aggregates: None,
+            cast_types: None,
             parameter_actual: false,
             records: None,
             calls: None,
@@ -678,6 +683,7 @@ impl<'a> Unroller<'a> {
 
 struct Unroller<'a> {
     aggregates: Option<&'a Access<'a>>,
+    cast_types: Option<std::sync::Arc<SvTypes>>,
     parameter_actual: bool,
     records: Option<&'a RecordAccess>,
     calls: Option<&'a calls::Bindings<'a>>,
@@ -1521,6 +1527,12 @@ impl Unroller<'_> {
             DigitalExpr::IntegralCast(cast) => {
                 if let Some(access) = self.aggregates {
                     access.typed_pattern(cast);
+                }
+                if let Some(types) = &self.cast_types
+                    && packed::has_pattern(&cast.operand)
+                    && let Err(error) = self.cast_pattern(cast, types)
+                {
+                    self.packed_error.borrow_mut().get_or_insert(error);
                 }
                 if let IntegralCastTarget::Width(width) = &mut cast.target {
                     self.substitute(width);

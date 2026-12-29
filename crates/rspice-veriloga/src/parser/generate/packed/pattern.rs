@@ -446,3 +446,89 @@ impl Shape {
         caller.pattern(value, &self.axes, None, self.two_state)
     }
 }
+
+pub(in crate::parser::generate) fn cast_types(module: &Module) -> Option<std::sync::Arc<SvTypes>> {
+    (module.has_type_casts && module.needs_pattern_types)
+        .then(|| module.sv_types.clone().unwrap_or_default())
+}
+
+// A branch or array bound may read a typed pattern before aggregate lowering.
+// Visit only the defaults here. Generate bodies still bind their own genvars.
+pub(super) fn prepare_casts(
+    module: &mut Module,
+    types: std::sync::Arc<SvTypes>,
+) -> Result<(), ParseError> {
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.constants = super::super::module_constants(module);
+    resolver.time_scale = module.time_scale;
+    resolver.cast_types = Some(types);
+    for (index, p) in module
+        .parameters
+        .iter_mut()
+        .chain(&mut module.localparams)
+        .enumerate()
+    {
+        if let Some(value) = &mut p.default {
+            resolver.substitute(value);
+            resolver.constants.definitions[index].default = Some(value.clone());
+        }
+    }
+    if let Some(error) = resolver.packed_error.into_inner() {
+        record_error(module, error)?;
+    }
+    Ok(())
+}
+
+impl Unroller<'_> {
+    pub(in crate::parser::generate) fn cast_pattern(
+        &self,
+        cast: &mut IntegralCastExpr,
+        types: &SvTypes,
+    ) -> Result<(), ParseError> {
+        use IntegralCastTarget as Target;
+        let span = cast.operand.span();
+        let atom = |width: u32| Axis {
+            range: VectorBounds {
+                msb: i64::from(width - 1),
+                lsb: 0,
+            },
+            stride: 1,
+        };
+        let (axis, binary) = match &cast.target {
+            Target::Integer => (Some(atom(32)), false),
+            Target::Time => (Some(atom(64)), false),
+            Target::Integral(ty) => (ty.atom_width().map(atom), ty.is_two_state()),
+            Target::Width(_) => {
+                let Some(id) = cast.type_name(Some(types)) else {
+                    return Err(error(
+                        span,
+                        "a size cast cannot supply the type of an assignment pattern",
+                    ));
+                };
+                let data = &types.aliases[&id.name];
+                // Record members bind after the selected generate body is known.
+                if data.aggregate.is_some() || data.record.is_some() {
+                    return Ok(());
+                }
+                if data.enumeration.is_some() || !data.unpacked.is_empty() {
+                    return Err(error(
+                        span,
+                        "expected a packed array type for assignment pattern",
+                    ));
+                }
+                let axes = if let Some(mut outer) = data.range.clone() {
+                    flatten_range(&mut outer, &data.inner, &self.constants, self.time_scale)?
+                } else {
+                    std::sync::Arc::from([])
+                };
+                return self.pattern(&mut cast.operand, &axes, None, data.integral.is_two_state());
+            }
+            Target::Signing(_) => {
+                return Err(error(span, "assignment pattern requires a data type"));
+            }
+            _ => return Ok(()),
+        };
+        self.pattern(&mut cast.operand, axis.as_slice(), None, binary)
+    }
+}

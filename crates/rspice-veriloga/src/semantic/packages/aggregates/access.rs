@@ -169,6 +169,7 @@ impl<'a> Access<'a> {
             self.check(layout.pattern(&mut cast.operand, None, &self.shapes));
         }
     }
+
     /// A member's declared type has its original bounds, whereas a slice of
     /// the backing vector is normalized to [width-1:0]. The selector of an
     /// unpacked element isn't evaluated by an object query.

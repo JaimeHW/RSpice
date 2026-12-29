@@ -12,7 +12,7 @@ pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
 
 #[derive(Clone)]
 pub(super) struct Layout {
-    named: Option<crate::ast::SvIntegralType>,
+    pub(super) named: Option<crate::ast::SvIntegralType>,
     element: Shape,
     packed: Vec<VectorBounds>,
     dimensions: Vec<VectorBounds>,
