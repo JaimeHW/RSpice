@@ -43,7 +43,7 @@ mod probe_flags;
 use annotations::draw_operating_point_annotations;
 pub use annotations::{
     BadgeLayoutMemo, BadgePlacement, BadgeSubject, OperatingPointCanvasAnnotation, PlacedBadge,
-    place_badges,
+    StandingBadge, badge_quantity, place_badges, standing_badges,
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{draw_keyboard_focus, keyboard_focus_matches_selection};

@@ -1298,6 +1298,99 @@ pub fn place_badges(
     }
 }
 
+/// A solved quantity as an operating-point badge reads it: four significant
+/// digits, then the SI prefix joined to its unit, with micro spelled `µ`, so
+/// a badge reads `912.4 mV` or `21.4 µA`, never `912.430m V`.
+#[must_use]
+pub fn badge_quantity(value: f64, unit: &str) -> String {
+    use rspice_vocabulary::quantity::engineering::{
+        EngineeringPrecision, format_engineering_display_with,
+    };
+
+    // The mantissa decides how many decimals make four digits.
+    let fixed = format_engineering_display_with(value, EngineeringPrecision::Fixed(3));
+    let mantissa = fixed
+        .trim_end_matches(char::is_alphabetic)
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        .abs();
+    let decimals = if mantissa > 0.0 {
+        (3.0 - mantissa.log10().floor()).clamp(0.0, 3.0) as u8
+    } else {
+        0
+    };
+    let text = format_engineering_display_with(value, EngineeringPrecision::UpTo(decimals));
+    if unit.is_empty() {
+        return text;
+    }
+    let digits = text.trim_end_matches(char::is_alphabetic);
+    let prefix = &text[digits.len()..];
+    if prefix.is_empty() {
+        format!("{digits} {unit}")
+    } else {
+        format!("{digits} {prefix}{unit}")
+    }
+}
+
+/// Where a badge stands on a drawing nobody is looking at yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StandingBadge {
+    /// The annotation it letters.
+    pub index: usize,
+    /// It stands away from its net's label, so it has to name the net.
+    pub names_net: bool,
+    /// Where its first letter stands on the baseline, in world units.
+    pub at: Pos2,
+}
+
+/// Where each badge stands with the whole drawing in view at its own size,
+/// as a page shows it. `letters` is how many letters the longest line of
+/// each badge has, without and with its net's name before it.
+#[must_use]
+pub fn standing_badges(
+    view: &DesignView<'_>,
+    symbols: &SchematicSymbolContext,
+    annotations: &[OperatingPointCanvasAnnotation],
+    letters: &[(usize, Option<usize>)],
+) -> Vec<StandingBadge> {
+    // Both monospaced faces are 0.6 em wide, and a line is 1.2 em high.
+    let sizes: Vec<BadgeSize> = annotations
+        .iter()
+        .zip(letters)
+        .map(|(annotation, (lettered, named))| {
+            let height = annotation.lines.len().max(1) as f32 * BADGE_WORLD * 1.2;
+            let sized = |letters: usize| {
+                Vec2::new(letters as f32 * BADGE_WORLD * 0.6, height) + 2.0 * KNOCKOUT_OUTSET
+            };
+            BadgeSize {
+                lettered: sized(*lettered),
+                named: named.map(sized),
+            }
+        })
+        .collect();
+    let placed = place_badges(
+        &BadgePlacement {
+            view,
+            symbols,
+            annotations,
+            sizes: &sizes,
+            zoom: 1.0,
+            world_view: Rect::EVERYTHING,
+            probe_status: &|_| ProbeVisualStatus::Hidden,
+        },
+        None,
+    );
+    placed
+        .iter()
+        .map(|placed| StandingBadge {
+            index: placed.index,
+            names_net: placed.candidate >= BESIDE_LABEL_SPOTS
+                && sizes[placed.index].named.is_some(),
+            at: placed.rect.min + KNOCKOUT_OUTSET + Vec2::new(0.0, BADGE_WORLD * 0.95),
+        })
+        .collect()
+}
+
 pub(super) fn draw_operating_point_annotations(
     painter: &Painter,
     available: Rect,

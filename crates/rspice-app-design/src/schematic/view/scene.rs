@@ -21,7 +21,7 @@ use rspice_schematic_editor::view::{
     cross_probe::wrapped_signal_name,
     pointer_target::{self, PointerTarget},
     scene::{
-        self, BadgeSubject, OperatingPointCanvasAnnotation, net_class_color,
+        self, BadgeSubject, OperatingPointCanvasAnnotation, badge_quantity, net_class_color,
         normalized_probe_expression,
     },
     tool_input::{ToolPointerAction, ToolPointerView},
@@ -1438,37 +1438,6 @@ pub(super) fn refresh_voltage_badges(state: &mut CanvasParts<'_>) {
 /// The operating-point annotations the canvas paints: the voltage badges,
 /// reused while their inputs stand still, then the selected devices'
 /// currents, device operating points and power.
-/// A solved quantity as an operating-point badge reads it: four significant
-/// digits, then the SI prefix joined to its unit, with micro spelled `µ`, so
-/// a badge reads `912.4 mV` or `21.4 µA`, never `912.430m V`.
-pub(super) fn badge_quantity(value: f64, unit: &str) -> String {
-    use crate::quantity::engineering::{EngineeringPrecision, format_engineering_display_with};
-
-    // The mantissa decides how many decimals make four digits.
-    let fixed = format_engineering_display_with(value, EngineeringPrecision::Fixed(3));
-    let mantissa = fixed
-        .trim_end_matches(char::is_alphabetic)
-        .parse::<f64>()
-        .unwrap_or(0.0)
-        .abs();
-    let decimals = if mantissa > 0.0 {
-        (3.0 - mantissa.log10().floor()).clamp(0.0, 3.0) as u8
-    } else {
-        0
-    };
-    let text = format_engineering_display_with(value, EngineeringPrecision::UpTo(decimals));
-    if unit.is_empty() {
-        return text;
-    }
-    let digits = text.trim_end_matches(char::is_alphabetic);
-    let prefix = &text[digits.len()..];
-    if prefix.is_empty() {
-        format!("{digits} {unit}")
-    } else {
-        format!("{digits} {prefix}{unit}")
-    }
-}
-
 pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPointCanvasAnnotation> {
     let Some((dc_op, retained_annotation, device_op)) = annotated_operating_point(state) else {
         return Vec::new();
