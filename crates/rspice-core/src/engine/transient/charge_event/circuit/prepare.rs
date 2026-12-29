@@ -383,6 +383,7 @@ impl<'a> PreparedEventCircuit<'a> {
     }
 
     /// The mixed caller separately checks host drives and diode storage.
+    #[cfg(feature = "veriloga")]
     pub(in crate::engine::transient) fn linear_except_mixed_and_diodes(
         circuit: &crate::CircuitData,
     ) -> bool {
