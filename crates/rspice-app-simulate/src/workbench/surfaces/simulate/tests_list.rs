@@ -13,10 +13,11 @@ use std::collections::HashMap;
 use egui::{Key, Modifiers, Ui};
 
 use crate::product::{ObjectRevision, SimulationPlanId};
-use crate::state::{PreflightReport, PreparedRunReceipt};
+use crate::state::{PlanRootRefusal, PreflightReport, PreparedRunReceipt};
 use crate::ui::widgets::table::EditOutcome;
 use crate::ui::widgets::{ListRename, ListRow, Problem};
 use crate::workbench::app_state::Model;
+use crate::workbench::chrome::toolbar::run_config_chip::SINGLE_RUN;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
 
@@ -119,6 +120,9 @@ struct TestRow {
     name: String,
     /// What it runs and how, under its name.
     detail: String,
+    /// Why no run of it can start: the project has lost the cell it
+    /// simulates.
+    lost_cell: Option<String>,
     enabled: bool,
     open: bool,
     revision: Option<ObjectRevision>,
@@ -158,6 +162,7 @@ fn test_rows(model: &Model) -> Vec<TestRow> {
     let stable = setup.stable_analysis_plan().ok();
     let open = stable.map(|plan| plan.id());
     let execution = &model.simulation.execution;
+    let several = model.workspace.drawn_cells(&model.library_manager).len() > 1;
     setup
         .plan_order()
         .into_iter()
@@ -189,12 +194,26 @@ fn test_rows(model: &Model) -> Vec<TestRow> {
                     .then_some(RunNow::Queued)
             };
             let last_run = newest_run(model, id);
+            let design = setup.design_of_plan(id).unwrap_or_default();
+            // Asked as Run asks it, so a row refuses exactly what Run does.
+            let lost = model
+                .workspace
+                .plan_root_refusal(design, &model.schematic)
+                .filter(|refusal| matches!(refusal, PlanRootRefusal::Gone { .. }));
             TestRow {
                 id,
                 name: setup
                     .plan_name(id)
                     .map_or_else(String::new, ToString::to_string),
-                detail: test_detail(model, plan, run_set),
+                detail: match &lost {
+                    Some(lost) => format!("{} is no longer in the project", lost.cell()),
+                    None => {
+                        let cell =
+                            several.then(|| model.workspace.plan_simulation_root(design).cell);
+                        test_detail(model, cell, plan, run_set)
+                    }
+                },
+                lost_cell: lost.map(|lost| lost.run_sentence()),
                 enabled: setup.plan_enabled(id).unwrap_or(true),
                 open: open == Some(id),
                 revision: plan.map(|plan| plan.revision()),
@@ -209,11 +228,14 @@ fn test_rows(model: &Model) -> Vec<TestRow> {
         .collect()
 }
 
-/// What a test runs and how, as its row says it under its name: its
-/// analyses in its order, by the names the Analyses page gives them, then
-/// how it runs, in the run chip's words.
+/// What a test runs and how, as its row says it under its name: `cell`, the
+/// cell it simulates, where the project has more than one to simulate; its
+/// analyses in its order, by the names the Analyses page gives them; then
+/// how it runs, in the run chip's words. Beside a cell a single run, which
+/// is what a test is set to until its reader asks for more, goes unsaid.
 fn test_detail(
     model: &Model,
+    cell: Option<String>,
     plan: Option<&crate::simulation::plan::SimulationPlan>,
     run_set: Option<&rspice_simulation_contract::run_set::RunSetState>,
 ) -> String {
@@ -230,13 +252,16 @@ fn test_detail(
     } else {
         analyses.join(", ")
     };
-    match run_set {
-        Some(run_set) => format!(
-            "{analyses} \u{b7} {}",
+    let runs = run_set
+        .map(|run_set| {
             crate::workbench::chrome::toolbar::run_config_chip::test_run_words(model, run_set)
-        ),
-        None => analyses,
-    }
+        })
+        .filter(|words| cell.is_none() || words != SINGLE_RUN);
+    cell.into_iter()
+        .chain([analyses])
+        .chain(runs)
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 /// The sequence of the newest kept run of the test `id`.
@@ -360,6 +385,7 @@ pub(crate) fn tests_list(
             (None, Some(findings)) if findings.count > 0 => {
                 (problem_count(findings.count), findings.worst)
             }
+            (None, _) if row.lost_cell.is_some() => (String::new(), Some(Problem::Failure)),
             (None, _) if row.unmet.is_some() => (
                 row.last_run
                     .map(|sequence| format!("Run {sequence} \u{b7} Fail"))
@@ -405,7 +431,9 @@ pub(crate) fn tests_list(
             crate::workbench::app_state::session::shortcuts::report_escape_owner(field);
         }
         let response = &shown.response;
-        if row.run.is_none()
+        if let Some(why) = &row.lost_cell {
+            response.clone().on_hover_text(why);
+        } else if row.run.is_none()
             && let (Some(sequence), Some(unmet)) = (row.last_run, &row.unmet)
         {
             response

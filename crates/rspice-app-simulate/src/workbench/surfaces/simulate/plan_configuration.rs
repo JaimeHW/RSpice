@@ -7,16 +7,89 @@
 //! until they pick another, so the selects on the page bar say what it
 //! follows as well as what it would run.
 
-use crate::state::CellViewRef;
+use crate::state::{CellViewRef, PlanRootRefusal};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use rspice_design::configuration_set::ConfigurationSet;
-use rspice_simulation_contract::design_configuration::DesignConfiguration;
+use rspice_simulation_contract::design_configuration::{DesignConfiguration, PlanDesign};
+
+#[cfg(test)]
+pub(super) mod tests;
+
+/// What the bar's menu of cells is called.
+pub const CELL_LABEL: &str = "Simulates";
 
 /// What the bar's configuration menu is called.
 pub const CONFIGURATION_LABEL: &str = "Configuration";
+
+/// The cells a plan can simulate and the one it simulates now. Offered only
+/// where there is a choice: a project with one drawing says its cell and
+/// view, as a test there has nothing to choose.
+pub struct CellChoices {
+    pub selected: String,
+    pub options: Vec<String>,
+    values: Vec<Option<CellViewRef>>,
+}
+
+impl CellChoices {
+    /// `None` where the project has one drawing and the plan simulates it.
+    /// Whether it still does is asked as Run asks it.
+    pub fn of(model: &Model) -> Option<Self> {
+        let cells = model.workspace.drawn_cells(&model.library_manager);
+        let chosen = model.sim_setup.simulated_cell.as_ref();
+        let place = |wanted: &CellViewRef| {
+            cells
+                .iter()
+                .position(|cell| cell.key().eq_ignore_ascii_case(&wanted.key()))
+        };
+        let gone = matches!(
+            model.plan_root_refusal(),
+            Some(PlanRootRefusal::Gone { .. })
+        );
+        if cells.len() < 2 && !gone {
+            return None;
+        }
+        let top = model.workspace.plan_simulation_root(PlanDesign {
+            cell: None,
+            configuration: model.sim_setup.design_configuration,
+        });
+        let mut options = vec![format!("Top cell \u{b7} {}", top.cell)];
+        // Two views or two libraries may hold a cell of one name.
+        options.extend(cells.iter().map(|cell| {
+            let alike = cells
+                .iter()
+                .filter(|other| other.cell.eq_ignore_ascii_case(&cell.cell))
+                .count();
+            if alike > 1 {
+                cell.display_path()
+            } else {
+                cell.cell.clone()
+            }
+        }));
+        let selected = match chosen {
+            None => options[0].clone(),
+            Some(chosen) => place(chosen).map_or_else(
+                || format!("{} (not in the project)", chosen.cell),
+                |place| options[place + 1].clone(),
+            ),
+        };
+        let values = std::iter::once(None)
+            .chain(cells.into_iter().map(Some))
+            .collect();
+        Some(Self {
+            selected,
+            options,
+            values,
+        })
+    }
+
+    /// The cell option `index` names, `None` for the project's top cell.
+    pub fn value(&self, index: usize) -> Option<Option<CellViewRef>> {
+        self.values.get(index).cloned()
+    }
+}
 
 /// The configurations a plan can name, in the order the Configuration page
 /// lists them, and the one it names now. A configuration belongs to its top
@@ -84,6 +157,46 @@ impl ConfigurationChoices {
 /// there.
 fn starts_from(configuration: &ConfigurationSet, cell: &CellViewRef) -> bool {
     configuration.root().key().eq_ignore_ascii_case(&cell.key())
+}
+
+/// Make `cell` the cell the active plan simulates, `None` for the project's
+/// top cell, as one step of the setup's Undo and a change to the plan with
+/// its receipt. A configuration belongs to its top cell, so one the plan
+/// named for another cell goes back to "Used for runs" in the same step.
+/// Returns whether it changed anything; why the plan refused it is the error.
+pub fn commit_simulated_cell(
+    cx: &mut Cx<'_, SimulateFeature>,
+    cell: Option<CellViewRef>,
+) -> Result<bool, String> {
+    if cx.model.sim_setup.simulated_cell == cell {
+        return Ok(false);
+    }
+    let step = cx.model.setup_snapshot(SetupParts::DESIGN);
+    let mut setup = cx.model.sim_setup.clone();
+    if let (DesignConfiguration::Named(id), Some(cell)) = (setup.design_configuration, &cell)
+        && cx
+            .model
+            .workspace
+            .content
+            .configuration_sets
+            .find(id)
+            .is_none_or(|configuration| !starts_from(configuration, cell))
+    {
+        setup.design_configuration = DesignConfiguration::UsedForRuns;
+    }
+    let name = cell.as_ref().map_or_else(
+        || "the project's top cell".to_owned(),
+        |cell| cell.cell.clone(),
+    );
+    setup.simulated_cell = cell;
+    let receipt = setup
+        .commit_active_plan_configuration_change(format!("The test simulates {name}."))
+        .map_err(|error| error.to_string())?;
+    cx.model.sim_setup = setup;
+    cx.model.record_setup_change("cell to simulate", step);
+    crate::workbench::simulate::invalidate_preflight(cx);
+    cx.model.record_plan_receipt(receipt.status_line());
+    Ok(true)
 }
 
 /// Make `design` the configuration the active plan runs, as one step of the

@@ -109,8 +109,8 @@ fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
     }
 }
 
-/// The bar every Simulate page opens with: the test's name, the design it
-/// runs and the configuration it runs it in; the page's own action; then, at
+/// The bar every Simulate page opens with: the test's name, the cell it
+/// simulates and the configuration it runs it in; the page's own action; then, at
 /// the right end, the plot under the Analyses page and the test's newest run,
 /// and on a run set page whose mode Run does not use, the mode Run uses and
 /// the control that makes it this page's. The Stimuli page reports how many
@@ -119,6 +119,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let test = cx.model.sim_setup.active_plan_name().as_str().to_owned();
     let root = cx.model.plan_root_reference();
     let design = format!("{} \u{b7} {}", root.cell, root.view);
+    let cells = plan_configuration::CellChoices::of(cx.model);
     let choices = plan_configuration::ConfigurationChoices::of(cx.model);
     let prior = prior_plan_run(cx.model);
     let action = page_action(page);
@@ -137,6 +138,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     } else {
         Vec::new()
     };
+    let mut cell = None;
     let mut picked = None;
     let mut acted = false;
     let mut duplicate = false;
@@ -169,11 +171,20 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
                     .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
                     .color(t.color.text),
             );
-            ui.label(
-                RichText::new(&design)
+            let dim = |text: &str| {
+                RichText::new(text)
                     .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text_dim),
-            );
+                    .color(t.color.text_dim)
+            };
+            match &cells {
+                Some(cells) => {
+                    ui.label(dim("simulates"));
+                    cell = cell_select(ui, cells);
+                }
+                None => {
+                    ui.label(dim(&design));
+                }
+            }
             picked = configuration_select(ui, &choices);
             // Each page's buttons are its own controls, not the ones in that
             // place on the page before: Remove here and the Variables page's
@@ -248,6 +259,13 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     if use_mode && let Some(mode) = page.run_mode() {
         cx.execute(SimulateCommand::RunMode(mode).key());
     }
+    if let Some(cell) = cell
+        && let Err(error) = plan_configuration::commit_simulated_cell(cx, cell)
+    {
+        cx.wb.prompt_warning(format!(
+            "The cell the test simulates was not changed: {error}"
+        ));
+    }
     if let Some(design) = picked
         && let Err(error) = plan_configuration::commit_design_configuration(cx, design)
     {
@@ -293,6 +311,26 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
 }
 
+/// The cell the test simulates: the project's top cell, which it follows
+/// until it names another, or one it names. As wide as its longest choice,
+/// within what a bar spares one control. Returns the one picked this frame,
+/// `None` in it for the project's top cell.
+fn cell_select(
+    ui: &mut Ui,
+    choices: &plan_configuration::CellChoices,
+) -> Option<Option<crate::state::CellViewRef>> {
+    let width = select_width(ui, &choices.options).min(DESIGN_SELECT_MAX_WIDTH);
+    select(
+        ui,
+        "simulation.plan.cell",
+        plan_configuration::CELL_LABEL,
+        &choices.selected,
+        &choices.options,
+        width,
+    )
+    .and_then(|index| choices.value(index))
+}
+
 /// The configuration the test runs its design in: the one the project marks
 /// for runs, which it follows until it names another, or one it names. The
 /// select is as wide as its longest choice, within what a bar spares one
@@ -301,7 +339,7 @@ fn configuration_select(
     ui: &mut Ui,
     choices: &plan_configuration::ConfigurationChoices,
 ) -> Option<DesignConfiguration> {
-    let width = select_width(ui, &choices.options).min(CONFIGURATION_SELECT_MAX_WIDTH);
+    let width = select_width(ui, &choices.options).min(DESIGN_SELECT_MAX_WIDTH);
     select(
         ui,
         "simulation.plan.configuration",
@@ -313,8 +351,8 @@ fn configuration_select(
     .and_then(|index| choices.value(index))
 }
 
-/// The most of the bar the configuration select takes.
-const CONFIGURATION_SELECT_MAX_WIDTH: f32 = 300.0;
+/// The most of the bar the cell's select and the configuration's each take.
+const DESIGN_SELECT_MAX_WIDTH: f32 = 300.0;
 
 /// Show the retained result's plot in the dock under this page, rather than
 /// leaving the page for it.

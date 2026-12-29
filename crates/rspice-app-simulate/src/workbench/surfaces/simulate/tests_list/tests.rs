@@ -528,6 +528,47 @@ fn each_row_says_under_its_name_what_its_test_runs_and_how() {
     );
 }
 
+/// Where the project has several drawings, a row says which its test
+/// simulates; one whose drawing has gone says that instead, marked as a
+/// failure, and hovering it says why the test does not run.
+#[test]
+fn a_row_names_the_cell_its_test_simulates_where_there_are_several() {
+    use super::super::plan_configuration::{commit_simulated_cell, tests::draw_bench};
+    use rspice_simulation_contract::run_set::RunMode;
+
+    let mut driver = Driver::new();
+    driver.add("bias");
+    let top = driver.harness.model.plan_root_reference().cell;
+    let bench = draw_bench(&mut driver.harness.model);
+    assert_eq!(driver.detail("bias"), format!("{top} \u{b7} Transient"));
+
+    commit_simulated_cell(&mut driver.harness.cx(), Some(bench.clone()))
+        .expect("the test takes the cell");
+    assert_eq!(driver.detail("bias"), "bench \u{b7} Transient");
+    assert!(
+        driver
+            .detail("ota_ac")
+            .starts_with(&format!("{top} \u{b7} "))
+    );
+    let run_set = &mut driver.harness.model.sim_setup.run_set;
+    run_set.mode = RunMode::MonteCarlo;
+    run_set.monte_carlo.trials = 200;
+    assert_eq!(
+        driver.detail("bias"),
+        "bench \u{b7} Transient \u{b7} Monte Carlo, 200 trials"
+    );
+
+    driver
+        .harness
+        .model
+        .workspace
+        .content
+        .schematic_buffers
+        .remove(&bench.key());
+    assert_eq!(driver.detail("bias"), "bench is no longer in the project");
+    assert!(driver.says("bias").starts_with("Error: "));
+}
+
 /// A row's right end says the first of these that holds: its test runs,
 /// with how far the run has got; it waits to run; the last check found
 /// something in it; it has run. A test with none of them says nothing there.

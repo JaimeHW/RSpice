@@ -534,7 +534,7 @@ fn mode_line(model: &Model, mode: RunMode, runs: &Result<String, String>) -> (St
 }
 
 /// What the chip's line calls a corners-and-sweeps Run of one point.
-const SINGLE_RUN: &str = "Single run";
+pub(in crate::workbench) const SINGLE_RUN: &str = "Single run";
 
 /// How a test runs, as the chip's line names it but without the point a
 /// single run runs at: `Single run`, or the mode and what a run in it runs,
