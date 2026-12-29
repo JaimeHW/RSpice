@@ -691,7 +691,7 @@ fn kept_file_facts(ui: &Ui, reads: &SourceInspector<'_>, file: &OpenFile) -> Arc
         messages,
         points,
         heading: messages.text(MessageId::SourceFileFile),
-        path_text: file.path.display().to_string(),
+        path_text: crate::workbench::documents::deck_files::save_as::path_text(&file.path),
         included: include.and_then(|_| included_from(reads.netlist, file, messages)),
         lines: line_count.map(|count| count.to_string()),
         encoding_text: file.encoding.label().to_owned(),
