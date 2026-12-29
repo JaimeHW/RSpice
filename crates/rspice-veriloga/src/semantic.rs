@@ -4355,6 +4355,18 @@ impl SemanticAnalyzer {
                 self.assignment_events.operand_depth -= operand;
                 result?;
             }
+            // An anonymous block without declarations cannot shadow a name.
+            // Stacking empty frames makes every lookup walk all enclosing
+            // begin/end pairs in a deeply nested conditional.
+            AnalogStatement::Block(block)
+                if block.name.is_none()
+                    && block.variables.is_empty()
+                    && block.parameters.is_empty() =>
+            {
+                for statement in &block.statements {
+                    self.analyze_statement(statement, module, sink)?;
+                }
+            }
             AnalogStatement::Block(block) => {
                 let mut declared: HashMap<&SmolStr, Span> = HashMap::new();
                 for item in block

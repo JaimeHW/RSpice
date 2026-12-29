@@ -292,6 +292,23 @@ fn a_block_parameter_does_not_read_an_inner_declaration() {
 }
 
 #[test]
+fn anonymous_blocks_preserve_the_surrounding_locals_and_parameters() {
+    let nested = format!(
+        "begin : outer localparam real gain = 2; real x;
+         x = V(a);
+         {}
+           begin : inner real x; x = 7; I(o) <+ gain * x; end
+           I(o) <+ gain * x;
+         {}
+         end
+         I(o) <+ gain;",
+        "begin ".repeat(96),
+        "end ".repeat(96),
+    );
+    assert_eq!(current("parameter real gain = 5;", &nested, 3.0), 25.0);
+}
+
+#[test]
 fn a_block_parameter_that_changes_during_the_run_is_refused() {
     let error = rspice_veriloga::VerilogACompiler::default()
         .compile_runtime(
