@@ -6,16 +6,19 @@ impl VoltageSources {
     pub(in crate::circuit::storage::sources) fn pat_limit<const DERIVATIVE: bool>(
         levels: [Value; 2],
         timing: [Value; 4],
-        data: &str,
+        data: &crate::netlist::PatData,
         repeat_count: i32,
         time: Value,
         side: SourceTimeSide,
     ) -> Value {
         let [high, low] = levels;
         let [delay, rise, fall, sample] = timing;
-        let Some((first, last, count)) = Self::pat_data_shape(data) else {
+        let Some(bits) = data.bits() else {
             return Value::NAN;
         };
+        let count = bits.len();
+        let first = bits[0];
+        let last = bits[count - 1];
         if ![high, low, delay, rise, fall, sample, time]
             .into_iter()
             .all(Value::is_finite)
@@ -64,28 +67,43 @@ impl VoltageSources {
         let mut previous: Option<(Value, Value)> = None;
         let mut selected = None;
         let mut valid = true;
-        Self::visit_pat_points(high, low, rise, fall, sample, data, |at, value| {
-            // Centred ramps may overlap or extend past a pattern boundary.
-            // As in playback, the first endpoint beyond the query selects
-            // the segment. Every earlier point is on the other side of it.
-            valid &= at.is_finite() && value.is_finite();
-            if selected.is_none() && before(time, clock(at), side) {
-                selected = Some(if DERIVATIVE {
-                    previous.map_or(0.0, |left| segment_component::<true>(at, left, (at, value)))
-                } else if time == clock(at) {
-                    value
-                } else {
-                    previous.map_or(value, |left| {
-                        if time == clock(left.0) {
-                            left.1
-                        } else {
-                            shifted_segment_value(time, delay, duration, cycle, left, (at, value))
-                        }
-                    })
-                });
-            }
-            previous = Some((at, value));
-        });
+        let uncertainty = time.abs().max(base.abs()) * (4.0 * Value::EPSILON);
+        Self::visit_pat_region(
+            [high, low],
+            [rise, fall, sample],
+            bits,
+            Some((time - base, uncertainty)),
+            |at, value| {
+                // Centred ramps may overlap or extend past a pattern boundary.
+                // As in playback, the first endpoint beyond the query selects
+                // the segment. Every earlier point is on the other side of it.
+                valid &= at.is_finite() && value.is_finite();
+                if selected.is_none() && before(time, clock(at), side) {
+                    selected = Some(if DERIVATIVE {
+                        previous
+                            .map_or(0.0, |left| segment_component::<true>(at, left, (at, value)))
+                    } else if time == clock(at) {
+                        value
+                    } else {
+                        previous.map_or(value, |left| {
+                            if time == clock(left.0) {
+                                left.1
+                            } else {
+                                shifted_segment_value(
+                                    time,
+                                    delay,
+                                    duration,
+                                    cycle,
+                                    left,
+                                    (at, value),
+                                )
+                            }
+                        })
+                    });
+                }
+                previous = Some((at, value));
+            },
+        );
         if !valid {
             return Value::NAN;
         }

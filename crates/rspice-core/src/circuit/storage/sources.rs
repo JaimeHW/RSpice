@@ -2994,7 +2994,7 @@ impl VoltageSources {
         rise: Value,
         fall: Value,
         sample: Value,
-        data: &str,
+        data: &crate::netlist::PatData,
         repeat_count: i32,
         time: Value,
     ) -> Value {
@@ -3019,13 +3019,16 @@ impl VoltageSources {
         rise: Value,
         fall: Value,
         sample: Value,
-        data: &str,
+        data: &crate::netlist::PatData,
         repeat_count: i32,
         time: Value,
     ) -> Value {
-        let Some((first_bit, last_bit, bit_count)) = Self::pat_data_shape(data) else {
+        let Some(bits) = data.bits() else {
             return 0.0;
         };
+        let bit_count = bits.len();
+        let first_bit = bits[0];
+        let last_bit = bits[bit_count - 1];
         if ![vhi, vlo, delay, rise, fall, sample, time]
             .into_iter()
             .all(Value::is_finite)
@@ -3093,7 +3096,7 @@ impl VoltageSources {
             rise,
             fall,
             sample,
-            data,
+            bits,
             source_time,
             last_value,
             uncertainty,
@@ -3121,7 +3124,7 @@ impl VoltageSources {
         rise: Value,
         fall: Value,
         sample: Value,
-        data: &str,
+        bits: &[u8],
         time: Value,
         last_value: Value,
         uncertainty: Value,
@@ -3130,13 +3133,11 @@ impl VoltageSources {
         let mut result = if DERIVATIVE { 0.0 } else { last_value };
         let mut found = false;
         let mut near_clock = time < 0.0;
-        Self::visit_pat_points(
-            vhi,
-            vlo,
-            rise,
-            fall,
-            sample,
-            data,
+        Self::visit_pat_region(
+            [vhi, vlo],
+            [rise, fall, sample],
+            bits,
+            Some((time, uncertainty)),
             |point_time, point_value| {
                 if found {
                     return;
@@ -3210,39 +3211,84 @@ impl VoltageSources {
         fall: Value,
         sample: Value,
         data: &str,
-        mut visit: F,
+        visit: F,
     ) where
         F: FnMut(Value, Value),
     {
-        let bytes = data.as_bytes();
-        let Some((first_bit, last_bit, bit_count)) = Self::pat_data_shape(data) else {
-            return;
-        };
-        if ![vhi, vlo, rise, fall, sample * bit_count as Value]
-            .into_iter()
-            .all(Value::is_finite)
+        if Self::pat_data_shape(data).is_none()
+            || ![vhi, vlo, rise, fall, sample]
+                .into_iter()
+                .all(Value::is_finite)
             || rise <= 0.0
             || fall <= 0.0
             || sample <= 0.0
         {
             return;
         }
+        Self::visit_pat_region(
+            [vhi, vlo],
+            [rise, fall, sample],
+            &data.as_bytes()[1..],
+            None,
+            visit,
+        );
+    }
 
-        let seam = Self::pat_seam_value(vhi, vlo, first_bit, last_bit);
-        visit(0.0, seam);
-        if first_bit == b'1' {
-            visit(0.5 * rise, vhi);
-        } else {
-            visit(0.5 * fall, vlo);
+    fn visit_pat_region(
+        [vhi, vlo]: [Value; 2],
+        [rise, fall, sample]: [Value; 3],
+        bits: &[u8],
+        query: Option<(Value, Value)>,
+        mut visit: impl FnMut(Value, Value),
+    ) {
+        let count = bits.len();
+        let duration = count as Value * sample;
+        if !duration.is_finite() {
+            return;
         }
-
-        for bit_index in 2..=bit_count {
-            let current = bytes[bit_index];
-            let previous = bytes[bit_index - 1];
-            if current == previous {
+        // A centred edge that fits in one bit can only reach its immediate
+        // neighbours. Keep an extra bit for rounding the estimated position.
+        // Use the complete pattern for overlaps and compressed clocks.
+        let (start, end) = if let Some((time, uncertainty)) = query
+            && count >= 16
+            && rise <= sample
+            && fall <= sample
+            && 8.0 * uncertainty < sample
+            && (0.0..duration).contains(&time)
+        {
+            let bit = (time / sample) as usize;
+            (bit.saturating_sub(2), (bit + 3).min(count))
+        } else {
+            (0, count)
+        };
+        let first = bits[0];
+        let last = bits[count - 1];
+        let seam = Self::pat_seam_value(vhi, vlo, first, last);
+        // A bit centre provides the exact plateau level on each side of a
+        // cropped run, even when many consecutive bits are equal.
+        let centre = |bit: usize| {
+            (
+                (bit as Value + 0.5) * sample,
+                if bits[bit] == b'1' { vhi } else { vlo },
+            )
+        };
+        if start == 0 {
+            visit(0.0, seam);
+            if first == b'1' {
+                visit(0.5 * rise, vhi);
+            } else {
+                visit(0.5 * fall, vlo);
+            }
+        } else {
+            let (at, value) = centre(start);
+            visit(at, value);
+        }
+        for bit in start + 1..end {
+            let current = bits[bit];
+            if current == bits[bit - 1] {
                 continue;
             }
-            let boundary = (bit_index - 1) as Value * sample;
+            let boundary = bit as Value * sample;
             if current == b'0' {
                 visit(boundary - 0.5 * fall, vhi);
                 visit(boundary + 0.5 * fall, vlo);
@@ -3251,14 +3297,17 @@ impl VoltageSources {
                 visit(boundary + 0.5 * rise, vhi);
             }
         }
-
-        let pattern_duration = bit_count as Value * sample;
-        if last_bit == b'1' {
-            visit(pattern_duration - 0.5 * fall, vhi);
+        if end == count {
+            if last == b'1' {
+                visit(duration - 0.5 * fall, vhi);
+            } else {
+                visit(duration - 0.5 * rise, vlo);
+            }
+            visit(duration, seam);
         } else {
-            visit(pattern_duration - 0.5 * rise, vlo);
+            let (at, value) = centre(end - 1);
+            visit(at, value);
         }
-        visit(pattern_duration, seam);
     }
 
     /// First PAT cycle that may touch the transient and the start of the
@@ -5741,8 +5790,41 @@ mod tests {
     }
 
     #[test]
+    fn long_pat_windows_match_repeated_short_words() {
+        for word in ["00001111", "01010011"] {
+            let short = crate::netlist::PatData::from(format!("B{word}"));
+            let long = crate::netlist::PatData::from(format!("B{}", word.repeat(32)));
+            // Cross an interior run, then the long pattern's own seam.
+            for tick in 0..=2048 {
+                let time = Value::from(tick) / 8.0;
+                let sample = |data: &crate::netlist::PatData| {
+                    let slope = |side| {
+                        VoltageSources::pat_limit::<true>(
+                            [1., 0.],
+                            [-80., 0.25, 0.5, 1.],
+                            data,
+                            -1,
+                            time,
+                            side,
+                        )
+                    };
+                    [
+                        VoltageSources::pat_time_component::<false>(
+                            1., 0., -80., 0.25, 0.5, 1., data, -1, time,
+                        ),
+                        slope(SourceTimeSide::LeftLimit),
+                        slope(SourceTimeSide::RightLimit),
+                    ]
+                };
+                assert_eq!(sample(&long), sample(&short), "{word} t={time}");
+            }
+        }
+    }
+
+    #[test]
     fn published_pat_keeps_large_finite_plateaus_slopes_and_seams() {
         for (data, sign) in [("B10", 1.0), ("B01", -1.0)] {
+            let data = &crate::netlist::PatData::from(data);
             let value = |hi, lo, time| {
                 VoltageSources::pat_time_component::<false>(
                     hi, lo, 0.0, 4.0, 4.0, 10.0, data, -1, time,
@@ -5765,6 +5847,7 @@ mod tests {
     fn published_pat_uses_the_outgoing_edge_and_exact_cycle_clock() {
         let delay = 2_f64.powi(52);
         for (data, after) in [("B01", 1.), ("B10", 0.)] {
+            let data = &crate::netlist::PatData::from(data);
             let time = delay + 1.0;
             assert_eq!(
                 VoltageSources::pat_time_component::<false>(
@@ -5806,6 +5889,7 @@ mod tests {
             (-0.13, 0.7, 7e-10, 1400000.5700000003, 10.0),
         ] {
             for (data, expected) in [("B01", rising), ("B10", 12.0 - rising)] {
+                let data = &crate::netlist::PatData::from(data);
                 let published = VoltageSources::pat_time_component::<false>(
                     10.0, 2.0, delay, width, width, sample, data, -1, time,
                 );
