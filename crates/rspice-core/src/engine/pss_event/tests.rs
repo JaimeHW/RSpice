@@ -3190,15 +3190,14 @@ fn event_shooting_requires_a_stationary_envelope_after_a_sine_burst() {
     }
 }
 
-/// A source that settles before the orbit can start is constant on it: a
-/// soft-start supply ramping to 1 V over the first 5 µs drives the switched
-/// RL's orbit once the stabilization runs a period past the ramp, at
-/// TSTAB = 20 µs, and the app's preflight agrees. At TSTAB = 5 µs the orbit
-/// may start at 4 µs, inside the ramp, and both refuse the supply by name.
+/// The switched RL supply reaches 1 V at 5 µs and holds it for the
+/// rest of the table. At TSTAB = 20 µs the solver and preflight both
+/// accept the orbit. At TSTAB = 5 µs the orbit may start at 4 µs,
+/// inside the ramp, so both refuse the supply by name.
 #[test]
 fn event_shooting_takes_a_source_that_settles_before_the_orbit_starts() {
     let deck = "soft-started switched rl
-vdd in 0 pwl(0 0 5u 1)
+vdd in 0 pwl(0 0 5u 1 1 1)
 vclk clk 0 pulse(0 1 0 1n 1n 499n 1u)
 s1 in x clk 0 sw1
 rf x 0 10

@@ -451,9 +451,9 @@ impl VoltageSources {
         }
     }
 
-    /// A PWL table's drive: periodic over its repeated span when it repeats,
-    /// else settled at its last knot. Before its delay it holds its first
-    /// value, or is 0 where the dialect says so (`zero_before_delay`).
+    /// A PWL drive repeats over its specified span or settles at its last
+    /// level change. Before its delay it holds its first value or zero,
+    /// depending on the dialect (`zero_before_delay`).
     fn steady_pwl_drive(
         mut points: impl Iterator<Item = (Value, Value)>,
         delay: Value,
@@ -465,18 +465,22 @@ impl VoltageSources {
             return SteadyDrive::Constant;
         };
         let mut last = first_time;
-        let mut constant = true;
+        let mut previous = first_value;
+        let mut last_change = None;
         for (time, value) in points {
+            if value != previous {
+                last_change = Some(time);
+                previous = value;
+            }
             last = time;
-            constant &= value == first_value;
         }
-        if constant {
+        let Some(last_change) = last_change else {
             return if zero_before_delay && delay > 0.0 && first_value != 0.0 {
                 SteadyDrive::Settles { at: delay }
             } else {
                 SteadyDrive::Constant
             };
-        }
+        };
         // A negative table offset can move every knot before TD. A
         // source held at zero until TD has yet to make its first change.
         let active_from = |time: Value| {
@@ -498,7 +502,7 @@ impl VoltageSources {
                 }
             }
             _ => SteadyDrive::Settles {
-                at: active_from(last),
+                at: active_from(last_change),
             },
         }
     }
