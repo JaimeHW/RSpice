@@ -400,7 +400,15 @@ impl SvTypes {
         Ok(())
     }
 
-    pub(super) fn apply(&self, module: &mut Module) {
+    pub(super) fn apply(&self, module: &mut Module) -> Result<(), SemanticError> {
+        // Check the actual type on every specialization, before flattening.
+        for net in &module.digital_nets {
+            if let (Some(range), Some(target)) = (&net.range, &net.nettype)
+                && let Some(data) = self.aliases.get(target.written().as_str())
+            {
+                data.check_packed_element(range.span)?;
+            }
+        }
         let mut wires = BTreeSet::new();
         for port in &mut module.port_declarations {
             let Some(target) = &port.nettype else {
@@ -409,6 +417,8 @@ impl SvTypes {
             let Some(data) = self.aliases.get(target.written().as_str()) else {
                 continue;
             };
+            let prefixed = port.range.is_some();
+            let integral = data.storage_type(prefixed);
             let variable = match port.net_type {
                 Some(PortNetType::Variable(_)) => true,
                 Some(PortNetType::Wire(_)) => false,
@@ -418,7 +428,7 @@ impl SvTypes {
                 }
             };
             port.net_type = Some(if variable {
-                PortNetType::Variable(data.integral)
+                PortNetType::Variable(integral)
             } else {
                 wires.extend(port.names.iter().cloned());
                 match port.net_type {
@@ -427,8 +437,10 @@ impl SvTypes {
                 }
             });
             port.nettype = None;
-            port.range = data.range.clone();
-            port.signedness = data.signedness;
+            if !prefixed {
+                port.range = data.range.clone();
+                port.signedness = data.signedness;
+            }
         }
         module.digital_nets.retain_mut(|net| {
             let Some(target) = &net.nettype else {
@@ -449,11 +461,26 @@ impl SvTypes {
             {
                 module.packed_rows.remove(&first.name);
             }
-            if !data.inner.is_empty() {
+            // Dimensions written on the object precede all axes of its
+            // element type. Preserve declaration order through generate.
+            let prefixed = net.range.is_some();
+            if prefixed {
                 for item in &net.items {
                     module
                         .packed_rows
-                        .insert(item.name.clone(), data.inner.clone());
+                        .entry(item.name.clone())
+                        .or_default()
+                        .extend(data.range.iter().chain(&data.inner).cloned());
+                }
+            } else {
+                net.range = data.range.clone();
+                net.signedness = data.signedness;
+                if !data.inner.is_empty() {
+                    for item in &net.items {
+                        module
+                            .packed_rows
+                            .insert(item.name.clone(), data.inner.clone());
+                    }
                 }
             }
             let explicit = net.kind != DigitalNetKind::UNBOUND_NETTYPE;
@@ -467,22 +494,21 @@ impl SvTypes {
                     net.kind = DigitalNetKind::Wire;
                 }
                 net.nettype = None;
-                net.range = data.range.clone();
-                net.signedness = data.signedness;
                 true
             } else {
                 module.digital_variables.push(DigitalVariableDecl {
                     local_packed: None,
                     const_lifetime: None,
-                    kind: DigitalVariableKind::Integral(data.integral),
-                    signedness: data.signedness,
-                    range: data.range.clone(),
+                    kind: DigitalVariableKind::Integral(data.storage_type(prefixed)),
+                    signedness: net.signedness,
+                    range: net.range.take(),
                     items: std::mem::take(&mut net.items),
                     span: net.span,
                 });
                 false
             }
         });
+        Ok(())
     }
 }
 
@@ -515,6 +541,30 @@ pub(super) fn array_bounds(
 }
 
 impl SvPackedType {
+    pub(super) fn check_packed_element(&self, span: Span) -> Result<(), SemanticError> {
+        if !self.unpacked.is_empty()
+            || self.record.is_some()
+            || self.aggregate.is_some()
+            || self.enumeration.is_some()
+        {
+            return Err(error(
+                "additional packed dimensions require a plain integral element type".into(),
+                span,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn storage_type(&self, prefixed: bool) -> SvIntegralType {
+        if !prefixed {
+            self.integral
+        } else if self.integral.is_two_state() {
+            SvIntegralType::Bit
+        } else {
+            SvIntegralType::Logic
+        }
+    }
+
     pub(super) fn set_array_dimensions(
         &mut self,
         mut axes: Vec<ArrayDimension>,

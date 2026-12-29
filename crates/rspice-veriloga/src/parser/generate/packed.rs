@@ -505,10 +505,14 @@ pub(super) fn flatten(
         )
     };
     let mut shapes = HashMap::new();
-    let nets = module
-        .digital_nets
-        .iter_mut()
-        .map(|decl| (&decl.items, &mut decl.range, None, decl.nettype.is_some()));
+    let nets = module.digital_nets.iter_mut().map(|decl| {
+        (
+            &decl.items,
+            &mut decl.range,
+            None,
+            decl.nettype.is_some() && !decl.kind.bound_nettype(),
+        )
+    });
     let vars = module
         .digital_variables
         .iter_mut()
@@ -520,9 +524,11 @@ pub(super) fn flatten(
         let Some(inner) = packed.get(&first.name) else {
             continue;
         };
-        if deferred && inner.is_empty() && range.is_none() {
-            // A named type gets its dimensions when packages are bound.
-            module.packed_rows.insert(first.name.clone(), Vec::new());
+        if deferred {
+            // An unbound type can add more axes after generate expansion.
+            for item in items {
+                module.packed_rows.insert(item.name.clone(), inner.clone());
+            }
             continue;
         }
         let two_state = kind.is_some_and(DigitalVariableKind::is_two_state);
@@ -541,6 +547,13 @@ pub(super) fn flatten(
                 table.insert(item.name.clone(), bounds.clone());
             }
         }
+        let signed_depth = module.sv_types.as_deref().and_then(|types| {
+            let ty = types.aliases.get(types.objects.get(&first.name)?)?;
+            let depth = axes
+                .len()
+                .checked_sub(usize::from(ty.range.is_some()) + ty.inner.len())?;
+            (ty.signedness == Signedness::Signed && depth > 0).then_some(depth)
+        });
         for item in items {
             shapes.insert(
                 item.name.clone(),
@@ -553,7 +566,7 @@ pub(super) fn flatten(
                     } else {
                         ShapeUse::Data
                     },
-                    signed_element: None,
+                    signed_element: signed_depth.map(|n| n + item.dimensions.len()),
                 },
             );
         }
@@ -855,6 +868,14 @@ impl Unroller<'_> {
                 }
             }
             *expression = read;
+        } else if selection.single()
+            && self.packed.get(name).is_some_and(|shape| {
+                shape.usage == ShapeUse::PatternOnly
+                    && shape.signed_element == Some(selection.depth())
+            })
+        {
+            // A named signed scalar needs no coordinate rewrite.
+            *expression = IntegralCastTarget::SignedMember.apply(expression.clone());
         }
     }
 

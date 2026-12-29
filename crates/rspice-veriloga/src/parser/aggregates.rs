@@ -111,43 +111,4 @@ impl Parser<'_> {
         self.expect(TokenKind::RBrace)?;
         Ok((elements, Some(names.into_boxed_slice())))
     }
-
-    /// Distinguish `T [N:0] a` from an unpacked parameter `a [N:0] = ...`.
-    pub(super) fn named_parameter_type_follows(&self) -> bool {
-        if self.named_port_type_follows() {
-            return true;
-        }
-        let mut at = if self.scoped_name_follows() {
-            self.pos + 3
-        } else if matches!(
-            self.current().kind,
-            TokenKind::Identifier | TokenKind::EscapedIdentifier
-        ) {
-            self.pos + 1
-        } else {
-            return false;
-        };
-        let kind = |i: usize| self.tokens.get(i).map(|t| t.kind);
-        if kind(at) != Some(TokenKind::LBracket) {
-            return false;
-        }
-        let mut depth = 0;
-        while let Some(token) = kind(at) {
-            at += 1;
-            match token {
-                TokenKind::LBracket => depth += 1,
-                TokenKind::RBracket => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        matches!(
-            kind(at),
-            Some(TokenKind::Identifier | TokenKind::EscapedIdentifier)
-        )
-    }
 }

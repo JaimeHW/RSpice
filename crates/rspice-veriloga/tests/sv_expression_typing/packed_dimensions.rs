@@ -32,6 +32,9 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "logic [1:0][7:0][2147483647:0] huge;",
         "localparam logic [65536:0][65536:0] huge='0;",
         "localparam int [3:0] illegal='0;",
+        "typedef logic [3:0] T[2]; T[1:0] bad;",
+        "nettype logic [3:0] bus; bus[1:0] bad;",
+        "typedef logic [1:0] T; T[65536:0][65536:0] bad;",
         "localparam [1:0][3:0] short_table='{8'h12};",
         "localparam logic [3:0] P[2]=data[0][2][1] ? '{1,2} : '{2,3};",
         "localparam logic [3:0] P[2]=1 ? '{1,2} : 8'h23;",
@@ -1321,5 +1324,51 @@ fn replicated_static_patterns_reuse_values_without_aliasing_words_or_scopes() {
     assert_eq!(
         execute(source, ["words", "other"]),
         ["11001xz010111xz0", "0100010001000100"]
+    );
+}
+
+#[test]
+fn named_types_follow_the_object_axes_through_generate_and_specialization() {
+    let source = r#"module leaf #(parameter type T=logic,parameter int N=2)();
+        logic [15:0] result;
+        logic [7:0] checks;
+        if (N>1) begin:g
+            T[N-1:0][3:2] a,b;
+            initial begin
+                a=16'h7654;
+                b=a; b[0][3]=4'hd;
+                result={a[1][3],b[1][2],b[0][3],a[0][2]};
+                checks={$dimensions(a)==3,$bits(a)==16,$bits(a[0])==8,
+                    $bits(b[1][2])==4,$left(a[1])==3,$low(a,3)==0,
+                    $high(a,3)==3,$right(b,1)==0};
+            end
+        end
+    endmodule
+    module m;leaf #(.T(logic[0:3]))u();endmodule"#;
+    assert_eq!(
+        execute(source, ["u.result", "u.checks"]),
+        ["0111011011010100", "11111111"]
+    );
+}
+
+#[test]
+fn named_element_selections_preserve_sign_and_storage_domain() {
+    let source = r#"package p; typedef logic signed [3:0] digit; endpackage
+    module m;
+        typedef bit[3:0] clean;
+        p::digit [1:0] pair[2];
+        clean [1:0] filtered;
+        logic[7:0] value,part,result;
+        initial begin
+            pair='{8'h43,8'hba};
+            value=pair[1][1];
+            part=pair[1][1:1];
+            filtered=8'bzz1x0x11;
+            result={filtered[1],filtered[0]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["value", "part", "result"]),
+        ["11111011", "00001011", "00100011"]
     );
 }

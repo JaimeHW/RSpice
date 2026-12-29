@@ -1033,6 +1033,16 @@ impl Unroller<'_> {
                 if let Some(target) = &net.nettype
                     && let Some(bound) = bindings.get(&target.span)
                 {
+                    if !net.kind.bound_nettype()
+                        && let Some(range) = &net.range
+                    {
+                        return Err(ParseError::new(
+                            ParseErrorKind::SvRefused(
+                                "a user-defined nettype cannot take packed dimensions".into(),
+                            ),
+                            range.span,
+                        ));
+                    }
                     bound.apply(net, &mut out.packed_rows);
                 }
             }

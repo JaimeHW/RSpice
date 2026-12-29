@@ -122,7 +122,7 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
             || crate::parser::pending_expansion(module);
         if let Some(types) = prototype_types {
             module.type_template = Some(std::sync::Arc::new(module.clone()));
-            type_parameters::apply(module, types);
+            type_parameters::apply(module, types)?;
         }
         if deferred && module.generate_template.is_some() {
             crate::parser::expand_generic_declaration(module)?;
@@ -800,7 +800,7 @@ impl BoundModule {
             .digital_routines
             .extend(self.functions.iter().cloned());
         if let Some(types) = &self.types {
-            types.apply(module);
+            types.apply(module)?;
             module.sv_types = Some(types.clone());
         }
         for net in &mut module.digital_nets {
@@ -815,6 +815,12 @@ impl BoundModule {
             if let Some(target) = &net.nettype
                 && let Some(bound) = self.net_resolutions.get(target.written().as_str())
             {
+                if let Some(range) = &net.range {
+                    return Err(error(
+                        "a user-defined nettype cannot take packed dimensions".into(),
+                        range.span,
+                    ));
+                }
                 bound.apply(net, &mut module.packed_rows);
             }
         }

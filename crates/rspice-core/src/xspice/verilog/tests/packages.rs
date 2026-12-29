@@ -1438,3 +1438,40 @@ endpackage"#;
         assert_eq!(stdout(&report), "-3 -3 12\n");
     }
 }
+
+#[test]
+fn packed_port_lanes_use_the_type_parameter_of_each_instance() {
+    let src = r#"package p;
+    typedef logic [0:3] nibble;
+endpackage
+module pick #(parameter type T=logic, parameter int N=2)
+    (input T [N-1:0] data, input logic sel, output T value, output var T[1:0] pair);
+    wire T [N-1:0] bus = data;
+    always_comb begin
+        value=bus[sel];
+        pair={bus[0],bus[N-1]};
+    end
+endmodule
+module top;
+    logic sel;
+    wire [3:0] a;
+    wire [7:0] b, aa;
+    wire [15:0] bb;
+    pick #(.T(p::nibble),.N(3)) n(12'h9ac,sel,a,aa);
+    pick #(.T(logic[7:0])) w(16'h5a3c,sel,b,bb);
+    initial begin
+        sel=0; #1; $display("%h %h %h %h",a,b,aa,bb);
+        sel=1; #1; $display("%h %h %h %h",a,b,aa,bb);
+    end
+endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("lanes.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "c 3c c9 3c5a\na 5a c9 3c5a\n");
+    }
+}

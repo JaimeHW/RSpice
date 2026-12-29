@@ -1508,7 +1508,7 @@ impl<'a> Parser<'a> {
                 if module.language == SourceLanguage::SystemVerilog
                     && self.at_typed_net_declaration() =>
             {
-                let net = self.parse_typed_net_declaration()?;
+                let net = self.parse_typed_net_declaration(module)?;
                 module.digital_nets.push(net);
             }
             TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
@@ -2358,8 +2358,8 @@ impl<'a> Parser<'a> {
                     direction,
                     discipline: None,
                     signedness: Signedness::Unsigned,
-                    range: None,
-                    inner: Vec::new(),
+                    range: self.parse_optional_vector_range()?,
+                    inner: self.parse_inner_packed_range(Some(module))?,
                     net_type: Some(PortNetType::Variable(SvIntegralType::Logic)),
                     nettype: Some(target),
                 });
@@ -2583,7 +2583,6 @@ impl<'a> Parser<'a> {
                         | PortNetType::Wreal(_)
                         | PortNetType::Integer
                         | PortNetType::Time
-                        | PortNetType::Nettype
                 )
             )
         {
@@ -2887,7 +2886,7 @@ impl<'a> Parser<'a> {
         }
 
         let sv = self.language == SourceLanguage::SystemVerilog;
-        let sv_type = if sv && self.named_parameter_type_follows() {
+        let sv_type = if sv && self.named_port_type_follows() {
             Some(Box::new(self.parse_type_ref()?))
         } else {
             None

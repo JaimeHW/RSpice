@@ -252,63 +252,71 @@ impl Parser<'_> {
             && self.peek_is(TokenKind::ColonColon)
     }
 
-    /// Whether the cursor starts a net declaration whose type is a nettype
-    /// name: `rnet a, b;`, `p::rnet y = x;`. A module instance has the same
-    /// opening, and its parentheses tell it apart.
-    pub(super) fn at_typed_net_declaration(&self) -> bool {
-        let kind = |offset: usize| self.tokens.get(self.pos + offset).map(|token| token.kind);
-        let name = |offset: usize| {
-            matches!(
-                kind(offset),
-                Some(TokenKind::Identifier | TokenKind::EscapedIdentifier)
-            )
-        };
-        let declared = if self.scoped_name_follows() {
-            3
-        } else if name(0) {
-            1
-        } else {
-            return false;
-        };
-        if !name(declared) {
-            return false;
-        }
-        let mut at = declared + 1;
-        // Unpacked dimensions follow a declared name; an instance array's
-        // range is followed by its connections.
-        while kind(at) == Some(TokenKind::LBracket) {
-            let mut depth = 0_usize;
-            loop {
-                match kind(at) {
-                    Some(TokenKind::LBracket) => depth += 1,
-                    Some(TokenKind::RBracket) => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    Some(_) => {}
-                    None => return false,
+    // Skip balanced axes only for declaration lookahead. An expression such
+    // as a[b[i]] has no declarator after the last bracket.
+    fn after_dimensions(&self, mut at: usize) -> Option<usize> {
+        while self.tokens.get(at)?.kind == TokenKind::LBracket {
+            let mut depth = 1;
+            at += 1;
+            while depth != 0 {
+                match self.tokens.get(at)?.kind {
+                    TokenKind::LBracket => depth += 1,
+                    TokenKind::RBracket => depth -= 1,
+                    TokenKind::Semicolon => return None,
+                    _ => {}
                 }
                 at += 1;
             }
-            at += 1;
         }
+        Some(at)
+    }
+
+    fn named_declarator(&self) -> Option<usize> {
+        let name = |at: usize| {
+            matches!(
+                self.tokens.get(at).map(|t| t.kind),
+                Some(TokenKind::Identifier | TokenKind::EscapedIdentifier)
+            )
+        };
+        let after_type = if self.scoped_name_follows() {
+            self.pos + 3
+        } else if name(self.pos) {
+            self.pos + 1
+        } else {
+            return None;
+        };
+        let declared = self.after_dimensions(after_type)?;
+        name(declared).then_some(declared)
+    }
+
+    pub(super) fn at_typed_net_declaration(&self) -> bool {
+        let Some(at) = self
+            .named_declarator()
+            .and_then(|name| self.after_dimensions(name + 1))
+        else {
+            return false;
+        };
+        // An instance array's unpacked range is followed by its connections.
         matches!(
-            kind(at),
-            Some(TokenKind::Semicolon | TokenKind::Comma | TokenKind::Assign_)
+            self.tokens[at].kind,
+            TokenKind::Semicolon | TokenKind::Comma | TokenKind::Assign_
         )
     }
 
-    /// `nettype_name name [= expression] {, ...} ;` (section 6.7.2).
-    pub(super) fn parse_typed_net_declaration(&mut self) -> Result<DigitalNetDecl, ParseError> {
+    pub(super) fn parse_typed_net_declaration(
+        &mut self,
+        module: &mut Module,
+    ) -> Result<DigitalNetDecl, ParseError> {
         let start = self.current_span();
         let nettype = self.parse_type_ref()?;
+        let range = self.parse_optional_vector_range()?;
+        let inner = self.parse_inner_packed_range(Some(module))?;
         let items = self.parse_digital_decl_items()?;
+        Self::record_packed_range(module, inner, &items)?;
         Ok(DigitalNetDecl {
             kind: DigitalNetKind::UNBOUND_NETTYPE,
             signedness: Signedness::Unsigned,
-            range: None,
+            range,
             items,
             nettype: Some(nettype),
             span: start.extend(self.previous_span()),
@@ -326,21 +334,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn named_port_type_follows(&self) -> bool {
-        let kind = |offset: usize| self.tokens.get(self.pos + offset).map(|token| token.kind);
-        let declared = if self.scoped_name_follows() {
-            3
-        } else if matches!(
-            kind(0),
-            Some(TokenKind::Identifier | TokenKind::EscapedIdentifier)
-        ) {
-            1
-        } else {
-            return false;
-        };
-        matches!(
-            kind(declared),
-            Some(TokenKind::Identifier | TokenKind::EscapedIdentifier)
-        )
+        self.named_declarator().is_some()
     }
 
     /// The identifiers a SystemVerilog module's tokens name, from `first` to

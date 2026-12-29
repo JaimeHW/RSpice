@@ -378,7 +378,7 @@ impl Parser<'_> {
         Ok(ranges)
     }
 
-    fn record_packed_range(
+    pub(super) fn record_packed_range(
         module: &mut Module,
         inner: Vec<VectorRange>,
         items: &[DigitalDeclItem],

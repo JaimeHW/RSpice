@@ -330,18 +330,18 @@ impl Parser<'_> {
                 _ if self.language == SourceLanguage::SystemVerilog
                     && self.at_typed_net_declaration() =>
                 {
-                    let decl = self.parse_typed_net_declaration()?;
-                    typed
-                        .locals
-                        .push((digital_variables.len(), decl.nettype.expect("named type")));
+                    let start = self.current_span();
+                    let target = self.parse_type_ref()?;
+                    let items = self.parse_digital_decl_items()?;
+                    typed.locals.push((digital_variables.len(), target));
                     digital_variables.push(DigitalVariableDecl {
                         local_packed: None,
                         const_lifetime: None,
                         kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                         signedness: Signedness::Unsigned,
                         range: None,
-                        items: decl.items,
-                        span: decl.span,
+                        items,
+                        span: start.extend(self.previous_span()),
                     });
                 }
                 _ => break,
