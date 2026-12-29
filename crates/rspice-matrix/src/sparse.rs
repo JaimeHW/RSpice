@@ -8098,6 +8098,13 @@ impl ComplexLuWorkspace {
             return;
         }
 
+        // The certified solve in voltage differences depends only on the
+        // stamped system and drive. Skip same-factor corrections when it succeeds.
+        if let Some(candidate) = solve_in_differences((csc, layout, values), rhs, operation, low) {
+            solution.copy_from_slice(&candidate);
+            return;
+        }
+
         // Other columns in a batched solve still hold unread solutions.
         let correction = if self.rhs.ncols() == 1 {
             &mut self.rhs
@@ -8221,9 +8228,6 @@ impl ComplexLuWorkspace {
             } else {
                 retry_candidate = true;
             }
-        }
-        if let Some(candidate) = solve_in_differences((csc, layout, values), rhs, operation, low) {
-            solution.copy_from_slice(&candidate);
         }
     }
 
