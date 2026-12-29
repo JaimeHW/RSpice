@@ -147,6 +147,7 @@ impl Direction {
 #[derive(Default)]
 struct ProductTrace {
     stack: Vec<Factor>,
+    locals: Vec<Option<Factor>>,
     stages: Vec<Stage>,
     sums: Vec<(Factor, Factor, f64)>,
     lost: bool,
@@ -456,11 +457,14 @@ fn direct_product(
     use Instruction::*;
     let ProductTrace {
         stack,
+        locals,
         stages,
         sums,
         lost,
     } = trace;
     stack.clear();
+    locals.clear();
+    let length = ops.len();
     while let [op, rest @ ..] = ops {
         // (1 - probe) + low or its exact half when a gain has been
         // split around the sum.
@@ -494,6 +498,20 @@ fn direct_product(
             // decisions fixed at bias. A loop or a transfer-dependent
             // test needs the original program and its ordinary probes.
             JumpBack(_) => return None,
+            // A local is a copy of the symbolic factor, including its
+            // unrounded exponent and path through any transfer. Never
+            // substitute the scalar value from a particular probe.
+            StoreLocal(slot) => {
+                if slot >= length {
+                    return None;
+                }
+                if locals.len() <= slot {
+                    locals.resize(slot + 1, None);
+                }
+                locals[slot] = stack.pop();
+                continue;
+            }
+            LoadLocal(slot) => locals.get(slot).copied().flatten(),
             Jump(skip) => {
                 ops = rest.get(skip..)?;
                 continue;
