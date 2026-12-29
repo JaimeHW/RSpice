@@ -535,6 +535,28 @@ fn decoded_plan_rejects_bogus_subscriptions_and_checkpoint_bounds() {
 }
 
 #[test]
+fn locating_sources_checks_implicit_process_edges_before_resealing() {
+    use rspice_veriloga::canonical_ir::{CfgTerminator, ids::BlockId};
+
+    let plan = fixture("logic x,y,q; always_comb begin static logic s=x?y:0; q=s; end").plan;
+    for resume_edge in [true, false] {
+        let mut broken = plan.clone();
+        let target = broken.processes[0]
+            .function
+            .blocks
+            .iter_mut()
+            .find_map(|block| match &mut block.terminator {
+                CfgTerminator::Wait { resume, .. } if resume_edge => Some(resume),
+                CfgTerminator::Branch { then_target, .. } if !resume_edge => Some(then_target),
+                _ => None,
+            })
+            .unwrap();
+        *target = BlockId::new(u32::MAX);
+        assert!(broken.locate_sources(|_| None).is_err());
+    }
+}
+
+#[test]
 fn decoded_two_state_conversion_rejects_mismatched_widths_and_domains() {
     use rspice_veriloga::canonical_ir::cfg::{CfgValidationError, CfgValueKind, CfgValueType};
 

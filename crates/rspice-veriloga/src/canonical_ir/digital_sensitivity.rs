@@ -148,7 +148,9 @@ impl Access {
             for (entry, once) in [(body, false), (root.entry, true)] {
                 pending.push(entry);
                 while let Some(id) = pending.pop() {
-                    let mark = &mut startup[usize::from(id)];
+                    let mark = startup
+                        .get_mut(usize::from(id))
+                        .ok_or("implicit process has an invalid control-flow target")?;
                     if mark.is_none() {
                         *mark = Some(once);
                         pending.extend(root.block(id).successors());
