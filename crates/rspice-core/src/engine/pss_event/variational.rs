@@ -1522,9 +1522,8 @@ impl Derivatives {
 
 /// `ḃ(t)`, the rate of the independent sources' right-hand side at `time`,
 /// from the left: the step into `t` ends there and reads the sources' left
-/// limit. `None` where a source has no finite slope: a bit pattern whose
-/// edges outlast its bits, or a waveform file that was never loaded. A jump
-/// has the slope that leads up to it.
+/// limit. `None` where a source has no finite slope. A jump has the slope
+/// that leads up to it.
 pub(super) fn source_rate(circuit: &CircuitData, time: Value, n: usize) -> Option<Vec<Value>> {
     let nodes = circuit.num_nodes();
     let mut rate = vec![0.0; n];

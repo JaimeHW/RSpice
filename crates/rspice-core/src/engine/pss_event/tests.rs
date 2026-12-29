@@ -2344,8 +2344,8 @@ rl out 0 1k
 }
 
 /// The sources' rate is the slope of the right-hand side the transient
-/// assembles: the same rows, signs and current multiplier. A source with no
-/// finite slope gives none, as a bit pattern whose edges outlast its bits.
+/// assembles: the same rows, signs and current multiplier. A source whose
+/// slope is too steep for a number gives none.
 #[test]
 fn the_sources_rate_is_the_slope_of_their_right_hand_side() {
     use super::variational::source_rate;
@@ -2360,7 +2360,7 @@ r2 c 0 1k
 .end
 ";
     let netlist = Netlist::parse(deck).expect("the deck parses");
-    let mut circuit = Engine::new(SimulationConfig::default())
+    let circuit = Engine::new(SimulationConfig::default())
         .build_circuit(&netlist)
         .expect("the circuit builds");
     let (nodes, n) = (circuit.num_nodes(), circuit.matrix_size());
@@ -2396,16 +2396,11 @@ r2 c 0 1k
         let b = circuit.get_node_by_name("b").expect("node b") - 1;
         assert!((rate[b] / expected - 1.0).abs() <= 1.0e-9, "{}", rate[b]);
     }
-    circuit.voltage_sources.source_specs[0] = Some(crate::netlist::SourceSpec::Pat {
-        vhi: 1.0,
-        vlo: 0.0,
-        delay: 0.0,
-        rise: 4.0e-6,
-        fall: 4.0e-6,
-        sample: 1.0e-6,
-        data: "B10".into(),
-        repeat_count: -1,
-    });
+    let steep = Netlist::parse(&deck.replace("sin(1 2 1meg)", "sin(1 1e200 1e200)"))
+        .expect("the steep deck parses");
+    let circuit = Engine::new(SimulationConfig::default())
+        .build_circuit(&steep)
+        .expect("the steep circuit builds");
     assert!(source_rate(&circuit, 0.5e-6, n).is_none());
 }
 
