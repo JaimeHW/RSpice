@@ -151,6 +151,39 @@ fn controlled_observations_keep_the_metered_path_gain_and_polarity() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn metered_outputs_preserve_the_sensed_branch_current() {
+    let engine = Engine::default();
+    // The controlled output returns through its own parallel load. Each
+    // of the three identical paths still takes a third of the input.
+    for (resistance, output) in [
+        ("1u", "G2 ref y out ref 100u"),
+        ("1n", "F1 y ref RA0 1\nCy y ref 1e-5"),
+    ] {
+        let paths = (0..3)
+            .map(|i| format!("RA{i} out z{i} {resistance}\nRB{i} z{i} ref {resistance}\n"))
+            .collect::<String>();
+        let deck = format!(
+            "Metered output\nV1 in 0 AC 1\nG1 0 out in 0 1u\nRg ref 0 1Meg\nC1 ref 0 1p\n\
+             .options device zeroresistancetol=1\n{paths}{output}\nRl y ref 10k\n.end"
+        );
+        let result = engine
+            .run_swept_transfer_function_with_abort(
+                &Netlist::parse(&deck).unwrap(),
+                "RA0",
+                None,
+                true,
+                &[1e3],
+                &NoAbort,
+            )
+            .unwrap();
+        let current = result.sources[0].transfer[0];
+        relative(current.re, 1e-6 / 3.);
+        assert!(current.im.abs() <= 1e-9 * current.re.abs());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn parallel_feeds_keep_the_grounded_voltage_under_a_differential_drive() {
     // The net drive into the grounded load is zero. The three parallel
     // paths drop one millivolt and their combined resistance still adds

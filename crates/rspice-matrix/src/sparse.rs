@@ -7977,14 +7977,16 @@ fn driven_branch_component(
         }
         if load >= 32. * Value::EPSILON.sqrt() * strong {
             // A control or a floating output load on the shared reference
-            // contributes opposing terms. For a reciprocal load, verify
-            // its opposite diagonal too before using only the net load.
+            // contributes opposing terms. Verify a reciprocal load on
+            // the far diagonal, or on this one if the metered branch
+            // has already put both terminals in the component.
             let (j, x) = cross?;
             if !adjoint
                 || terms != 2
                 || complex_abs1(net) >= 32. * Value::EPSILON.sqrt() * strong
                 || (find_csc_offset(csc, node, j).is_some_and(|k| values[k] == x)
-                    && diagonal(j) != -x)
+                    && diagonal(j) != -x
+                    && (!used[j] || diagonal(node) != -x))
             {
                 return None;
             }
@@ -7996,7 +7998,12 @@ fn driven_branch_component(
     }
     for j in controls {
         let mut pins = entries(operation, j).filter(|&(i, _)| used[i]);
-        if used[j] || pins.next()?.1 != -pins.next()?.1 || pins.next().is_some() {
+        // A metered load can bring its controlled output into the
+        // component. Both control pins must still be distinct from it.
+        if (used[j] && (!adjoint || diagonal(j) != Complex64::ZERO))
+            || pins.next()?.1 != -pins.next()?.1
+            || pins.next().is_some()
+        {
             return None;
         }
     }
