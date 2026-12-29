@@ -85,6 +85,8 @@ fn postfix_bytecode(
                         Instruction::LoadLocal(_)
                         | Instruction::PushVariable(_)
                         | Instruction::PushVoltage(..)
+                        | Instruction::PushCurrent(..)
+                        | Instruction::PushBranchCurrent(_)
                         | Instruction::PushTemperature
                         | Instruction::PushTime
                         | Instruction::PushVt
@@ -92,7 +94,12 @@ fn postfix_bytecode(
                         | Instruction::PushMfactor => 0,
                         Instruction::TangentProduct(op) => op.operands(),
                         Instruction::SumProductsDiv(n) => n.saturating_mul(2).saturating_add(1),
-                        Instruction::LimitedExp => 1,
+                        Instruction::Limexp
+                        | Instruction::LimitedExp
+                        | Instruction::ArrayIndex { .. }
+                        | Instruction::PushVariableDyn(_)
+                        | Instruction::PushDiscreteVariableDyn(_) => 1,
+                        Instruction::CheckedValue => 2,
                         other => crate::device::pure_parameter_arity(other)
                             .ok_or("impure saved assignment")?,
                     };

@@ -128,6 +128,86 @@ fn repeated_squares_share_their_derivative_in_assignments_and_direct_stamps() {
 }
 
 #[test]
+fn shared_slopes_next_to_charge_keep_rejected_trials_out_of_history() {
+    use rspice_veriloga::codegen::AssignmentStep;
+    use support::collect_stamps;
+
+    let power = "**2.0".repeat(7);
+    for body in [
+        format!("I(p)<+V(p){power}+ddt(V(p){power});"),
+        format!("a[0]=V(p); a[1]=-V(p); k=(V(p)<0); y=a[k]{power}+ddt(V(p){power}); I(p)<+y;"),
+    ] {
+        let fixture = DeviceFixture::compile(&format!(
+            "module charged(p); inout p; electrical p; real a[0:1],y; integer k; analog begin {body} end endmodule"
+        ));
+        let programs = fixture
+            .model
+            .assignment_steps
+            .iter()
+            .filter_map(|s| match s {
+                AssignmentStep::Assign(a) => Some(&a.program),
+                _ => None,
+            });
+        let jacobians = fixture.model.stamp_programs.iter().flat_map(|s| {
+            s.jacobian_programs
+                .iter()
+                .chain(&s.reactive_jacobians)
+                .map(|j| &j.program)
+        });
+        let count: usize = programs
+            .chain(jacobians)
+            .map(|p| p.instructions.len())
+            .sum();
+        assert!(count < 4_000, "{body}: {count} instructions");
+
+        let mut device = fixture.device("X", &[1]);
+        assert_eq!(device.is_using_native(), cfg!(feature = "native"));
+        let mut accepted = 1.0;
+        device.update_voltages(&[1.0]);
+        assert_eq!(device.try_evaluate().unwrap()[0], accepted);
+        device.try_advance_state().unwrap();
+        device.try_set_analysis_type(2).unwrap();
+        for (step, bias) in [(1, -0.998_f64), (2, 0.996), (3, 1.0)] {
+            device.set_time(f64::from(step) / 4.0);
+            device.set_timestep(0.25);
+            for x in [0.98, bias] {
+                device.update_voltages(&[x]);
+                let current = device.try_evaluate().unwrap()[0];
+                let (matrix, rhs) = collect_stamps(&mut device, &[x]);
+                let expected = 5.0 * x.powi(128) - 4.0 * accepted;
+                let slope = 5.0 * 128.0 * x.powi(127);
+                assert!(
+                    close(current, expected, 5.0),
+                    "{body} at {x}: {current} vs {expected}"
+                );
+                assert!(
+                    close(matrix[&(0, 0)], slope, slope.abs()),
+                    "{body} at {x}: {matrix:?} vs {slope}"
+                );
+                assert!(
+                    close(rhs[&0], slope * x - expected, slope.abs()),
+                    "{body} at {x}: {rhs:?}"
+                );
+            }
+            device.try_advance_state().unwrap();
+            accepted = bias.powi(128);
+        }
+    }
+}
+
+#[test]
+fn repeated_squares_of_limexp_reuse_their_input_slope() {
+    let expression = format!("limexp(V(p)){}", "**2.0".repeat(7));
+    check(
+        &expression,
+        &[-1.0_f64, -0.02, 0.0, 0.01, 1.0].map(|x| {
+            let y = (128.0 * x).exp();
+            (x, y, 128.0 * y)
+        }),
+    );
+}
+
+#[test]
 fn nested_tanh_keeps_shared_guard_values_on_both_sides_of_the_threshold() {
     let expression = format!("{}V(p){}", "tanh(".repeat(8), ")".repeat(8));
     let points = [-8.0_f64, -1.0, -0.25, 0.0, 0.125, 1.0, 8.0].map(|x| {

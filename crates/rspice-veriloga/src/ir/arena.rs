@@ -1547,31 +1547,48 @@ impl ArithmeticSharing {
                 | Node::Call { .. }
                 | Node::CallSpilled { .. }
                 | Node::FreezeDerivative(_)
+                | Node::Limexp(_)
+                | Node::Ddt(_)
+                | Node::DdtDerivative { .. }
+                | Node::Idt(..)
+                | Node::IdtMod { .. }
+                | Node::Heavy(..)
         ) {
             return None;
         }
-        let mut pending = vec![root];
+        let mut pending = vec![(root, None)];
         for _ in 0..64 {
-            let id = pending.pop()?;
-            for_each_child(arena, arena.node(id), &mut |child| pending.push(child));
+            let (id, _) = pending.pop()?;
+            for_each_child(arena, arena.node(id), &mut |child| {
+                pending.push((child, None))
+            });
         }
         if pending.is_empty() {
             return None;
         }
-        // Reject the whole program if any operand could change state,
-        // allocate a site, call out to a host, or depend on a mutable read.
-        let mut seen = rustc_hash::FxHashSet::default();
+        // Postorder on the graph, not all paths through the graph. A
+        // subtree can be saved precisely when no site was encountered
+        // between entry and exit. A second use of an impure subtree
+        // counts as a site too, including for its new ancestors.
+        let mut pure = rustc_hash::FxHashMap::default();
+        let mut sites = 0usize;
         let mut shared = Self::default();
         pending.clear();
-        pending.push(root);
-        while let Some(id) = pending.pop() {
+        pending.push((root, None));
+        while let Some((id, entered)) = pending.pop() {
+            if let Some(start) = entered {
+                pure.insert(id, start == sites);
+                continue;
+            }
             let node = arena.node(id);
-            match *node {
+            let site = match *node {
                 Node::Const(_)
                 | Node::Var(_)
                 | Node::Param(_)
                 | Node::ParamGiven(_)
                 | Node::Voltage(..)
+                | Node::Current(..)
+                | Node::BranchCurrent(_)
                 | Node::Temperature
                 | Node::Vt
                 | Node::VtPerKelvin
@@ -1601,14 +1618,31 @@ impl ArithmeticSharing {
                 )
                 | Node::Call { .. }
                 | Node::CallSpilled { .. }
-                | Node::Conditional(..) => {}
+                | Node::Limexp(_)
+                | Node::ArrayIndex { .. }
+                | Node::VarIndexed { .. }
+                | Node::Conditional(..) => false,
+                Node::Ddt(_)
+                | Node::DdtDerivative { .. }
+                | Node::Idt(..)
+                | Node::IdtMod { .. }
+                | Node::IdtCompanion(_)
+                | Node::Heavy(..) => true,
+                // In particular, leave calls into the host and named
+                // limiter bodies entirely outside this optimization.
                 _ => return None,
-            }
-            if !seen.insert(id) {
-                shared.repeated.insert(id, None);
+            };
+            if let Some(&can_save) = pure.get(&id) {
+                if can_save {
+                    shared.repeated.insert(id, None);
+                } else {
+                    sites += 1;
+                }
                 continue;
             }
-            for_each_child(arena, node, &mut |child| pending.push(child));
+            pending.push((id, Some(sites)));
+            sites += usize::from(site);
+            for_each_child(arena, node, &mut |child| pending.push((child, None)));
         }
         (!shared.repeated.is_empty()).then_some(shared)
     }
