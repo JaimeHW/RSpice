@@ -229,19 +229,26 @@ mod aarch64_tests {
             .unwrap();
         encoder.ret();
         let bytes = encoder.into_bytes();
-        let function = analyze_function(CodeOffset::new(0), &bytes, "unwind sentinel")
-            .expect("derive sentinel unwind shape");
-        let memory = ExecutableMemory::allocate_with_aarch64_unwind(&bytes, &[function])
-            .expect("publish registered sentinel");
-        let pc = memory.ptr_at(16).expect("sentinel body address");
-        let mut bases = DwarfEhBases {
-            text_base: 0,
-            data_base: 0,
-            function: 0,
-        };
-        let fde = unsafe { _Unwind_Find_FDE(pc.cast(), &mut bases) };
-        assert!(!fde.is_null(), "libunwind must find the generated FDE");
-        assert_eq!(bases.function, memory.ptr_at(0).unwrap() as usize);
+        // Check the second FDE as well. A libunwind caller that registers
+        // only the first function would still pass a single-entry probe.
+        let starts = [0, bytes.len()];
+        let functions = starts.map(|start| {
+            analyze_function(CodeOffset::new(start), &bytes, "unwind sentinel")
+                .expect("derive sentinel unwind shape")
+        });
+        let memory = ExecutableMemory::allocate_with_aarch64_unwind(&bytes.repeat(2), &functions)
+            .expect("publish registered sentinels");
+        for start in starts {
+            let pc = memory.ptr_at(start + 16).expect("sentinel body address");
+            let mut bases = DwarfEhBases {
+                text_base: 0,
+                data_base: 0,
+                function: 0,
+            };
+            let fde = unsafe { _Unwind_Find_FDE(pc.cast(), &mut bases) };
+            assert!(!fde.is_null(), "libunwind must find the generated FDE");
+            assert_eq!(bases.function, memory.ptr_at(start).unwrap() as usize);
+        }
     }
 
     #[cfg(unix)]
@@ -407,16 +414,9 @@ unsafe extern "C" {
 impl UnixA64UnwindRegistration {
     fn register(code_base: *const u8, functions: &[A64UnwindFunction]) -> JitResult<Self> {
         let eh_frame = super::aarch64::unwind::encode_eh_frame(code_base, functions)?;
-        #[cfg(target_os = "macos")]
-        for offset in &eh_frame.fde_offsets {
-            let fde = unsafe { eh_frame.words.as_ptr().cast::<u8>().add(*offset) };
-            unsafe {
-                __register_frame(fde.cast());
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        unsafe {
-            __register_frame(eh_frame.words.as_ptr().cast());
+        for entry in eh_frame.registrations() {
+            // The backing allocation stays pinned until deregistration.
+            unsafe { __register_frame(entry) };
         }
         Ok(Self { eh_frame })
     }
@@ -425,16 +425,8 @@ impl UnixA64UnwindRegistration {
 #[cfg(all(unix, target_arch = "aarch64"))]
 impl Drop for UnixA64UnwindRegistration {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
-        for offset in self.eh_frame.fde_offsets.iter().rev() {
-            let fde = unsafe { self.eh_frame.words.as_ptr().cast::<u8>().add(*offset) };
-            unsafe {
-                __deregister_frame(fde.cast());
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        unsafe {
-            __deregister_frame(self.eh_frame.words.as_ptr().cast());
+        for entry in self.eh_frame.registrations().rev() {
+            unsafe { __deregister_frame(entry) };
         }
     }
 }

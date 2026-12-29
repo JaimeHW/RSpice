@@ -112,9 +112,20 @@ pub(crate) fn analyze_function(
 
 #[cfg(unix)]
 pub(crate) struct A64EhFrame {
-    pub(crate) words: Box<[u64]>,
-    #[cfg(target_os = "macos")]
-    pub(crate) fde_offsets: Vec<usize>,
+    words: Box<[u64]>,
+    fde_offsets: Option<Box<[usize]>>,
+}
+
+#[cfg(unix)]
+impl A64EhFrame {
+    pub(crate) fn registrations(&self) -> impl DoubleEndedIterator<Item = *const std::ffi::c_void> {
+        let base = self.words.as_ptr().cast::<u8>();
+        self.fde_offsets
+            .as_deref()
+            .unwrap_or(&[0])
+            .iter()
+            .map(move |&offset| base.wrapping_add(offset).cast())
+    }
 }
 
 #[cfg(unix)]
@@ -144,11 +155,18 @@ pub(crate) fn encode_eh_frame(
     align(&mut bytes, 8);
     fill_length(&mut bytes, cie_length)?;
 
-    #[cfg(target_os = "macos")]
-    let mut fde_offsets = Vec::with_capacity(functions.len());
+    // LLVM libunwind takes one FDE per call. Rust links it on macOS and
+    // for static musl. Dynamic musl and GNU Linux use libgcc, which takes
+    // the entire zero-terminated section starting at its CIE.
+    let mut fde_offsets = cfg!(any(
+        target_os = "macos",
+        all(target_env = "musl", target_feature = "crt-static")
+    ))
+    .then(|| Vec::with_capacity(functions.len()));
     for function in functions {
-        #[cfg(target_os = "macos")]
-        fde_offsets.push(bytes.len());
+        if let Some(offsets) = &mut fde_offsets {
+            offsets.push(bytes.len());
+        }
         let fde_length = reserve_u32(&mut bytes);
         let cie_pointer_field = bytes.len();
         let cie_delta = cie_pointer_field
@@ -173,8 +191,7 @@ pub(crate) fn encode_eh_frame(
     word_bytes.copy_from_slice(&bytes);
     Ok(A64EhFrame {
         words: words.into_boxed_slice(),
-        #[cfg(target_os = "macos")]
-        fde_offsets,
+        fde_offsets: fde_offsets.map(Vec::into_boxed_slice),
     })
 }
 
