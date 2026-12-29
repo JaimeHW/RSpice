@@ -7175,6 +7175,7 @@ impl Engine {
                 &node_names,
                 &branch_names,
                 &capture_plan,
+                lead_power,
                 &mut store_traces,
                 abort,
             )?

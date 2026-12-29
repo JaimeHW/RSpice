@@ -1,6 +1,7 @@
 //! The transient row holds the incoming solution at a physical event.
 //! Keep the finite outgoing value as a companion store column only for
-//! voltages and currents integrated by a TRAN measurement. Impulses are separate.
+//! voltages, currents and powers integrated by a TRAN measurement.
+//! Impulses are separate.
 use super::{
     AbortSignal, DerivedTransientBranchCurrentKind,
     charge_event::{EventOptions, circuit::PreparedEventCircuit},
@@ -19,7 +20,19 @@ enum Probe {
     Branch(usize),
 }
 
+/// Terminal voltages in the packed capture row and the full MNA solution.
+/// Power needs just one outgoing column, even when both leads jump.
+struct PowerDrop {
+    row: [Option<usize>; 2],
+    state: [Option<usize>; 2],
+}
+
+fn across(values: &[Value], [positive, negative]: [Option<usize>; 2]) -> Value {
+    positive.map_or(0.0, |i| values[i]) - negative.map_or(0.0, |i| values[i])
+}
+
 pub(super) struct CurrentLimit {
+    power: Option<Box<PowerDrop>>,
     probe: Probe,
     slot: usize,
     trace: usize,
@@ -27,11 +40,21 @@ pub(super) struct CurrentLimit {
     warned_unavailable: bool,
 }
 
+impl CurrentLimit {
+    fn value(&self, row: &[Value]) -> Value {
+        self.outgoing.unwrap_or_else(|| match &self.power {
+            Some(power) => row[self.slot] * across(row, power.row),
+            None => row[self.slot],
+        })
+    }
+}
+
 pub(super) fn plan(
     netlist: &Netlist,
     nodes: &[String],
     branches: &[String],
     saved: &super::TransientCapturePlan,
+    powers: &[super::lead_power::LeadPowerRequest],
     traces: &mut Vec<TransientStoreTrace>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<CurrentLimit>, SimulationError> {
@@ -43,11 +66,15 @@ pub(super) fn plan(
     // A formal pin and its physical node share a single outgoing trace.
     let mut voltage_reads = rustc_hash::FxHashSet::default();
     let mut current_reads = rustc_hash::FxHashSet::default();
+    let mut power_reads = rustc_hash::FxHashSet::default();
     for read in &reads {
         match read.strip_suffix(')').and_then(|r| r.split_once('(')) {
             Some(("V", arguments)) => voltage_reads.extend(arguments.split(',')),
             Some(("I", branch)) => {
                 current_reads.insert(branch);
+            }
+            Some(("P" | "W", device)) => {
+                power_reads.insert(device);
             }
             None => {
                 voltage_reads.insert(read.as_str());
@@ -105,6 +132,7 @@ pub(super) fn plan(
         if wanted.contains(name.as_str()) {
             let key = format!("{kind}({name})");
             limits.push(CurrentLimit {
+                power: None,
                 probe,
                 slot,
                 trace: traces.len(),
@@ -112,6 +140,43 @@ pub(super) fn plan(
                 warned_unavailable: false,
             });
             traces.push(TransientStoreTrace::outgoing_limit(&key));
+        }
+    }
+    if !power_reads.is_empty() {
+        let indices = |kept: &[bool]| {
+            kept.iter()
+                .enumerate()
+                .filter_map(|(i, &keep)| keep.then_some(i))
+                .collect::<Vec<_>>()
+        };
+        let voltage_nodes = indices(&saved.voltages);
+        let current_branches = indices(&saved.branch_currents);
+        let slots = super::lead_power::RowSlots {
+            node_names: nodes,
+            branch_names: branches,
+            voltage_nodes: &voltage_nodes,
+            current_branches: &current_branches,
+            device_values: None,
+        };
+        for request in powers {
+            let device = canonical_measure_signal_name(request.device());
+            if !power_reads.contains(device.as_str()) {
+                continue;
+            }
+            let Some((slot, row)) = request.terminal_slots(&slots) else {
+                continue;
+            };
+            let branch = current_branches[slot - voltage_nodes.len()];
+            let state = row.map(|node| node.map(|i| voltage_nodes[i]));
+            limits.push(CurrentLimit {
+                power: Some(Box::new(PowerDrop { row, state })),
+                probe: Probe::Branch(branch),
+                slot,
+                trace: traces.len(),
+                outgoing: None,
+                warned_unavailable: false,
+            });
+            traces.push(TransientStoreTrace::outgoing_limit(&format!("P({device})")));
         }
     }
     Ok(limits)
@@ -247,12 +312,14 @@ pub(super) fn accept(
         let Probe::Branch(branch) = limit.probe else {
             return false;
         };
-        branch.checked_sub(branches).is_some_and(|index| {
-            matches!(
-                derived[index].kind,
-                DerivedTransientBranchCurrentKind::IndependentCurrentSource
-            )
-        })
+        // Current alone is prescribed. Its power also needs the solved voltage.
+        limit.power.is_none()
+            && branch.checked_sub(branches).is_some_and(|index| {
+                matches!(
+                    derived[index].kind,
+                    DerivedTransientBranchCurrentKind::IndependentCurrentSource
+                )
+            })
     };
     let outgoing = if !jump || limits.iter().all(independent) {
         None
@@ -288,43 +355,42 @@ pub(super) fn accept(
                 continue;
             }
         };
-        limit.outgoing = if let Some(index) = index.checked_sub(branches) {
+        let current = if let Some(index) = index.checked_sub(branches) {
             let branch = derived[index];
             if matches!(
                 branch.kind,
                 DerivedTransientBranchCurrentKind::LinearCapacitor
             ) {
-                Some(
-                    circuit.capacitor_lead_current_with_capacitors(
-                        branch.index,
-                        state,
-                        outgoing
-                            .as_ref()
-                            .map_or(&circuit.capacitors.i_prev, |(_, i)| i),
-                    ),
+                circuit.capacitor_lead_current_with_capacitors(
+                    branch.index,
+                    state,
+                    outgoing
+                        .as_ref()
+                        .map_or(&circuit.capacitors.i_prev, |(_, i)| i),
                 )
             } else {
-                Some(Engine::derived_transient_branch_current(
+                Engine::derived_transient_branch_current(
                     circuit,
                     state,
                     (time, SourceTimeSide::RightLimit),
                     Some(diodes),
                     branch,
-                )?)
+                )?
             }
         } else {
-            let value = state[circuit.num_nodes() + index];
-            Some(
-                circuit.transient_lead_current_with_capacitors(
-                    index,
-                    state,
-                    value,
-                    outgoing
-                        .as_ref()
-                        .map_or(&circuit.capacitors.i_prev, |(_, i)| i),
-                ),
+            circuit.transient_lead_current_with_capacitors(
+                index,
+                state,
+                state[circuit.num_nodes() + index],
+                outgoing
+                    .as_ref()
+                    .map_or(&circuit.capacitors.i_prev, |(_, i)| i),
             )
         };
+        limit.outgoing = Some(match &limit.power {
+            Some(power) => current * across(state, power.state),
+            None => current,
+        });
     }
     Ok(())
 }
@@ -336,7 +402,7 @@ pub(super) fn initial(
 ) -> Result<(), SimulationError> {
     for limit in limits {
         let row = rows.last_row();
-        let current = limit.outgoing.unwrap_or(row.values[limit.slot]);
+        let current = limit.value(row.values);
         match rows.layout().store_slots() {
             Some(first) => rows.amend_first(first + limit.trace, current)?,
             None => traces[limit.trace].values[0] = current,
@@ -352,7 +418,7 @@ pub(super) fn write(
     traces: &mut [TransientStoreTrace],
 ) -> usize {
     for limit in limits {
-        let current = limit.outgoing.unwrap_or(row[limit.slot]);
+        let current = limit.value(row);
         match store_slots {
             Some(first) => row[first + limit.trace] = current,
             None => traces[limit.trace].values.push(current),

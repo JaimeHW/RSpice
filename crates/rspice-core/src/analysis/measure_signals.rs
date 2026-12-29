@@ -881,6 +881,8 @@ fn insert_current_limits<'a>(
             signals.insert(outgoing_name(probe), &trace.values);
             if let Some(node) = probe.strip_prefix("V(").and_then(|p| p.strip_suffix(')')) {
                 signals.insert(outgoing_name(node), &trace.values);
+            } else if let Some(suffix) = probe.strip_prefix("P(") {
+                signals.insert(outgoing_name(&format!("W({suffix}")), &trace.values);
             }
         }
     }

@@ -227,6 +227,21 @@ impl LeadPowerRequest {
         &self.device
     }
 
+    /// Branch slot and terminal voltages for a two-terminal power.
+    /// A grounded terminal has no slot.
+    pub(super) fn terminal_slots(
+        &self,
+        slots: &RowSlots<'_>,
+    ) -> Option<(usize, [Option<usize>; 2])> {
+        let Leads::TwoTerminal { positive, negative } = &self.leads else {
+            return None;
+        };
+        Some((
+            slots.current(&self.device)?,
+            [slots.voltage(positive)?, slots.voltage(negative)?],
+        ))
+    }
+
     /// This power summed from the slots of each row, `None` when a row does
     /// not hold one of the lead values it reads, or holds a value the device
     /// itself names `P`, which a run publishes in its place.
@@ -235,11 +250,14 @@ impl LeadPowerRequest {
             return None;
         }
         let leads = match &self.leads {
-            Leads::TwoTerminal { positive, negative } => RowLeads::TwoTerminal {
-                current: slots.current(&self.device)?,
-                positive: slots.voltage(positive)?,
-                negative: slots.voltage(negative)?,
-            },
+            Leads::TwoTerminal { .. } => {
+                let (current, [positive, negative]) = self.terminal_slots(slots)?;
+                RowLeads::TwoTerminal {
+                    current,
+                    positive,
+                    negative,
+                }
+            }
             Leads::Bjt {
                 collector,
                 base,

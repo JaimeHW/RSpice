@@ -1477,7 +1477,8 @@ impl TransientStoreTrace {
 
     pub(crate) fn limit_probe(&self) -> Option<&str> {
         self.name.strip_prefix(Self::LIMIT_PREFIX).filter(|name| {
-            (name.starts_with("I(") || name.starts_with("V(")) && name.ends_with(')')
+            (name.starts_with("I(") || name.starts_with("V(") || name.starts_with("P("))
+                && name.ends_with(')')
         })
     }
 }

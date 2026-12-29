@@ -545,6 +545,41 @@ fn differential_averages_and_expressions_share_outgoing_node_values() {
 }
 
 #[test]
+fn measured_power_uses_outgoing_voltage_and_current_without_extra_probe_requests() {
+    for (source, name) in [
+        ("I1 0 a PWL(0 0 1n 0 1n 1m 1001p 1m 1001p 0)", "I1"),
+        ("V1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)", "V1"),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "power\n{source}\nR1 a b 500\nX1 b 0 cell\n.subckt cell p n\nR2 p n 500\n.ends\n\
+             .save V(b)\n.tran 100p 10n 0 100p\n\
+             .meas tran drive INTEG P({name})\n.meas tran load INTEG W(R1)\n\
+             .meas tran average AVG P(R1)\n.meas tran rms1 RMS {{W(X1:R2)}}\n\
+             .meas tran total INTEG {{P(R1)+W(X1:R2)}}\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+        let measures = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+        let expected = [-1e-15, 5e-16, 5e-8, 5e-6, 1e-15];
+        assert_eq!(measures.len(), expected.len());
+        for (item, want) in measures.iter().zip(expected) {
+            assert!(
+                (item.value.unwrap() / want - 1.).abs() < 1e-6,
+                "{name} {item:?}"
+            );
+        }
+        assert_eq!(
+            result
+                .store_traces
+                .iter()
+                .filter(|trace| trace.name.starts_with("__RSPICE_OUTGOING__"))
+                .count(),
+            3
+        );
+    }
+}
+
+#[test]
 fn mixed_energy_and_voltage_integrals_use_the_same_side_as_the_load() {
     use rspice_core::analysis::evaluate_tran_measurements;
     let mut ladder = String::new();
