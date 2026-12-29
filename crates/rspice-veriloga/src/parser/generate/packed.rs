@@ -338,6 +338,7 @@ pub(super) fn prepare_parameters(
     if let Some(error) = resolver.packed_error.into_inner() {
         record_error(module, error)?;
     }
+    module.parameter_array_types = resolver.constants.parameter_array_types;
     Ok(resolver.packed)
 }
 
@@ -430,7 +431,7 @@ fn prepare_one(
 ) -> Result<(), ParseError> {
     // Fold bounds against the processed prefix. Size patterns here, but
     // leave references in the authored defaults for the final rewrite.
-    if !resolver.packed.is_empty() {
+    if !resolver.packed.is_empty() && parameter.dimensions.is_empty() {
         let mut definition = resolver.constants.definitions[slot].clone();
         resolver.substitute_range(&mut definition.packed_range);
         if let Some(value) = &mut definition.default {

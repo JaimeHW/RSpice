@@ -408,6 +408,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
     }
     // Ordinary parameter reads have already been rewritten. Hierarchical
     // references still have unique temporary symbols until resolution.
+    module.parameter_array_types = unroller.constants.parameter_array_types.clone();
     let parameters = std::mem::take(&mut unroller.packed);
     let generated_bounds = !expanded.localparams.is_empty()
         && (!expanded.packed_rows.is_empty() || module.pattern_targets.is_some());
@@ -1150,7 +1151,7 @@ impl Unroller<'_> {
                 // Bind references in the caller, but defer assignment-pattern
                 // keys until the callee's formal dimensions are available.
                 self.parameter_actual = true;
-                self.substitute(&mut override_.value);
+                self.substitute_parameter_value(&mut override_.value);
                 self.parameter_actual = false;
                 if let Some(ty) = &mut override_.data_type {
                     self.substitute_type(ty);

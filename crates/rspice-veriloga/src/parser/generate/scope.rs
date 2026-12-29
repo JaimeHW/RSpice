@@ -21,9 +21,7 @@ impl Unroller<'_> {
             self.rename(&mut copy.name);
             self.substitute_range(&mut copy.packed_range);
             self.substitute_dimensions(&mut copy.dimensions);
-            if let Some(value) = &mut copy.default {
-                self.substitute(value);
-            }
+            self.substitute_parameter_default(&mut copy);
             if let Some(range) = &mut copy.range {
                 for bound in &mut range.bounds {
                     if let Some(value) = &mut bound.lower {

@@ -500,3 +500,21 @@ fn parameter_arrays_refuse_bad_shapes_subscripts_and_scalar_overrides() {
         assert!(compile(&source).is_err(), "{statement}");
     }
 }
+
+#[test]
+fn equal_total_bits_do_not_make_parameter_arrays_assignment_compatible() {
+    for statement in [
+        "localparam logic [7:0] R[1]=P;",
+        "localparam logic [3:0] R[1][2]=P;",
+        "localparam logic [7:0] R=P;",
+        "scalar #(.T(P)) u();",
+        "leaf #(.T(P),.W(8)) u();",
+        "localparam bit [3:0] R[2]='{1,2};leaf #(.T(R)) u();",
+        "localparam logic signed [3:0] R[2]='{1,2};leaf #(.T(R)) u();",
+    ] {
+        let source=format!("module leaf #(parameter int W=4,parameter logic [W-1:0] T[2]='{{default:0}})();endmodule
+            module scalar #(parameter logic [7:0] T=0)();endmodule
+            module m;localparam logic [3:0] P[2]='{{1,2}};{statement} endmodule");
+        assert!(compile(&source).is_err(), "{statement}");
+    }
+}

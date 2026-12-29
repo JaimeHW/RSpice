@@ -384,9 +384,7 @@ impl Unroller<'_> {
                 self.substitute(&mut dimension.start);
                 self.substitute(&mut dimension.end);
             }
-            if let Some(value) = &mut parameter.default {
-                self.substitute(value);
-            }
+            self.substitute_parameter_default(parameter);
         }
         for port in &mut module.port_declarations {
             self.substitute_range(&mut port.range);

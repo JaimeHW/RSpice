@@ -467,6 +467,18 @@ pub struct DefaultDisciplineDirective {
 
 pub(crate) type PatternTargets = std::sync::Arc<std::collections::HashSet<SmolStr>>;
 
+/// Unpacked extents and element identity after parameter specialization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParameterArrayType {
+    pub extents: Box<[u32]>,
+    pub width: u32,
+    pub two_state: bool,
+    pub signed: bool,
+}
+
+pub(crate) type ParameterArrayTypes =
+    Option<std::sync::Arc<std::collections::HashMap<SmolStr, ParameterArrayType>>>;
+
 /// Per-instance packed dimensions for type queries after signal flattening.
 /// Declarations sharing the same ranges share the resolved axes as well.
 pub(crate) type PackedQueryAxes = std::collections::HashMap<SmolStr, std::sync::Arc<[(i64, i64)]>>;
@@ -586,6 +598,8 @@ pub struct Module {
     /// specializations until their ranges have been evaluated.
     pub(crate) pattern_targets: Option<PatternTargets>,
     pub(crate) packed_query_axes: Option<std::sync::Arc<PackedQueryAxes>>,
+    /// Element types and declaration-order extents for whole parameter transfers.
+    pub(crate) parameter_array_types: ParameterArrayTypes,
     /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
     /// Named and explicitly typed patterns must be resolved against a destination
@@ -874,6 +888,7 @@ impl Module {
             packed_rows: Default::default(),
             pattern_targets: None,
             packed_query_axes: None,
+            parameter_array_types: None,
             queries_bits: false,
             needs_pattern_types: false,
             has_type_casts: false,

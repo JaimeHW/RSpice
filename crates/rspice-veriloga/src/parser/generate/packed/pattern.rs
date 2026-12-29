@@ -648,24 +648,36 @@ pub(crate) fn size_packed_override(
     time: crate::time_scale::ModuleTimeScale,
     value: &mut Expression,
 ) -> Result<(), ParseError> {
-    if !has_pattern(value) {
-        if child.generate_template.as_ref().is_some_and(|t| {
-            let p = &t.module.parameters[slot];
-            !p.dimensions.is_empty() && vector_formal(p)
-        }) {
-            return Err(error(
-                value.span(),
-                "an unpacked parameter override requires an array value",
-            ));
-        }
-        return Ok(());
-    }
+    let actual = match value {
+        Expression::Identifier(id) => parent
+            .parameter_array_types
+            .as_ref()
+            .and_then(|types| types.get(&id.name)),
+        _ => None,
+    };
     let raw = child
         .generate_template
         .as_ref()
         .map_or(child, |t| &t.module);
-    let name = &child.parameters[slot].name;
-    if !raw.packed_rows.contains_key(name) && !vector_formal(&raw.parameters[slot]) {
+    let p = &raw.parameters[slot];
+    let name = &p.name;
+    let tracked = raw.packed_rows.contains_key(name);
+    if !has_pattern(value) {
+        let formal = !p.dimensions.is_empty() && tracked && vector_formal(p);
+        match (formal, actual) {
+            (false, None) => return Ok(()),
+            (true, Some(_)) => {}
+            _ => {
+                return Err(error(
+                    value.span(),
+                    "an unpacked parameter override requires an array value and an array destination",
+                ));
+            }
+        }
+    }
+    // Only the SystemVerilog parser records unpacked parameter arrays here.
+    // AMS arrays retain their assignment patterns for per-element conversion.
+    if !tracked && (!p.dimensions.is_empty() || !vector_formal(p)) {
         return Ok(());
     }
     let mut id = 0;
@@ -675,14 +687,17 @@ pub(crate) fn size_packed_override(
     for (index, current) in child.parameters[..slot].iter().enumerate() {
         if current.is_given {
             receiver.constants.definitions[index].default = current.default.clone();
+            receiver.constants.definitions[index].is_given = true;
         }
     }
     for (index, closed) in previous {
         receiver.constants.definitions[*index].default = Some(closed.clone());
+        receiver.constants.definitions[*index].is_given = true;
     }
     for index in 0..=slot {
         let mut parameter = raw.parameters[index].clone();
         parameter.default = receiver.constants.definitions[index].default.clone();
+        parameter.is_given = receiver.constants.definitions[index].is_given;
         let mut inner = raw.packed_rows.get(&parameter.name).cloned();
         if index == slot {
             parameter.default = None;
@@ -698,6 +713,21 @@ pub(crate) fn size_packed_override(
     }
     if let Some(e) = receiver.packed_error.into_inner() {
         return Err(e);
+    }
+    if let Some(actual) = actual {
+        if receiver
+            .constants
+            .parameter_array_types
+            .as_ref()
+            .and_then(|types| types.get(name))
+            != Some(actual)
+        {
+            return Err(error(
+                value.span(),
+                "parameter arrays require matching extents and equivalent element types",
+            ));
+        }
+        return Ok(());
     }
     let Some(shape) = receiver.packed.get(name) else {
         // The record layout pass owns named fields.

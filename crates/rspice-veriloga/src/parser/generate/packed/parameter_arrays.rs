@@ -63,8 +63,30 @@ pub(super) fn prepare(
         usage: ShapeUse::ArrayParameter(rank),
         signed_element: signed.then_some(rank),
     };
+    let ty = ParameterArrayType {
+        extents: shape.axes[..rank]
+            .iter()
+            .map(|axis| axis.range.width())
+            .collect(),
+        width: shape.axes[rank - 1].stride,
+        signed,
+        two_state,
+    };
     if let Some(value) = &mut parameter.default {
-        if matches!(value, Expression::ArrayLiteral(_)) {
+        if let Expression::Identifier(id) = value {
+            if resolver
+                .constants
+                .parameter_array_types
+                .as_ref()
+                .and_then(|arrays| arrays.get(&id.name))
+                != Some(&ty)
+            {
+                return Err(error(
+                    id.span,
+                    "parameter arrays require matching extents and equivalent element types",
+                ));
+            }
+        } else if matches!(value, Expression::ArrayLiteral(_)) {
             shape.array_pattern(resolver, value, rank)?;
         } else if !parameter.is_given {
             return Err(error(
@@ -87,8 +109,15 @@ pub(super) fn prepare(
     parameter.param_type = ParamType::Real;
     let mut definition = parameter.clone();
     if let Some(value) = &mut definition.default {
-        resolver.substitute(value);
+        resolver.substitute_parameter_value(value);
     }
+    std::sync::Arc::make_mut(
+        resolver
+            .constants
+            .parameter_array_types
+            .get_or_insert_with(Default::default),
+    )
+    .insert(parameter.name.clone(), ty);
     resolver.constants.definitions[slot] = definition;
     resolver.packed.insert(parameter.name.clone(), shape);
     Ok(())
@@ -144,6 +173,36 @@ fn check_rows(elements: &[ArrayLiteralElement], rank: usize) -> Result<(), Parse
 }
 
 impl Unroller<'_> {
+    // A whole parameter transfer copies the already folded bits. Both
+    // declarations map their own leftmost element to the most significant
+    // word regardless of their index directions.
+    pub(in crate::parser::generate) fn substitute_parameter_value(&self, value: &mut Expression) {
+        if let Expression::Identifier(id) = value
+            && let Some(arrays) = &self.constants.parameter_array_types
+            && arrays.contains_key(self.scoped_names.get(&id.name).unwrap_or(&id.name))
+        {
+            self.rename(&mut id.name);
+            return;
+        }
+        self.substitute(value);
+    }
+
+    pub(in crate::parser::generate) fn substitute_parameter_default(&self, p: &mut ParameterDecl) {
+        if let Some(value) = &mut p.default {
+            if !p.dimensions.is_empty()
+                || self
+                    .constants
+                    .parameter_array_types
+                    .as_ref()
+                    .is_some_and(|a| a.contains_key(&p.name))
+            {
+                self.substitute_parameter_value(value);
+            } else {
+                self.substitute(value);
+            }
+        }
+    }
+
     // Preserve subscript expressions for name and type checking, without
     // evaluating them. The normal packed selector has already consumed all
     // unpacked dimensions, so partial array queries need the original axes.

@@ -1001,3 +1001,20 @@ fn parameter_array_selects_keep_unpacked_bounds_and_unevaluated_queries() {
         ["01010010", "00000000", "111111"]
     );
 }
+
+#[test]
+fn whole_parameter_arrays_copy_by_position_and_rebind_after_overrides() {
+    let source = r#"module leaf #(parameter int W=2,
+        parameter logic signed [W-1:0] A[0:1][2]='{default:0}, B[2][3:2]=A)();
+        logic [15:0] value;
+        initial value={A[0][0], B[0][2], B[1][3], B[1][2]};
+    endmodule
+    module m;
+        localparam logic signed [3:0] P[3:2][-1:0]='{'{1,-2},'{4'bx1z1,4}};
+        localparam logic signed [3:0] Q[2][1:0]=P;
+        leaf #(.A(Q),.W(4)) u();
+    endmodule"#;
+    assert_eq!(execute(source, ["u.value"]), ["00011110x1z10100"]);
+    let explicit = source.replace(".A(Q),.W(4)", ".W(4),.A(Q),.B('{default:2})");
+    assert_eq!(execute(&explicit, ["u.value"]), ["0001001000100010"]);
+}

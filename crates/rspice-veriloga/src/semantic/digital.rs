@@ -236,6 +236,7 @@ pub struct AnalyzedPackedParameter {
 /// each question in the domain that asked it.
 #[derive(Debug, Clone, Default)]
 pub struct DigitalConstants {
+    pub(crate) parameter_array_types: crate::ast::ParameterArrayTypes,
     pub(crate) objects: super::bits::ObjectTypes,
     pub(crate) given: super::parameter_given::GivenParameters,
     /// Scalar declarations retained for typed digital constant evaluation.
@@ -269,6 +270,7 @@ pub(crate) type ConstantFunctions = std::sync::Arc<Vec<DigitalRoutine>>;
 impl DigitalConstants {
     pub(crate) fn from_module(module: &Module) -> Self {
         Self {
+            parameter_array_types: module.parameter_array_types.clone(),
             objects: super::bits::ObjectTypes::of(module),
             definitions: module
                 .parameters
@@ -2454,6 +2456,7 @@ impl SemanticAnalyzer {
     /// parameter would fold a name this module never wrote.
     fn digital_constants(&self, module: &Module) -> DigitalConstants {
         let mut constants = DigitalConstants {
+            parameter_array_types: module.parameter_array_types.clone(),
             objects: super::bits::ObjectTypes::of(module),
             language: module.language,
             given: super::parameter_given::GivenParameters::new(module),
