@@ -34,7 +34,7 @@ use super::{
     ink,
     label_cover::Carriage,
     label_room::{SheetInk, name_reach, sides_from},
-    net_label::{Junction, NetLabel, NetLabelSide},
+    net_label::{Junction, NetLabel, NetLabelKind, NetLabelSide, SupplyDirection, SupplyGlyph},
     probe::SchematicProbe,
     wire::Wire,
 };
@@ -525,6 +525,29 @@ pub(super) fn free_side_at(
             .any(|reach| away_from(Point::origin() - *reach) == *side)
     })
     .unwrap_or(upright)
+}
+
+/// A supply symbol of `glyph` with its pin at `at`, as it stands clear of
+/// what reaches that point: upright where nothing is in its way.
+pub(super) fn supply_standing_at(
+    ground: LabelGround<'_>,
+    at: Point,
+    glyph: SupplyGlyph,
+) -> NetLabelKind {
+    let upright = match glyph {
+        SupplyGlyph::Down => NetLabelSide::Below,
+        _ => NetLabelSide::Above,
+    };
+    let toward = match free_side_at(ground, at, upright) {
+        NetLabelSide::Above => SupplyDirection::Up,
+        NetLabelSide::Left => SupplyDirection::Left,
+        NetLabelSide::Below => SupplyDirection::Down,
+        _ => SupplyDirection::Right,
+    };
+    NetLabelKind::Supply {
+        glyph,
+        rotation: toward.rotation_for(glyph),
+    }
 }
 
 /// The parts of one state of a drawing by the points their pins end at.

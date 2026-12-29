@@ -28,11 +28,9 @@ use super::{
     identity::SchematicIdentity,
     label_side::{
         LabelGround, away_from, covers_nothing_on, free_side_at, placed_label_sides, stand_labels,
+        supply_standing_at,
     },
-    net_label::{
-        Junction, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyDirection,
-        SupplyGlyph,
-    },
+    net_label::{Junction, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph},
     port::PortDirection,
     rotation::Rotation,
     wire::Wire,
@@ -1035,30 +1033,19 @@ impl Edit<'_> {
     fn stand_symbols(&mut self, source: &SheetMoveSource<'_>) {
         for symbol in std::mem::take(&mut self.symbols) {
             let hidden = |id: u64| !self.is_on_side(source, id, symbol.moves);
-            let upright = match &symbol.kind {
-                SymbolKind::Supply { glyph, .. } if *glyph != SupplyGlyph::Down => {
-                    NetLabelSide::Above
-                }
-                _ => NetLabelSide::Below,
-            };
             let ground = LabelGround::of(self.document, &hidden);
-            let side = free_side_at(ground, symbol.at, upright);
             let id = match symbol.kind {
-                SymbolKind::Ground(glyph) => self.draw_ground(symbol.at, side, glyph),
+                SymbolKind::Ground(glyph) => {
+                    let side = free_side_at(ground, symbol.at, NetLabelSide::Below);
+                    self.draw_ground(symbol.at, side, glyph)
+                }
                 SymbolKind::Supply { name, glyph } => {
-                    let toward = match side {
-                        NetLabelSide::Above => SupplyDirection::Up,
-                        NetLabelSide::Left => SupplyDirection::Left,
-                        NetLabelSide::Below => SupplyDirection::Down,
-                        _ => SupplyDirection::Right,
-                    };
+                    let kind = supply_standing_at(ground, symbol.at, glyph);
                     let id = self.identity.allocate(self.document);
-                    let mut rail = NetLabel::supply(id, symbol.at, name, glyph);
-                    rail.kind = NetLabelKind::Supply {
-                        glyph,
-                        rotation: toward.rotation_for(glyph),
-                    };
-                    self.document.net_labels.push(rail);
+                    self.document.net_labels.push(NetLabel {
+                        kind,
+                        ..NetLabel::supply(id, symbol.at, name, glyph)
+                    });
                     id
                 }
             };

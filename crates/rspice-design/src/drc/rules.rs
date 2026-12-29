@@ -278,6 +278,19 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: true,
             },
+            Self::SupplyNamedLabel => &DrcRule {
+                code: "DRC-SUPPLY-LABEL",
+                title: "Label named like a supply",
+                explanation: "A net label has the name of a supply on the same drawing, and its \
+                    net is not the supply's. A supply symbol names a net of the whole design and \
+                    a label names one of its own drawing, so the two are separate nets although \
+                    they read alike. Make the label a supply symbol to connect it, or give its \
+                    net another name.",
+                default_severity: DrcSeverity::Warning,
+                floor: ANY,
+                max_severity: DrcSeverity::Critical,
+                waivable: true,
+            },
             Self::AmbiguousCrossing => &DrcRule {
                 code: "DRC-AMBIGUOUS-CROSSING",
                 title: "Ambiguous crossing",
@@ -669,6 +682,7 @@ mod tests {
                 "DRC-OFF-SHEET-CONNECTOR-WITHOUT-PARTNER"
             }
             DrcViolationType::AmbiguousCrossing => "DRC-AMBIGUOUS-CROSSING",
+            DrcViolationType::SupplyNamedLabel => "DRC-SUPPLY-LABEL",
             DrcViolationType::ShortedOutputs => "DRC-SHORTED-OUTPUTS",
             DrcViolationType::MissingGround => "DRC-MISSING-GROUND",
             DrcViolationType::SourceToSource => "DRC-SOURCE-TO-SOURCE",

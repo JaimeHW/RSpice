@@ -4,6 +4,7 @@ use super::super::{
     document_policy::{NetNamingPolicy, SchematicGridPitch},
     documentation_shape::{DocumentationShape, DocumentationShapeGeometry, SymbolStyle},
     net_label::{NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide},
+    supply_labels::{connect_to_supply, labels_named_like_supply},
 };
 use super::Schematic;
 use rspice_design_model::Point;
@@ -120,6 +121,22 @@ impl PreparedPropertyEdit<'_> {
     }
 }
 impl Schematic {
+    /// Make every label that carries `name` beside a supply of that name the
+    /// supply's own symbol. `sheet` says which sheet an object is drawn on.
+    /// Returns how many there were.
+    pub fn connect_labels_to_supply<S: PartialEq>(
+        &mut self,
+        name: &str,
+        sheet: impl Fn(u64) -> S,
+    ) -> usize {
+        if labels_named_like_supply(&self.document, name).is_empty() {
+            return 0;
+        }
+        let connected = connect_to_supply(&mut self.document, name, sheet);
+        self.invalidate_topology();
+        connected
+    }
+
     pub fn prepare_net_label_properties(
         &mut self,
         expected: NetLabel,

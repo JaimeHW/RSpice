@@ -132,6 +132,9 @@ pub enum DrcViolationType {
     /// A net label, pin or bus-tap end sits exactly where two wires cross
     /// with no junction, so it does not say which wire it joins.
     AmbiguousCrossing,
+    /// A net label has the name of a supply on the same drawing and is not
+    /// on its net.
+    SupplyNamedLabel,
 
     //-------------------------------------------------------------------------
     // Electrical Issues
@@ -234,7 +237,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -251,6 +254,7 @@ impl DrcViolationType {
         Self::VectorWidthMismatch,
         Self::OffSheetConnectorWithoutPartner,
         Self::AmbiguousCrossing,
+        Self::SupplyNamedLabel,
         Self::ShortedOutputs,
         Self::MissingGround,
         Self::SourceToSource,
@@ -297,7 +301,8 @@ impl DrcViolationType {
             | Self::DuplicateBusMemberDriver
             | Self::VectorWidthMismatch
             | Self::OffSheetConnectorWithoutPartner
-            | Self::AmbiguousCrossing => DrcRuleCategory::Connectivity,
+            | Self::AmbiguousCrossing
+            | Self::SupplyNamedLabel => DrcRuleCategory::Connectivity,
             Self::ShortedOutputs
             | Self::MissingGround
             | Self::SourceToSource
@@ -390,6 +395,7 @@ impl DrcViolationType {
                 "Off-sheet connector has no partner on another sheet"
             }
             Self::AmbiguousCrossing => "Label, pin or bus tap on an unmarked wire crossing",
+            Self::SupplyNamedLabel => "Label has the name of a supply it is not connected to",
             Self::ShortedOutputs => "Multiple logic outputs connected to the same net",
             Self::UndrivenNet => "Net joins declared inputs and nothing drives it",
             Self::SplitGlobalNet => "Global net is wired to another net in only one cellview",
@@ -447,6 +453,9 @@ impl DrcViolationType {
             }
             Self::AmbiguousCrossing => {
                 "Place a junction to join the crossing wires, or move it onto one wire"
+            }
+            Self::SupplyNamedLabel => {
+                "Make the label a supply symbol to connect it, or give its net another name"
             }
             Self::ShortedOutputs => "Leave only one declared output driver on the net",
             Self::UndrivenNet => {

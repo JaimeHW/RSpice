@@ -223,7 +223,8 @@ pub fn placement(view: &DesignView<'_>, location: &DrcLocation) -> Option<Placem
             .find(|tap| tap.id == *id)
             .map(|tap| on_sheet_of(tap.id, tap.connection_point)),
         // A label is named, not numbered, and a name may be drawn on several
-        // sheets: the one on the sheet in view is the one meant there.
+        // sheets: the one on the sheet in view is the one meant there. A
+        // supply symbol of the name is a net of its own, so it comes last.
         DrcLocation::NetLabel { name } => {
             let named = || {
                 view.document
@@ -231,9 +232,10 @@ pub fn placement(view: &DesignView<'_>, location: &DrcLocation) -> Option<Placem
                     .iter()
                     .filter(|label| label.name == *name)
             };
-            let label = named()
-                .find(|label| view.object_is_visible(label.id))
-                .or_else(|| named().next())?;
+            let label = named().min_by_key(|label| {
+                let is_supply = label.kind.supply_glyph().is_some();
+                (is_supply, !view.object_is_visible(label.id))
+            })?;
             Some(on_sheet_of(label.id, label.pos))
         }
         // The checks locate a terminal in the projected document, which lays

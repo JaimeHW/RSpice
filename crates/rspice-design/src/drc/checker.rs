@@ -18,6 +18,7 @@ use super::types::{
 use crate::connectivity::{ConnectivityAnchor, ConnectivityDiagnosticKind, ExtractedConnectivity};
 use crate::schematic::component::{CardRole, ModelRequirement, WrittenCard};
 use crate::schematic::port::PortDirection;
+use crate::schematic::supply_labels::names_apart_from_supplies;
 use rspice_vocabulary::natural_order::natural_cmp;
 
 /// Where one connectivity diagnostic points, in the vocabulary a finding uses.
@@ -1303,6 +1304,31 @@ pub(super) fn append_off_sheet_connector_violations(
         }
         result.add_violation(violation);
         next_id += 1;
+    }
+}
+
+/// Report every name written both on a supply and on labels of another net,
+/// once for the name however many labels carry it.
+pub(super) fn append_supply_label_violations(
+    schematic: &crate::schematic::document::SchematicDocument,
+    connectivity: &ExtractedConnectivity,
+    result: &mut DrcResult,
+    severity_overrides: &BTreeMap<DrcViolationType, DrcSeverity>,
+) {
+    let rule = DrcViolationType::SupplyNamedLabel;
+    for apart in names_apart_from_supplies(schematic, connectivity) {
+        let mut violation = DrcViolation::new(
+            result.total_count(),
+            rule,
+            format!("Not connected to the {} supply", apart.supply),
+            DrcLocation::NetLabel {
+                name: apart.label.to_owned(),
+            },
+        );
+        if let Some(severity) = severity_overrides.get(&rule) {
+            violation.severity = *severity;
+        }
+        result.add_violation(violation);
     }
 }
 

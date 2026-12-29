@@ -254,6 +254,28 @@ fn a_point_on_a_later_sheet_is_anchored_where_that_sheet_draws_it() {
     );
 }
 
+/// A label and a supply symbol of one name are two nets, and a finding about
+/// the name is about the label, whichever was placed first.
+#[test]
+fn a_finding_about_a_label_is_not_placed_on_the_supply_of_its_name() {
+    use rspice_design::schematic::net_label::{NetLabel, SupplyGlyph};
+
+    let mut document = SchematicDocument::default();
+    let label = Point::new(80, 0);
+    document.net_labels = vec![
+        NetLabel::supply(1, Point::origin(), "VDD", SupplyGlyph::Bar),
+        NetLabel::new(2, label, "VDD"),
+    ];
+    let view = DesignView {
+        document: &document,
+        canvas_cache: None,
+        sheet_catalog: None,
+        parameter_labels: Default::default(),
+    };
+    let name = "VDD".to_owned();
+    assert_eq!(anchor(&view, &DrcLocation::NetLabel { name }), Some(label));
+}
+
 /// Several findings at one place share one badge, coloured by the worst of
 /// them whatever order the rules ran in, and the badge's card lists every one,
 /// worst first; a finding elsewhere has its own badge.

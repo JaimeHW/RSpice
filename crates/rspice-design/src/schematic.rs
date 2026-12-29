@@ -71,6 +71,7 @@ pub mod sheet_move;
 mod shelf_sweep;
 pub mod spice_directive;
 pub mod stretch;
+pub mod supply_labels;
 pub mod terminal_connection;
 pub mod together;
 pub mod tolerance;

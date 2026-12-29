@@ -6,7 +6,8 @@
 
 use super::checker::{
     DrcChecker, DrcConfig, append_case_collision_violations, append_off_sheet_connector_violations,
-    append_vector_width_violations, component_identity, diagnostic_location,
+    append_supply_label_violations, append_vector_width_violations, component_identity,
+    diagnostic_location,
 };
 use super::input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo, SettingFinding};
 use super::source_loops::{self, GROUND_KEY};
@@ -311,16 +312,18 @@ pub fn check_reads(
 /// labels and buses, and the interfaces of the masters its instances place —
 /// and none needs the hierarchy below walked, the deck written or a model
 /// bound: open pins in their three kinds, floating nets, dangling wires,
-/// orphan labels, bus and tap structure, and duplicate names. Whether the
-/// design reaches ground, whether a cycle runs through it, parameters,
-/// bindings and driver conflicts are left to a check that is asked for.
-pub const LIVE_RULES: [DrcViolationType; 13] = [
+/// orphan labels, labels named like a supply they are not on, bus and tap
+/// structure, and duplicate names. Whether the design reaches ground, whether
+/// a cycle runs through it, parameters, bindings and driver conflicts are left
+/// to a check that is asked for.
+pub const LIVE_RULES: [DrcViolationType; 14] = [
     DrcViolationType::UnconnectedPin,
     DrcViolationType::UndrivenInput,
     DrcViolationType::UnloadedOutput,
     DrcViolationType::FloatingNode,
     DrcViolationType::DanglingWire,
     DrcViolationType::OrphanNetLabel,
+    DrcViolationType::SupplyNamedLabel,
     DrcViolationType::MalformedBus,
     DrcViolationType::UnnamedBus,
     DrcViolationType::BusRangeConflict,
@@ -1646,6 +1649,7 @@ fn check_one_view(
     append_vector_width_violations(connectivity, &mut result, severity_overrides);
     append_case_collision_violations(schematic, &mut result, severity_overrides);
     append_off_sheet_connector_violations(schematic, &mut result, severity_overrides);
+    append_supply_label_violations(schematic, connectivity, &mut result, severity_overrides);
     result
 }
 
