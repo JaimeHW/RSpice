@@ -505,7 +505,7 @@ pub struct HardcopyDialogState {
     pub page_range: Option<(u32, u32)>,
     pub(crate) print_mapping: PrintMappingTable,
     pub(crate) preview_page: u32,
-    pub preview_zoom_percent: u16,
+    pub(crate) preview_view: render::PreviewView,
     /// The resolution the page desk shows the page at, pixel for pixel, once
     /// it has measured its place.
     pub(crate) preview_dpi: Option<u16>,
@@ -668,7 +668,7 @@ impl HardcopyDialogState {
                 .map(|range| (range.first(), range.last())),
             print_mapping: setup.print_mapping().clone(),
             preview_page: 0,
-            preview_zoom_percent: 85,
+            preview_view: render::PreviewView::Fit,
             preview_dpi: None,
             preview_generation: 1,
             preview_failed_generation: None,

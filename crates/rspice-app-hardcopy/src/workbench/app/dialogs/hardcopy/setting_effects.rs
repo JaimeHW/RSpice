@@ -632,7 +632,10 @@ fn the_preview_page_and_zoom_never_reach_the_sealed_plan() {
     let baseline = plan(&viewed).expect("tiled draft plans");
 
     viewed.preview_page = 1;
-    viewed.preview_zoom_percent = 220;
+    viewed.preview_view = super::render::PreviewView::Close {
+        share: 2.0,
+        centre: egui::Vec2::splat(0.4),
+    };
     assert_eq!(
         plan(&viewed).expect("tiled draft still plans").setup(),
         baseline.setup(),

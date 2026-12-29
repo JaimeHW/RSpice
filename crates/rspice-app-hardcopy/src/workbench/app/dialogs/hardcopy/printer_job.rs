@@ -416,7 +416,7 @@ impl HardcopyDialogState {
         self.embed_fonts = last.embed_fonts;
         self.searchable_text = last.searchable_text;
         self.soft_proof = last.soft_proof;
-        self.preview_zoom_percent = last.preview_zoom_percent;
+        self.preview_view = last.preview_view;
         self.preview_dpi = last.preview_dpi;
 
         self.printer_id = last.printer_id;

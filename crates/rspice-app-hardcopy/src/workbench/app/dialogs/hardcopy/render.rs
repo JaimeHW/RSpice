@@ -8,6 +8,7 @@ mod bodies;
 pub mod content_options;
 mod labels;
 mod preview;
+pub(crate) use preview::PreviewView;
 mod settings;
 
 use bodies::*;
