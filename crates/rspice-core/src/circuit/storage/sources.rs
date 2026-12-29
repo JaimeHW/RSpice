@@ -3238,6 +3238,24 @@ impl VoltageSources {
             let start = start.max(points[0].0);
             let period = time - start;
             if period.is_finite() && period > 0.0 {
+                // A repeated start can include vertical steps or several
+                // knots projected onto one clock. Its published first
+                // level need not be the one on the outgoing ramp.
+                if sorted || sorted_pwl_times(points) {
+                    let next = Self::pwl_limit::<false>(
+                        points,
+                        clock,
+                        delay,
+                        repeat_from,
+                        SourceTimeSide::RightLimit,
+                        zero_before_delay,
+                    );
+                    return if next == points[points.len() - 1].1 {
+                        outgoing()
+                    } else {
+                        Value::NAN
+                    };
+                }
                 if Self::pwl_time_component::<false>(points, start, 0.0, None, sorted, false)
                     != points[points.len() - 1].1
                 {
@@ -5599,6 +5617,41 @@ mod tests {
                 false,
             ) < 0.0
         );
+    }
+
+    #[test]
+    fn published_pwl_seam_impulses_use_the_level_after_the_whole_step() {
+        use crate::device::pwl_file::PwlWaveform;
+
+        for (delay, second) in [(0.125, 0.0), (2_f64.powi(52), 0.25)] {
+            for end in [1.0, 7.0] {
+                // The repeat starts at two authored or projected levels.
+                // The endpoint is published, then the ramp leaves from 7.
+                let points = [(0.0, 1.0), (second, 7.0), (1.0, 4.0), (2.0, end)];
+                let file = (second > 0.0).then(|| PwlWaveform::new(points.to_vec()).unwrap());
+                for cycle in [1.0, 2.0, 4.0] {
+                    let time = delay + 2.0 * cycle;
+                    let check = |slope: Value| {
+                        if end == 7.0 {
+                            assert_eq!(slope, -3.0 / (1.0 - second));
+                        } else {
+                            assert!(slope.is_nan());
+                        }
+                    };
+                    check(VoltageSources::pwl_time_component::<true>(
+                        &points,
+                        time,
+                        delay,
+                        Some(0.0),
+                        true,
+                        false,
+                    ));
+                    if let Some(file) = &file {
+                        check(file.published_at_repeating::<true>(time, Some(0.0), delay));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

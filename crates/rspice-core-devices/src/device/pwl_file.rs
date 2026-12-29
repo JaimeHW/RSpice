@@ -435,8 +435,10 @@ impl PwlWaveform {
             } else if phase < 0.0 {
                 last + phase / self.time_scale.abs()
             } else if DERIVATIVE && self.time_scale > 0.0 {
-                if self.raw_component::<false>(last, None, None, |raw| raw)
-                    != self.raw_component::<false>(start, None, None, |raw| raw)
+                // At a seam the published sample is the final level. Several
+                // initial knots can share the outgoing physical clock.
+                if self.scale_value(self.values[self.values.len() - 1])
+                    != self.limit_at_repeating(time, repeat_from, true, source_delay)
                 {
                     return Value::NAN;
                 }
