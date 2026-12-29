@@ -2345,10 +2345,9 @@ fn validate_source_inputs(
         | SourceSpec::DcAcTransient { transient, .. } => {
             validate_source_inputs(source_name, transient, dialect, resource_limits)
         }
-        // LTspice refuses a table whose times decrease ("PWL time,value
-        // pairs out of chronological order"), and so does the default. A
-        // repeated time is a vertical step, which LTspice plays. ngspice
-        // warns ([`warn_non_increasing_pwl_times`]) and Xyce says nothing
+        // The default accepts vertical steps but refuses backwards times.
+        // Explicit LTspice and QSPICE profiles resolve inline times in the
+        // parser. ngspice warns ([`warn_non_increasing_pwl_times`]) and Xyce says nothing
         // (N_DEV_SourceData.C, PWLinData); both play the table as written,
         // by the first segment whose end follows the time.
         SourceSpec::Pwl { points, .. } if dialect == SpiceDialect::BestAvailable => {

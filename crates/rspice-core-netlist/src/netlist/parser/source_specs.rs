@@ -1593,6 +1593,32 @@ fn parse_pwl_spec(
                 .to_string(),
         });
     }
+    use crate::netlist::PwlDataRule;
+    // Resolve relative times against the authored predecessor before
+    // coalescing any rows. The final resolved knot also bounds R=.
+    let rule = PwlDataRule::from_profile(params.source_profile);
+    if rule == PwlDataRule::Ltspice {
+        if points[0].0 < 0.0 {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "LTspice inline PWL times must be nonnegative, got {}",
+                    points[0].0
+                ),
+            });
+        }
+        if let Some(pair) = points.windows(2).find(|pair| pair[1].0 <= pair[0].0) {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: format!(
+                    "LTspice inline PWL times must increase strictly, got {} after {}",
+                    pair[1].0, pair[0].0
+                ),
+            });
+        }
+    } else {
+        rule.normalize_table(&mut points);
+    }
     validate_pwl_repeat_from(line_num, repeat_from)?;
     validate_pwl_repeat_before_last(line_num, repeat_from, points.last().map(|(time, _)| *time))?;
 
@@ -2745,6 +2771,46 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn inline_pwl_uses_the_card_profile_after_expression_and_relative_time_resolution() {
+        use crate::netlist::SourceSimulator;
+
+        let mut params = ParamContext::new();
+        params.set("x", 2.0);
+        for raw in [
+            "PWL(-1 1 0 2)",
+            "PWL(0 1 0 2 1 3)",
+            "PWL(0 1 1 3 +0 7 2 9)",
+            "PWL(0 1 2 2 {x} 3)",
+            "PWL(0 1 2 2 1 3)",
+        ] {
+            params.source_profile = None;
+            assert!(parse_source_spec_text(raw, 4, &params).is_ok(), "{raw}");
+            params.source_profile = Some(SourceSimulator::Ltspice);
+            let error = parse_source_spec_text(raw, 4, &params).unwrap_err();
+            assert!(error.to_string().contains("LTspice inline PWL"), "{error}");
+        }
+        assert!(parse_source_spec_text("PWL(0 1 10f 2)", 4, &params).is_ok());
+
+        params.source_profile = Some(SourceSimulator::Qspice);
+        let raw = "PWL(0 1 {x} 10 1 4 +1 1 +2 3 4 5) TD=1 R=2";
+        let SourceSpec::Pwl {
+            points,
+            delay,
+            repeat_from,
+        } = parse_source_spec_text(raw, 4, &params).unwrap()
+        else {
+            panic!("{raw}")
+        };
+        assert_eq!(points, [(0.0, 1.0), (2.0, 5.0), (4.0, 4.0)]);
+        assert_eq!((delay, repeat_from), (1.0, Some(2.0)));
+        let error = parse_source_spec_text("PWL(0 0 10f 1) R=0", 4, &params).unwrap_err();
+        assert!(
+            error.to_string().contains(PWL_REPEAT_VALUE_ERROR),
+            "{error}"
+        );
     }
 
     #[test]

@@ -31,7 +31,7 @@ fn the_default_dialect_refuses_a_pwl_time_that_decreases() {
             "{error}"
         );
     }
-    // A repeated time is a vertical step, which LTspice plays.
+    // In the native profile, a repeated time is a vertical step.
     build(
         SpiceDialect::BestAvailable,
         "V1 a 0 PWL(0 0 1m 1 1m 2 2m 3)",
