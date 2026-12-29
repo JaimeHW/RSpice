@@ -87,7 +87,7 @@ impl Jfet {
         let vgs = vg - vs;
         let vgd = vg - vd;
         let vds = self
-            .level1_direct_vds(vd, vs, vgs, vgd)
+            .direct_channel_vds(vd, vs, vgs, vgd)
             .unwrap_or(vgs - vgd);
 
         if self.vgs.is_finite() && self.vds.is_finite() {
@@ -443,7 +443,7 @@ impl NonlinearDevice for Jfet {
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
         let vgs_raw = vg - vs;
         let vgd_raw = vg - vd;
-        let direct_vds = self.level1_direct_vds(vd, vs, vgs_raw, vgd_raw);
+        let direct_vds = self.direct_channel_vds(vd, vs, vgs_raw, vgd_raw);
         // A distinct drain bias can have the same rounded Vgs and Vgd.
         let drain_moved = direct_vds.is_some_and(|v| v != self.vds);
         let open = self.update_open.replace(false);

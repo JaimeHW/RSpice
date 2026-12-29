@@ -404,6 +404,62 @@ fn node_series<'a>(names: &[String], voltages: &'a [Vec<f64>], want: &str) -> &'
 }
 
 #[test]
+fn jfet2_channel_current_and_slopes_keep_a_small_signed_drain_bias() {
+    let engine = Engine::default();
+    for (kind, p) in [("NJF", 1.), ("PJF", -1.)] {
+        for (q, z, gate, magnitude) in [
+            (2., 1, -0.25, 1e-18_f64),
+            (1.5, 1, 0., 1e-18),
+            (1., 1, 0., 1e-6),
+            (2., 0, -0.25, 0.25),
+        ] {
+            for vds in [magnitude, -magnitude] {
+                let net = Netlist::parse(&format!(
+                    "Parker-Skellern channel\nVD d 0 {vds}\nVG g 0 {} AC 1\nJ1 d g 0 jm\n\
+                     .model jm {kind}(LEVEL=2 BETA=1m VTO=-2 LAMBDA=0 P={q} Q={q} XI=1000 Z={z} VST=0 VBI=1 IS=0)\n\
+                     .options GMIN=0\n.end\n", p * gate,
+                )).unwrap();
+                let (op, report) = engine.run_dc_op_with_report(&net).unwrap();
+                let j = report.entries.iter().find(|e| e.name == "J1").unwrap();
+                let get = |name: &str| j.params.iter().find(|(k, _)| *k == name).unwrap().1;
+                let ac = engine.run_ac(&net, &[1.]).unwrap();
+                let vd = ac[0]
+                    .branch_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case("VD"))
+                    .unwrap();
+                // P=Q gives dId/dVds = beta * Q * overdrive^(Q-1) at zero.
+                // In the ordinary Z=0, Q=2 linear region the quadratic is exact.
+                let overdrive: f64 = 2. + gate;
+                let slope = 1e-3 * q * overdrive.powf(q - 1.);
+                let quadratic = if z == 0 { p * 1e-3 * vds } else { 0. };
+                let id = (slope - quadratic) * vds;
+                let gm = if q == 1. {
+                    // The leading slope comes from the cubic knee correction.
+                    // Z=1 and XI*(VBI-VTO)=3000.
+                    let active = overdrive - (p * vds).min(0.);
+                    slope * p * (vds / active).powi(3) * (1. + active / 3000.) / 2.
+                } else {
+                    slope * (q - 1.) * p * vds / overdrive
+                };
+                for (actual, expected) in [
+                    (get("id"), id),
+                    (-op.branch_current_named("VD").unwrap(), id),
+                    (get("gm"), gm),
+                    (-ac[0].currents[vd].re, gm),
+                    (get("gds"), slope - 2. * quadratic),
+                ] {
+                    assert!(
+                        (actual / expected - 1.).abs() < 1e-9,
+                        "{kind}, Q={q}, Vds={vds}: {actual} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn jfet2_level2_op_matches_ngspice46() {
     let netlist = Netlist::parse(jfet2_op_deck()).expect("deck parses");
     let result = engine().run_dc_op(&netlist).expect("op converges");

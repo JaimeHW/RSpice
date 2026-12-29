@@ -1253,7 +1253,7 @@ impl Jfet {
     /// A near-zero channel voltage can disappear from both gate biases.
     /// Only use this direct difference when both junctions are unlimited.
     #[inline]
-    pub(super) fn level1_direct_vds(
+    pub(super) fn direct_channel_vds(
         &self,
         vd: Value,
         vs: Value,
@@ -1262,7 +1262,9 @@ impl Jfet {
     ) -> Option<Value> {
         (matches!(
             self.params.channel_model,
-            JfetChannelModel::ShichmanHodges | JfetChannelModel::XyceSydney
+            JfetChannelModel::ShichmanHodges
+                | JfetChannelModel::XyceSydney
+                | JfetChannelModel::ParkerSkellern
         ) && (vgs - vgd).abs() < 1e-7 * vgs.abs().max(vgd.abs()))
         .then_some(vd - vs)
     }
@@ -1286,7 +1288,7 @@ impl Jfet {
         let vgs = vg - vs;
         let vgd = vg - vd;
         let vds = self
-            .level1_direct_vds(vd, vs, vgs, vgd)
+            .direct_channel_vds(vd, vs, vgs, vgd)
             .unwrap_or(vgs - vgd);
         (vgs, vds, vgd)
     }

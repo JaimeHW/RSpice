@@ -212,11 +212,38 @@ impl Jfet {
         }
     }
 
+    /// Effective drain voltage D, its slope dD/dVdp, and D - Vdp*dD/dVdp.
+    /// The last quantity controls gate modulation of the saturation knee.
+    #[inline]
+    fn jfet2_channel_knee(&self, vdp: Value, vsat: Value, za: Value) -> (Value, Value, Value) {
+        let x = za * vdp;
+        let a = vsat / 2.;
+        let aa = x + a;
+        let a_aa = aa - vsat;
+        let knee = vsat * vsat * self.params.jfet2_z / 4.;
+        let r = (aa * aa + knee).sqrt();
+        let s = (a_aa * a_aa + knee).sqrt();
+        let slope = za * (aa / r.max(1e-30) - a_aa / s.max(1e-30));
+        if x.abs() < 0.01 * r.min(s) && r.min(s) >= 1e-30 {
+            // Rationalize D = r-s. Differentiating D = x*Vsat/h gives
+            // D-x*dD/dx = D*x²/(rs)*(1-a²/h²), where the last factor
+            // equals Z*a²/(h²-x²) even when h and a round together.
+            let h = 0.5 * r + 0.5 * s;
+            let drop = x * (vsat / h);
+            let bend = (x / r) * (x / s) * (a / (h - x)) * (a / (h + x)) * self.params.jfet2_z;
+            (drop, slope, drop * bend)
+        } else {
+            let drop = r - s;
+            (drop, slope, drop - vdp * slope)
+        }
+    }
+
     fn jfet2_ps_ids_raw_with_trap(
         &self,
         temp_terms: Jfet2TempTerms,
         vgs: Value,
         vgd: Value,
+        vdst: Value,
         traps: Jfet2TrapState,
     ) -> Jfet2RawTerms {
         let Jfet2TrapState {
@@ -238,7 +265,6 @@ impl Jfet {
         let (igs, ggs) = self.jfet2_add_breakdown(igs0, ggs0, vgs, ibd);
         let (igd, ggd) = self.jfet2_add_breakdown(igd0, ggd0, vgd, ibd);
 
-        let vdst = vgs - vgd;
         let mut idrain = 0.0;
         let mut gm = 0.0;
         let mut gds = 0.0;
@@ -270,26 +296,42 @@ impl Jfet {
             let vdp = vdst * dvpd_dvdst;
             let vsat_fac = vgt / (self.params.jfet2_mxi * vgt + temp_terms.xiwoo).max(1.0e-30);
             let vsat = vgt / (1.0 + vsat_fac);
-            let aa = temp_terms.za * vdp + vsat / 2.0;
-            let a_aa = aa - vsat;
-            let knee = vsat * vsat * self.params.jfet2_z / 4.0;
-            let rpt = (aa * aa + knee).sqrt();
-            let a_rpt = (a_aa * a_aa + knee).sqrt();
-            let vdt = rpt - a_rpt;
-            let dvdt_dvdp = temp_terms.za * (aa / rpt.max(1.0e-30) - a_aa / a_rpt.max(1.0e-30));
-            let dvdt_dvgt = (vdt - vdp * dvdt_dvdp)
-                * (1.0 + self.params.jfet2_mxi * vsat_fac * vsat_fac)
-                / (1.0 + vsat_fac)
-                / vgt.max(1.0e-30);
+            let (vdt, dvdt_dvdp, residual) = self.jfet2_channel_knee(vdp, vsat, temp_terms.za);
+            let gate_numerator = 1.0 + self.params.jfet2_mxi * vsat_fac * vsat_fac;
 
             let drain_power = (vgt - vdt).max(0.0).powf(q - 1.0);
             let gate_power = vgt.powf(q - 1.0);
-            idrain = vdt * drain_power + vgt * (gate_power - drain_power);
+            let power_difference = if vdt.abs() < 1e-3 * vgt {
+                if q == 2.0 {
+                    vdt
+                } else {
+                    // G^r - (G-D)^r = -G^r * expm1(r * log1p(-D/G)).
+                    -gate_power * ((q - 1.0) * (-vdt / vgt).ln_1p()).exp_m1()
+                }
+            } else {
+                gate_power - drain_power
+            };
+            idrain = vdt * drain_power + vgt * power_difference;
             gds = drain_power * q;
-            gm = (gate_power - drain_power) * q;
-            gm += gds * dvdt_dvgt;
-            gds *= dvdt_dvdp;
-            gm += gds * p_minus_q * vdp / vgt.max(1.0e-30);
+            if vgt > 1e-30 && vdt.abs() * q.max(1.) < 1e-4 * vgt {
+                // At P=1 the linear terms in gm cancel. For t=Vdt/Vgt,
+                // expand 1-(1+(Q-1)t)(1-t)^(Q-1) through fourth order.
+                let t = vdt / vgt;
+                let gate_factor = gate_numerator / (1.0 + vsat_fac);
+                let curvature =
+                    ((q - 1.) * t) * (q * t) * (0.5 - (q - 2.) * t * (1. / 3. - (q - 3.) * t / 8.));
+                gm = q
+                    * (gate_power * curvature
+                        + drain_power
+                            * ((self.params.jfet2_p - 1.) * t
+                                + (gate_factor - p_minus_q) * residual / vgt));
+                gds *= dvdt_dvdp;
+            } else {
+                let dvdt_dvgt = residual * gate_numerator / (1.0 + vsat_fac) / vgt.max(1.0e-30);
+                gm = power_difference * q + gds * dvdt_dvgt;
+                gds *= dvdt_dvdp;
+                gm += gds * p_minus_q * vdp / vgt.max(1.0e-30);
+            }
             gds *= dvpd_dvdst;
 
             let vst = self.params.jfet2_vst * (1.0 + self.params.jfet2_mvst * vdst);
@@ -344,11 +386,13 @@ impl Jfet {
         temp_terms: Jfet2TempTerms,
         vgs: Value,
         vgd: Value,
+        vdst: Value,
     ) -> Jfet2RawTerms {
         self.jfet2_ps_ids_raw_with_trap(
             temp_terms,
             vgs,
             vgd,
+            vdst,
             Jfet2TrapState {
                 vgstrap: vgs,
                 vgdtrap: vgd,
@@ -373,7 +417,7 @@ impl Jfet {
         let vds_int = pol * vds;
 
         let (ids_int, igs_int, igd_int, ggs, ggd, gm, gds, power) = if vds_int < 0.0 {
-            let raw = self.jfet2_ps_ids_raw(temp_terms, vgd_int, vgs_int);
+            let raw = self.jfet2_ps_ids_raw(temp_terms, vgd_int, vgs_int, -vds_int);
             (
                 -raw.idrain,
                 raw.igd,
@@ -385,7 +429,7 @@ impl Jfet {
                 raw.power,
             )
         } else {
-            let raw = self.jfet2_ps_ids_raw(temp_terms, vgs_int, vgd_int);
+            let raw = self.jfet2_ps_ids_raw(temp_terms, vgs_int, vgd_int, vds_int);
             (
                 raw.idrain, raw.igs, raw.igd, raw.ggs, raw.ggd, raw.gm, raw.gds, raw.power,
             )
@@ -432,6 +476,7 @@ impl Jfet {
                 temp_terms,
                 vgd_int,
                 vgs_int,
+                -vds_int,
                 Jfet2TrapState {
                     vgstrap: vgdtrap_int,
                     vgdtrap: vgstrap_int,
@@ -455,6 +500,7 @@ impl Jfet {
                 temp_terms,
                 vgs_int,
                 vgd_int,
+                vds_int,
                 Jfet2TrapState {
                     vgstrap: vgstrap_int,
                     vgdtrap: vgdtrap_int,
