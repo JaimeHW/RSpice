@@ -139,6 +139,55 @@ fn fft_rejects_unrepresentable_frequencies_and_collapsed_clocks() {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn rectangular_fft_preserves_ripple_and_extreme_finite_inputs() {
+    let engine = Engine::default();
+    let request = deck("rect", 3, 1, 0., 1.);
+    let scan = |samples: [f64; 9], request: &Netlist| {
+        let mut rows = fixture(0., 1., 0.5, 1, 1.);
+        rows.current_impulses = None;
+        rows.branch_currents[0] = samples.to_vec();
+        let results = engine
+            .evaluate_transient_fft_results(request, &rows, &NoAbort)
+            .unwrap();
+        let mut stream = engine
+            .transient_fft_stream(request, &rows, 1., (0., 1.))
+            .unwrap()
+            .unwrap();
+        stream.rows(request, &rows, &NoAbort).unwrap();
+        assert_eq!(results, stream.finish(request, &NoAbort).unwrap());
+        results.into_iter().next().unwrap().bins
+    };
+    let ripple = [0., 7., 2., -4., 1., 3., -5., 7., 0.];
+    let bare = scan(ripple, &request);
+    for bias in [2_f64.powi(51), -2_f64.powi(51)] {
+        let bins = scan(ripple.map(|x| x + bias), &request);
+        assert_eq!(bins[0].real, bias + 11. / 8.);
+        assert_eq!(&bins[1..], &bare[1..]);
+    }
+    for peak in [1e308, 1e-310] {
+        let constant = scan([peak; 9], &request);
+        assert_eq!(constant[0].real, peak);
+        assert!(constant[1..].iter().all(|b| b.magnitude == 0.));
+        let mut grid = request.clone();
+        grid.fft_analyses[0].points = 16;
+        let alternating = scan(
+            [peak, -peak, peak, -peak, peak, -peak, peak, -peak, peak],
+            &grid,
+        );
+        assert_eq!(alternating[4].real, peak);
+    }
+
+    let mut normalized = request;
+    normalized.fft_analyses[0].format = Some(rspice_core::netlist::FftFormat::Normalized);
+    let bins = scan(
+        [1., 1., 1., 1., -1., -1., -1., -1., 1.].map(|v| v * f64::MAX),
+        &normalized,
+    );
+    assert!((bins[1].magnitude - 1.).abs() < 1e-15);
+}
+
 fn fixture(
     start: f64,
     duration: f64,

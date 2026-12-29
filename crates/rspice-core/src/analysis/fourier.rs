@@ -1592,7 +1592,7 @@ fn uniform_grid(
 
 /// A power of two with finite normal reciprocal for scaling the
 /// spline and DFT. Ordinary waveforms retain their original rounding.
-pub(super) fn binary_unit(peak: Value) -> Value {
+pub(crate) fn binary_unit(peak: Value) -> Value {
     libm::scalbn(1.0, libm::ilogb(peak).clamp(-1022, 1022))
 }
 
@@ -1876,7 +1876,7 @@ fn exact_window(
     Ok((window_time, window_values, offset))
 }
 
-pub(super) fn common_level(values: &[Value]) -> Value {
+pub(crate) fn common_level(values: &[Value]) -> Value {
     let first = values[0];
     let half = first * 0.5;
     let twice = first * 2.0;

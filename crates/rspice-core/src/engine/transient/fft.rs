@@ -779,6 +779,56 @@ impl UniformRecord {
 }
 
 /// A card's spectrum from its uniform `record`.
+/// Remove an exact common level only for a rectangular window. A taper
+/// spreads that level over the spectrum. Keep the FFT butterflies away
+/// from overflow without changing the rounding of ordinary magnitudes.
+fn prepare_transform(
+    input: &mut [Complex<Value>],
+    window: FftWindow,
+    relative: bool,
+    abort: &dyn AbortSignal,
+) -> Result<(Value, Value), SimulationError> {
+    use crate::analysis::fourier::{binary_unit, common_level};
+
+    let first = input[0].re;
+    let (mut low, mut high) = (first, first);
+    for chunk in input.chunks(1024) {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        for value in chunk {
+            low = low.min(value.re);
+            high = high.max(value.re);
+        }
+    }
+    let offset = if window == FftWindow::Rectangular {
+        common_level(&[first, low, high])
+    } else {
+        0.0
+    };
+    let peak = low.abs().max(high.abs());
+    let unit = if peak > Value::MAX / (4.0 * input.len() as Value)
+        || (peak > 0.0 && peak < Value::MIN_POSITIVE / Value::EPSILON)
+    {
+        binary_unit(peak)
+    } else {
+        1.0
+    };
+    if offset != 0.0 || unit != 1.0 {
+        let scale = unit.recip();
+        for value in input {
+            value.re = (value.re - offset) * scale;
+        }
+    }
+    // Normalizing a spectrum with no physical impulse terms cancels
+    // this unit, even when the unnormalized peak would overflow.
+    Ok(if relative {
+        (offset / unit, 1.0)
+    } else {
+        (offset, unit)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn transform(
     index: usize,
@@ -825,6 +875,12 @@ fn transform(
             .try_reserve_exact(scratch_len)
             .map_err(|_| allocation_error("transform scratch"))?;
         scratch.resize(scratch_len, Complex::new(0.0, 0.0));
+        let (offset, unit) = prepare_transform(
+            &mut input,
+            analysis.window,
+            format == FftFormat::Normalized && impulses.is_empty(),
+            abort,
+        )?;
         fft.process_with_scratch(&mut input, &mut scratch);
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -839,7 +895,11 @@ fn transform(
                 2.0 * base_scale
             };
             *coefficient *= one_sided_scale;
+            if unit != 1.0 {
+                *coefficient *= unit;
+            }
         }
+        input[0].re += offset;
         current_impulses::add_to_bins(
             &mut input,
             impulses,
