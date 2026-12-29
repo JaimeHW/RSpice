@@ -1,0 +1,42 @@
+[package]
+name = "rspice-app-publish"
+version.workspace = true
+edition.workspace = true
+description = "Turns the open project into a published page: its sheets, results, texts and a reduced project file"
+license-file.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+rspice-app-state.workspace = true
+rspice-app-services.workspace = true
+rspice-app-runs.workspace = true
+rspice-app-workbench.workspace = true
+rspice-vocabulary.workspace = true
+rspice-project.workspace = true
+rspice-design-model.workspace = true
+rspice-design = { workspace = true, features = ["symbol-artwork"] }
+rspice-simulation.workspace = true
+rspice-results = { workspace = true, features = ["engine-evidence"] }
+rspice-results-ui.workspace = true
+rspice-hardcopy-contract.workspace = true
+rspice-hardcopy.workspace = true
+rspice-publication.workspace = true
+egui = { version = "0.36.2", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { version = "1", features = ["v4", "v5", "js", "serde"] }
+
+[dev-dependencies]
+rspice-app-services = { workspace = true, features = ["test-support"] }
+rspice-app-workbench = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

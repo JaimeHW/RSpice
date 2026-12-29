@@ -5182,6 +5182,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "rspice-app-publish"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "rspice-app-runs",
+ "rspice-app-services",
+ "rspice-app-state",
+ "rspice-app-workbench",
+ "rspice-design",
+ "rspice-design-model",
+ "rspice-hardcopy",
+ "rspice-hardcopy-contract",
+ "rspice-project",
+ "rspice-publication",
+ "rspice-results",
+ "rspice-results-ui",
+ "rspice-simulation",
+ "rspice-vocabulary",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "rspice-app-results"
 version = "0.1.0"
 dependencies = [

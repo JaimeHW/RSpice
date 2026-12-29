@@ -112,6 +112,16 @@ ALLOWED: dict[str, set[str]] = {
         "rspice-results", "rspice-hardcopy-contract", "rspice-hardcopy",
         "rspice-publication-contract",
     },
+    # The publishing tier: the persisted model, the platform services, the run
+    # tier, the workbench framework whose results port gives it the views a
+    # reader has, the design, results and hardcopy crates it draws with, and
+    # the format of a published page. The windows that publish are a feature's.
+    "rspice-app-publish": {
+        "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
+        "rspice-vocabulary", "rspice-project", "rspice-design-model", "rspice-design",
+        "rspice-simulation", "rspice-results", "rspice-results-ui",
+        "rspice-hardcopy-contract", "rspice-hardcopy", "rspice-publication",
+    },
     # The cloud feature: the persisted model, the platform services, the run
     # tier whose runs a live session reports, the workbench framework it
     # registers with, and the run-set contract its publication sizes come from.
@@ -186,7 +196,7 @@ ALLOWED: dict[str, set[str]] = {
 }
 HEADLESS = set(ALLOWED) - {
     "rspice-fonts", "rspice-ui-kit", "rspice-schematic-editor", "rspice-results-ui", "rspice-app-state",
-    "rspice-app-services", "rspice-app-runs", "rspice-app-workbench", "rspice-app-sheets",
+    "rspice-app-services", "rspice-app-runs", "rspice-app-workbench", "rspice-app-publish", "rspice-app-sheets",
     "rspice-app-settings", "rspice-app-results", "rspice-app-hardcopy", "rspice-app-cloud",
     "rspice-app-models", "rspice-app-simulate", "rspice-app-code", "rspice-app-project",
     "rspice-app-design",
