@@ -91,13 +91,13 @@ fn a_stopped_transient_keeps_every_point_it_solved() {
         .end\n";
     let whole = run_until(DECK, |_, controller| !controller.has_active_batch());
     let whole = &whole.model.simulation.retained.runs[0].analyses[0];
+    // Progress measures simulated time. With adaptive steps, 10% of this
+    // deck can still have fewer than the 1001 accepted samples checked below.
+    let stop_after = whole.waveforms[0].x.read_whole().unwrap()[1000];
     let mut pressed = false;
     let stopped = run_until(DECK, |state, controller| {
         if !pressed
-            && controller
-                .runner
-                .progress_fraction()
-                .is_some_and(|at| at > 0.1)
+            && matches!(controller.runner.status(), SimulationStatus::Transient { time, .. } if time > stop_after)
         {
             pressed = true;
             state
