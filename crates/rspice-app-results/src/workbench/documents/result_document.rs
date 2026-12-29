@@ -3059,6 +3059,8 @@ pub(super) fn apply_document_actions(
 pub(super) struct DocumentStandingFacts {
     /// Which run it reads.
     tracking: chrome::bars::DocumentTracking,
+    /// The runs it shows, as a sentence names them.
+    runs: String,
     /// What has changed since that run was solved.
     changed: Option<String>,
     /// Whether it can hold its runs' samples; `None` with no document shown.
@@ -3076,6 +3078,9 @@ pub(super) fn document_standing_facts(state: ResultsReads<'_>) -> DocumentStandi
     });
     DocumentStandingFacts {
         tracking: document.map_or(chrome::bars::DocumentTracking::Untracked, document_tracking),
+        runs: document
+            .map(|document| persistent_document::latest::named_runs(state, document))
+            .unwrap_or_default(),
         changed: document
             .and_then(|document| persistent_document::latest::changed_since_read(state, document)),
         archive: shown
@@ -3092,6 +3097,7 @@ pub(super) fn document_standing(
     use persistent_document::sources::ArchiveAvailability;
     chrome::bars::DocumentStanding {
         tracking: facts.tracking,
+        runs: &facts.runs,
         changed: facts.changed.as_deref(),
         archive: match &facts.archive {
             Some(ArchiveAvailability::Available) => DocumentArchive::Available,
@@ -3127,18 +3133,22 @@ fn document_tracking(
     }
 }
 
-/// Switch the saved document `document` between following the newest run
-/// of its test and keeping the run it shows.
+/// Pin the saved document `document` to the runs it shows, or let it follow
+/// the newest run of its test again.
 fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::ResultDocumentId) {
     use crate::results::visualization_document::{
         DocumentEdit, ResultDocumentTracking, ResultDocumentTrackingMode,
     };
-    let Some((tracking, revision)) = state
+    let reads = state.results_reads();
+    let Some((tracking, revision, shown)) = reads
         .model
         .workspace
         .content
         .visualization_document(document)
-        .map(|document| (document.tracking(), document.revision()))
+        .map(|document| {
+            let shown = persistent_document::latest::named_runs(reads, document);
+            (document.tracking(), document.revision(), shown)
+        })
     else {
         return;
     };
@@ -3159,20 +3169,23 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
         vec![DocumentEdit::SetTracking(next)],
     ) {
         Ok(_) => state.workbench.prompt(if pinned {
-            "Result document now follows the latest test run."
+            "The document shows the newest run of its test again.".to_owned()
         } else {
-            "Result document is pinned to its current dataset."
+            format!("The document is pinned to {shown}.")
         }),
         Err(error) if pinned => state.report_failure_with_cause(
-            "Latest run not followed",
-            "The document could not be made to follow the latest test run, so it still reads \
-             its pinned run.",
+            "Document still pinned",
+            format!(
+                "The document could not be made to show the newest run again, so it is still \
+                 pinned to {shown}."
+            ),
             &error.to_string(),
         ),
         Err(error) => state.report_failure_with_cause(
             "Document not pinned",
-            "The document could not be pinned to its run, so it still follows the latest test \
-             run.",
+            format!(
+                "The document could not be pinned to {shown}, so it still shows the newest run."
+            ),
             &error.to_string(),
         ),
     }

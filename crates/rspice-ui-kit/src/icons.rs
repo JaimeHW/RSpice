@@ -108,6 +108,8 @@ pub enum Icon {
     /// Put a device down on a schematic: an arrow coming down onto a bar,
     /// the workbench's Place glyph.
     Place,
+    /// Keep what is shown: a pin, the workbench's Pin glyph.
+    Pushpin,
     /// Application brand mark (the RSpice package: a DIP outline).
     Brand,
 }
@@ -165,6 +167,7 @@ impl Icon {
             Self::Close => "Close",
             Self::Lock => "Read-only",
             Self::Place => "Place",
+            Self::Pushpin => "Pin",
             Self::Brand => "RSpice",
         }
     }
@@ -385,6 +388,11 @@ impl Icon {
                 Line(&[[12.0, 4.0], [12.0, 15.0]]),
                 Line(&[[7.5, 10.5], [12.0, 15.0], [16.5, 10.5]]),
                 Line(&[[5.0, 20.0], [19.0, 20.0]]),
+            ],
+            Icon::Pushpin => &[
+                Poly(&[[9.0, 4.0], [15.0, 4.0], [15.0, 10.0], [9.0, 10.0]]),
+                Line(&[[12.0, 10.0], [12.0, 20.0]]),
+                Line(&[[8.0, 20.0], [16.0, 20.0]]),
             ],
             Icon::Brand => &[
                 Line(&[

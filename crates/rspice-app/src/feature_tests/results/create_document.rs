@@ -872,10 +872,10 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
     // a changed design. The strip offers a new document over either.
     const CREATE: &str = "New result document\u{2026}";
     const DOCUMENT_STAGE: &str = "Add a pane to this result document";
-    const DOCUMENT_STATES: [&str; 3] = ["Latest", "Pinned", "Historical"];
-
     let mut window = ResultsWindow::new();
     let run = window.run_name();
+    let pinned = format!("Pinned to {run}");
+    let document_states = ["Pin", pinned.as_str(), "Historical"];
     let nodes = window.frames(Vec::new());
     assert!(
         drawn(&nodes, Role::Button, CREATE),
@@ -894,7 +894,7 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
         drawn(&nodes, Role::Button, DOCUMENT_STAGE),
         "the stage draws the created document"
     );
-    for state in DOCUMENT_STATES {
+    for state in document_states {
         assert!(
             !stated(&nodes, state) && !drawn(&nodes, Role::Button, state),
             "the document's bar claims {state} of a run no test made"

@@ -335,6 +335,24 @@ fn run_name(
 
 /// The runs `document` shows, each once, by name.
 fn shown_runs(state: ResultsReads<'_>, document: &VisualizationDocument) -> String {
+    run_names(state, document).join(" and ")
+}
+
+/// The runs `document` shows as its bar names them: more than two by how
+/// many they are.
+pub(in crate::workbench::documents::result_document) fn named_runs(
+    state: ResultsReads<'_>,
+    document: &VisualizationDocument,
+) -> String {
+    let names = run_names(state, document);
+    if names.len() > 2 {
+        format!("its {} runs", names.len())
+    } else {
+        names.join(" and ")
+    }
+}
+
+fn run_names(state: ResultsReads<'_>, document: &VisualizationDocument) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for pane in document.panes() {
         if let Some(binding) = pane.binding {
@@ -344,7 +362,7 @@ fn shown_runs(state: ResultsReads<'_>, document: &VisualizationDocument) -> Stri
             }
         }
     }
-    names.join(" and ")
+    names
 }
 
 /// What has changed since the runs `document` reads were solved, a sentence

@@ -9,7 +9,8 @@ use egui::{Ui, WidgetInfo, WidgetType};
 use rspice_results::result_presentation::ResultViewer;
 use rspice_ui_kit::arranged::Noted as _;
 use rspice_ui_kit::{
-    panels::WorkbenchIcon,
+    icons::Icon,
+    panels::{WorkbenchIcon, elide_chars},
     theme::{self, FontWeight},
     tokens::{self, Tokens},
     widgets::{Button, FILTER_CLEAR_INSET, docbar_at_height, filter_field_clear, select},
@@ -23,7 +24,7 @@ pub struct DocumentBarActions {
     pub open_properties: bool,
     /// The index of the page the reader picked.
     pub page: Option<usize>,
-    /// The reader switched the document between Latest and Pinned.
+    /// The reader pinned the document to the runs it shows, or let it go.
     pub switch_tracking: bool,
     /// The reader asked for the document to be archived.
     pub archive: bool,
@@ -48,6 +49,8 @@ pub enum DocumentBarSource<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentStanding<'a> {
     pub tracking: DocumentTracking,
+    /// The runs it shows, by name, as a sentence names them.
+    pub runs: &'a str,
     /// What has changed since the run it shows was solved, in a sentence;
     /// `None` when nothing has.
     pub changed: Option<&'a str>,
@@ -132,7 +135,7 @@ fn document_actions(
         separator(ui);
         ui.add_space(DOCUMENT_ACTION_GAP);
         actions.archive = archive_control(ui, standing.archive);
-        actions.switch_tracking = tracking_control(ui, standing.tracking);
+        actions.switch_tracking = tracking_control(ui, standing.tracking, standing.runs);
         if let Some(changed) = standing.changed {
             state_badge(
                 ui,
@@ -293,28 +296,35 @@ fn archive_control(ui: &mut Ui, archive: DocumentArchive<'_>) -> bool {
     }
 }
 
-/// Which run the document reads: Latest or Pinned, which a press switches.
-/// True when the reader switched it.
-fn tracking_control(ui: &mut Ui, tracking: DocumentTracking) -> bool {
-    match tracking {
-        DocumentTracking::Untracked => false,
-        DocumentTracking::Latest => bar_command(
-            ui,
-            "Latest",
-            Ok(
-                "This document follows the newest run of its test. Press to pin it to the \
-                run it shows.",
-            ),
-        ),
-        DocumentTracking::Pinned => bar_command(
-            ui,
-            "Pinned",
-            Ok(
-                "Pinned to this run's results; a rerun does not replace them. Press to \
-                follow the newest run again.",
-            ),
-        ),
+/// How many letters of the names of the runs a document shows its bar's pin
+/// gives.
+const PINNED_RUNS_LETTERS: usize = 32;
+
+/// The pin of a document that follows its test: up while each new run takes
+/// the place of `runs`, the ones it shows, and held down while it keeps
+/// them. A document that shows none has nothing to pin. True when the reader
+/// pressed it.
+fn tracking_control(ui: &mut Ui, tracking: DocumentTracking, runs: &str) -> bool {
+    if runs.is_empty() {
+        return false;
     }
+    let (label, meaning) = match tracking {
+        DocumentTracking::Untracked => return false,
+        DocumentTracking::Latest => (
+            "Pin".to_owned(),
+            format!("Keep showing {runs} when a newer run finishes."),
+        ),
+        DocumentTracking::Pinned => (
+            format!("Pinned to {}", elide_chars(runs, PINNED_RUNS_LETTERS)),
+            "Press to show the newest run again.".to_owned(),
+        ),
+    };
+    Button::new(&label)
+        .icon(Icon::Pushpin)
+        .selected(tracking == DocumentTracking::Pinned)
+        .show(ui)
+        .on_hover_text(meaning)
+        .clicked()
 }
 
 /// A state of the document the bar names, not a command: its icon and
