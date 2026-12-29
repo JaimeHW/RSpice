@@ -805,6 +805,24 @@ impl RSpiceApp {
     }
 }
 
+/// Starting a run changes nothing in the design it was checked in, so
+/// Problems does not say afterwards that the design has changed since.
+#[test]
+fn a_run_leaves_problems_as_its_check_found_them() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::{EmptyReason, listing};
+
+    let mut app = rc_lowpass();
+    app.ran_capturing_checkpoints();
+
+    let listed = listing(&app.state);
+    let current = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .map(|row| row.message.to_owned())
+        .collect::<Vec<_>>();
+    assert!(current.is_empty(), "{current:?}");
+    assert_eq!(*listed.empty_reason(), EmptyReason::NoFindings);
+}
+
 /// A transient that resumes from a checkpoint reads the run that holds it,
 /// and nothing else of the history. The run it dispatches joins the history
 /// beside that run and captures checkpoints of its own.

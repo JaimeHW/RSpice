@@ -400,6 +400,21 @@ impl Model {
         self.publish_or_state_refusal(inputs, records, facts);
     }
 
+    /// Let Run's check go once the run it let start has spent its report,
+    /// where it found nothing. Findings are left to read stale; an empty check
+    /// that read stale would say the design has changed when only the run has
+    /// started, and Check Design's own findings still say how it stands.
+    pub fn settle_spent_dispatch(&mut self) {
+        let inputs = DiagnosticInputs::Dispatch;
+        if self
+            .diagnostics
+            .batch(&inputs)
+            .is_some_and(|batch| batch.records.is_empty())
+        {
+            self.withdraw_diagnostics(&inputs);
+        }
+    }
+
     /// Whether the findings of `inputs`, as they stand, state `observed`: in
     /// one finding, or in one for each of the causes it joins.
     fn states(&self, inputs: &DiagnosticInputs, observed: &str, facts: SlotFacts) -> bool {

@@ -758,6 +758,7 @@ impl SimulationController {
             // advertise authority the controller no longer owns; what its
             // decks insert stays readable as the run's.
             state.runs_mut().preflight.spend();
+            state.model_mut().settle_spent_dispatch();
         }
         if behind_another {
             self.queue_run(state, dispatch, prepared_deck);
