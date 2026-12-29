@@ -118,6 +118,8 @@ pub struct HistogramSheet {
     pub limits: Option<SpecLimits>,
     pub yield_count: Option<YieldCount>,
     pub method: Option<MonteCarloMethod>,
+    /// The normal distribution of the same mean and spread is drawn over it.
+    pub normal_fit: bool,
 }
 
 /// Reads sheets of a project's results, away from the window that shows them.

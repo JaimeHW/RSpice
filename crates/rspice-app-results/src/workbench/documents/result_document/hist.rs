@@ -937,6 +937,7 @@ pub(super) fn drawn(
         limits: plan.limits,
         yield_count: plan.yield_count,
         method: plan.method,
+        normal_fit: state.analysis.histogram_state.normal_fit,
     })
 }
 

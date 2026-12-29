@@ -182,9 +182,7 @@ pub fn show(
         .show(ui);
 
     let ui_count = f64::from(data.ui_count.max(1));
-    let swing = (data.v_high - data.v_low).abs().max(1e-9);
-    let auto_y0 = data.v_low - swing * 0.18;
-    let auto_y1 = data.v_high + swing * 0.18;
+    let (auto_y0, auto_y1) = opening_levels(data);
     let (x0, x1) = view.x.unwrap_or((0.0, ui_count));
     let (y0, y1) = view.y.unwrap_or((auto_y0, auto_y1));
 
@@ -327,6 +325,45 @@ pub fn show(
     out
 }
 
+/// The volts the eye opens on: the signal's swing with room around it.
+#[must_use]
+pub fn opening_levels(data: &EyeData) -> (f64, f64) {
+    let swing = (data.v_high - data.v_low).abs().max(1e-9);
+    (data.v_low - swing * 0.18, data.v_high + swing * 0.18)
+}
+
+/// The error rates the bathtub draws against the sampling position in a unit
+/// interval.
+pub struct DrawnBathtub {
+    /// The least error rate on its axis.
+    pub floor: f64,
+    pub measured: (Vec<f64>, Vec<f64>),
+    /// Empty when there were too few crossings to fit.
+    pub fitted: (Vec<f64>, Vec<f64>),
+}
+
+impl DrawnBathtub {
+    #[must_use]
+    pub fn of(eye: &EyeDiagramState) -> Self {
+        let bathtub = &eye.measurements.bathtub;
+        let floor = BATHTUB_FLOOR.min(eye.settings().opening_ber / 1e3);
+        let fitted = bathtub.fit.as_ref().map(|fit| {
+            (0..BATHTUB_CURVE_POINTS)
+                .map(|step| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let position = step as f64 / (BATHTUB_CURVE_POINTS - 1) as f64;
+                    (position, fit.ber_at(position).clamp(floor, 1.0))
+                })
+                .unzip()
+        });
+        Self {
+            floor,
+            measured: bathtub.measured.iter().copied().unzip(),
+            fitted: fitted.unwrap_or_default(),
+        }
+    }
+}
+
 /// The bathtub of the eye's crossings: the error rate against the sampling
 /// position across one unit interval from the crossing, the counted points
 /// apart from the fitted curve, with the opening read at the error rate the
@@ -361,21 +398,11 @@ fn show_bathtub(
     )
     .show(ui);
 
-    let floor = BATHTUB_FLOOR.min(rate / 1e3);
-    let (measured_x, measured_y): (Vec<f64>, Vec<f64>) = bathtub.measured.iter().copied().unzip();
-    let (fit_x, fit_y): (Vec<f64>, Vec<f64>) = bathtub
-        .fit
-        .as_ref()
-        .map(|fit| {
-            (0..BATHTUB_CURVE_POINTS)
-                .map(|step| {
-                    #[allow(clippy::cast_precision_loss)]
-                    let position = step as f64 / (BATHTUB_CURVE_POINTS - 1) as f64;
-                    (position, fit.ber_at(position).clamp(floor, 1.0))
-                })
-                .unzip()
-        })
-        .unwrap_or_default();
+    let DrawnBathtub {
+        floor,
+        measured: (measured_x, measured_y),
+        fitted: (fit_x, fit_y),
+    } = DrawnBathtub::of(eye);
     let mut spec = PlotSpec::new(
         Axis::linear_with(0.0, 1.0, "UI", 6),
         XScale::Linear,
@@ -698,7 +725,12 @@ fn metrics_table(ui: &mut Ui, id: &str, rows: &[(String, String)]) {
 /// The eye's figures at the reader's significant digits, each in its unit:
 /// the levels and their spread, the opening, the edges, S/N, Q and the error
 /// rate it implies, and the jitter, measured and separated by the fit.
-fn metric_rows(m: &EyeMeasurements, rate: f64, significant_digits: usize) -> Vec<(String, String)> {
+#[must_use]
+pub fn metric_rows(
+    m: &EyeMeasurements,
+    rate: f64,
+    significant_digits: usize,
+) -> Vec<(String, String)> {
     let value = |value: f64, unit: &str| fmt_column_reading(value, unit, significant_digits);
     let mut rows = vec![(
         "Unit interval".to_owned(),

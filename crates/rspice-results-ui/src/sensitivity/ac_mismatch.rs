@@ -206,7 +206,7 @@ fn nearest_point(frequencies: &[f64], frequency: f64) -> Option<usize> {
 }
 
 /// The sweep in one phrase: where it starts and stops, and how many points.
-fn band_label(
+pub fn band_label(
     evidence: &AcMismatchEvidence,
     quantity_policy: &QuantityPresentationPolicy,
 ) -> String {

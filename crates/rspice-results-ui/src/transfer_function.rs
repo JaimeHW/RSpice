@@ -123,7 +123,8 @@ fn nominal_cell(value: Option<f64>, unit: &str, significant_digits: usize) -> Ce
 /// A retained scalar at `significant_digits` with its unit. A ratio of like
 /// quantities takes no SI prefix — a gain of a half reads "0.5 V/V", not
 /// "500 mV/V" — and a relative gain is a bare number.
-fn scalar_text(
+#[must_use]
+pub fn scalar_text(
     value: TransferFunctionScalarEvidence,
     unit: &str,
     significant_digits: usize,
