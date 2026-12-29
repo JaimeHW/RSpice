@@ -1458,7 +1458,20 @@ pub fn dc_sweep_observable_series(
         .into_iter()
         .filter_map(|name| {
             let samples = values.remove(&name)?;
-            let complete = samples.iter().copied().collect::<Option<Vec<_>>>()?;
+            let complete = samples
+                .into_iter()
+                .zip(sweep)
+                .map(|(value, point)| {
+                    value.or_else(|| {
+                        if name.starts_with("V(") {
+                            point.row().1.try_dc_observable_named(&name)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+
             Some((name, complete))
         })
         .collect()

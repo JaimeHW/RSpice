@@ -1078,6 +1078,26 @@ impl LivePreparedExpression {
                     "expression compilation aborted".to_owned(),
                 ));
             }
+            // Bind V(a)-V(b) as a pair too. DC observations can carry
+            // a drop smaller than one ULP of either operand. Preserve
+            // single-ended semantics for AC magnitudes and other data.
+            if let NetExpr::BinOp {
+                op: crate::netlist::expr::BinOpKind::Sub,
+                left,
+                right,
+            } = node
+                && let (Some(a), Some(b)) =
+                    (single_voltage(left, params), single_voltage(right, params))
+            {
+                let key = format!("\0RSPICE_LIVE_PROBE_{}", probes.len());
+                let mut probe = LiveRawOutputOperator::compile(&format!("V({a},{b})"))
+                    .map_err(crate::netlist::expr::ExprError::InvalidArgument)?;
+                if let Some(voltage) = &mut probe.voltage {
+                    voltage.subtract_singles = true;
+                }
+                probes.insert(key.clone(), probe);
+                return Ok(Some(key));
+            }
             let NetExpr::FnCall { name, args } = node else {
                 return Ok(None);
             };
@@ -1430,6 +1450,7 @@ struct LiveRawOutputOperator {
 
 #[derive(Debug)]
 struct LiveVoltageOutputOperator {
+    subtract_singles: bool,
     prefix: String,
     arguments: Vec<LiveVoltageNode>,
 }
@@ -1481,6 +1502,7 @@ impl LiveRawOutputOperator {
                 ));
             }
             Some(LiveVoltageOutputOperator {
+                subtract_singles: false,
                 prefix: prefix.clone(),
                 arguments: arguments
                     .iter()
@@ -1542,6 +1564,43 @@ impl LiveRawOutputOperator {
         row: usize,
         signals: &CanonicalMeasureSignalIndex<'_>,
     ) -> Result<Value, String> {
+        if let Some(voltage) = &self.voltage
+            && voltage.subtract_singles
+            && let [p, n] = voltage.arguments.as_slice()
+        {
+            let single = |node: &LiveVoltageNode| {
+                if node.authored == "0" {
+                    return Ok(0.0);
+                }
+                lookup_equation_signal_canonical_optional(
+                    signals,
+                    &node.authored,
+                    &node.voltage,
+                    row,
+                )?
+                .ok_or_else(|| {
+                    format!(
+                        "continuous measure signal 'V({})' is unavailable at row {row}",
+                        node.authored
+                    )
+                })
+            };
+            let (a, b) = (single(p)?, single(n)?);
+            if crate::circuit::DcVoltageDrops::needs_resolution(a, b)
+                && let Some(value) = lookup_equation_signal_canonical_optional(
+                    signals,
+                    &self.authored,
+                    &self.canonical_signal,
+                    row,
+                )?
+                && crate::circuit::DcVoltageDrops::improves(a, b, value)
+                && signals.get_canonical(&p.authored, &p.imaginary)?.is_none()
+                && signals.get_canonical(&n.authored, &n.imaginary)?.is_none()
+            {
+                return Ok(value);
+            }
+            return Ok(a - b);
+        }
         // N(...) must consult the node before a preformatted alias that may
         // also have been populated from an identically named device output.
         if let Some((spelled, voltage)) = self.internal_candidates.first()
@@ -3573,6 +3632,15 @@ impl DcOutputSeries {
                 if row.is_multiple_of(64) && abort.is_aborted() {
                     return Err(DcOutputSeriesBuildError::Aborted);
                 }
+                // A resolved differential is sparse. Rows without a
+                // correction can read the original pair of node values.
+                let value = value.or_else(|| {
+                    if slot.name.starts_with("V(") {
+                        sweep[row].row().1.try_dc_observable_named(&slot.name)
+                    } else {
+                        None
+                    }
+                });
                 let Some(value) = value else {
                     complete = false;
                     break;
@@ -5743,6 +5811,16 @@ fn is_equation_rf_accessor(name: &str) -> bool {
     matches!(family, "S" | "Y" | "Z") && matches!(suffix, "" | "R" | "I" | "M" | "P" | "DB")
 }
 
+fn single_voltage(expr: &NetExpr, params: &crate::netlist::ParamContext) -> Option<String> {
+    let NetExpr::FnCall { name, args } = expr else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("V") || args.len() != 1 || params.has_function(name) {
+        return None;
+    }
+    equation_probe_argument(args.first())
+}
+
 fn equation_probe_argument(argument: Option<&NetExpr>) -> Option<String> {
     match argument? {
         NetExpr::Param(name) => Some(name.clone()),
@@ -7601,6 +7679,12 @@ fn materialize_differential_voltage_signals(
         let Some((positive, negative)) = differential_voltage_nodes(&name) else {
             continue;
         };
+        if let Some(values) = signal_index.get(&name)?
+            && values.len() == point_count
+        {
+            materialized.push((name, values.to_vec()));
+            continue;
+        }
         let Some(positive) = measurement_node_waveform(positive, point_count, &signal_index)?
         else {
             continue;
@@ -9680,6 +9764,34 @@ mod tests {
         .expect("the nested column evaluates");
         let (_, _, values) = columns.last().expect("the nested column is printed");
         assert_eq!(values, &[0.0, 1.5 * 2.0_f64.powi(24)]);
+    }
+
+    #[test]
+    fn dc_probes_and_expressions_keep_differential_voltages_across_a_sweep() {
+        for (drive, lo, hi, common, expected) in [
+            ("V2", 0., 1e18, 0., [1., 1., 1.]),
+            ("V1", -2., 2., 1e18, [-2., 0., 2.]),
+        ] {
+            let step = (hi - lo) / 2.;
+            let netlist = Netlist::parse(&format!(
+                "floating DC\nV1 c d 1\nV2 d 0 {common}\nR1 c d 1\n.DC {drive} {lo} {hi} {step}\n\
+                 .PRINT DC V(c,d) {{V(d,c)}} {{V(c)-V(d)}} I(V1)\n\
+                 .MEAS DC lowest MIN V(c,d)\n.MEAS DC highest MAX {{V(c)-V(d)}}\n.end\n"
+            ))
+            .unwrap();
+            let sweep = crate::Engine::default()
+                .run_dc_sweep(&netlist, drive, lo, hi, step)
+                .unwrap();
+            let columns = evaluate_dc_output_requests(&netlist, &sweep).unwrap();
+            let opposite = expected.map(|v| -v);
+            for (column, values) in columns.iter().zip([expected, opposite, expected, opposite]) {
+                assert_eq!(column.values, values, "{}", column.name);
+            }
+            assert_eq!(columns.len(), 4);
+            let measured = evaluate_dc_measurements(&netlist, &sweep);
+            assert_eq!(measured[0].value, Some(expected[0]));
+            assert_eq!(measured[1].value, Some(expected[2]));
+        }
     }
 
     #[test]

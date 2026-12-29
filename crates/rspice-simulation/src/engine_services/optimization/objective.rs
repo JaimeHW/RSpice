@@ -221,6 +221,25 @@ mod tests {
     }
 
     #[test]
+    fn differential_objective_expressions_retain_the_accepted_drop() {
+        let netlist =
+            Netlist::parse("floating objective\nV1 c d 1\nV2 d 0 1e18\nR1 c d 1\n.end\n").unwrap();
+        let dc = Engine::default().run_dc_op(&netlist).unwrap();
+        for (expression, expected) in [
+            ("V(c,d)", 1.),
+            ("V(c)-V(d)", 1.),
+            ("2*V(d,c)", -2.),
+            ("-V(c,d)*I(V1)", 1.),
+        ] {
+            assert_eq!(
+                evaluate(expression, &netlist, &dc, &NoAbort).unwrap(),
+                expected,
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
     fn optimization_can_find_a_current_target_without_a_voltage_objective() {
         let deck = "Current target\n.param RLOAD=2k\nV1 in 0 1\nR1 in 0 {RLOAD}\n.end\n";
         let config = OptimizationRunConfig {

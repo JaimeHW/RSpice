@@ -163,7 +163,41 @@ impl SimulationResult {
 
     /// Look up a converged DC observable by its SPICE probe name: spelled so
     /// first, then in any case. A Verilog-A module tells `gm` from `GM`.
+    /// A differential voltage is stored only when the individual node
+    /// values lost precision. A sweep can alternate between the stored
+    /// and directly representable forms of the same probe.
     pub fn try_dc_observable_named(&self, name: &str) -> Option<Value> {
+        self.stored_dc_observable(name).or_else(|| {
+            let (prefix, args) = name.split_once('(')?;
+            if !prefix.eq_ignore_ascii_case("V") {
+                return None;
+            }
+            let (a, b) = args.strip_suffix(')')?.split_once(',')?;
+            let pair = (a.trim(), b.trim());
+            if pair.0.is_empty() || pair.1.is_empty() {
+                return None;
+            }
+            if pair != (a, b)
+                && let Some(value) = self.stored_dc_observable(&format!("V({},{})", pair.0, pair.1))
+            {
+                return Some(value);
+            }
+            let node = |name: &str| {
+                let i = self
+                    .node_names
+                    .iter()
+                    .position(|s| s.eq_ignore_ascii_case(name))?;
+                if self.instance_unknown(i).is_some() {
+                    return None;
+                }
+                self.try_voltage(i)
+            };
+            let value = node(pair.0)? - node(pair.1)?;
+            value.is_finite().then_some(value)
+        })
+    }
+
+    fn stored_dc_observable(&self, name: &str) -> Option<Value> {
         // Most results are never asked, and a large one publishes several
         // names per device, so the index is built at the first lookup.
         let index = self.dc_observable_index.get_or_init(|| {

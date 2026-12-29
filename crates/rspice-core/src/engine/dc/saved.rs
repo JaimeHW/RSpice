@@ -49,9 +49,26 @@ impl SavedVoltages {
         })
     }
 
+    pub(super) fn may_read_difference(&self, solution: &[Value]) -> bool {
+        // A small export usually keeps just a few distinct voltages.
+        // Check those before scanning every branch of a large circuit.
+        if solution.len() < self.public_len {
+            return false; // The projection reports the incomplete solution.
+        }
+        if self.rows.len() > 8 {
+            return true;
+        }
+        self.rows.iter().enumerate().any(|(i, &row)| {
+            self.rows[..i].iter().any(|&other| {
+                super::DcVoltageDrops::needs_resolution(solution[row], solution[other])
+            })
+        })
+    }
+
     pub(super) fn project(
         &self,
         solution: &[Value],
+        drops: &super::DcVoltageDrops,
     ) -> Result<SimulationResult, super::SimulationError> {
         if solution.len() < self.public_len
             || !solution[..self.public_len].iter().all(|v| v.is_finite())
@@ -64,8 +81,24 @@ impl SavedVoltages {
         for (dest, &row) in result.node_voltages[1..].iter_mut().zip(&self.rows) {
             *dest = solution[row];
         }
+        drops.publish(&mut result, |node| {
+            self.rows.binary_search(&(node - 1)).ok().map(|i| i + 1)
+        });
         Ok(result)
     }
+}
+
+// A difference may also be written V(a)-V(b), which retains the two
+// operands but does not select the literal V(a,b) spelling.
+pub(super) fn keeps_observable(saves: &SaveSet, name: &str) -> bool {
+    saves.selects(name)
+        || name
+            .strip_prefix("V(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once(','))
+            .is_some_and(|(a, b)| {
+                saves.retains_voltage_operand(a) && saves.retains_voltage_operand(b)
+            })
 }
 
 pub(super) struct SavedLayout<'a> {
@@ -151,7 +184,7 @@ impl<'a> SavedLayout<'a> {
             if let Some(&selected) = self.selected.get(name) {
                 return selected;
             }
-            let selected = self.saves.selects(name);
+            let selected = keeps_observable(self.saves, name);
             self.selected.insert(name.to_owned(), selected);
             selected
         });
@@ -265,6 +298,27 @@ mod tests {
                 &saved.result.node_voltages[1..]
             );
         }
+    }
+
+    #[test]
+    fn compact_dc_export_maps_corrected_pairs_to_the_saved_nodes() {
+        let netlist = Netlist::parse(
+            "compact\nVx unused 0 2\nV1 c d 1\nV2 d 0 1e18\nR1 c d 1\n.save V(d,c)\n.end\n",
+        )
+        .unwrap();
+        let sweep = Engine::default()
+            .run_nested_dc_export_with_abort(
+                &netlist,
+                "v1",
+                &DcSweepSpec::linear(-1., 1., 1.),
+                &[],
+                &NoAbort,
+            )
+            .unwrap();
+        let series = crate::execution::dc_sweep_observable_series(&sweep.points);
+        let lookup = crate::execution::observable_lookup(&series);
+        assert_eq!(lookup["V(D,C)"], [1., 0., -1.]);
+        assert_eq!(sweep.points[0].result.node_names.len(), 3);
     }
 
     #[test]

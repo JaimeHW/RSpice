@@ -23,7 +23,7 @@ impl DcVoltageDrops {
         (a - b).abs() < 1e-7 * a.abs().max(b.abs())
     }
 
-    pub(super) fn improves(a: Value, b: Value, value: Value) -> bool {
+    pub(crate) fn improves(a: Value, b: Value, value: Value) -> bool {
         let level = a.abs().max(b.abs());
         let raw = a - b;
         raw != value
@@ -37,6 +37,38 @@ impl DcVoltageDrops {
         }
         let &drop = self.0.get(&(p.min(n), p.max(n)))?;
         Some(if p < n { drop } else { -drop })
+    }
+
+    /// Publish only pairs whose individual binary64 node values lost
+    /// part of the accepted drop. Keep both probe polarities in circuit
+    /// order, including when an export kept just a subset of the nodes.
+    pub(crate) fn publish(
+        &self,
+        result: &mut crate::solver::SimulationResult,
+        index: impl Fn(usize) -> Option<usize>,
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut pairs = self.0.iter().collect::<Vec<_>>();
+        pairs.sort_unstable_by_key(|(nodes, _)| **nodes);
+        for (&(p, n), &value) in pairs {
+            let (Some(p), Some(n)) = (index(p), index(n)) else {
+                continue;
+            };
+            if [p, n].iter().any(|&node| {
+                result.try_voltage(node).is_none() || result.instance_unknown(node).is_some()
+            }) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (result.node_names.get(p), result.node_names.get(n)) else {
+                continue;
+            };
+            let probes = [format!("V({a},{b})"), format!("V({b},{a})")];
+            for (name, v) in probes.into_iter().zip([value, -value]) {
+                result.push_dc_observable(name, v);
+            }
+        }
     }
 
     pub(crate) fn voltage(&self, solution: &[Value], p: usize, n: usize) -> Value {

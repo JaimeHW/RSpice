@@ -249,7 +249,7 @@ impl DcSweepKept {
     fn keep(&self, point: &mut DcSweepPointResult) {
         point
             .result
-            .retain_dc_observables(|name| self.saves.selects(name));
+            .retain_dc_observables(|name| saved::keeps_observable(&self.saves, name));
         let saved = super::transient::SavedDeviceOps::new(&self.saves);
         point.device_op_report = super::transient::SavedDeviceOps::keep(
             Some(&saved),
@@ -1071,6 +1071,7 @@ impl Engine {
         result: &mut SimulationResult,
         saved: Option<&SavedLayout<'_>>,
     ) -> Result<crate::circuit::DeviceOpReport, SimulationError> {
+        drops.publish(result, Some);
         let node_voltage = |node: usize| {
             if node == 0 {
                 0.0
@@ -3048,7 +3049,10 @@ impl Engine {
                     lifecycle,
                     abort,
                 )?;
-                let drops = if projection.is_none() {
+                let drops = if projection
+                    .as_ref()
+                    .is_none_or(|p| p.may_read_difference(&solution))
+                {
                     circuit.dc_voltage_drops(&solution)
                 } else {
                     Default::default()
@@ -3076,7 +3080,7 @@ impl Engine {
                     .note(&circuit, lifecycle.sweep_value, findings);
 
                 let (result, device_op_report) = if let Some(projection) = &projection {
-                    (projection.project(&solution)?, Default::default())
+                    (projection.project(&solution, &drops)?, Default::default())
                 } else {
                     // Build result
                     let mut result =
