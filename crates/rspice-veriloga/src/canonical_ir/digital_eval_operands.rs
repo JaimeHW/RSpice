@@ -1048,15 +1048,16 @@ pub(crate) fn pure<O: DigitalOperands + ?Sized>(
     args: &[ValueId],
 ) -> Result<DigitalScalar, DigitalEvalError> {
     match function {
-        digital_value::DigitalPureFunction::SignExtend { width } => {
+        digital_value::DigitalPureFunction::SignExtend { .. }
+        | digital_value::DigitalPureFunction::Replicate { .. } => {
             let [input] = args else {
                 return Err(DigitalEvalError::InvalidSystemCall(id));
             };
             let value = ops.four_state(*input)?;
-            if !digital_value::valid_sign_extension(value.width(), *width) {
-                return Err(DigitalEvalError::InvalidSystemCall(id));
-            }
-            Ok(DigitalScalar::FourState(value.extended(*width, true)))
+            function
+                .widen(&value)
+                .map(DigitalScalar::FourState)
+                .ok_or(DigitalEvalError::InvalidSystemCall(id))
         }
         digital_value::DigitalPureFunction::ShortRealArithmetic(op) => {
             let [left, right] = args else {

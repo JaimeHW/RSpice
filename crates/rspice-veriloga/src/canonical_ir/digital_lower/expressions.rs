@@ -6,7 +6,9 @@
 
 mod membership;
 
-use super::super::digital_value::{BitQuery, DigitalMathFunction, DigitalPureFunction};
+use super::super::digital_value::{
+    BitQuery, DigitalMathFunction, DigitalPureFunction, INLINE_VALUE_BITS,
+};
 use super::*;
 use crate::ast::{ArrayQuery, DigitalExpr, IntegralCastTarget, PackedSelect};
 
@@ -858,16 +860,36 @@ pub(super) fn lower_prepared(
                 // VAMS 4.2.13 evaluates the operands once, even for a zero
                 // replication. Only the resulting bit pattern is repeated.
                 if count != 0 {
-                    let width = parts
+                    let unit = parts
                         .iter()
                         .map(|part| lowerer.value_width(*part))
-                        .sum::<u32>()
-                        * count;
-                    let repeated = (0..count).flat_map(|_| parts.iter().copied()).collect();
+                        .sum::<u32>();
+                    let width = unit * count;
+                    let kind = if count > 1 && width > INLINE_VALUE_BITS {
+                        let value = match parts.as_slice() {
+                            [part] => *part,
+                            _ => lowerer.builder.push(
+                                block,
+                                CfgValueType::FourState { width: unit },
+                                CfgValueKind::DigitalConcat { parts },
+                            ),
+                        };
+                        CfgValueKind::DigitalPure {
+                            function: DigitalPureFunction::Replicate { width },
+                            args: vec![value],
+                        }
+                    } else {
+                        let parts = if count == 1 {
+                            parts
+                        } else {
+                            parts.repeat(count as usize)
+                        };
+                        CfgValueKind::DigitalConcat { parts }
+                    };
                     values.push(lowerer.builder.push(
                         block,
                         CfgValueType::FourState { width },
-                        CfgValueKind::DigitalConcat { parts: repeated },
+                        kind,
                     ));
                 }
                 continue;

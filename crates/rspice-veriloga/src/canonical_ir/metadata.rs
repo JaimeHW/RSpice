@@ -360,7 +360,7 @@ use smol_str::SmolStr;
 /// Version 247 keeps one history per nested analog filter and preserves
 /// transition and sampled filter operands in logical expressions.
 /// Version 248 pairs indexed assignment histories in canonical index/value order.
-/// Version 249 stores wide signed extensions as a single digital operation.
+/// Version 249 stores wide sign extensions and repetitions as single digital operations.
 pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 249;
 
 /// Collision-resistant identity of one exact preprocessed source closure.

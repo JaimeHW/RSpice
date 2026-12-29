@@ -1547,10 +1547,17 @@ pub fn concat(parts: &[FourStateValue]) -> FourStateValue {
     if let [part] = parts {
         return part.clone();
     }
+    concat_parts(width, parts.iter())
+}
+
+fn concat_parts<'a>(
+    width: u32,
+    parts: impl DoubleEndedIterator<Item = &'a FourStateValue>,
+) -> FourStateValue {
     if width <= INLINE_VALUE_BITS {
         let (mut a, mut b) = (0_u64, 0_u64);
         let mut offset = 0;
-        for part in parts.iter().rev() {
+        for part in parts.rev() {
             if part.width == 0 {
                 continue;
             }
@@ -1568,7 +1575,7 @@ pub fn concat(parts: &[FourStateValue]) -> FourStateValue {
     let mut offset = 0;
     // Write least significant first. Each input already has zero padding,
     // so only the first destination word can overlap an earlier part.
-    for part in parts.iter().rev() {
+    for part in parts.rev() {
         let (first, shift) = FourStateValue::position(offset);
         let (src_a, src_b) = part.plane_words();
         let count = FourStateValue::words_for(part.width);
@@ -1751,10 +1758,34 @@ pub enum DigitalPureFunction {
     },
     /// Widen a signed integral operand, copying both planes of its sign.
     SignExtend { width: u32 },
+    /// Repeat an already evaluated bit pattern to the specified total width.
+    Replicate { width: u32 },
 }
 
-pub(super) fn valid_sign_extension(input: u32, width: u32) -> bool {
-    input > 0 && input < width && width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
+impl DigitalPureFunction {
+    pub(super) fn widening_width(&self, input: u32) -> Option<u32> {
+        if input == 0 {
+            return None;
+        }
+        let width = match *self {
+            Self::SignExtend { width } => width,
+            Self::Replicate { width } if width.is_multiple_of(input) => width,
+            _ => return None,
+        };
+        (input < width && width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH).then_some(width)
+    }
+
+    pub(super) fn widen(&self, input: &FourStateValue) -> Option<FourStateValue> {
+        let width = self.widening_width(input.width())?;
+        Some(if matches!(self, Self::SignExtend { .. }) {
+            input.extended(width, true)
+        } else if input.width() == 1 {
+            FourStateValue::splat(width, input.sign_bit())
+        } else {
+            let count = (width / input.width()) as usize;
+            concat_parts(width, std::iter::repeat_n(input, count))
+        })
+    }
 }
 
 /// The real math functions of IEEE 1364-2005 section 17.11.2, plus the

@@ -116,15 +116,15 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
             digital_value::part_select(&bits(*input)?, *msb, *lsb)
         }
         DigitalPure {
-            function: digital_value::DigitalPureFunction::SignExtend { width: target },
+            function:
+                function @ (digital_value::DigitalPureFunction::SignExtend { .. }
+                | digital_value::DigitalPureFunction::Replicate { .. }),
             args,
-        } if *target == width => {
+        } => {
             let [input] = args.as_slice() else {
                 return None;
             };
-            let source = bits(*input)?;
-            return digital_value::valid_sign_extension(source.width(), width)
-                .then(|| source.extended(width, true));
+            function.widen(&bits(*input)?)?
         }
         DigitalConcat { parts } if parts.len() <= width as usize => {
             // All the repeated sign bits use one SSA projection. Charge it

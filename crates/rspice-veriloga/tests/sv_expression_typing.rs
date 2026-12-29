@@ -181,6 +181,28 @@ fn signed_widening_copies_both_planes_across_word_boundaries() {
 }
 
 #[test]
+fn wide_replication_reuses_the_sampled_pattern_including_unknowns() {
+    let source = "module m;
+        logic [3:0] calls;
+        logic [131:0] y;
+        logic [128:0] z;
+        function automatic logic [1:0] sample_val(input logic [1:0] a);
+            calls++;
+            sample_val=a;
+        endfunction
+        initial begin
+            calls=0;
+            y={33{sample_val(2'b01),sample_val(2'bxz)}};
+            z={{0{sample_val(2'b00)}},{129{1'bz}}};
+        end
+        endmodule";
+    let [calls, y, z] = execute(source, ["calls", "y", "z"]);
+    assert_eq!(calls, "0011");
+    assert_eq!(y, "01xz".repeat(33));
+    assert_eq!(z, "z".repeat(129));
+}
+
+#[test]
 fn signed_returns_extend_after_truncation_and_reals_round_once() {
     let source = "module m;
         function signed [6:0] f(input integer n);

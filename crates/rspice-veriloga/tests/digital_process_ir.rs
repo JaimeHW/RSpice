@@ -1121,6 +1121,42 @@ fn wide_sign_extension_round_trips_as_one_checked_operand() {
     }
 }
 
+#[test]
+fn wide_replication_serializes_one_unit_and_rejects_a_partial_copy() {
+    let plan = plan(
+        "reg [2:0] a,b; reg [3:0] x; reg [1023:0] y;
+         initial begin b=a; y={256{x}}; end",
+    );
+    let encoded = serde_json::to_vec(&plan).unwrap();
+    let mut plan: CanonicalDigitalPlan = serde_json::from_slice(&encoded).unwrap();
+    plan.validate().unwrap();
+    let values = &mut plan.processes[0].function.values;
+    let three_bits = values
+        .iter()
+        .find(|v| v.value_type == CfgValueType::FourState { width: 3 })
+        .unwrap()
+        .id;
+    let args = values
+        .iter_mut()
+        .find_map(|v| match &mut v.kind {
+            CfgValueKind::DigitalPure {
+                function: DigitalPureFunction::Replicate { width: 1024 },
+                args,
+            } => Some(args),
+            _ => None,
+        })
+        .expect("compact replication");
+    assert_eq!(args.len(), 1);
+    args[0] = three_bits;
+    let errors = plan.validate().unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.message.contains("digital pure function")),
+        "{errors:?}"
+    );
+}
+
 /// How a value reached the width its consumer asked for.
 #[derive(Debug, PartialEq, Eq)]
 enum Extension {
