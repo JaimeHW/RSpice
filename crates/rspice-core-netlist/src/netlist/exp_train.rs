@@ -323,14 +323,19 @@ impl ExpTrain {
     /// sample omits. A preview can capture both limits without scanning.
     #[doc(hidden)]
     pub fn adjacent_jump_sample(&self, time: Value) -> Option<Value> {
-        if time <= 0.0 || !time.is_finite() {
+        if time < 0.0 || !time.is_finite() {
             return None;
+        }
+        if time == 0.0 {
+            return (self.dialect == ExpTrainDialect::Ltspice && self.td1 == 0.0 && self.td2 < 0.0)
+                .then(|| time.next_up());
         }
         match self.dialect {
             ExpTrainDialect::Qspice => {
                 let active = self.advanced_playback(time);
                 let train = active.as_ref().unwrap_or(self);
-                (time > train.td1 && train.qspice_pulse(time, false).2 == time)
+                ((time == train.td1 && train.td2 < 0.0)
+                    || (time > train.td1 && train.qspice_pulse(time, false).2 == time))
                     .then(|| time.next_down())
             }
             ExpTrainDialect::Ltspice => {
@@ -1016,7 +1021,7 @@ impl ExpTrain {
         [
             Some(start),
             (rise > start && rise < fall && rise < next).then_some(rise),
-            (fall < next).then_some(fall),
+            (fall > start && fall < next).then_some(fall),
         ]
     }
 

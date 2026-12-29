@@ -977,16 +977,18 @@ pub(super) fn breakpoints_between(
         }
         SourceSpec::Exp { timing_rule, .. } => {
             let (td1, tau1, td2, tau2) = exp_timing(spec, timing);
-            // Published EXP values at a jump are incoming. Include the
-            // first outgoing sample, even for a fall already in progress
-            // when the first delay opens the waveform.
+            // Include the opposite limit. QSPICE publishes a negative
+            // relative fall delay's accumulated decay at the first onset.
             let mut edge = |clock: f64, jump| {
                 collector.corner(clock);
                 if jump {
                     collector.corner(clock.next_up());
                 }
             };
-            if timing_rule.first_edge(td1, td2) < td1 {
+            if *timing_rule == rspice_core::netlist::ExpTimingRule::Qspice && td2 < td1 {
+                collector.corner(td1.next_down());
+                collector.corner(td1);
+            } else if timing_rule.first_edge(td1, td2) < td1 {
                 edge(td2, tau2 == 0.0);
                 edge(td1, tau1 == 0.0);
             } else {
@@ -1942,6 +1944,18 @@ mod tests {
             breakpoints_between(&q, timing, 14.5, 15.5, 2).times,
             [15.0_f64.next_down(), 15.0]
         );
+        for (profile, args, expected) in [
+            ("ltspice", "0 1 -1 1 5", [0.0, 0.0_f64.next_up()]),
+            ("qspice", "1 1 -1 1 5", [1.0_f64.next_down(), 1.0]),
+            ("qspice", "1 1 -1 1", [1.0_f64.next_down(), 1.0]),
+        ] {
+            let spec = shape(profile, args);
+            let clocks = breakpoints_between(&spec, timing, 0.0, 2.0, 2);
+            assert!(!clocks.saturated);
+            assert_eq!(clocks.times, expected);
+            assert_eq!(evaluate_at(&spec, expected[0], timing), 0.0);
+            assert_eq!(evaluate_at(&spec, expected[1], timing), (-1.0_f64).exp_m1());
+        }
     }
 
     #[test]
