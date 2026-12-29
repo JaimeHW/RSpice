@@ -166,6 +166,6 @@ pub(super) fn fields(
     }
     ui.add_space(4.0);
     if action_line(ui, "+ Add tone") {
-        setup.additional_tones.push(Default::default());
+        setup.add_tone();
     }
 }

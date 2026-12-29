@@ -276,8 +276,9 @@ impl HbDialogState {
         };
 
         for (idx, tone) in self.additional_tones.iter().enumerate() {
+            // A tone is there once it has more than the harmonics it was
+            // added with.
             let is_empty = tone.frequency.trim().is_empty()
-                && tone.harmonics.trim().is_empty()
                 && tone.name.trim().is_empty()
                 && tone.source.trim().is_empty();
             if is_empty {
@@ -286,14 +287,25 @@ impl HbDialogState {
 
             // A further tone's rows repeat the fundamental's labels, so its
             // refusal names the tone and stands for the settings together.
-            let tone_values = parse_spice_value_checked(&tone.frequency)
-                .map_err(|e| format!("Invalid tone {} frequency: {}", idx + 2, e))
-                .and_then(|freq| {
-                    tone.harmonics
-                        .parse::<u32>()
-                        .map(|harm| (freq, harm))
-                        .map_err(|_| format!("Invalid tone {} harmonics", idx + 2))
-                });
+            let number = idx + 2;
+            let frequency = if tone.frequency.trim().is_empty() {
+                Err(format!("Tone {number} needs a frequency"))
+            } else {
+                parse_spice_value_checked(&tone.frequency)
+                    .map_err(|e| format!("Invalid tone {number} frequency: {e}"))
+            };
+            let tone_values = frequency.and_then(|freq| {
+                let harmonics = tone.harmonics.trim();
+                if harmonics.is_empty() {
+                    return Err(format!("Tone {number} needs a number of harmonics"));
+                }
+                harmonics
+                    .parse::<u32>()
+                    .map(|harm| (freq, harm))
+                    .map_err(|_| {
+                        format!("Tone {number}: the number of harmonics must be a whole number")
+                    })
+            });
             let (freq, harm) = match tone_values {
                 Ok(values) => values,
                 Err(reason) => {
@@ -316,6 +328,15 @@ impl HbDialogState {
 
         config.refuse_into(&mut refused);
         refused.finish(config)
+    }
+
+    /// Add a further tone, solved to as many harmonics as the fundamental
+    /// until it is told otherwise.
+    pub fn add_tone(&mut self) {
+        self.additional_tones.push(HbToneDialogState {
+            harmonics: self.harmonics.clone(),
+            ..Default::default()
+        });
     }
 
     /// Initialize defaults if not already
@@ -355,6 +376,29 @@ mod tests {
                 .expect("the draft is an object")
                 .contains_key("fundamental_name"),
             "the retired key is never written again: {written}"
+        );
+    }
+
+    /// A tone just added is no part of the run yet, and is whole once its
+    /// frequency is given. One left without its harmonics says so.
+    #[test]
+    fn an_added_tone_needs_only_its_frequency() {
+        let mut state = HbDialogState::from_config(&HbConfig::default());
+        state.harmonics = "7".to_owned();
+        state.add_tone();
+        let config = state.to_config().expect("an added tone refuses nothing");
+        assert!(config.additional_tones.is_empty());
+
+        state.additional_tones[0].frequency = "1.01G".to_owned();
+        let config = state.to_config().expect("the tone is whole");
+        assert_eq!(config.additional_tones.len(), 1);
+        assert_eq!(config.additional_tones[0].frequency, 1.01e9);
+        assert_eq!(config.additional_tones[0].harmonics, 7);
+
+        state.additional_tones[0].harmonics.clear();
+        assert_eq!(
+            state.to_config().expect_err("no harmonics"),
+            "Tone 2 needs a number of harmonics"
         );
     }
 
