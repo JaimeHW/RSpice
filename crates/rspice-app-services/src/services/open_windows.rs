@@ -494,6 +494,9 @@ mod tests {
             "RSpice ended again with it"
         );
         third.project_is(Some(project));
+        // Let the asynchronous project write reach disk before the other
+        // windows inspect it. The third window still holds its open lease.
+        third.finish();
 
         let (fourth, found) = OpenWindow::start(&folder);
         assert_eq!(found.left_open, None, "the third window runs");
