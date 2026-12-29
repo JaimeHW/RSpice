@@ -590,6 +590,23 @@ fn named_casts_resolve_before_size_casts_without_evaluating_a_type() {
 }
 
 #[test]
+fn bitstoreal_preserves_argument_signedness_at_the_pattern_width() {
+    check(
+        "64'sh8020_0000_0000_0000",
+        "63'sh4010_0000_0000_0000",
+        "{
+            $bitstoreal(lhs >>> 1) == -4.0,
+            $bitstoreal(lhs >> 1) == 4.0,
+            $realtobits($bitstoreal(lhs + int'(-1))) == 64'h801f_ffff_ffff_ffff,
+            $bitstoreal(63'(lhs >> 1)) == -4.0,
+            $bitstoreal(rhs) == -4.0,
+            $bitstoreal($unsigned(rhs)) == 4.0
+        }",
+        "111111",
+    );
+}
+
+#[test]
 fn real_casts_in_constants_apply_the_same_width_and_sign_as_live_values() {
     let source = "module m;
     localparam real U = real'(32'hffffffff);

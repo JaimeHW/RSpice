@@ -7274,30 +7274,6 @@ impl ProcessLowerer<'_> {
                 unreachable!("operators use the iterative expression lowerer")
             }
             Expression::Conditional(_) => unreachable!("iterative conditional lowering"),
-            // `$bitstoreal(b)`: the crossing in the other direction. The
-            // operand is sized to 64 bits here rather than taken as written,
-            // because the pattern the standard names is a 64-bit one and a
-            // narrower operand has to be extended to *be* one — section 5.2.1's
-            // rule, applied at the only place that knows the width.
-            Expression::SystemFunction(function) if function.name == "$bitstoreal" => {
-                let Some(argument) = function.args.first() else {
-                    return self.real_constant(0.0);
-                };
-                let input = self.sized(
-                    block,
-                    argument,
-                    Context {
-                        width: REAL_BIT_PATTERN_WIDTH,
-                        signed: false,
-                    },
-                );
-                let input = self.resize(block, input, REAL_BIT_PATTERN_WIDTH, false);
-                self.builder.push(
-                    block,
-                    CfgValueType::Real,
-                    CfgValueKind::DigitalBitsToReal { input },
-                )
-            }
             other => {
                 self.error(
                     "this expression form has no real-valued lowering",

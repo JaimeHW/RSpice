@@ -1519,7 +1519,9 @@ pub(super) fn lower_prepared(
                         input,
                         Mode::Operand(Context {
                             width: REAL_BIT_PATTERN_WIDTH,
-                            signed: false,
+                            // The pattern fixes the width. The argument's sign
+                            // still controls extension and arithmetic shifts.
+                            signed: shapes.get(input).signed,
                         }),
                     );
                 } else {
