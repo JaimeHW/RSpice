@@ -2242,7 +2242,7 @@ endmodule
             context
                 .configure_event_state_variables(&report.model.event_state_variables)
                 .unwrap();
-            context.configure_system_calls(&report.model.analog_system_calls);
+            context.configure_system_calls(&report.model.analog_system_calls, "");
             let slots =
                 crate::analog_occurrences::counter_slots(&report.model, &report.canonical_ir)
                     .unwrap();

@@ -415,9 +415,12 @@ impl SemanticAnalyzer {
                 let Some(text) = self.fixed_text(argument)? else {
                     return Ok(None);
                 };
-                values
+                let names_instance = values
                     .text(&text)
                     .map_err(|message| (message, argument.span()))?;
+                if names_instance {
+                    return Ok(None);
+                }
                 arguments.push(AnalogTaskArgument::String(text.as_str().into()));
                 continue;
             }
@@ -449,11 +452,7 @@ impl SemanticAnalyzer {
             .map(|name| (name.clone(), BTreeSet::from([SmolStr::default()])))
             .collect();
         self.run_time_strings = read;
-        while let Some((target, _)) = assignments.iter().find(|(target, value)| {
-            !self.run_time_strings.contains(target) && self.is_run_time_text(value)
-        }) {
-            self.run_time_strings.insert(target.clone());
-        }
+        self.close_run_time_strings(assignments);
         let known = |analyzer: &Self, target: &SmolStr| !analyzer.run_time_strings.contains(target);
         // A variable built from its own value through a concatenation or a
         // format could hold endlessly many texts.
@@ -510,13 +509,52 @@ impl SemanticAnalyzer {
                 break;
             }
         }
-        for held in texts.values() {
-            for text in held {
+        self.string_texts = texts.clone();
+        // A format held in a variable may turn out to hold `%m`.
+        self.close_run_time_strings(assignments);
+        for (name, held) in &mut texts {
+            if self.run_time_strings.contains(name) {
+                *held = BTreeSet::from([SmolStr::default()]);
+            }
+            for text in &*held {
                 self.intern_string(text, Span::dummy());
             }
         }
         self.string_texts = texts;
         Ok(())
+    }
+
+    /// Count each variable assigned a text only the run knows among those
+    /// that hold one.
+    fn close_run_time_strings(&mut self, assignments: &[(SmolStr, Expression)]) {
+        while let Some((target, _)) = assignments.iter().find(|(target, value)| {
+            !self.run_time_strings.contains(target) && self.is_run_time_text(value)
+        }) {
+            self.run_time_strings.insert(target.clone());
+        }
+    }
+
+    /// Whether a format of the `$sformatf` or `$swrite` `call` can hold `%m`.
+    fn formats_instance_name(&self, call: &SystemFunction) -> bool {
+        let mut values = 0;
+        for argument in &call.args {
+            if values > 0 {
+                values -= 1;
+                continue;
+            }
+            if !self.is_text(argument) {
+                continue;
+            }
+            let Ok(texts) = self.texts_of(argument, &self.string_texts) else {
+                return false;
+            };
+            let formats = texts.iter().filter_map(|text| check_format(text).ok());
+            if formats.clone().any(|format| format.names_instance) {
+                return true;
+            }
+            values = formats.map(|format| format.values).min().unwrap_or(0);
+        }
+        false
     }
 
     /// Whether only the run knows the text of `expression`: it reads a string
@@ -560,7 +598,7 @@ impl SemanticAnalyzer {
                     } else {
                         varies(argument)
                     }
-                })
+                }) || self.formats_instance_name(call)
             }
             _ => false,
         }
@@ -711,9 +749,10 @@ impl SemanticAnalyzer {
                         if let Some(held) = &mut values {
                             match self.single_text(argument) {
                                 _ if held.expects_value() => held.number(),
-                                Some(Ok(text)) => held
-                                    .text(&text)
-                                    .map_err(|message| refuse(message, argument.span()))?,
+                                Some(Ok(text)) => {
+                                    held.text(&text)
+                                        .map_err(|message| refuse(message, argument.span()))?;
+                                }
                                 _ => values = None,
                             }
                         }
@@ -994,33 +1033,51 @@ impl FormatValues {
         self.0 = self.0.saturating_sub(1);
     }
 
-    fn text(&mut self, text: &str) -> Result<(), String> {
+    /// Whether `text` is a format that names the instance.
+    fn text(&mut self, text: &str) -> Result<bool, String> {
         if self.expects_value() {
             self.number();
-        } else {
-            self.0 = check_format(text)?;
+            return Ok(false);
         }
-        Ok(())
+        let format = check_format(text)?;
+        self.0 = format.values;
+        Ok(format.names_instance)
     }
 }
 
-/// The text of a `$sformatf` the run makes.
-pub(crate) fn format_string(arguments: &[AnalogTaskArgument]) -> Result<String, String> {
+/// The text of a `$sformatf` that the module with the full name `instance`
+/// makes in the run.
+pub(crate) fn format_string(
+    arguments: &[AnalogTaskArgument],
+    instance: &str,
+) -> Result<String, String> {
     let mut values = FormatValues::default();
     for argument in arguments {
         match argument {
-            AnalogTaskArgument::String(text) => values.text(text)?,
+            AnalogTaskArgument::String(text) => {
+                values.text(text)?;
+            }
             _ => values.number(),
         }
     }
-    Ok(digital_format::format_analog(arguments, "", ""))
+    Ok(digital_format::format_analog(arguments, instance, ""))
 }
 
-/// How many values `format` takes, refusing in it what the compiler cannot
-/// write: the instance's name, and a field wider than this computer's
-/// memory holds.
-fn check_format(format: &str) -> Result<usize, String> {
-    let mut values = 0;
+/// What a format takes besides its own characters.
+struct Format {
+    /// How many of the arguments after it.
+    values: usize,
+    /// The instance's name (`%m`), which only the run knows.
+    names_instance: bool,
+}
+
+/// What `format` takes, refusing in it what a string cannot hold: the
+/// module's library, and a field wider than this computer's memory holds.
+fn check_format(format: &str) -> Result<Format, String> {
+    let mut found = Format {
+        values: 0,
+        names_instance: false,
+    };
     let mut rest = format;
     while let Some(start) = rest.find('%') {
         let specification = &rest[start + 1..];
@@ -1043,16 +1100,17 @@ fn check_format(format: &str) -> Result<usize, String> {
         }
         let mut conversion = conversion.chars();
         match conversion.next().map(|c| (c, c.to_ascii_lowercase())) {
-            Some((name, 'm' | 'l')) => {
+            Some((_, 'm')) => found.names_instance = true,
+            Some((name, 'l')) => {
                 return Err(format!(
-                    "`%{name}` names where the device is placed, which is not known when the \
-                     module compiles. Print it with $strobe or $display instead."
+                    "`%{name}`, the module's library and name, works only in the output tasks. \
+                     Print it with $strobe or $display instead."
                 ));
             }
-            Some((_, lower)) if digital_format::takes_value(lower) => values += 1,
+            Some((_, lower)) if digital_format::takes_value(lower) => found.values += 1,
             _ => {}
         }
         rest = conversion.as_str();
     }
-    Ok(values)
+    Ok(found)
 }

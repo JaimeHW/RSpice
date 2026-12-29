@@ -361,8 +361,9 @@ impl AnalogSystemSite {
     }
 }
 
-/// Formats a `$sformatf` call's arguments the way the output tasks do.
-pub type AnalogStringFormatter = fn(&[AnalogTaskArgument]) -> Result<String, String>;
+/// Formats a `$sformatf` call's arguments the way the output tasks do, given
+/// the full name of the module that makes the call.
+pub type AnalogStringFormatter = fn(&[AnalogTaskArgument], &str) -> Result<String, String>;
 
 /// The streams one module occurrence draws from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -422,8 +423,8 @@ pub struct AnalogSystemState {
     /// The module occurrence each site belongs to, by its position in
     /// [`Self::instances`].
     owners: Arc<[usize]>,
-    /// The path of every module occurrence that makes a call
-    /// ([`AnalogSystemSite::instance`]).
+    /// The full name of every module occurrence that makes a call: the
+    /// instance's own and its path below it ([`AnalogSystemSite::instance`]).
     instances: Arc<[String]>,
     /// The host's answer for each plusarg site: `Some` when a plusarg
     /// matched, with the converted value for `$value$plusargs`.
@@ -443,14 +444,19 @@ pub struct AnalogSystemState {
 const CHECKPOINT_VERSION: u64 = 4;
 
 impl AnalogSystemState {
-    pub fn new(sites: Arc<[AnalogSystemSite]>, formatter: AnalogStringFormatter) -> Self {
+    /// The state of the instance the deck names `name`.
+    pub fn new(
+        sites: Arc<[AnalogSystemSite]>,
+        name: &str,
+        formatter: AnalogStringFormatter,
+    ) -> Self {
         let mut positions = HashMap::new();
         let mut instances: Vec<String> = Vec::new();
         let mut tables: Vec<Vec<String>> = Vec::new();
         let mut owners = Vec::with_capacity(sites.len());
         for site in sites.iter() {
             let owner = *positions.entry(site.instance.as_str()).or_insert_with(|| {
-                instances.push(site.instance.clone());
+                instances.push(format!("{name}{}", site.instance));
                 tables.push(Vec::new());
                 instances.len() - 1
             });
@@ -501,16 +507,16 @@ impl AnalogSystemState {
         self.strings.read_text(index)
     }
 
-    /// Start the streams (see the module documentation) of the instance the
-    /// deck names `name` and of the modules inside it: each one's own from
-    /// [`instance_stream_seed`], and the design's from the run's seed itself,
-    /// as the digital kernel's `$random` starts from it.
-    pub fn set_stream_seeds(&mut self, run_seed: i32, name: &str) {
+    /// Start the streams (see the module documentation) of the instance and of
+    /// the modules inside it: each one's own from [`instance_stream_seed`], and
+    /// the design's from the run's seed itself, as the digital kernel's
+    /// `$random` starts from it.
+    pub fn set_stream_seeds(&mut self, run_seed: i32) {
         self.initial.streams = self
             .instances
             .iter()
             .map(|instance| Streams {
-                instance: instance_stream_seed(run_seed, &format!("{name}{instance}")),
+                instance: instance_stream_seed(run_seed, instance),
                 global: run_seed,
             })
             .collect();
@@ -626,17 +632,19 @@ impl AnalogSystemState {
             AnalogSystemFunction::Fscanf => {
                 let descriptor = integer(operand(0)?) as u32;
                 let format = self.text(index, 0, operands)?;
+                let scope = self.instances[owner].clone();
                 let scan = self
                     .files(files)
-                    .map(|table| table.scan(descriptor, &format, &call.targets));
+                    .map(|table| table.scan(&scope, descriptor, &format, &call.targets));
                 Ok(self.scanned(index, scan))
             }
             AnalogSystemFunction::Sscanf => {
                 let input = self.text(index, 0, operands)?;
                 let format = self.text(index, 1, operands)?;
+                let scope = self.instances[owner].clone();
                 let scan = self
                     .files(files)
-                    .map(|table| table.scan_text(&input, &format, &call.targets));
+                    .map(|table| table.scan_text(&scope, &input, &format, &call.targets));
                 Ok(self.scanned(index, scan))
             }
             AnalogSystemFunction::Fgets => {
@@ -725,7 +733,7 @@ impl AnalogSystemState {
                         }
                     });
                 }
-                let text = (self.formatter)(&arguments)
+                let text = (self.formatter)(&arguments, &self.instances[owner])
                     .map_err(|message| format!("{}: {message}", call.label()))?;
                 Ok(self.strings.index(owner, &text))
             }
@@ -1014,7 +1022,11 @@ mod tests {
     }
 
     fn fresh(sites: Arc<[AnalogSystemSite]>) -> AnalogSystemState {
-        AnalogSystemState::new(sites, |_| Ok(String::new()))
+        named(sites, "xa")
+    }
+
+    fn named(sites: Arc<[AnalogSystemSite]>, name: &str) -> AnalogSystemState {
+        AnalogSystemState::new(sites, name, |_, _| Ok(String::new()))
     }
 
     #[test]
@@ -1067,7 +1079,7 @@ mod tests {
         ]
         .into();
         let mut state = fresh(Arc::clone(&sites));
-        state.set_stream_seeds(5, "xa");
+        state.set_stream_seeds(5);
         state.begin_evaluation();
         state.call(None, 0, &[]).unwrap();
         state.call(None, 1, &[3.0]).unwrap();
@@ -1114,8 +1126,8 @@ mod tests {
         ]
         .into();
         let draws = |name: &str| {
-            let mut state = fresh(Arc::clone(&sites));
-            state.set_stream_seeds(3, name);
+            let mut state = named(Arc::clone(&sites), name);
+            state.set_stream_seeds(3);
             (0..3)
                 .map(|_| {
                     state.begin_evaluation();
@@ -1168,11 +1180,11 @@ mod tests {
         .concat()
         .into();
         let mut state = fresh(Arc::clone(&sites));
-        state.set_stream_seeds(5, "xa");
+        state.set_stream_seeds(5);
         let alone = |name: &str| {
-            let mut state =
-                fresh(vec![site(AnalogSystemFunction::Random, AnalogSeed::Stream)].into());
-            state.set_stream_seeds(5, name);
+            let sites = vec![site(AnalogSystemFunction::Random, AnalogSeed::Stream)];
+            let mut state = named(sites.into(), name);
+            state.set_stream_seeds(5);
             state.call(None, 0, &[])
         };
         assert_eq!(state.call(None, 4, &[]), alone("xa.b"));

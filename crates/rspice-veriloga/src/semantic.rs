@@ -5192,6 +5192,7 @@ impl SemanticAnalyzer {
         let mut task = AnalogTaskCall {
             kind: task_kind,
             site: self.next_analog_site().0,
+            instance: SmolStr::default(),
             guard: None,
             arguments: vec![AnalogTaskOperand::Integer(diagnostic)],
             span: call.span,
@@ -5294,7 +5295,6 @@ impl SemanticAnalyzer {
                 arguments.push(AnalogTaskOperand::StringIndex {
                     index,
                     values: Default::default(),
-                    path: SmolStr::default(),
                 });
                 continue;
             }
@@ -5354,6 +5354,7 @@ impl SemanticAnalyzer {
         let mut task = AnalogTaskCall {
             kind,
             site: self.next_analog_site().0,
+            instance: SmolStr::default(),
             guard: None,
             arguments,
             span: call.span,

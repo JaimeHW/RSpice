@@ -313,6 +313,7 @@ impl<'a> CoordinatorFinish<'a> {
         };
         rspice_veriloga_runtime::AnalogTaskEvent {
             instance: self.instance,
+            path: "",
             model: self.module,
             call: rspice_veriloga_runtime::AnalogTaskInvocation {
                 kind,

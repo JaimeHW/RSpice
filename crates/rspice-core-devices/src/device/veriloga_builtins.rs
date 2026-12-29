@@ -639,6 +639,7 @@ impl BuiltinVerilogADevices {
             device.kind.drain_analog_tasks(&mut |call| {
                 consume(AnalogTaskEvent {
                     instance: &device.instance_name,
+                    path: "",
                     model: device.model_name,
                     call,
                     source: None,
@@ -662,6 +663,7 @@ impl BuiltinVerilogADevices {
             {
                 return Ok(Some(AnalogTaskEvent {
                     instance: &device.instance_name,
+                    path: "",
                     model: device.model_name,
                     call: call.clone(),
                     source: None,

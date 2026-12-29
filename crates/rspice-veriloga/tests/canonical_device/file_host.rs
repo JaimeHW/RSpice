@@ -28,10 +28,10 @@ impl AnalogFileTable for Files {
         self.opens.push(format!("{} {name}", mode.unwrap_or("mcd")));
         AnalogFileOpen::Opened(0x8000_0002 + self.accepted + self.opens.len() as u32)
     }
-    fn scan(&mut self, _: u32, _: &str, _: &[AnalogValueType]) -> AnalogScan {
+    fn scan(&mut self, _: &str, _: u32, _: &str, _: &[AnalogValueType]) -> AnalogScan {
         unreachable!()
     }
-    fn scan_text(&mut self, _: &str, _: &str, _: &[AnalogValueType]) -> AnalogScan {
+    fn scan_text(&mut self, _: &str, _: &str, _: &str, _: &[AnalogValueType]) -> AnalogScan {
         unreachable!()
     }
     fn read_line(&mut self, _: u32) -> std::string::String {
@@ -257,6 +257,10 @@ fn check_files_inside() {
         *log.lock().unwrap(),
         ["w outer", "w left", "a x1.a", "w right", "a x1.b"]
     );
+    let mut callers = Vec::new();
+    i.dispatch_accepted_analog_tasks("x1", "dut", Some(&mut |event| callers.push(event.scope())))
+        .unwrap();
+    assert_eq!(callers, ["x1.a", "x1.b"]);
 }
 
 fn check_file_only() {

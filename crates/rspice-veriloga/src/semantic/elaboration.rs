@@ -239,7 +239,8 @@ struct ScopeMap {
     port_flows: HashMap<SmolStr, SmolStr>,
     port_connected: HashMap<SmolStr, bool>,
     instance_path: Option<SmolStr>,
-    /// Relative path of a child that reads its instance name.
+    /// The path of this occurrence below the instance the deck places, such
+    /// as `.stage.amp`; empty for that instance itself.
     instance_suffix: SmolStr,
     /// `(global base, local count)` for this concrete module occurrence.
     /// The root is not rewritten and therefore leaves this unset.
@@ -907,6 +908,7 @@ impl<'a> HierarchyElaborator<'a> {
             ground_nodes: child.ground_nodes.clone(),
             input_nets,
             instance_path: Some(path.into()),
+            instance_suffix: format!(".{relative}").into(),
             noise_process_range: Some((noise_process_base, child.noise_process_count)),
             ..ScopeMap::default()
         };
@@ -1037,13 +1039,7 @@ impl<'a> HierarchyElaborator<'a> {
             let mut parameter = parameter.clone();
             parameter.name = scope.parameters[&parameter.name].clone();
             if let Some(input) = &mut parameter.instance_string {
-                let suffix = path
-                    .strip_prefix(self.flattened.name.as_str())
-                    .ok_or_else(|| {
-                        internal_error(format!("instance '{path}' is outside the selected module"))
-                    })?;
-                input.suffix = suffix.into();
-                scope.instance_suffix = input.suffix.clone();
+                input.suffix = scope.instance_suffix.clone();
             }
             parameter.is_public = false;
             // Child supplied state is immutable in the hierarchy. Its query
@@ -1398,7 +1394,7 @@ impl<'a> HierarchyElaborator<'a> {
         self.flattened
             .analog_system_calls
             .extend(child.analog_system_calls.iter().cloned().map(|mut call| {
-                call.site.instance = format!(".{relative}");
+                call.site.instance = scope.instance_suffix.to_string();
                 call
             }));
 
@@ -2004,7 +2000,7 @@ fn rewrite_statement(
                 rewrite_expression(expression, scope)
             })?;
             rewritten.site = base.site(AnalogSiteId(task.site))?.0;
-            bind_task_instance(&mut rewritten, scope);
+            rewritten.instance = scope.instance_suffix.clone();
             AnalyzedStatement::Task(rewritten)
         }
         AnalyzedStatement::Assignment(assignment) => {
@@ -2043,7 +2039,7 @@ fn rewrite_region(
                 rewrite_expression(expression, scope)
             })?;
             rewritten.site = base.site(AnalogSiteId(task.site))?.0;
-            bind_task_instance(&mut rewritten, scope);
+            rewritten.instance = scope.instance_suffix.clone();
             AnalyzedRegion::Task(rewritten)
         }
         AnalyzedRegion::Assignment(assignment) => {
@@ -2436,19 +2432,6 @@ fn rewrite_digital_probes(expression: &mut Expression, scope: &ScopeMap) -> Comp
         }
     }
     Ok(())
-}
-
-fn bind_task_instance<E, S>(
-    call: &mut crate::analog_tasks::AnalogTaskCall<E, S>,
-    scope: &ScopeMap,
-) {
-    if !scope.instance_suffix.is_empty() {
-        for operand in &mut call.arguments {
-            if let crate::analog_tasks::AnalogTaskOperand::StringIndex { path, .. } = operand {
-                *path = scope.instance_suffix.clone();
-            }
-        }
-    }
 }
 
 fn qualify_noise_call_name(name: &str, arguments: &mut [Expression], scope: &ScopeMap) {

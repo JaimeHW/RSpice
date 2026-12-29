@@ -4180,7 +4180,7 @@ impl VerilogADevice {
             .collect();
         context.variables.resize(model.num_variables, 0.0);
         context.configure_event_state_variables(&model.event_state_variables)?;
-        context.configure_system_calls(&model.analog_system_calls);
+        context.configure_system_calls(&model.analog_system_calls, &name);
         // A name the module's string table lacks may be read from a file.
         for (index, param) in model.parameters.iter().enumerate() {
             if let Some(input) = &param.instance_string
@@ -7860,7 +7860,7 @@ impl VerilogADevice {
     /// itself, as the digital kernel's `$random` does.
     pub fn set_analog_random_seed(&mut self, seed: i32) {
         if let Some(system) = &mut self.context.analog_system {
-            system.set_stream_seeds(seed, &self.name);
+            system.set_stream_seeds(seed);
         }
     }
 
@@ -7901,6 +7901,7 @@ impl VerilogADevice {
             .find(|call| call.kind == kind)
             .map(|call| rspice_veriloga_runtime::AnalogTaskEvent {
                 instance: &self.name,
+                path: Self::task_path(&self.model, call.site),
                 model: &self.model.name,
                 source: Self::task_source(&self.model, call.site),
                 call: self.typed_task_call(call.clone()),
@@ -7965,12 +7966,18 @@ impl VerilogADevice {
             };
             consume(rspice_veriloga_runtime::AnalogTaskEvent {
                 instance: &self.name,
+                path: Self::task_path(&self.model, call.site),
                 model: &self.model.name,
                 source: Self::task_source(&self.model, call.site),
                 call,
                 files,
             });
         }
+    }
+
+    /// The path below the instance of the module that makes the call at `site`.
+    fn task_path(model: &CompiledModel, site: u32) -> &str {
+        model.analog_task(site).map_or("", |task| &task.instance)
     }
 
     fn task_source(
@@ -8017,9 +8024,9 @@ impl VerilogADevice {
             };
             arguments.push(match operand {
                 AnalogTaskOperand::Integer(_) => AnalogTaskArgument::Integer(value.round() as i64),
-                AnalogTaskOperand::StringIndex { values, path, .. } => {
+                AnalogTaskOperand::StringIndex { values, .. } => {
                     let text = if *value == -1.0 {
-                        format!("{}{path}", self.name)
+                        format!("{}{}", self.name, task.instance)
                     } else if *value < 0.0 {
                         self.context.run_time_string(*value).unwrap_or_default()
                     } else {

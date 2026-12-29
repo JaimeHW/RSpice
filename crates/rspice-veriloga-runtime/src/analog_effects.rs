@@ -161,12 +161,22 @@ pub struct AnalogTaskInvocation {
 #[derive(Debug)]
 pub struct AnalogTaskEvent<'a> {
     pub instance: &'a str,
+    /// The path below `instance` of the module that made the call, such as
+    /// `.stage.amp`; empty for `instance` itself.
+    pub path: &'a str,
     pub model: &'a str,
     pub call: AnalogTaskInvocation,
     /// Where the call was written, when the model knows.
     pub source: Option<AnalogTaskSource<'a>>,
     /// The instance's open files, for a file task's delivery.
     pub files: Option<&'a mut dyn crate::AnalogFileTable>,
+}
+
+impl AnalogTaskEvent<'_> {
+    /// The full name of the module that made the call, which `%m` prints.
+    pub fn scope(&self) -> String {
+        format!("{}{}", self.instance, self.path)
+    }
 }
 
 /// The file and one-based line of an authored task call.

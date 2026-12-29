@@ -133,8 +133,6 @@ struct Queue {
 #[derive(Debug, Clone)]
 pub(crate) struct AnalogHdlFiles {
     options: HdlFileOptions,
-    /// What `%m` in a `$fscanf` format reads: the instance.
-    scope: String,
     accepted: HdlFiles,
     candidate: HdlFiles,
     queue: Queue,
@@ -153,7 +151,6 @@ impl AnalogHdlFiles {
     pub(crate) fn new(options: HdlFileOptions, scope: &str) -> Self {
         Self {
             options,
-            scope: scope.to_owned(),
             accepted: HdlFiles::for_instance(scope),
             candidate: HdlFiles::for_instance(scope),
             queue: Queue::default(),
@@ -360,8 +357,13 @@ impl AnalogFileTable for AnalogHdlFiles {
         }
     }
 
-    fn scan(&mut self, descriptor: u32, format: &str, targets: &[AnalogValueType]) -> AnalogScan {
-        let scope = self.scope.clone();
+    fn scan(
+        &mut self,
+        scope: &str,
+        descriptor: u32,
+        format: &str,
+        targets: &[AnalogValueType],
+    ) -> AnalogScan {
         let Some(file) = self.file("$fscanf", descriptor, true, false) else {
             return AnalogScan {
                 count: -1,
@@ -369,17 +371,23 @@ impl AnalogFileTable for AnalogHdlFiles {
             };
         };
         let classes: Vec<_> = targets.iter().map(|kind| class(*kind)).collect();
-        let outcome = scan::scan(file, &text_bytes(format), &classes, &scan_context(&scope));
+        let outcome = scan::scan(file, &text_bytes(format), &classes, &scan_context(scope));
         Self::scanned(&outcome, targets)
     }
 
-    fn scan_text(&mut self, text: &str, format: &str, targets: &[AnalogValueType]) -> AnalogScan {
+    fn scan_text(
+        &mut self,
+        scope: &str,
+        text: &str,
+        format: &str,
+        targets: &[AnalogValueType],
+    ) -> AnalogScan {
         let classes: Vec<_> = targets.iter().map(|kind| class(*kind)).collect();
         let outcome = scan::scan(
             &mut TextSource::new(&text_bytes(text)),
             &text_bytes(format),
             &classes,
-            &scan_context(&self.scope),
+            &scan_context(scope),
         );
         Self::scanned(&outcome, targets)
     }
@@ -552,6 +560,7 @@ mod tests {
         for _ in 0..2 {
             files.begin_evaluation();
             let scan = files.scan(
+                "x1",
                 input,
                 "%d %g",
                 &[AnalogValueType::Integer, AnalogValueType::Real],
@@ -570,6 +579,7 @@ mod tests {
         assert_eq!(
             files
                 .scan(
+                    "x1",
                     input,
                     "%d %g",
                     &[AnalogValueType::Integer, AnalogValueType::Real]
@@ -580,6 +590,7 @@ mod tests {
         files.accept();
         files.begin_evaluation();
         let scan = files.scan(
+            "x1",
             input,
             "%d %g",
             &[AnalogValueType::Integer, AnalogValueType::Real],
@@ -757,6 +768,7 @@ mod tests {
     fn a_scan_reads_scale_factors_and_words() {
         let (mut files, _store) = table(&scratch("scan"));
         let scan = files.scan_text(
+            "x1",
             "2.2n 1.5K 3 word",
             "%r %r %r %s",
             &[

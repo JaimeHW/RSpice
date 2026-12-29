@@ -6290,6 +6290,21 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
             })
     }
 
+    /// The site of each task call a module placed inside this one makes, and
+    /// that module's path below the instance.
+    fn task_paths(&self) -> Vec<(u32, &str)> {
+        std::iter::once(&self.function)
+            .chain(self.initialization.iter().map(|plan| &plan.function))
+            .flat_map(|function| &function.values)
+            .filter_map(|value| match &value.kind {
+                CfgValueKind::AnalogTask(task) if !task.instance.is_empty() => {
+                    Some((task.site, task.instance.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn has_analog_tasks(&self) -> bool {
         self.has_newton_tasks()
             || self.initialization.iter().any(|plan| {
@@ -6346,6 +6361,13 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         }
         if uses_files || self.has_task_host() {
             let runtime = &options.runtime_path;
+            // Only a module that places others has calls to tell apart.
+            let paths = self.task_paths();
+            let dispatch = if paths.is_empty() {
+                "dispatch_accepted(instance, model, consume)".to_owned()
+            } else {
+                format!("dispatch_accepted_inside(instance, model, &{paths:?}, consume)")
+            };
             let _ = writeln!(
                 extensions.impl_methods,
                 r#"    /// Deliver the entire accepted queue to the analysis host, in execution order.
@@ -6354,7 +6376,7 @@ let idtmod_branch_derivative = |primal: f64, ic: f64, modulus: f64, offset: f64,
         consume: Option<&mut dyn FnMut({runtime}::AnalogTaskEvent<'_>)>
     ) -> Result<{runtime}::GeneratedTaskStatus, {runtime}::AnalogEffectError> {{
         match self.analog_effects.as_mut() {{
-            Some(journal) => journal.dispatch_accepted(instance, model, consume),
+            Some(journal) => journal.{dispatch},
             None => Ok(Default::default()),
         }}
     }}"#

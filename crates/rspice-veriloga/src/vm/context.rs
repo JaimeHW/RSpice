@@ -1099,15 +1099,17 @@ impl VmContext {
         }
     }
 
-    /// Give the instance the state its value-returning system-function
-    /// calls keep, when the model makes any.
+    /// Give the instance the deck names `name` the state its value-returning
+    /// system-function calls keep, when the model makes any.
     pub(crate) fn configure_system_calls<S>(
         &mut self,
         calls: &[crate::analog_tasks::AnalogSystemCall<S>],
+        name: &str,
     ) {
         self.analog_system = (!calls.is_empty()).then(|| {
             Box::new(rspice_veriloga_runtime::AnalogSystemState::new(
                 calls.iter().map(|call| call.site.clone()).collect(),
+                name,
                 crate::semantic::format_string,
             ))
         });

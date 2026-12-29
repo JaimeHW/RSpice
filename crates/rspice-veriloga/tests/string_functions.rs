@@ -143,6 +143,7 @@ fn a_string_is_built_from_the_instances_name() {
         format!("s = $sformatf(\"%s.log\", {name}); I(o) <+ (s == \"X.log\") ? 1 : 0;"),
         format!("s = {name}; t = {{s, \"_\", p}}; I(o) <+ (t == \"X_xy\") ? 1 : 0;"),
         format!("s = {name}; I(o) <+ s.len();"),
+        "s = $sformatf(\"%m.log\"); I(o) <+ (s == \"X.log\") ? 1 : 0;".to_owned(),
     ] {
         assert_eq!(current(&analog), 1.0, "{analog}");
     }

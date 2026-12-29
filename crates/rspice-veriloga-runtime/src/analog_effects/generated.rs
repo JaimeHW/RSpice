@@ -207,6 +207,19 @@ impl AnalogEffectJournal {
         model: &str,
         consume: Option<&mut dyn FnMut(AnalogTaskEvent<'_>)>,
     ) -> Result<GeneratedTaskStatus, AnalogEffectError> {
+        self.dispatch_accepted_inside(instance, model, &[], consume)
+    }
+
+    /// [`Self::dispatch_accepted`] for a model whose module places others:
+    /// `paths` gives the site of each call one of those makes, and that
+    /// module's path below the instance.
+    pub fn dispatch_accepted_inside(
+        &mut self,
+        instance: &str,
+        model: &str,
+        paths: &[(u32, &str)],
+        consume: Option<&mut dyn FnMut(AnalogTaskEvent<'_>)>,
+    ) -> Result<GeneratedTaskStatus, AnalogEffectError> {
         let mut status = GeneratedTaskStatus::default();
         if self.accepted.is_empty() {
             return Ok(status);
@@ -245,8 +258,12 @@ impl AnalogEffectJournal {
             } else {
                 None
             };
+            let path = paths
+                .iter()
+                .find_map(|&(site, path)| (site == call.site).then_some(path));
             consume(AnalogTaskEvent {
                 instance,
+                path: path.unwrap_or_default(),
                 model,
                 call,
                 source: None,

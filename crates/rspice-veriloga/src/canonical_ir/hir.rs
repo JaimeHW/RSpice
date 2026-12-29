@@ -3008,6 +3008,7 @@ impl HirModel {
                             && task.kind == executed.kind
                             && task.span == executed.span
                             && task.initialization == executed.initialization
+                            && task.instance == executed.instance
                             && task.arguments.len() == executed.arguments.len()
                             && task.arguments.iter().zip(&executed.arguments).all(
                                 |(body, flat)| {
@@ -3023,16 +3024,13 @@ impl HirModel {
                                             StringIndex {
                                                 index: body,
                                                 values,
-                                                path,
                                             },
                                             StringIndex {
                                                 index: flat,
                                                 values: table,
-                                                path: suffix,
                                             },
                                         ) => {
                                             values == table
-                                                && path == suffix
                                                 && model.executed_correspondence.executed(body.id)
                                                     == Some(flat.id)
                                         }

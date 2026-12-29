@@ -110,6 +110,7 @@ fn generated_host_tasks_deliver_only_accepted_calls_and_resume_once() {
             fd=$fopen(side,"w");
             who=$simparam$str("instance");
             fd=$fopen(who,"a");
+            $fdisplay(fd,"%m");
             I(x)<+V(x);
         end
     "#,

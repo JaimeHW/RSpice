@@ -1004,6 +1004,67 @@ fn modules_inside_another_keep_their_strings_apart() {
     assert_eq!(read("right22.txt"), "xt.m.b leaf right22\n");
 }
 
+/// `%m` prints the full name of the module that makes the call (LRM 2.4
+/// section 9.4.4), in every task that formats text.
+#[test]
+fn the_name_a_format_prints_is_the_calling_modules() {
+    let directory = scratch("inside_names");
+    let calls = "@(initial_step) begin\n\
+         $display(\"display %m\"); $strobe(\"strobe %m\"); $write(\"write %m\\n\"); $monitor(\"monitor %m\");\n\
+         $warning(\"warning %m\"); $display(\"%s\", $sformatf(\"sformatf %m %0d\", 3));\n\
+         $swrite(s, \"swrite %m\"); $display(\"%s\", s); f = \"variable %m\"; s = $sformatf(f); $display(\"%s\", s);\n\
+         k = $sscanf(\"\", \"%m\", s); $display(\"sscanf %s\", s);\n\
+         k = $fopen($sformatf(\"%m.txt\"), \"w\"); $fdisplay(k, \"fdisplay %m\"); $fclose(k);\nend\n";
+    std::fs::write(
+        directory.join("names.va"),
+        format!(
+            "`include \"disciplines.vams\"\n\
+             module leaf(x); inout x; electrical x; string s, f; integer k;\n\
+             analog begin {calls} I(x) <+ V(x) / 1k; end\nendmodule\n\
+             module middle(x); inout x; electrical x; string s, f; integer k;\nleaf a(x); leaf b(x);\n\
+             analog begin {calls} end\nendmodule\n\
+             module top(x); inout x; electrical x; string s, f; integer k;\nmiddle m(x);\n\
+             analog begin {calls} end\nendmodule\n"
+        ),
+    )
+    .unwrap();
+    let deck = directory.join("deck.cir");
+    std::fs::write(
+        &deck,
+        "* names\n.hdl \"names.va\"\nv1 x 0 1\nxt x top\n.end\n",
+    )
+    .unwrap();
+    let netlist = Netlist::parse_file(&deck).unwrap();
+    let collector = Arc::new(HdlOutputCollector::new());
+    let mut config = rspice_core::SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    config.hdl.deck_directory = Some(directory.clone());
+    Engine::new(config).run_dc_op(&netlist).unwrap();
+    let mut printed: Vec<String> = collector
+        .take()
+        .iter()
+        .map(|record| record.text.trim_end().to_owned())
+        .collect();
+    printed.sort();
+    let mut expected = Vec::new();
+    for name in ["xt", "xt.m", "xt.m.a", "xt.m.b"] {
+        expected.extend(
+            [
+                "display", "fdisplay", "strobe", "write", "monitor", "warning", "swrite",
+                "variable", "sscanf",
+            ]
+            .map(|task| format!("{task} {name}")),
+        );
+        expected.push(format!("sformatf {name} 3"));
+        assert_eq!(
+            std::fs::read_to_string(directory.join(format!("{name}.txt"))).unwrap(),
+            format!("fdisplay {name}\n")
+        );
+    }
+    expected.sort();
+    assert_eq!(printed, expected);
+}
+
 /// A run resumed from a checkpoint draws exactly what the run it continues
 /// would have: the streams and the internal seeds are in the checkpoint.
 #[test]

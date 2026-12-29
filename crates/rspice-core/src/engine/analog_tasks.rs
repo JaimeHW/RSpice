@@ -64,7 +64,7 @@ fn model_finish(
     let message = match event.call.arguments.as_ref() {
         [_, AnalogTaskArgument::String(message)] => Some(message.clone()),
         [_, arguments @ ..] if event.call.kind == AnalogTaskKind::Fatal => Some(
-            format_analog_arguments(arguments, event.instance, event.model),
+            format_analog_arguments(arguments, &event.scope(), event.model),
         ),
         [_] if event.call.kind == AnalogTaskKind::Fatal => Some(String::new()),
         _ => None,
@@ -204,7 +204,7 @@ fn analog_file_records(
     let writes = !matches!(kind, AnalogTaskKind::FileClose | AnalogTaskKind::FileFlush);
     let text = writes.then(|| {
         let mut text =
-            format_analog_arguments(&event.call.arguments[1..], event.instance, event.model);
+            format_analog_arguments(&event.call.arguments[1..], &event.scope(), event.model);
         if event.call.kind != AnalogTaskKind::FileWrite {
             text.push('\n');
         }
@@ -310,11 +310,11 @@ fn analog_finish_record(
 }
 
 fn format_analog_output(event: &AnalogTaskEvent<'_>) -> String {
-    format_analog_arguments(&event.call.arguments, event.instance, event.model)
+    format_analog_arguments(&event.call.arguments, &event.scope(), event.model)
 }
 
 /// The `$display` formatter of the digital host (IEEE 1364-2005 section
-/// 17.1.1), with `%m` naming the instance.
+/// 17.1.1), with `%m` naming the module that makes the call.
 #[cfg(feature = "veriloga")]
 fn format_analog_arguments(
     arguments: &[AnalogTaskArgument],

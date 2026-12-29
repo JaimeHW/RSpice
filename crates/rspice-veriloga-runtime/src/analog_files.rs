@@ -99,11 +99,24 @@ pub trait AnalogFileTable: fmt::Debug + Send + Sync {
     fn open(&mut self, name: &str, mode: Option<&str>) -> AnalogFileOpen;
 
     /// `$fscanf(descriptor, format, ...)` into variables of the types
-    /// `targets`, on the candidate.
-    fn scan(&mut self, descriptor: u32, format: &str, targets: &[AnalogValueType]) -> AnalogScan;
+    /// `targets`, on the candidate. A `%m` in the format reads `scope`, the
+    /// full name of the module that makes the call.
+    fn scan(
+        &mut self,
+        scope: &str,
+        descriptor: u32,
+        format: &str,
+        targets: &[AnalogValueType],
+    ) -> AnalogScan;
 
     /// `$sscanf(text, format, ...)`, which `scan` reads the same way.
-    fn scan_text(&mut self, text: &str, format: &str, targets: &[AnalogValueType]) -> AnalogScan;
+    fn scan_text(
+        &mut self,
+        scope: &str,
+        text: &str,
+        format: &str,
+        targets: &[AnalogValueType],
+    ) -> AnalogScan;
 
     /// `$fgets`: the rest of the line the file stands at, its line break
     /// included; empty when nothing could be read.

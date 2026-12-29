@@ -221,7 +221,6 @@ pub enum AnalogTaskOperand<E> {
     StringIndex {
         index: E,
         values: std::sync::Arc<[SmolStr]>,
-        path: SmolStr,
     },
 }
 
@@ -231,6 +230,9 @@ pub enum AnalogTaskOperand<E> {
 pub struct AnalogTaskCall<E, S> {
     pub kind: AnalogTaskKind,
     pub site: u32,
+    /// The path of the module that makes the call below the instance the deck
+    /// places, such as `.stage.amp`; empty for a call of that instance itself.
+    pub instance: SmolStr,
     pub guard: Option<E>,
     pub arguments: Vec<AnalogTaskOperand<E>>,
     pub span: S,
@@ -331,21 +333,19 @@ impl<E, S> AnalogTaskCall<E, S> {
                     AnalogTaskOperand::Real(value) => AnalogTaskOperand::Real(lower(value)?),
                     AnalogTaskOperand::Integer(value) => AnalogTaskOperand::Integer(lower(value)?),
                     AnalogTaskOperand::String(value) => AnalogTaskOperand::String(value.clone()),
-                    AnalogTaskOperand::StringIndex {
-                        index,
-                        values,
-                        path,
-                    } => AnalogTaskOperand::StringIndex {
-                        index: lower(index)?,
-                        values: values.clone(),
-                        path: path.clone(),
-                    },
+                    AnalogTaskOperand::StringIndex { index, values } => {
+                        AnalogTaskOperand::StringIndex {
+                            index: lower(index)?,
+                            values: values.clone(),
+                        }
+                    }
                 })
             })
             .collect::<Result<_, Error>>()?;
         Ok(AnalogTaskCall {
             kind: self.kind,
             site: self.site,
+            instance: self.instance.clone(),
             guard,
             arguments,
             span,

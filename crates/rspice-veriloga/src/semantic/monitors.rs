@@ -337,6 +337,7 @@ impl SemanticAnalyzer {
                     let mut task = AnalogTaskCall {
                         kind,
                         site: this.next_analog_site().0,
+                        instance: Default::default(),
                         arguments,
                         span,
                         guard: None,
