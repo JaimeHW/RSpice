@@ -1,6 +1,8 @@
 //! Resolve parameter values once, using the process expression rules.
 
+use super::super::digital::DigitalInitialValue;
 use super::*;
+use crate::array_values::{ArrayType, ElementType};
 use crate::ast::{ParamType, ParameterDecl};
 use crate::canonical_ir::digital_eval::{
     ConstantScope, DigitalScalar, evaluate_constant_expression,
@@ -1001,20 +1003,13 @@ pub(super) fn initializers(
     signal: &AnalyzedDigitalSignal,
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
-) -> Result<Vec<Option<super::super::digital::DigitalInitialValue>>, Vec<DigitalLoweringDiagnostic>>
-{
+) -> Result<Vec<Option<DigitalInitialValue>>, Vec<DigitalLoweringDiagnostic>> {
     let Some(bounds) = signal.unpacked else {
         return Ok(vec![initializer(signal, constants, time_scale)?]);
     };
     let len = bounds.width() as usize;
     let Some(expression) = &signal.initializer else {
         return Ok(vec![None; len]);
-    };
-    let refuse = |detail: String| {
-        vec![DigitalLoweringDiagnostic::refusal(
-            format!("The initial value of `{}` {detail}", signal.name),
-            signal.span.into(),
-        )]
     };
     let axes: Vec<_> = signal
         .dimensions
@@ -1023,48 +1018,170 @@ pub(super) fn initializers(
         .collect();
     let layout =
         crate::array_index::UnpackedArrayLayout::new(&axes, 65536).expect("analyzed array layout");
-    if let Expression::Identifier(id) = expression {
-        let element = if signal.class.is_real() {
-            crate::array_values::ElementType::Real
-        } else {
-            crate::array_values::ElementType::Integral {
-                width: signal.width,
-                signed: signal.signedness.is_signed(),
-            }
+    let element = if signal.class.is_real() {
+        ElementType::Real
+    } else {
+        ElementType::Integral {
+            width: signal.width,
+            signed: signal.signedness.is_signed(),
+        }
+    };
+    ArrayInitializer {
+        name: &signal.name,
+        target: &ArrayType { layout, element },
+        packed: signal.range.is_some(),
+        two_state: signal.class.is_two_state(),
+    }
+    .values(expression, constants, time_scale, None)
+}
+
+pub(super) struct ArrayInitializer<'a> {
+    pub name: &'a str,
+    pub target: &'a ArrayType,
+    pub packed: bool,
+    pub two_state: bool,
+}
+
+impl ArrayInitializer<'_> {
+    pub(super) fn values(
+        &self,
+        expression: &Expression,
+        constants: &ResolvedConstants,
+        time_scale: crate::time_scale::ModuleTimeScale,
+        scope: Option<&ProcessLowerer<'_>>,
+    ) -> Result<Vec<Option<DigitalInitialValue>>, Vec<DigitalLoweringDiagnostic>> {
+        let layout = &self.target.layout;
+        let size = AssignmentSize {
+            width: match self.target.element {
+                ElementType::Real => 0,
+                ElementType::Integral { width, .. } => width,
+                ElementType::String => unreachable!("digital array initializer"),
+            },
+            packed: self.packed,
         };
-        if let Some(words) = constants
-            .parameter_words(&id.name, &layout, element, signal.class.is_two_state())
-            .map_err(refuse)?
-        {
-            let mut values = vec![None; len];
-            for (ordinal, word) in words.enumerate() {
-                let slot = layout
-                    .declaration_slot(ordinal)
-                    .expect("initializer element");
-                values[slot] = Some(super::super::digital::DigitalInitialValue::FourState(word));
+        let predicate = |test: &Expression| {
+            let value = static_expression(
+                self.name,
+                StaticTarget::Condition,
+                test,
+                test.span(),
+                constants,
+                time_scale,
+                scope,
+            )?;
+            let DigitalInitialValue::FourState(bits) = value else {
+                unreachable!("a branch condition is one bit")
+            };
+            Ok(bits.bit(0))
+        };
+        let operand = |value: &Expression| {
+            let refuse = |detail: String| {
+                vec![DigitalLoweringDiagnostic::refusal(
+                    format!("The initial value of `{}` {detail}", self.name),
+                    value.span().into(),
+                )]
+            };
+            let mut values = vec![None; layout.len()];
+            let mut store = |i, word| {
+                let slot = layout.declaration_slot(i).expect("initializer element");
+                values[slot] = Some(word);
+            };
+            if let Expression::Identifier(id) = value {
+                if let Some(scope) = scope
+                    && scope.lookup_local(&id.name).is_some()
+                {
+                    let source = scope.array_value_type(&id.name).ok_or_else(|| {
+                        refuse(format!("requires an unpacked array for `{}`", id.name))
+                    })?;
+                    self.target.check_copy_from(&source).map_err(refuse)?;
+                    if self.two_state != scope.two_state_name(&id.name) {
+                        return Err(refuse(
+                            "requires equivalent two-state or four-state element types".into(),
+                        ));
+                    }
+                    let invalid = || {
+                        refuse(format!(
+                            "requires an initialized static array for `{}`",
+                            id.name
+                        ))
+                    };
+                    let source_array = scope.digital_array(&id.name).ok_or_else(invalid)?;
+                    for i in 0..layout.len() {
+                        let offset = source.layout.declaration_slot(i).expect("equivalent array");
+                        let word = scope.signals[usize::from(source_array.base) + offset]
+                            .initial_value
+                            .as_ref()
+                            .ok_or_else(invalid)?;
+                        store(i, word.clone());
+                    }
+                    return Ok(values);
+                }
+                if let Some(words) = constants
+                    .parameter_words(&id.name, layout, self.target.element, self.two_state)
+                    .map_err(refuse)?
+                {
+                    for (i, word) in words.enumerate() {
+                        store(i, DigitalInitialValue::FourState(word));
+                    }
+                    return Ok(values);
+                }
             }
-            return Ok(values);
-        }
+            let elements = crate::array_values::initializer_elements(value, layout, |count| {
+                if let Some(scope) = scope {
+                    return scope.array_pattern_count(count);
+                }
+                match scalar(count, constants, time_scale)? {
+                    crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
+                    crate::numeric_literal::NumericLiteralValue::Real(_) => None,
+                }
+            })
+            .map_err(refuse)?;
+            for (i, item) in elements.into_iter().enumerate() {
+                let mut word = static_initializer(
+                    self.name,
+                    size,
+                    item,
+                    item.span(),
+                    constants,
+                    time_scale,
+                    scope,
+                )?;
+                if self.two_state
+                    && let DigitalInitialValue::FourState(bits) = &mut word
+                {
+                    bits.coerce_two_state();
+                }
+                store(i, word);
+            }
+            Ok(values)
+        };
+        fold_array_choices(expression, predicate, operand, |selected, other| {
+            // Both operands are in destination storage order. Reversing any
+            // axis preserves the contiguous extent of each outer element.
+            let stride = layout.axes()[0].stride();
+            let default = match self.target.element {
+                ElementType::Real => DigitalInitialValue::Real(0.0),
+                _ => DigitalInitialValue::FourState(FourStateValue::splat(
+                    size.width,
+                    if self.two_state {
+                        FourStateBit::Zero
+                    } else {
+                        FourStateBit::Unknown
+                    },
+                )),
+            };
+            for (a, b) in selected
+                .chunks_exact_mut(stride)
+                .zip(other.chunks_exact(stride))
+            {
+                if a != b || a.iter().any(|value| {
+                    matches!(value, Some(DigitalInitialValue::FourState(bits)) if bits.has_unknown())
+                }) {
+                    a.fill(Some(default.clone()));
+                }
+            }
+        })
     }
-    let elements = crate::array_values::initializer_elements(expression, &layout, |count| {
-        match scalar(count, constants, time_scale)? {
-            crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
-            crate::numeric_literal::NumericLiteralValue::Real(_) => None,
-        }
-    })
-    .map_err(refuse)?;
-    let mut element = signal.clone();
-    element.unpacked = None;
-    element.dimensions.clear();
-    let mut values = vec![None; len];
-    for (ordinal, value) in elements.into_iter().enumerate() {
-        element.initializer = Some(value.clone());
-        let slot = layout
-            .declaration_slot(ordinal)
-            .expect("initializer element");
-        values[slot] = initializer(&element, constants, time_scale)?;
-    }
-    Ok(values)
 }
 
 /// Module variable declarations require constant expressions (VAMS-2023 A.2.2).
@@ -1074,7 +1191,7 @@ pub(super) fn initializer(
     signal: &AnalyzedDigitalSignal,
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
-) -> Result<Option<super::super::digital::DigitalInitialValue>, Vec<DigitalLoweringDiagnostic>> {
+) -> Result<Option<DigitalInitialValue>, Vec<DigitalLoweringDiagnostic>> {
     let Some(expression) = &signal.initializer else {
         return Ok(None);
     };
@@ -1167,7 +1284,6 @@ fn bind_expression_locals(
     scope: &ProcessLowerer<'_>,
     initial_values: bool,
 ) {
-    use super::super::digital::DigitalInitialValue;
     lowerer.sv_visible_through = scope.sv_visible_through;
     let mut names = BTreeSet::new();
     collect_expression_reads(expression, &mut names);
@@ -1241,9 +1357,36 @@ pub(super) fn static_initializer(
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
     scope: Option<&ProcessLowerer<'_>>,
-) -> Result<super::super::digital::DigitalInitialValue, Vec<DigitalLoweringDiagnostic>> {
-    use super::super::digital::DigitalInitialValue;
-    let width = size.width;
+) -> Result<DigitalInitialValue, Vec<DigitalLoweringDiagnostic>> {
+    static_expression(
+        name,
+        StaticTarget::Word(size),
+        expression,
+        span,
+        constants,
+        time_scale,
+        scope,
+    )
+}
+
+enum StaticTarget {
+    Word(AssignmentSize),
+    Condition,
+}
+
+fn static_expression(
+    name: &str,
+    target: StaticTarget,
+    expression: &Expression,
+    span: Span,
+    constants: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    scope: Option<&ProcessLowerer<'_>>,
+) -> Result<DigitalInitialValue, Vec<DigitalLoweringDiagnostic>> {
+    let width = match target {
+        StaticTarget::Word(size) => size.width,
+        StaticTarget::Condition => 1,
+    };
     let real = width == 0;
     let refuse = |detail: String| {
         vec![DigitalLoweringDiagnostic::refusal(
@@ -1289,10 +1432,10 @@ pub(super) fn static_initializer(
     if let Some(scope) = scope {
         bind_expression_locals(&mut lowerer, entry, expression, scope, true);
     }
-    let value = if real {
-        lowerer.real_expression(entry, expression)
-    } else {
-        fixed_assignment(&mut lowerer, entry, expression, size)
+    let value = match target {
+        StaticTarget::Condition => lowerer.condition(entry, expression),
+        StaticTarget::Word(_) if real => lowerer.real_expression(entry, expression),
+        StaticTarget::Word(size) => fixed_assignment(&mut lowerer, entry, expression, size),
     };
     lowerer.builder.set_terminator(entry, CfgTerminator::Return);
     if !lowerer.diagnostics.is_empty() {
@@ -1615,6 +1758,48 @@ fn diagnostic(errors: Vec<DigitalLoweringDiagnostic>) -> String {
 /// Parameter arrays occupy one immutable bit vector. For an ambiguous
 /// predicate IEEE 1800 11.4.11 compares whole outer elements, unlike a
 /// packed conditional which would preserve individual matching bits.
+// Validate both operands, including an unselected one. Only an ambiguous
+// choice needs an element-by-element merge. Keep nested choices off the
+// native stack, as for process expressions.
+fn fold_array_choices<T, E>(
+    value: &Expression,
+    predicate: impl Fn(&Expression) -> Result<FourStateBit, E>,
+    operand: impl Fn(&Expression) -> Result<T, E>,
+    merge: impl Fn(&mut T, T),
+) -> Result<T, E> {
+    if !matches!(value, Expression::Conditional(_)) {
+        return operand(value);
+    }
+    enum Work<'a> {
+        Eval(&'a Expression),
+        Merge(FourStateBit),
+    }
+    let mut work = vec![Work::Eval(value)];
+    let mut values = Vec::new();
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Eval(Expression::Conditional(branch)) => {
+                work.push(Work::Merge(predicate(&branch.condition)?));
+                work.push(Work::Eval(&branch.else_expr));
+                work.push(Work::Eval(&branch.then_expr));
+            }
+            Work::Eval(expr) => values.push(operand(expr)?),
+            Work::Merge(condition) => {
+                let alternate = values.pop().expect("second array branch");
+                let selected = values.last_mut().expect("first array branch");
+                match condition {
+                    FourStateBit::One => {}
+                    FourStateBit::Zero => *selected = alternate,
+                    FourStateBit::Unknown | FourStateBit::HighImpedance => {
+                        merge(selected, alternate)
+                    }
+                }
+            }
+        }
+    }
+    Ok(values.pop().expect("array result"))
+}
+
 pub(crate) fn array_parameter_choice(
     value: &Expression,
     source: &DigitalConstants,
@@ -1630,74 +1815,56 @@ pub(crate) fn array_parameter_choice(
             .map(|(v, _)| v)
             .ok_or("a parameter array choice needs constant operands")
     };
-    enum Work<'a> {
-        Eval(&'a Expression),
-        Merge(FourStateBit),
-    }
-    let mut work = vec![Work::Eval(&value)];
-    let mut values = Vec::new();
-    while let Some(item) = work.pop() {
-        match item {
-            Work::Eval(Expression::Conditional(branch)) => {
-                let condition = match eval(&branch.condition)? {
-                    DigitalScalar::FourState(v) => crate::canonical_ir::digital_value::truth(&v),
-                    DigitalScalar::Integer(0) | DigitalScalar::Real(0.0) => FourStateBit::Zero,
-                    DigitalScalar::Integer(_) | DigitalScalar::Real(_) => FourStateBit::One,
-                    DigitalScalar::Effect => {
-                        return Err("a parameter array predicate must be constant".into());
-                    }
-                };
-                work.push(Work::Merge(condition));
-                work.push(Work::Eval(&branch.else_expr));
-                work.push(Work::Eval(&branch.then_expr));
-            }
-            Work::Eval(expr) => {
-                let DigitalScalar::FourState(mut bits) = eval(expr)? else {
-                    return Err("expected an integral parameter array value".into());
-                };
-                if bits.width() != width {
-                    return Err("a parameter array choice has mismatched storage widths".into());
+    let bits = fold_array_choices(
+        &value,
+        |test| -> Result<_, String> {
+            Ok(match eval(test)? {
+                DigitalScalar::FourState(v) => crate::canonical_ir::digital_value::truth(&v),
+                DigitalScalar::Integer(0) | DigitalScalar::Real(0.0) => FourStateBit::Zero,
+                DigitalScalar::Integer(_) | DigitalScalar::Real(_) => FourStateBit::One,
+                DigitalScalar::Effect => {
+                    return Err("a parameter array predicate must be constant".into());
                 }
-                if two_state {
-                    bits.coerce_two_state();
-                }
-                values.push(bits);
+            })
+        },
+        |expr| {
+            let DigitalScalar::FourState(mut bits) = eval(expr)? else {
+                return Err("expected an integral parameter array value".into());
+            };
+            if bits.width() != width {
+                return Err("a parameter array choice has mismatched storage widths".into());
             }
-            Work::Merge(condition) => {
-                let alternate = values.pop().expect("second array branch");
-                let selected = values.last_mut().expect("first array branch");
-                match condition {
-                    FourStateBit::One => {}
-                    FourStateBit::Zero => *selected = alternate,
-                    FourStateBit::Unknown | FourStateBit::HighImpedance => {
-                        if *selected == alternate && !selected.has_unknown() {
-                            continue;
-                        }
-                        let default = if two_state {
-                            FourStateBit::Zero
-                        } else {
-                            FourStateBit::Unknown
-                        };
-                        for start in (0..width).step_by(stride as usize) {
-                            let row = start..start + stride;
-                            // Array equality uses ==. X or Z cannot establish
-                            // equality even when both encodings are identical.
-                            if row.clone().any(|i| {
-                                let bit = selected.bit(i);
-                                matches!(bit, FourStateBit::Unknown | FourStateBit::HighImpedance)
-                                    || bit != alternate.bit(i)
-                            }) {
-                                for i in row {
-                                    selected.set_bit(i, default);
-                                }
-                            }
-                        }
+            if two_state {
+                bits.coerce_two_state();
+            }
+            Ok(bits)
+        },
+        |selected, alternate| {
+            if *selected == alternate && !selected.has_unknown() {
+                return;
+            }
+            let default = if two_state {
+                FourStateBit::Zero
+            } else {
+                FourStateBit::Unknown
+            };
+            for start in (0..width).step_by(stride as usize) {
+                let row = start..start + stride;
+                // Array equality uses ==. X or Z cannot establish
+                // equality even when both encodings are identical.
+                if row.clone().any(|i| {
+                    let bit = selected.bit(i);
+                    matches!(bit, FourStateBit::Unknown | FourStateBit::HighImpedance)
+                        || bit != alternate.bit(i)
+                }) {
+                    for i in row {
+                        selected.set_bit(i, default);
                     }
                 }
             }
-        }
-    }
-    packed_literal(&values[0], false, value.span())
+        },
+    )?;
+    packed_literal(&bits, false, value.span())
 }
 
 pub(super) fn override_literal(
@@ -1842,7 +2009,6 @@ pub(crate) fn input_default(
     source: &DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Vec<Expression>, String> {
-    use super::super::digital::DigitalInitialValue;
     let (expression, _) = source.given.fold(expression)?;
     let span = expression.span();
     let constants =

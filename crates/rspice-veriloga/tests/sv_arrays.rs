@@ -509,6 +509,10 @@ fn equal_total_bits_do_not_make_parameter_arrays_assignment_compatible() {
         "localparam logic [7:0] R=P;",
         "scalar #(.T(P)) u();",
         "logic [7:0] a[1]=P;",
+        "logic [3:0] a[3]=1 ? '{default:1} : P;",
+        "logic signed [3:0] a[2]=1 ? '{1,2} : P;",
+        "initial begin static bit [3:0] a[2]=0 ? P : '{1,2}; end",
+        "initial begin const static logic [7:0] P=0; const static logic [3:0] a[2]=P; end",
         "logic [3:0] a[1][2];initial a=P;",
         "logic signed [3:0] a[2];initial a=P;",
         "bit [3:0] a[2];initial a=P;",
@@ -562,4 +566,24 @@ fn a_parameter_array_source_adds_no_continuous_driver_sensitivity() {
     assert_eq!(ir.digital.drivers.len(), 2);
     assert_eq!(ir.digital.processes.len(), 1);
     assert!(ir.digital.processes[0].static_sensitivity.is_none());
+}
+
+#[test]
+fn unknown_real_array_choice_keeps_equal_elements_and_defaults_the_rest() {
+    use rspice_veriloga::canonical_ir::digital::DigitalInitialValue;
+    let ir = compile(
+        "module m;
+        real volts[2:1] = 1'bx ? '{2.5,3.4} : '{2.5,3.2};
+        logic seen;
+        initial seen=volts[2] > volts[1];
+        endmodule",
+    )
+    .unwrap();
+    for (name, expected) in [("volts[2]", 2.5), ("volts[1]", 0.0)] {
+        let signal = ir.digital.signals.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(
+            signal.initial_value,
+            Some(DigitalInitialValue::Real(expected))
+        );
+    }
 }

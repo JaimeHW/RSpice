@@ -565,43 +565,24 @@ impl ProcessLowerer<'_> {
         let target = self.array_value_type(&name).expect("local array metadata");
         let layout = &target.layout;
         if let Some(constants) = constants {
-            let elements = match initializer_elements(expression, layout, |count| {
-                self.array_pattern_count(count)
-            }) {
-                Ok(elements) => elements,
-                Err(message) => {
-                    self.error(message, expression.span());
-                    return;
-                }
+            let init = constants::ArrayInitializer {
+                name: &name,
+                target: &target,
+                packed: source.packed,
+                two_state: source.two_state,
             };
-            for (offset, element) in elements.into_iter().enumerate() {
-                let slot = layout
-                    .declaration_slot(offset)
-                    .expect("initializer element");
-                let signal = &self.signals[usize::from(array.base) + slot];
-                match constants::static_initializer(
-                    &signal.name,
-                    source.assignment_size(),
-                    element,
-                    element.span(),
-                    constants,
-                    self.time_scale,
-                    self.sv_visible_through.map(|_| &*self),
-                ) {
-                    Ok(mut value) => {
-                        if source.two_state
-                            && let super::super::digital::DigitalInitialValue::FourState(bits) =
-                                &mut value
-                        {
-                            bits.coerce_two_state();
-                        }
-                        self.signals[usize::from(array.base) + slot].initial_value = Some(value);
-                    }
-                    Err(errors) => {
-                        self.diagnostics.extend(errors);
-                        break;
+            match init.values(
+                expression,
+                constants,
+                self.time_scale,
+                self.sv_visible_through.map(|_| &*self),
+            ) {
+                Ok(values) => {
+                    for (slot, value) in values.into_iter().enumerate() {
+                        self.signals[usize::from(array.base) + slot].initial_value = value;
                     }
                 }
+                Err(errors) => self.diagnostics.extend(errors),
             }
             return;
         }

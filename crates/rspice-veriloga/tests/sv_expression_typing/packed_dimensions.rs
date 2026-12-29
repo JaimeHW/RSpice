@@ -1227,3 +1227,35 @@ fn block_array_initializers_use_whole_values_and_preserve_scope() {
         ["00010010", "0001xxxx", "0001xxxx", "00110100"]
     );
 }
+
+#[test]
+fn static_initializers_resolve_array_choices_in_declaration_order() {
+    let source = r#"module m;
+        localparam logic [3:0] A[2]='{1,2};
+        logic [3:0] x[1:0][2]=1'bx ? '{'{1,2},'{3,4}} : '{'{1,3},'{3,4}};
+        logic [3:0] y[2]=4'b0x01 ? A : '{default:9};
+        bit [3:0] z[2]=1'bz ? '{4'b0x11,4'hx} : '{3,5};
+        logic [15:0] rows;
+        logic [7:0] known, coerced, copied, merged;
+        initial begin
+            const static logic [3:0] A[2]='{4,5};
+            const static logic [3:0] B[1:0]=A[0] ? A : '{0,0};
+            const static logic [3:0] C[2]=1'bx ? B : '{4,6};
+            rows={x[1][0],x[1][1],x[0][0],x[0][1]};
+            known={y[0],y[1]};
+            coerced={z[0],z[1]};
+            copied={B[1],B[0]};
+            merged={C[0],C[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["rows", "known", "coerced", "copied", "merged"]),
+        [
+            "xxxxxxxx00110100",
+            "00010010",
+            "00110000",
+            "01000101",
+            "0100xxxx"
+        ]
+    );
+}
