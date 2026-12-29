@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::hir::{HirAssignment, HirExprKind, HirModel, HirRegion, HirStatement};
-use super::noise::{contains_noise, is_noise_call, push_expression_children};
+use super::noise::{NoisePresence, is_noise_call, push_expression_children};
 use super::{ExprId, VariableId};
 
 #[derive(Default)]
@@ -18,7 +18,7 @@ pub(super) struct NoiseMetadataLiveness {
 }
 
 impl NoiseMetadataLiveness {
-    pub(super) fn for_model(hir: &HirModel) -> Self {
+    pub(super) fn for_model(hir: &HirModel, presence: &NoisePresence) -> Self {
         let mut walker = MetadataDependencies {
             hir,
             live: Self::default(),
@@ -29,7 +29,7 @@ impl NoiseMetadataLiveness {
                 .collect(),
             visited_values: HashSet::new(),
             visited_noise: HashSet::new(),
-            noisy: HashMap::new(),
+            presence,
         };
         loop {
             let previous = walker.live.variables.len();
@@ -75,7 +75,7 @@ struct MetadataDependencies<'a> {
     variables_by_name: HashMap<&'a str, VariableId>,
     visited_values: HashSet<ExprId>,
     visited_noise: HashSet<ExprId>,
-    noisy: HashMap<ExprId, bool>,
+    presence: &'a NoisePresence,
 }
 
 impl MetadataDependencies<'_> {
@@ -130,54 +130,32 @@ impl MetadataDependencies<'_> {
     }
 
     /// Visit only noise sites and the expressions controlling their execution.
-    fn noise(&mut self, id: ExprId) -> bool {
-        let noisy = *self
-            .noisy
-            .entry(id)
-            .or_insert_with(|| contains_noise(self.hir, id));
-        if !noisy || !self.visited_noise.insert(id) {
-            return noisy;
-        }
-        let Some(expression) = self.hir.expressions.get(usize::from(id)) else {
+    fn noise(&mut self, root: ExprId) -> bool {
+        if !self.presence.contains(root) {
             return false;
-        };
-        match &expression.kind {
-            HirExprKind::NoiseSource { .. } => self.value(id),
-            HirExprKind::Call { name, .. } | HirExprKind::SystemFunction { name, .. }
-                if is_noise_call(name) =>
-            {
-                self.value(id)
+        }
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            if !self.presence.contains(id) || !self.visited_noise.insert(id) {
+                continue;
             }
-            HirExprKind::Conditional { .. } => {
-                // A right-nested chain is visited in a loop. Whether the
-                // chain from each arm on carries noise is found in one pass
-                // from the innermost arm out, where asking at each arm would
-                // walk the rest of the chain again.
-                let (arms, tail) = self.hir.conditional_chain(id);
-                let mut noisy = contains_noise(self.hir, tail);
-                for &[conditional, condition, then_expr] in arms.iter().rev() {
-                    noisy = noisy
-                        || contains_noise(self.hir, condition)
-                        || contains_noise(self.hir, then_expr);
-                    self.noisy.entry(conditional).or_insert(noisy);
+            let expression = &self.hir.expressions[usize::from(id)];
+            match &expression.kind {
+                HirExprKind::NoiseSource { .. } => self.value(id),
+                HirExprKind::Call { name, .. } | HirExprKind::SystemFunction { name, .. }
+                    if is_noise_call(name) =>
+                {
+                    self.value(id)
                 }
-                for (index, [conditional, condition, then_expr]) in arms.into_iter().enumerate() {
-                    if index > 0
-                        && (!self.noisy[&conditional] || !self.visited_noise.insert(conditional))
-                    {
-                        return true;
-                    }
-                    self.value(condition);
-                    self.noise(then_expr);
+                HirExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    self.value(*condition);
+                    pending.extend([*else_expr, *then_expr]);
                 }
-                self.noise(tail);
-            }
-            kind => {
-                let mut children = Vec::new();
-                push_expression_children(kind, &mut children);
-                for child in children {
-                    self.noise(child);
-                }
+                kind => push_expression_children(kind, &mut pending),
             }
         }
         true

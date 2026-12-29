@@ -44,7 +44,7 @@ use super::hir::{
     HirExpression, HirLimiterArgument, HirModel, HirRegion, HirStatement,
 };
 use super::mir::{MirEquationKind, MirModel};
-use super::noise::{contains_noise, is_noise_call, string_literal};
+use super::noise::{NoisePresence, is_noise_call, string_literal};
 use super::noise_liveness::NoiseMetadataLiveness;
 use super::{
     BlockId, BranchId, BranchUnknownId, CanonicalNoiseSourceKind, CompilerPhase, ContributionId,
@@ -450,11 +450,11 @@ impl From<(bool, bool)> for FilterForm {
 /// this expression identically zero. Used only to prove that substituting a
 /// routing/filter result with zero in the metadata-only assignment stream is
 /// exact; an unproved mixed deterministic/noise value fails closed.
-fn noise_substitution_is_zero(hir: &HirModel, id: ExprId) -> bool {
+fn noise_substitution_is_zero(hir: &HirModel, noise: &NoisePresence, id: ExprId) -> bool {
     let Some(expression) = hir.expressions.get(usize::from(id)) else {
         return false;
     };
-    let zero = |child| noise_substitution_is_zero(hir, child);
+    let zero = |child| noise_substitution_is_zero(hir, noise, child);
     match &expression.kind {
         HirExprKind::NoiseSource { .. } => true,
         HirExprKind::Unary { op, operand } if matches!(op.as_str(), "Neg" | "Pos") => {
@@ -463,7 +463,7 @@ fn noise_substitution_is_zero(hir: &HirModel, id: ExprId) -> bool {
         HirExprKind::Binary { op, left, right } => match op.as_str() {
             "Add" | "Sub" => zero(*left) && zero(*right),
             "Mul" => zero(*left) || zero(*right),
-            "Div" => zero(*left) && !contains_noise(hir, *right),
+            "Div" => zero(*left) && !noise.contains(*right),
             _ => false,
         },
         HirExprKind::Conditional { .. } => {
@@ -531,6 +531,7 @@ struct CfgLowerer<'a> {
     /// Noise sources found so far, each still holding the SSA variables its
     /// values are carried in rather than the values themselves.
     noise: Vec<PendingNoise>,
+    noise_presence: NoisePresence,
     noise_processes: Vec<PendingNoiseProcess>,
     /// Scoped mode used only by the grouped-noise metadata slicer. It never
     /// changes ordinary canonical residual lowering or its diagnostics.
@@ -1189,6 +1190,7 @@ impl<'a> CfgLowerer<'a> {
         let mut ground_names: HashSet<SmolStr> = mir.ground_nodes.iter().cloned().collect();
         ground_names.insert(SmolStr::new("0"));
         let static_guard_conditions = compute_instance_static_guard_conditions(hir);
+        let noise_presence = NoisePresence::new(&hir.expressions);
 
         Self {
             hir,
@@ -1221,7 +1223,8 @@ impl<'a> CfgLowerer<'a> {
             noise_metadata_only: mode.noise_metadata_only,
             noise_metadata_liveness: mode
                 .noise_metadata_only
-                .then(|| NoiseMetadataLiveness::for_model(hir)),
+                .then(|| NoiseMetadataLiveness::for_model(hir, &noise_presence)),
+            noise_presence,
             phase: mode.phase,
             record_tasks: mode.record_tasks,
             runtime_task_gate: mode.runtime_task_gate,
@@ -1657,7 +1660,7 @@ impl<'a> CfgLowerer<'a> {
             .noise_metadata_liveness
             .as_ref()
             .is_some_and(|live| !live.assignment_is_live(self.hir, assignment))
-            && !(assignment.index.is_some() && contains_noise(self.hir, assignment.expr.id))
+            && !(assignment.index.is_some() && self.noise_presence.contains(assignment.expr.id))
         {
             // Preserve syntactic process identities and activation even when
             // the assigned primal is needed only by the gain replay. Indexed
@@ -1837,7 +1840,7 @@ impl<'a> CfgLowerer<'a> {
     /// a source the wrong magnitude, and visiting in a different order would
     /// give it the wrong identity.
     fn noise_sources(&mut self, contribution: ContributionId, expression: ExprId) {
-        if !contains_noise(self.hir, expression) {
+        if !self.noise_presence.contains(expression) {
             return;
         }
         let unit = self.real_constant(1.0);
@@ -1849,7 +1852,7 @@ impl<'a> CfgLowerer<'a> {
     /// assignments and conditions still use ordinary CFG semantics so raw PSD
     /// operands retain exact reaching definitions and lazy branch behavior.
     fn metadata_noise_expr(&mut self, id: ExprId) {
-        if !contains_noise(self.hir, id) {
+        if !self.noise_presence.contains(id) {
             return;
         }
         let Some(expression) = self.hir.expressions.get(usize::from(id)).cloned() else {
@@ -1929,7 +1932,7 @@ impl<'a> CfgLowerer<'a> {
         then_expr: ExprId,
         else_expr: ExprId,
     ) {
-        if contains_noise(self.hir, condition) {
+        if self.noise_presence.contains(condition) {
             let span = self.hir.expressions[usize::from(condition)].span;
             self.unsupported_noise(span, "condition");
             return;
@@ -1981,7 +1984,9 @@ impl<'a> CfgLowerer<'a> {
             );
             self.block = else_block;
             joins.push(join);
-            let next = contains_noise(self.hir, else_expr)
+            let next = self
+                .noise_presence
+                .contains(else_expr)
                 .then(|| self.hir.expressions.get(usize::from(else_expr)))
                 .flatten()
                 .and_then(|expression| match expression.kind {
@@ -1989,7 +1994,7 @@ impl<'a> CfgLowerer<'a> {
                         condition,
                         then_expr,
                         else_expr,
-                    } if !contains_noise(self.hir, condition) => {
+                    } if !self.noise_presence.contains(condition) => {
                         Some((condition, then_expr, else_expr))
                     }
                     _ => None,
@@ -2016,7 +2021,7 @@ impl<'a> CfgLowerer<'a> {
     }
 
     fn noise_term(&mut self, contribution: ContributionId, id: ExprId, amplitude: ValueId) {
-        if !contains_noise(self.hir, id) {
+        if !self.noise_presence.contains(id) {
             return;
         }
         let Some(expression) = self.hir.expressions.get(usize::from(id)).cloned() else {
@@ -2072,8 +2077,8 @@ impl<'a> CfgLowerer<'a> {
             HirExprKind::Binary { op, left, right } if op == "Mul" => {
                 let (left, right) = (*left, *right);
                 match (
-                    contains_noise(self.hir, left),
-                    contains_noise(self.hir, right),
+                    self.noise_presence.contains(left),
+                    self.noise_presence.contains(right),
                 ) {
                     (true, true) => self.unsupported_noise(span, "product of noise terms"),
                     (true, false) => {
@@ -2091,7 +2096,7 @@ impl<'a> CfgLowerer<'a> {
             }
             HirExprKind::Binary { op, left, right } if op == "Div" => {
                 let (left, right) = (*left, *right);
-                if contains_noise(self.hir, right) {
+                if self.noise_presence.contains(right) {
                     self.unsupported_noise(span, "divisor");
                     return;
                 }
@@ -2109,7 +2114,7 @@ impl<'a> CfgLowerer<'a> {
                 else_expr,
             } => {
                 let (condition, then_expr, else_expr) = (*condition, *then_expr, *else_expr);
-                if contains_noise(self.hir, condition) {
+                if self.noise_presence.contains(condition) {
                     self.unsupported_noise(span, "condition");
                     return;
                 }
@@ -2631,10 +2636,10 @@ impl<'a> CfgLowerer<'a> {
             HirExprKind::Call { name, .. }
                 if self.noise_metadata_only
                     && is_dynamic_operator_call(name)
-                    && contains_noise(self.hir, expression.id) =>
+                    && self.noise_presence.contains(expression.id) =>
             {
                 if self.metadata_assignment_value
-                    && !noise_substitution_is_zero(self.hir, expression.id)
+                    && !noise_substitution_is_zero(self.hir, &self.noise_presence, expression.id)
                 {
                     self.unsupported(
                         span,
@@ -2647,10 +2652,10 @@ impl<'a> CfgLowerer<'a> {
             }
             HirExprKind::Call { name, args } => self.call(expression.id, name, args, span),
             HirExprKind::AnalogOperator { .. }
-                if self.noise_metadata_only && contains_noise(self.hir, expression.id) =>
+                if self.noise_metadata_only && self.noise_presence.contains(expression.id) =>
             {
                 if self.metadata_assignment_value
-                    && !noise_substitution_is_zero(self.hir, expression.id)
+                    && !noise_substitution_is_zero(self.hir, &self.noise_presence, expression.id)
                 {
                     self.unsupported(
                         span,

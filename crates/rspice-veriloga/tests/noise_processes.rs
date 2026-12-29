@@ -40,6 +40,38 @@ fn noise_gain_rounds_array_indices_once_at_half_integers() {
     }
 }
 
+#[test]
+fn a_scaled_source_at_either_end_of_a_long_sum_keeps_its_power_and_gain() {
+    use rspice_veriloga::device::VerilogADevice;
+
+    let sum = "V(p)+".repeat(128);
+    let noise = r#"2*white_noise(3.0,"thermal")"#;
+    for expr in [format!("{noise}+{sum}0.0"), format!("{sum}{noise}")] {
+        let source =
+            format!("module tap(p); inout p; electrical p; analog I(p)<+{expr}; endmodule");
+        let report = VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap();
+        assert_eq!(report.canonical_ir.noise_sources.sources.len(), 1);
+        let mut device = VerilogADevice::try_new_with_canonical_ir(
+            "X",
+            report.model,
+            &report.canonical_ir,
+            &[1],
+        )
+        .unwrap();
+        device.try_set_analysis_type(3).unwrap();
+        let processes = device
+            .try_noise_processes_at_frequency(&[0.125], 1e3)
+            .unwrap();
+        assert_eq!(processes.len(), 1);
+        assert_eq!(processes[0].psd, 3.0);
+        assert_eq!(processes[0].injections.len(), 1);
+        assert_eq!(processes[0].injections[0].gain.re, -2.0);
+        assert_eq!(processes[0].injections[0].gain.im, 0.0);
+    }
+}
+
 fn compile(source: &str) -> rspice_veriloga::CompiledModel {
     VerilogACompiler::new(CompilerOptions::default())
         .compile(source)

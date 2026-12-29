@@ -95,8 +95,9 @@ impl CanonicalNoiseSourcePlan {
         let mut diagnostics = Vec::new();
 
         let span = crate::metrics::FineSpan::new("noise.extract");
+        let noise = NoisePresence::new(&hir.expressions);
         for equation in &mir.equations {
-            if let Err(diagnostic) = extract_equation(hir, mir, equation, &mut sources) {
+            if let Err(diagnostic) = extract_equation(hir, mir, equation, &noise, &mut sources) {
                 diagnostics.push(diagnostic);
             }
         }
@@ -237,18 +238,20 @@ fn extract_equation(
     hir: &mut HirModel,
     mir: &MirModel,
     equation: &MirEquation,
+    noise: &NoisePresence,
     sources: &mut Vec<CanonicalNoiseSource>,
 ) -> Result<(), IrDiagnostic> {
     let branch_ordinal = equation.branch_unknown;
     let is_current = matches!(equation.kind, MirEquationKind::Current);
     let pos = endpoint(mir, equation.branch.pos_node);
     let neg = endpoint(mir, equation.branch.neg_node);
-    if !contains_noise(hir, equation.expression.id) {
+    if !noise.contains(equation.expression.id) {
         return Ok(());
     }
     let amplitude = append_number(hir, 1.0, equation.expression.span);
     extract_expression(
         hir,
+        noise,
         equation.expression.id,
         amplitude,
         None,
@@ -280,6 +283,7 @@ fn endpoint(mir: &MirModel, node: Option<NodeId>) -> CanonicalNoiseEndpoint {
 #[allow(clippy::too_many_arguments)]
 fn extract_expression(
     hir: &mut HirModel,
+    noise: &NoisePresence,
     expr: ExprId,
     amplitude: HirExprRef,
     activation: Option<HirExprRef>,
@@ -290,7 +294,7 @@ fn extract_expression(
     neg: &CanonicalNoiseEndpoint,
     sources: &mut Vec<CanonicalNoiseSource>,
 ) -> Result<(), IrDiagnostic> {
-    if !contains_noise(hir, expr) {
+    if !noise.contains(expr) {
         return Ok(());
     }
     let expression = hir.expressions[usize::from(expr)].clone();
@@ -434,6 +438,7 @@ fn extract_expression(
         HirExprKind::Binary { op, left, right } if matches!(op.as_str(), "Add" | "Sub") => {
             extract_expression(
                 hir,
+                noise,
                 *left,
                 amplitude.clone(),
                 activation.clone(),
@@ -446,6 +451,7 @@ fn extract_expression(
             )?;
             extract_expression(
                 hir,
+                noise,
                 *right,
                 amplitude,
                 activation,
@@ -458,12 +464,13 @@ fn extract_expression(
             )
         }
         HirExprKind::Binary { op, left, right } if op == "Mul" => {
-            match (contains_noise(hir, *left), contains_noise(hir, *right)) {
+            match (noise.contains(*left), noise.contains(*right)) {
                 (true, true) => Err(unsupported("product of noise terms")),
                 (true, false) => {
                     let scaled = multiply(hir, amplitude.id, *right, expression.span);
                     extract_expression(
                         hir,
+                        noise,
                         *left,
                         scaled,
                         activation,
@@ -479,6 +486,7 @@ fn extract_expression(
                     let scaled = multiply(hir, amplitude.id, *left, expression.span);
                     extract_expression(
                         hir,
+                        noise,
                         *right,
                         scaled,
                         activation,
@@ -494,12 +502,13 @@ fn extract_expression(
             }
         }
         HirExprKind::Binary { op, left, right } if op == "Div" => {
-            if contains_noise(hir, *right) {
+            if noise.contains(*right) {
                 return Err(unsupported("divisor"));
             }
             let scaled = binary(hir, "Div", amplitude.id, *right, expression.span);
             extract_expression(
                 hir,
+                noise,
                 *left,
                 scaled,
                 activation,
@@ -514,6 +523,7 @@ fn extract_expression(
         HirExprKind::Unary { op, operand } if matches!(op.as_str(), "Neg" | "Pos") => {
             extract_expression(
                 hir,
+                noise,
                 *operand,
                 amplitude,
                 activation,
@@ -530,29 +540,22 @@ fn extract_expression(
             // else-branch carries the activation on into the next, as
             // extracting each else-branch in turn would.
             let (arms, tail) = hir.conditional_chain(expr);
-            // Whether the chain from each arm on (the tail's last) carries
-            // noise, in one pass from the innermost arm out.
-            let mut noisy = vec![contains_noise(hir, tail); arms.len() + 1];
-            for (index, [_, condition, then_expr]) in arms.iter().enumerate().rev() {
-                noisy[index] = noisy[index + 1]
-                    || contains_noise(hir, *condition)
-                    || contains_noise(hir, *then_expr);
-            }
             let mut activation = activation;
-            for (index, [conditional, condition, then_expr]) in arms.into_iter().enumerate() {
+            for (index, &[conditional, condition, then_expr]) in arms.iter().enumerate() {
                 let span = hir.expressions[usize::from(conditional)].span;
-                if contains_noise(hir, condition) {
+                if noise.contains(condition) {
                     return Err(IrDiagnostic::error(
                         CompilerPhase::HirLowering,
                         "noise function in a condition (noise terms must enter contributions additively, optionally scaled)",
                         span,
                     ));
                 }
-                if contains_noise(hir, then_expr) {
+                if noise.contains(then_expr) {
                     let branch_activation =
                         combine_activation(hir, activation.clone(), condition, false, span);
                     extract_expression(
                         hir,
+                        noise,
                         then_expr,
                         amplitude.clone(),
                         Some(branch_activation),
@@ -564,13 +567,15 @@ fn extract_expression(
                         sources,
                     )?;
                 }
-                if !noisy[index + 1] {
+                let next = arms.get(index + 1).map_or(tail, |arm| arm[0]);
+                if !noise.contains(next) {
                     return Ok(());
                 }
                 activation = Some(combine_activation(hir, activation, condition, true, span));
             }
             extract_expression(
                 hir,
+                noise,
                 tail,
                 amplitude,
                 activation,
@@ -588,6 +593,7 @@ fn extract_expression(
             // and activation, instead of treating it as a dynamic transfer.
             extract_expression(
                 hir,
+                noise,
                 args[0],
                 amplitude,
                 activation,
@@ -720,6 +726,48 @@ fn expression_kind_label(kind: &HirExprKind) -> &'static str {
     }
 }
 
+/// HIR validation requires children to precede their parents. Record
+/// membership once in that order, even for shared subexpressions. Before
+/// the first source there is nothing to propagate, so a silent model needs
+/// no table. Noise planning only appends source-free synthetic expressions.
+pub(super) struct NoisePresence(Vec<bool>);
+
+impl NoisePresence {
+    pub(super) fn new(expressions: &[HirExpression]) -> Self {
+        let Some(first) = expressions.iter().position(|expr| is_source(&expr.kind)) else {
+            return Self(Vec::new());
+        };
+        let mut present = vec![false; expressions.len()];
+        let mut children = Vec::new();
+        for (index, expression) in expressions.iter().enumerate().skip(first) {
+            if is_source(&expression.kind) {
+                present[index] = true;
+            } else {
+                children.clear();
+                push_expression_children(&expression.kind, &mut children);
+                present[index] = children
+                    .iter()
+                    .any(|&id| present.get(usize::from(id)).copied().unwrap_or(false));
+            }
+        }
+        Self(present)
+    }
+
+    pub(super) fn contains(&self, id: ExprId) -> bool {
+        self.0.get(usize::from(id)).copied().unwrap_or(false)
+    }
+}
+
+fn is_source(kind: &HirExprKind) -> bool {
+    match kind {
+        HirExprKind::NoiseSource { .. } => true,
+        HirExprKind::Call { name, .. } | HirExprKind::SystemFunction { name, .. } => {
+            is_noise_call(name)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn contains_noise(hir: &HirModel, root: ExprId) -> bool {
     let mut stack = vec![root];
     let mut visited = std::collections::HashSet::new();
@@ -733,15 +781,10 @@ pub(super) fn contains_noise(hir: &HirModel, root: ExprId) -> bool {
             // while gathering the complete artifact diagnostic set.
             continue;
         };
-        match &expression.kind {
-            HirExprKind::NoiseSource { .. } => return true,
-            HirExprKind::Call { name, .. } | HirExprKind::SystemFunction { name, .. }
-                if is_noise_call(name) =>
-            {
-                return true;
-            }
-            kind => push_expression_children(kind, &mut stack),
+        if is_source(&expression.kind) {
+            return true;
         }
+        push_expression_children(&expression.kind, &mut stack);
     }
     false
 }
