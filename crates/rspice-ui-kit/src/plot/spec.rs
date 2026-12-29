@@ -82,6 +82,18 @@ impl Axis {
         Self::from_series(min, max, unit, linear_ticks(min, max, target))
     }
 
+    /// Linear axis of something counted: [`Self::linear_with`], with every tick
+    /// on a whole number.
+    pub fn counting(min: f64, max: f64, unit: impl Into<String>, target: usize) -> Self {
+        let ticks = linear_ticks(min, max, target);
+        let ticks = if ticks.step < 1.0 {
+            linear_ticks_at(min, max, 1.0)
+        } else {
+            ticks
+        };
+        Self::from_series(min, max, unit, ticks)
+    }
+
     /// Log-frequency axis with decade ticks.
     pub fn log_decades(min: f64, max: f64, unit: impl Into<String>) -> Self {
         Self::from_series(min, max, unit, decade_ticks(min, max))

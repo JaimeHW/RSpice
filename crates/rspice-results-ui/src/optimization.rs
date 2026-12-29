@@ -524,7 +524,7 @@ impl HistoryStrip<'_> {
 fn history_spec<'s>(ui: &Ui, strip: &HistoryStrip<'s>, accessible_name: &'s str) -> PlotSpec<'s> {
     let digits = strip.digits;
     let mut spec = PlotSpec::new(
-        Axis::linear_with(strip.x.0, strip.x.1, "", 7).with_label("iteration"),
+        Axis::counting(strip.x.0, strip.x.1, "", 7).with_label("iteration"),
         XScale::Linear,
         Axis::linear_with(strip.y.0, strip.y.1, strip.unit, 5).with_label(strip.name),
     )
@@ -700,7 +700,7 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
                 } else if last {
                     disposition(outcome, view.converged)
                 } else {
-                    Cell::text("evaluated")
+                    Cell::text("Evaluated")
                 });
                 cells
             });
