@@ -618,6 +618,7 @@ impl Unroller<'_> {
 /// A named type can introduce packed axes after generate expansion, once
 /// package aliases or the types of generated objects have been resolved.
 pub(crate) fn flatten_typed_objects(module: &mut Module) -> Result<(), ParseError> {
+    packed::prepare_parameters(module)?;
     if module.packed_rows.is_empty() {
         return Ok(());
     }

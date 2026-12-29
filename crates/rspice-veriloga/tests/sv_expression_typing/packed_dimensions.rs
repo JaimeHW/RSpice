@@ -513,3 +513,18 @@ fn named_vector_patterns_wait_for_typedef_binding() {
     endmodule"#;
     assert_eq!(execute(source, ["a", "b"]), ["10101100", "11111111"]);
 }
+
+#[test]
+fn imported_constants_size_vector_patterns_in_parameters_and_variables() {
+    let source = r#"package config_pkg; parameter W=4; endpackage
+    module m;
+        import config_pkg::*;
+        localparam logic [W-1:0] P='{1,0,1,1};
+        logic [0:W-1] v;
+        logic [7:0] result;
+        initial begin
+            v='{W/2{1,0}}; result={P,v};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["10111010"]);
+}

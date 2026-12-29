@@ -1170,10 +1170,15 @@ impl<'a> Parser<'a> {
             scope_rules::reject_block_name_collisions(module)?;
             return Ok(());
         }
+        // With no structural expansion, size single-axis patterns once the
+        // module has its imported constants and named types. This also avoids
+        // copying an entire module for a constant-width vector assignment.
         let needs_template = !module.generates.is_empty()
-            || !module.packed_rows.is_empty()
             || !module.hierarchical_names.is_empty()
-            || generate::declares_instance_arrays(module);
+            || generate::declares_instance_arrays(module)
+            || (!module.packed_rows.is_empty()
+                && (!module.type_parameters.is_empty()
+                    || module.packed_rows.values().any(|inner| !inner.is_empty())));
         if needs_template && module.language == SourceLanguage::SystemVerilog {
             let extent = module.span.start..module.span.end;
             if last_default.is_some_and(|site| extent.contains(&site))
@@ -1192,7 +1197,7 @@ impl<'a> Parser<'a> {
         scope_rules::reject_block_name_collisions(module)?;
         // A type-dependent generate (for example $bits(T)) cannot be
         // evaluated before the lexical type declarations are bound.
-        if module.type_parameters.is_empty() {
+        if needs_template && module.type_parameters.is_empty() {
             generate::expand(module, &mut self.next_process_id)?;
         }
         module.generate_template = template;
