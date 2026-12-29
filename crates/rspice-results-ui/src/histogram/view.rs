@@ -1038,27 +1038,17 @@ pub fn right_panel(
         if let Some(shape) = model.shape {
             // A standardized moment is a ratio to the spread, so one far
             // below 1 is the rounding of its sums: a symmetric population's
-            // skewness reads 0.
-            let moment = |moment: f64| {
-                plain(
+            // skewness reads 0. Samples without a spread have no such ratio.
+            let moment = |moment: Option<f64>, fewest: usize| match moment {
+                Some(moment) => plain(
                     rspice_results::number_format::snapped_to_spread(moment, 1.0),
                     digits,
-                )
+                ),
+                None if moments.count < fewest => absent(&format!("needs {fewest} samples")),
+                None => absent("all samples are equal"),
             };
-            rows.push((
-                "Skewness",
-                shape
-                    .skewness
-                    .map_or_else(|| absent("needs 3 samples"), moment),
-                false,
-            ));
-            rows.push((
-                "Excess kurtosis",
-                shape
-                    .kurtosis
-                    .map_or_else(|| absent("needs 4 samples"), moment),
-                false,
-            ));
+            rows.push(("Skewness", moment(shape.skewness, 3), false));
+            rows.push(("Excess kurtosis", moment(shape.kurtosis, 4), false));
         }
         rows.push(("Min", value(moments.min), false));
         rows.push(("Max", value(moments.max), false));
