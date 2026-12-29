@@ -5659,6 +5659,30 @@ impl Engine {
                 })
             })?;
         }
+        // The steady-state and energy clocks must see the source defaults
+        // and dialect the transient will actually play.
+        let hinted_max_step = self.integration_max_step(&circuit, max_step, tstop);
+        let source_step_hint = Self::transient_source_step_hint(netlist, hinted_max_step);
+        let mut source_basis = state_capture
+            .and_then(state_capture::TransientStateCapture::source_basis)
+            .unwrap_or_else(|| {
+                Self::transient_source_basis(netlist, &circuit, source_step_hint, tstop, max_step)
+            });
+        if let Some(checkpoint) = resume {
+            source_basis = checkpoint
+                .source_time_basis_for_resume(&circuit, source_basis, self.config.spice_dialect)
+                .map_err(SimulationError::Circuit)?;
+        }
+        source_basis.validate().map_err(SimulationError::Circuit)?;
+        // A segment's sources keep the context of the run its image came from.
+        if image.is_none() {
+            circuit.set_independent_source_context(
+                source_basis,
+                self.source_rules(netlist),
+                self.config.resource_limits,
+            );
+        }
+
         // A steady-state run with nothing to count cycles by is refused before it is solved.
         let mut steady = steady_state::SteadyStateMonitor::new(
             netlist,
@@ -5863,7 +5887,6 @@ impl Engine {
             ));
         }
         Self::ensure_supported_transient_dynamic_charges(&circuit)?;
-        let hinted_max_step = self.integration_max_step(&circuit, max_step, tstop);
         // The startup's operating point solves a line without series
         // resistance on a private pair of port currents. The pairs
         // seed the lines' first waves and are given back before the steps,
@@ -5883,25 +5906,7 @@ impl Engine {
             matrix.enable_phase_timing();
         }
 
-        let source_step_hint = Self::transient_source_step_hint(netlist, hinted_max_step);
-        let mut source_basis = state_capture
-            .and_then(state_capture::TransientStateCapture::source_basis)
-            .unwrap_or_else(|| {
-                Self::transient_source_basis(netlist, &circuit, source_step_hint, tstop, max_step)
-            });
-        if let Some(checkpoint) = resume {
-            source_basis = checkpoint
-                .source_time_basis_for_resume(&circuit, source_basis, self.config.spice_dialect)
-                .map_err(SimulationError::Circuit)?;
-        }
-        source_basis.validate().map_err(SimulationError::Circuit)?;
-        // A segment's sources keep the context of the run its image came from.
         if image.is_none() {
-            circuit.set_independent_source_context(
-                source_basis,
-                self.source_rules(netlist),
-                self.config.resource_limits,
-            );
             circuit.set_xspice_transient_context(source_basis.tstep, source_basis.tstop);
         }
         circuit.set_xspice_segment_from_image(image.is_some());

@@ -378,6 +378,42 @@ fn a_run_into_a_sink_keeps_the_same_window_as_one_in_memory() {
 }
 
 #[test]
+fn steady_state_waits_for_the_played_table_to_activate() {
+    use rspice_core::SpiceDialect;
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+
+    let path = "rspice-steady-advanced-table.csv";
+    register_table(
+        path,
+        std::sync::Arc::from(&b"0 0.25\n0.5 0.75\n1 0.25\n"[..]),
+    );
+    for repeat in ["", "R=0"] {
+        let netlist = Netlist::parse(&format!(
+            "delayed table\nVclk ck 0 PULSE(0 1 0 10n 10n 480n 1u)\nRck ck 0 1k\n\
+             Vin in 0 PWL(FILE='{path}' TSCALE=1u TOFFSET=-60u TD=30u {repeat})\n\
+             Rin in 0 1k\n.tran 20n 60u steady\n.end"
+        ))
+        .unwrap();
+        for profile in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+            let engine = Engine::new(SimulationConfig::default().with_spice_dialect(profile));
+            let result = engine.run_tran(&netlist, 60e-6, 20e-9).unwrap();
+            let detected = steady(&result)
+                .detected_at
+                .expect("clock reached steady state");
+            // Only Xyce holds zero to TD, even for an advanced table.
+            assert_eq!(
+                detected >= 30e-6,
+                profile == SpiceDialect::Xyce,
+                "{profile:?} {repeat} t={detected}"
+            );
+            let input = &result.voltages[node(&result, "in")];
+            assert!(input.iter().any(|&voltage| voltage >= 0.24));
+        }
+    }
+    unregister_table(path);
+}
+
+#[test]
 fn a_steady_run_with_nothing_to_count_cycles_by_is_refused_before_it_solves() {
     let deck = "\
 * an rc with a dc source has no clock
