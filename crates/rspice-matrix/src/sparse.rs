@@ -8429,11 +8429,9 @@ fn equilibrate_complex_matrix(
     }
 
     row_scale.fill(0.0);
-    for col in 0..ncols {
-        let span = col_ptr[col]..col_ptr[col + 1];
-        for (&row, &scaled) in row_idx[span.clone()].iter().zip(&scaled_values[span]) {
-            row_scale[row] = row_scale[row].max(complex_abs1(scaled));
-        }
+    // Both row passes consume the same consecutive CSC entries.
+    for (&row, &scaled) in row_idx.iter().zip(&*scaled_values) {
+        row_scale[row] = row_scale[row].max(complex_abs1(scaled));
     }
     for scale in row_scale.iter_mut() {
         if *scale == 0.0 {
@@ -8441,17 +8439,11 @@ fn equilibrate_complex_matrix(
         }
         *scale = finite_reciprocal_scale(*scale);
     }
-    for col in 0..ncols {
-        for idx in col_ptr[col]..col_ptr[col + 1] {
-            scaled_values[idx] *= row_scale[row_idx[idx]];
+    for (&row, scaled) in row_idx.iter().zip(scaled_values) {
+        *scaled *= row_scale[row];
+        if !complex_is_finite(*scaled) {
+            return Err(SolverError::Overflow);
         }
-    }
-    if scaled_values
-        .iter()
-        .copied()
-        .any(|value| !complex_is_finite(value))
-    {
-        return Err(SolverError::Overflow);
     }
     Ok(())
 }
