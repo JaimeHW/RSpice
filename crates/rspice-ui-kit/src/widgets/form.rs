@@ -3,6 +3,7 @@
 
 use egui::{Response, TextEdit, Ui, vec2};
 
+use crate::accessibility::without_system_codes;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
@@ -205,6 +206,8 @@ pub fn grid_field_refusal(ui: &mut Ui, reason: &str) {
 /// The problem's mark and `reason` over `words`, in a line `width` wide.
 fn refusal_line(ui: &mut Ui, words: egui::Rangef, width: f32, reason: &str) {
     use super::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
+    let reason = without_system_codes(reason);
+    let reason = reason.as_ref();
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, FontWeight::Regular);
     let left = words.min;

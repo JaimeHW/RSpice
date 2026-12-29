@@ -12,6 +12,7 @@ use egui::{Align2, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 use super::body::{panel_bleed, panel_inset, property_row_height};
 use super::{elide_text, field_slot, row_label};
+use crate::accessibility::without_system_codes;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{
@@ -535,9 +536,10 @@ const ROW_ACTION_GAP: f32 = 6.0;
 /// included. A reason longer than the row wraps under itself, so all of it
 /// is read. It takes no room when there is nothing to say.
 pub fn field_refusal(ui: &mut Ui, reason: Option<&str>) {
-    let Some(reason) = reason else {
+    let Some(reason) = reason.map(without_system_codes) else {
         return;
     };
+    let reason = reason.as_ref();
     let ink = Tokens::get(ui.ctx()).color.err;
     let response = line_under_field(ui, Problem::Failure, reason, ink);
     ui.ctx().accesskit_node_builder(response.id, |node| {

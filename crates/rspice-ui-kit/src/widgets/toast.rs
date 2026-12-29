@@ -10,6 +10,7 @@ use egui::{
     vec2,
 };
 
+use crate::accessibility::without_system_codes;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
@@ -358,7 +359,8 @@ impl Toasts {
         deduplicate_visible_title: bool,
     ) {
         let title = title.into();
-        let message = message.into();
+        let message: String = message.into();
+        let message = without_system_codes(&message).into_owned();
         let created = ctx.input(|i| i.time);
         // Reaching the end needs more than eighteen quintillion notices; the
         // identities wrap rather than overflow.

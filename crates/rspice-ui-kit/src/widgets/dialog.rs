@@ -39,6 +39,7 @@ use egui::{
     Stroke, Ui, UiKind, WidgetInfo, WidgetType, vec2,
 };
 
+use crate::accessibility::without_system_codes;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
@@ -1054,7 +1055,8 @@ impl<'a> Dialog<'a> {
     /// the primary is refused), whole, over the footer's rule. Buttons are
     /// all the footer holds.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
-        self.hint = Some(hint.into());
+        let hint: String = hint.into();
+        self.hint = Some(without_system_codes(&hint).into_owned());
         self
     }
 
@@ -1093,10 +1095,11 @@ impl<'a> Dialog<'a> {
         title: impl Into<String>,
         detail: impl Into<String>,
     ) -> Self {
+        let detail: String = detail.into();
         self.transaction_state = Some(DialogTransactionState {
             tone,
             title: title.into(),
-            detail: detail.into(),
+            detail: without_system_codes(&detail).into_owned(),
         });
         self
     }

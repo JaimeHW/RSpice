@@ -22,6 +22,26 @@ pub fn grouped(count: usize) -> String {
     grouped
 }
 
+/// `text` without the number the system gives a failure, "(os error 2)": the
+/// words before it say what went wrong. The Console's line keeps it.
+pub fn without_system_codes(text: &str) -> std::borrow::Cow<'_, str> {
+    const CODE: &str = " (os error ";
+    let mut said = std::borrow::Cow::Borrowed(text);
+    while let Some(start) = said.find(CODE) {
+        let number = start + CODE.len();
+        let Some(length) = said[number..].find(')') else {
+            break;
+        };
+        let words = said.to_mut();
+        words.replace_range(start..=number + length, "");
+        // The system ends its words with a stop, and so may the sentence.
+        if words[..start].ends_with('.') && words[start..].starts_with('.') {
+            words.remove(start);
+        }
+    }
+    said
+}
+
 /// A count of findings as every place that states one says it: errors
 /// first, then warnings, both always named. An error stops the design
 /// working; a warning is a finding at the warning level, and info is
@@ -55,6 +75,24 @@ pub const fn plural_suffix(count: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_of_the_system_is_said_in_words() {
+        for (said, words) in [
+            (
+                "limiter.va could not be read: The system cannot find the file specified. (os error 2)",
+                "limiter.va could not be read: The system cannot find the file specified.",
+            ),
+            (
+                "a.cir: No such file or directory (os error 2). b.cir: Access is denied. (os error 5).",
+                "a.cir: No such file or directory. b.cir: Access is denied.",
+            ),
+            ("The file is empty.", "The file is empty."),
+            ("cut off (os error 2", "cut off (os error 2"),
+        ] {
+            assert_eq!(without_system_codes(said), words);
+        }
+    }
 
     #[test]
     fn counted_uses_professional_singular_and_plural_grammar() {
