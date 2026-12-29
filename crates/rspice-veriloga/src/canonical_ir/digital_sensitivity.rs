@@ -12,7 +12,7 @@ use super::digital::{
 use super::digital_ownership::{
     Coordinate, array_prefix, packed_index, routine_private, write_prefix,
 };
-use super::ids::{DigitalSignalId as Signal, ValueId};
+use super::ids::{BlockId, DigitalSignalId as Signal, ValueId};
 use crate::semantic::VectorBounds;
 
 fn implicit(process: &CfgDigitalProcess) -> bool {
@@ -78,17 +78,15 @@ fn subscription(
         .blocks
         .iter()
         .enumerate()
-        .filter_map(|(index, block)| {
-            matches!(
-                block.terminator,
-                CfgTerminator::Wait {
-                    wait: DigitalWait::Event(_),
-                    ..
-                }
-            )
-            .then_some(index)
+        .filter_map(|(index, block)| match block.terminator {
+            CfgTerminator::Wait {
+                wait: DigitalWait::Event(_),
+                resume,
+                ..
+            } => Some((index, resume)),
+            _ => None,
         });
-    let Some(wait) = waits.next() else {
+    let Some((wait, resume)) = waits.next() else {
         return Err("implicit process has no end-of-body wait".into());
     };
     if process.kind != DigitalProcessKind::Always || waits.next().is_some() {
@@ -96,7 +94,7 @@ fn subscription(
     }
 
     let mut access = Access::default();
-    access.visit(plan, process, &process.function, false)?;
+    access.visit(plan, process, &process.function, Some(resume))?;
     let mut seen = BTreeSet::new();
     while let Some(id) = access.functions.pop() {
         if !seen.insert(id) {
@@ -108,7 +106,7 @@ fn subscription(
             .ok_or("invalid function in implicit process")?;
         // Task enables are separate suspension sites. Their actual arguments
         // are read in the caller, but their bodies add no implicit triggers.
-        access.visit(plan, process, &routine.function, true)?;
+        access.visit(plan, process, &routine.function, None)?;
     }
     Ok((wait, access.terms(plan)))
 }
@@ -136,24 +134,34 @@ impl Access {
         plan: &CanonicalDigitalPlan,
         process: &CfgDigitalProcess,
         root: &CfgFunction,
-        routine: bool,
+        resume: Option<BlockId>,
     ) -> Result<(), String> {
-        // IEEE 1800-2017 6.21, 10.5. Static initializers run before the
-        // procedure. Their entry has no incoming edge, while a procedure
-        // with no startup block resumes at its entry. Functions execute
-        // their entry on every call, including calls from other functions.
-        let startup = !routine
-            && root
-                .blocks
-                .iter()
-                .all(|b| b.arguments_to(root.entry).is_none());
+        // IEEE 1800-2017 6.21, 10.5. A static initializer may span several
+        // blocks (?:, &&, ||). Mark the recurring body first, following both
+        // arms even for known conditions. Only blocks unique to startup are
+        // excluded. Functions execute from their entry on every call.
+        let routine = resume.is_none();
+        let mut startup = Vec::new();
+        if let Some(body) = resume.filter(|id| *id != root.entry) {
+            startup.resize(root.blocks.len(), None);
+            let mut pending = Vec::new();
+            for (entry, once) in [(body, false), (root.entry, true)] {
+                pending.push(entry);
+                while let Some(id) = pending.pop() {
+                    let mark = &mut startup[usize::from(id)];
+                    if mark.is_none() {
+                        *mark = Some(once);
+                        pending.extend(root.block(id).successors());
+                    }
+                }
+            }
+        }
         for (index, function) in super::digital_validate::process_functions(root).enumerate() {
             let projections = projections(function);
-            let skip = (startup && index == 0).then_some(root.entry);
             let instructions = function
                 .blocks
                 .iter()
-                .filter(|b| Some(b.id) != skip)
+                .filter(|b| index != 0 || startup.get(usize::from(b.id)) != Some(&Some(true)))
                 .flat_map(|b| &b.instructions);
             for instruction in instructions {
                 let value = function.value(instruction.result);

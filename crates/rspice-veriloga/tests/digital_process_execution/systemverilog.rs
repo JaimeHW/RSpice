@@ -134,9 +134,10 @@ fn implicit_processes_do_not_wake_on_startup_only_reads() {
          function automatic logic live(); return inner(); endfunction
          always_comb begin : captured
              static logic saved=x;
+             static logic nested=x ? y : sample();
              bit [7:0] count;
              count++;
-             visits=count+saved;
+             visits=count+saved+nested;
          end
          always_comb begin : mixed
              static logic saved=sample();
@@ -144,7 +145,7 @@ fn implicit_processes_do_not_wake_on_startup_only_reads() {
              comb=current^saved^live();
          end
          always_latch begin : latch
-             static logic saved=x;
+             static logic saved=x && sample();
              if(y) held=saved^z;
          end",
     );
