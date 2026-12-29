@@ -9,6 +9,50 @@ fn close(value: f64, expected: f64) {
 }
 
 #[test]
+fn inter_port_links_preserve_weak_reflection_in_both_directions() {
+    for (kind, z1, z2, r, value) in [
+        ("V", 50., 50., 1e-7, "100n"),
+        ("P", 31., 83., 1e-6, "1 AC=1u"),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Series link\n{kind}1 a b 0 portnum=1 z0={z1}\n{kind}2 c d 0 portnum=2 z0={z2}\n\
+             Rx a c {value}\nVd b d 0\nRg b 0 31\n.end",
+        ))
+        .unwrap();
+        let run = Engine::default()
+            .run_sp_over_grid_with_abort(&deck, &[1.], true, &NoAbort)
+            .unwrap();
+        let s = &run.scattering.data[0];
+        let total = z1 + z2 + r;
+        let t = 2. * f64::sqrt(z1 * z2) / total;
+        assert!((s.get(1, 1) - (z2 + r - z1) / total).norm() < 1e-13);
+        assert!((s.get(2, 2) - (z1 + r - z2) / total).norm() < 1e-13);
+        assert!((s.get(1, 2) - t).norm() < 1e-13 && (s.get(2, 1) - t).norm() < 1e-13);
+        let noise = run.port_noise.unwrap().two_port.unwrap()[0];
+        assert!((noise.optimum_source_reflection - 1.0).norm() < 1e-6);
+    }
+}
+
+#[test]
+fn port_conditioning_does_not_add_controls_or_meter_unrelated_links() {
+    let circuit = "Port leads\nV1 a b 0 portnum=1 z0=50\nV2 c d 0 portnum=2 z0=50\n\
+                   Rx a c 1u\nVd b d 0\nRg b 0 31\n";
+    let engine = Engine::default();
+    for kind in ["F", "H"] {
+        let deck = Netlist::parse(&format!("{circuit}{kind}1 y 0 rX 1\nRL y 0 200\n.end")).unwrap();
+        let Err(error) = engine.build_circuit(&deck) else {
+            panic!("RF conditioning enabled {kind}");
+        };
+        assert!(error.to_string().contains("control element not found"));
+    }
+    let deck = Netlist::parse(&format!("{circuit}Ry a b 1u\nRz a c 1\n.end")).unwrap();
+    let built = engine.build_circuit(&deck).unwrap();
+    assert!(built.get_branch_by_name("RX").is_some());
+    assert!(built.get_branch_by_name("RY").is_none());
+    assert!(built.get_branch_by_name("RZ").is_none());
+}
+
+#[test]
 fn dc_parallel_leads_keep_the_common_voltage_of_a_weak_return() {
     let deck = Netlist::parse(
         "Parallel leads\nI1 0 out 1u\nR1 out x 1m\nR2 x a 1m\n\

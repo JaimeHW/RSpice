@@ -12644,6 +12644,10 @@ impl Engine {
                 _ => None,
             },
             &initial,
+            rf_ports.iter().map(|resolved| {
+                let port = &resolved.port;
+                (port.node_pos.as_str(), port.node_neg.as_str(), port.z0)
+            }),
             self.current_abstol(),
             self.config.resource_limits.max_matrix_unknowns,
             abort,

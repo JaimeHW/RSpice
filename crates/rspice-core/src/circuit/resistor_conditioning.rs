@@ -1565,10 +1565,79 @@ impl CircuitData {
         Ok(())
     }
 
-    pub(crate) fn condition_resistors(
+    // For a low-loss interconnect a small difference can be lost twice,
+    // first between the terminal voltages and then when converting the
+    // resulting waves to an admittance. Keep the branch current when
+    // (Z0/R)^2 * epsilon reaches sqrt(epsilon).
+    fn rf_links<'a>(
+        &self,
+        ports: impl Clone + Iterator<Item = (&'a str, &'a str, Value)>,
+        promote: &mut Vec<usize>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let r = &self.resistors;
+        let guard = Value::EPSILON.sqrt().sqrt();
+        let largest = ports.clone().map(|(_, _, z)| z).fold(0.0, Value::max);
+        let mut candidate = false;
+        scan_magnitudes(&r.small_signal_conductances, abort, |g| {
+            candidate |= g * (guard * largest) > 1.0;
+        })?;
+        if !candidate {
+            return Ok(());
+        }
+        let mut planes = rustc_hash::FxHashMap::default();
+        for (index, (p, n, z0)) in ports.enumerate() {
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            for name in [p, n] {
+                if let Some(node) = self.get_node_by_name(name).filter(|&id| id != 0) {
+                    let (port, reference) = planes.entry(node).or_insert((Some(index), z0));
+                    if *port != Some(index) {
+                        *port = None; // return shared by several ports
+                    }
+                    *reference = reference.max(z0);
+                }
+            }
+        }
+        // A numerical branch must not make an otherwise unavailable
+        // F/H or current-switch control legal.
+        let mut controls = rustc_hash::FxHashSet::default();
+        for (i, (_, name)) in self
+            .pending_cccs
+            .iter()
+            .chain(&self.pending_ccvs)
+            .chain(&self.pending_iswitch)
+            .enumerate()
+        {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            controls.insert(name.to_uppercase());
+        }
+        for (i, stamp) in r.stamps.iter().enumerate() {
+            if i.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            let (p, n) = (stamp.pp.row, stamp.nn.row);
+            if p != n
+                && let (Some(&(a, za)), Some(&(b, zb))) = (planes.get(&p), planes.get(&n))
+                && (a.is_none() || a != b)
+                && r.small_signal_conductances[i].abs() * (guard * za.max(zb)) > 1.0
+                && self.can_promote_link(i)
+                && (controls.is_empty() || !controls.contains(&r.names[i].to_uppercase()))
+            {
+                promote.push(i);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn condition_resistors<'a>(
         &mut self,
         sweep: Option<DcSourceSweep<'_>>,
         initial: &[(NodeId, NodeId, Value)],
+        ports: impl Clone + ExactSizeIterator<Item = (&'a str, &'a str, Value)>,
         current_abstol: Value,
         max_unknowns: usize,
         abort: &dyn AbortSignal,
@@ -1639,6 +1708,9 @@ impl CircuitData {
                 &mut promote,
                 abort,
             )?;
+        }
+        if ports.len() > 1 {
+            self.rf_links(ports, &mut promote, abort)?;
         }
         self.reserve_resistive_links(promote, &local, max_unknowns)?;
         Ok(local)
