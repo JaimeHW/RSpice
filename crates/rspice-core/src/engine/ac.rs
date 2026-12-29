@@ -2618,8 +2618,7 @@ impl Engine {
                 ac_matrix.add_real(stamp.nn.row - 1, stamp.nn.col - 1, g);
             }
         }
-        let small_signal_shunt =
-            circuit.global_shunt_conductance - circuit.large_signal_shunt_conductance;
+        let small_signal_shunt = circuit.small_signal_shunt_conductance;
         if small_signal_shunt != 0.0 {
             for index in 0..circuit.num_nodes() {
                 if circuit.has_global_shunt_at(index) {

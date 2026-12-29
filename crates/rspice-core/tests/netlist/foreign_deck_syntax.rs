@@ -1721,6 +1721,55 @@ c1 a 0 1n
     assert_close("Re V(a) ac", point.voltages[index].re, 0.999961, 1e-6);
 }
 
+#[test]
+fn a_larger_gshunt_preserves_rshunt_in_ac_and_noise() {
+    let engine = Engine::default();
+    for resistance in [1e12, 1e18] {
+        let deck = parse(&format!(
+            "Mixed shunts\n.options gshunt=1 rshunt={resistance:e}\n\
+             I1 0 out 1 AC {:e}\nR1 out 0 {resistance:e}\n.end",
+            1. / resistance
+        ));
+        let tf = engine
+            .run_transfer_function_with_abort(&deck, "out", None, false, "I1", &NoAbort)
+            .unwrap();
+        assert_close("DC gain", tf.gain, 1. / (1. + 2. / resistance), 1e-14);
+        let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+        let out = ac
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("out"))
+            .unwrap();
+        assert_close("AC divider", ac.voltages[out].re, 0.5, 1e-13);
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "I1",
+                &[1e3],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap()
+            .remove(0);
+        // Equal independent thermal sources on the same terminals.
+        let density = 4. * 1.380649e-23 * 300.15;
+        assert_close(
+            "output PSD",
+            noise.output_noise_density / (density * resistance),
+            0.5,
+            1e-13,
+        );
+        assert_close(
+            "input PSD",
+            noise.input_referred_density * resistance / density,
+            2.,
+            1e-13,
+        );
+    }
+}
+
 // 1 V through R1 = 1k into R2 = 1k with GSHUNT=1m on both nodes. The shunt
 // loads every DC-domain answer: QSPICE's .dc gives V(a) = 0.333 and LTspice's
 // .tf gives gain 1/3, Zin 600, Zout 333.33. DC .sens is the slope of that

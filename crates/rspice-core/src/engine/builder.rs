@@ -7539,9 +7539,10 @@ impl Engine {
                     .map_err(|error| SimulationError::Circuit(error.into()))?;
             }
         }
-        let gshunt = netlist.options.gshunt.unwrap_or(0.0);
-        circuit.global_shunt_conductance = self.nodal_shunt_conductance() + gshunt;
-        circuit.large_signal_shunt_conductance = gshunt;
+        circuit.set_global_shunts(
+            self.nodal_shunt_conductance(),
+            netlist.options.gshunt.unwrap_or(0.0),
+        );
         circuit.settled_node_gmin = self.config.convergence_config.gmin_target.max(0.0);
         circuit.capacitors.xyce_external_ac_charge =
             self.config.spice_dialect == SpiceDialect::Xyce;

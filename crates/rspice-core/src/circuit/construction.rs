@@ -66,7 +66,7 @@ impl CircuitData {
             ic_solve_unset_components: None,
             part_ties: Vec::new(),
             global_shunt_conductance: 0.0,
-            large_signal_shunt_conductance: 0.0,
+            small_signal_shunt_conductance: 0.0,
             terminal_probe_nodes: HashMap::new(),
             terminal_probe_source_names: HashSet::new(),
             passive_leads: None,

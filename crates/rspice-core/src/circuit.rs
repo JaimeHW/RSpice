@@ -675,15 +675,12 @@ pub struct CircuitData {
     /// The one node the build holds at a fixed voltage in each part of the
     /// circuit that no element connects to ground.
     part_ties: Vec<PartTie>,
-    /// Conductance of the authored `.OPTIONS RSHUNT` resistor from every
-    /// electrical node to ground. This is part of the physical circuit and is
-    /// kept separate from solver-controlled GMIN/conditioning diagonals.
+    /// Total RSHUNT and GSHUNT conductance on each electrical node in DC
+    /// and transient equations, separate from the solver's GMIN diagonal.
     pub(crate) global_shunt_conductance: Value,
-    /// The part of [`Self::global_shunt_conductance`] that `.OPTIONS GSHUNT`
-    /// adds: present in every DC-domain solve (operating point, DC sweep,
-    /// `.TF`, DC `.SENS`) and the transient, absent from the frequency-domain
-    /// analyses, and noiseless.
-    pub(crate) large_signal_shunt_conductance: Value,
+    /// RSHUNT alone in frequency-domain analyses. DC and transient
+    /// linearizations switch this to the full conductance.
+    pub(crate) small_signal_shunt_conductance: Value,
     /// Private meter nodes map to their authored external terminal. They add no
     /// physical shunts and must not become the implicit ground reference.
     pub(crate) terminal_probe_nodes: HashMap<NodeId, NodeId>,

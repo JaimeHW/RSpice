@@ -345,13 +345,20 @@ impl CircuitData {
         &self.fatal_no_dc_path_nodes
     }
 
-    /// Conductance installed from `.OPTIONS RSHUNT`, in siemens.
+    /// Conductance installed from `.OPTIONS RSHUNT` and `GSHUNT`, in siemens.
     ///
     /// This is part of the assembled physical circuit and is zero when the
     /// option is absent. It is kept separate from numerical GMIN so callers
     /// can explain effective topology and checkpoint identity precisely.
     pub fn global_shunt_conductance(&self) -> Value {
         self.global_shunt_conductance
+    }
+
+    pub(crate) fn set_global_shunts(&mut self, rshunt_conductance: Value, gshunt: Value) {
+        // The rounded sum can lose RSHUNT entirely. Keep its value for
+        // small-signal stamping and for its independent thermal source.
+        self.small_signal_shunt_conductance = rshunt_conductance;
+        self.global_shunt_conductance = rshunt_conductance + gshunt;
     }
 
     /// DC sensitivity differentiates the actual resistor laws at the bias.
@@ -364,7 +371,7 @@ impl CircuitData {
     /// frequency. Keep the DC shunts and integral values, and let a
     /// transistor's base resistance follow its bias.
     pub(crate) fn linearize_for_dc_transfer(&mut self) {
-        self.large_signal_shunt_conductance = 0.0;
+        self.small_signal_shunt_conductance = self.global_shunt_conductance;
         self.capacitors.holds_states_at_dc = true;
         for bjt in &mut self.bjts.devices {
             bjt.follow_base_resistance(true);
@@ -373,7 +380,7 @@ impl CircuitData {
 
     /// Make the small-signal matrix the derivative of a transient step.
     pub(crate) fn linearize_as_the_transient_solves(&mut self) {
-        self.large_signal_shunt_conductance = 0.0;
+        self.small_signal_shunt_conductance = self.global_shunt_conductance;
         self.use_bias_resistances();
     }
 

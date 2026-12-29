@@ -1241,7 +1241,7 @@ impl CircuitData {
                 (
                     &r.small_signal_conductances,
                     &self.resistor_branches.small_signal_resistances,
-                    self.global_shunt_conductance - self.large_signal_shunt_conductance,
+                    self.small_signal_shunt_conductance,
                 )
             } else {
                 (
@@ -1593,7 +1593,7 @@ impl CircuitData {
             || !self.current_sources.is_empty()
             || !self.capacitors.is_empty()
             || self.has_controlled_loads()
-            || self.global_shunt_conductance != self.large_signal_shunt_conductance
+            || self.small_signal_shunt_conductance != 0.0
         {
             self.vulnerable_links(
                 Excitation::Ac { current_abstol },

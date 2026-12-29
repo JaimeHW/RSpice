@@ -2668,8 +2668,7 @@ impl Engine {
         // consumes this shared catalog.  Private DAE state rows are excluded
         // exactly as they are by the global-shunt matrix stamp; GMIN remains
         // absent because it is a solver aid rather than physical circuitry.
-        let shunt_conductance =
-            circuit.global_shunt_conductance() - circuit.large_signal_shunt_conductance;
+        let shunt_conductance = circuit.small_signal_shunt_conductance;
         if shunt_conductance != 0.0 {
             if !shunt_conductance.is_finite() || shunt_conductance < 0.0 {
                 return Err(SimulationError::Circuit(format!(
@@ -5100,7 +5099,7 @@ mod tests {
         let private_state = circuit.get_or_create_node("XMEM.__state");
         let sense = circuit.get_or_create_node("sense-node");
         circuit.non_electrical_state_nodes.insert(private_state);
-        circuit.global_shunt_conductance = 1.0e-3;
+        circuit.set_global_shunts(1.0e-3, 0.0);
 
         let collected = Engine::try_collect_noise_sources(
             &circuit,

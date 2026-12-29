@@ -272,8 +272,7 @@ impl Engine {
         if circuit.global_shunt_conductance != 0.0 {
             // GSHUNT loads the orbit. Only the physical RSHUNT remains
             // in the perturbation equations, as in the ordinary AC stamp.
-            let small_signal_shunt =
-                circuit.global_shunt_conductance - circuit.large_signal_shunt_conductance;
+            let small_signal_shunt = circuit.small_signal_shunt_conductance;
             for node in 1..=circuit.num_nodes() {
                 if circuit.has_global_shunt_at(node - 1) {
                     self.hb_stamp_conductance_pair(

@@ -941,7 +941,7 @@ mod tests {
         let mut circuit = CircuitData::new();
         let electrical = circuit.get_or_create_node("electrical");
         let private_state = circuit.get_or_create_node("private_state");
-        circuit.global_shunt_conductance = 2.0e-3;
+        circuit.set_global_shunts(2.0e-3, 0.0);
         circuit.non_electrical_state_nodes.insert(private_state);
         let mut matrix = engine.build_matrix(&circuit).expect("matrix builds");
         circuit.link_indices(&matrix);

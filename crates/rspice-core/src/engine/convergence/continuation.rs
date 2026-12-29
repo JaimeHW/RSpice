@@ -1821,7 +1821,7 @@ mod operating_point_rule_tests {
             0,
         ));
         circuit.current_sources.add("i1".to_string(), node, 0, 1e-9);
-        circuit.global_shunt_conductance = 1e-12;
+        circuit.set_global_shunts(1e-12, 0.0);
         let (mut circuit, mut matrix) = linked(&engine, circuit);
         assert_eq!(engine.dc_nodal_gmin_floor(&circuit), 0.0);
         let zero = vec![0.0; circuit.matrix_size()];
