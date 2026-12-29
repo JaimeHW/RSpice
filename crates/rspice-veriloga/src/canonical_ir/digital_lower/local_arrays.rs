@@ -90,7 +90,7 @@ impl ProcessLowerer<'_> {
     /// Reset a contiguous frame range without generating one instruction
     /// per element. Offsets address slots directly, independent of the
     /// array's signed source indices and declared dimension order.
-    pub(super) fn reset_frame_array(
+    pub(super) fn reset_frame_slots(
         &mut self,
         block: BlockId,
         slot: u32,
@@ -98,9 +98,28 @@ impl ProcessLowerer<'_> {
         value: ValueId,
         span: Span,
     ) -> BlockId {
+        // Share each loop counter and branch across eight equal runs.
+        // Small arrays and any remainder use direct writes. This bounds
+        // generated code without charging one interpreter step per slot.
+        const RUNS: u32 = 8;
+        let rounds = if len < 2 * RUNS { 0 } else { len / RUNS };
+        for slot in slot + rounds * RUNS..slot + len {
+            self.builder.push(
+                block,
+                CfgValueType::Effect,
+                CfgValueKind::FrameSlotWrite {
+                    slot,
+                    index: None,
+                    value,
+                },
+            );
+        }
+        if rounds == 0 {
+            return block;
+        }
         let count = self.builder.push_leaf(
             CfgValueType::FourState { width: 32 },
-            CfgValueKind::FourStateConstant(FourStateValue::from_u64(32, u64::from(len))),
+            CfgValueKind::FourStateConstant(FourStateValue::from_u64(32, u64::from(rounds))),
         );
         self.scopes.push(Vec::new());
         let counter = self.declare_local(
@@ -125,17 +144,19 @@ impl ProcessLowerer<'_> {
             value: offset,
             signed: false,
             lower: 0,
-            len,
+            len: rounds,
         };
-        self.builder.push(
-            body,
-            CfgValueType::Effect,
-            CfgValueKind::FrameSlotWrite {
-                slot,
-                index: Some(index),
-                value,
-            },
-        );
+        for run in 0..RUNS {
+            self.builder.push(
+                body,
+                CfgValueType::Effect,
+                CfgValueKind::FrameSlotWrite {
+                    slot: slot + run * rounds,
+                    index: Some(index),
+                    value,
+                },
+            );
+        }
         let condition = self.truth_value(body, offset);
         self.builder.set_terminator(
             body,

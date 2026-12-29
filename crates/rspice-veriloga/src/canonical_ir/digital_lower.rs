@@ -4317,21 +4317,7 @@ impl ProcessLowerer<'_> {
                     .map_or(1, |a| a.layout.len() as u32);
                 let span = local.span;
                 let initial = self.default_local_value(local.routine_shape());
-                if len > 8 {
-                    block = self.reset_frame_array(block, slot, len, initial, span);
-                } else {
-                    for slot in slot..slot + len {
-                        self.builder.push(
-                            block,
-                            CfgValueType::Effect,
-                            CfgValueKind::FrameSlotWrite {
-                                slot,
-                                index: None,
-                                value: initial,
-                            },
-                        );
-                    }
-                }
+                block = self.reset_frame_slots(block, slot, len, initial, span);
             }
         }
         self.scopes.push(scope);

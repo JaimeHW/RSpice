@@ -1662,6 +1662,28 @@ fn automatic_block_locals_start_fresh_on_each_entry() {
 }
 
 #[test]
+fn automatic_array_resets_keep_interpreter_steps_bounded() {
+    use rspice_veriloga::canonical_ir::digital_eval::start_with_limit;
+    let mut h = fixture(
+        "logic [7:0] q;
+         function automatic integer f();
+             integer y;
+             y=0;
+             repeat(10) begin : body
+                 bit a[255:-3];
+                 if (!(a[255] | a[14] | a[-3])) y++;
+                 a[255]=1; a[14]=1; a[-3]=1;
+             end
+             return y;
+         endfunction
+         initial q=f();",
+    );
+    let result = start_with_limit(&h.plan, &h.plan.processes[0], &mut h.store, 512).unwrap();
+    expect_finished(result);
+    assert_eq!(h.get("q"), "00001010");
+}
+
+#[test]
 fn an_automatic_block_resets_on_entry_but_not_after_a_delay() {
     let mut h = fixture(
         "logic [7:0] q;
