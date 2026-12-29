@@ -17,6 +17,7 @@ use egui::{Color32, Context, Galley, Painter, Pos2, Rect, Stroke, vec2};
 use rspice_design::schematic::{
     label_layout::{self, LayoutRect, NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD},
     net_label::{NetLabel, NetLabelDrawing, NetLabelKind, SupplyDirection},
+    off_sheet_references::PartnerReference,
 };
 use rspice_design_model::Point;
 use rspice_ui_kit::palette::Palette;
@@ -226,10 +227,10 @@ fn symbol_stroke(zoom: f32, ppp: f32, color: Color32) -> Stroke {
     Stroke::new(width, color)
 }
 
-/// Where a connector's partners stand, lettered past the far end of its flag
-/// and on its line in the dimmer ink of derived text, as KiCad letters
-/// intersheet references beside a global label.
-struct PartnerReference {
+/// Where a connector's partners stand, lettered by its flag in the dimmer ink
+/// of derived text, as KiCad letters intersheet references beside a global
+/// label.
+struct LetteredReference {
     galley: Arc<Galley>,
     /// The point it hangs from, and how.
     at: Pos2,
@@ -238,17 +239,17 @@ struct PartnerReference {
     upward: bool,
 }
 
-impl PartnerReference {
+impl LetteredReference {
     /// `None` for a label that is no connector, or where the lettering is too
     /// small to read at this zoom.
     fn of(
         ctx: &Context,
         viewport: &Viewport,
         label: &NetLabel,
-        partners: &str,
+        reference: &PartnerReference,
         color: Color32,
     ) -> Option<Self> {
-        let placed = label_layout::partner_reference_placement(label)?;
+        let placed = label_layout::partner_reference_placement(label, reference.place)?;
         let size = lod::annotation_size(
             label_layout::partner_reference_size(label),
             viewport.zoom,
@@ -257,7 +258,7 @@ impl PartnerReference {
         let galley = ctx.fonts_mut(|fonts| {
             rspice_ui_kit::text::layout_no_wrap(
                 fonts,
-                partners,
+                &reference.text,
                 theme::mono(size, FontWeight::Regular),
                 color,
             )
@@ -313,35 +314,35 @@ impl PartnerReference {
     }
 }
 
-/// Where the canvas letters `partners` after `label`'s flag, on screen;
+/// Where the canvas letters `reference` by `label`'s flag, on screen;
 /// `None` for a label that is no connector, or where the lettering is too
 /// small to draw at this zoom.
 pub fn partner_reference_rect(
     ctx: &Context,
     viewport: &Viewport,
     label: &NetLabel,
-    partners: &str,
+    reference: &PartnerReference,
 ) -> Option<Rect> {
-    PartnerReference::of(ctx, viewport, label, partners, Color32::WHITE)
+    LetteredReference::of(ctx, viewport, label, reference, Color32::WHITE)
         .map(|reference| reference.rect())
 }
 
 /// Which of the places an off-sheet connector's reference letters stands
 /// under `pointer`, counted from the first, where the canvas letters
-/// `partners` after `label`'s flag; `None` off the lettering. The places are
+/// `reference` by `label`'s flag; `None` off the lettering. The places are
 /// the reference's comma-separated items, such as `p2 B3` in
 /// `p2 B3, p4 A1`.
 pub fn partner_reference_at(
     ctx: &Context,
     viewport: &Viewport,
     label: &NetLabel,
-    partners: &str,
+    reference: &PartnerReference,
     pointer: Pos2,
 ) -> Option<usize> {
-    let index = PartnerReference::of(ctx, viewport, label, partners, Color32::WHITE)?
+    let index = LetteredReference::of(ctx, viewport, label, reference, Color32::WHITE)?
         .character_at(pointer)?;
     Some(
-        partners
+        (reference.text)
             .chars()
             .take(index)
             .filter(|character| *character == ',')
@@ -401,7 +402,7 @@ pub struct NetLabelPaint<'a> {
     /// lettered after its flag. It names other sheets, not this label, so it
     /// takes no part in selection; a click on it follows the connector
     /// ([`partner_reference_at`]).
-    pub partners: Option<&'a str>,
+    pub partners: Option<&'a PartnerReference>,
 }
 
 /// The fill behind a selected label's text, over the canvas.
@@ -537,7 +538,7 @@ pub fn draw_net_label_attached(
         }
     }
     if let Some(partners) = partners.filter(|_| !preview)
-        && let Some(reference) = PartnerReference::of(
+        && let Some(reference) = LetteredReference::of(
             painter.ctx(),
             viewport,
             label,
@@ -886,7 +887,10 @@ mod tests {
         use rspice_design::schematic::net_label::NetLabelSide;
         let ctx = initialized_context();
         let viewport = viewport();
-        let partners = "p2 B3, p4 A1";
+        let partners = PartnerReference {
+            text: "p2 B3, p4 A1".to_owned(),
+            place: label_layout::PartnerReferencePlace::Behind,
+        };
         for side in [
             NetLabelSide::Right,
             NetLabelSide::Left,
@@ -903,7 +907,7 @@ mod tests {
             let color = Color32::WHITE;
             let layout = screen_layout(&ctx, &viewport, &connector, color);
             let flag = Rect::from_points(&layout.flag.expect("a connector is a flag"));
-            let rect = partner_reference_rect(&ctx, &viewport, &connector, partners)
+            let rect = partner_reference_rect(&ctx, &viewport, &connector, &partners)
                 .expect("the reference is lettered");
             assert!(!rect.intersects(flag), "{side:?}: past the flag");
             // It reads along the flag: level, or upward from its foot.
@@ -915,13 +919,13 @@ mod tests {
             };
             for (share, place) in [(0.1, 0), (0.4, 0), (0.6, 1), (0.9, 1)] {
                 assert_eq!(
-                    partner_reference_at(&ctx, &viewport, &connector, partners, along(share)),
+                    partner_reference_at(&ctx, &viewport, &connector, &partners, along(share)),
                     Some(place),
                     "{side:?} at {share}"
                 );
             }
             assert_eq!(
-                partner_reference_at(&ctx, &viewport, &connector, partners, flag.center()),
+                partner_reference_at(&ctx, &viewport, &connector, &partners, flag.center()),
                 None
             );
         }

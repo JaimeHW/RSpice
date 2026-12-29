@@ -16,6 +16,7 @@ use rspice_design::schematic::{
     probe::{PROBE_FLAG_STEM, PROBE_TAG_PAD, flag_tag_at, flag_text_size},
 };
 use rspice_design_model::Point;
+use std::collections::HashMap;
 
 /// A flag's tag stands this far clear of anything, in world units.
 const FLAG_CLEARANCE_WU: f32 = 2.0;
@@ -34,7 +35,8 @@ pub fn place_probe_flag(
     dot: Point,
     label_characters: usize,
 ) -> Point {
-    let obstacles = obstacles(view, symbols, &|probe| {
+    // A connector's page reference gives way to the flag, not the flag to it.
+    let obstacles = obstacles(view, symbols, &HashMap::new(), &|probe| {
         probe_flag_name(probe).chars().count()
     });
     flag_stem_among(&obstacles, dot, flag_text_size(label_characters))

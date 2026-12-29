@@ -4,14 +4,18 @@
 
 use super::Model;
 use crate::state::{DesignSheet, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetId};
+use crate::workbench::app_state::design_checks::model_design_view;
+use rspice_design::schematic::label_side::LabelGround;
 use rspice_design::schematic::off_sheet_references::{
-    OffSheetPartnerPlace, off_sheet_partner_places, off_sheet_partner_references,
+    OffSheetPartnerPlace, PartnerReference, off_sheet_partner_places, off_sheet_partner_references,
+    placed_partner_references,
 };
 use rspice_design::schematic::owned::SheetRoom;
 use rspice_design_model::design_management::{SheetTextVariables, drawing_sheet_page_label};
 use rspice_schematic_editor::view::drawing_sheet::{
     ActiveDrawingSheet, DrawingSheetGeometry, WorldRect, zone_on_format,
 };
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use std::collections::{BTreeMap, HashMap};
 
 impl Model {
@@ -135,7 +139,7 @@ impl Model {
         }
     }
 
-    /// What each off-sheet connector on the active sheet letters after its
+    /// What each off-sheet connector on the active sheet letters by its
     /// flag: the page and zone of every connector of the same name on another
     /// sheet, such as `p2 B3, p4 A1`, so a reader can find where the signal
     /// goes. A page whose format draws no zones gives its number alone. A
@@ -146,6 +150,26 @@ impl Model {
             off_sheet_partner_references(labels, catalog, sheet, zone_at)
         })
         .unwrap_or_default()
+    }
+
+    /// Where each connector of the active sheet letters its
+    /// [reference](Self::off_sheet_partner_references), clear of all the
+    /// sheet draws with `symbols`; absent for one with no room for it.
+    pub fn placed_partner_references(
+        &self,
+        symbols: &SchematicSymbolContext,
+    ) -> HashMap<u64, PartnerReference> {
+        let references = self.off_sheet_partner_references();
+        if references.is_empty() {
+            return HashMap::new();
+        }
+        let view = model_design_view(self);
+        let visible = view.visibility_test();
+        placed_partner_references(
+            LabelGround::of(view.document, &|id| !visible(id)),
+            references,
+            |part| symbols.resolved_symbol(part),
+        )
     }
 
     /// The places [`Self::off_sheet_partner_references`] letters for each

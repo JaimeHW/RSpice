@@ -36,7 +36,7 @@ pub use conflicts::{LayoutConflict, layout_conflicts};
 
 /// The air a name keeps before and after it from what is drawn on its line,
 /// while some side has it.
-const AIR_ACROSS: f32 = 2.0;
+pub(super) const AIR_ACROSS: f32 = 2.0;
 /// The air it keeps so from other lettering, less of which would run the two
 /// together as one word: a letter's width.
 const LETTER_AIR: f32 = NET_LABEL_GLYPH_WIDTH_WORLD;
@@ -408,6 +408,21 @@ where
             }
         }
         covered
+    }
+
+    /// Whether nothing the sheet draws reaches into `area`.
+    pub(super) fn is_free(&self, area: LayoutRect) -> bool {
+        self.near(area).into_iter().all(|index| {
+            let index = index as usize;
+            let Some(object) = self.objects.get(index) else {
+                let name = &self.names[index - self.objects.len()];
+                return !name.ink().any(|ink| ink.meets(area));
+            };
+            !ink::overlaps(object.reach, area)
+                || !(object.ink.get_or_init(|| self.ink_of(object.drawn)))
+                    .iter()
+                    .any(|ink| ink.meets(area))
+        })
     }
 
     /// Whether `label`'s name covers nothing on `side`. A letter's width to

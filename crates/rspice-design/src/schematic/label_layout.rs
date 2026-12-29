@@ -80,6 +80,9 @@ const SUPPLY_NAME_GAP_WORLD: f32 = 2.0;
 /// Air between the far end of a connector's flag and where its partners
 /// stand.
 const PARTNER_REFERENCE_GAP_WORLD: f32 = 4.0;
+/// Air between the side of a connector's flag and the line its partners stand
+/// on beside it.
+const PARTNER_REFERENCE_BESIDE_WORLD: f32 = 3.0;
 /// One em of a line box: Plex's ascent plus descent.
 pub const LINE_BOX_EM: f32 = 1.3;
 /// Plex's ascent, in em: a line's baseline sits this far below its top.
@@ -381,18 +384,36 @@ mod tests {
                     assert!(end > 0.0 && end < length, "{case}: the name is inside");
                 }
 
-                let partners = partner_reference_placement(&connector).expect("a reference");
-                assert_eq!(partners.upward, layout.upward, "{case}");
-                let reference = text_box(partners, "p2 B3", PARTNER_REFERENCE_WORLD);
+                let [behind, beside @ ..] = partner_reference_places(&connector);
+                let reference_at = |place| {
+                    let placed =
+                        partner_reference_placement(&connector, place).expect("a reference");
+                    assert_eq!(placed.upward, layout.upward, "{case}");
+                    text_box(placed, "p2 B3", PARTNER_REFERENCE_WORLD)
+                };
+                let reference = reference_at(behind);
                 for corner in [reference.min, reference.max] {
                     assert!(along(corner) > length, "{case}: past the far end");
                 }
                 assert!(across(reference.center()).abs() < 1e-3, "{case}");
+                // Beside the flag it stands over a level one and left of one
+                // that stands up, then under it and right of it.
+                let bounds = flag.bounds();
+                for (index, place) in beside.into_iter().enumerate() {
+                    let reference = reference_at(place);
+                    let clear = match (index < 3, layout.upward) {
+                        (true, false) => reference.max.y < bounds.min.y,
+                        (true, true) => reference.max.x < bounds.min.x,
+                        (false, false) => reference.min.y > bounds.max.y,
+                        (false, true) => reference.min.x > bounds.max.x,
+                    };
+                    assert!(clear, "{case}: {place:?} is beside the flag");
+                }
             }
         }
         let local = NetLabel::new(1, Point::new(100, 60), "BIAS");
         assert!(net_label_flag(&local).is_none());
-        assert!(partner_reference_placement(&local).is_none());
+        assert!(partner_reference_placement(&local, PartnerReferencePlace::Behind).is_none());
     }
 }
 
@@ -1140,25 +1161,101 @@ pub fn net_label_flag(label: &NetLabel) -> Option<LabelFlag> {
     })
 }
 
-/// Where a connector letters its partners' places, in world units: past the
-/// far end of its flag and on its line, at [`partner_reference_size`].
-/// `None` for any label that is no connector.
-pub fn partner_reference_placement(label: &NetLabel) -> Option<PlacedText> {
+/// Where by its flag a connector letters its partners' places. Beside the
+/// flag, the edge is the one of the text's own two ends that stands level
+/// with the flag's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PartnerReferencePlace {
+    /// Past the far end of the flag and on its line.
+    Behind,
+    /// Over a level flag, left of one that stands up.
+    Over(TextEdge),
+    /// Under a level flag, right of one that stands up.
+    Under(TextEdge),
+}
+
+/// The places a connector's reference is offered, the usual one first. Beside
+/// the flag it stands on the flag's middle, else level with its point, so a
+/// long one runs on past the far end, else level with that end.
+pub(super) fn partner_reference_places(label: &NetLabel) -> [PartnerReferencePlace; 7] {
+    use PartnerReferencePlace::{Behind, Over, Under};
+    let [point, far] = match label.side.along_wire() {
+        NetLabelSide::Left | NetLabelSide::Below => [TextEdge::End, TextEdge::Start],
+        _ => [TextEdge::Start, TextEdge::End],
+    };
+    [
+        Behind,
+        Over(TextEdge::Center),
+        Over(point),
+        Over(far),
+        Under(TextEdge::Center),
+        Under(point),
+        Under(far),
+    ]
+}
+
+/// Where a connector letters its partners' places, in world units, at
+/// [`partner_reference_size`] and read as its name is. `None` for any label
+/// that is no connector.
+pub fn partner_reference_placement(
+    label: &NetLabel,
+    place: PartnerReferencePlace,
+) -> Option<PlacedText> {
     label.kind.off_sheet_direction()?;
-    let end = net_label_flag(label)?.far_end;
-    let gap = PARTNER_REFERENCE_GAP_WORLD;
-    let (anchor, horizontal, upward) = match label.side.along_wire() {
-        NetLabelSide::Left => (LayoutPoint::new(end.x - gap, end.y), TextEdge::End, false),
-        NetLabelSide::Above => (LayoutPoint::new(end.x, end.y - gap), TextEdge::Start, true),
-        NetLabelSide::Below => (LayoutPoint::new(end.x, end.y + gap), TextEdge::End, true),
-        _ => (LayoutPoint::new(end.x + gap, end.y), TextEdge::Start, false),
+    let flag = net_label_flag(label)?;
+    let upward = label.side.is_up_or_down();
+    let (edge, vertical) = match place {
+        PartnerReferencePlace::Behind => {
+            let end = flag.far_end;
+            let gap = PARTNER_REFERENCE_GAP_WORLD;
+            let (anchor, horizontal) = match label.side.along_wire() {
+                NetLabelSide::Left => (LayoutPoint::new(end.x - gap, end.y), TextEdge::End),
+                NetLabelSide::Above => (LayoutPoint::new(end.x, end.y - gap), TextEdge::Start),
+                NetLabelSide::Below => (LayoutPoint::new(end.x, end.y + gap), TextEdge::End),
+                _ => (LayoutPoint::new(end.x + gap, end.y), TextEdge::Start),
+            };
+            return Some(PlacedText {
+                anchor,
+                horizontal,
+                vertical: TextEdge::Center,
+                upward,
+            });
+        }
+        PartnerReferencePlace::Over(edge) => (edge, TextEdge::End),
+        PartnerReferencePlace::Under(edge) => (edge, TextEdge::Start),
+    };
+    let LayoutRect { min, max } = flag.bounds();
+    let gap = PARTNER_REFERENCE_BESIDE_WORLD;
+    let across = |low: f32, high: f32| match vertical {
+        TextEdge::Start => high + gap,
+        _ => low - gap,
+    };
+    let along = |start: f32, end: f32| match edge {
+        TextEdge::Start => start,
+        TextEdge::Center => (start + end) * 0.5,
+        TextEdge::End => end,
     };
     Some(PlacedText {
-        anchor,
-        horizontal,
-        vertical: TextEdge::Center,
+        // Read upward, a run starts at the flag's foot.
+        anchor: if upward {
+            LayoutPoint::new(across(min.x, max.x), along(max.y, min.y))
+        } else {
+            LayoutPoint::new(along(min.x, max.x), across(min.y, max.y))
+        },
+        horizontal: edge,
+        vertical,
         upward,
     })
+}
+
+/// The box a connector's `reference` takes at `place`, in world units.
+pub fn partner_reference_box(
+    label: &NetLabel,
+    reference: &str,
+    place: PartnerReferencePlace,
+) -> Option<LayoutRect> {
+    let placed = partner_reference_placement(label, place)?;
+    Some(text_box(placed, reference, partner_reference_size(label)))
 }
 
 /// The type size of a connector's partners' places, in world units.

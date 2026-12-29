@@ -1,5 +1,5 @@
 //! Following an off-sheet connector to its partner on another sheet: a click
-//! on the reference the canvas letters after its flag, or on a page in the
+//! on the reference the canvas letters by its flag, or on a page in the
 //! inspector's Partners row, brings that partner forward, as a click on an
 //! intersheet reference does in KiCad.
 
@@ -9,6 +9,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::framework::requests::ShowOnSchematic;
 use rspice_design::schematic::selection::Selection;
 use rspice_schematic_editor::view::net_labels::{partner_reference_at, partner_reference_rect};
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use rspice_schematic_editor::view::viewport::Viewport;
 
 use super::parts::CanvasParts;
@@ -42,27 +43,21 @@ pub(crate) fn show_partner(
 pub(super) fn follow_partner_reference(
     ctx: &egui::Context,
     state: &mut CanvasParts<'_>,
+    symbols: &SchematicSymbolContext,
     viewport: &Viewport,
     pointer: egui::Pos2,
 ) -> bool {
-    let places = state.model.off_sheet_partner_places();
-    let target = state
-        .model
-        .schematic
-        .document()
-        .net_labels
-        .iter()
-        .find_map(|label| {
-            let places = places.get(&label.id)?;
-            let lettered = places
-                .iter()
-                .map(|place| place.reference())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let index = partner_reference_at(ctx, viewport, label, &lettered, pointer)?;
-            places.get(index).cloned()
-        });
-    let Some(place) = target else {
+    let references = super::scene::off_sheet_references(ctx, state.model, symbols);
+    let labels = &state.model.schematic.document().net_labels;
+    let clicked = labels.iter().find_map(|label| {
+        let reference = references.get(&label.id)?;
+        let index = partner_reference_at(ctx, viewport, label, reference, pointer)?;
+        Some((label.id, index))
+    });
+    let Some(place) = clicked.and_then(|(connector, index)| {
+        let places = state.model.off_sheet_partner_places();
+        places.get(&connector)?.get(index).cloned()
+    }) else {
         return false;
     };
     let navigation = state
@@ -72,22 +67,23 @@ pub(super) fn follow_partner_reference(
     true
 }
 
-/// Whether `pointer` rests on the reference lettered after an off-sheet
+/// Whether `pointer` rests on the reference lettered by an off-sheet
 /// connector's flag, where a click follows to the partner and the cursor is
 /// a hand, as over an intersheet reference in KiCad.
 pub(super) fn on_partner_reference(
     ctx: &egui::Context,
     model: &Model,
+    symbols: &SchematicSymbolContext,
     viewport: &Viewport,
     pointer: egui::Pos2,
 ) -> bool {
-    let references = super::scene::off_sheet_references(ctx, model);
+    let references = super::scene::off_sheet_references(ctx, model, symbols);
     if references.is_empty() {
         return false;
     }
     model.schematic.document().net_labels.iter().any(|label| {
-        references.get(&label.id).is_some_and(|lettered| {
-            partner_reference_rect(ctx, viewport, label, lettered)
+        references.get(&label.id).is_some_and(|reference| {
+            partner_reference_rect(ctx, viewport, label, reference)
                 .is_some_and(|rect| rect.contains(pointer))
         })
     })

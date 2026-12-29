@@ -1647,8 +1647,8 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
         DrawingSheetInheritance, DrawingSheetProjectSettings, SheetCatalog, SheetDefinition,
     };
 
-    // CLK leaves the first sheet and arrives twice on the second; DATA has
-    // no partner anywhere.
+    // CLK leaves the first sheet and arrives twice on the second, once with
+    // a wire drawn behind its flag; DATA has no partner anywhere.
     let connector = |id, (x, y), name: &str, direction| {
         NetLabel::off_sheet(id, SchematicPoint::new(x, y), name, direction)
     };
@@ -1659,6 +1659,11 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
             connector(3, (60, 80), "clk", CrossSheetPortDirection::Input),
             connector(4, (900, 600), "CLK", CrossSheetPortDirection::Input),
         ],
+        wires: vec![Wire::segment(
+            5,
+            SchematicPoint::new(960, 500),
+            SchematicPoint::new(960, 700),
+        )],
         ..SchematicDocument::default()
     });
     let definition = |name: &str| SheetDefinition {
@@ -1673,7 +1678,7 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
         .assign_objects(catalog.revision(), first, [1, 2])
         .unwrap();
     catalog
-        .assign_objects(catalog.revision(), second, [3, 4])
+        .assign_objects(catalog.revision(), second, [3, 4, 5])
         .unwrap();
     let project_default = SchematicSheetFormat::from_standard(
         DrawingSheetStandard::IsoA4,
@@ -1709,8 +1714,8 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
         super::title_lettering::title_block_scene(&source)
     };
     // Each reference stands past the far end of its connector's flag, on its
-    // line, in the dimmer value ink and smaller than the name.
-    let lettered = |scene: &HardcopyScene, id: u64| {
+    // line, or over the flag's middle, in the dimmer value ink.
+    let lettered = |scene: &HardcopyScene, id: u64, over: bool| {
         let label = schematic
             .document()
             .net_labels
@@ -1724,11 +1729,22 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
         let scene_y = |y: f32| {
             ((f64::from(y) - SCHEMATIC_SHEET_ORIGIN_Y_UNITS as f64) * UM as f64).round() as i64
         };
-        let (right, top, bottom) = (
+        let (left, right, top, bottom) = (
+            scene_x(flag.min.x),
             scene_x(flag.max.x),
             scene_y(flag.min.y),
             scene_y(flag.max.y),
         );
+        let stands = |x: i64, y: i64, anchor: TextAnchor| {
+            if over {
+                anchor == TextAnchor::Middle && (left..right).contains(&x) && y < top
+            } else {
+                anchor == TextAnchor::Start
+                    && x > right
+                    && x < right + 8 * UM
+                    && (top..=bottom).contains(&y)
+            }
+        };
         let found = scene
             .primitives()
             .iter()
@@ -1744,11 +1760,11 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
                     && *font == SceneFont::Monospace
                     // The value ink, which the canvas's dimmer derived text prints in.
                     && *color == SemanticColor::Exact(Rgb8::new(0x53, 0x59, 0x5D))
-                    && *anchor == TextAnchor::Start
-                    && (origin.x.micrometres() as i64) > right
-                    && (origin.x.micrometres() as i64)
-                        < right + 8 * UM
-                    && (top..=bottom).contains(&(origin.y.micrometres() as i64)) =>
+                    && stands(
+                        origin.x.micrometres() as i64,
+                        origin.y.micrometres() as i64,
+                        *anchor,
+                    ) =>
                 {
                     Some(text.clone())
                 }
@@ -1761,13 +1777,13 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
     let first_page = printed(first);
     let second_page = printed(second);
     assert_eq!(
-        lettered(&first_page, 1).as_deref(),
+        lettered(&first_page, 1, false).as_deref(),
         Some("p2 A2, p2 D6"),
         "the first page's CLK names both of its partners on page 2"
     );
-    assert_eq!(lettered(&first_page, 2), None, "DATA has no partner");
+    assert_eq!(lettered(&first_page, 2, false), None, "DATA has no partner");
     // ISO 5457's A4 fields are 50 mm, centred on the sheet's middle: both
     // partners stand 50 to 60 mm in from the left and 30 to 40 mm down.
-    assert_eq!(lettered(&second_page, 3).as_deref(), Some("p1 A2"));
-    assert_eq!(lettered(&second_page, 4).as_deref(), Some("p1 A2"));
+    assert_eq!(lettered(&second_page, 3, false).as_deref(), Some("p1 A2"));
+    assert_eq!(lettered(&second_page, 4, true).as_deref(), Some("p1 A2"));
 }

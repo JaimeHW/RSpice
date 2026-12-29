@@ -23,6 +23,7 @@ use rspice_design::schematic::{
     design_note::{DesignNote, DesignNoteRenderContext},
     documentation_shape::DocumentationShape,
     net_label::{Junction, NetLabel},
+    off_sheet_references::PartnerReference,
     wire::Wire,
 };
 use rspice_design::symbol::SymbolDocument;
@@ -155,10 +156,10 @@ pub struct SemanticSchematic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing_sheet_owner_logo: Option<DrawingSheetOwnerLogo>,
     /// Where each off-sheet connector's partners stand, such as `p2 B3`,
-    /// by the connector's id, frozen with the page, which letters it after
-    /// the connector's tab as the canvas does.
+    /// by the connector's id, and where by its flag the page letters it.
+    /// Settled on the whole sheet, as the canvas settles it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub off_sheet_references: BTreeMap<u64, String>,
+    pub off_sheet_references: BTreeMap<u64, PartnerReference>,
     /// Frozen authored snap-grid pitch in schematic world units. One world
     /// unit is exactly [`super::SCHEMATIC_UNIT_UM`] micrometres.
     #[serde(default = "default_schematic_grid_pitch_units")]

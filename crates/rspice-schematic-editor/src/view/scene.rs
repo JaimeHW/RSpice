@@ -30,6 +30,7 @@ use crate::{
 };
 use egui::{Painter, Rect, Stroke};
 use rspice_design::schematic::design_note::DesignNoteRenderContext;
+use rspice_design::schematic::off_sheet_references::PartnerReference;
 use rspice_design::schematic::probe::SchematicProbe;
 use rspice_design_model::Point;
 use rspice_design_model::design_management::SheetTextVariables;
@@ -97,8 +98,9 @@ pub struct SceneOverlays<'a> {
     /// placed, which are drawn in the warning colour until updated.
     pub stale_instances: &'a HashSet<u64>,
     /// Where each off-sheet connector's partners stand on the other sheets,
-    /// such as `p2 B3`, by connector; absent for one with no partner.
-    pub off_sheet_references: &'a HashMap<u64, String>,
+    /// such as `p2 B3`, and where by its flag that is lettered, by connector;
+    /// absent for one with no partner.
+    pub off_sheet_references: &'a HashMap<u64, PartnerReference>,
     /// What each part the run set sweeps letters in its value's place, such
     /// as `1k…10k (4)`, in the accent colour; absent for a part not swept.
     pub swept_values: &'a HashMap<u64, String>,
@@ -542,10 +544,7 @@ pub fn draw_content(
                 selected,
                 hovered: view.hover == Some(PointerTarget::NetLabel(label.id)),
                 preview: false,
-                partners: overlays
-                    .off_sheet_references
-                    .get(&label.id)
-                    .map(String::as_str),
+                partners: overlays.off_sheet_references.get(&label.id),
             },
             palette,
         );

@@ -486,11 +486,11 @@ impl<'a> SemanticSceneCompiler<'a> {
         for label in &schematic.net_labels {
             self.start(SheetObject::NetLabel(label.id));
             self.schematic_net_label(label)?;
-            // Where an off-sheet connector's partners stand, after its flag.
+            // Where an off-sheet connector's partners stand, by its flag.
             if let Some(text) = schematic
                 .off_sheet_references
                 .get(&label.id)
-                .and_then(|partners| crate::sources::partner_reference_text(label, partners))
+                .and_then(|reference| crate::sources::partner_reference_text(label, reference))
             {
                 self.schematic_text(&text)?;
             }

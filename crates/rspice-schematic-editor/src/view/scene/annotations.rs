@@ -24,6 +24,7 @@ use rspice_design::schematic::{
     drawing_metrics::{BUS_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, WIRE_WIDTH_WORLD},
     label_layout::{self, LayoutRect},
     net_label::NetLabel,
+    off_sheet_references::PartnerReference,
     probe::SchematicProbe,
     wire::Wire,
 };
@@ -1285,12 +1286,13 @@ fn tether(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) -> Opt
 }
 
 /// What a badge or a probe's flag must not cover on the active sheet, in
-/// world units: every net label, instance body, name and value, wire,
-/// junction dot, bus, note and probe flag the canvas draws there, a flag's
-/// tag lettering `flag_characters` of its probe.
+/// world units: every net label, connector's reference, instance body, name
+/// and value, wire, junction dot, bus, note and probe flag the canvas draws
+/// there, a flag's tag lettering `flag_characters` of its probe.
 pub(super) fn obstacles(
     view: &DesignView<'_>,
     symbols: &SchematicSymbolContext,
+    references: &HashMap<u64, PartnerReference>,
     flag_characters: &dyn Fn(&SchematicProbe) -> usize,
 ) -> Vec<Obstacle> {
     let document = view.document;
@@ -1313,6 +1315,13 @@ pub(super) fn obstacles(
             ObstacleShape::Box(world_rect(net_labels::world_bounds(label))),
             true,
         );
+        // No net's own: a connector's badge stands off its reference too.
+        if let Some(reference) = references.get(&label.id)
+            && let Some(area) =
+                label_layout::partner_reference_box(label, &reference.text, reference.place)
+        {
+            add(None, ObstacleShape::Box(layout_rect(area)), true);
+        }
     }
     for component in document
         .components
@@ -1591,6 +1600,8 @@ struct BadgePlacement<'a> {
     world_view: Rect,
     /// What each probe's flag says beside its name, which its tag holds.
     probe_status: &'a dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
+    /// What each off-sheet connector letters by its flag.
+    references: &'a HashMap<u64, PartnerReference>,
 }
 
 /// Where each badge lands, in world units: read from `layout` when it holds
@@ -1606,6 +1617,7 @@ fn place_badges(placement: &BadgePlacement<'_>, layout: Option<&BadgeLayoutMemo>
         zoom,
         world_view,
         probe_status,
+        references,
     } = *placement;
     // The badge of the annotation at `index` for `at`, all or a part of what
     // it annotates.
@@ -1631,7 +1643,7 @@ fn place_badges(placement: &BadgePlacement<'_>, layout: Option<&BadgeLayoutMemo>
             ))
         })
         .collect();
-    let obstacles = obstacles(drawing.view, drawing.symbols, &|probe| {
+    let obstacles = obstacles(drawing.view, drawing.symbols, references, &|probe| {
         flag_characters(probe, probe_status(probe))
     });
     let clearance = CLEARANCE_PT / zoom;
@@ -1871,6 +1883,7 @@ pub(super) fn draw_operating_point_annotations(
                 zoom,
                 world_view,
                 probe_status: overlays.probe_status,
+                references: overlays.off_sheet_references,
             },
             layout,
         )
@@ -2385,9 +2398,77 @@ mod tests {
                 zoom: 1.0,
                 world_view: VIEW,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
+                references: &HashMap::new(),
             },
             Some(memo),
         )
+    }
+
+    /// A connector's value stands off the page reference by its flag, which
+    /// has the place its value would take first.
+    #[test]
+    fn a_connectors_value_stands_off_its_page_reference() {
+        use rspice_design::schematic::label_layout::PartnerReferencePlace;
+        use rspice_design_model::design_management::CrossSheetPortDirection;
+        let connector = NetLabel::off_sheet(
+            2,
+            Point::new(200, 200),
+            "BIAS",
+            CrossSheetPortDirection::Output,
+        );
+        let reference = PartnerReference {
+            text: "p2 B3".to_owned(),
+            place: PartnerReferencePlace::Behind,
+        };
+        let lettered = layout_rect(
+            label_layout::partner_reference_box(&connector, &reference.text, reference.place)
+                .expect("a reference"),
+        );
+        let document = SchematicDocument {
+            wires: vec![Wire::segment(1, Point::new(100, 200), Point::new(200, 200))],
+            net_labels: vec![connector],
+            ..Default::default()
+        };
+        let view = DesignView {
+            document: &document,
+            canvas_cache: None,
+            sheet_catalog: None,
+            parameter_labels: Default::default(),
+        };
+        let symbols = SchematicSymbolContext::default();
+        let annotations = [OperatingPointCanvasAnnotation {
+            subject: BadgeSubject::Net {
+                anchor: Point::new(200, 200),
+                label: Some(2),
+                wires: vec![1],
+            },
+            class: 1,
+            key: "BIAS".to_owned(),
+            lines: vec!["1.25 V".to_owned()],
+            selected_current: false,
+        }];
+        let size = BadgeSize {
+            lettered: Vec2::new(45.0, 11.0),
+            named: Some(Vec2::new(75.0, 11.0)),
+        };
+        let stands = |references: &HashMap<u64, PartnerReference>| {
+            let placed = place_badges(
+                &BadgePlacement {
+                    drawing: &Drawing::new(&view, &symbols),
+                    annotations: &annotations,
+                    sizes: &[Some(size)],
+                    pointed: None,
+                    zoom: 1.0,
+                    world_view: VIEW,
+                    probe_status: &|_| ProbeVisualStatus::Materialized,
+                    references,
+                },
+                None,
+            );
+            placed.badges[0].rect
+        };
+        assert!(stands(&HashMap::new()).intersects(lettered));
+        assert!(!stands(&HashMap::from([(2, reference)])).intersects(lettered));
     }
 
     /// A net with no room for its value shows it while the pointer is on it,

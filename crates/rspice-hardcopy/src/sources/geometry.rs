@@ -222,7 +222,7 @@ pub fn schematic_bounds(
         if let Some(text) = schematic
             .off_sheet_references
             .get(&label.id)
-            .and_then(|partners| super::partner_reference_text(label, partners))
+            .and_then(|reference| super::partner_reference_text(label, reference))
         {
             bounds.include_layout_rect(text.bounds());
         }

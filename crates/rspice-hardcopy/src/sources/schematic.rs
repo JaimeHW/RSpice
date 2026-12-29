@@ -5,7 +5,10 @@ use rspice_design::resolved_symbol::{
     ResolvedCellSymbol, ResolvedSymbolIssueKind, ResolvedSymbolPin, ResolvedSymbolSource,
 };
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
-use rspice_design::schematic::off_sheet_references::off_sheet_partner_references;
+use rspice_design::schematic::label_side::LabelGround;
+use rspice_design::schematic::off_sheet_references::{
+    PartnerReference, off_sheet_partner_references, placed_partner_references,
+};
 use rspice_design::schematic::{component_type::ComponentType, owned::Schematic};
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_design_model::design_management::{
@@ -341,7 +344,7 @@ pub fn resolve_schematic_source(
     // of the format each of those sheets prints on.
     if let Some((catalog, sheet_id)) = governed_sheet {
         let mut formats: HashMap<SheetId, Option<SchematicSheetFormat>> = HashMap::new();
-        semantic.off_sheet_references = off_sheet_partner_references(
+        let references = off_sheet_partner_references(
             &source.schematic.document().net_labels,
             catalog,
             sheet_id,
@@ -364,9 +367,11 @@ pub fn resolve_schematic_source(
                     .as_ref()
                     .and_then(|format| zone_on_sheet(format, point))
             },
-        )
-        .into_iter()
-        .collect();
+        );
+        if !references.is_empty() {
+            semantic.off_sheet_references =
+                sheet_partner_references(&source, references, &object_is_in_scope);
+        }
     }
     let open_terminals = sheet_open_terminals(&source, &object_is_in_scope);
     for component in &source.schematic.document().components {
@@ -587,6 +592,32 @@ fn sheet_open_terminals(
         },
         |_| None,
     )
+}
+
+/// Where each connector of the printed sheet letters its reference: judged
+/// against all the sheet draws, with each part's symbol resolved as the
+/// canvas resolves it.
+fn sheet_partner_references(
+    source: &SchematicHardcopySource<'_>,
+    references: HashMap<u64, String>,
+    object_is_in_scope: &impl Fn(u64) -> bool,
+) -> BTreeMap<u64, PartnerReference> {
+    let document = source.schematic.document();
+    let symbols = (document.components.iter())
+        .filter(|part| object_is_in_scope(part.id))
+        .filter_map(|part| {
+            let resolver = source.symbol_resolver?;
+            let symbol = resolver.resolve_binding(part.library_cell.as_ref()?)?;
+            Some((part.id, symbol))
+        })
+        .collect::<HashMap<_, _>>();
+    placed_partner_references(
+        LabelGround::of(document, &|id| !object_is_in_scope(id)),
+        references,
+        |part| symbols.get(&part.id),
+    )
+    .into_iter()
+    .collect()
 }
 
 /// The zone `point`, in world units, stands in on a sheet printed on

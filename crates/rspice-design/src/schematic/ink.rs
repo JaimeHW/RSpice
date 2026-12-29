@@ -59,6 +59,14 @@ pub(super) const fn wider(area: LayoutRect, by: f32) -> LayoutRect {
     }
 }
 
+/// `area` with `by` more above and below it.
+pub(super) const fn taller(area: LayoutRect, by: f32) -> LayoutRect {
+    LayoutRect {
+        min: LayoutPoint::new(area.min.x, area.min.y - by),
+        max: LayoutPoint::new(area.max.x, area.max.y + by),
+    }
+}
+
 /// What a body draws, for a text to keep off: a box it fills, the box of
 /// what it letters, or a stroke from end to end.
 #[derive(Debug, Clone, Copy)]

@@ -1,14 +1,29 @@
 //! Where an off-sheet connector's partners stand: the page and zone of every
 //! connector of the same name on another sheet of the drawing, which the
-//! canvas and the printed page both letter after the connector's flag, as
+//! canvas and the printed page both letter by the connector's flag, as
 //! KiCad letters intersheet references beside a global label.
+//!
+//! The reference stands behind the flag, on its line. Where something is
+//! drawn there it takes the first free place beside the flag instead
+//! ([`placed_partner_references`]), and where none is free it is left out:
+//! it never lies on a wire, a part, a name or another connector.
 
 use std::collections::{BTreeMap, HashMap};
 
 use rspice_design_model::Point;
 use rspice_design_model::design_management::{SheetCatalog, SheetId};
 
-use super::net_label::NetLabel;
+use super::{
+    component::Component,
+    ink,
+    label_layout::{
+        LayoutRect, PartnerReferencePlace, partner_reference_box, partner_reference_places,
+    },
+    label_room::{AIR_ACROSS, SheetInk},
+    label_side::LabelGround,
+    net_label::NetLabel,
+};
+use crate::resolved_symbol::ResolvedCellSymbol;
 
 /// One place an off-sheet connector's partners stand: a page of the drawing,
 /// the zone there, and the first partner standing in it, which is where a
@@ -35,7 +50,73 @@ impl OffSheetPartnerPlace {
     }
 }
 
-/// What each off-sheet connector on `sheet` letters after its flag: the page
+/// What one off-sheet connector letters by its flag, and where.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartnerReference {
+    /// Where its partners stand, such as `p2 B3, p4 A1`.
+    pub text: String,
+    pub place: PartnerReferencePlace,
+}
+
+/// Where each connector of the sheet `ground` draws letters its reference,
+/// `references` by connector: behind its flag while nothing is drawn there,
+/// else at the first free place beside it. A connector with no free place
+/// letters none.
+///
+/// Every connector whose usual place is free has it before any other takes
+/// one beside its flag, so a reference that gives way takes nobody's place.
+/// `symbol` gives the authored symbol a library cell instance is drawn with.
+pub fn placed_partner_references<'s>(
+    ground: LabelGround<'_>,
+    mut references: HashMap<u64, String>,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> HashMap<u64, PartnerReference> {
+    let mut waiting = (ground.labels())
+        .filter_map(|label| Some((label, references.remove(&label.id)?)))
+        .collect::<Vec<_>>();
+    let area_at = |label: &NetLabel, text: &str, place| {
+        let area = partner_reference_box(label, text, place)?;
+        Some(if label.side.is_up_or_down() {
+            ink::taller(area, AIR_ACROSS)
+        } else {
+            ink::wider(area, AIR_ACROSS)
+        })
+    };
+    let reach = (waiting.iter())
+        .flat_map(|(label, text)| {
+            let places = partner_reference_places(label).into_iter();
+            places.filter_map(|place| area_at(label, text, place))
+        })
+        .reduce(ink::joined);
+    let Some(reach) = reach else {
+        return HashMap::new();
+    };
+    let sheet = SheetInk::of(ground, symbol, reach);
+    let mut taken: Vec<LayoutRect> = Vec::new();
+    let mut placed = HashMap::new();
+    for usual in [true, false] {
+        waiting.retain_mut(|(label, text)| {
+            let free = partner_reference_places(label)
+                .into_iter()
+                .filter(|place| (*place == PartnerReferencePlace::Behind) == usual)
+                .filter_map(|place| Some((place, area_at(label, text, place)?)))
+                .find(|(_, area)| {
+                    sheet.is_free(*area) && !taken.iter().any(|it| ink::overlaps(*it, *area))
+                });
+            let Some((place, area)) = free else {
+                return true;
+            };
+            taken.push(area);
+            let text = std::mem::take(text);
+            placed.insert(label.id, PartnerReference { text, place });
+            false
+        });
+    }
+    placed
+}
+
+/// What each off-sheet connector on `sheet` letters by its flag: the page
 /// and zone of every connector of the same name on another sheet, such as
 /// `p2 B3, p4 A1`, so a reader can find where the signal goes.
 ///
@@ -123,4 +204,113 @@ pub fn off_sheet_partner_places(
         }
     }
     places
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::{
+        document::SchematicDocument, label_layout::TextEdge, net_label::NetLabelSide, wire::Wire,
+    };
+    use PartnerReferencePlace::{Behind, Over, Under};
+    use rspice_design_model::design_management::CrossSheetPortDirection;
+
+    fn connector(id: u64, (x, y): (i32, i32), side: NetLabelSide) -> NetLabel {
+        let direction = CrossSheetPortDirection::InOut;
+        NetLabel {
+            side,
+            ..NetLabel::off_sheet(id, Point::new(x, y), "mid", direction)
+        }
+    }
+
+    /// Where each of `labels` letters `p2 B4` with `wires` drawn as well, less
+    /// the objects from 100 on, which stand on another sheet.
+    fn places(
+        labels: &[NetLabel],
+        wires: &[((i32, i32), (i32, i32))],
+        first_wire: u64,
+    ) -> Vec<Option<PartnerReferencePlace>> {
+        let point = |(x, y): (i32, i32)| Point::new(x, y);
+        let document = SchematicDocument {
+            net_labels: labels.to_vec(),
+            wires: (first_wire..)
+                .zip(wires)
+                .map(|(id, (from, to))| Wire::segment(id, point(*from), point(*to)))
+                .collect(),
+            ..Default::default()
+        };
+        let references = (labels.iter())
+            .map(|label| (label.id, "p2 B4".to_owned()))
+            .collect();
+        let placed = placed_partner_references(
+            LabelGround::of(&document, &|id| id >= 100),
+            references,
+            |_| None,
+        );
+        (labels.iter())
+            .map(|label| Some(placed.get(&label.id)?.place))
+            .collect()
+    }
+
+    /// A page reference stands behind its connector's flag until something is
+    /// drawn there, then over a level flag or left of one that stands up,
+    /// then under it or right of it, and nowhere where all three are taken.
+    #[test]
+    fn a_reference_takes_the_first_free_place_by_its_flag() {
+        let centre = TextEdge::Center;
+        let level = [connector(1, (0, 0), NetLabelSide::Right)];
+        let (behind, over, under) = (
+            ((60, -100), (60, 100)),
+            ((-50, -20), (150, -20)),
+            ((-50, 20), (150, 20)),
+        );
+        assert_eq!(places(&level, &[], 10), [Some(Behind)]);
+        assert_eq!(places(&level, &[behind], 10), [Some(Over(centre))]);
+        assert_eq!(places(&level, &[behind, over], 10), [Some(Under(centre))]);
+        assert_eq!(places(&level, &[behind, over, under], 10), [None]);
+        // What another sheet draws there is not in the way.
+        assert_eq!(places(&level, &[behind, over], 100), [Some(Behind)]);
+
+        let upright = [connector(1, (0, 0), NetLabelSide::Above)];
+        let turned = |((ax, ay), (bx, by)): ((i32, i32), (i32, i32))| ((ay, -ax), (by, -bx));
+        let (behind, left, right) = (turned(behind), turned(over), turned(under));
+        assert_eq!(places(&upright, &[behind], 10), [Some(Over(centre))]);
+        assert_eq!(places(&upright, &[behind, left], 10), [Some(Under(centre))]);
+        assert_eq!(places(&upright, &[behind, left, right], 10), [None]);
+    }
+
+    /// Beside its flag a reference that has no room on the flag's middle
+    /// stands level with one of the flag's ends.
+    #[test]
+    fn a_reference_moves_along_its_flag_to_a_free_place() {
+        let level = [connector(1, (0, 0), NetLabelSide::Right)];
+        let behind = ((60, -100), (60, 100));
+        let across_the_point = ((5, -100), (5, -8));
+        assert_eq!(
+            places(&level, &[behind, across_the_point], 10),
+            [Some(Over(TextEdge::End))]
+        );
+    }
+
+    /// Of two connectors that share the room behind them the first keeps it,
+    /// and one that stands in the other's room keeps its own.
+    #[test]
+    fn a_reference_gives_way_to_another_connector_and_its_reference() {
+        let facing = [
+            connector(1, (0, 0), NetLabelSide::Right),
+            connector(2, (120, 0), NetLabelSide::Left),
+        ];
+        assert_eq!(
+            places(&facing, &[], 10),
+            [Some(Behind), Some(Over(TextEdge::Center))]
+        );
+        let across = [
+            connector(1, (0, 0), NetLabelSide::Right),
+            connector(2, (70, 0), NetLabelSide::Above),
+        ];
+        assert_eq!(
+            places(&across, &[((70, 0), (180, 0))], 10),
+            [Some(Over(TextEdge::Center)), Some(Behind)]
+        );
+    }
 }

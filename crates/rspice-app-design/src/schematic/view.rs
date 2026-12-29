@@ -268,6 +268,7 @@ fn set_canvas_cursor(
     response: &egui::Response,
     state: &CanvasFacts<'_>,
     viewport: &viewport::Viewport,
+    symbols: &SchematicSymbolContext,
     shelf_drop: Option<bool>,
 ) {
     if !(response.hovered() || response.dragged() || shelf_drop.is_some()) {
@@ -296,7 +297,13 @@ fn set_canvas_cursor(
         on_partner_reference: !any_down
             && editor.tool == rspice_schematic_editor::session::tool::Tool::Select
             && response.hover_pos().is_some_and(|pointer| {
-                off_sheet_follow::on_partner_reference(ui.ctx(), state.model, viewport, pointer)
+                off_sheet_follow::on_partner_reference(
+                    ui.ctx(),
+                    state.model,
+                    symbols,
+                    viewport,
+                    pointer,
+                )
             }),
         tool: editor.tool,
     };
@@ -625,7 +632,14 @@ pub fn render_schematic_view(
         &symbol_context,
     );
     handle_keyboard_object_navigation(&response, &mut canvas.parts(), &symbol_context);
-    set_canvas_cursor(ui, &response, &canvas.facts(), &viewport, shelf_drop);
+    set_canvas_cursor(
+        ui,
+        &response,
+        &canvas.facts(),
+        &viewport,
+        &symbol_context,
+        shelf_drop,
+    );
     let crosshair = full_crosshair_at(ui, &response, &canvas.facts(), &viewport);
     refresh_symbol_context_after_interactions(canvas.model, &mut symbol_context);
 

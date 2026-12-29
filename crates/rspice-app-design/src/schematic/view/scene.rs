@@ -17,6 +17,7 @@ use crate::state::{
 use crate::workbench::app_state::Model;
 use egui::{Painter, Rect};
 use rspice_design::connectivity::{open_terminals, summary::projection_nets};
+use rspice_design::schematic::off_sheet_references::PartnerReference;
 use rspice_schematic_editor::view::{
     cross_probe::wrapped_signal_name,
     pointer_target::{self, PointerTarget},
@@ -243,7 +244,7 @@ pub(super) fn draw_scene(
             probe_trace: &probe_trace,
             open_pins: &open_pins(painter.ctx(), state, symbol_context),
             stale_instances: &stale_instances(painter.ctx(), state),
-            off_sheet_references: &off_sheet_references(painter.ctx(), state.model),
+            off_sheet_references: &off_sheet_references(painter.ctx(), state.model, symbol_context),
             swept_values: &super::part_sweep::swept_texts(state.model),
             drives: &follower_drives(state.model),
         },
@@ -646,19 +647,25 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
 /// A version-keyed cache of our own would be wrong as well as redundant: net
 /// identity moves with instance values and port parameters, which deliberately
 /// do not advance the schematic topology version.
-pub(super) type OffSheetReferences = std::sync::Arc<HashMap<u64, String>>;
+pub(super) type OffSheetReferences = std::sync::Arc<HashMap<u64, PartnerReference>>;
 
 /// What [`off_sheet_references`] are kept against.
-type OffSheetKey = (u64, String, Option<crate::state::SheetId>, u64);
+type OffSheetKey = (u64, String, Option<crate::state::SheetId>, u64, u64);
 
-/// [`Model::off_sheet_partner_references`], kept while the design
-/// management, the sheet in view and the drawing stand still.
-pub(super) fn off_sheet_references(ctx: &egui::Context, model: &Model) -> OffSheetReferences {
+/// [`Model::placed_partner_references`], kept while the design management,
+/// the sheet in view, the drawing and the symbols its parts are drawn with
+/// stand still.
+pub(super) fn off_sheet_references(
+    ctx: &egui::Context,
+    model: &Model,
+    symbols: &SchematicSymbolContext,
+) -> OffSheetReferences {
     let key: OffSheetKey = (
         model.workspace.content.design_management.revision(),
         model.workspace.content.active_schematic_reference().key(),
         model.active_sheet_id(),
         model.schematic.content_version(),
+        symbols.revision(),
     );
     let id = egui::Id::new("rspice.schematic.off_sheet_references");
     if let Some((cached, references)) =
@@ -667,7 +674,7 @@ pub(super) fn off_sheet_references(ctx: &egui::Context, model: &Model) -> OffShe
     {
         return references;
     }
-    let references = OffSheetReferences::new(model.off_sheet_partner_references());
+    let references = OffSheetReferences::new(model.placed_partner_references(symbols));
     ctx.data_mut(|data| data.insert_temp(id, (key, OffSheetReferences::clone(&references))));
     references
 }

@@ -13,6 +13,7 @@ use rspice_design::schematic::{
     component_type::ComponentType,
     label_layout::{self, LayoutPoint, LayoutRect, PlacedText, TextEdge, ValueClass},
     net_label::NetLabel,
+    off_sheet_references::PartnerReference,
     value_label::{cell_instance_value, component_value_label, value_pieces},
     wire::WireBridge,
 };
@@ -224,14 +225,17 @@ pub fn net_label_text(label: &NetLabel) -> SchematicText {
     }
 }
 
-/// Where an off-sheet connector's partners stand, `partners` such as
-/// `p2 B3`, lettered as the canvas letters it: past the far end of its flag
-/// and on its line. `None` for a label that is no connector.
-pub fn partner_reference_text(label: &NetLabel, partners: &str) -> Option<SchematicText> {
+/// Where an off-sheet connector's partners stand, such as `p2 B3`, lettered
+/// by its flag as the canvas letters it. `None` for a label that is no
+/// connector.
+pub fn partner_reference_text(
+    label: &NetLabel,
+    reference: &PartnerReference,
+) -> Option<SchematicText> {
     Some(SchematicText {
         class: SchematicTextClass::PartnerReference,
-        placed: label_layout::partner_reference_placement(label)?,
-        text: partners.to_owned(),
+        placed: label_layout::partner_reference_placement(label, reference.place)?,
+        text: reference.text.clone(),
         size_percent: (label_layout::partner_reference_size(label)
             / label_layout::PARTNER_REFERENCE_WORLD
             * 100.0)
