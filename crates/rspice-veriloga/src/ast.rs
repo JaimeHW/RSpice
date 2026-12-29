@@ -307,6 +307,9 @@ pub(crate) struct SvTypes {
     /// Built-in nets declared with a named data type, before specialization.
     pub explicit_net_types: Vec<(SmolStr, Span)>,
     pub objects: std::collections::BTreeMap<SmolStr, SmolStr>,
+    /// Only unpacked arrays of enum values. A bit of a packed enum no
+    /// longer has enum type, whereas a whole memory element does.
+    pub enum_ranks: std::collections::BTreeMap<SmolStr, usize>,
 }
 
 /// A type named in a declaration, directly or through a package.

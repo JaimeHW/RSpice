@@ -497,6 +497,13 @@ fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
         ("initial a=a.prev(1,2);", "at most one argument"),
         ("initial a.next=B;", "not assignable"),
         ("initial $display(a[0].num());", "individual enum value"),
+        ("e mem[2]; initial mem[1]=1;", "assignment to enum"),
+        (
+            "typedef e entries[2]; entries mem; initial mem[1]<=0;",
+            "assignment to enum",
+        ),
+        ("e mem[2][2]; initial mem[1][0]=0;", "assignment to enum"),
+        ("e mem[2]; initial a=mem[1][0];", "assignment to enum"),
         (
             "e mem[2][2]; initial $display(mem[0].prev());",
             "individual enum value",
@@ -522,6 +529,9 @@ fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
         "initial a<=b;",
         "initial a=b.first();",
         "initial a=b.next();",
+        "f mem[2]; initial a=mem[0];",
+        "e mem[2]; initial mem[1]=b;",
+        "e mem[2][2]; initial mem[1][0]<=b.prev();",
         "e x=b.last();",
         "assign a=b;",
         "initial a=1?A:C;",

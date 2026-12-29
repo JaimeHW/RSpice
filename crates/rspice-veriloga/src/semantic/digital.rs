@@ -3395,7 +3395,7 @@ impl SemanticAnalyzer {
 
     fn check_enum_assignment(&mut self, target: &DigitalLValue, value: &Expression) {
         if let Some(types) = self.sv_types.as_deref()
-            && let DigitalLValue::Identifier { name, .. } = target
+            && let Some(name) = types.enum_target(target)
             && !types.can_assign(name, value, |id| {
                 self.digital_scopes
                     .iter()

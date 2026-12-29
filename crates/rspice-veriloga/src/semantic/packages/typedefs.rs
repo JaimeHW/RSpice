@@ -324,6 +324,11 @@ impl<'u> ModuleScope<'_, 'u> {
                 types.explicit_net_types.push((name.clone(), target.span));
             }
             for item in &net.items {
+                let data = &types.aliases[&name];
+                let rank = item.dimensions.len() + data.unpacked.len();
+                if rank != 0 && data.enumeration.is_some() {
+                    types.enum_ranks.insert(item.name.clone(), rank);
+                }
                 types.objects.insert(item.name.clone(), name.clone());
             }
         }
@@ -482,9 +487,10 @@ impl SvPackedType {
         mut axes: Vec<ArrayDimension>,
     ) -> Result<(), SemanticError> {
         if let Some(first) = axes.first() {
-            if self.record.is_some() || self.aggregate.is_some() || self.enumeration.is_some() {
+            if self.record.is_some() || self.aggregate.is_some() {
                 return Err(error(
-                    "an unpacked array typedef requires an integral vector or atom element".into(),
+                    "an unpacked array typedef requires an integral vector, atom or enum element"
+                        .into(),
                     first.span,
                 ));
             }
@@ -510,6 +516,22 @@ impl SvTypes {
         Some(ty.enumeration.as_ref()?.span)
     }
 
+    fn enum_element(&self, select: &ArraySelectExpr) -> bool {
+        matches!(select.select, PackedSelect::Bit(_))
+            && self.enum_ranks.get(&select.name) == Some(&(select.additional_indices.len() + 2))
+    }
+
+    pub(crate) fn enum_target<'a>(&self, target: &'a DigitalLValue) -> Option<&'a SmolStr> {
+        match target {
+            DigitalLValue::Identifier { name, .. } => Some(name),
+            DigitalLValue::BitSelect { name, .. } if self.enum_ranks.get(name) == Some(&1) => {
+                Some(name)
+            }
+            DigitalLValue::ArraySelect(s) if self.enum_element(s) => Some(&s.name),
+            _ => None,
+        }
+    }
+
     pub(crate) fn can_assign(
         &self,
         name: &SmolStr,
@@ -530,6 +552,18 @@ impl SvTypes {
                     .get(&id.name)
                     .copied()
                     .or_else(|| self.object_enum(&id.name)),
+                Expression::ArrayAccess(a)
+                    if !shadowed(&a.array)
+                        && a.packed.is_none()
+                        && self.enum_ranks.get(&a.array) == Some(&1) =>
+                {
+                    self.object_enum(&a.array)
+                }
+                Expression::Digital(DigitalExpr::ArraySelect(s))
+                    if !shadowed(&s.name) && self.enum_element(s) =>
+                {
+                    self.object_enum(&s.name)
+                }
                 Expression::Digital(DigitalExpr::IntegralCast(cast)) => cast
                     .type_name(Some(self))
                     .and_then(|id| self.aliases[&id.name].enumeration.as_ref().map(|e| e.span)),
