@@ -198,6 +198,19 @@ pub(super) fn source_signatures<'a>(
 ) -> RoutineTable {
     let mut table = RoutineTable::new();
     for routine in routines {
+        let Some(_active) = constants
+            .preparing
+            .enter(&routine.name, constant_functions::Requirement::Signature)
+        else {
+            diagnostics.push(DigitalLoweringDiagnostic::refusal(
+                format!(
+                    "circular dependency in the declaration of function `{}`",
+                    routine.name
+                ),
+                routine.span.into(),
+            ));
+            continue;
+        };
         let mut params = Vec::with_capacity(routine.arguments.len());
         let mut formals = Vec::new();
         let keep_types = routine.language == SourceLanguage::SystemVerilog

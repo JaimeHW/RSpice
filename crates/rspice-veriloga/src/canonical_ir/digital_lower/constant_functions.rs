@@ -30,11 +30,49 @@ pub(super) enum Requirement {
     Body,
 }
 
+/// A bound can recursively require another function's type or body. Only
+/// active elaboration stages participate in cycles. Calling a recursive
+/// function at run time, or querying its result from its body, remains legal.
+#[derive(Clone, Default)]
+pub(super) struct Preparing(std::cell::RefCell<Vec<(SmolStr, Requirement)>>);
+
+pub(super) struct Active<'a> {
+    stack: &'a Preparing,
+}
+
+impl Preparing {
+    pub(super) fn enter(&self, name: &SmolStr, need: Requirement) -> Option<Active<'_>> {
+        let mut active = self.0.borrow_mut();
+        if active
+            .iter()
+            .any(|(item, stage)| item == name && *stage == need)
+        {
+            return None;
+        }
+        active.push((name.clone(), need));
+        Some(Active { stack: self })
+    }
+}
+
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.stack.0.borrow_mut().pop();
+    }
+}
+
 /// Preserve declaration order. A call may first be seen under a query and
 /// later as an executable expression, including through another function.
 pub(super) fn reachable<'f>(
     functions: &'f [SourceRoutine],
     roots: &[&Expression],
+) -> Vec<(&'f SourceRoutine, Requirement)> {
+    walk(functions, roots, true)
+}
+
+fn walk<'f>(
+    functions: &'f [SourceRoutine],
+    roots: &[&Expression],
+    include_bounds: bool,
 ) -> Vec<(&'f SourceRoutine, Requirement)> {
     if functions.is_empty() {
         return Vec::new();
@@ -49,7 +87,11 @@ pub(super) fn reachable<'f>(
             continue;
         }
         let mut expressions = Vec::new();
-        routine_expressions(&functions[index], need, &mut expressions);
+        if include_bounds {
+            routine_expressions(&functions[index], need, &mut expressions);
+        } else if need == Requirement::Body {
+            body_expressions(&functions[index], &mut expressions);
+        }
         for expression in expressions {
             mark_calls(functions, expression, &mut reached, &mut pending);
         }
@@ -177,9 +219,13 @@ pub(super) fn routine_expressions<'a>(
         out.extend([&range.msb, &range.lsb]);
     }
     if need == Requirement::Body {
-        variable_expressions(&routine.variables, &routine.digital_variables, out);
-        statement_expressions(&routine.body, out);
+        body_expressions(routine, out);
     }
+}
+
+fn body_expressions<'a>(routine: &'a SourceRoutine, out: &mut Vec<&'a Expression>) {
+    variable_expressions(&routine.variables, &routine.digital_variables, out);
+    statement_expressions(&routine.body, out);
 }
 
 fn variable_expressions<'a>(
@@ -296,7 +342,10 @@ pub(super) fn lower(
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<ConstantRoutines, Vec<DigitalLoweringDiagnostic>> {
-    let reached = reachable(&constants.functions, roots);
+    // Include declaration bounds during dependency discovery only. Building
+    // each signature already resolves its bounds in their own scope. Also
+    // lowering their transitive callees here doubles work at every level.
+    let reached = walk(&constants.functions, roots, false);
     if reached.is_empty() {
         return Ok(ConstantRoutines::default());
     }
@@ -362,6 +411,13 @@ pub(super) fn lower(
     let mut routines = Vec::with_capacity(analyzed.len());
     let mut generated = Vec::new();
     for routine in &analyzed {
+        let name = &routine.routine.name;
+        let Some(_active) = constants.preparing.enter(name, Requirement::Body) else {
+            return Err(vec![DigitalLoweringDiagnostic::refusal(
+                format!("circular dependency while preparing constant function `{name}`"),
+                routine.routine.span.into(),
+            )]);
+        };
         if routine.routine.generated_path.is_some() {
             generated.resize(routines.len() + 1, false);
             generated[routines.len()] = true;

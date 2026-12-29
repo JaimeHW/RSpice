@@ -217,6 +217,37 @@ fn named_cast_queries_keep_all_target_axes() {
 }
 
 #[test]
+fn circular_function_bounds_fail_without_reentering_elaboration() {
+    for bounds in [
+        "function logic [$bits(f()):0] f(); return 0; endfunction",
+        "function logic [$size(g()):0] f();return 0;endfunction function logic [$bits(f()):0] g();return 0;endfunction",
+        "function logic [g():0] f();return 0;endfunction function int g();return $bits(f());endfunction",
+        "function int f(); logic [f():0] v; return 1;endfunction",
+    ] {
+        let source = format!("module m; {bounds} int result; initial result=f(); endmodule");
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("cycle.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{bounds}");
+    }
+}
+
+#[test]
+fn independent_function_bounds_and_recursive_calls_are_legal() {
+    let source = r#"module m;
+        function automatic logic [4:0] g(); return 0; endfunction
+        function automatic logic [$bits(g()):0] f(input int n);
+            if(n) return f(n-1);
+            return $bits(f(0));
+        endfunction
+        localparam int N=f(3);
+        logic [7:0] result;
+        initial result=N;
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["00000110"]);
+}
+
+#[test]
 fn constant_queries_need_function_types_without_executing_bodies() {
     let source = r#"module m;
         logic pin=0;

@@ -11,6 +11,7 @@ use std::collections::HashSet;
 /// source expressions and never depend on the executable value representation.
 #[derive(Clone, Default)]
 pub(super) struct ResolvedConstants {
+    pub(super) preparing: constant_functions::Preparing,
     pub static_words: HashSet<SmolStr>,
     pub layouts: HashMap<SmolStr, bits::Layout>,
     pub bits: HashMap<SmolStr, (FourStateValue, bool)>,
@@ -512,6 +513,7 @@ fn definitions(source: &DigitalConstants) -> HashMap<&str, &ParameterDecl> {
 
 fn seeded(source: &DigitalConstants) -> ResolvedConstants {
     ResolvedConstants {
+        preparing: Default::default(),
         static_words: HashSet::new(),
         layouts: HashMap::new(),
         bits: HashMap::new(),
