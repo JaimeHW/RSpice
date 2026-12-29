@@ -136,16 +136,8 @@ pub fn show(
         .layout_no_wrap(EXPRESSION_LABEL.to_owned(), label_font.clone(), c.text_dim)
         .size()
         .x;
-    let button_width = ui
-        .painter()
-        .layout_no_wrap(
-            "Add".to_owned(),
-            theme::sans(tokens::FS_0, FontWeight::Regular),
-            c.text,
-        )
-        .size()
-        .x
-        + 20.0;
+    let add = rspice_ui_kit::widgets::Button::new("Add");
+    let button_width = add.measured_width(ui).ceil();
     // The unit field sits before the commit action and is laid out with it.
     let add_width = button_width + EXPR_EDITOR_GAP + EXPR_EDITOR_UNIT_WIDTH;
     let error_width = editor.error.as_ref().map(|error| {
@@ -287,10 +279,7 @@ pub fn show(
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
             |ui| {
                 ui.set_clip_rect(add_rect);
-                rspice_ui_kit::widgets::Button::new("Add")
-                    .min_width(add_rect.width())
-                    .max_width(add_rect.width())
-                    .show(ui)
+                add.width(add_rect.width()).show(ui)
             },
         )
         .inner
