@@ -311,7 +311,10 @@ impl VoltageSources {
                     }
                 } else if *pulse_count > 0.0 {
                     SteadyDrive::Settles {
-                        at: Self::pulse_train_end(delay, period, *pulse_count, *timing_rule),
+                        at: Self::pulse_last_change(
+                            [delay, rise, fall, width, period],
+                            Self::pulse_train_end(delay, period, *pulse_count, *timing_rule),
+                        ),
                     }
                 } else {
                     SteadyDrive::periodic([period], delay)
@@ -600,6 +603,31 @@ impl VoltageSources {
                 at: active_from(last_change),
             },
         }
+    }
+
+    // A bounded train may finish in the low hold after its last fall.
+    // Keep a conservative cutoff for truncated cycles or collapsed clocks.
+    fn pulse_last_change(timing: [Value; 5], cutoff: Value) -> Value {
+        let [delay, rise, fall, width, period] = timing;
+        let span = rise + width + fall;
+        if cutoff < 0.0 || span >= period || width < 0.0 || fall <= 0.0 || cutoff + rise <= cutoff {
+            return cutoff;
+        }
+        let origin = Self::first_pulse_event_cycle(delay, period, span);
+        let Some(mut last) =
+            Self::pulse_cycle_on_side(origin, period, cutoff, SourceTimeSide::LeftLimit)
+        else {
+            return cutoff;
+        };
+        if last < origin && origin > 0.0 && delay < 0.0 {
+            // Subtracting the period back from a rounded first reset
+            // can erase a small advance that put the final fall before zero.
+            last = -((-delay) % period);
+        }
+        if last < delay {
+            return cutoff;
+        }
+        cutoff.min(Self::pulse_event_clocks(last, rise, fall, width)[3])
     }
 
     /// Only a completed, finite burst can be dropped from the PSS clocks.
@@ -1783,6 +1811,12 @@ mod tests {
     fn finished_bursts_drop_their_pss_clocks_only_after_the_final_change() {
         for (profile, card, quiet) in [
             ("rspice", "PULSE(0 1 -3u .1u .1u .5u 1u 1)", true),
+            // The cutoff follows t=0 but its final low hold already began.
+            ("rspice", "PULSE(0 1 -.75 .125 .125 .25 1 1)", true),
+            ("qspice", "PULSE(0 1 -1.75 .125 .125 .25 1 2)", true),
+            ("rspice", "PULSE(0 1 -1.015625 .25 .25 .5 1e15 1)", true),
+            ("rspice", "PULSE(0 1 -.75 .125 .125 .25 1 1.125)", false),
+            ("rspice", "PULSE(0 1 -.5 .125 .125 .25 1 1)", false),
             ("rspice", "PULSE(0 1 -.3u .1u .1u .5u 1u 1)", false),
             ("rspice", "PULSE(0 1 -.5 .1 .1 .5 1 .5)", false),
             ("ltspice", "PULSE(0 1 -3u .1u .1u .5u 1u 1)", false),
