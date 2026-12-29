@@ -1252,7 +1252,26 @@ mod tests {
         assert!(
             validate_property_expression(phase, &PropertyValue::expression("400 deg")).is_err()
         );
-        assert!(validate_property_expression(phase, &PropertyValue::expression("90 deg")).is_ok());
+        // The form reads a typed unit before the draft validates the
+        // stored card word. An extra token in a stored value is invalid.
+        let typed = |text| {
+            rspice_design::properties::value::read_number_source(
+                phase,
+                text,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        assert!(typed("400 deg").is_err());
+        assert!(typed("90 V").is_err());
+        let source = typed("90 deg").expect("valid phase in the stated unit");
+        let word = rspice_design::properties::value::stored_number_text(phase, "90 deg", &source);
+        assert_eq!(
+            rspice_design::properties::value::constant_value(&word),
+            Some(90.0)
+        );
+        assert!(validate_property_expression(phase, &PropertyValue::expression(word)).is_ok());
+        assert!(validate_property_expression(phase, &PropertyValue::expression("90 deg")).is_err());
         assert!(
             validate_property_expression(phase, &PropertyValue::expression("phase_parameter"))
                 .is_ok()

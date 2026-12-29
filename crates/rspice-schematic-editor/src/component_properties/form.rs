@@ -2210,6 +2210,16 @@ mod tests {
     #[test]
     fn a_focused_value_field_steps_along_the_project_series() {
         let (sheet, mut draft) = opened(ComponentType::Resistor);
+        // An unvalued resistor needs a value or a model. Start the stepping
+        // test with the nominal value stated on the part.
+        assert!(draft.numeric_text_draft("r").is_none_or(str::is_empty));
+        let part =
+            Component::new(1, ComponentType::Resistor, Point::origin()).with_name_value("R1", "1k");
+        draft.reset(
+            part.kind,
+            &sheet,
+            collect_properties_with_sheet(&part, Some(&sheet)),
+        );
         draft.standard_series = rspice_vocabulary::quantity::ESeries::E12;
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
@@ -2217,7 +2227,7 @@ mod tests {
         let well = texts(output)
             .into_iter()
             .find(|(text, _)| text == "1k")
-            .expect("the resistance well shows its default")
+            .expect("the resistance well shows the authored value")
             .1
             .center();
         let modifiers = egui::Modifiers::NONE;
