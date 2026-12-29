@@ -41,6 +41,12 @@ pub(crate) struct PeriodicCurrentTransfer {
 }
 
 impl PeriodicCurrentTransfer {
+    /// A recovered difference needs a static resistor branch column.
+    /// Skip even the cancellation check on nodal-only systems.
+    pub(crate) fn may_recover(solver: &HbSolver) -> bool {
+        !solver.periodic_mna_branches.is_empty() && solver.exact_periodic_networks.is_empty()
+    }
+
     #[inline]
     pub(crate) fn difference<E>(
         &mut self,
@@ -49,27 +55,39 @@ impl PeriodicCurrentTransfer {
         read: impl Fn(usize) -> Result<Complex64, E>,
     ) -> Result<Complex64, E> {
         let (a, b) = (read(p)?, read(n)?);
-        if crate::analysis::ac::cancellation(a, b) {
-            let columns = self
-                .columns
-                .get_or_insert_with(|| solver.adjoint_resistor_columns());
-            let equation = columns
-                .get(&[p, n])
-                .map(|terms| (terms, 1.0))
-                .or_else(|| columns.get(&[n, p]).map(|terms| (terms, -1.0)));
-            if let Some((terms, sign)) = equation {
-                let mut sum = Complex64::ZERO;
-                let mut rest = Complex64::ZERO;
-                let mut scale = 0.0;
-                for &(row, weight) in terms {
-                    let term = read(row)? * weight;
-                    scale += term.re.abs().max(term.im.abs());
-                    crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
-                    crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
-                }
-                if scale < a.re.abs().max(a.im.abs()) {
-                    return Ok((sum + rest) * sign);
-                }
+        if !Self::may_recover(solver) || !crate::analysis::ac::cancellation(a, b) {
+            return Ok(a - b);
+        }
+        self.recover(solver, [p, n], [a, b], read)
+    }
+
+    #[cold]
+    pub(super) fn recover<E>(
+        &mut self,
+        solver: &HbSolver,
+        [p, n]: [usize; 2],
+        [a, b]: [Complex64; 2],
+        read: impl Fn(usize) -> Result<Complex64, E>,
+    ) -> Result<Complex64, E> {
+        let columns = self
+            .columns
+            .get_or_insert_with(|| solver.adjoint_resistor_columns());
+        let equation = columns
+            .get(&[p, n])
+            .map(|terms| (terms, 1.0))
+            .or_else(|| columns.get(&[n, p]).map(|terms| (terms, -1.0)));
+        if let Some((terms, sign)) = equation {
+            let mut sum = Complex64::ZERO;
+            let mut rest = Complex64::ZERO;
+            let mut scale = 0.0;
+            for &(row, weight) in terms {
+                let term = read(row)? * weight;
+                scale += term.re.abs().max(term.im.abs());
+                crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
+                crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
+            }
+            if scale < a.re.abs().max(a.im.abs()) {
+                return Ok((sum + rest) * sign);
             }
         }
         Ok(a - b)
@@ -84,7 +102,7 @@ impl HbSolver {
     /// Read after a solve and reuse only over the same linearization window.
     fn adjoint_resistor_columns(&self) -> ResistorColumns {
         let mut columns = BTreeMap::new();
-        if !self.exact_periodic_networks.is_empty() {
+        if !PeriodicCurrentTransfer::may_recover(self) {
             return columns;
         }
         let mut coupled = std::collections::BTreeSet::new();

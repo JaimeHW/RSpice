@@ -451,6 +451,7 @@ impl HbSolver {
                 HbError::InvalidCircuit(format!("pnoise roundoff allocation failed: {error}"))
             })?;
         diagonal_roundoff.resize(channels, 0.0);
+        let project = autonomous_tolerance.is_none() && PeriodicCurrentTransfer::may_recover(self);
         for (source_index, source) in sources.iter().enumerate() {
             if abort.is_aborted() {
                 return Err(HbError::Aborted);
@@ -535,25 +536,27 @@ impl HbSolver {
                 consume(source_index, &covariance)?;
                 continue;
             }
+            let terminal_pair = project && source.node_pos < n && source.node_neg < n;
             for channel in 0..channels {
                 for band in 0..s {
                     let adjoint = &adjoints[channel * size..(channel + 1) * size];
-                    let mut gain = if source.node_pos < n
-                        && source.node_neg < n
-                        && autonomous_tolerance.is_none()
-                    {
-                        current.difference(self, [source.node_pos, source.node_neg], |row| {
-                            Ok::<_, HbError>(adjoint[row * s + band])
-                        })?
+                    let response = |node: usize| {
+                        if node < n {
+                            adjoint[node * s + band]
+                        } else {
+                            Complex64::ZERO
+                        }
+                    };
+                    let (a, b) = (response(source.node_pos), response(source.node_neg));
+                    let mut gain = if terminal_pair && crate::analysis::ac::cancellation(a, b) {
+                        current.recover(
+                            self,
+                            [source.node_pos, source.node_neg],
+                            [a, b],
+                            |row| Ok::<_, HbError>(adjoint[row * s + band]),
+                        )?
                     } else {
-                        let response = |node: usize| {
-                            if node < n {
-                                adjoint[node * s + band]
-                            } else {
-                                Complex64::ZERO
-                            }
-                        };
-                        response(source.node_pos) - response(source.node_neg)
+                        a - b
                     };
                     let sideband = (i64::from(sideband_min) + band as i64) as Value;
                     let omega = std::f64::consts::TAU
