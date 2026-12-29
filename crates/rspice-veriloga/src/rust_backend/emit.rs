@@ -404,6 +404,9 @@ pub fn emit_body(
     // the body has been walked, so the text is spliced in afterwards.
     let splice = emitter.source.len();
     emitter.block(function.entry, None, 1)?;
+    if let Some(outlines) = emitter.outlines.take() {
+        outlines.finish(&mut emitter.source);
+    }
     let declarations = emitter.capture_declarations();
     emitter.source.insert_str(splice, &declarations);
     let names = outputs
@@ -510,6 +513,12 @@ enum Pending {
     },
     /// Continue or close a construct.
     Line { depth: usize, text: String },
+    /// Close a conditional whose live join values all belong to this scope.
+    EndDiamond {
+        start: usize,
+        covered: usize,
+        join: BlockId,
+    },
     /// Lay out a later link of a flat else chain: the link's own
     /// instructions, then its `if`.
     Link { block: BlockId, depth: usize },
@@ -532,7 +541,70 @@ struct ElseChain {
     renames: Vec<(ValueId, ValueId)>,
 }
 
+/// Large Newton functions can exhaust the build machine in rustc's MIR
+/// passes. A structured if whose only exports are its join parameters is
+/// a natural boundary. Return those copies together and let the closure
+/// borrow the inputs, including the model's state. No environment or
+/// return storage is allocated on the heap.
+#[derive(Default)]
+struct Outlines {
+    covered: usize,
+    edits: Vec<(usize, Boundary)>,
+}
+
+enum Boundary {
+    Enter(String),
+    Leave(String),
+    Abort,
+}
+
+impl Outlines {
+    // HiSIM-HV has ~167k Newton values. Splitting at 96 KiB of unoutlined
+    // source cuts its largest regions without wrapping ordinary branches.
+    const MIN_VALUES: usize = 128 * 1024;
+    const MIN_BYTES: usize = 96 * 1024;
+
+    fn finish(mut self, source: &mut String) {
+        if self.covered == 0 {
+            return;
+        }
+        // A loop can belong to several nested closures. Thread cancellation
+        // back to the top-level evaluation before it reaches the stamper.
+        self.edits.sort_by_key(|(at, _)| *at);
+        let extra = self
+            .edits
+            .iter()
+            .map(|(_, boundary)| match boundary {
+                Boundary::Enter(names) | Boundary::Leave(names) => names.len() + 36,
+                Boundary::Abort => 5,
+            })
+            .sum::<usize>();
+        let mut out = String::with_capacity(source.len() + extra);
+        let (mut previous, mut depth) = (0, 0usize);
+        for (at, boundary) in self.edits {
+            out.push_str(&source[previous..at]);
+            previous = at;
+            match boundary {
+                Boundary::Enter(names) => {
+                    let _ = writeln!(out, "let Some(({names}))=(||{{");
+                    depth += 1;
+                }
+                Boundary::Leave(names) => {
+                    depth -= 1;
+                    let exit = if depth == 0 { "" } else { " None" };
+                    let _ = writeln!(out, "Some(({names}))\n}})()else{{return{exit};}};");
+                }
+                Boundary::Abort if depth != 0 => out.push_str(" None"),
+                Boundary::Abort => {}
+            }
+        }
+        out.push_str(&source[previous..]);
+        *source = out;
+    }
+}
+
 struct Emitter<'a> {
+    outlines: Option<Outlines>,
     function: &'a CfgFunction,
     bindings: &'a EmitBindings,
     source: String,
@@ -619,6 +691,9 @@ fn edge_copies_overlap(pairs: &[(ValueId, ValueId)]) -> bool {
 impl<'a> Emitter<'a> {
     fn new(function: &'a CfgFunction, outputs: &[ValueId], bindings: &'a EmitBindings) -> Self {
         Emitter {
+            outlines: (function.values.len() >= Outlines::MIN_VALUES
+                && matches!(bindings.loop_abort_exit, Some(LoopAbortExit::Evaluation)))
+            .then(Outlines::default),
             function,
             bindings,
             source: String::new(),
@@ -1119,6 +1194,27 @@ impl<'a> Emitter<'a> {
                     depth,
                 } => self.pass_arguments(target, &args, depth),
                 Pending::Line { depth, text } => self.line(depth, &text),
+                Pending::EndDiamond {
+                    start,
+                    covered,
+                    join,
+                } => {
+                    self.line(0, "}");
+                    let end = self.source.len();
+                    if let Some(outlines) = &mut self.outlines
+                        && end - start - (outlines.covered - covered) >= Outlines::MIN_BYTES
+                    {
+                        let mut names = String::new();
+                        for &param in &self.function.block(join).params {
+                            if self.emitted[usize::from(param)] {
+                                let _ = write!(names, "{},", self.names[usize::from(param)]);
+                            }
+                        }
+                        outlines.edits.push((start, Boundary::Enter(names.clone())));
+                        outlines.edits.push((end, Boundary::Leave(names)));
+                        outlines.covered = covered + end - start;
+                    }
+                }
                 Pending::Link { block, depth } => {
                     self.instructions(block, depth)?;
                     self.declare_loop_targets(block, depth);
@@ -1245,18 +1341,33 @@ impl<'a> Emitter<'a> {
         }
         // Declared before the arms so both may assign it, which is also how
         // Rust's definite-assignment check ends up doing the SSA verification.
+        let mut close = Pending::Line {
+            depth,
+            text: "}".into(),
+        };
         if let Some(join) = join {
-            self.declare_all(&self.function.block(join).params.clone(), depth);
+            let params = &self.function.block(join).params;
+            // A shared join can be declared by an enclosing branch, and
+            // loop-carried values must keep their enclosing mutable bindings.
+            if let Some(outlines) = &self.outlines
+                && !self.loop_headers.contains(&join)
+                && params.len() <= 128
+                && params.iter().any(|p| self.emitted[usize::from(*p)])
+                && !params.iter().any(|p| self.declared.contains(p))
+            {
+                close = Pending::EndDiamond {
+                    start: self.source.len(),
+                    covered: outlines.covered,
+                    join,
+                };
+            }
+            self.declare_all(&params.clone(), depth);
         }
 
         let arm = |block, stop| Pending::Region {
             block,
             stop,
             depth: depth + 1,
-        };
-        let close = Pending::Line {
-            depth,
-            text: "}".into(),
         };
         if let Some(join) = join {
             let then_empty = self.empty_diamond_arm(then_target, &then_args, join);
@@ -1693,10 +1804,14 @@ impl<'a> Emitter<'a> {
                 LoopAbortExit::Noise => ("noise", " ctx.check_noise_evaluation()".into()),
             };
             self.line(depth + 1, "loop_trips=loop_trips.wrapping_add(1);");
-            self.line(
-                depth + 1,
-                &format!("if ctx.analog_loop_aborted(\"{phase}\",loop_trips){{return{result};}}"),
+            let _ = write!(
+                self.source,
+                "if ctx.analog_loop_aborted(\"{phase}\",loop_trips){{return{result}"
             );
+            if let Some(outlines) = &mut self.outlines {
+                outlines.edits.push((self.source.len(), Boundary::Abort));
+            }
+            self.source.push_str(";}\n");
         }
 
         self.pass_arguments(body, &body_args, depth + 1);
@@ -3513,6 +3628,45 @@ mod tests {
             pairs.last_mut().unwrap().1 = id(0);
             assert!(super::edge_copies_overlap(&pairs));
         }
+    }
+
+    #[test]
+    fn outlined_branches_propagate_loop_aborts_across_nested_and_adjacent_regions() {
+        use super::{Boundary::*, Outlines};
+
+        let mut source = "return;\na();\nreturn;\nb();\nc();\nreturn;\n".to_owned();
+        let outer = source.find("a()").unwrap();
+        let inner = source.find("return;\nb").unwrap();
+        let next = source.find("c()").unwrap();
+        let end = source.rfind("return").unwrap();
+        // Regions are recorded as they close. The inner and outer branches
+        // end together, just before a new top-level branch begins.
+        Outlines {
+            covered: end - outer,
+            edits: vec![
+                ("return".len(), Abort),
+                (inner + "return".len(), Abort),
+                (inner, Enter("y,".into())),
+                (next, Leave("y,".into())),
+                (outer, Enter("x,".into())),
+                (next, Leave("x,".into())),
+                (next, Enter("z,".into())),
+                (end, Leave("z,".into())),
+                (end + "return".len(), Abort),
+            ],
+        }
+        .finish(&mut source);
+        assert_eq!(
+            source,
+            concat!(
+                "return;\nlet Some((x,))=(||{\na();\n",
+                "let Some((y,))=(||{\nreturn None;\nb();\n",
+                "Some((y,))\n})()else{return None;};\n",
+                "Some((x,))\n})()else{return;};\n",
+                "let Some((z,))=(||{\nc();\nSome((z,))\n})()else{return;};\n",
+                "return;\n",
+            )
+        );
     }
 
     #[test]
