@@ -1327,26 +1327,25 @@ fn collect_parameters(
 }
 
 fn collect_routine_parameters(routine: &crate::ast::DigitalRoutine, reads: &mut BTreeSet<String>) {
-    // A formal does not hide a module parameter sizing its own type.
-    let result = match &routine.kind {
-        crate::ast::DigitalRoutineKind::Function(ty) => Some(ty.as_ref()),
-        crate::ast::DigitalRoutineKind::Task => None,
-    };
-    for range in routine
-        .arguments
-        .iter()
-        .map(|arg| &arg.ty)
-        .chain(result)
-        .filter_map(|ty| ty.range.as_ref())
+    if let crate::ast::DigitalRoutineKind::Function(ty) = &routine.kind
+        && let Some(range) = &ty.range
     {
         collect_expression_reads(&range.msb, reads);
         collect_expression_reads(&range.lsb, reads);
     }
-    let mut locals: BTreeSet<_> = routine
-        .arguments
-        .iter()
-        .map(|arg| arg.name.to_string())
-        .collect();
+    let mut locals = BTreeSet::new();
+    for (group, scoped) in routine.formal_declarations() {
+        if let Some(range) = &group[0].ty.range {
+            for bound in [&range.msb, &range.lsb] {
+                if scoped {
+                    collect_visible(bound, &locals, reads);
+                } else {
+                    collect_expression_reads(bound, reads);
+                }
+            }
+        }
+        locals.extend(group.iter().map(|arg| arg.name.to_string()));
+    }
     locals.insert(routine.name.to_string());
     let sv = routine.language == SourceLanguage::SystemVerilog;
     let locals = collect_declarations(

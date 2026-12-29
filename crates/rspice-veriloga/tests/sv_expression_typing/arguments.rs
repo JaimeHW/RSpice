@@ -351,6 +351,42 @@ fn local_queries_can_size_declarations_and_fixed_or_indexed_selects() {
 }
 
 #[test]
+fn routine_arguments_query_earlier_formals_in_their_own_scope() {
+    let src = r#"module m;
+        parameter integer W=4;
+        typedef logic [W-1:0] word_t;
+        function automatic integer f(input logic [5:3] W,
+                                     input logic [$bits(W)-1:0] x,y,
+                                     input logic [$left(x):$right(x)] z);
+            return $bits(z)*16+x;
+        endfunction
+        function automatic integer inherited(input logic [W-1:0] W, x);
+            return $bits(x);
+        endfunction
+        task automatic set_value(input logic [5:3] W, input word_t a,
+                                 output logic [$size(W)-1:0] y);
+            y=a;
+        endtask
+        localparam integer FOLDED=f(0,'1,0,0);
+        logic [7:0] live, folded, task_value, inherited_width;
+        initial begin
+            live=f(0,'1,0,0); folded=FOLDED;
+            inherited_width=inherited(0,0);
+            set_value(0,'1,task_value);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["live", "folded", "task_value", "inherited_width"]),
+        ["00110111", "00110111", "00000111", "00000100"]
+    );
+    refused(
+        "module m; parameter W=4; function integer f(input logic [5:3] W, input logic [W-1:0] x); return x; endfunction endmodule",
+        "must be constants",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

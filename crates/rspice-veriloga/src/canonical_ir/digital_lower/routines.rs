@@ -89,6 +89,15 @@ pub(super) fn shape(
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Option<RoutineShape> {
+    scoped_shape(ty, constants, time_scale, &[])
+}
+
+fn scoped_shape(
+    ty: &DigitalRoutineType,
+    constants: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    scopes: &[Vec<crate::semantic::AnalyzedProcessLocal>],
+) -> Option<RoutineShape> {
     Some(match ty.kind {
         DigitalRoutineValueKind::Real => RoutineShape {
             real: true,
@@ -119,21 +128,23 @@ pub(super) fn shape(
             let bounds = match &ty.range {
                 None => VectorBounds::SCALAR,
                 Some(range) => {
-                    let bound =
-                        |expression| match constants::scalar(expression, constants, time_scale)? {
-                            crate::numeric_literal::NumericLiteralValue::Integer(value) => {
-                                Some(value)
-                            }
-                            crate::numeric_literal::NumericLiteralValue::Real(value) => {
-                                crate::semantic::SemanticAnalyzer::exact_const_i64(value)
-                            }
-                        };
+                    let bound = |expression| match constants::analyzed_selector(
+                        expression, constants, time_scale, scopes,
+                    )? {
+                        crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
+                        crate::numeric_literal::NumericLiteralValue::Real(value) => {
+                            crate::semantic::SemanticAnalyzer::exact_const_i64(value)
+                        }
+                    };
                     VectorBounds {
                         msb: bound(&range.msb)?,
                         lsb: bound(&range.lsb)?,
                     }
                 }
             };
+            if bounds.width() > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+                return None;
+            }
             RoutineShape {
                 real: false,
                 two_state: matches!(ty.kind, DigitalRoutineValueKind::Integral(t) if t.is_two_state()),
@@ -171,16 +182,37 @@ pub(super) fn module_signatures(
     for analyzed in routines {
         let routine = &analyzed.routine;
         let mut params = Vec::with_capacity(routine.arguments.len());
-        for argument in &routine.arguments {
-            match shape(&argument.ty, constants, time_scale) {
-                Some(shape) => params.push((argument.direction, shape)),
-                None => diagnostics.push(DigitalLoweringDiagnostic::refusal(
+        let mut formals = Vec::new();
+        let keep_types = routine.language == SourceLanguage::SystemVerilog
+            && routine.formal_declarations().any(|(_, scoped)| scoped);
+        for (group, scoped) in routine.formal_declarations() {
+            let scopes = if scoped {
+                std::slice::from_ref(&formals)
+            } else {
+                &[]
+            };
+            let ty = &group[0].ty;
+            let Some(shape) = scoped_shape(ty, constants, time_scale, scopes) else {
+                diagnostics.push(DigitalLoweringDiagnostic::refusal(
                     format!(
                         "the range of argument `{}` must be a constant expression",
-                        argument.name
+                        group[0].name
                     ),
-                    argument.span.into(),
-                )),
+                    group[0].span.into(),
+                ));
+                continue;
+            };
+            for arg in group {
+                params.push((arg.direction, shape));
+                if keep_types {
+                    formals.push(crate::semantic::AnalyzedProcessLocal::routine_value(
+                        &arg.name,
+                        ty,
+                        arg.span,
+                        shape.packed.then_some(shape.bounds),
+                        arg.dynamic_array,
+                    ));
+                }
             }
         }
         let result = match &routine.kind {

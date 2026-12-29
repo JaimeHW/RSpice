@@ -31,6 +31,76 @@ pub struct AnalyzedDigitalRoutine {
     pub suspends: bool,
 }
 
+impl DigitalRoutine {
+    /// The parser copies a shared packed range to each name in its
+    /// declaration. Resolve the range once, before any of those names
+    /// enter scope. A typedef keeps its own declaration-site bounds.
+    pub(crate) fn formal_declarations(
+        &self,
+    ) -> impl Iterator<Item = (&[DigitalRoutineArgument], bool)> {
+        let sv = self.language == SourceLanguage::SystemVerilog;
+        self.arguments
+            .chunk_by(move |a, b| {
+                sv && a.ty.kind == b.ty.kind
+                    && a.ty.signedness == b.ty.signedness
+                    && a.ty
+                        .range
+                        .as_ref()
+                        .zip(b.ty.range.as_ref())
+                        .is_some_and(|(a, b)| a.span == b.span)
+            })
+            .map(move |args| {
+                let scoped = sv
+                    && args[0].ty.range.as_ref().is_some_and(|range| {
+                        let first = self.arguments[0].span;
+                        range.span.source == first.source
+                            && range.span.start > first.start
+                            && !matches!(
+                                (&range.msb, &range.lsb),
+                                (Expression::Number(_), Expression::Number(_))
+                            )
+                    });
+                (args, scoped)
+            })
+    }
+}
+
+impl AnalyzedProcessLocal {
+    pub(crate) fn routine_value(
+        name: &SmolStr,
+        ty: &DigitalRoutineType,
+        span: crate::source::Span,
+        range: Option<super::digital::VectorBounds>,
+        dynamic_array: bool,
+    ) -> Self {
+        let (kind, range, width) = match ty.kind {
+            DigitalRoutineValueKind::Integer => (ProcessLocalKind::Integer, None, 32),
+            DigitalRoutineValueKind::Real => (ProcessLocalKind::Real, None, 0),
+            DigitalRoutineValueKind::Time => (
+                ProcessLocalKind::Reg,
+                Some(super::digital::VectorBounds { msb: 63, lsb: 0 }),
+                64,
+            ),
+            DigitalRoutineValueKind::Reg | DigitalRoutineValueKind::Integral(_) => (
+                ProcessLocalKind::Reg,
+                range,
+                range.map_or(1, super::digital::VectorBounds::width),
+            ),
+        };
+        Self {
+            read_only: None,
+            unpacked: None,
+            dimensions: Vec::new(),
+            name: name.clone(),
+            kind,
+            range,
+            dynamic_array,
+            width,
+            span,
+        }
+    }
+}
+
 impl SemanticAnalyzer {
     /// Register the module's routines and the names a `disable` may target,
     /// before any body is checked.
@@ -187,15 +257,33 @@ impl SemanticAnalyzer {
     /// The declarative region of a routine: its arguments, its locals, and a
     /// function's result variable.
     fn routine_scope(&mut self, routine: &DigitalRoutine) -> Vec<AnalyzedProcessLocal> {
-        let mut scope: Vec<AnalyzedProcessLocal> = Vec::new();
-        if let DigitalRoutineKind::Function(ty) = &routine.kind {
-            let local = self.routine_value_local(&routine.name, ty, routine.span);
-            scope.push(local);
+        let mut scope = Vec::new();
+        for (group, scoped) in routine.formal_declarations() {
+            let ty = &group[0].ty;
+            let range = if scoped {
+                self.digital_scopes.push(scope);
+                let range = self.resolve_vector_range(ty.range.as_ref(), "reg");
+                scope = self.digital_scopes.pop().expect("earlier arguments");
+                range
+            } else {
+                self.resolve_vector_range(ty.range.as_ref(), "reg")
+            };
+            for arg in group {
+                let local = AnalyzedProcessLocal::routine_value(
+                    &arg.name,
+                    ty,
+                    arg.span,
+                    range,
+                    arg.dynamic_array,
+                );
+                self.push_routine_local(&mut scope, local);
+            }
         }
-        for argument in &routine.arguments {
-            let mut local = self.routine_value_local(&argument.name, &argument.ty, argument.span);
-            local.dynamic_array = argument.dynamic_array;
-            self.push_routine_local(&mut scope, local);
+        if let DigitalRoutineKind::Function(ty) = &routine.kind {
+            let range = self.resolve_vector_range(ty.range.as_ref(), "reg");
+            let result =
+                AnalyzedProcessLocal::routine_value(&routine.name, ty, routine.span, range, false);
+            self.push_routine_local(&mut scope, result);
         }
         let block = DigitalBlock {
             name: None,
@@ -230,42 +318,6 @@ impl SemanticAnalyzer {
             return;
         }
         scope.push(local);
-    }
-
-    fn routine_value_local(
-        &mut self,
-        name: &SmolStr,
-        ty: &DigitalRoutineType,
-        span: crate::source::Span,
-    ) -> AnalyzedProcessLocal {
-        let (kind, range, width) = match ty.kind {
-            DigitalRoutineValueKind::Integer => (ProcessLocalKind::Integer, None, 32),
-            DigitalRoutineValueKind::Real => (ProcessLocalKind::Real, None, 0),
-            DigitalRoutineValueKind::Time => (
-                ProcessLocalKind::Reg,
-                Some(super::digital::VectorBounds { msb: 63, lsb: 0 }),
-                64,
-            ),
-            DigitalRoutineValueKind::Reg | DigitalRoutineValueKind::Integral(_) => {
-                let range = self.resolve_vector_range(ty.range.as_ref(), "reg");
-                (
-                    ProcessLocalKind::Reg,
-                    range,
-                    range.map_or(1, super::digital::VectorBounds::width),
-                )
-            }
-        };
-        AnalyzedProcessLocal {
-            read_only: None,
-            unpacked: None,
-            dimensions: Vec::new(),
-            name: name.clone(),
-            kind,
-            range,
-            dynamic_array: false,
-            width,
-            span,
-        }
     }
 
     /// IEEE 1364-2005 section 10.4.4: a function runs in zero time, so it
