@@ -313,6 +313,24 @@ fn a_function_inside_a_type_selected_branch_keeps_its_result_width() {
 }
 
 #[test]
+fn nested_generate_queries_follow_named_objects_and_signatures() {
+    let source = r#"module m;
+        typedef logic [7:4] word;
+        logic result;
+        if (1) begin : row
+            word value, data [2:4];
+            function automatic word f(input word v); return v; endfunction
+            localparam int W=$bits(f(value));
+            if (W==4 && $left(f(value))==7 && $left(value)==7 &&
+                $size(data)==3 && $right(data,2)==4 && $bits(data)==12)
+                initial result=1;
+            else initial result=0;
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1"]);
+}
+
+#[test]
 fn nested_generate_queries_use_each_enclosing_declaration() {
     let source = r#"module m;
         logic [12:0] word;

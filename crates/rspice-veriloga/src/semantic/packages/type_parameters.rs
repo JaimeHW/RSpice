@@ -527,6 +527,21 @@ pub(crate) fn expand(module: &mut Module) -> crate::error::CompileResult<()> {
     crate::parser::expand_specialized_generates(module)
 }
 
+/// Only the signature is needed while selecting a nested branch. The actual
+/// declaration is checked against its lexical typedefs after expansion.
+pub(crate) fn query_function(
+    routine: &DigitalRoutine,
+    types: Option<&SvTypes>,
+) -> Option<DigitalRoutine> {
+    if !routine.is_function() {
+        return None;
+    }
+    let mut function = routine.clone();
+    function.typed = None;
+    super::typedefs::bind_signature(&mut function, types, &[]).ok()?;
+    Some(function)
+}
+
 /// Generated declarations acquire their hierarchical names during expansion.
 pub(crate) fn generated_objects(module: &mut Module) -> crate::error::CompileResult<()> {
     for function in &mut module.digital_routines {

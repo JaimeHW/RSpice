@@ -178,7 +178,7 @@ impl ObjectTypes {
             }
         }
         for net in &module.digital_nets {
-            // A generated named declaration still awaits type binding.
+            // Named objects take their full shape from the alias below.
             if generated && net.nettype.is_some() {
                 continue;
             }
@@ -230,6 +230,26 @@ impl ObjectTypes {
                         true,
                         item.span,
                     );
+                }
+            }
+        }
+        if generated {
+            for net in &module.digital_nets {
+                let Some(target) = &net.nettype else { continue };
+                let key = target.written();
+                for item in &net.items {
+                    let Some(mut object) = types
+                        .get(key.as_str())
+                        .filter(|t| t.named.is_some())
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    object.named = None;
+                    object.span = item.span;
+                    object.writable = net.kind == DigitalNetKind::UNBOUND_NETTYPE;
+                    object.unpacked.splice(..0, item.dimensions.iter().cloned());
+                    types.insert(item.name.clone(), object);
                 }
             }
         }
