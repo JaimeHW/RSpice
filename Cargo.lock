@@ -5937,6 +5937,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rspice-publication"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rspice-publication-contract"
 version = "0.1.0"
 dependencies = [
