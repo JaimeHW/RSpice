@@ -159,6 +159,23 @@ fn routine_initializers_and_bounds_resolve_only_visible_parameters() {
 }
 
 #[test]
+fn digital_parameter_operators_keep_their_packed_operands() {
+    let src = r#"module m;
+        parameter integer A=3, B=1, NEG=-1;
+        localparam integer same=A===3, diff=A!==3;
+        localparam integer hit=A==?3'b0??, miss=A!=?3'b0??;
+        localparam integer within_set=A inside {[B:5]};
+        localparam integer signed_neg=$signed(NEG)<0, unsigned_neg=$unsigned(NEG)<0;
+        localparam integer truncated=1'(A);
+        localparam integer unknown=A==3'bx11, wide=time'(A)+B;
+        logic [11:0] flags;
+        initial flags={wide[2:0], same[0], diff[0], hit[0], miss[0], within_set[0],
+                       signed_neg[0], unsigned_neg[0], truncated[0], unknown[0]};
+    endmodule"#;
+    assert_eq!(execute(src, ["flags"]), ["10010101101x"]);
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

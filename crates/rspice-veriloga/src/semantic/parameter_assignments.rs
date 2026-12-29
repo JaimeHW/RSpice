@@ -3,6 +3,39 @@ use super::*;
 use crate::canonical_ir::digital_lower::ParameterAssignment;
 
 fn needs_digital_value(expr: &Expression, module: &Module, scalar: bool) -> bool {
+    if scalar && module.numeric_storage_is_digital() {
+        // Resolve the operation before scalar parameter slots can discard
+        // its packed width, signedness or comparisons against X and Z.
+        match expr {
+            Expression::Digital(
+                DigitalExpr::CaseEquality(_)
+                | DigitalExpr::WildcardEquality(_)
+                | DigitalExpr::Inside(_)
+                | DigitalExpr::IntegralCast(_),
+            ) => return true,
+            Expression::SystemFunction(call)
+                if matches!(call.name.as_str(), "$signed" | "$unsigned") =>
+            {
+                return true;
+            }
+            Expression::Binary(binary)
+                if matches!(
+                    binary.op,
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                ) && [&*binary.left, &*binary.right]
+                    .iter()
+                    .any(|arg| matches!(arg, Expression::Digital(DigitalExpr::FourState(_)))) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
     // Unsized local parameters such as {1'b1,{N-1{1'b0}}} still have
     // a packed width. Preserve the elaboration dependencies and fold the
     // concatenation before a scalar analog slot can discard that width.
@@ -220,7 +253,8 @@ impl ParameterAssignments {
                             literal
                         };
                         if module.numeric_storage_is_digital()
-                            && matches!(value, Expression::Digital(DigitalExpr::FourState(_)))
+                            && (matches!(value, Expression::Digital(DigitalExpr::FourState(_)))
+                                || wide_integer_value(value))
                         {
                             exact = true;
                             break;
@@ -229,7 +263,7 @@ impl ParameterAssignments {
                         flow_probes::for_child_mut(value, &mut |child| stack.push(child));
                     }
                 }
-                // A nonnumeric operand cannot remain in a scalar formula.
+                // X/Z and wide integers cannot remain in a scalar formula.
                 // Retain the full assignment and its remaining dependencies.
                 if exact
                     && let Some(literal) =
