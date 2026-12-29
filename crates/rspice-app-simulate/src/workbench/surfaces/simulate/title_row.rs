@@ -6,7 +6,10 @@
 use super::*;
 use egui::RichText;
 use rspice_simulation_contract::design_configuration::DesignConfiguration;
-use rspice_ui_kit::widgets::{PageBar, select, select_width};
+use rspice_ui_kit::panels::elide_text;
+use rspice_ui_kit::widgets::{
+    PageBar, select, select_value_width, select_width, select_with_response,
+};
 
 /// The band of the plan's run held because it needs more memory than the
 /// machine has free, and what the reader answers there. Nothing while no
@@ -176,15 +179,18 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
                     .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                     .color(t.color.text_dim)
             };
-            match &cells {
+            let cell_width = match &cells {
                 Some(cells) => {
                     ui.label(dim("simulates"));
-                    cell = cell_select(ui, cells);
+                    let width = CellWidth::of(ui, cells);
+                    cell = cell_select(ui, cells, width.drawn);
+                    Some(width)
                 }
                 None => {
                     ui.label(dim(&design));
+                    None
                 }
-            }
+            };
             picked = configuration_select(ui, &choices);
             // Each page's buttons are its own controls, not the ones in that
             // place on the page before: Remove here and the Variables page's
@@ -229,6 +235,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             }
             if page == SimulationPage::Excitations {
                 excitations = Some(page_excitations::bar(ui, cx));
+            }
+            if let Some(width) = cell_width {
+                width.settle(ui);
             }
         },
         |ui| {
@@ -311,24 +320,96 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
 }
 
+/// How wide the cell's select stands on the bar: as wide as its longest
+/// choice, within what a bar spares one control. Text that needs more has it
+/// as far as the bar has room, measured as the bar was last drawn.
+struct CellWidth {
+    id: egui::Id,
+    /// Where the bar's controls must end.
+    right: f32,
+    /// The width it has with room for it, and the least it takes.
+    wanted: f32,
+    least: f32,
+    drawn: f32,
+}
+
+impl CellWidth {
+    fn of(ui: &Ui, choices: &plan_configuration::CellChoices) -> Self {
+        let id = ui.id().with("cell width");
+        let right = ui.max_rect().right();
+        let offered = select_width(ui, &choices.options).min(DESIGN_SELECT_MAX_WIDTH);
+        let wanted = offered.max(select_value_width(ui, &choices.selected()));
+        let least = if choices.gone() {
+            let few = |name: &str, _: &str| name.chars().take(4).chain(['\u{2026}']).collect();
+            select_value_width(ui, &choices.selected_with(few)).min(wanted)
+        } else {
+            offered
+        };
+        let held = ui.data(|data| data.get_temp::<(f32, f32, f32)>(id));
+        let drawn = match held {
+            Some((for_right, for_wanted, drawn)) if (for_right, for_wanted) == (right, wanted) => {
+                drawn
+            }
+            _ => wanted,
+        };
+        Self {
+            id,
+            right,
+            wanted,
+            least,
+            drawn,
+        }
+    }
+
+    /// Take what the bar has left or give back what it is short of, now that
+    /// everything on it is drawn.
+    fn settle(self, ui: &Ui) {
+        let left = self.right - ui.min_rect().right();
+        let width = (self.drawn + left).clamp(self.least, self.wanted);
+        ui.data_mut(|data| data.insert_temp(self.id, (self.right, self.wanted, width)));
+        if width < self.drawn - 0.5 {
+            ui.ctx()
+                .request_discard("the bar has less room for the simulated cell than it took");
+        } else if width > self.drawn + 0.5 {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 /// The cell the test simulates: the project's top cell, which it follows
-/// until it names another, or one it names. As wide as its longest choice,
-/// within what a bar spares one control. Returns the one picked this frame,
-/// `None` in it for the project's top cell.
+/// until it names another, or one it names. In a `width` too narrow for its
+/// text the cell's name is cut short, whole on hover, and never what is said
+/// after it. Returns the one picked this frame, `None` in it for the
+/// project's top cell.
 fn cell_select(
     ui: &mut Ui,
     choices: &plan_configuration::CellChoices,
+    width: f32,
 ) -> Option<Option<crate::state::CellViewRef>> {
-    let width = select_width(ui, &choices.options).min(DESIGN_SELECT_MAX_WIDTH);
-    select(
+    let whole = choices.selected();
+    let fits = select_value_width(ui, &whole) <= width;
+    let shown = choices.selected_with(|name, note| {
+        // The select cuts a name alone short itself.
+        if fits || !choices.gone() {
+            return name.to_owned();
+        }
+        let room = width - select_value_width(ui, note);
+        elide_text(ui, name, &theme::field_sans(), room)
+    });
+    let output = select_with_response(
         ui,
         "simulation.plan.cell",
         plan_configuration::CELL_LABEL,
-        &choices.selected,
+        &shown,
         &choices.options,
         width,
-    )
-    .and_then(|index| choices.value(index))
+    );
+    if shown != whole {
+        ui.ctx()
+            .accesskit_node_builder(output.response.id, |node| node.set_value(whole.as_str()));
+        output.response.on_hover_text(whole);
+    }
+    output.picked.and_then(|index| choices.value(index))
 }
 
 /// The configuration the test runs its design in: the one the project marks

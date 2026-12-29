@@ -24,6 +24,9 @@ pub const CELL_LABEL: &str = "Simulates";
 /// What the bar's configuration menu is called.
 pub const CONFIGURATION_LABEL: &str = "Configuration";
 
+/// What the select says after the name of a cell the project has no more.
+const NOT_IN_PROJECT: &str = " (not in the project)";
+
 /// The cells a plan can simulate and the one it simulates now. Offered only
 /// where there is a choice: a project with one drawing says its cell and
 /// view, as a test there has nothing to choose.
@@ -31,7 +34,9 @@ pub const CONFIGURATION_LABEL: &str = "Configuration";
 /// The project's top cell is listed once, as the cell a plan follows, and by
 /// its own name only for a plan that names it.
 pub struct CellChoices {
-    pub selected: String,
+    /// The name of the cell simulated now, and what is said after it.
+    name: String,
+    note: &'static str,
     pub options: Vec<String>,
     values: Vec<Option<CellViewRef>>,
 }
@@ -57,9 +62,9 @@ impl CellChoices {
         });
         let mut options = vec![format!("Top cell \u{b7} {}", top.cell)];
         let mut values = vec![None];
-        let mut selected = match chosen {
-            None => options[0].clone(),
-            Some(chosen) => format!("{} (not in the project)", chosen.cell),
+        let (mut name, mut note) = match chosen {
+            None => (options[0].clone(), ""),
+            Some(chosen) => (chosen.cell.clone(), NOT_IN_PROJECT),
         };
         for cell in &cells {
             let is_chosen = chosen.is_some_and(|chosen| same(cell, chosen));
@@ -77,16 +82,33 @@ impl CellChoices {
                 cell.cell.clone()
             };
             if is_chosen {
-                selected.clone_from(&option);
+                (name, note) = (option.clone(), "");
             }
             options.push(option);
             values.push(Some(cell.clone()));
         }
         Some(Self {
-            selected,
+            name,
+            note,
             options,
             values,
         })
+    }
+
+    /// What the select says: the cell simulated now, and whether it is gone.
+    pub fn selected(&self) -> String {
+        format!("{}{}", self.name, self.note)
+    }
+
+    /// Whether the project has the cell simulated now no more.
+    pub fn gone(&self) -> bool {
+        !self.note.is_empty()
+    }
+
+    /// [`Self::selected`] with the name as `shorten` leaves it, given what is
+    /// said after the name. That is never shortened: it is what is wrong.
+    pub fn selected_with(&self, shorten: impl FnOnce(&str, &str) -> String) -> String {
+        format!("{}{}", shorten(&self.name, self.note), self.note)
     }
 
     /// The cell option `index` names, `None` for the project's top cell.
