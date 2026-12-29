@@ -830,6 +830,9 @@ pub struct ExprArena {
     optional_pairs: Vec<(Option<NodeId>, Option<NodeId>)>,
     /// Axes of [`Node::Ddx`].
     ddx_axes: Vec<DdxAxis>,
+    /// Nodes reaching a ddx through the ordinary expression operands.
+    /// No storage is allocated for a module without ddx.
+    ddx_reachable: Vec<u64>,
     /// Argument lists of [`Node::CallSpilled`].
     call_args: Vec<Vec<NodeId>>,
 }
@@ -892,9 +895,33 @@ impl ExprArena {
         if chunk == self.chunks.len() {
             self.chunks.push(Vec::with_capacity(CHUNK_LEN));
         }
+        if matches!(node, Node::Ddx { .. })
+            || (!self.ddx_reachable.is_empty() && self.child_contains_ddx(&node))
+        {
+            let word = index as usize / 64;
+            if word >= self.ddx_reachable.len() {
+                self.ddx_reachable.resize(word + 1, 0);
+            }
+            self.ddx_reachable[word] |= 1 << (index % 64);
+        }
         self.chunks[chunk].push(node);
         self.len = index + 1;
         NodeId::from_index(index)
+    }
+
+    /// Children precede their parent and never change. Site walks still
+    /// visit each occurrence, but this predicate only needs one bit per node.
+    pub(super) fn contains_ddx(&self, id: NodeId) -> bool {
+        let index = id.index();
+        self.ddx_reachable
+            .get(index as usize / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+
+    fn child_contains_ddx(&self, node: &Node) -> bool {
+        let mut found = false;
+        for_each_child(self, node, &mut |child| found |= self.contains_ddx(child));
+        found
     }
 
     /// Append a call, choosing the inline or the spilled encoding by arity.
@@ -2364,6 +2391,30 @@ mod tests {
             enable: None,
         }));
         out
+    }
+
+    #[test]
+    fn ddx_reachability_tracks_shared_paths_and_unrelated_nodes_across_words() {
+        let mut arena = ExprArena::new();
+        let x = marker(&mut arena, "x");
+        let axis = arena.push_ddx_axis(DdxAxis::Potential {
+            pos: Some(0),
+            neg: None,
+        });
+        let mut plain = x;
+        for _ in 0..70 {
+            plain = arena.push(Node::Binary(BinaryOp::Add, plain, plain));
+        }
+        let mut derivative = arena.push(Node::Ddx { expr: x, axis });
+        assert!(arena.contains_ddx(derivative));
+        assert!(!arena.contains_ddx(plain));
+        for _ in 0..70 {
+            derivative = arena.push(Node::Conditional(x, plain, derivative));
+            plain = arena.push(Node::Binary(BinaryOp::Mul, plain, plain));
+            assert!(arena.contains_ddx(derivative));
+            assert!(!arena.contains_ddx(plain));
+        }
+        assert!(!arena.contains_ddx(x));
     }
 
     #[test]

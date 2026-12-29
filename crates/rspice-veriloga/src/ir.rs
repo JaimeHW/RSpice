@@ -4951,20 +4951,9 @@ pub mod autodiff {
         Ok(())
     }
 
-    /// Whether a subtree holds a `ddx` operator.
-    ///
-    /// [`resolve_ddx`] rewrites through [`rewrite`], which rebuilds every node
-    /// on a path it changes. A module's `ddx` operators are a couple of dozen
-    /// sites in a program of a million assignments, so asking first turns a
-    /// whole-program rebuild into a whole-program read.
+    /// Whether a subtree holds a ddx operator.
     pub(crate) fn contains_ddx(arena: &ExprArena, expr: NodeId) -> bool {
-        let mut found = false;
-        visit(arena, expr, &mut |node| {
-            if matches!(node, Node::Ddx { .. }) {
-                found = true;
-            }
-        });
-        found
+        arena.contains_ddx(expr)
     }
 
     /// Number the `zi_filter` sites of one tree in the order they are walked.
@@ -6933,12 +6922,52 @@ pub mod autodiff {
     /// algebra must never rewrite an authored primal factor. Arena indices
     /// identify the original nodes without copying or annotating their trees.
     fn simplify_from(arena: &mut ExprArena, expr: NodeId, primal_len: Option<u32>) -> NodeId {
+        let mut cache = Simplifications {
+            remaining: 48,
+            values: rustc_hash::FxHashMap::default(),
+        };
+        simplify_cached(arena, expr, primal_len, &mut cache)
+    }
+
+    /// The same tangent occurs in a scale test, a divisor and a product.
+    /// Rebuilding each use separately loses the sharing needed by bytecode
+    /// emission. Cache only within this simplification and its primal boundary.
+    /// Small assignments finish before the first allocation.
+    struct Simplifications {
+        remaining: u8,
+        values: rustc_hash::FxHashMap<NodeId, NodeId>,
+    }
+
+    fn simplify_cached(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        primal_len: Option<u32>,
+        cache: &mut Simplifications,
+    ) -> NodeId {
         if primal_len.is_some_and(|len| expr.index() < len) {
             return expr;
         }
+        if cache.remaining != 0 {
+            cache.remaining -= 1;
+        } else if let Some(&value) = cache.values.get(&expr) {
+            return value;
+        }
+        let value = simplify_node(arena, expr, primal_len, cache);
+        if cache.remaining == 0 {
+            cache.values.insert(expr, value);
+        }
+        value
+    }
+
+    fn simplify_node(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        primal_len: Option<u32>,
+        cache: &mut Simplifications,
+    ) -> NodeId {
         match *arena.node(expr) {
             Node::FreezeDerivative(input) => {
-                let simplified = simplify_from(arena, input, primal_len);
+                let simplified = simplify_cached(arena, input, primal_len, cache);
                 if matches!(arena.node(simplified), Node::Const(_)) {
                     simplified
                 } else if simplified == input {
@@ -6948,8 +6977,8 @@ pub mod autodiff {
                 }
             }
             Node::Binary(op, left, right) => {
-                let simplified_left = simplify_from(arena, left, primal_len);
-                let simplified_right = simplify_from(arena, right, primal_len);
+                let simplified_left = simplify_cached(arena, left, primal_len, cache);
+                let simplified_right = simplify_cached(arena, right, primal_len, cache);
 
                 // Constant folding
                 if let (Node::Const(l), Node::Const(r)) =
@@ -7022,7 +7051,7 @@ pub mod autodiff {
                 rebuilt_binary(arena, expr, op, simplified_left, simplified_right)
             }
             Node::Unary(op, operand) => {
-                let simplified = simplify_from(arena, operand, primal_len);
+                let simplified = simplify_cached(arena, operand, primal_len, cache);
                 if let (IrUnaryOp::Neg, Node::Const(value)) = (op, *arena.node(simplified)) {
                     return arena.push(Node::Const(-value));
                 }
@@ -7035,7 +7064,7 @@ pub mod autodiff {
                 arena.push(Node::Unary(op, simplified))
             }
             Node::ArrayIndex { operand, bounds } => {
-                let simplified = simplify_from(arena, operand, primal_len);
+                let simplified = simplify_cached(arena, operand, primal_len, cache);
                 if simplified == operand {
                     return expr;
                 }
@@ -7050,15 +7079,20 @@ pub mod autodiff {
                 let mut arms = Vec::new();
                 let mut current = expr;
                 let mut simplified_else = loop {
-                    if current != expr && primal_len.is_some_and(|len| current.index() < len) {
-                        break current;
+                    if current != expr {
+                        if primal_len.is_some_and(|len| current.index() < len) {
+                            break current;
+                        }
+                        if let Some(&cached) = cache.values.get(&current) {
+                            break cached;
+                        }
                     }
                     let Node::Conditional(condition, then_expr, else_expr) = *arena.node(current)
                     else {
-                        break simplify_from(arena, current, primal_len);
+                        break simplify_cached(arena, current, primal_len, cache);
                     };
-                    let simplified_condition = simplify_from(arena, condition, primal_len);
-                    let simplified_then = simplify_from(arena, then_expr, primal_len);
+                    let simplified_condition = simplify_cached(arena, condition, primal_len, cache);
+                    let simplified_then = simplify_cached(arena, then_expr, primal_len, cache);
                     arms.push((
                         current,
                         [condition, then_expr, else_expr],
@@ -7094,12 +7128,17 @@ pub mod autodiff {
                             simplified_else,
                         ))
                     };
+                    if cache.remaining == 0 && arm != expr {
+                        cache.values.insert(arm, simplified_else);
+                    }
                 }
                 simplified_else
             }
             Node::Call { func, argc, a, b } => {
-                let simplified_a = a.map(|argument| simplify_from(arena, argument, primal_len));
-                let simplified_b = b.map(|argument| simplify_from(arena, argument, primal_len));
+                let simplified_a =
+                    a.map(|argument| simplify_cached(arena, argument, primal_len, cache));
+                let simplified_b =
+                    b.map(|argument| simplify_cached(arena, argument, primal_len, cache));
                 if simplified_a == a && simplified_b == b {
                     return expr;
                 }
@@ -7114,7 +7153,7 @@ pub mod autodiff {
                 let arguments = arena.call_args(args).to_vec();
                 let mut simplified = Vec::with_capacity(arguments.len());
                 for argument in &arguments {
-                    simplified.push(simplify_from(arena, *argument, primal_len));
+                    simplified.push(simplify_cached(arena, *argument, primal_len, cache));
                 }
                 if let IrFunction::SumProductsDiv = func {
                     let terms = (simplified.len() - 1) / 2;
@@ -7162,7 +7201,7 @@ pub mod autodiff {
             }
             // Companion factors of a zero derivative vanish
             Node::IdtCompanion(operand) => {
-                let simplified = simplify_from(arena, operand, primal_len);
+                let simplified = simplify_cached(arena, operand, primal_len, cache);
                 if matches!(*arena.node(simplified), Node::Const(value) if value == 0.0) {
                     return arena.push(Node::Const(0.0));
                 }
