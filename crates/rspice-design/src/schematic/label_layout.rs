@@ -52,9 +52,12 @@ pub const NET_LABEL_GLYPH_WIDTH_WORLD: f32 = 6.7;
 pub const NET_LABEL_DIAMOND_HALF_WORLD: f32 = 2.25;
 /// What a net label with a blank name reads.
 pub const UNNAMED_NET_LABEL: &str = "<unnamed>";
+/// The type size, in world units, of an off-sheet connector's name: a part's
+/// value's, so its flag weighs no more than the parts' own texts beside it.
+pub const CONNECTOR_NAME_WORLD: f32 = INSTANCE_VALUE_WORLD;
 /// The type size, in world units, of where a connector's partners stand,
-/// beside a name of [`NET_LABEL_FONT_WORLD`].
-pub const PARTNER_REFERENCE_WORLD: f32 = SMALL_TEXT_WORLD;
+/// beside a name of [`CONNECTOR_NAME_WORLD`].
+pub const PARTNER_REFERENCE_WORLD: f32 = 8.0;
 
 pub(super) const NET_LABEL_OFFSET: LayoutPoint = LayoutPoint::new(7.0, -5.0);
 /// Air between a wire's end and a name lettered beyond it: the name all but
@@ -361,8 +364,9 @@ mod tests {
                 assert_eq!(layout.diamond_half, 0.0, "{case}: no diamond");
                 // The capitals are centred on the wire's line and the name
                 // stands between the flag's ends.
-                let width = 4.0 * NET_LABEL_GLYPH_WIDTH_WORLD;
-                let capitals = NET_LABEL_FONT_WORLD * (DESCENT_EM + CAP_HEIGHT_EM * 0.5);
+                let size = CONNECTOR_NAME_WORLD;
+                let width = 4.0 * NET_LABEL_GLYPH_WIDTH_WORLD * size / NET_LABEL_FONT_WORLD;
+                let capitals = size * (DESCENT_EM + CAP_HEIGHT_EM * 0.5);
                 let (corner, other) = if layout.upward {
                     (
                         layout.corner,
@@ -937,6 +941,9 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
 /// A net label's type size, in world units.
 pub fn net_label_font_world(label: &NetLabel) -> f32 {
     match label.drawing {
+        NetLabelDrawing::Native if label.kind.off_sheet_direction().is_some() => {
+            CONNECTOR_NAME_WORLD
+        }
         NetLabelDrawing::Native => NET_LABEL_FONT_WORLD,
         NetLabelDrawing::Lettered { size_percent, .. }
         | NetLabelDrawing::Outlined { size_percent, .. } => {
@@ -1260,7 +1267,7 @@ pub fn partner_reference_box(
 
 /// The type size of a connector's partners' places, in world units.
 pub fn partner_reference_size(label: &NetLabel) -> f32 {
-    net_label_font_world(label) * PARTNER_REFERENCE_WORLD / NET_LABEL_FONT_WORLD
+    net_label_font_world(label) * PARTNER_REFERENCE_WORLD / CONNECTOR_NAME_WORLD
 }
 
 /// The box a supply symbol's strokes stand in, or `None` for any other label.

@@ -33,7 +33,7 @@ impl SchematicTextClass {
         match self {
             Self::Name => SceneFont::SansSemibold,
             Self::Value => SceneFont::Sans,
-            Self::Slice | Self::NetName => SceneFont::MonospaceMedium,
+            Self::Slice | Self::NetName | Self::ConnectorName => SceneFont::MonospaceMedium,
             Self::PartnerReference => SceneFont::Monospace,
         }
     }
@@ -42,7 +42,7 @@ impl SchematicTextClass {
         match self {
             Self::Name => NAME_INK,
             Self::Value | Self::PartnerReference => VALUE_INK,
-            Self::Slice | Self::NetName => NET_INK,
+            Self::Slice | Self::NetName | Self::ConnectorName => NET_INK,
         }
     }
 }

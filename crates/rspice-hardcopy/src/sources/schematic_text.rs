@@ -30,11 +30,12 @@ pub enum SchematicTextClass {
     Value,
     /// A bus declaration or a tap's bit slice: Plex Mono Medium, 9 wu.
     Slice,
-    /// A net label's, an off-sheet connector's or a port's name: Plex Mono
-    /// Medium, 11 wu.
+    /// A net label's or a port's name: Plex Mono Medium, 11 wu.
     NetName,
+    /// An off-sheet connector's name, inside its flag: Plex Mono Medium, 9 wu.
+    ConnectorName,
     /// Where an off-sheet connector's partners stand, lettered after its
-    /// flag: Plex Mono, 9 wu, in the dimmer ink of derived text.
+    /// flag: Plex Mono, 8 wu, in the dimmer ink of derived text.
     PartnerReference,
 }
 
@@ -46,6 +47,7 @@ impl SchematicTextClass {
             Self::Value => label_layout::INSTANCE_VALUE_WORLD,
             Self::Slice => label_layout::SMALL_TEXT_WORLD,
             Self::NetName => label_layout::NET_LABEL_FONT_WORLD,
+            Self::ConnectorName => label_layout::CONNECTOR_NAME_WORLD,
             Self::PartnerReference => label_layout::PARTNER_REFERENCE_WORLD,
         }
     }
@@ -211,8 +213,13 @@ pub fn wire_bridge_text(first: Point, bridge: &WireBridge) -> Option<SchematicTe
 /// attachment mark, as the canvas hangs it.
 pub fn net_label_text(label: &NetLabel) -> SchematicText {
     let layout = label_layout::net_label_layout(label);
+    let class = if label.kind.is_off_sheet() {
+        SchematicTextClass::ConnectorName
+    } else {
+        SchematicTextClass::NetName
+    };
     SchematicText {
-        class: SchematicTextClass::NetName,
+        class,
         placed: PlacedText {
             anchor: layout.corner,
             horizontal: TextEdge::Start,
@@ -220,8 +227,7 @@ pub fn net_label_text(label: &NetLabel) -> SchematicText {
             upward: layout.upward,
         },
         text: layout.name.to_owned(),
-        size_percent: (layout.font_size / label_layout::NET_LABEL_FONT_WORLD * 100.0).round()
-            as u16,
+        size_percent: (layout.font_size / class.size_world() * 100.0).round() as u16,
     }
 }
 

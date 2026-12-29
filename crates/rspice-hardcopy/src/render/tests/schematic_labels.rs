@@ -1416,28 +1416,29 @@ fn a_printed_net_label_carries_its_mark_and_a_connector_its_flag() {
 
     // CLK leaves the sheet from (200, 240): a flag with a flat edge there
     // and its point at the far end, its name inside, stroked as a symbol is.
-    // Three 6.7-wu glyphs with 2.75 wu round them, 16.5 wu high.
+    // Three glyphs of 6.7 wu at 11, lettered at 9, with 2.25 wu round them,
+    // 13.5 wu high.
     let flag = |x: f64, y: f64, near: f64, far: f64| {
-        let end = near + 3.0 * 6.7 + 2.0 * 2.75;
+        let end = near + 3.0 * 6.7 * 9.0 / 11.0 + 2.0 * 2.25;
         [
             (0.0, 0.0),
-            (near, -8.25),
-            (end, -8.25),
+            (near, -6.75),
+            (end, -6.75),
             (end + far, 0.0),
-            (end, 8.25),
-            (near, 8.25),
+            (end, 6.75),
+            (near, 6.75),
         ]
         .map(|(along, across)| compiled.at(x + along, y + across))
         .to_vec()
     };
     let outlines = polylines_at(&compiled, 250);
-    for expected in [flag(200.0, 240.0, 0.0, 8.25), flag(320.0, 240.0, 8.25, 0.0)] {
+    for expected in [flag(200.0, 240.0, 0.0, 6.75), flag(320.0, 240.0, 6.75, 0.0)] {
         assert!(outlines.contains(&expected), "{expected:?} in {outlines:?}");
     }
     let (x, y, anchor, size) = compiled.text("CLK");
-    assert_eq!((anchor, size), (TextAnchor::Start, 2_750));
+    assert_eq!((anchor, size), (TextAnchor::Start, 2_250));
     // Its capitals are centred on the wire's line.
-    assert_eq!((x, y), compiled.at(202.75, 240.0 + 11.0 * 0.698 / 2.0));
+    assert_eq!((x, y), compiled.at(202.25, 240.0 + 9.0 * 0.698 / 2.0));
 }
 
 #[test]
@@ -1661,8 +1662,8 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
         ],
         wires: vec![Wire::segment(
             5,
-            SchematicPoint::new(960, 500),
-            SchematicPoint::new(960, 700),
+            SchematicPoint::new(950, 500),
+            SchematicPoint::new(950, 700),
         )],
         ..SchematicDocument::default()
     });
