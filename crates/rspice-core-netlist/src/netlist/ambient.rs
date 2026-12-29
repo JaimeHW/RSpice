@@ -207,8 +207,16 @@ fn stamp(
 }
 
 impl Netlist {
-    /// A host may attach statistical variables after parsing a plain source.
-    /// Read it with and without those names in scope, using the same bytes,
+    /// Whether the parser deferred values for a statistical plan, even if
+    /// the caller subsequently cleared the plan.
+    #[doc(hidden)]
+    #[inline]
+    pub fn has_bound_statistics(&self) -> bool {
+        self.bound_statistics.is_some()
+    }
+
+    /// A host may change the statistical variables after parsing.
+    /// Read with the original and current names in scope, using the same bytes,
     /// parameter overrides and seed. The caller applies the live overlays to
     /// both before comparing them.
     #[doc(hidden)]
@@ -217,7 +225,24 @@ impl Netlist {
         limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<Option<[Box<Self>; 2]>, ParseWithAbortError> {
-        if self.spectre_statistics.variations.is_empty() || self.params.has_statistical_names() {
+        let current = &self.spectre_statistics;
+        if self.bound_statistics.is_none() && current.variations.is_empty() {
+            return Ok(None);
+        }
+        let empty = SpectreStatisticsPlan::default();
+        let previous = self.bound_statistics.as_deref().unwrap_or(&empty);
+        // A spread or seed changes the draw, but leaves the same expressions
+        // deferred. Only compare fields consulted while binding the cards.
+        if previous.variations.len() == current.variations.len()
+            && previous
+                .variations
+                .iter()
+                .zip(&current.variations)
+                .all(|(a, b)| a.parameter.eq_ignore_ascii_case(&b.parameter))
+            && previous.model_variations == current.model_variations
+            && previous.trial.is_some_and(|trial| trial.mismatch)
+                == current.trial.is_some_and(|trial| trial.mismatch)
+        {
             return Ok(None);
         }
         let Some(input) = self.source_text.as_deref() else {
@@ -227,7 +252,7 @@ impl Netlist {
         let (options, overrides) =
             self.replay_bindings(&self.ast_overlay.parameters, None, None, limits);
         Ok(Some([
-            self.replay_cached(input, options, &overrides, None, abort)?,
+            self.replay_cached(input, options, &overrides, Some(previous), abort)?,
             self.replay_cached(
                 input,
                 options,
@@ -277,6 +302,7 @@ impl Netlist {
         {
             return Err(conflict());
         }
+        next.bound_statistics = bound.bound_statistics;
         next.params
             .take_statistical_bindings(&plain.params, bound.params);
         for (index, (before, after)) in plain.elements.iter().zip(bound.elements).enumerate() {

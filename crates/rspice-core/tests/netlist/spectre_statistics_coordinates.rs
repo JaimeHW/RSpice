@@ -289,6 +289,95 @@ fn an_attached_plan_reuses_the_parsed_include_and_respects_replay_limits() {
 }
 
 #[test]
+fn changing_a_bound_plan_moves_only_the_current_process_variables() {
+    use rspice_core::analysis::monte_carlo::Distribution;
+    use rspice_core::engine::{MonteCarloRunConfig, MonteCarloVariationSource};
+    use rspice_core::netlist::{SpectreSpread, SpectreStatisticalCoordinate};
+    let directory = TempDeckDir::new("changed");
+    let original = swept_statistical_deck(directory.path(), "").spectre_statistics;
+    let deck = |directive: &str| {
+        Netlist::parse(&format!(
+        "retarget\n.param rtop=1k rb=2k\n{directive}\nV1 in 0 1\nR1 in out {{rtop}}\nR2 out 0 {{rb}}\n.end"
+    )).unwrap()
+    };
+    let authored = deck(&original.to_parser_directive().unwrap());
+    let mut attached = deck("");
+    attached.spectre_statistics = original;
+    let (replayed, _) = Engine::create_perturbed_netlist_multi_with_limits_and_abort(
+        &attached,
+        &[],
+        Default::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    let coordinate = SpectreStatisticalCoordinate {
+        temperature_celsius: 27.,
+        seed: 17,
+        ..Default::default()
+    };
+    for mut active in [authored, replayed] {
+        active.spectre_statistical_coordinate = Some(coordinate.clone());
+        let check = |active: &Netlist| {
+            let sampled = active
+                .spectre_statistics
+                .sample_process(&active.params, &coordinate)
+                .unwrap();
+            let top = sampled.get("RTOP").copied().unwrap_or(1e3);
+            let load = sampled.get("RB").copied().unwrap_or(2e3);
+            let expected = load / (top + load);
+            let op = engine().run_dc_op(active).unwrap();
+            assert!((op.try_voltage_named("out").unwrap() - expected).abs() < 1e-12);
+            for variation_source in [
+                MonteCarloVariationSource::ParameterTolerance,
+                MonteCarloVariationSource::DeckStatistics,
+            ] {
+                let study = MonteCarloRunConfig {
+                    first_trial: 0,
+                    num_runs: 2,
+                    seed: 17,
+                    distribution: Distribution::Uniform { tolerance: 0.1 },
+                    variation_source,
+                    parameter_filter: None,
+                    environment: None,
+                };
+                let data = engine()
+                    .run_monte_carlo_voltages_with_abort(active, &study, &NoAbort)
+                    .unwrap();
+                assert!(
+                    (data.variables["V(OUT)"].samples[0] - expected).abs() < 1e-12,
+                    "{variation_source:?}"
+                );
+            }
+        };
+        active.spectre_statistics.variations[0].spread =
+            SpectreSpread::StandardDeviation("150".into());
+        check(&active);
+        active.spectre_statistics.variations[0].parameter = "rb".into();
+        check(&active);
+    }
+}
+
+#[test]
+fn removing_a_plan_recovers_the_nominal_source() {
+    let directory = TempDeckDir::new("removed");
+    let plan = swept_statistical_deck(directory.path(), "").spectre_statistics;
+    let mut deck = Netlist::parse(&format!(
+        "remove\n.param rtop=1k\n{}\nV1 out 0 {{rtop/1000}}\nR1 out 0 1k\n.end",
+        plan.to_parser_directive().unwrap()
+    ))
+    .unwrap();
+    deck.spectre_statistics = Default::default();
+    assert_eq!(
+        engine()
+            .run_dc_op(&deck)
+            .unwrap()
+            .try_voltage_named("out")
+            .unwrap(),
+        1.
+    );
+}
+
+#[test]
 fn a_deck_without_a_statistics_block_is_untouched_by_coordinate_stamping() {
     let directory = TempDeckDir::new("no_statistics");
     let deck = directory.path().join("plain.cir");

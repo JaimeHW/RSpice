@@ -1684,6 +1684,8 @@ pub struct Netlist {
     /// Native Spectre process/mismatch distributions retained as an
     /// executable, validated statistical plan.
     pub spectre_statistics: SpectreStatisticsPlan,
+    /// The parser's original binding decisions, shared across root replays.
+    bound_statistics: Option<std::sync::Arc<SpectreStatisticsPlan>>,
     /// Statistical run coordinate a Spectre `statistics` block draws from.
     ///
     /// Monte Carlo drivers set this per trial. Every other coordinate is
@@ -3163,12 +3165,12 @@ impl Netlist {
         if options.spice_dialect.is_none() && options.expression_dialect == Default::default() {
             options.expression_dialect = self.ast_overlay.caller_expressions;
         }
-        if !self.spectre_statistics.variations.is_empty()
+        if (self.bound_statistics.is_some() || !self.spectre_statistics.variations.is_empty())
             && self.source_text.as_deref() == Some(input)
             && self
                 .replay_source
                 .as_ref()
-                .is_none_or(|source| source.scans.plain_statistics())
+                .is_none_or(|source| !source.scans.reads_statistics(&self.spectre_statistics))
         {
             return self
                 .replay_cached(
@@ -5020,6 +5022,7 @@ impl Default for Netlist {
             subcircuits: Vec::new(),
             params: ParamContext::new(),
             spectre_statistics: SpectreStatisticsPlan::default(),
+            bound_statistics: None,
             spectre_statistical_coordinate: None,
             spectre_mismatch_override: None,
             initial_conditions: Vec::new(),

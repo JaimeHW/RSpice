@@ -20,7 +20,7 @@ pub(super) struct RootScans {
     /// comments follow Xyce's syntax.
     body_start: usize,
     xyce_syntax: bool,
-    pub(super) spectre_statistics: SpectreStatisticsPlan,
+    pub(super) spectre_statistics: Option<Arc<SpectreStatisticsPlan>>,
     pub(super) option_and_temperature_cards: Vec<ScannedCard>,
     pub(super) forward_parameter_names: Arc<forward_params::ForwardParameterNames>,
     /// Lines that start with a letter, each of which may be an element card.
@@ -74,7 +74,8 @@ impl RootScans {
         Ok(Self {
             body_start,
             xyce_syntax,
-            spectre_statistics,
+            spectre_statistics: (spectre_statistics != SpectreStatisticsPlan::default())
+                .then(|| Arc::new(spectre_statistics)),
             option_and_temperature_cards,
             forward_parameter_names,
             element_cards,
@@ -109,10 +110,13 @@ impl RootScans {
 pub(crate) struct RootScansCell(OnceLock<Arc<RootScans>>);
 
 impl RootScansCell {
-    pub(in crate::netlist) fn plain_statistics(&self) -> bool {
-        self.0
-            .get()
-            .is_some_and(|scan| scan.spectre_statistics == SpectreStatisticsPlan::default())
+    pub(in crate::netlist) fn reads_statistics(&self, plan: &SpectreStatisticsPlan) -> bool {
+        self.0.get().is_some_and(|scan| {
+            scan.spectre_statistics
+                .as_deref()
+                .unwrap_or(&SpectreStatisticsPlan::default())
+                == plan
+        })
     }
 }
 

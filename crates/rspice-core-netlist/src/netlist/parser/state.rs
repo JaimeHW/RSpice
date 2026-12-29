@@ -423,6 +423,7 @@ impl ParseState {
             subcircuits,
             params,
             spectre_statistics: self.spectre_statistics,
+            bound_statistics: None,
             spectre_statistical_coordinate: None,
             spectre_mismatch_override: None,
             initial_conditions: self.initial_conditions,

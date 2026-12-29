@@ -7269,6 +7269,7 @@ impl Engine {
         // FlattenedDeck::reusable_for checks the actual root by identity.
         let rebound = if netlist.spectre_statistical_coordinate.is_some()
             || netlist.spectre_statistics.trial.is_some()
+            || netlist.has_bound_statistics()
         {
             self.statistical_deck(netlist, abort)?
         } else {

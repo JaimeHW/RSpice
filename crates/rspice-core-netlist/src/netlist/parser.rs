@@ -958,7 +958,7 @@ struct ParserReplay<'a> {
     redefinitions: Option<&'a mut RootRedefinitions>,
     /// The scans of the reading this pass parses, when it keeps them.
     scans: Option<&'a RootScansCell>,
-    /// A host may attach a plan after parsing a plain source.
+    /// An explicit plan can replace or clear the one read from source.
     statistics: Option<&'a SpectreStatisticsPlan>,
 }
 
@@ -1125,17 +1125,21 @@ fn parse_netlist_impl(
         options.parameter_redefinition_diagnostic_policy,
     );
     let scans = root_scans::root_scans(replay.scans, &lines, body_start, xyce_syntax, abort)?;
-    state.spectre_statistics = scans.spectre_statistics.clone();
-    if let Some(plan) = replay.statistics
-        && state.spectre_statistics == SpectreStatisticsPlan::default()
+    // Keep the plan that decided which values to defer. A host can replace
+    // the public plan, or remove it, before requesting a statistical draw.
+    let bound_statistics = if let Some(plan) = replay.statistics
+        && scans.spectre_statistics.as_deref() != Some(plan)
     {
         plan.validate_structure()
             .map_err(|error| ParseError::Syntax {
                 line: 0,
                 message: error.to_string(),
             })?;
-        state.spectre_statistics.clone_from(plan);
-    }
+        Some(std::sync::Arc::new(plan.clone()))
+    } else {
+        scans.spectre_statistics.clone()
+    };
+    state.spectre_statistics = bound_statistics.as_deref().cloned().unwrap_or_default();
     state.params.set_spectre_statistical_parameters(
         state
             .spectre_statistics
@@ -1391,6 +1395,7 @@ fn parse_netlist_impl(
         root_eof.unwrap_or_else(|| NetlistSourceLocation::in_memory(lines.len() + 1)),
         abort,
     )?;
+    netlist.bound_statistics = bound_statistics;
     netlist.ast_overlay.input_profile = options.spice_profile.unwrap_or_default();
     netlist.ast_overlay.profile_declarations = profile_declarations;
     netlist.ast_overlay.caller_profile = caller_profile;
