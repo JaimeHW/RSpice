@@ -186,24 +186,21 @@ impl Steps {
                 break;
             }
             if instants.last() == Some(&time) {
-                *levels.last_mut().expect("one level per instant") = level;
-            } else {
+                // The later update supersedes this instant. Compare with
+                // its predecessor again so a return cancels the step.
+                instants.pop();
+                levels.pop();
+            }
+            if levels.last() != Some(&level) {
                 instants.push(time);
                 levels.push(level);
             }
         }
-        let mut steps = Self {
-            instants: Vec::with_capacity(levels.len()),
-            levels: Vec::with_capacity(levels.len()),
+        Self {
+            instants,
+            levels,
             end,
-        };
-        for (instant, level) in instants.into_iter().zip(levels) {
-            if steps.levels.last() != Some(&level) {
-                steps.instants.push(instant);
-                steps.levels.push(level);
-            }
         }
-        steps
     }
 
     fn start(&self) -> Value {
@@ -1480,7 +1477,11 @@ mod tests {
                 (2.0, one),
                 (2.0, zero),
                 (3.0, zero),
+                (5.0, zero),
+                (5.0, Level::Undefined('z')),
                 (5.0, one),
+                (8.0, Level::Undefined('x')),
+                (8.0, one),
             ],
             10.0,
         );
