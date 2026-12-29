@@ -1,7 +1,7 @@
 //! Reading PSpice's `DEV` and `LOT` spreads and `.DISTRIBUTION` cards.
 
-use super::stream::*;
-use super::values::*;
+use super::stream::TokenStream;
+use super::values::{expect_ident, expect_value, skip_commas, try_value};
 use super::{ParamContext, ParametricValue, ParseError, TokenKind};
 use crate::Value;
 use crate::netlist::model_tolerances::{
