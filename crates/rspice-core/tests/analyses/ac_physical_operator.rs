@@ -1193,6 +1193,18 @@ fn a_differential_network_nothing_connects_to_ground_is_solved_from_its_negative
 }
 
 #[test]
+fn only_a_physical_return_can_carry_a_single_ended_drive() {
+    let leads = "R1 out x 1m\nR2 x a 1m\nR3 out y 1m\nR4 y a 1m";
+    assert_solver_singular(&format!("floating\nI1 0 out AC 1\n{leads}\n.end"));
+    let balanced = solve_one(&format!("balanced\nI1 a out AC 1\n{leads}\n.end"));
+    assert!((voltage(&balanced, "out") - voltage(&balanced, "a") - 1e-3).norm() < 1e-15);
+    for r in [1e6, 1e15] {
+        let grounded = solve_one(&format!("return\nI1 0 out AC 1\n{leads}\nR5 a 0 {r}\n.end"));
+        assert!((voltage(&grounded, "out") / (r + 1e-3) - 1.).norm() < 1e-12);
+    }
+}
+
+#[test]
 fn frequency_activated_behavioral_voltage_identity_is_singular() {
     // At DC, HERTZ is zero and BID prescribes V(out)=0, so the bias point is
     // well-defined. At an AC frequency the exact small-signal equation becomes

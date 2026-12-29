@@ -7859,16 +7859,22 @@ struct CommonVoltage {
     nodes: usize,
 }
 
-// Accept one weak grounded RC load in a symmetric resistive network.
+// Identify weakly grounded resistors with at most one reactive load.
 // A metered resistor has a trailing -R diagonal and two opposite unit
 // incidences. Its unknown is a current, outside the common voltage shift.
-fn grounded_rc_reference(
+fn weak_resistive_network(
     csc: &SymbolicSparseColMat<usize>,
     layout: &ResidualLayout,
     values: &[Complex64],
-) -> Option<CommonVoltage> {
+) -> Option<(Option<usize>, usize)> {
     let n = csc.ncols();
     if n < 3 {
+        return None;
+    }
+    // Either a metered resistor or a conductive node must end the
+    // pattern. In particular, skip the usual ideal source row directly.
+    let last = csc.col_ptr()[n].checked_sub(1)?;
+    if last < csc.col_ptr()[n - 1] || csc.row_idx()[last] != n - 1 || values[last].re == 0.0 {
         return None;
     }
     let diagonal = |i| {
@@ -7876,7 +7882,11 @@ fn grounded_rc_reference(
             .map(|k| values[k])
             .unwrap_or_default()
     };
-    let nodes = (0..n).rev().find(|&i| diagonal(i).re >= 0.0)? + 1;
+    let nodes = if values[last].re > 0.0 {
+        n
+    } else {
+        (0..n - 1).rev().find(|&i| diagonal(i).re >= 0.0)? + 1
+    };
     let mut root = None;
     for j in 0..n {
         let entries = |op| {
@@ -7934,7 +7944,59 @@ fn grounded_rc_reference(
             return None;
         }
     }
-    Some(CommonVoltage { root: root?, nodes })
+    Some((root, nodes))
+}
+
+// A floating network's node equations sum to zero in every column.
+// Keep a second exact sum for rounding errors. Refuse the proof if
+// even that part loses a bit, or any reactive term survives.
+fn zero_return(
+    terms: impl Iterator<Item = usize>,
+    values: &[Complex64],
+    (re, im): (&[Value], &[Value]),
+) -> bool {
+    let mut sum = 0.0;
+    let mut tail = 0.0;
+    for k in terms {
+        if values[k].im != 0.0 || im.get(k).is_some_and(|&x| x != 0.0) {
+            return false;
+        }
+        for x in [values[k].re, re.get(k).copied().unwrap_or_default()] {
+            let next = sum + x;
+            let error = stamp_error(next, sum, x);
+            let rest = tail + error;
+            if stamp_error(rest, tail, error) != 0.0 {
+                return false;
+            }
+            sum = next;
+            tail = rest;
+        }
+    }
+    sum == -tail
+}
+
+fn grounded_rc_reference(
+    csc: &SymbolicSparseColMat<usize>,
+    layout: &ResidualLayout,
+    values: &[Complex64],
+    real_tails: Option<(&[Value], &[Value])>,
+) -> Result<Option<CommonVoltage>, SolverError> {
+    let Some((reactive, nodes)) = weak_resistive_network(csc, layout, values) else {
+        return Ok(None);
+    };
+    if let Some(root) = reactive {
+        return Ok(Some(CommonVoltage { root, nodes }));
+    }
+    let Some(tails) = real_tails else {
+        return Ok(None);
+    };
+    for j in 0..csc.ncols() {
+        let terms = (csc.col_ptr()[j]..csc.col_ptr()[j + 1]).filter(|&k| csc.row_idx()[k] < nodes);
+        if !zero_return(terms, values, tails) {
+            return Ok((j < nodes).then_some(CommonVoltage { root: j, nodes }));
+        }
+    }
+    Err(SolverError::SingularMatrix)
 }
 
 fn solve_in_differences(
@@ -8504,9 +8566,8 @@ fn grounded_series_load(
 /// scalings preserve phase while bringing both axes into a numerically safe
 /// range for sparse pivoting.
 fn equilibrate_complex_matrix(
-    csc: &SymbolicSparseColMat<usize>,
-    layout: &ResidualLayout,
-    values: &[Complex64],
+    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
+    real_tails: Option<(&[Value], &[Value])>,
     scaled_values: &mut Vec<Complex64>,
     row_scale: &mut Vec<Value>,
     col_scale: &mut Vec<Value>,
@@ -8582,11 +8643,11 @@ fn equilibrate_complex_matrix(
             return Err(SolverError::Overflow);
         }
     }
-    Ok(if reactive_count == 1 {
-        grounded_rc_reference(csc, layout, values)
+    if reactive_count == 1 || (reactive_count == 0 && real_tails.is_some()) {
+        grounded_rc_reference(csc, layout, values, real_tails)
     } else {
-        None
-    })
+        Ok(None)
+    }
 }
 
 fn scale_complex_rhs(
@@ -9956,7 +10017,7 @@ impl ComplexMatrix {
             self.create_workspace()?;
         }
 
-        let accepted = {
+        let accepted = 'batch: {
             let Self {
                 csc,
                 values,
@@ -9969,15 +10030,25 @@ impl ComplexMatrix {
             };
             if !*factorization_valid {
                 ws.weak_reference = equilibrate_complex_matrix(
-                    csc,
-                    &self.residual_layout,
-                    values,
+                    (csc, &self.residual_layout, values),
+                    (self.solver_options.circuit_lu_robustness == CircuitLuRobustness::Enhanced)
+                        .then_some((&self.real_lo, &self.imag_lo)),
                     &mut ws.scaled_values,
                     &mut ws.row_scale,
                     &mut ws.col_scale,
                     &mut ws.reactive_columns,
                 )?;
-                ws.factors.factor(csc, &ws.scaled_values)?;
+                if let Err(error) = ws.factors.factor(csc, &ws.scaled_values) {
+                    // Scalar retries can recover a weak pivot lost before the batch solve.
+                    if matches!(error, SolverError::SingularMatrix)
+                        && ws.weak_reference.is_some()
+                        && self.solver_options.circuit_lu_robustness
+                            == CircuitLuRobustness::Enhanced
+                    {
+                        break 'batch false;
+                    }
+                    return Err(error);
+                }
                 *factorization_valid = true;
             }
             let rhs_scale = match operation {
@@ -10094,7 +10165,13 @@ impl ComplexMatrix {
                 rhs,
                 operation,
                 (&self.real_lo, &self.imag_lo),
-                grounded_rc_reference(&self.csc, &self.residual_layout, &self.values),
+                grounded_rc_reference(
+                    &self.csc,
+                    &self.residual_layout,
+                    &self.values,
+                    (self.solver_options.circuit_lu_robustness == CircuitLuRobustness::Enhanced)
+                        .then_some((&self.real_lo, &self.imag_lo)),
+                )?,
             )
         {
             *solution = candidate;
@@ -10309,9 +10386,9 @@ impl ComplexMatrix {
 
         if !*factorization_valid {
             ws.weak_reference = equilibrate_complex_matrix(
-                csc,
-                residual_layout,
-                values,
+                (csc, residual_layout, values),
+                (self.solver_options.circuit_lu_robustness == CircuitLuRobustness::Enhanced)
+                    .then_some((&self.real_lo, &self.imag_lo)),
                 &mut ws.scaled_values,
                 &mut ws.row_scale,
                 &mut ws.col_scale,
@@ -14891,6 +14968,48 @@ mod tests {
     }
 
     #[test]
+    fn parallel_leads_distinguish_no_return_from_a_sub_ulp_real_return() {
+        for legs in [2, 4] {
+            let n = 2 + legs;
+            let g = 2e3 / legs as Value;
+            let mut entries = Vec::new();
+            for k in 2..n {
+                for i in [0, 1] {
+                    entries.extend([(i, i, g), (i, k, -g), (k, i, -g), (k, k, g)]);
+                }
+            }
+            let pattern = StaticMatrix::from_triplets(n, n, &entries).unwrap();
+            let mut ac = ComplexMatrix::from_real_structure(&pattern);
+            for (i, j, value) in entries {
+                ac.add_real(i, j, value);
+            }
+            let mut drive = vec![Complex64::ZERO; 2 * n];
+            drive[0] = Complex64::ONE;
+            drive[n] = Complex64::ONE;
+            drive[n + 1] = -Complex64::ONE;
+            let mut out = Vec::new();
+            for transpose in [false, true] {
+                let solve = |ac: &mut ComplexMatrix, out: &mut Vec<Complex64>| {
+                    if transpose {
+                        ac.solve_many_transpose_into(&drive, 2, out)
+                    } else {
+                        ac.solve_many_into(&drive, 2, out)
+                    }
+                };
+                assert!(matches!(
+                    solve(&mut ac, &mut out),
+                    Err(SolverError::SingularMatrix)
+                ));
+                ac.add_real(1, 1, 1e-15);
+                solve(&mut ac, &mut out).unwrap();
+                assert!((out[0].re / 1e15 - 1.).abs() < 1e-12);
+                assert!((out[n] - 1e-3).norm() < 1e-15);
+                ac.add_real(1, 1, -1e-15);
+            }
+        }
+    }
+
+    #[test]
     fn a_grounded_rc_reference_rejects_controlled_or_reactive_links() {
         let entries = [
             (0, 2, 1.),
@@ -14907,7 +15026,9 @@ mod tests {
             matrix.add_real(i, j, g);
         }
         let selected = |m: &ComplexMatrix| {
-            grounded_rc_reference(&m.csc, &m.residual_layout, &m.values).map(|v| (v.root, v.nodes))
+            grounded_rc_reference(&m.csc, &m.residual_layout, &m.values, None)
+                .unwrap()
+                .map(|v| (v.root, v.nodes))
         };
         assert_eq!(selected(&matrix), None);
         matrix.add_imag(1, 1, 1e-14);
