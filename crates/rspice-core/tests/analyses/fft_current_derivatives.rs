@@ -86,6 +86,21 @@ fn fft_stream_checks_the_same_budget_and_cards_through_finalization() {
         pass.rows(&deck, &rows, &NoAbort).unwrap();
         assert!(pass.finish(&changed, &NoAbort).is_err());
     }
+
+    // Eight samples already fill the FFT. The ninth retained row must
+    // still be delivered and must be valid before publishing a result.
+    let mut partial = rows.clone();
+    partial.time.pop();
+    partial.step_sizes.pop();
+    partial.voltages[0].pop();
+    partial.branch_currents[0].pop();
+    let mut pass = open(&engine).unwrap().unwrap();
+    pass.rows(&deck, &partial, &NoAbort).unwrap();
+    assert!(pass.finish(&deck, &NoAbort).is_err());
+    let mut pass = open(&engine).unwrap().unwrap();
+    pass.rows(&deck, &rows, &NoAbort).unwrap();
+    assert!(pass.rows(&deck, &rows, &NoAbort).is_err());
+    assert!(pass.finish(&deck, &NoAbort).is_err());
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

@@ -207,8 +207,10 @@ pub struct TransientFftStream {
     mode: XyceFftMode,
     accurate_sampling: bool,
     emit_metrics: bool,
-    /// The last row's time, which the next span's rows follow.
+    /// Actual run bounds used to qualify the spectrum, before any FFT prefix.
+    history: (Value, Value),
     last_time: Option<Value>,
+    failed: bool,
     cards: Vec<FftCard>,
 }
 
@@ -256,6 +258,12 @@ impl Engine {
             return Ok(None);
         }
         preflight(&engine, netlist, transient_stop, &crate::NoAbort)?;
+        if !history.0.is_finite() || !history.1.is_finite() || history.0 > history.1 {
+            return Err(SimulationError::Circuit(
+                ".FFT requires finite ordered history bounds".into(),
+            ));
+        }
+        let retained = history;
         let prefix = history::matching(prefix, netlist, transient_stop, history.0)?;
         let history = if prefix.is_some() {
             (0.0, history.1)
@@ -284,7 +292,9 @@ impl Engine {
             mode,
             accurate_sampling: uses_accurate_sampling(netlist),
             emit_metrics: netlist.options.fft_output_metrics.unwrap_or(false),
+            history: retained,
             last_time: None,
+            failed: false,
             cards,
         }))
     }
@@ -317,6 +327,19 @@ impl TransientFftStream {
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
         self.check_requests(netlist)?;
+        if self.failed || span.current_impulses.is_some() || span.voltage_impulses.is_some() {
+            return Err(SimulationError::Circuit(
+                ".FFT needs an uninterrupted finite sample stream".into(),
+            ));
+        }
+        // A later card can fail after an earlier card has consumed this
+        // span. Never publish a mixture of partial and complete records.
+        self.failed = true;
+        if self.last_time.is_none() && span.time.first().is_some_and(|&t| t != self.history.0) {
+            return Err(SimulationError::Circuit(
+                ".FFT stream starts at the wrong time".into(),
+            ));
+        }
         for &time in &span.time {
             if !time.is_finite() || self.last_time.is_some_and(|last| time <= last) {
                 return Err(SimulationError::Circuit(
@@ -359,6 +382,7 @@ impl TransientFftStream {
             }
             card.record.push(&span.time, &values, abort)?;
         }
+        self.failed = false;
         Ok(())
     }
 
@@ -369,9 +393,9 @@ impl TransientFftStream {
         abort: &dyn AbortSignal,
     ) -> Result<Vec<TransientFftResult>, SimulationError> {
         self.check_requests(netlist)?;
-        if self.last_time.is_none() {
+        if self.failed || self.last_time != Some(self.history.1) {
             return Err(SimulationError::Circuit(
-                ".FFT requires at least one retained transient sample".to_string(),
+                ".FFT stream did not deliver its declared history".into(),
             ));
         }
         let mut planner = FftPlanner::<Value>::new();
