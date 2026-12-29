@@ -290,11 +290,8 @@ impl PwlWaveform {
             0.0
         };
         let (physical, repeat, _) = self.playback_clock(repeat_from, source_delay, at);
-        let times = crate::numerics::pwl_event_points(
-            self.times.iter().copied().zip(self.values.iter().copied()),
-            retain_flat_knots,
-        )
-        .map(move |(time, _)| physical(time));
+        let times = crate::numerics::pwl_event_points(self.unscaled_points(), retain_flat_knots)
+            .map(move |(time, _)| physical(time));
         (
             times,
             repeat.map(|(start, period)| (physical(start), period)),
@@ -726,10 +723,8 @@ impl PwlWaveform {
         if self.value_scale == 0.0 {
             return None;
         }
-        crate::numerics::minimum_pwl_interval(
-            self.times.iter().copied().zip(self.values.iter().copied()),
-        )
-        .map(|interval| interval * self.time_scale.abs())
+        crate::numerics::minimum_pwl_interval(self.unscaled_points())
+            .map(|interval| interval * self.time_scale.abs())
     }
 
     /// Compare a virtual repeat endpoint before projecting the raw time.
@@ -770,14 +765,19 @@ impl PwlWaveform {
             .map(|t| self.project_time(t, 0.0))
     }
 
+    /// Authored knots before scaling. Repeated event detection must
+    /// preserve a nonzero slope even when an offset rounds both levels alike.
+    #[doc(hidden)]
+    pub fn unscaled_points(&self) -> impl DoubleEndedIterator<Item = (Value, Value)> + Clone + '_ {
+        self.times.iter().copied().zip(self.values.iter().copied())
+    }
+
     /// Authored times and played levels. Structural checks subtract raw
     /// timestamps before scaling their differences, as playback does.
     #[doc(hidden)]
     pub fn raw_time_points(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
-        self.times
-            .iter()
-            .zip(&self.values)
-            .map(|(&time, &value)| (time, self.scale_value(value)))
+        self.unscaled_points()
+            .map(|(time, value)| (time, self.scale_value(value)))
     }
 
     /// Scaled authored points before the time offset.
@@ -792,11 +792,8 @@ impl PwlWaveform {
         &self,
         retain_flat_knots: bool,
     ) -> impl Iterator<Item = Value> + '_ {
-        crate::numerics::pwl_event_points(
-            self.times.iter().copied().zip(self.values.iter().copied()),
-            retain_flat_knots,
-        )
-        .map(|(time, _)| self.project_time(time, 0.0))
+        crate::numerics::pwl_event_points(self.unscaled_points(), retain_flat_knots)
+            .map(|(time, _)| self.project_time(time, 0.0))
     }
 }
 

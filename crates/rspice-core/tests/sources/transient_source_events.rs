@@ -338,6 +338,48 @@ fn advancing_a_pulse_by_whole_periods_preserves_its_edges_and_ramps() {
 }
 
 #[test]
+fn repeated_pwl_holds_keep_the_first_pass_without_scheduling_idle_cycles() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    let path = "rspice-constant-pwl-repeat.csv";
+    register_table(path, std::sync::Arc::from(&b"0 0\n1 1\n2 1\n"[..]));
+    let mut config = SimulationConfig::default();
+    config.resource_limits.max_result_values = 1024;
+    let engine = Engine::new(config);
+    let deck = |source| {
+        Netlist::parse(&format!("repeated hold\nV1 v 0 {source}\nR1 v 0 1k\n.end")).unwrap()
+    };
+    let (stop, step) = (0.01, 0.0005);
+    let events = |netlist: &Netlist| {
+        engine.transient_source_event_times_with_abort(netlist, stop, step, &[], &NoAbort)
+    };
+    for source in [
+        "PWL(0 0 1u 1 2u 1) R=1u",
+        "PWL(0 0 1u 0 1u 1 2u 1) R=1u",
+        "PWL(0 1 1u 1 2u 1) R=0",
+        "PWL(FILE='rspice-constant-pwl-repeat.csv' TSCALE=1u R=1.5)",
+    ] {
+        let netlist = deck(source);
+        assert_eq!(events(&netlist).unwrap(), [0., 1e-6, 2e-6], "{source}");
+        let trace = engine.run_tran(&netlist, stop, step).unwrap();
+        assert_eq!(
+            trace.try_voltage_waveform_named("v").unwrap().last(),
+            Some(&1.)
+        );
+    }
+    // Starting inside the ramp still needs every cycle.
+    for source in [
+        "PWL(0 0 1u 1 2u 1) R=.9u",
+        "PWL(FILE='rspice-constant-pwl-repeat.csv' TSCALE=1u R=.9)",
+    ] {
+        assert!(matches!(
+            events(&deck(source)),
+            Err(SimulationError::ResourceLimit(_))
+        ));
+    }
+    unregister_table(path);
+}
+
+#[test]
 fn repeated_file_events_skip_inactive_cycles_before_zero() {
     use rspice_core::device::pwl_file::{register_table, unregister_table};
     use rspice_core::engine::TransientStartupMode;

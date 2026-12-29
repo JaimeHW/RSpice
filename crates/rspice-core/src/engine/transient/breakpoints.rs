@@ -765,6 +765,8 @@ impl Engine {
                 if pwl_steps_at_delay && !points.is_empty() {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
                 }
+                let repeat_from =
+                    Self::active_pwl_repeat(*repeat_from, points.iter().copied(), abort)?;
                 let times = crate::numerics::pwl_event_points(
                     points.iter().copied(),
                     matches!(
@@ -778,7 +780,7 @@ impl Engine {
                     breakpoints,
                     times,
                     points.first().zip(points.last()).and_then(|(first, last)| {
-                        crate::numerics::pwl_repeat_geometry(first.0, last.0, *repeat_from)
+                        crate::numerics::pwl_repeat_geometry(first.0, last.0, repeat_from)
                             .map(|(start, period)| (start + *delay, period))
                     }),
                     tstop,
@@ -807,8 +809,13 @@ impl Engine {
                     )));
                 }
                 let mut schedule = |wf: &crate::device::pwl_file::PwlWaveform| {
+                    let repeat_from = if wf.value_scale == 0.0 {
+                        None
+                    } else {
+                        Self::active_pwl_repeat(*repeat_from, wf.unscaled_points(), abort)?
+                    };
                     let (times, repeat) = wf.event_clocks(
-                        *repeat_from,
+                        repeat_from,
                         *delay,
                         matches!(
                             context.geometry,
@@ -1029,6 +1036,38 @@ impl Engine {
             }
         }
         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)
+    }
+
+    // A repeat starting on a hold contributes no events if every later
+    // interval stays at that level. Work in raw time so a rounded offset
+    // cannot hide a short ramp, and keep every knot of the first pass.
+    fn active_pwl_repeat(
+        repeat_from: Option<Value>,
+        mut points: impl DoubleEndedIterator<Item = (Value, Value)> + Clone,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Value>, SimulationError> {
+        let Some(start) = repeat_from else {
+            return Ok(None);
+        };
+        let (Some((first, _)), Some((mut end, level))) =
+            (points.clone().next(), points.next_back())
+        else {
+            return Ok(None);
+        };
+        let start = start.max(first);
+        for (index, (time, value)) in points.rev().enumerate() {
+            if end <= start {
+                break;
+            }
+            if value != level {
+                return Ok(repeat_from);
+            }
+            if index.is_multiple_of(1024) && abort.is_aborted() {
+                return Err(SimulationError::Aborted);
+            }
+            end = time;
+        }
+        Ok(None)
     }
 
     fn add_repeating_pwl_breakpoints<I>(
