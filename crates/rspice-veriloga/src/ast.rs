@@ -148,9 +148,7 @@ pub struct PackageDecl {
     pub typedefs: Vec<SvTypedef>,
     /// Its parameters, every one of them local (section 26.2).
     pub parameters: Vec<ParameterDecl>,
-    /// The functions it declares. A package function here serves one
-    /// purpose: standing as a nettype's resolution function (section
-    /// 6.6.7). Calling one from a module is refused by name.
+    pub constants: Vec<DigitalVariableDecl>,
     pub functions: Vec<DigitalRoutine>,
     pub span: Span,
 }
@@ -337,6 +335,7 @@ pub enum UnitItem {
     Typedef(SvTypedef),
     /// A parameter there is local, as in a package.
     Parameter(Box<ParameterDecl>),
+    Const(Box<DigitalVariableDecl>),
 }
 
 /// One `connectrules` … `endconnectrules` block.

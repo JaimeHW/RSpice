@@ -96,6 +96,22 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
                 .splice(0..0, added.iter().cloned());
         }
         module.localparams.splice(0..0, added);
+        // Keep const objects as variables. They are initialized before module
+        // variables, but are never parameters in ranges or generate conditions.
+        if !bound.constants.is_empty() {
+            for item in bound.constants.iter_mut().flat_map(|decl| &mut decl.items) {
+                if item.span.start > start.start {
+                    item.span = start;
+                }
+            }
+            if let Some(template) = &mut module.generate_template {
+                template
+                    .module
+                    .digital_variables
+                    .splice(0..0, bound.constants.iter().cloned());
+            }
+            module.digital_variables.splice(0..0, bound.constants);
+        }
         // Bind before evaluating any widths that depend on a function call.
         crate::parser::bind_routine_calls(module, &source.named_arguments)?;
         if let Some(template) = &mut module.generate_template {
@@ -155,17 +171,26 @@ enum Declared<'u> {
     Nettype(&'u NettypeDecl),
     Typedef(&'u SvTypedef),
     Parameter(&'u ParameterDecl),
+    Const(&'u DigitalVariableDecl, &'u DigitalDeclItem),
     /// A callable function or a nettype resolver (section 6.6.7).
     Routine(&'u DigitalRoutine),
 }
 
 impl Declared<'_> {
+    // The unit prefix disambiguates a visible name. It cannot make a later
+    // declaration visible earlier (IEEE 1800-2017 section 3.12.1).
+    fn visible_at(self, scope: Scope<'_>, span: Span) -> bool {
+        !matches!((scope, self), (Scope::Unit, Self::Const(_, item))
+            if item.span.source == span.source && item.span.start > span.start)
+    }
+
     /// What the declaration is, for a message that found the wrong kind.
     fn describe(self) -> &'static str {
         match self {
             Self::Nettype(_) => "a nettype",
             Self::Typedef(_) => "a data type",
             Self::Parameter(_) => "a parameter",
+            Self::Const(..) => "a const variable",
             Self::Routine(routine) if !routine.is_function() => "a task",
             Self::Routine(_) => "a function",
         }
@@ -179,6 +204,8 @@ struct Declarations {
     nettypes: Vec<NettypeDecl>,
     typedefs: Vec<SvTypedef>,
     parameters: Vec<ParameterDecl>,
+    constants: Vec<DigitalVariableDecl>,
+    constant_items: std::cell::OnceCell<HashMap<SmolStr, (usize, usize)>>,
     functions: Vec<DigitalRoutine>,
     span: Option<Span>,
 }
@@ -200,6 +227,23 @@ impl Declarations {
                     .iter()
                     .find(|parameter| parameter.name == name)
                     .map(Declared::Parameter)
+            })
+            .or_else(|| {
+                if self.constants.is_empty() {
+                    return None;
+                }
+                let items = self.constant_items.get_or_init(|| {
+                    let mut index = HashMap::with_capacity(self.constants.len());
+                    for (i, decl) in self.constants.iter().enumerate() {
+                        for (j, item) in decl.items.iter().enumerate() {
+                            index.insert(item.name.clone(), (i, j));
+                        }
+                    }
+                    index
+                });
+                let &(decl, item) = items.get(name)?;
+                let decl = &self.constants[decl];
+                Some(Declared::Const(decl, &decl.items[item]))
             })
             .or_else(|| {
                 self.functions
@@ -250,6 +294,8 @@ impl Unit {
                             nettypes: package.nettypes.clone(),
                             typedefs: package.typedefs.clone(),
                             parameters: package.parameters.clone(),
+                            constants: package.constants.clone(),
+                            constant_items: Default::default(),
                             functions: package.functions.clone(),
                             span: Some(package.span),
                         },
@@ -258,6 +304,7 @@ impl Unit {
                 Item::UnitItem(UnitItem::Import(import)) => unit.imports.push(import.clone()),
                 Item::UnitItem(UnitItem::Nettype(nettype)) => unit.nettypes.push(nettype.clone()),
                 Item::UnitItem(UnitItem::Typedef(ty)) => unit.typedefs.push(ty.clone()),
+                Item::UnitItem(UnitItem::Const(decl)) => unit.constants.push((**decl).clone()),
                 Item::UnitItem(UnitItem::Parameter(parameter)) => {
                     unit.parameters.push((**parameter).clone());
                 }
@@ -310,6 +357,7 @@ impl Unit {
             self.package(scope, span)?
         };
         self.exported(scope, name)
+            .filter(|declared| declared.visible_at(scope, span))
             .map(|declared| (scope, declared))
             .ok_or_else(|| error(format!("{} declares no `{name}`", scope.describe()), span))
     }
@@ -325,7 +373,9 @@ impl Unit {
     ) -> Result<Option<(Scope<'u>, Declared<'u>)>, SemanticError> {
         let declarations = self.declarations(scope);
         if let Some(declared) = declarations.own(name) {
-            return Ok(Some((scope, declared)));
+            return Ok(declared
+                .visible_at(scope, span)
+                .then_some((scope, declared)));
         }
         for import in &declarations.imports {
             if import.name.as_deref() == Some(name) {
@@ -362,6 +412,19 @@ impl Unit {
         for scope in scopes {
             let declarations = self.declarations(scope);
             self.check_types(scope, declarations, &mut labels)?;
+            if !declarations.constants.is_empty() {
+                // Check names and cycles even in an unreferenced package.
+                let mut bindings = Parameters::new(self);
+                for decl in &declarations.constants {
+                    for item in &decl.items {
+                        bindings.import(
+                            scope.qualify(&item.name),
+                            scope,
+                            Declared::Const(decl, item),
+                        )?;
+                    }
+                }
+            }
             for import in &declarations.imports {
                 let package = self.package(&import.package, import.span)?;
                 if Scope::Package(&import.package) == scope {
@@ -504,9 +567,6 @@ impl Unit {
             let mut providers = BTreeMap::new();
             let mut first: Option<Span> = None;
             for &(package, import) in &wildcards {
-                let Some(declared) = self.exported(package, name) else {
-                    continue;
-                };
                 // The first reference this import can satisfy, unless the
                 // local declaration already stands before it.
                 let Some(&reference) = spans
@@ -514,6 +574,9 @@ impl Unit {
                     .find(|span| span.start > import.start)
                     .filter(|span| local.is_none_or(|local| span.start < local))
                 else {
+                    continue;
+                };
+                let Some(declared) = self.exported(package, name) else {
                     continue;
                 };
                 providers.insert(package, declared);
@@ -615,6 +678,7 @@ impl Unit {
         for ((scope, found), _) in scoped {
             let name = match found {
                 Declared::Parameter(p) => &p.name,
+                Declared::Const(_, item) => &item.name,
                 Declared::Routine(f) => &f.name,
                 _ => continue,
             };
@@ -669,6 +733,7 @@ impl Unit {
             functions: std::mem::take(&mut parameters.functions)
                 .into_values()
                 .collect(),
+            constants: std::mem::take(&mut parameters.constants),
             parameters: parameters.finish(),
             resolvers: resolvers.finish(),
             net_resolutions,
@@ -684,6 +749,7 @@ struct BoundModule {
     /// The local parameters its uses of package and unit parameters stand
     /// for.
     parameters: Vec<ParameterDecl>,
+    constants: Vec<DigitalVariableDecl>,
     /// Its nettypes' resolution functions, in first-named order.
     resolvers: Vec<NettypeResolver>,
     /// Type, declaring identity and optional local resolution function slot.
@@ -872,6 +938,9 @@ struct Parameters<'u> {
     unit: &'u Unit,
     parameter_types: BTreeMap<SmolStr, SvPackedType>,
     added: BTreeMap<SmolStr, ParameterDecl>,
+    constants: Vec<DigitalVariableDecl>,
+    pending_constants: BTreeSet<SmolStr>,
+    bound_constants: BTreeSet<SmolStr>,
     functions: BTreeMap<SmolStr, DigitalRoutine>,
     binding_depth: usize,
     aggregate_budget: usize,
@@ -886,6 +955,9 @@ impl<'u> Parameters<'u> {
             unit,
             parameter_types: BTreeMap::new(),
             added: BTreeMap::new(),
+            constants: Vec::new(),
+            pending_constants: BTreeSet::new(),
+            bound_constants: BTreeSet::new(),
             functions: BTreeMap::new(),
             binding_depth: 0,
             aggregate_budget: aggregates::MAX_FIELDS,

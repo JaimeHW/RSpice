@@ -110,6 +110,56 @@ fn static_const_initializers_cannot_read_runtime_values() {
 }
 
 #[test]
+fn imported_constants_remain_read_only_variables() {
+    for body in [
+        "initial P::x=2;",
+        "import P::*; initial x++;",
+        "import P::x; initial force x=2;",
+        "initial u=3;",
+        "initial d=$sscanf(\"1\",\"%d\",P::x);",
+    ] {
+        let source = format!(
+            "const int u=0; package P; const int x=1; endpackage
+             module top; int d; {body} endmodule"
+        );
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(error.contains("read-only"), "{body}: {error}");
+    }
+    for body in [
+        "localparam N=P::x;",
+        "logic [P::x:0] v;",
+        "if (P::x) begin : g wire a; end",
+        "import P::x; int x;",
+        "import P::*, Q::*; initial $display(x);",
+    ] {
+        let source = format!(
+            "package P; const int x=1; endpackage package Q; const int x=2; endpackage
+             module top; {body} endmodule"
+        );
+        assert!(compile(&source).is_err(), "{body}");
+    }
+    for body in [
+        "package P; const int x=x; endpackage",
+        "package P; const int x=1; parameter x=2; endpackage",
+        "package P; const int k=unknown; endpackage",
+        "const int v=2; package P; const int x=v; endpackage",
+    ] {
+        assert!(
+            compile(&format!("{body} module top; endmodule")).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_unit_const_is_visible_only_after_its_declaration() {
+    for name in ["x", "$unit::x"] {
+        let source = format!("module top; initial $display({name}); endmodule const int x=3;");
+        assert!(compile(&source).is_err(), "{source}");
+    }
+}
+
+#[test]
 fn ff_reuses_one_static_edge_wait_including_async_reset() {
     let source = "`define FF always_ff\nmodule top; logic clk, rst, d, q;
         `FF @(posedge clk or negedge rst) if (!rst) q <= 0; else q <= d;

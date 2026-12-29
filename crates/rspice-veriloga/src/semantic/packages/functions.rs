@@ -12,6 +12,7 @@ impl<'u> Parameters<'u> {
     ) -> Result<(), SemanticError> {
         let span = match declaration {
             Declared::Parameter(p) if !self.added.contains_key(&name) => p.span,
+            Declared::Const(_, item) if !self.bound_constants.contains(&name) => item.span,
             // A resolver receives the driver's open array through its
             // dedicated ABI. It cannot be called as a scalar function.
             Declared::Routine(f)
@@ -31,11 +32,50 @@ impl<'u> Parameters<'u> {
         self.binding_depth += 1;
         let result = match declaration {
             Declared::Parameter(p) => self.add(name, scope, p),
+            Declared::Const(decl, item) => self.import_const(name, scope, decl, item),
             Declared::Routine(f) => self.import_function(name, scope, f),
             _ => unreachable!(),
         };
         self.binding_depth -= 1;
         result
+    }
+
+    fn import_const(
+        &mut self,
+        name: SmolStr,
+        scope: Scope<'u>,
+        decl: &DigitalVariableDecl,
+        item: &DigitalDeclItem,
+    ) -> Result<(), SemanticError> {
+        if !self.pending_constants.insert(name.clone()) {
+            return Err(error(
+                format!("cyclic const initializer for `{name}`"),
+                item.span,
+            ));
+        }
+        let mut range = decl.range.clone();
+        if let Some(bounds) = &mut range {
+            self.bind_constant(scope, &mut bounds.msb)?;
+            self.bind_constant(scope, &mut bounds.lsb)?;
+        }
+        let mut item = item.clone();
+        item.name = name.clone();
+        for dim in &mut item.dimensions {
+            self.bind_constant(scope, &mut dim.start)?;
+            self.bind_constant(scope, &mut dim.end)?;
+        }
+        if let Some(init) = &mut item.init {
+            self.bind_constant(scope, init)?;
+        }
+        // The initializer dependencies now precede the object in storage order.
+        self.pending_constants.remove(&name);
+        self.bound_constants.insert(name);
+        self.constants.push(DigitalVariableDecl {
+            range,
+            items: vec![item],
+            ..*decl
+        });
+        Ok(())
     }
 
     fn import_function(
@@ -86,6 +126,18 @@ impl<'u> Parameters<'u> {
         let base = match declaration {
             Declared::Routine(f) => &f.name,
             Declared::Parameter(p) => &p.name,
+            Declared::Const(_, item) => {
+                if owner == Scope::Unit && scope != Scope::Unit {
+                    return Err(error(
+                        format!(
+                            "{} cannot reference compilation-unit variable `{name}`",
+                            scope.describe()
+                        ),
+                        span,
+                    ));
+                }
+                &item.name
+            }
             _ => {
                 return Err(error(
                     format!("`{name}` is {} rather than a value", declaration.describe()),

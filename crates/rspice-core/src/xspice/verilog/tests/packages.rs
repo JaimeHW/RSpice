@@ -1368,3 +1368,41 @@ fn static_constants_precede_all_processes_and_automatic_values_refresh_at_entry(
         assert_eq!(stdout(&report), "7 7 8\n7 0 8\n8 1 9\n9 2 10\n");
     }
 }
+
+#[test]
+fn imported_constant_dependencies_stay_in_their_declaring_scope() {
+    let src = r#"const integer x=10, y=x+20;
+    package P;
+        parameter N=5;
+        const logic signed [N-1:0] x=-2, z=3;
+        const int sum=x+z;
+        function automatic int add(input int k);
+            return x+k;
+        endfunction
+    endpackage
+    package Q;
+        import P::*;
+        const int result=2*sum;
+    endpackage
+    module top;
+        import Q::*;
+        import P::sum;
+        localparam N=13;
+        int x=99;
+        const integer total=sum+result+y;
+        if (1) begin : show
+            initial $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                x,$unit::x,y,P::x,$bits(P::x),sum,result,total,P::add(6));
+        end
+    endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("constants.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "99 10 30 -2 5 1 2 33 4\n");
+    }
+}

@@ -25,6 +25,7 @@ impl Parser<'_> {
             nettypes: Vec::new(),
             typedefs: Vec::new(),
             parameters: Vec::new(),
+            constants: Vec::new(),
             functions: Vec::new(),
             span: start,
         };
@@ -49,6 +50,9 @@ impl Parser<'_> {
                 TokenKind::Parameter | TokenKind::Localparam => {
                     package.parameters.extend(self.parse_parameter(&[])?);
                 }
+                _ if self.sv_word("const") => package
+                    .constants
+                    .push(self.parse_const_variable(None, None)?),
                 TokenKind::Function | TokenKind::Task => {
                     package.functions.push(self.parse_digital_routine()?);
                 }
@@ -87,11 +91,9 @@ impl Parser<'_> {
             | (
                 TokenKind::SvReserved,
                 "var" | "logic" | "bit" | "byte" | "int" | "shortint" | "longint" | "shortreal"
-                | "const" | "static" | "automatic",
+                | "static" | "automatic",
             ) => format!(
-                "a variable in package `{package}`: package variables are not supported; a \
-                 package here holds nettypes, parameters and imports (IEEE 1800-2017 section \
-                 26.2)"
+                "mutable package variables are not supported in package `{package}` (IEEE 1800-2017 section 26.2)"
             ),
             _ => return self.unsupported_current("package item"),
         };

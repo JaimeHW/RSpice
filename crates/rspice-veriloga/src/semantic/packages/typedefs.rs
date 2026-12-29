@@ -54,6 +54,12 @@ impl Unit {
             .map(|x| (&x.name, x.span))
             .chain(d.nettypes.iter().map(|x| (&x.name, x.span)))
             .chain(d.parameters.iter().map(|x| (&x.name, x.span)))
+            .chain(
+                d.constants
+                    .iter()
+                    .flat_map(|decl| &decl.items)
+                    .map(|item| (&item.name, item.span)),
+            )
             .chain(d.functions.iter().map(|x| (&x.name, x.span)))
         {
             if let Some(prior) = names.insert(name, span) {

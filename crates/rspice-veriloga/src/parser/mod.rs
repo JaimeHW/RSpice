@@ -445,6 +445,10 @@ impl<'a> Parser<'a> {
                         .into_iter()
                         .map(|p| Item::UnitItem(UnitItem::Parameter(Box::new(p)))),
                 );
+            } else if self.sv_word("const") {
+                items.push(Item::UnitItem(UnitItem::Const(Box::new(
+                    self.parse_const_variable(None, None)?,
+                ))));
             } else if self.check(TokenKind::Nettype) {
                 items.push(Item::UnitItem(UnitItem::Nettype(
                     self.parse_nettype_declaration()?,
