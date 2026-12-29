@@ -94,7 +94,10 @@ impl Register {
 
     // Build one lookup table for many regularly spaced intervals. Each
     // lookup supplies 32 sampled bits and the state following those bits.
-    pub(in super::super) fn count_spaced(&self, spacing: u64) -> impl Fn(u64, u64) -> u64 + '_ {
+    pub(in super::super) fn count_spaced(
+        &self,
+        spacing: u64,
+    ) -> impl FnMut(Option<u64>, u64) -> u64 + '_ {
         let step = self.power_of_x(spacing);
         let mut table = [[0_u64; 256]; 4];
         for k in 0..self.length {
@@ -111,19 +114,30 @@ impl Register {
                 byte[index + weight] = byte[index] ^ value;
             }
         }
-        move |start, len| {
-            let mut state = self.window_at(start) as u32;
+        let (mut state, mut word, mut available) = (0u32, 0u64, 0u64);
+        move |start, mut len| {
+            // Continue a partly consumed word across adjacent intervals.
+            if let Some(index) = start {
+                state = self.window_at(index) as u32;
+                available = 0;
+            }
             let mut high = 0;
-            for i in 0..len.div_ceil(32) {
-                let [a, b, c, d] = state.to_le_bytes();
-                let data = table[0][a as usize]
-                    ^ table[1][b as usize]
-                    ^ table[2][c as usize]
-                    ^ table[3][d as usize];
-                let word = data as u32;
-                let used = (len - i * 32).min(32);
-                high += u64::from((word & (u32::MAX >> (32 - used))).count_ones());
-                state = (data >> 32) as u32;
+            while len > 0 {
+                if available == 0 {
+                    let [a, b, c, d] = state.to_le_bytes();
+                    let data = table[0][a as usize]
+                        ^ table[1][b as usize]
+                        ^ table[2][c as usize]
+                        ^ table[3][d as usize];
+                    word = data & u64::from(u32::MAX);
+                    state = (data >> 32) as u32;
+                    available = 32;
+                }
+                let used = len.min(available);
+                high += u64::from((word & ((1 << used) - 1)).count_ones());
+                word >>= used;
+                available -= used;
+                len -= used;
             }
             high
         }
@@ -171,6 +185,26 @@ impl Register {
 #[cfg(test)]
 mod tests {
     use super::super::{Register, standard_taps};
+
+    #[test]
+    fn sampled_bit_counts_continue_partial_words_and_restart_at_gaps() {
+        for taps in [standard_taps(32).unwrap(), &[20, 17, 11, 7, 2, 1]] {
+            let register = Register::new(taps, 3).unwrap();
+            let bits = register.bits().take(20000).collect::<Vec<_>>();
+            for spacing in [1usize, 12, 67] {
+                let mut count = register.count_spaced(spacing as u64);
+                for start in [253, 3] {
+                    let mut at = start;
+                    for length in [3, 28, 2, 1, 31, 32, 33, 99] {
+                        let expected = (0..length).filter(|i| bits[at + i * spacing]).count();
+                        let resume = (at == start).then_some(start as u64);
+                        assert_eq!(count(resume, length as u64), expected as u64);
+                        at += length * spacing;
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn long_and_reused_counts_match_direct_output_words() {

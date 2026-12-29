@@ -289,14 +289,36 @@ impl Grid {
         groups
     }
 
-    // Cover each orbit of regularly sampled bits once. Sort the interval
-    // endpoints by their ordinal in the orbit. A full maximal cycle has
-    // a known population, so count just its remainder.
+    // Allow more runs for very long patterns. Process at most 65,536
+    // runs and four endpoints per run at once, keeping the two vectors
+    // within 5 MiB even across the longest compressed windows.
     fn spaced(&self, source: &Prbs, period: u64) -> Option<u64> {
         let mut runs = Vec::new();
-        let interval = self.runs(1, DIRECT_PHASES / 2, |index, len, _| {
-            runs.push((index % period, len))
+        let mut total = 0;
+        let budget = (period / 2).clamp(DIRECT_PHASES / 2, 1 << 20);
+        let interval = self.runs(1, budget, |index, len, stride| {
+            runs.push((index % period, len));
+            if runs.len() == DIRECT_PHASES as usize {
+                total += Self::count_runs(source, period, stride, &runs);
+                runs.clear();
+            }
         })?;
+        if !runs.is_empty() {
+            total += Self::count_runs(source, period, interval, &runs);
+        }
+        Some(total)
+    }
+
+    // Sort endpoints by their ordinal in the orbit of regularly sampled
+    // bits. Walk each orbit at most once in this batch. A full maximal
+    // cycle has a known population, so count just its remainder.
+    fn count_runs(source: &Prbs, period: u64, interval: u64, runs: &[(u64, u64)]) -> u64 {
+        if interval.is_multiple_of(period) {
+            return runs
+                .iter()
+                .map(|&(index, len)| if source.bit(index) { len } else { 0 })
+                .sum();
+        }
         // Map a register index to its ordinal in that class.
         let (mut a, mut b) = (period, interval % period);
         let (mut x, mut y) = (0_i128, 1_i128);
@@ -307,7 +329,7 @@ impl Grid {
         let inverse = x.rem_euclid(i128::from(cycle)) as u64;
         let mut changes = Vec::new();
         let mut high = 0;
-        for (index, mut len) in runs {
+        for &(index, mut len) in runs {
             let start = index % a * cycle;
             let phase = (index / a * inverse) % cycle;
             if a == 1 && period == (1u64 << source.register_length()) - 1 {
@@ -321,17 +343,20 @@ impl Grid {
             changes.extend([(start + phase, 1), (start + (phase + len) % cycle, -1)]);
         }
         changes.sort_unstable();
-        let count = source.register.count_spaced(interval);
+        let mut count = source.register.count_spaced(interval);
         let (mut active, mut pos) = (0i64, 0u64);
+        let mut last = None;
         for (end, delta) in changes {
             if pos < end && active > 0 {
-                let start = (pos / cycle + (pos % cycle) * (interval % period)) % period;
+                let start = (last != Some(pos) || pos.is_multiple_of(cycle))
+                    .then(|| (pos / cycle + (pos % cycle) * (interval % period)) % period);
                 high += count(start, end - pos) * active as u64;
+                last = Some(end);
             }
             pos = end;
             active += delta;
         }
-        Some(high)
+        high
     }
 
     fn sampled(&self, source: &Prbs, period: u64) -> Option<u64> {
