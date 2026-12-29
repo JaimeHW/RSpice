@@ -64,7 +64,9 @@ mod snapshot;
 mod stored_values;
 pub use runs::{LeftOutRun, ProjectRuns, RefusedRun};
 pub use snapshot::{ProjectSimulationResults, RestoredProjectSimulationResults};
-pub use stored_values::{SAMPLES_IN_MEMORY, StoredSegment, saving_file, segment_folder};
+pub use stored_values::{
+    SAMPLES_IN_MEMORY, StoredSegment, saving_file, segment_folder, writing_samples,
+};
 mod unread_segments;
 pub use unread_segments::{
     keep_segments_in, read_again, read_checked, read_events_again, read_events_checked, readable,
@@ -334,7 +336,7 @@ impl ProjectSimulationResultsData {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+/// Seals `run` again after some of its analyses were left out of it.
 pub fn seal_project_result_digests(run: &mut ProjectSimulationRun) -> Result<(), String> {
     for analysis in &mut run.analyses {
         let digest = analysis
@@ -369,7 +371,11 @@ pub struct ProjectSimulationRun {
     pub id: u64,
     pub label: String,
     pub timestamp: f64,
-    #[serde(default, deserialize_with = "stored_values::deserialize_run_analyses")]
+    #[serde(
+        default,
+        serialize_with = "stored_values::serialize_run_analyses",
+        deserialize_with = "stored_values::deserialize_run_analyses"
+    )]
     pub analyses: Vec<ProjectAnalysisResult>,
     /// Canonical identity of the ordered retained analysis content. Schemas
     /// through v7 omitted this field and acquire it during migration.

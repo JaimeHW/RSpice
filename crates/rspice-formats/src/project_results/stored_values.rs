@@ -8,7 +8,9 @@
 //! them: every run is in the store before its file is written. Outside it (a hardcopy worker's
 //! snapshot, a command-line artifact) samples in memory are written as they are, and a snapshot
 //! for a reader in another memory writes each stored window with the rows it reads
-//! ([`super::carrying_rows`]).
+//! ([`super::carrying_rows`]). A file for another person has no results store beside it: inside
+//! [`writing_samples`] every stored waveform is written as its samples, and the x axis the signals
+//! of a run share is written once.
 
 use std::cell::{Cell, RefCell};
 
@@ -22,6 +24,11 @@ use crate::numeric::sample_serde;
 
 thread_local! {
     static SAVING_FILE: Cell<bool> = const { Cell::new(false) };
+    /// The x axes the run being written has had written whole, in order; `None` outside
+    /// [`writing_samples`].
+    static WRITTEN_AXES: RefCell<Option<Vec<SharedWaveformValues>>> = const { RefCell::new(None) };
+    /// The x axes the run being read has had whole, in order.
+    static READ_AXES: RefCell<Option<Vec<SharedWaveformValues>>> = const { RefCell::new(None) };
     /// The x axis windows the run being read has met, each read as one waveform: every signal of
     /// a run names the same window of its segment's x column.
     static RUN_AXES: RefCell<Option<Vec<(ColumnReference, SharedWaveformValues)>>> =
@@ -50,11 +57,65 @@ fn saving() -> bool {
     SAVING_FILE.with(Cell::get)
 }
 
+/// Run `write` as a project another person opens is written: every stored waveform and event
+/// history as the samples it reads, so the file needs no results store beside it.
+pub fn writing_samples<T>(write: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Vec<SharedWaveformValues>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            WRITTEN_AXES.with(|axes| *axes.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(WRITTEN_AXES.with(|axes| axes.borrow_mut().replace(Vec::new())));
+    write()
+}
+
+fn samples_written() -> bool {
+    WRITTEN_AXES.with(|axes| axes.borrow().is_some())
+}
+
+/// Whether two waveforms are one x axis: the same samples in memory, or the same stored window.
+fn same_axis(a: &SharedWaveformValues, b: &SharedWaveformValues) -> bool {
+    match (ColumnReference::of(a), ColumnReference::of(b)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => SharedWaveformValues::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// A run's analyses. Where samples are written, the axes shared are this run's own.
+pub fn serialize_run_analyses<S: Serializer, T: Serialize>(
+    analyses: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if samples_written() {
+        writing_samples(|| analyses.serialize(serializer))
+    } else {
+        analyses.serialize(serializer)
+    }
+}
+
 /// An x axis: its stored window, or, outside [`saving_file`], its values.
 pub fn serialize_axis<S: Serializer>(
     values: &SharedWaveformValues,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
+    if samples_written() {
+        let known = WRITTEN_AXES.with(|axes| {
+            let mut axes = axes.borrow_mut();
+            let axes = axes.get_or_insert_default();
+            let known = axes.iter().position(|axis| same_axis(axis, values));
+            if known.is_none() {
+                axes.push(values.clone());
+            }
+            known
+        });
+        return match known {
+            Some(index) => serializer.serialize_u64(index as u64),
+            None => sample_serde::serialize_shared(values, serializer),
+        };
+    }
     match ColumnReference::of(values) {
         Some(reference) => serialize_window(reference, values, serializer),
         None if saving() => Err(serde::ser::Error::custom(SAMPLES_IN_MEMORY)),
@@ -68,6 +129,9 @@ pub fn serialize_samples<S: Serializer>(
     values: &SharedWaveformValues,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
+    if samples_written() {
+        return sample_serde::serialize_shared(values, serializer);
+    }
     match ColumnReference::of(values) {
         Some(reference) => serialize_window(reference, values, serializer),
         None if saving() => Err(serde::ser::Error::custom(SAMPLES_IN_MEMORY)),
@@ -97,14 +161,21 @@ fn serialize_window<S: Serializer>(
 pub fn deserialize_run_analyses<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
-    struct Restore(Option<Vec<(ColumnReference, SharedWaveformValues)>>);
+    struct Restore(
+        Option<Vec<(ColumnReference, SharedWaveformValues)>>,
+        Option<Vec<SharedWaveformValues>>,
+    );
     impl Drop for Restore {
         fn drop(&mut self) {
-            let outer = self.0.take();
-            RUN_AXES.with(|axes| *axes.borrow_mut() = outer);
+            let (windows, whole) = (self.0.take(), self.1.take());
+            RUN_AXES.with(|axes| *axes.borrow_mut() = windows);
+            READ_AXES.with(|axes| *axes.borrow_mut() = whole);
         }
     }
-    let _restore = Restore(RUN_AXES.with(|axes| axes.borrow_mut().replace(Vec::new())));
+    let _restore = Restore(
+        RUN_AXES.with(|axes| axes.borrow_mut().replace(Vec::new())),
+        READ_AXES.with(|axes| axes.borrow_mut().replace(Vec::new())),
+    );
     Vec::<T>::deserialize(deserializer)
 }
 
@@ -160,7 +231,7 @@ pub fn serialize_payload<T: Serialize, S: Serializer>(
     payload: &T,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if carrying() {
+    if carrying() || samples_written() {
         return payload.serialize(serializer);
     }
     writing_references(|| payload.serialize(serializer))
@@ -182,8 +253,26 @@ impl<'de> Visitor<'de> for Values {
         if self.nullable {
             sample_serde::deserialize(seq).map(SharedWaveformValues::from)
         } else {
-            Vec::<f64>::deserialize(seq).map(SharedWaveformValues::from)
+            let axis = Vec::<f64>::deserialize(seq).map(SharedWaveformValues::from)?;
+            READ_AXES.with(|axes| {
+                if let Some(axes) = axes.borrow_mut().as_mut() {
+                    axes.push(axis.clone());
+                }
+            });
+            Ok(axis)
         }
+    }
+
+    /// The x axis at this place among those the run has had whole.
+    fn visit_u64<E: serde::de::Error>(self, index: u64) -> Result<Self::Value, E> {
+        READ_AXES
+            .with(|axes| {
+                let axes = axes.borrow();
+                let index = usize::try_from(index).ok()?;
+                axes.as_ref()?.get(index).cloned()
+            })
+            .filter(|_| !self.nullable)
+            .ok_or_else(|| E::custom("a waveform names an x axis its run does not hold"))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
