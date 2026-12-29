@@ -623,7 +623,7 @@ impl<'r> KernelContext<'r> {
             terms: &mut scratch.terms,
             event_programs: &mut scratch.event_programs,
         };
-        operands::capture_wait(&mut capture, &ops, wait)
+        operands::capture_wait(&mut capture, &ops, wait, &*self.environment)
     }
 
     pub(crate) fn take_resume_buffer(&mut self) -> Vec<DigitalScalar> {

@@ -729,6 +729,10 @@ fn warn_real_contention(
 }
 
 impl DigitalEnvironment for HostEnvironment<'_> {
+    fn stage_static_initializers(&self) -> bool {
+        true
+    }
+
     fn write_fork_slot(
         &mut self,
         slot: u32,
@@ -1500,6 +1504,22 @@ impl DigitalHost {
         };
         if self.reverse_active {
             order.reverse();
+        }
+        // IEEE 1800-2017 6.21. Initialize static declarations even in
+        // final procedures before any initial or always body can write.
+        // The retained frames enter the ordinary scheduling order below.
+        for &index in &order {
+            if let Some(resume) = self.plan.processes[self.slots[index].process].startup_resume() {
+                self.run_activation(index, 0)?;
+                if self.slots[index].resume.as_ref().map(|state| state.block()) != Some(resume) {
+                    return Err(DigitalRunError::Compile {
+                        detail: format!(
+                            "static initialization of {} did not reach its procedure body",
+                            self.describe(index)
+                        ),
+                    });
+                }
+            }
         }
         // IEEE 1800-2017 9.2.2.2: the guaranteed activation of a
         // combinational or latch procedure follows the starts of initial
@@ -2611,6 +2631,7 @@ impl DigitalHost {
                     wait => (DigitalEventCount::one(), wait),
                 };
                 match wait {
+                    DigitalWaitRequest::Startup => Ok(()),
                     DigitalWaitRequest::AnalogSample(probe) => {
                         self.slots[index].status = ProcessStatus::AwaitingAnalog(probe);
                         self.analog_waiters.push(index);

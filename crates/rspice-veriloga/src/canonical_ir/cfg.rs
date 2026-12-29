@@ -2668,6 +2668,10 @@ pub enum DigitalWait {
     /// disabled task resumes at its enable's resume block, which copies
     /// nothing back.
     Disable { target: DigitalDisableTarget },
+    /// IEEE 1800-2017 6.21. All static variable initializers complete
+    /// before any procedure body starts. The host then enters the body
+    /// in its ordinary scheduling region, without a delay or an event.
+    Startup,
 }
 
 /// What a `disable` names.
@@ -2682,7 +2686,7 @@ impl DigitalWait {
     /// Values this wait reads.
     pub fn operands(&self) -> Vec<ValueId> {
         match self {
-            Self::Event(_) | Self::Fork { .. } | Self::Disable { .. } => Vec::new(),
+            Self::Startup | Self::Event(_) | Self::Fork { .. } | Self::Disable { .. } => Vec::new(),
             Self::Call { args, .. } => args.clone(),
             Self::Expressions(terms) => terms.iter().map(|term| term.value).collect(),
             Self::Repeat { count, event } => {
@@ -2699,7 +2703,7 @@ impl DigitalWait {
     /// value took its old index.
     pub fn map_operands(&mut self, mut map: impl FnMut(ValueId) -> ValueId) {
         match self {
-            Self::Event(_) | Self::Fork { .. } | Self::Disable { .. } => {}
+            Self::Startup | Self::Event(_) | Self::Fork { .. } | Self::Disable { .. } => {}
             Self::Call { args, .. } => {
                 for arg in args {
                     *arg = map(*arg);
@@ -2722,7 +2726,7 @@ impl DigitalWait {
     pub fn sensitivity(&self) -> Option<&[DigitalSensitivityTerm]> {
         match self {
             Self::Event(terms) => Some(terms),
-            Self::Delay(_) => Some(&[]),
+            Self::Startup | Self::Delay(_) => Some(&[]),
             Self::Expressions(_) | Self::Call { .. } | Self::Fork { .. } | Self::Disable { .. } => {
                 None
             }

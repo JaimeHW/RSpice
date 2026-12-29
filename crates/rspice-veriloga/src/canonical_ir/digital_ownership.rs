@@ -695,7 +695,7 @@ impl<'a> Writers<'a> {
                 let Some(control) = control else {
                     continue;
                 };
-                if matches!(wait, DigitalWait::Disable { .. }) {
+                if matches!(wait, DigitalWait::Disable { .. } | DigitalWait::Startup) {
                     continue;
                 }
                 if routine

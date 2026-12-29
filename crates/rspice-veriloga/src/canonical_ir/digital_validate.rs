@@ -1038,11 +1038,27 @@ impl CanonicalDigitalPlan {
                             Ok(())
                         }
                         DigitalWait::Disable { target } => self.check_disable_target(*target),
+                        DigitalWait::Startup => {
+                            Err(error("a startup boundary cannot control an assignment"))
+                        }
                         DigitalWait::Repeat { .. } => unreachable!("nested repeat rejected"),
                     }
                 };
+                let mut startup = None;
                 for block in &function.blocks {
                     match &block.terminator {
+                        CfgTerminator::Wait {
+                            wait: DigitalWait::Startup,
+                            ..
+                        } => {
+                            if process
+                                .is_none_or(|p| p.kind == DigitalProcessKind::ContinuousAssign)
+                                || !std::ptr::eq(function, root)
+                                || startup.replace(block.id).is_some()
+                            {
+                                return Err(error("invalid or repeated process startup boundary"));
+                            }
+                        }
                         CfgTerminator::Wait { wait, .. } => check_wait(wait)?,
                         CfgTerminator::Branch { condition, .. }
                             if !matches!(
@@ -1054,6 +1070,9 @@ impl CanonicalDigitalPlan {
                         }
                         _ => {}
                     }
+                }
+                if let Some(stop) = startup {
+                    check_startup(function, stop)?;
                 }
                 for value in &function.values {
                     let kind = &value.kind;
@@ -2713,6 +2732,44 @@ pub(crate) fn event_expression_schedule(
         }
     }
     Ok((order, dependencies.into_iter().collect()))
+}
+
+// Initializers may branch, but every path must finish at the same boundary.
+// A procedure cannot jump back into this region on a later activation.
+fn check_startup(function: &super::CfgFunction, stop: super::ids::BlockId) -> IrValidationResult {
+    let mut region = vec![None; function.blocks.len()];
+    let mut pending = vec![(function.entry, false)];
+    while let Some((id, leaving)) = pending.pop() {
+        let visit = &mut region[usize::from(id)];
+        if leaving || id == stop {
+            *visit = Some(true);
+        } else if *visit == Some(false) {
+            return Err(error("cycle in static variable initialization"));
+        } else if visit.is_none() {
+            let block = function.block(id);
+            if !matches!(
+                block.terminator,
+                CfgTerminator::Jump { .. } | CfgTerminator::Branch { .. }
+            ) {
+                return Err(error("process bypasses static variable initialization"));
+            }
+            *visit = Some(false);
+            pending.push((id, true));
+            pending.extend(block.successors().into_iter().map(|next| (next, false)));
+        }
+    }
+    let inside = |id| region[usize::from(id)].is_some();
+    for block in &function.blocks {
+        if block.id != stop && inside(block.id) {
+            continue;
+        }
+        if block.successors().into_iter().any(inside)
+            || matches!(&block.terminator, CfgTerminator::Wait { wait: DigitalWait::Fork { branches }, .. } if branches.iter().copied().any(inside))
+        {
+            return Err(error("process re-enters static variable initialization"));
+        }
+    }
+    Ok(())
 }
 
 fn check_expressions(

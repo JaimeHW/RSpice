@@ -1134,6 +1134,24 @@ pub struct CfgDigitalProcess {
     pub origin: Option<DigitalSourceLine>,
 }
 
+impl CfgDigitalProcess {
+    /// Where the host starts this procedure after initializing static locals.
+    pub fn startup_resume(&self) -> Option<super::ids::BlockId> {
+        use super::cfg::{CfgTerminator, DigitalWait};
+        self.function
+            .blocks
+            .iter()
+            .find_map(|block| match block.terminator {
+                CfgTerminator::Wait {
+                    wait: DigitalWait::Startup,
+                    resume,
+                    ..
+                } => Some(resume),
+                _ => None,
+            })
+    }
+}
+
 /// A process's static sensitivity list and where it came from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DigitalStaticSensitivity {

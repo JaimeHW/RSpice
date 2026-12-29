@@ -191,6 +191,7 @@ enum WaitBase {
     Event(Vec<DigitalSensitivityTerm>),
     Expressions(DigitalExpressionCheckpoint),
     Delay(u64),
+    Startup,
 }
 
 /// Repetition is flattened on the wire so decoded nesting cannot exhaust the stack.
@@ -216,6 +217,7 @@ impl DigitalWaitCheckpoint {
                 WaitBase::Expressions(DigitalExpressionCheckpoint::capture(wait))
             }
             DigitalWaitRequest::Delay(ticks) => WaitBase::Delay(*ticks),
+            DigitalWaitRequest::Startup => WaitBase::Startup,
             DigitalWaitRequest::Repeated { .. } => unreachable!(),
         };
         Self {
@@ -781,6 +783,7 @@ impl<'a> DigitalCheckpointReader<'a> {
                 DigitalWaitRequest::Expressions(self.restore_expression(wait)?)
             }
             WaitBase::Delay(ticks) => DigitalWaitRequest::Delay(*ticks),
+            WaitBase::Startup => DigitalWaitRequest::Startup,
         };
         if !image.counts.is_empty()
             && !matches!(
@@ -852,6 +855,11 @@ impl<'a> DigitalCheckpointReader<'a> {
             .as_ref()
             .map(|wait| self.restore_wait(wait))
             .transpose()?;
+        if matches!(wait, Some(DigitalWaitRequest::Startup)) {
+            return Err(invalid(
+                "nonblocking update cannot wait for static initialization",
+            ));
+        }
         if matches!(wait, Some(DigitalWaitRequest::AnalogSample(_))) {
             return Err(invalid(
                 "nonblocking update cannot wait for an analog sample",

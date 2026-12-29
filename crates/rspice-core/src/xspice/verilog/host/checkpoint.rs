@@ -1031,9 +1031,16 @@ impl DigitalHost {
             };
             match &slot.status {
                 ProcessStatus::AwaitingFinal => {
+                    let process = &self.plan.processes[slot.process];
                     if slot.parent.is_some()
-                        || slot.resume.is_some()
-                        || self.plan.processes[slot.process].kind != DigitalProcessKind::Final
+                        || process.kind != DigitalProcessKind::Final
+                        || slot.resume.as_ref().map(|s| s.block()) != process.startup_resume()
+                        || slot.resume.as_ref().is_some_and(|s| {
+                            s.routine().is_some()
+                                || !s.callers().is_empty()
+                                || s.analog_instruction().is_some()
+                                || s.unwinding().is_some()
+                        })
                     {
                         return Err("invalid final procedure continuation".into());
                     }
@@ -3912,6 +3919,63 @@ endmodule"#;
             Some(1)
         );
         assert_eq!(image(&restored), image(&original));
+    }
+
+    #[test]
+    fn static_initialization_precedes_every_process_and_survives_final_restore() {
+        const SOURCE: &str = r#"`timescale 1ns/1ns
+module tb;
+  bit x;
+  logic clk, early, comb, toggled;
+  function automatic logic sample(); return x; endfunction
+  initial begin x=1; clk=0; #2 clk=1; #1 clk=0; #1 clk=1; end
+  initial begin static logic saved=x; #1 early=saved; end
+  always_comb begin static logic saved=sample(); comb=saved^clk; end
+  always @(posedge clk) begin
+    static logic state=x;
+    state=~state;
+    toggled=state;
+  end
+  final begin static logic saved=x; $display("final %b %b", saved, x); end
+endmodule"#;
+        for (staged, reverse) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut host = sv_host(SOURCE);
+            host.set_staged_start(staged);
+            host.set_reverse_active(reverse);
+            host.start().unwrap();
+            host.advance_to(1).unwrap();
+            let read = |h: &DigitalHost, name| h.read(signal(h, name)).unwrap().spelling();
+            assert_eq!(read(&host, "early"), "0");
+            assert_eq!(read(&host, "comb"), "0");
+            let saved = transport(&image(&host));
+            let mut resumed = host
+                .fresh()
+                .restored_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            let mut broken = saved.clone();
+            let index = host
+                .slots
+                .iter()
+                .position(|s| s.status == ProcessStatus::AwaitingFinal)
+                .unwrap();
+            broken.threads[index].frames[0].resume = None;
+            assert!(
+                resumed
+                    .restore_checkpoint(&broken, HostCheckpointLimits::default())
+                    .is_err()
+            );
+            assert_eq!(image(&resumed), saved);
+            for run in [&mut host, &mut resumed] {
+                run.advance_to(2).unwrap();
+                assert_eq!(read(run, "comb"), "1");
+                assert_eq!(read(run, "toggled"), "1");
+                run.advance_to(4).unwrap();
+                assert_eq!(read(run, "toggled"), "0");
+                run.run_final_processes(4, 4e-9).unwrap();
+                run.end_hdl_run(4, 4e-9);
+                assert_eq!(run.drain_hdl_output()[0].text, "final 0 1\n");
+            }
+        }
     }
 
     #[test]

@@ -104,11 +104,10 @@ fn activation_successors(function: &CfgFunction, block: usize) -> Vec<usize> {
         CfgTerminator::Jump { .. } | CfgTerminator::Branch { .. } => {
             block.successors().into_iter().map(usize::from).collect()
         }
-        // A repeat whose count is zero goes straight on, in the same
-        // activation. The resume block is an activation start as well, so
-        // the edge changes no dominator; it is here for completeness.
+        // A zero repeat or startup in an isolated activation goes straight
+        // on. The resume block is also an activation start.
         CfgTerminator::Wait {
-            wait: DigitalWait::Repeat { .. },
+            wait: DigitalWait::Repeat { .. } | DigitalWait::Startup,
             resume,
             ..
         } => vec![usize::from(*resume)],

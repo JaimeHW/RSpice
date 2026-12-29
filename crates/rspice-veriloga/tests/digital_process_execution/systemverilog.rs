@@ -172,6 +172,46 @@ fn implicit_processes_do_not_wake_on_startup_only_reads() {
 }
 
 #[test]
+fn static_initialization_is_a_one_time_boundary_only_for_declared_initializers() {
+    use rspice_veriloga::canonical_ir::{CfgTerminator, DigitalWait};
+
+    let mut h = fixture(
+        "bit x; logic automatic_read; logic [3:0] out;
+         always_comb begin static bit [3:0] count=x; count++; out=count+x; end
+         always_comb begin const automatic bit current=x; automatic_read=current; end
+         initial begin logic uninitialized; uninitialized=x; end",
+    );
+    let plan = &h.plan;
+    assert!(plan.processes[0].startup_resume().is_some());
+    assert!(
+        plan.processes[1..]
+            .iter()
+            .all(|p| p.startup_resume().is_none())
+    );
+    let mut broken = plan.clone();
+    let function = &mut broken.processes[0].function;
+    for block in &mut function.blocks {
+        if let CfgTerminator::Wait {
+            wait: DigitalWait::Startup,
+            resume,
+            ..
+        } = &mut block.terminator
+        {
+            *resume = function.entry;
+        }
+    }
+    assert!(broken.locate_sources(|_| None).is_err());
+
+    // Isolated evaluation runs directly through the boundary. The next
+    // input change resumes the loop with its mutated static variable.
+    let first = expect_suspended(h.start(0));
+    assert_eq!(h.get("out"), "0001");
+    h.set("x", "1");
+    expect_suspended(h.resume(0, first.resume_state()));
+    assert_eq!(h.get("out"), "0011");
+}
+
+#[test]
 fn writes_are_excluded_even_before_the_first_assignment() {
     let mut h = fixture("logic a,b,c; always_comb begin c=b; b=a; end");
     h.set("a", "1");

@@ -1217,7 +1217,8 @@ fn relocate_wait(wait: &mut DigitalWait, map: &DigitalLinkedInstance) {
                 }
             }
         }
-        DigitalWait::Delay(_)
+        DigitalWait::Startup
+        | DigitalWait::Delay(_)
         | DigitalWait::Call { .. }
         | DigitalWait::Fork { .. }
         | DigitalWait::Disable { .. } => {}

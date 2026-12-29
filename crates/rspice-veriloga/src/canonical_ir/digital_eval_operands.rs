@@ -528,13 +528,16 @@ pub(crate) struct WaitCapture<'a> {
 }
 
 /// Evaluate a wait's operands into the request a kernel subscribes with.
-/// `None` is a repeat whose count is zero: the thread goes straight on.
-pub(crate) fn capture_wait<O: DigitalOperands + ?Sized>(
+/// `None` lets an isolated activation or a zero repeat go straight on.
+pub(crate) fn capture_wait<O: DigitalOperands + ?Sized, E: DigitalEnvironment + ?Sized>(
     cx: &mut WaitCapture<'_>,
     ops: &O,
     wait: &DigitalWait,
+    environment: &E,
 ) -> Result<Option<DigitalWaitRequest>, DigitalEvalError> {
     Ok(Some(match wait {
+        DigitalWait::Startup if !environment.stage_static_initializers() => return Ok(None),
+        DigitalWait::Startup => DigitalWaitRequest::Startup,
         DigitalWait::Repeat { count, event } => {
             let count_value = super::super::digital_value::DigitalEventCount::new(
                 ops.four_state(*count)?.into_owned(),
@@ -551,7 +554,8 @@ pub(crate) fn capture_wait<O: DigitalOperands + ?Sized>(
                     detail: "repeat requires one event control".into(),
                 });
             }
-            let event = capture_wait(cx, ops, event)?.expect("non-repeated event wait");
+            let event =
+                capture_wait(cx, ops, event, environment)?.expect("non-repeated event wait");
             DigitalWaitRequest::Repeated {
                 count: count_value,
                 event: Box::new(event),

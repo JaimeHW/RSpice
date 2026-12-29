@@ -3236,9 +3236,28 @@ fn lower_process(
     let body = if lowerer.static_local_count == 0 {
         entry
     } else {
+        // Carry static locals across the declaration phase once. Keep
+        // the loop header separate so subsequent passes retain mutations.
+        let staged = constants.language == SourceLanguage::SystemVerilog
+            && local_storage::any_statement(&process.body, &|statement| match statement {
+                DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
+                    ProcessLowerer::block_initializers(
+                        block,
+                        Some(crate::ast::ConstLifetime::Static),
+                    )
+                    .next()
+                    .is_some()
+                }
+                _ => false,
+            });
+        let initialized = if staged {
+            lowerer.suspend(entry, DigitalWait::Startup, &mut [])
+        } else {
+            entry
+        };
         let body = lowerer.builder.create_block();
         lowerer.builder.set_terminator(
-            entry,
+            initialized,
             CfgTerminator::Jump {
                 target: body,
                 args: Vec::new(),

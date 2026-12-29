@@ -61,6 +61,7 @@ pub(crate) fn note_abort(aborted: bool) {
 enum Call {
     WriteForkSlot(u32, DigitalScalar, Result<(), DigitalEvalError>),
     ReadClock(Option<DigitalClock>),
+    StageStaticInitializers(bool),
     ReadSignal(DigitalSignalId, Option<FourStateValue>),
     WriteSignal(DigitalSignalId, FourStateValue),
     DeferUpdate(DigitalDeferredUpdate),
@@ -111,6 +112,11 @@ impl<E: DigitalEnvironment + ?Sized> Recording<'_, E> {
 }
 
 impl<E: DigitalEnvironment + ?Sized> DigitalEnvironment for Recording<'_, E> {
+    fn stage_static_initializers(&self) -> bool {
+        let answer = self.inner.stage_static_initializers();
+        self.note(Call::StageStaticInitializers(answer));
+        answer
+    }
     fn write_fork_slot(
         &mut self,
         slot: u32,
@@ -251,6 +257,12 @@ impl Replay {
 }
 
 impl DigitalEnvironment for Replay {
+    fn stage_static_initializers(&self) -> bool {
+        match self.take("stage_static_initializers") {
+            Call::StageStaticInitializers(answer) => *answer,
+            _ => self.diverged("stage_static_initializers"),
+        }
+    }
     fn write_fork_slot(
         &mut self,
         slot: u32,

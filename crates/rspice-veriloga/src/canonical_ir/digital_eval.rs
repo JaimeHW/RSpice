@@ -118,6 +118,13 @@ use operands::{DigitalOperands, OperandRef};
 /// interpreter does not report the old value, because a store that cannot see
 /// its own previous contents cannot implement the trait usefully anyway.
 pub trait DigitalEnvironment {
+    /// A host running a complete SystemVerilog design collects each
+    /// procedure's initialized frame before starting its body. An isolated
+    /// activation runs straight through this boundary by default.
+    fn stage_static_initializers(&self) -> bool {
+        false
+    }
+
     /// A fork branch wrote the bottom frame that it shares with the
     /// suspended forker. Hosts supporting automatic tasks publish this
     /// value to the activation before the next instruction executes.
@@ -653,6 +660,9 @@ pub enum DigitalWaitRequest {
     /// Even `u64::MAX` is a valid delay, so hosts must use checked addition
     /// when computing the absolute wakeup tick.
     Delay(u64),
+    /// Static declaration initialization is complete. Retain the frame
+    /// until the host starts this process in its normal scheduling region.
+    Startup,
 }
 
 /// A call revisits its caller's block on return and runs the callee's
@@ -3467,7 +3477,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
             terms,
             event_programs,
         };
-        operands::capture_wait(&mut capture, &ops, wait)
+        operands::capture_wait(&mut capture, &ops, wait, &*self.environment)
     }
 
     fn compute(&mut self, id: ValueId) -> Result<DigitalScalar, DigitalEvalError> {
