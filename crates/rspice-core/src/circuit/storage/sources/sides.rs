@@ -244,7 +244,13 @@ impl VoltageSources {
         let [delay, rise, fall, width, period] = timing;
         let margin = Self::pulse_phase_margin(time);
         let narrow = time.abs() * Value::EPSILON.sqrt();
-        if !DERIVATIVE && rise >= narrow && fall >= narrow {
+        // A short period can reset a pulse while it is still high.
+        // The reduced phase can round to either side of the wrap, even
+        // on a flat interval. Use the scheduler clock at those samples.
+        let active_wrap = period > 0.0
+            && period < rise + width + fall
+            && (phase <= margin || phase >= period - margin);
+        if !DERIVATIVE && rise >= narrow && fall >= narrow && !active_wrap {
             // A flat interval already publishes the exact level. On an
             // ordinary ramp, only a corner can leave a spurious residual.
             let (start, end) = if phase < rise {
@@ -264,7 +270,7 @@ impl VoltageSources {
         }
         let plateau = rise + width;
         if (phase > plateau + fall + margin && (period == 0.0 || phase < period - margin))
-            || (phase > rise + margin && phase < plateau - margin)
+            || (!active_wrap && phase > rise + margin && phase < plateau - margin)
         {
             return phase;
         }

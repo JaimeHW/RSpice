@@ -103,6 +103,29 @@ fn check_slopes(pair: &(VoltageSources, CurrentSources), time: Value, expected: 
 }
 
 #[test]
+fn short_period_pulse_publishes_on_the_scheduled_reset_clock() {
+    // 3e-9 is one tick earlier than the third reset at 3 * 1e-9.
+    // Dividing by the period can nevertheless round its phase to zero.
+    let period = 1e-9;
+    for delay in [0., period / 3., -0.5 * period] {
+        let pair = sources(
+            pulse([delay, 1e-10, 1e-10, 1.1e-9, period], 0.),
+            SpiceDialect::BestAvailable,
+        );
+        for cycle in [1., 3., 5., 6., 30.] {
+            let reset = period.mul_add(cycle, delay);
+            check(&pair, reset, [1., 0.]);
+            check_slopes(&pair, reset, [0., 1e10]);
+            assert_eq!(pair.0.transient_value_at(0, reset.next_down()), 1.);
+            // Only the first reset retains the incoming value.
+            let published = if cycle == 1. { 1. } else { 0. };
+            assert_eq!(pair.0.transient_value_at(0, reset), published);
+            assert!(pair.0.transient_value_at(0, reset.next_up()).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
 fn advanced_pulse_fall_resolves_a_ramp_shorter_than_the_delay_ulp() {
     let tick = 2.0_f64.powi(-42);
     let fall = 2.0_f64.powi(-50);
