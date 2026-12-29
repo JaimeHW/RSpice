@@ -15,7 +15,7 @@ use rspice_design_model::Point;
 use rspice_design_model::design_management::CrossSheetPortDirection;
 
 use super::{
-    component::Component,
+    component::{Component, pin_as_drawn},
     component_edit::{self, ComponentPlacement},
     component_type::ComponentType,
     document::SchematicDocument,
@@ -89,13 +89,15 @@ impl std::fmt::Display for SheetMoveError {
         match self {
             Self::PinOnBus { part, pin } => write!(
                 formatter,
-                "Pin {pin} of {part} is on a bus, and an off-sheet connector carries one net. \
-                 Nothing was moved."
+                "Pin {} of {part} is on a bus, and an off-sheet connector carries one net. \
+                 Nothing was moved.",
+                pin_as_drawn(pin)
             ),
             Self::NetName { part, pin, net } => write!(
                 formatter,
-                "The net '{net}' on pin {pin} of {part} has a name that no off-sheet connector \
-                 can carry. Nothing was moved."
+                "The net '{net}' on pin {} of {part} has a name that no off-sheet connector \
+                 can carry. Nothing was moved.",
+                pin_as_drawn(pin)
             ),
         }
     }

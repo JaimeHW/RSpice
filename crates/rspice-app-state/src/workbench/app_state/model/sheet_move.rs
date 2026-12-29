@@ -21,6 +21,7 @@ use crate::state::{
 use crate::workbench::app_state::design_history::DesignManagementHistoryEntry;
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::resolved_symbol::ResolvedCellSymbol;
+use rspice_design::schematic::component::pin_as_drawn;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::owned::{Schematic, projected_point_sheet, projected_sheet_offset};
 use rspice_design::schematic::sheet_move::{SheetMove, SheetMoveSource};
@@ -498,7 +499,7 @@ fn changed_pin(
         let part = (document.components.iter())
             .find(|part| part.id == *id)
             .map_or("?", |part| &part.name);
-        format!("pin {pin} of {part}")
+        format!("pin {} of {part}", pin_as_drawn(pin))
     };
     let (nets_before, nets_after) = (by_net(before), by_net(after));
     fn of<'p>(

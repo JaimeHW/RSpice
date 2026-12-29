@@ -1732,6 +1732,17 @@ impl Component {
     }
 }
 
+/// A pin's name as the part's symbol writes it: a negative pin, such as a
+/// source's, ends in a minus sign, not the hyphen its netlist name is spelled
+/// with.
+#[must_use]
+pub fn pin_as_drawn(pin: &str) -> String {
+    match pin.strip_suffix('-') {
+        Some(stem) => format!("{stem}\u{2212}"),
+        None => pin.to_owned(),
+    }
+}
+
 /// The library model name an instance names, when it names one at all.
 ///
 /// Which field carries the name is a property of the device, not of whoever

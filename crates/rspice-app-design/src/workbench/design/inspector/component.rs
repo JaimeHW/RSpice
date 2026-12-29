@@ -9,6 +9,7 @@
 use super::*;
 use crate::schematic::view::scene::device_engine_name;
 use crate::workbench::framework::command_registry::ids;
+pub use rspice_design::schematic::component::pin_as_drawn;
 pub use rspice_schematic_editor::component_properties::{
     SOURCE_FUNCTION, function_keyword, source_functions,
 };
@@ -2372,17 +2373,6 @@ pub fn terminals_section(
 /// The narrowest the Pin column is drawn, for a panel too narrow to align
 /// its nets with the form's fields.
 const TERMINAL_PIN_MIN_W: f32 = 48.0;
-
-/// A pin's name as the part's symbol writes it: a negative pin, such as a
-/// source's, ends in a minus sign, not the hyphen its netlist name is spelled
-/// with.
-#[must_use]
-pub fn pin_as_drawn(pin: &str) -> String {
-    match pin.strip_suffix('-') {
-        Some(stem) => format!("{stem}\u{2212}"),
-        None => pin.to_owned(),
-    }
-}
 
 /// A device class's designer set of operating-point quantities, in the order
 /// a designer reads them: the reported parameter, its row label, its unit.
