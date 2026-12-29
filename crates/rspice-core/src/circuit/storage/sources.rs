@@ -305,6 +305,7 @@ pub struct VoltageSources {
     /// MOS devices with source-referenced independent drives on every
     /// untied terminal (gate, drain, bulk). None denotes a source tie.
     pub(in crate::circuit) mos_drives: Vec<(usize, [Option<usize>; 3])>,
+    pub(in crate::circuit) mos_drives_active: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1187,6 +1188,7 @@ impl VoltageSources {
     pub(crate) fn invalidate_constraint_projection(&mut self) {
         self.diode_pairs.clear();
         self.mos_drives.clear();
+        self.mos_drives_active = false;
         self.constraint_projection = VoltageConstraintProjectionState::Uninitialized;
     }
 

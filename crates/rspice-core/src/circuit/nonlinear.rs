@@ -1556,6 +1556,9 @@ impl CircuitData {
     /// Link only independent drives directly on intrinsic terminals.
     /// A lead resistance, for example, puts the device on a different node.
     pub(super) fn link_dc_terminal_drives(&mut self) {
+        if self.voltage_sources.mos_drives_active {
+            self.release_dc_terminal_drives();
+        }
         let sources = &mut self.voltage_sources;
         sources.diode_pairs.clear();
         sources.mos_drives.clear();
@@ -1620,6 +1623,9 @@ impl CircuitData {
         solution: &[Value],
         drive: impl Fn(usize, Value) -> Value,
     ) {
+        if self.voltage_sources.mos_drives_active {
+            self.release_dc_terminal_drives();
+        }
         let sources = &self.voltage_sources;
         let imposed = |p, source: usize| {
             let row = self.num_nodes + sources.branch_indices[source] - 1;
@@ -1637,6 +1643,10 @@ impl CircuitData {
             let vd = imposed(p, source);
             diode.hold_terminal_voltage(DcVoltageDrops::improves(a, b, vd).then_some(([a, b], vd)));
         }
+        if sources.mos_drives.is_empty() {
+            return;
+        }
+        let mut active = false;
         for &(index, drivers) in &sources.mos_drives {
             let mos = &mut self.mosfets.devices[index];
             let (g, d, s, b) = (
@@ -1645,8 +1655,13 @@ impl CircuitData {
                 mos.node_source,
                 mos.node_bulk,
             );
-            let anchor = [d, g, s, b].map(|n| solution[n - 1]);
-            let vs = anchor[2];
+            let vs = solution[s - 1];
+            // Do not read the drive rows or touch the cold model state
+            // unless an untied terminal is close to its source.
+            let close = |n: usize| n != s && DcVoltageDrops::needs_resolution(solution[n - 1], vs);
+            if !close(d) && !close(g) && !close(b) {
+                continue;
+            }
             let mut needed = false;
             let mut consistent = true;
             let bias = std::array::from_fn(|i| {
@@ -1657,16 +1672,24 @@ impl CircuitData {
                 consistent &= (v - vs - drop).abs() <= 64. * Value::EPSILON * v.abs().max(vs.abs());
                 drop
             });
-            mos.hold_terminal_bias((needed && consistent).then_some((anchor, bias)));
+            if needed && consistent {
+                let anchor = [d, g, s, b].map(|n| solution[n - 1]);
+                mos.hold_terminal_bias(Some((anchor, bias)));
+                active = true;
+            }
         }
+        self.voltage_sources.mos_drives_active = active;
     }
 
     pub(crate) fn release_dc_terminal_drives(&mut self) {
         for &(index, _) in &self.voltage_sources.diode_pairs {
             self.diodes.devices[index].hold_terminal_voltage(None);
         }
-        for &(index, _) in &self.voltage_sources.mos_drives {
-            self.mosfets.devices[index].hold_terminal_bias(None);
+        if self.voltage_sources.mos_drives_active {
+            for &(index, _) in &self.voltage_sources.mos_drives {
+                self.mosfets.devices[index].hold_terminal_bias(None);
+            }
+            self.voltage_sources.mos_drives_active = false;
         }
     }
 
@@ -2866,6 +2889,27 @@ mod tests {
         circuit.restore_nonlinear_state(snapshot);
 
         assert!(!circuit.xyce_memristor_operating_point_mode);
+    }
+
+    #[test]
+    fn an_ordinary_bias_releases_the_previous_floating_mos_drive() {
+        let mut c = CircuitData::new();
+        c.mosfets
+            .add(crate::device::Mosfet::new_nmos("m".into(), 1, 2, 3, 3));
+        c.voltage_sources.add("VD".into(), 1, 3, 1, 0.05);
+        c.voltage_sources.add("VG".into(), 3, 2, 2, -1.5);
+        c.link_dc_terminal_drives();
+        let large = [1e18; 3];
+        let ordinary = [1.05, 2.5, 1.];
+        let held = |c: &CircuitData| c.mosfets.devices[0].held_branch_voltages_at(&large);
+        c.hold_dc_terminal_drives(&large, |_, v| v);
+        assert_eq!(held(&c), Some([1.5, 0.05, 0.]));
+        c.hold_dc_terminal_drives(&ordinary, |_, _| panic!("unneeded source lookup"));
+        assert_eq!(held(&c), None);
+        c.hold_dc_terminal_drives(&large, |_, v| v * 2.);
+        assert_eq!(held(&c), Some([3., 0.1, 0.]));
+        c.release_dc_terminal_drives();
+        assert_eq!(held(&c), None);
     }
 
     #[test]
