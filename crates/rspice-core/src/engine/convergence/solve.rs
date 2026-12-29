@@ -2342,6 +2342,7 @@ impl Engine {
         let mut direct_iterations = 0usize;
         let mut refines_solve = false;
         let mut residual_stall_iterations = 0usize;
+        let mut smallest_correction = Value::INFINITY;
         let mut residual_stalled = false;
         let convergence_aids_enabled = {
             let config = &self.config.convergence_config;
@@ -2552,6 +2553,18 @@ impl Engine {
                 && device_converged
                 && self.try_nonlinear_residual_converged(circuit, matrix, new_solution)?;
             refines_solve = voltage_converged && device_converged && !nonlinear_residual_converged;
+            // A correction within RELTOL does not mean that Newton has settled.
+            // On an exponential it gains about a factor of e an iteration, and
+            // the residual is refused until it is through. It has stalled once
+            // its corrections stop shrinking or no longer matter.
+            let correction = solution
+                .iter()
+                .zip(new_solution.iter())
+                .take(node_count)
+                .map(|(prior, next)| (next - prior).abs())
+                .fold(0.0, Value::max);
+            let approaches = correction > self.voltage_abstol() && correction < smallest_correction;
+            smallest_correction = smallest_correction.min(correction);
             let repeats_prior_iterate = track_limit_cycles
                 && !voltage_converged
                 && recent_iterates
@@ -2588,7 +2601,8 @@ impl Engine {
                 recent_iterates.push_back(solution.clone());
             }
 
-            if voltage_converged && device_converged && !nonlinear_residual_converged {
+            if voltage_converged && device_converged && !nonlinear_residual_converged && !approaches
+            {
                 residual_stall_iterations += 1;
                 if residual_stall_iterations >= Self::DC_RESIDUAL_STALL_LIMIT {
                     residual_stalled = true;

@@ -3931,6 +3931,36 @@ VS2 out2 0 0
     assert_close("12 V part", currents[1], 1.5, 0.05);
 }
 
+/// A limit that falls with the voltage from IN to OUT gives a load drawn as a
+/// current source a second solution, with the output pulled far below ground.
+/// Newton approaches the regulated one by a factor of e an iteration, and
+/// giving up on it there started GMIN stepping, which ended in the other.
+#[test]
+fn a_regulator_in_dropout_starts_at_its_output_with_a_current_source_load() {
+    for (settings, output, input, load) in [
+        ("GLL=6m VLL=0.67 VBON=0.98 KMIN=50m", 30.0, 32.0, 1.3),
+        ("KF=0.5 VB=86m", 24.0, 26.1, 1.5),
+    ] {
+        let lower = (output - 1.25) / (1.25 / 240.0 + 50e-6);
+        let deck = format!(
+            "* adjustable regulator in dropout
+VI i 0 {input}
+X1 i a o RSPICE_FN_LINREG TYPE=1 IOUT=1.5 VDO=2.25 VDOL=1.52 ILIM=2.35 VHALF=23.4 {settings}
+RA o a 240
+RB a 0 {lower:.6}
+IL o 0 {load}
+.op
+.end
+"
+        );
+        let solved = op_voltages(&deck, &["o"])[0];
+        assert!(
+            (output - 0.5..output).contains(&solved),
+            "{output} V part: {solved} V"
+        );
+    }
+}
+
 #[test]
 fn an_unpowered_amplifier_or_timer_draws_no_quiescent_current() {
     // Each part's supply pin hangs on 1 MOhm to 5 V. Its quiescent current
