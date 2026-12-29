@@ -27,6 +27,11 @@ impl ParameterScopes {
         self.stack.pop();
     }
 
+    pub(super) fn routine(&self) -> Option<&SmolStr> {
+        // A return may be inside one or more named statement blocks.
+        self.stack.first().map(|(scope, _)| scope)
+    }
+
     pub(super) fn shadows(&self, name: &str) -> bool {
         self.stack
             .iter()
@@ -252,6 +257,15 @@ impl Parser<'_> {
     /// `function [automatic] [type] name [(ports)]; items statement
     /// endfunction` (IEEE 1364-2005 sections 10.2.1 and 10.4.1).
     pub(super) fn parse_digital_routine(&mut self) -> Result<DigitalRoutine, ParseError> {
+        // A package routine can be imported into a different module or file.
+        // Keep its local assignment contexts with the routine until binding.
+        let outer = std::mem::take(&mut self.pattern_targets);
+        let result = self.parse_routine();
+        self.pattern_targets = outer;
+        result
+    }
+
+    fn parse_routine(&mut self) -> Result<DigitalRoutine, ParseError> {
         let start = self.current_span();
         let is_task = self.check(TokenKind::Task);
         self.advance();
@@ -435,6 +449,8 @@ impl Parser<'_> {
             });
         }
         Ok(DigitalRoutine {
+            pattern_targets: (!self.pattern_targets.is_empty())
+                .then(|| std::sync::Arc::new(std::mem::take(&mut self.pattern_targets))),
             typed: has_named.then(|| Box::new(typed)),
             kind,
             language: self.language,

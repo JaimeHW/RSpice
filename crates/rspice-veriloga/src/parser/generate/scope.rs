@@ -153,6 +153,9 @@ impl Unroller<'_> {
             }
             self.substitute_dimensions(&mut item.dimensions);
             if let Some(value) = &mut item.init {
+                if !self.packed.is_empty() {
+                    self.packed_initializer(&item.name, value);
+                }
                 self.substitute(value);
             }
         }
@@ -215,16 +218,26 @@ impl Unroller<'_> {
                     if sv {
                         shadows.push(self.hide_name(item.name.clone()));
                     }
+                    if n.var_type == VarType::Integer {
+                        self.bind_local_integer(&item.name, &item.dimensions);
+                    }
                     if let Some(value) = &mut item.init {
+                        if !self.packed.is_empty() {
+                            self.packed_initializer(&item.name, value);
+                        }
                         self.substitute(value);
                     }
                 }
             } else if let Some(declaration) = packed.next() {
                 self.substitute_range(&mut declaration.range);
+                let shape = self.local_pattern_shape(declaration);
                 for item in &mut declaration.items {
                     self.substitute_dimensions(&mut item.dimensions);
                     if sv {
                         shadows.push(self.hide_name(item.name.clone()));
+                    }
+                    if let Some(shape) = &shape {
+                        self.bind_local_item(shape, item);
                     }
                     self.substitute_digital_initializer(item);
                 }
@@ -247,6 +260,7 @@ impl Unroller<'_> {
             || self.calls.is_some()
             || self.aggregates.is_some_and(|a| a.has_enum_methods())
             || !self.packed.is_empty()
+            || self.patterns.is_some()
         {
             // Remember lexical shadows for package names, default
             // expressions and packed coordinate folding.
@@ -267,6 +281,8 @@ impl Unroller<'_> {
             }
             if let Some(shape) = packed {
                 self.packed.insert(name.clone(), shape);
+            } else if self.patterns.is_some() {
+                self.packed.remove(&name);
             }
             if let Some(scoped) = scoped {
                 self.scoped_names.insert(name.clone(), scoped);

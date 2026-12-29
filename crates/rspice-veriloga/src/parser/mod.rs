@@ -1140,7 +1140,12 @@ impl<'a> Parser<'a> {
         }
 
         if module.language == SourceLanguage::SystemVerilog {
-            self.mark_pattern_vectors(&mut module);
+            if !self.pattern_targets.is_empty() {
+                self.mark_pattern_vectors(&mut module);
+                module.pattern_targets = Some(std::sync::Arc::new(std::mem::take(
+                    &mut self.pattern_targets,
+                )));
+            }
             module.identifier_uses = self.identifier_uses(first_token);
             module.has_type_casts = self.pattern_cast || self.named_cast;
             module.needs_pattern_types = self.pattern_cast
@@ -3320,6 +3325,9 @@ impl<'a> Parser<'a> {
                 None
             };
 
+            if var_type == VarType::Integer && init.as_ref().is_some_and(assignment_pattern) {
+                self.pattern_targets.insert(name.as_str().into());
+            }
             items.push(VariableItem {
                 name: name.into(),
                 dimensions,

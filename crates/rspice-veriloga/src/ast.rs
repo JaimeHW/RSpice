@@ -465,6 +465,8 @@ pub struct DefaultDisciplineDirective {
     pub span: Span,
 }
 
+pub(crate) type PatternTargets = std::sync::Arc<std::collections::HashSet<SmolStr>>;
+
 /// Per-instance packed dimensions for type queries after signal flattening.
 /// Declarations sharing the same ranges share the resolved axes as well.
 pub(crate) type PackedQueryAxes = std::collections::HashMap<SmolStr, std::sync::Arc<[(i64, i64)]>>;
@@ -580,6 +582,9 @@ pub struct Module {
     /// entry marks an ordinary vector that needs assignment-pattern sizing.
     /// Its authored range and selects stay intact.
     pub(crate) packed_rows: std::collections::HashMap<SmolStr, Vec<VectorRange>>,
+    /// Authored targets for block and routine locals. Shared between
+    /// specializations until their ranges have been evaluated.
+    pub(crate) pattern_targets: Option<PatternTargets>,
     pub(crate) packed_query_axes: Option<std::sync::Arc<PackedQueryAxes>>,
     /// Only modules with type or dimension queries need object types in their constant scope.
     pub(crate) queries_bits: bool,
@@ -689,6 +694,18 @@ pub enum SourceLanguage {
 }
 
 impl Module {
+    pub(crate) fn has_packed_targets(&self) -> bool {
+        !self.packed_rows.is_empty()
+            || self.pattern_targets.is_some()
+            || self.has_routine_patterns()
+    }
+
+    pub(crate) fn has_routine_patterns(&self) -> bool {
+        self.digital_routines
+            .iter()
+            .any(|r| r.pattern_targets.is_some())
+    }
+
     /// Even a purely structural digital module can read a variable
     /// without ever assigning it in a process.
     pub(crate) fn numeric_storage_is_digital(&self) -> bool {
@@ -855,6 +872,7 @@ impl Module {
             escaped_cell_names: Default::default(),
             empty_ports: Vec::new(),
             packed_rows: Default::default(),
+            pattern_targets: None,
             packed_query_axes: None,
             queries_bits: false,
             needs_pattern_types: false,
@@ -4080,6 +4098,7 @@ pub(crate) type NamedArguments = std::collections::BTreeMap<u32, Box<[(SmolStr, 
 /// A `task` or `function` declared in a module (IEEE 1364-2005 section 10).
 #[derive(Debug, Clone)]
 pub struct DigitalRoutine {
+    pub(crate) pattern_targets: Option<PatternTargets>,
     pub(crate) typed: Option<Box<TypedRoutine>>,
     pub kind: DigitalRoutineKind,
     /// Keep the defining dialect when another module imports this routine.

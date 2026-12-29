@@ -356,7 +356,7 @@ impl Parser<'_> {
 pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(), ParseError> {
     if module.generates.is_empty()
         && module.hierarchical_names.is_empty()
-        && module.packed_rows.is_empty()
+        && !module.has_packed_targets()
         && !module.has_type_casts
     {
         return expand_instance_arrays(module);
@@ -379,6 +379,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
         calls: None,
         package_name: None,
         packed: parameter_shapes,
+        patterns: None,
         packed_error: Default::default(),
         genvar_names: genvars
             .iter()
@@ -417,7 +418,8 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
         unroller.hierarchy.authored.clear();
         unroller.rewrite_items(module);
     }
-    if !module.packed_rows.is_empty() {
+    packed::prepare_routine_patterns(module)?;
+    if module.has_packed_targets() {
         unroller.flatten_packed(module)?;
     }
     module.hierarchical_scopes = unroller.hierarchy.scopes;
@@ -519,6 +521,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
         calls: None,
         package_name: None,
         packed: Default::default(),
+        patterns: None,
         packed_error: Default::default(),
         genvars: Vec::new(),
         genvar_names: HashMap::new(),
@@ -607,6 +610,10 @@ pub(crate) fn rewrite_record_routine(routine: &mut DigitalRoutine, access: &Reco
 impl Unroller<'_> {
     fn flatten_packed(&mut self, module: &mut Module) -> Result<(), ParseError> {
         self.packed = packed::flatten(module, &self.constants)?;
+        self.patterns = module
+            .pattern_targets
+            .take()
+            .map(packed::LocalPatterns::new);
         self.scoped_names.clear();
         self.rewrite_items(module);
         if let Some(error) = self.packed_error.take() {
@@ -620,7 +627,7 @@ impl Unroller<'_> {
 /// package aliases or the types of generated objects have been resolved.
 pub(crate) fn flatten_typed_objects(module: &mut Module) -> Result<(), ParseError> {
     packed::prepare_parameters(module)?;
-    if module.packed_rows.is_empty() {
+    if !module.has_packed_targets() {
         return Ok(());
     }
     let mut id = 0;
@@ -668,6 +675,7 @@ impl<'a> Unroller<'a> {
             calls: None,
             package_name: None,
             packed: Default::default(),
+            patterns: None,
             packed_error: Default::default(),
             genvars: Vec::new(),
             genvar_names: HashMap::new(),
@@ -695,6 +703,7 @@ struct Unroller<'a> {
     calls: Option<&'a calls::Bindings<'a>>,
     package_name: Option<&'a dyn Fn(&mut SmolStr)>,
     packed: HashMap<SmolStr, packed::Shape>,
+    patterns: Option<packed::LocalPatterns>,
     packed_error: std::cell::RefCell<Option<ParseError>>,
     /// Names declared `genvar`, so a loop over anything else is refused.
     genvars: Vec<SmolStr>,
@@ -1246,6 +1255,10 @@ impl Unroller<'_> {
             }
             shadows.extend(group.iter().map(|arg| self.hide_name(arg.name.clone())));
         }
+        if self.patterns.is_some() && matches!(routine.kind, DigitalRoutineKind::Function(_)) {
+            shadows.push(self.hide_name(routine.name.clone()));
+        }
+        self.bind_routine_patterns(routine);
         let shadows = self.substitute_locals(
             shadows,
             &mut routine.variables,
@@ -1253,6 +1266,9 @@ impl Unroller<'_> {
             sv,
         );
         self.substitute_statement(&mut routine.body, sv);
+        if let Some(patterns) = &mut self.patterns {
+            patterns.result = None;
+        }
         self.restore(shadows);
     }
 
@@ -1657,6 +1673,9 @@ impl Unroller<'_> {
             DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => {
                 if let Some(access) = self.records {
                     access.result(value);
+                }
+                if let Some(name) = self.patterns.as_ref().and_then(|p| p.result.as_ref()) {
+                    self.packed_initializer(name, value);
                 }
                 self.substitute(value);
             }

@@ -1650,7 +1650,15 @@ impl Parser<'_> {
                     Some("break") => DigitalJump::Break,
                     Some("continue") => DigitalJump::Continue,
                     _ if self.check(TokenKind::Semicolon) => DigitalJump::Return(None),
-                    _ => DigitalJump::Return(Some(Box::new(self.parse_expression()?))),
+                    _ => {
+                        let result = self.parse_expression()?;
+                        if super::assignment_pattern(&result)
+                            && let Some(name) = self.parameter_scopes.routine()
+                        {
+                            self.pattern_targets.insert(name.clone());
+                        }
+                        DigitalJump::Return(Some(Box::new(result)))
+                    }
                 };
                 self.expect(TokenKind::Semicolon)?;
                 Ok(DigitalStatement::Jump(

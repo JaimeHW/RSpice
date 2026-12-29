@@ -370,9 +370,13 @@ impl Unroller<'_> {
                 original.value = bound.value;
             }
         }
+        // Routine-local patterns use their own lexical names and have
+        // already been sized before constant evaluation.
+        let outer = self.patterns.take();
         for routine in &mut routines {
             self.substitute_routine(routine);
         }
+        self.patterns = outer;
         module.digital_routines = routines;
         for parameter in &mut module.parameters {
             self.substitute_range(&mut parameter.packed_range);

@@ -221,7 +221,7 @@ pub(super) fn preserve_shape(module: &mut Module) {
     // authored shape for indexing and queries, as for an explicit packed
     // declaration. No new process IDs are needed without generate items.
     if module.generate_template.is_none()
-        && !module.packed_rows.is_empty()
+        && module.has_packed_targets()
         && (!module.parameters.is_empty()
             || !module.type_parameters.is_empty()
             || module.packed_rows.values().any(|inner| !inner.is_empty()))

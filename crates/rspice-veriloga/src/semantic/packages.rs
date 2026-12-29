@@ -127,7 +127,7 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
         if deferred && module.generate_template.is_some() {
             crate::parser::expand_generic_declaration(module)?;
             type_parameters::generated_objects(module)?;
-        } else if !module.packed_rows.is_empty() {
+        } else if module.has_packed_targets() {
             type_parameters::preserve_shape(module);
             crate::parser::flatten_typed_objects(module)?;
         }

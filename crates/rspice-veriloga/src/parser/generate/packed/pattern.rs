@@ -51,6 +51,15 @@ impl Parser<'_> {
                 )
             })
             .map(|d| &d.items);
+        for decl in &module.variables {
+            if decl.var_type == VarType::Integer {
+                for item in &decl.items {
+                    if self.pattern_targets.contains(&item.name) {
+                        module.packed_rows.entry(item.name.clone()).or_default();
+                    }
+                }
+            }
+        }
         for items in nets.chain(vars) {
             if let Some(first) = items.first()
                 && items.iter().any(|i| self.pattern_targets.contains(&i.name))
@@ -74,7 +83,136 @@ pub(in crate::parser) fn vector_pattern_default(p: &ParameterDecl) -> bool {
     (p.default.as_ref().is_some_and(has_pattern) || p.sv_type.is_some()) && vector_formal(p)
 }
 
+pub(in crate::parser::generate) struct LocalPatterns {
+    targets: PatternTargets,
+    pub(in crate::parser::generate) result: Option<SmolStr>,
+}
+
+impl LocalPatterns {
+    pub(in crate::parser::generate) fn new(targets: PatternTargets) -> Self {
+        Self {
+            targets,
+            result: None,
+        }
+    }
+}
+
 impl Unroller<'_> {
+    pub(in crate::parser::generate) fn bind_routine_patterns(
+        &mut self,
+        routine: &mut DigitalRoutine,
+    ) {
+        let Some(patterns) = &mut self.patterns else {
+            return;
+        };
+        if let DigitalRoutineKind::Function(ty) = &mut routine.kind
+            && (patterns.targets.contains(&routine.name)
+                || routine.package_origin.is_some()
+                || routine.generated_path.is_some())
+        {
+            patterns.result = Some(routine.name.clone());
+            self.bind_formal_pattern(&routine.name, ty, routine.span);
+        }
+        for arg in &mut routine.arguments {
+            if !arg.dynamic_array
+                && self
+                    .patterns
+                    .as_ref()
+                    .is_some_and(|p| p.targets.contains(&arg.name))
+            {
+                self.bind_formal_pattern(&arg.name, &mut arg.ty, arg.span);
+            }
+        }
+    }
+
+    fn bind_formal_pattern(&mut self, name: &SmolStr, ty: &mut DigitalRoutineType, span: Span) {
+        if ty.record.is_some() || ty.named.is_some() {
+            return;
+        }
+        let kind = match ty.kind {
+            DigitalRoutineValueKind::Reg | DigitalRoutineValueKind::Time => {
+                DigitalVariableKind::Reg
+            }
+            DigitalRoutineValueKind::Integer => DigitalVariableKind::Integer,
+            DigitalRoutineValueKind::Integral(t) => DigitalVariableKind::Integral(t),
+            DigitalRoutineValueKind::Real => return,
+        };
+        if let Some(shape) = self.local_shape(kind, &mut ty.range, span) {
+            self.packed.insert(name.clone(), shape);
+        }
+    }
+
+    fn local_shape(
+        &mut self,
+        kind: DigitalVariableKind,
+        range: &mut Option<VectorRange>,
+        span: Span,
+    ) -> Option<Shape> {
+        match vector_axes(
+            range,
+            &[],
+            Some(kind),
+            span,
+            &self.constants,
+            self.time_scale,
+        ) {
+            Ok(axes) => Some(Shape {
+                axes,
+                two_state: kind.is_two_state(),
+                unpacked: 0,
+                usage: ShapeUse::PatternOnly,
+                signed_element: None,
+            }),
+            Err(error) => {
+                self.packed_error.get_mut().get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    pub(in crate::parser::generate) fn bind_local_integer(
+        &mut self,
+        name: &SmolStr,
+        dimensions: &[ArrayDimension],
+    ) {
+        if self
+            .patterns
+            .as_ref()
+            .is_some_and(|p| p.targets.contains(name))
+        {
+            self.packed
+                .insert(name.clone(), Shape::integer(dimensions.len()));
+        }
+    }
+
+    pub(in crate::parser::generate) fn local_pattern_shape(
+        &mut self,
+        decl: &mut DigitalVariableDecl,
+    ) -> Option<Shape> {
+        let patterns = self.patterns.as_ref()?;
+        if matches!(
+            decl.kind,
+            DigitalVariableKind::Real | DigitalVariableKind::Event
+        ) || !decl
+            .items
+            .iter()
+            .any(|item| patterns.targets.contains(&item.name))
+        {
+            return None;
+        }
+        self.local_shape(decl.kind, &mut decl.range, decl.span)
+    }
+
+    pub(in crate::parser::generate) fn bind_local_item(
+        &mut self,
+        shape: &Shape,
+        item: &DigitalDeclItem,
+    ) {
+        let mut shape = shape.clone();
+        shape.unpacked = item.dimensions.len();
+        self.packed.insert(item.name.clone(), shape);
+    }
+
     pub(in crate::parser::generate) fn packed_initializer(
         &self,
         name: &SmolStr,

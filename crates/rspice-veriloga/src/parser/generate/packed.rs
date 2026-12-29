@@ -4,8 +4,8 @@
 //! existing four-state arithmetic, including X/Z rows and dynamic writes.
 
 mod pattern;
-pub(super) use pattern::cast_types;
 pub(in crate::parser) use pattern::vector_pattern_default;
+pub(super) use pattern::{LocalPatterns, cast_types};
 pub(crate) use pattern::{has_pattern, size_packed_override};
 
 use super::*;
@@ -41,6 +41,18 @@ pub(crate) struct MemberOrigin<'a> {
 }
 
 impl Shape {
+    fn integer(unpacked: usize) -> Self {
+        Self {
+            axes: std::sync::Arc::from([Axis {
+                range: VectorBounds { msb: 31, lsb: 0 },
+                stride: 1,
+            }]),
+            unpacked,
+            two_state: false,
+            usage: ShapeUse::PatternOnly,
+            signed_element: None,
+        }
+    }
     pub(crate) fn member(
         ranges: Vec<VectorBounds>,
         two_state: bool,
@@ -182,12 +194,50 @@ pub(in crate::parser) fn has_parameters(module: &Module) -> bool {
 /// Named patterns have to wait for package and compilation-unit bindings.
 pub(crate) fn patterns_need_types(module: &Module) -> bool {
     module.has_type_casts
+        || (!module.generates.is_empty()
+            && (module.pattern_targets.is_some()
+                || module.has_routine_patterns()
+                || !module.imports.is_empty()
+                || !module.typedefs.is_empty()
+                || module
+                    .identifier_uses
+                    .iter()
+                    .any(|(key, _)| key.contains("::"))))
         || !module.packed_rows.is_empty()
             && module
                 .parameters
                 .iter()
                 .chain(&module.localparams)
                 .any(|p| p.sv_type.is_some() && module.packed_rows.contains_key(&p.name))
+}
+
+// Constant evaluation snapshots functions before selecting a generate branch.
+// Size routine assignments before taking that snapshot, including imports.
+pub(super) fn prepare_routine_patterns(module: &mut Module) -> Result<(), ParseError> {
+    if !module.has_routine_patterns() {
+        return Ok(());
+    }
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.time_scale = module.time_scale;
+    resolver.constants = super::module_constants(module);
+    let mut function = 0;
+    for routine in &mut module.digital_routines {
+        if let Some(targets) = routine.pattern_targets.take() {
+            resolver.patterns = Some(LocalPatterns::new(targets));
+            resolver.substitute_routine(routine);
+            // A later function may use this result to declare its width.
+            if routine.is_function() {
+                std::sync::Arc::make_mut(&mut resolver.constants.functions)[function] =
+                    routine.clone();
+            }
+        }
+        function += usize::from(routine.is_function());
+    }
+    if let Some(err) = resolver.packed_error.into_inner() {
+        record_error(module, err)?;
+    }
+    Ok(())
 }
 
 /// A generate condition, a later parameter or a signal bound can select
@@ -197,6 +247,7 @@ pub(crate) fn patterns_need_types(module: &Module) -> bool {
 pub(super) fn prepare_parameters(
     module: &mut Module,
 ) -> Result<HashMap<SmolStr, Shape>, ParseError> {
+    prepare_routine_patterns(module)?;
     if (!module.parameters.is_empty() || !module.localparams.is_empty())
         && let Some(types) = cast_types(module)
     {
@@ -304,6 +355,25 @@ fn prepare_declared(
     Ok(key)
 }
 
+fn vector_axes(
+    range: &mut Option<VectorRange>,
+    inner: &[VectorRange],
+    kind: Option<DigitalVariableKind>,
+    span: Span,
+    constants: &DigitalConstants,
+    time: crate::time_scale::ModuleTimeScale,
+) -> Result<std::sync::Arc<[Axis]>, ParseError> {
+    Ok(if let Some(outer) = range {
+        flatten_range(outer, inner, constants, time)?
+    } else if !inner.is_empty() {
+        return Err(error(span, "missing outer packed range"));
+    } else if kind == Some(DigitalVariableKind::Integer) {
+        Shape::integer(0).axes
+    } else {
+        std::sync::Arc::from([])
+    })
+}
+
 fn prepare_one(
     resolver: &mut Unroller<'_>,
     slot: usize,
@@ -395,18 +465,7 @@ pub(super) fn flatten(
             continue;
         }
         let two_state = kind.is_some_and(DigitalVariableKind::is_two_state);
-        let axes = if let Some(outer) = range {
-            flatten_range(outer, inner, constants, module.time_scale)?
-        } else if !inner.is_empty() {
-            return Err(error(first.span, "missing outer packed range"));
-        } else if kind == Some(DigitalVariableKind::Integer) {
-            std::sync::Arc::from([Axis {
-                range: VectorBounds { msb: 31, lsb: 0 },
-                stride: 1,
-            }])
-        } else {
-            std::sync::Arc::from([])
-        };
+        let axes = vector_axes(range, inner, kind, first.span, constants, module.time_scale)?;
         if module.queries_bits && !inner.is_empty() {
             let table = std::sync::Arc::make_mut(
                 module
@@ -440,6 +499,15 @@ pub(super) fn flatten(
     }
     // A typed port and its corresponding storage declaration must see the
     // same specialized width. Keep individual axes on the source template.
+    for decl in &module.variables {
+        if decl.var_type == VarType::Integer {
+            for item in &decl.items {
+                if packed.contains_key(&item.name) {
+                    shapes.insert(item.name.clone(), Shape::integer(item.dimensions.len()));
+                }
+            }
+        }
+    }
     for port in &mut module.port_declarations {
         if let Some(shape) = port.names.first().and_then(|name| shapes.get(name))
             && shape.usage != ShapeUse::PatternOnly
