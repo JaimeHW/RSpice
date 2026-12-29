@@ -132,6 +132,71 @@ fn noise_fallback_heats_the_circuit_as_well_as_the_noise_sources() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn eager_bindings_see_the_temperature_of_the_solved_frequency_row() {
+    use rspice_core::{SimulationConfig, SimulationConfigOverrides};
+    let network = |options: &str, column: &str| {
+        Netlist::parse(&format!(
+            "Thermal table\n.param ambient=35 r={{1k*(1+.01*(TEMP-27))}}\n{options}\n\
+             V1 in 0 AC 1\nR1 in out {{r}}\nC1 out 0 1u\n\
+             .data points FREQ {column}\n100 35\n10 70\n.enddata\n.end\n"
+        ))
+        .unwrap()
+    };
+    let base = Engine::default();
+    let (rows, points) = base
+        .run_noise_data_named_with_input_source_and_abort(
+            &network("", "ambient"),
+            "out",
+            None,
+            "V1",
+            "points",
+            348.15,
+            &NoAbort,
+        )
+        .unwrap();
+    assert_eq!(points.len(), 2);
+    for (row, point) in rows.iter().zip(points) {
+        assert_eq!(row.params.get("TEMP"), Some(75.));
+        close(
+            point.input_referred_density,
+            4. * 1.380649e-23 * 348.15 * 1480.,
+        );
+    }
+    let deck = network(".options temp={ambient}", "ambient");
+    check(&base, &deck, &[35., 70.], f64::NAN);
+    for (condition, temperatures) in [("ambient>50", [75., 60.]), ("ambient<50", [60., 75.])] {
+        let conditional = network(
+            &format!(".if {condition}\n.options temp=60\n.endif"),
+            "ambient",
+        );
+        let hot = Engine::new(SimulationConfig {
+            temperature: 348.15,
+            ..Default::default()
+        });
+        check(&hot, &conditional, &temperatures, 348.15);
+    }
+    let pinned = Engine::try_new_for_netlist(
+        SimulationConfig::default(),
+        &deck,
+        SimulationConfigOverrides {
+            temperature_kelvin: Some(348.15),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    check(&pinned, &deck, &[75., 75.], f64::NAN);
+    let fixed = Engine::new_with_resolved_config(pinned.config().clone());
+    check(&fixed, &deck, &[75., 75.], f64::NAN);
+    check(
+        &fixed,
+        &network(".options temp=25", "TEMP"),
+        &[35., 70.],
+        f64::NAN,
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn unresolved_rows_recompute_parameter_dependent_temperature() {
     let netlist = deck(
         "FREQ ambient",

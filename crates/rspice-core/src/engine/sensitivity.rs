@@ -287,6 +287,7 @@ pub(super) struct MovedNominals<'a> {
 pub(super) struct ReplayCapture<'a> {
     pub(super) direction: Option<&'a str>,
     pub(super) reach: Option<&'a str>,
+    pub(super) temperature: super::core::ReplayTemperature,
 }
 
 impl Engine {
@@ -633,7 +634,7 @@ impl Engine {
             overrides,
             ReplayCapture {
                 direction,
-                reach: None,
+                ..Default::default()
             },
             None,
             resource_limits,
@@ -656,8 +657,8 @@ impl Engine {
             netlist,
             &[(name.clone(), param_value)],
             ReplayCapture {
-                direction: None,
                 reach: Some(&name),
+                ..Default::default()
             },
             None,
             resource_limits,
@@ -675,7 +676,11 @@ impl Engine {
         resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
-        let ReplayCapture { direction, reach } = capture;
+        let ReplayCapture {
+            direction,
+            reach,
+            temperature,
+        } = capture;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -709,6 +714,11 @@ impl Engine {
         }
 
         let mut retained_parameters = netlist.ast_overlay().parameters.clone();
+        // Keep the run policy out of the count of requested bindings.
+        // An explicit TEMP coordinate below takes precedence.
+        if let Some(celsius) = temperature.fixed {
+            retained_parameters.insert("TEMP".into(), celsius);
+        }
         retained_parameters.extend(param_overrides.iter().cloned());
         let effective_overrides: Vec<_> = retained_parameters
             .iter()
@@ -770,7 +780,10 @@ impl Engine {
         };
         let parse_options = crate::netlist::NetlistParseOptions {
             explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
-            default_temperature: netlist.ast_overlay().default_temperature,
+            default_temperature: netlist
+                .ast_overlay()
+                .default_temperature
+                .or(temperature.fallback),
             retain_control_script: netlist.control_script.is_some(),
             statistical_mode: netlist.params.statistical_mode(),
             statistical_seed: Some(statistical_seed.unwrap_or(netlist.params.random().seed())),

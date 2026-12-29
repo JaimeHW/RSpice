@@ -80,6 +80,14 @@ enum ConfigSource {
     },
 }
 
+/// Celsius for a fixed caller or a parser fallback that an authored option
+/// can replace. An explicit sweep coordinate takes precedence over either.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReplayTemperature {
+    pub(super) fixed: Option<Value>,
+    pub(super) fallback: Option<crate::netlist::DefaultTemperature>,
+}
+
 /// Main simulation engine
 pub struct Engine {
     pub(super) converter_observer: Option<ConverterObserver>,
@@ -885,6 +893,51 @@ impl Engine {
         let mut engine = self.resolved_for_netlist(netlist);
         engine.integrals_in_expressions = false;
         engine
+    }
+
+    /// Keep the fallback below authored options even when a conditional
+    /// adds or removes a TEMP card as the coordinate changes.
+    pub(super) fn replay_temperature(
+        &self,
+        netlist: &Netlist,
+        default_temperature: Option<Value>,
+    ) -> ReplayTemperature {
+        use crate::constants::{TEMP_REFERENCE, kelvin_to_celsius};
+        let fallback = match &self.config_source {
+            ConfigSource::Fixed => None,
+            ConfigSource::Base => Some(default_temperature.unwrap_or(self.config.temperature)),
+            ConfigSource::Deck {
+                layers,
+                swept_temperature,
+            } => (swept_temperature.is_none() && layers.1.temperature_kelvin.is_none())
+                .then_some(layers.0.temperature),
+        };
+        if let Some(kelvin) = fallback
+            && netlist
+                .ast_overlay()
+                .control_options
+                .as_ref()
+                .is_none_or(|options| options.temp.is_none())
+        {
+            // Leave an invalid fallback for the row's normal configuration
+            // check. It is immaterial when the row supplies its own TEMP.
+            let fallback = if kelvin == TEMP_REFERENCE
+                || netlist.ast_overlay().default_temperature.is_some()
+            {
+                None
+            } else {
+                crate::netlist::DefaultTemperature::from_celsius(kelvin_to_celsius(kelvin)).ok()
+            };
+            ReplayTemperature {
+                fixed: None,
+                fallback,
+            }
+        } else {
+            ReplayTemperature {
+                fixed: Some(kelvin_to_celsius(self.config_for_deck(netlist).temperature)),
+                fallback: None,
+            }
+        }
     }
 
     /// Table coordinates select physical conditions even for a resolved caller.
