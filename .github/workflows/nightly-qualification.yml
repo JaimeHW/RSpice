@@ -43,6 +43,32 @@ jobs:
           else
             cargo test --locked -p rspice-cli --no-fail-fast
           fi
+      # The ordinary CLI run skips the long controller cases. The bus
+      # comparison also needs an independent simulation of its HDL twins.
+      - name: Install Icarus for the SystemVerilog controller tests
+        if: ${{ !cancelled() && matrix.build == 'lean' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y iverilog
+      - name: Verify SAR conversions, buck regulation and I2C bus edges
+        if: ${{ !cancelled() && matrix.build == 'lean' }}
+        run: >-
+          python tools/ci/checked_tests.py
+          --require sv_sar=original_verilog
+          --require sv_sar=ordinary_sv_always
+          --require sv_sar=single_writer_always_ff
+          --require sv_sar=split_testbench_phase
+          --require sv_sar=resume_mid_trial
+          --require sv_sar=odd_codes_finish_ten_ns_late
+          --require hdl_run=mixed::buck::direct_control_has_its_own_sampling_phase
+          --require hdl_run=mixed::buck::fixed_adc_clips_rounds_dithers
+          --require hdl_run=mixed::buck::replay_captured_adc_codes
+          --require hdl_run=mixed::i2c::flat_and_tasks_match_all_bus_edges
+          --require hdl_run=mixed::i2c::finite_timeout_triggers_both_edges
+          --require hdl_run=mixed::i2c::faults_are_rejected
+          --require hdl_run=mixed::i2c::opposed_drivers_recover
+          -- cargo test --locked -p rspice-cli --no-fail-fast
+          --test sv_sar --test hdl_run -- --ignored --test-threads=1
       - name: Exercise the debug CLI and its exact feature inventory
         if: ${{ !cancelled() }}
         run: |
