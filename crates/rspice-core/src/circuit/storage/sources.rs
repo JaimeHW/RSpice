@@ -2329,12 +2329,30 @@ impl VoltageSources {
             .unwrap_or(cycles * 1e3)
     }
 
-    /// Reduce an advance of multiple cycles before adding the sample time.
-    /// Otherwise all samples inside one ulp of a large TD can look identical.
+    /// Drop whole cycles of prehistory first. During the first period of
+    /// the run there is at most one wrap. After it, subtract its clock from
+    /// the sample directly: adding a nearly full period to both would erase
+    /// an entire narrow ramp. Retain the published first-endpoint convention
+    /// when the sample lies on the wrap.
     #[inline]
     fn pulse_elapsed(time: Value, delay: Value, period: Value) -> Value {
-        if delay < -period && period > 0.0 && time >= 0.0 {
-            time + (-delay) % period
+        if delay < 0.0 && period > 0.0 && time >= 0.0 {
+            let advance = if delay < -period {
+                (-delay) % period
+            } else {
+                -delay
+            };
+            if time < period && period.is_finite() {
+                let wrap = period - advance;
+                if time > wrap {
+                    return time - wrap;
+                }
+                if time == wrap {
+                    return period;
+                }
+                return (time + advance).min(period.next_down());
+            }
+            time + advance
         } else {
             time - delay
         }

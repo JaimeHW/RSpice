@@ -119,6 +119,29 @@ fn physical_source_sides_agree_at_a_rounded_pulse_fall_endpoint() {
 }
 
 #[test]
+fn advanced_pulses_keep_the_first_visible_ramp_below_one_period_ulp() {
+    let period = 1024.0_f64;
+    let edge = 2.0_f64.powi(-50);
+    for cycles in [1.0, 2.0, 3.0] {
+        let delay = (-cycles * period).next_up();
+        let start = period.mul_add(cycles, delay);
+        let pair = sources(
+            pulse([delay, edge, edge, 4.0 * edge, period], 0.0),
+            SpiceDialect::BestAvailable,
+        );
+        for k in [0.0, 0.5, 1.0, 3.0, 5.0, 5.5, 6.0] {
+            let at = start + k * edge;
+            for time in [at.next_down(), at, at.next_up()] {
+                let phase = (time - start) / edge;
+                let expected = phase.min(6.0 - phase).clamp(0.0, 1.0);
+                check(&pair, time, [expected; 2]);
+                assert_eq!(pair.0.transient_value_at(0, time), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn advanced_fractional_pulse_ends_on_its_residual_clock() {
     let period = 1e-9_f64;
     let count = 1e9 + 0.25;
