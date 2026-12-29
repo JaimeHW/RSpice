@@ -365,8 +365,9 @@ mod tests {
                 request.push(byte[0]);
             }
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\n\r\nrelay")
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\n")
                 .expect("tunnel");
+            stream.read_to_end(&mut request).expect("tunnelled bytes");
             String::from_utf8(request)
                 .expect("text")
                 .to_ascii_lowercase()
@@ -375,17 +376,15 @@ mod tests {
             .enable_all()
             .build()
             .expect("runtime");
-        let mut received = [0; 5];
         runtime.block_on(async {
             let proxies = Matcher::builder().https(proxy).build();
             let mut stream = connect("https://api.rspice.app", &proxies)
                 .await
                 .expect("tunnel");
-            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut received)
+            tokio::io::AsyncWriteExt::write_all(&mut stream, b"to the relay")
                 .await
-                .expect("relay bytes");
+                .expect("tunnelled bytes");
         });
-        assert_eq!(&received, b"relay");
         let request = server.join().expect("proxy");
         assert!(
             request.starts_with("connect api.rspice.app:443 "),
@@ -395,6 +394,7 @@ mod tests {
             request.contains("proxy-authorization: basic dxnlcjpwyxnz\r\n"),
             "{request}"
         );
+        assert!(request.ends_with("\r\n\r\nto the relay"), "{request}");
     }
 
     /// Full pump exercise against a local mock relay: handshake headers,
