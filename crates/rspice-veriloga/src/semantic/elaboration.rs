@@ -6,6 +6,7 @@
 //! bytecode and canonical-IR paths exactly the same ports, parameters, state,
 //! nodes, and equations.
 
+use super::system_calls::is_internal_system_name;
 use super::{
     AnalogSiteGuard, AnalogSiteId, AnalyzedArray, AnalyzedAssignment, AnalyzedBranch,
     AnalyzedContribution, AnalyzedFile, AnalyzedInternalNode, AnalyzedLoop, AnalyzedModule,
@@ -243,6 +244,9 @@ struct ScopeMap {
     /// `(global base, local count)` for this concrete module occurrence.
     /// The root is not rewritten and therefore leaves this unset.
     noise_process_range: Option<(u32, u32)>,
+    /// Where this occurrence's system-function calls start among the
+    /// flattened module's.
+    system_calls: u32,
 }
 
 impl ScopeMap {
@@ -1387,6 +1391,17 @@ impl<'a> HierarchyElaborator<'a> {
         self.references
             .register(child_source, child, relative, &scope)?;
 
+        // Every call keeps its own strings and names the occurrence that makes
+        // it, which owns the stream it draws from.
+        scope.system_calls = u32::try_from(self.flattened.analog_system_calls.len())
+            .map_err(|_| internal_error("hierarchy system-function index overflow".into()))?;
+        self.flattened
+            .analog_system_calls
+            .extend(child.analog_system_calls.iter().cloned().map(|mut call| {
+                call.site.instance = format!(".{relative}");
+                call
+            }));
+
         // One base for both spaces, taken before anything is appended, so the
         // two lowerings of an inlined instance keep naming each other.
         let base = InstanceBase {
@@ -2252,9 +2267,20 @@ fn rewrite_expression(expression: &Expression, scope: &ScopeMap) -> CompileResul
             ) {
                 value
             } else {
+                let mut args = rewrite_expressions(&function.args, scope)?;
+                if is_internal_system_name(&function.name)
+                    && let Some(Expression::Number(site)) = args.first_mut()
+                {
+                    let moved = site.value + f64::from(scope.system_calls);
+                    *site = NumberLit {
+                        value: moved,
+                        raw: moved.to_string().into(),
+                        span: site.span,
+                    };
+                }
                 Expression::SystemFunction(SystemFunction {
                     name: function.name.clone(),
-                    args: rewrite_expressions(&function.args, scope)?,
+                    args,
                     span: function.span,
                 })
             }

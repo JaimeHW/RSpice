@@ -362,7 +362,8 @@ use smol_str::SmolStr;
 /// Version 248 pairs indexed assignment histories in canonical index/value order.
 /// Version 249 stores wide sign extensions, repetitions and reductions as single digital operations.
 /// Version 250 types the variables an analog system call assigns and lists every argument a string variable supplies.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 250;
+/// Version 251 names the module occurrence that makes each analog system call.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 251;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

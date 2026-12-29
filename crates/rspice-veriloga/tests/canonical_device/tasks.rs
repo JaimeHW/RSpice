@@ -1,9 +1,9 @@
-use super::{generated_parts, indent, runtime_host};
+use super::{generated_parts_selected, indent, runtime_host};
 use std::fmt::Write;
 
 fn device(code: &mut String, name: &str, body: &str) {
     let src = format!("module dut(x); inout x; electrical x; {body} endmodule");
-    let (state, stamp, noise) = generated_parts(&src, name);
+    let (state, stamp, noise) = generated_parts_selected(&src, name, Some("dut"));
     writeln!(code,"mod {name} {{ pub mod state {{\n{}\n}} pub mod stamp {{\n{}\n}} pub mod noise {{\n{}\n}} pub use state::Instance; }}",indent(&state),indent(&stamp),indent(&noise)).unwrap();
 }
 
@@ -86,6 +86,31 @@ fn generated_host_tasks_deliver_only_accepted_calls_and_resume_once() {
             fd=$fopen("same");
             fd=$fopen("same");
             I(x)<+absdelay(V(x),0.25);
+        end
+    "#,
+    );
+    // Two modules inside another, each with strings of its own.
+    device(
+        &mut code,
+        "file_inside",
+        r#"
+        integer fd; string name;
+        kid #(.right(0)) a(x);
+        kid #(.right(1)) b(x);
+        analog begin
+            name="outer";
+            fd=$fopen(name,"w");
+        end
+        endmodule
+        module kid(x); inout x; electrical x;
+        parameter integer right=0;
+        integer fd; string side, who;
+        analog begin
+            side=right ? "right" : "left";
+            fd=$fopen(side,"w");
+            who=$simparam$str("instance");
+            fd=$fopen(who,"a");
+            I(x)<+V(x);
         end
     "#,
     );

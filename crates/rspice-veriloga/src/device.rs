@@ -7860,10 +7860,7 @@ impl VerilogADevice {
     /// itself, as the digital kernel's `$random` does.
     pub fn set_analog_random_seed(&mut self, seed: i32) {
         if let Some(system) = &mut self.context.analog_system {
-            system.set_stream_seeds(
-                rspice_veriloga_runtime::instance_stream_seed(seed, &self.name),
-                seed,
-            );
+            system.set_stream_seeds(seed, &self.name);
         }
     }
 
@@ -8023,11 +8020,12 @@ impl VerilogADevice {
                 AnalogTaskOperand::StringIndex { values, path, .. } => {
                     let text = if *value == -1.0 {
                         format!("{}{path}", self.name)
+                    } else if *value < 0.0 {
+                        self.context.run_time_string(*value).unwrap_or_default()
                     } else {
                         values
                             .get(*value as usize)
                             .map(ToString::to_string)
-                            .or_else(|| self.context.run_time_string(*value))
                             .unwrap_or_default()
                     };
                     AnalogTaskArgument::String(text)

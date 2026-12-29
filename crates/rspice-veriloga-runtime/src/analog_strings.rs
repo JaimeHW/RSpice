@@ -1,10 +1,15 @@
 //! The strings analog code holds in its string variables.
 //!
-//! A string variable's slot holds an index. The first indices are the
-//! module's string table: every text the compiler found that a variable can
-//! hold. A text only the run knows, such as a line `$fgets` read, takes the
-//! next index when the run first meets it and keeps it, so equal texts share
-//! one index and comparing indices compares strings.
+//! A string variable's slot holds an index. An index from zero up is an entry
+//! of the module's string table: every text the compiler found that a variable
+//! can hold. A text only the run knows, such as a line `$fgets` read, takes the
+//! next index from -2 down when the run first meets it and keeps it, so equal
+//! texts share one index and comparing indices compares strings. (-1 is the
+//! instance's name in a model no call of which holds strings.)
+//!
+//! A module placed inside another keeps the table it was compiled with, so an
+//! index means a text only together with the module occurrence that holds it.
+//! The texts of the run are the same for all of them.
 //!
 //! The texts are never taken back: a rejected point leaves one nobody
 //! holds, which costs its memory and nothing else. Every copy of an
@@ -12,26 +17,59 @@
 //! rollback image, an observation and the live state.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-/// The texts of the indices past the module's table.
+/// The index of the first text only the run knows.
+const FIRST_READ: f64 = -2.0;
+
+/// The string table of one module occurrence.
+#[derive(Debug, Default)]
+struct Table {
+    texts: Vec<String>,
+    /// Each text's index, once the run looks one up.
+    indices: OnceLock<HashMap<String, usize>>,
+}
+
+/// The texts only the run knows.
 #[derive(Debug, Default)]
 struct Read {
     texts: Vec<Arc<str>>,
-    /// Every text's index, the module's table included once one is read.
-    indices: HashMap<Arc<str>, usize>,
+    /// Each text's position in `texts`.
+    positions: HashMap<Arc<str>, usize>,
+}
+
+impl Read {
+    fn index(&mut self, text: &str) -> f64 {
+        let position = match self.positions.get(text) {
+            Some(position) => *position,
+            None => {
+                let text: Arc<str> = Arc::from(text);
+                self.texts.push(Arc::clone(&text));
+                self.positions.insert(text, self.texts.len() - 1);
+                self.texts.len() - 1
+            }
+        };
+        FIRST_READ - position as f64
+    }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct AnalogStrings {
-    module: Arc<[String]>,
+    /// One table per module occurrence.
+    tables: Arc<[Table]>,
     read: Arc<Mutex<Read>>,
 }
 
 impl AnalogStrings {
-    pub(crate) fn new(module: Arc<[String]>) -> Self {
+    pub(crate) fn new(tables: impl IntoIterator<Item = Vec<String>>) -> Self {
         Self {
-            module,
+            tables: tables
+                .into_iter()
+                .map(|texts| Table {
+                    texts,
+                    indices: OnceLock::new(),
+                })
+                .collect(),
             read: Arc::default(),
         }
     }
@@ -40,36 +78,52 @@ impl AnalogStrings {
         self.read.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The text a string variable holding `index` names.
-    pub(crate) fn text(&self, index: f64) -> Option<Arc<str>> {
-        if !index.is_finite() || index < 0.0 {
-            return None;
+    /// The text a string variable of the module occurrence `module` names
+    /// when it holds `index`.
+    pub(crate) fn text(&self, module: usize, index: f64) -> Option<Arc<str>> {
+        if index >= 0.0 {
+            let text = self.tables.get(module)?.texts.get(index as usize)?;
+            return Some(Arc::from(text.as_str()));
         }
-        let index = index as usize;
-        match self.module.get(index) {
-            Some(text) => Some(Arc::from(text.as_str())),
-            None => self.read().texts.get(index - self.module.len()).cloned(),
+        self.read_text(index)
+    }
+
+    /// The text only the run knows that has `index`.
+    pub(crate) fn read_text(&self, index: f64) -> Option<Arc<str>> {
+        (index <= FIRST_READ)
+            .then(|| {
+                self.read()
+                    .texts
+                    .get((FIRST_READ - index) as usize)
+                    .cloned()
+            })
+            .flatten()
+    }
+
+    /// The index a string variable of the module occurrence `module` holds
+    /// once it is assigned `text`.
+    pub(crate) fn index(&self, module: usize, text: &str) -> f64 {
+        let held = self.tables.get(module).and_then(|table| {
+            table
+                .indices
+                .get_or_init(|| {
+                    let mut indices = HashMap::with_capacity(table.texts.len());
+                    for (index, text) in table.texts.iter().enumerate() {
+                        indices.entry(text.clone()).or_insert(index);
+                    }
+                    indices
+                })
+                .get(text)
+        });
+        match held {
+            Some(index) => *index as f64,
+            None => self.read_index(text),
         }
     }
 
-    /// The index a string variable assigned `text` holds.
-    pub(crate) fn index(&self, text: &str) -> f64 {
-        let mut read = self.read();
-        if read.indices.is_empty() {
-            for (index, text) in self.module.iter().enumerate() {
-                read.indices
-                    .entry(Arc::from(text.as_str()))
-                    .or_insert(index);
-            }
-        }
-        if let Some(index) = read.indices.get(text) {
-            return *index as f64;
-        }
-        let index = self.module.len() + read.texts.len();
-        let text: Arc<str> = Arc::from(text);
-        read.texts.push(Arc::clone(&text));
-        read.indices.insert(text, index);
-        index as f64
+    /// The index of a `text` the string table does not hold.
+    pub(crate) fn read_index(&self, text: &str) -> f64 {
+        self.read().index(text)
     }
 
     /// The texts the run read, for a checkpoint: how many, then each one's
@@ -90,7 +144,7 @@ impl AnalogStrings {
     /// The strings of a checkpoint that [`Self::append_words`] ended.
     pub(crate) fn restored(&self, words: &[u64]) -> Result<Self, String> {
         let malformed = || "string checkpoint is malformed".to_owned();
-        let restored = Self::new(Arc::clone(&self.module));
+        let mut read = Read::default();
         let (count, mut rest) = words.split_first().ok_or_else(malformed)?;
         for position in 0..*count {
             let (length, words) = rest.split_first().ok_or_else(malformed)?;
@@ -101,9 +155,9 @@ impl AnalogStrings {
             let mut bytes: Vec<u8> = text.iter().flat_map(|word| word.to_le_bytes()).collect();
             bytes.truncate(length);
             let text = String::from_utf8(bytes).map_err(|_| malformed())?;
-            // A text the checkpoint lists twice, or one the module's table
-            // holds, would shift every index after it.
-            if restored.index(&text) != (self.module.len() as u64 + position) as f64 {
+            // A text the checkpoint lists twice would shift every index after
+            // it.
+            if read.index(&text) != FIRST_READ - position as f64 {
                 return Err(malformed());
             }
             rest = after;
@@ -111,7 +165,10 @@ impl AnalogStrings {
         if !rest.is_empty() {
             return Err(malformed());
         }
-        Ok(restored)
+        Ok(Self {
+            tables: Arc::clone(&self.tables),
+            read: Arc::new(Mutex::new(read)),
+        })
     }
 }
 
@@ -135,23 +192,43 @@ mod tests {
 
     #[test]
     fn a_text_keeps_one_index_across_copies_and_a_checkpoint() {
-        let module: Arc<[String]> = vec![String::new(), "on".into()].into();
-        let strings = AnalogStrings::new(module);
+        let strings = AnalogStrings::new([vec![String::new(), "on".into()]]);
         let copy = strings.clone();
-        assert_eq!(strings.index("on"), 1.0);
-        assert_eq!(strings.index("a longer line\n"), 2.0);
-        assert_eq!(copy.index("off"), 3.0);
-        assert_eq!(strings.index("a longer line\n"), 2.0);
-        assert_eq!(copy.text(2.0).as_deref(), Some("a longer line\n"));
-        assert_eq!(strings.text(-1.0), None);
+        assert_eq!(strings.index(0, "on"), 1.0);
+        assert_eq!(strings.index(0, "a longer line\n"), -2.0);
+        assert_eq!(copy.index(0, "off"), -3.0);
+        assert_eq!(strings.index(0, "a longer line\n"), -2.0);
+        assert_eq!(copy.text(0, -2.0).as_deref(), Some("a longer line\n"));
+        assert_eq!(strings.text(0, -1.0), None);
+        assert_eq!(strings.text(0, f64::NAN), None);
         let mut words = Vec::new();
         strings.append_words(&mut words);
         let restored = strings.restored(&words).unwrap();
-        assert_eq!(restored.text(3.0).as_deref(), Some("off"));
-        assert_eq!(restored.index("a longer line\n"), 2.0);
+        assert_eq!(restored.text(0, -3.0).as_deref(), Some("off"));
+        assert_eq!(restored.index(0, "a longer line\n"), -2.0);
         assert!(strings.restored(&words[..words.len() - 1]).is_err());
         words.push(0);
         assert!(strings.restored(&words).is_err());
+    }
+
+    /// Two occurrences hold different tables and share what the run reads.
+    #[test]
+    fn an_index_means_a_text_in_its_own_occurrence() {
+        let strings = AnalogStrings::new([
+            vec![String::new(), "on".into(), "off".into()],
+            vec![String::new(), "off".into()],
+        ]);
+        assert_eq!(strings.index(0, "off"), 2.0);
+        assert_eq!(strings.index(1, "off"), 1.0);
+        assert_eq!(strings.text(0, 1.0).as_deref(), Some("on"));
+        assert_eq!(strings.text(1, 1.0).as_deref(), Some("off"));
+        assert_eq!(strings.index(1, "on"), -2.0);
+        assert_eq!(strings.text(1, -2.0).as_deref(), Some("on"));
+        let mut words = Vec::new();
+        strings.append_words(&mut words);
+        let restored = strings.restored(&words).unwrap();
+        assert_eq!(restored.index(0, "on"), 1.0);
+        assert_eq!(restored.index(1, "on"), -2.0);
     }
 
     #[test]

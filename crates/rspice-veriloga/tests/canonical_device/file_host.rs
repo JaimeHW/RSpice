@@ -235,8 +235,30 @@ fn file_continuation() {
             .contains("cannot reopen")
     );
     check_file_only();
+    check_files_inside();
     check_monitor();
 }
+
+fn check_files_inside() {
+    let files = Files::default();
+    let log = files.log.clone();
+    let mut i = file_inside::Instance::try_new_named_with_simulation_parameters(
+        "x1",
+        &[1],
+        &[],
+        &GeneratedSimulationParameters::default(),
+    )
+    .unwrap();
+    i.set_analog_files(Box::new(files)).unwrap();
+    trial(1., true, |ctx, s| i.stamp(ctx, s)).unwrap();
+    i.validate_advance_state().unwrap();
+    i.apply_validated_advance_state();
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["w outer", "w left", "a x1.a", "w right", "a x1.b"]
+    );
+}
+
 fn check_file_only() {
     let mut missing = file_only::Instance::new(&[1]);
     let error = trial(1., true, |ctx, s| missing.stamp(ctx, s)).unwrap_err();

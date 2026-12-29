@@ -626,8 +626,9 @@ const DRAWS: &str = "`include \"disciplines.vams\"\nmodule draws(x); inout x; el
      integer r, g; real dg, di;\nanalog begin\n\
      @(timer(0, 1n)) begin r = $random; g = $arandom(\"global\");\n\
      dg = $rdist_normal(7, 0, 1, \"global\"); di = $rdist_normal(7, 0, 1, \"instance\");\n\
-     $display(\"%m %0d %0d %.17g %.17g\", r, g, dg, di); end\n\
-     I(x) <+ V(x) / 1k;\nend\nendmodule\n";
+     $display(\"%s %0d %0d %.17g %.17g\", $simparam$str(\"instance\"), r, g, dg, di); end\n\
+     I(x) <+ V(x) / 1k;\nend\nendmodule\n\
+     module pair(x); inout x; electrical x; draws xa(x); draws xb(x); endmodule\n";
 
 /// What each instance of [`DRAWS`] printed, by instance, in a transient of
 /// `instances` (deck lines) to `stop`; with `checkpoint`, the run stops there
@@ -931,6 +932,76 @@ fn character_and_binary_reads_stay_refused_in_analog_code() {
         let name = call.split('(').next().unwrap();
         assert!(error.contains(name), "{call}: {error}");
     }
+}
+
+/// A module placed inside another draws what the deck's own instance of that
+/// name draws, and a resumed run goes on from there.
+#[test]
+fn a_module_inside_another_draws_as_if_the_deck_placed_it() {
+    let placed = "xp s pack\n.subckt pack s\nxa s draws\nxb s draws\n.ends\n";
+    let placed = draws_by_instance("placed", placed, 6e-9, None);
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    let inside = "xp s pair\n";
+    assert_eq!(draws_by_instance("inside", inside, 6e-9, None), placed);
+    assert_eq!(
+        draws_by_instance("inside_resumed", inside, 6e-9, Some(2.5e-9)),
+        placed
+    );
+}
+
+/// Two levels of modules, and two instances of one module: each reads its own
+/// parameters, variables and name, in strings the compiler knows and in those
+/// only the run does.
+#[test]
+fn modules_inside_another_keep_their_strings_apart() {
+    let directory = scratch("inside_strings");
+    std::fs::write(directory.join("names.txt"), "xt.m.b\nright\n").unwrap();
+    std::fs::write(
+        directory.join("inside.va"),
+        "`include \"disciplines.vams\"\n\
+         module leaf(x); inout x; electrical x; parameter string side = \"none\"; parameter integer n = 0;\n\
+         string own, line, word, s; integer fd, k;\nanalog begin\n@(initial_step) begin\n\
+         own = $simparam$str(\"instance\"); word = \"leaf\"; s = {side, $sformatf(\"%0d\", n)};\n\
+         fd = $fopen({s, \".txt\"}, \"w\"); $fdisplay(fd, \"%s %s %s\", own, word, s); $fclose(fd);\n\
+         fd = $fopen(\"names.txt\", \"r\"); k = $fscanf(fd, \"%s\", line); k = (line == own);\n\
+         k = 2 * k + $fscanf(fd, \"%s\", line) - (line == side); $fclose(fd);\n\
+         $display(\"%s %s %0d %0d %0d\", own, s, s == \"left1\", k, s.len());\nend\n\
+         I(x) <+ V(x) / 1k;\nend\nendmodule\n\
+         module middle(x); inout x; electrical x; string w; integer v;\n\
+         leaf #(.side(\"left\"), .n(1)) a(x); leaf #(.side(\"right\"), .n(22)) b(x);\n\
+         analog @(initial_step) begin w = \"middle\"; v = $sscanf(\"5 mid\", \"%d %s\", v, w);\n\
+         $display(\"%s %s %0d\", $simparam$str(\"instance\"), w, v); end\nendmodule\n\
+         module top(x); inout x; electrical x; string t, u; integer v;\nmiddle m(x);\n\
+         analog @(initial_step) begin t = \"one\"; u = \"two\"; v = 7; t = {t, u, $sformatf(\"%0d\", v)};\n\
+         $display(\"%s\", t); end\nendmodule\n",
+    )
+    .unwrap();
+    let deck = directory.join("deck.cir");
+    std::fs::write(
+        &deck,
+        "* inside\n.hdl \"inside.va\"\nv1 x 0 1\nxt x top\n.end\n",
+    )
+    .unwrap();
+    let netlist = Netlist::parse_file(&deck).unwrap();
+    let collector = Arc::new(HdlOutputCollector::new());
+    let mut config = rspice_core::SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    config.hdl.deck_directory = Some(directory.clone());
+    Engine::new(config).run_dc_op(&netlist).unwrap();
+    let mut printed = stdout(&collector.take());
+    printed.sort();
+    assert_eq!(
+        printed,
+        [
+            "onetwo7\n",
+            "xt.m mid 2\n",
+            "xt.m.a left1 1 1 5\n",
+            "xt.m.b right22 0 2 7\n",
+        ]
+    );
+    let read = |file: &str| std::fs::read_to_string(directory.join(file)).unwrap();
+    assert_eq!(read("left1.txt"), "xt.m.a leaf left1\n");
+    assert_eq!(read("right22.txt"), "xt.m.b leaf right22\n");
 }
 
 /// A run resumed from a checkpoint draws exactly what the run it continues

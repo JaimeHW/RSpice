@@ -5764,16 +5764,18 @@ fn canonical_model_cache_intern(
                     out,
                     "{pad}let mut file_observation = None;
 {pad}let mut analog_file_open = |site: u32, index:f64| -> f64 {{
-{pad}    let (name, mode) = match site {{"
+{pad}    let (name, mode): (Option<std::borrow::Cow<'_, str>>, Option<&str>) = match site {{"
                 );
                 for (site, call) in &artifact.hir.file_opens {
                     let name = if !call.text_variables.is_empty() {
                         format!(
-                            "if index.is_finite() && index>=0. {{ {:?}.get(index as usize).copied() }} else {{None}}",
-                            call.strings
+                            "if index == -1. {{ Some(format!(\"{{}}{{}}\", instance_name, {:?}).into()) }} \
+                             else if index.is_finite() && index>=0. {{ {:?}.get(index as usize).map(|&name: &&str| name.into()) }} \
+                             else {{None}}",
+                            call.instance, call.strings
                         )
                     } else {
-                        format!("{:?}", call.text.first())
+                        format!("{:?}.map(|name: &str| name.into())", call.text.first())
                     };
                     let _ = writeln!(
                         out,
@@ -5783,7 +5785,7 @@ fn canonical_model_cache_intern(
                 }
                 let _=writeln!(out,"{pad}        _ => (None, None)
 {pad}    }};
-{pad}    match analog_effects.borrow_mut().get_or_insert_with(Default::default).generated_open(name, mode, {record}, &mut file_observation) {{
+{pad}    match analog_effects.borrow_mut().get_or_insert_with(Default::default).generated_open(name.as_deref(), mode, {record}, &mut file_observation) {{
 {pad}        Ok(descriptor) => descriptor,
 {pad}        Err(source) => {{ ctx.report_analog_task_error(site, source); 0.0 }}
 {pad}    }}
