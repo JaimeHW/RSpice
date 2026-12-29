@@ -22,6 +22,8 @@ rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-simulation.workspace = true
 rspice-results = { workspace = true, features = ["engine-evidence"] }
 rspice-results-ui.workspace = true
+rspice-schematic-editor.workspace = true
+rspice-ui-kit.workspace = true
 rspice-hardcopy-contract.workspace = true
 rspice-hardcopy.workspace = true
 rspice-publication.workspace = true

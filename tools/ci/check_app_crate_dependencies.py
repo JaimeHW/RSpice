@@ -119,8 +119,9 @@ ALLOWED: dict[str, set[str]] = {
     "rspice-app-publish": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
         "rspice-vocabulary", "rspice-project", "rspice-design-model", "rspice-design",
-        "rspice-simulation", "rspice-results", "rspice-results-ui",
-        "rspice-hardcopy-contract", "rspice-hardcopy", "rspice-publication",
+        "rspice-simulation", "rspice-results", "rspice-results-ui", "rspice-ui-kit",
+        "rspice-schematic-editor", "rspice-hardcopy-contract", "rspice-hardcopy",
+        "rspice-publication",
     },
     # The cloud feature: the persisted model, the platform services, the run
     # tier whose runs a live session reports, the workbench framework it

@@ -9,12 +9,32 @@
 
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod badges;
 mod circuit;
 mod drawing;
+mod results;
+
+pub use results::Progress;
 
 /// Why no page was made.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum BuildError {
     #[error("The sheet {name} could not be drawn: {reason}")]
     Sheet { name: String, reason: String },
+    /// There is nothing to show, and why.
+    #[error("{0}")]
+    Nothing(String),
+    /// A curve could not be read from where it is kept.
+    #[error("The samples of a curve could not be read: {0}")]
+    Samples(String),
+    #[error(transparent)]
+    Page(#[from] rspice_publication::check::PageError),
+    #[error("Publishing was stopped.")]
+    Cancelled,
+}
+
+impl BuildError {
+    pub(crate) fn nothing(reason: impl Into<String>) -> Self {
+        Self::Nothing(reason.into())
+    }
 }

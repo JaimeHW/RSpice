@@ -9,6 +9,7 @@ use rspice_design::hierarchy::HierarchySource;
 use rspice_design::library::ViewType;
 use rspice_design::projection::DesignProjection;
 use rspice_design::schematic::owned::Schematic;
+use rspice_design::schematic::value_label::component_value_label;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_design_model::design_management::SheetId;
 use rspice_vocabulary::hierarchy_path::{InstancePath, written_instance_name};
@@ -43,8 +44,20 @@ pub(crate) struct Circuit {
     pub sheets: Vec<SheetPage>,
     /// What a net is called on the page, by what the simulator calls it.
     nets: HashMap<String, String>,
-    /// What a part is called on the page, by what the simulator calls it.
-    parts: HashMap<String, String>,
+    /// The parts in the order of the sheets.
+    parts: Vec<Part>,
+    /// A place in `parts`, by what the simulator calls it.
+    by_engine: HashMap<String, usize>,
+}
+
+/// One part of the circuit where it is used.
+pub(crate) struct Part {
+    /// Its full name.
+    pub name: String,
+    /// Its value or model.
+    pub value: String,
+    /// The full names of the nets it connects to, by its pins' order.
+    pub nets: Vec<String>,
 }
 
 impl Circuit {
@@ -103,11 +116,18 @@ impl Circuit {
             .map(String::as_str)
     }
 
-    /// What the page calls the part that the simulator calls `engine`.
-    pub fn part(&self, engine: &str) -> Option<&str> {
-        self.parts
-            .get(&engine.to_ascii_lowercase())
-            .map(String::as_str)
+    /// The place in [`Self::parts`] of what the simulator calls `engine`.
+    pub fn part_index(&self, engine: &str) -> Option<usize> {
+        self.by_engine.get(&engine.to_ascii_lowercase()).copied()
+    }
+
+    /// The part that the simulator calls `engine`.
+    pub fn part(&self, engine: &str) -> Option<&Part> {
+        self.part_index(engine).map(|index| &self.parts[index])
+    }
+
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
     }
 
     /// The first page of the drawing `key` names.
@@ -225,7 +245,9 @@ impl Walk<'_> {
                 elsewhere.insert(net.name.clone(), full.clone());
             }
             if let Ok(engine) = place.path.engine_name_for(&net.name) {
-                self.circuit.nets.insert(engine, full.clone());
+                self.circuit
+                    .nets
+                    .insert(engine.to_ascii_lowercase(), full.clone());
             }
             self.circuit
                 .nets
@@ -247,10 +269,22 @@ impl Walk<'_> {
             });
 
         for component in &drawing.document().components {
-            let full = format!("{}{}", place.prefix, component.name);
+            let part = self.circuit.parts.len();
+            self.circuit.parts.push(Part {
+                name: format!("{}{}", place.prefix, component.name),
+                value: component_value_label(component).trim().to_owned(),
+                nets: at_pin
+                    .get(&component.id)
+                    .into_iter()
+                    .flatten()
+                    .map(|(_, net)| net.clone())
+                    .collect(),
+            });
             for spelling in [&component.name, &component.engine_element_name()] {
                 if let Ok(engine) = place.path.engine_name_for(spelling) {
-                    self.circuit.parts.insert(engine, full.clone());
+                    self.circuit
+                        .by_engine
+                        .insert(engine.to_ascii_lowercase(), part);
                 }
             }
             let Ok(path) = place.path.child(&component.name) else {

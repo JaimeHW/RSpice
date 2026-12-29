@@ -13,7 +13,6 @@ use rspice_design::schematic::owned::Schematic;
 use rspice_design::schematic::value_label::component_value_label;
 use rspice_design::schematic::wire::WireSegment;
 use rspice_design::symbol_resolver::SymbolResolver;
-use rspice_design_model::Point;
 use rspice_hardcopy::render::{
     PART_NAME_INK, PART_VALUE_INK, SceneFill, SceneFont, ScenePoint, ScenePrimitive,
     SceneTextRotation, SemanticColor, SheetObject, SheetObjects, StrokePattern, StrokeStyle,
@@ -586,18 +585,4 @@ fn extend(extent: &mut Option<[i32; 4]>, shapes: &[Shape]) {
             }
         }
     }
-}
-
-/// The first wire of `net` and where a value beside it stands: the middle of
-/// its longest straight run, a little above.
-pub(crate) fn beside_wire(document: &SchematicDocument, net: &DesignNet) -> Option<(Point, Point)> {
-    document
-        .wires
-        .iter()
-        .filter(|wire| net.wire_ids.contains(&wire.id))
-        .flat_map(|wire| wire.points.windows(2).map(|ends| (ends[0], ends[1])))
-        .max_by_key(|(from, to)| {
-            (i64::from(from.x) - i64::from(to.x)).abs()
-                + (i64::from(from.y) - i64::from(to.y)).abs()
-        })
 }
