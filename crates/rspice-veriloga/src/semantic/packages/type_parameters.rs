@@ -206,15 +206,14 @@ pub(crate) fn require_root_defaults(
     Ok(())
 }
 
-pub(super) fn apply(module: &mut Module, types: Arc<SvTypes>) -> Result<(), SemanticError> {
-    types.apply(module)?;
+pub(super) fn apply(module: &mut Module, types: Arc<SvTypes>) {
+    types.apply(module);
     if let Some(template) = &mut module.generate_template {
-        types.apply(&mut template.module)?;
+        types.apply(&mut template.module);
         template.module.sv_types = Some(types.clone());
     }
     module.sv_types = Some(types);
     preserve_shape(module);
-    Ok(())
 }
 
 pub(super) fn preserve_shape(module: &mut Module) {
@@ -489,7 +488,7 @@ pub(crate) fn instantiate(
         types.resolve_local_fields(&mut ty)?;
         types.aliases.insert(decl.name.clone(), ty);
     }
-    apply(&mut module, Arc::new(types))?;
+    apply(&mut module, Arc::new(types));
     Ok(module)
 }
 
@@ -522,7 +521,7 @@ pub(crate) fn generated_objects(module: &mut Module) -> crate::error::CompileRes
             }
         }
     }
-    types.apply(module)?;
+    types.apply(module);
     module.sv_types = Some(types);
     crate::parser::flatten_typed_objects(module)?;
     Ok(())

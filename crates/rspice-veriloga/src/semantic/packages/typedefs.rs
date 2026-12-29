@@ -364,9 +364,8 @@ impl SvTypes {
         Ok(())
     }
 
-    pub(super) fn apply(&self, module: &mut Module) -> Result<(), SemanticError> {
+    pub(super) fn apply(&self, module: &mut Module) {
         let mut wires = BTreeSet::new();
-        let mut error_at = None;
         for port in &mut module.port_declarations {
             let Some(target) = &port.nettype else {
                 continue;
@@ -439,7 +438,6 @@ impl SvTypes {
                 false
             }
         });
-        error_at.map_or(Ok(()), Err)
     }
 }
 

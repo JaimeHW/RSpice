@@ -103,7 +103,7 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
         }
         if let Some(types) = prototype_types {
             module.type_template = Some(std::sync::Arc::new(module.clone()));
-            type_parameters::apply(module, types)?;
+            type_parameters::apply(module, types);
             if module.generate_template.is_some() {
                 crate::parser::expand_generic_declaration(module)?;
                 type_parameters::generated_objects(module)?;
@@ -701,7 +701,7 @@ impl BoundModule {
             .digital_routines
             .extend(self.functions.iter().cloned());
         if let Some(types) = &self.types {
-            types.apply(module)?;
+            types.apply(module);
             module.sv_types = Some(types.clone());
         }
         for net in &mut module.digital_nets {
