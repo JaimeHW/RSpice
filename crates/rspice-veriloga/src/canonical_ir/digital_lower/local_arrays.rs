@@ -258,6 +258,26 @@ impl ProcessLowerer<'_> {
             }
         };
         if let Expression::Identifier(id) = expression {
+            if self.constants.parameter_array_types.is_some()
+                && self.lookup_local(&id.name).is_none()
+                && let Some(words) = self.constants.parameter_words(
+                    &id.name,
+                    &array.layout,
+                    array.element,
+                    two_state,
+                )?
+            {
+                return Ok(words
+                    .map(|word| {
+                        self.builder.push_leaf(
+                            CfgValueType::FourState {
+                                width: word.width(),
+                            },
+                            CfgValueKind::FourStateConstant(word),
+                        )
+                    })
+                    .collect());
+            }
             if two_state != self.two_state_name(&id.name) {
                 return Err(
                     "array copy requires equivalent two-state or four-state element types".into(),

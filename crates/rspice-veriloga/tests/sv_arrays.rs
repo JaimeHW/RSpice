@@ -508,6 +508,12 @@ fn equal_total_bits_do_not_make_parameter_arrays_assignment_compatible() {
         "localparam logic [3:0] R[1][2]=P;",
         "localparam logic [7:0] R=P;",
         "scalar #(.T(P)) u();",
+        "logic [7:0] a[1]=P;",
+        "logic [3:0] a[1][2];initial a=P;",
+        "logic signed [3:0] a[2];initial a=P;",
+        "bit [3:0] a[2];initial a=P;",
+        "logic [3:0] a[2];initial begin logic [7:0] P;P=3; a=P;end",
+        "logic [3:0] a[2];initial begin logic [7:0] a; a=P;end",
         "leaf #(.T(P),.W(8)) u();",
         "localparam bit [3:0] R[2]='{1,2};leaf #(.T(R)) u();",
         "localparam logic signed [3:0] R[2]='{1,2};leaf #(.T(R)) u();",
@@ -517,4 +523,43 @@ fn equal_total_bits_do_not_make_parameter_arrays_assignment_compatible() {
             module m;localparam logic [3:0] P[2]='{{1,2}};{statement} endmodule");
         assert!(compile(&source).is_err(), "{statement}");
     }
+}
+
+#[test]
+fn a_parameter_array_source_adds_no_continuous_driver_sensitivity() {
+    let ir = compile(
+        "module m;
+        localparam logic [3:0] P[2]='{3,4};
+        logic pick;
+        logic [3:0] other[2];
+        wire [3:0] data[1:0];
+        assign data=pick ? P : other;
+        endmodule",
+    )
+    .unwrap();
+    let plan = &ir.digital;
+    assert_eq!(plan.drivers.len(), 2);
+    assert_eq!(plan.processes.len(), 1);
+    let mut names: Vec<_> = plan.processes[0]
+        .static_sensitivity
+        .as_ref()
+        .unwrap()
+        .terms
+        .iter()
+        .map(|t| plan.signals[usize::from(t.signal)].name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["other[0]", "other[1]", "pick"]);
+
+    let ir = compile(
+        "module m;
+        localparam logic [3:0] P[2]='{3,4};
+        wire [3:0] data[1:0];
+        assign data=P;
+        endmodule",
+    )
+    .unwrap();
+    assert_eq!(ir.digital.drivers.len(), 2);
+    assert_eq!(ir.digital.processes.len(), 1);
+    assert!(ir.digital.processes[0].static_sensitivity.is_none());
 }

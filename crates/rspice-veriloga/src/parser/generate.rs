@@ -375,6 +375,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
         aggregates: None,
         cast_types: packed::cast_types(module).or_else(|| module.sv_types.clone()),
         parameter_actual: false,
+        array_targets: None,
         records: None,
         calls: None,
         package_name: None,
@@ -541,6 +542,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
         aggregates: None,
         cast_types: None,
         parameter_actual: false,
+        array_targets: None,
         records: None,
         calls: None,
         package_name: None,
@@ -696,6 +698,7 @@ impl<'a> Unroller<'a> {
             aggregates: None,
             cast_types: None,
             parameter_actual: false,
+            array_targets: None,
             records: None,
             calls: None,
             package_name: None,
@@ -724,6 +727,8 @@ struct Unroller<'a> {
     aggregates: Option<&'a Access<'a>>,
     cast_types: Option<std::sync::Arc<SvTypes>>,
     parameter_actual: bool,
+    // Only needed while binding whole parameter arrays to unpacked storage.
+    array_targets: Option<std::collections::HashSet<SmolStr>>,
     records: Option<&'a RecordAccess>,
     calls: Option<&'a calls::Bindings<'a>>,
     package_name: Option<&'a dyn Fn(&mut SmolStr)>,
@@ -1179,7 +1184,7 @@ impl Unroller<'_> {
                 self.packed_assignment(&copy.target, &mut copy.value);
             }
             self.substitute_lvalue(&mut copy.target);
-            self.substitute(&mut copy.value);
+            self.substitute_assignment_value(&copy.target, &mut copy.value);
             for value in copy.delay.iter_mut().flat_map(|delay| &mut delay.values) {
                 self.substitute(value);
             }
@@ -1831,7 +1836,28 @@ impl Unroller<'_> {
         if let Some(timing) = &mut assign.timing {
             self.substitute_timing(timing);
         }
-        self.substitute(&mut assign.value);
+        self.substitute_assignment_value(&assign.target, &mut assign.value);
+    }
+
+    fn substitute_assignment_value(&self, target: &DigitalLValue, value: &mut Expression) {
+        if let Some(targets) = &self.array_targets
+            && let DigitalLValue::Identifier { name, .. } = target
+            && targets.contains(name)
+        {
+            self.substitute_array_operand(value);
+        } else {
+            self.substitute(value);
+        }
+    }
+
+    fn substitute_array_operand(&self, value: &mut Expression) {
+        if let Expression::Conditional(branch) = value {
+            self.substitute(&mut branch.condition);
+            self.substitute_array_operand(&mut branch.then_expr);
+            self.substitute_array_operand(&mut branch.else_expr);
+        } else {
+            self.substitute_parameter_value(value);
+        }
     }
 
     fn substitute_timing(&self, control: &mut TimingControl) {

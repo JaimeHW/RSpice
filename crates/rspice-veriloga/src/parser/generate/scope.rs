@@ -7,6 +7,7 @@ pub(super) type Shadow = (
     Option<i64>,
     Option<SmolStr>,
     Option<super::packed::Shape>,
+    bool,
 );
 
 impl Unroller<'_> {
@@ -162,22 +163,41 @@ impl Unroller<'_> {
         }
     }
 
-    pub(super) fn substitute_variables(&self, declaration: &mut VariableDecl, qualify: bool) {
+    pub(super) fn substitute_variables(&mut self, declaration: &mut VariableDecl, qualify: bool) {
         for item in &mut declaration.items {
             if qualify {
                 self.rename(&mut item.name);
             }
             self.substitute_dimensions(&mut item.dimensions);
-            if let Some(value) = &mut item.init {
-                if !self.packed.is_empty() {
-                    self.packed_initializer(&item.name, value);
-                }
+            self.substitute_initializer(&item.name, &item.dimensions, &mut item.init);
+        }
+    }
+
+    fn substitute_initializer(
+        &mut self,
+        name: &SmolStr,
+        dimensions: &[ArrayDimension],
+        init: &mut Option<Expression>,
+    ) {
+        let array = !dimensions.is_empty() && self.constants.parameter_array_types.is_some();
+        if array {
+            self.array_targets
+                .get_or_insert_with(Default::default)
+                .insert(name.clone());
+        }
+        if let Some(value) = init {
+            if !self.packed.is_empty() {
+                self.packed_initializer(name, value);
+            }
+            if array {
+                self.substitute_parameter_value(value);
+            } else {
                 self.substitute(value);
             }
         }
     }
 
-    pub(super) fn substitute_digital_items(&self, items: &mut [DigitalDeclItem]) {
+    pub(super) fn substitute_digital_items(&mut self, items: &mut [DigitalDeclItem]) {
         for item in items {
             self.rename(&mut item.name);
             self.substitute_dimensions(&mut item.dimensions);
@@ -185,7 +205,7 @@ impl Unroller<'_> {
         }
     }
 
-    fn substitute_digital_initializer(&self, item: &mut DigitalDeclItem) {
+    fn substitute_digital_initializer(&mut self, item: &mut DigitalDeclItem) {
         if let Some(value) = &mut item.init {
             if let Some(access) = self.records {
                 access.initializer(&item.name, value);
@@ -193,11 +213,8 @@ impl Unroller<'_> {
             if let Some(access) = self.aggregates {
                 access.initializer(&item.name, value);
             }
-            if !self.packed.is_empty() {
-                self.packed_initializer(&item.name, value);
-            }
-            self.substitute(value);
         }
+        self.substitute_initializer(&item.name, &item.dimensions, &mut item.init);
     }
 
     pub(super) fn substitute_locals(
@@ -237,12 +254,7 @@ impl Unroller<'_> {
                     if n.var_type == VarType::Integer {
                         self.bind_local_integer(&item.name, &item.dimensions);
                     }
-                    if let Some(value) = &mut item.init {
-                        if !self.packed.is_empty() {
-                            self.packed_initializer(&item.name, value);
-                        }
-                        self.substitute(value);
-                    }
+                    self.substitute_initializer(&item.name, &item.dimensions, &mut item.init);
                 }
             } else if let Some(declaration) = packed.next() {
                 self.substitute_range(&mut declaration.range);
@@ -287,11 +299,22 @@ impl Unroller<'_> {
         let index = self.bindings.remove(&name);
         let string = self.strings.remove(&name);
         let packed = self.packed.remove(&name);
-        (name, scoped, index, string, packed)
+        let array = self
+            .array_targets
+            .as_mut()
+            .is_some_and(|targets| targets.remove(&name));
+        (name, scoped, index, string, packed, array)
     }
 
     pub(super) fn restore(&mut self, shadows: Vec<Shadow>) {
-        for (name, scoped, index, string, packed) in shadows.into_iter().rev() {
+        for (name, scoped, index, string, packed, array) in shadows.into_iter().rev() {
+            if let Some(targets) = &mut self.array_targets {
+                if array {
+                    targets.insert(name.clone());
+                } else {
+                    targets.remove(&name);
+                }
+            }
             if let Some(access) = self.records {
                 access.restore(&name);
             }

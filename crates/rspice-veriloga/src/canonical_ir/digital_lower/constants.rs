@@ -12,6 +12,7 @@ use std::collections::HashSet;
 #[derive(Clone, Default)]
 pub(super) struct ResolvedConstants {
     pub(super) preparing: constant_functions::Preparing,
+    pub(super) parameter_array_types: crate::ast::ParameterArrayTypes,
     pub static_words: HashSet<SmolStr>,
     pub layouts: HashMap<SmolStr, bits::Layout>,
     pub bits: HashMap<SmolStr, (FourStateValue, bool)>,
@@ -26,6 +27,58 @@ pub(super) struct ResolvedConstants {
 }
 
 impl ResolvedConstants {
+    // Read the packed constant once. Emit one word per destination in
+    // declaration order without re-evaluating the full array for each word.
+    pub(super) fn parameter_words(
+        &self,
+        name: &str,
+        layout: &crate::array_index::UnpackedArrayLayout,
+        element: crate::array_values::ElementType,
+        two_state: bool,
+    ) -> Result<Option<impl Iterator<Item = FourStateValue> + '_>, String> {
+        let Some(ty) = self
+            .parameter_array_types
+            .as_ref()
+            .and_then(|a| a.get(name))
+        else {
+            return Ok(None);
+        };
+        let source = crate::array_values::ElementType::Integral {
+            width: ty.width,
+            signed: ty.signed,
+        };
+        if element != source || two_state != ty.two_state {
+            return Err(format!(
+                "requires equivalent element types for array copy from parameter `{name}`"
+            ));
+        }
+        if !layout
+            .axes()
+            .iter()
+            .map(|axis| axis.len())
+            .eq(ty.extents.iter().map(|&n| n as usize))
+        {
+            return Err(format!(
+                "requires matching extents for array copy from parameter `{name}`"
+            ));
+        }
+        let width = ty.width as usize;
+        let Some((bits, _)) = self
+            .bits
+            .get(name)
+            .filter(|(bits, _)| Some(bits.width() as usize) == layout.len().checked_mul(width))
+        else {
+            return Err(format!(
+                "could not resolve the value of array parameter `{name}`"
+            ));
+        };
+        let width = i64::from(ty.width);
+        Ok(Some((0..layout.len()).rev().map(move |index| {
+            let base = index as i64 * width;
+            crate::canonical_ir::digital_value::part_select(bits, base + width - 1, base)
+        })))
+    }
+
     pub(super) fn initialize_local_const(
         &mut self,
         name: &SmolStr,
@@ -514,6 +567,7 @@ fn definitions(source: &DigitalConstants) -> HashMap<&str, &ParameterDecl> {
 fn seeded(source: &DigitalConstants) -> ResolvedConstants {
     ResolvedConstants {
         preparing: Default::default(),
+        parameter_array_types: source.parameter_array_types.clone(),
         static_words: HashSet::new(),
         layouts: HashMap::new(),
         bits: HashMap::new(),
@@ -969,6 +1023,29 @@ pub(super) fn initializers(
         .collect();
     let layout =
         crate::array_index::UnpackedArrayLayout::new(&axes, 65536).expect("analyzed array layout");
+    if let Expression::Identifier(id) = expression {
+        let element = if signal.class.is_real() {
+            crate::array_values::ElementType::Real
+        } else {
+            crate::array_values::ElementType::Integral {
+                width: signal.width,
+                signed: signal.signedness.is_signed(),
+            }
+        };
+        if let Some(words) = constants
+            .parameter_words(&id.name, &layout, element, signal.class.is_two_state())
+            .map_err(refuse)?
+        {
+            let mut values = vec![None; len];
+            for (ordinal, word) in words.enumerate() {
+                let slot = layout
+                    .declaration_slot(ordinal)
+                    .expect("initializer element");
+                values[slot] = Some(super::super::digital::DigitalInitialValue::FourState(word));
+            }
+            return Ok(values);
+        }
+    }
     let elements = crate::array_values::initializer_elements(expression, &layout, |count| {
         match scalar(count, constants, time_scale)? {
             crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),

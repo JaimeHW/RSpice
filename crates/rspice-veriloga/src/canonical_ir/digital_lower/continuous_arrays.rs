@@ -94,7 +94,13 @@ impl ProcessLowerer<'_> {
             signal: word(storage.base, &target, ordinal),
             select: DigitalWriteSelect::Whole,
         };
-        if let Expression::Identifier(id) = value {
+        if let Expression::Identifier(id) = value
+            && !self
+                .constants
+                .parameter_array_types
+                .as_ref()
+                .is_some_and(|a| a.contains_key(&id.name))
+        {
             let source = self.digital_array(&id.name).ok_or_else(|| {
                 refuse(format!(
                     "`{}` is not a digital unpacked array value",

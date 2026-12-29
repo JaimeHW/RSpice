@@ -1018,3 +1018,48 @@ fn whole_parameter_arrays_copy_by_position_and_rebind_after_overrides() {
     let explicit = source.replace(".A(Q),.W(4)", ".W(4),.A(Q),.B('{default:2})");
     assert_eq!(execute(&explicit, ["u.value"]), ["0001001000100010"]);
 }
+
+#[test]
+fn parameter_array_copies_preserve_declaration_order_and_independent_storage() {
+    let source = r#"module m;
+        localparam logic [3:0] P[2:1]='{1,4'bzx10};
+        logic [3:0] boot[-1:0]=P, updated[2], merged[2];
+        logic [7:0] first, second, choice, unchanged;
+        initial begin
+            updated=P;
+            updated[0]++;
+            merged=1'bx ? P : '{1,2};
+            first={boot[-1],boot[0]};
+            second={updated[0],updated[1]};
+            choice={merged[0],merged[1]};
+            unchanged={P[2],P[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["first", "second", "choice", "unchanged"]),
+        ["0001zx10", "0010zx10", "0001xxxx", "0001zx10"]
+    );
+}
+
+#[test]
+fn local_arrays_shadow_the_parameter_only_inside_their_block() {
+    let source = r#"module m;
+        localparam logic[3:0] P[2]='{1,2};
+        logic[3:0] data[2];
+        logic[7:0] local_copy, param_copy;
+        initial begin
+            begin
+                logic[3:0] P[2];
+                P='{3,4};
+                data=P;
+                local_copy={data[0],data[1]};
+            end
+            data=P;
+            param_copy={data[0],data[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["local_copy", "param_copy"]),
+        ["00110100", "00010010"]
+    );
+}
