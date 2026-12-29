@@ -152,12 +152,8 @@ fn a_deck_with_an_error_does_not_run_and_the_notice_names_the_line() {
     let (title, notice) = failure_notice(&mut app);
     assert_eq!(title, "Deck did not run");
     assert!(
-        notice.starts_with("amp_tb.cir did not run: "),
-        "the notice names the deck: {notice}"
-    );
-    assert!(
-        notice.contains("line 3"),
-        "the notice names the line: {notice}"
+        notice.starts_with("amp_tb.cir, line 3: "),
+        "the notice names the deck and the line: {notice}"
     );
 }
 
@@ -200,8 +196,7 @@ fn a_deck_with_no_analysis_says_so_in_one_sentence() {
             failure_notice(&mut app),
             (
                 "Deck cannot run".to_owned(),
-                "dollar-1.cir cannot run: the deck has no analysis, such as .op, .ac or .tran"
-                    .to_owned()
+                "dollar-1.cir: the deck has no analysis, such as .op, .ac or .tran".to_owned()
             ),
             "{source}"
         );
@@ -210,8 +205,7 @@ fn a_deck_with_no_analysis_says_so_in_one_sentence() {
             failure_notice(&mut app),
             (
                 "Deck did not run".to_owned(),
-                "dollar-1.cir did not run: the deck has no analysis, such as .op, .ac or .tran"
-                    .to_owned()
+                "dollar-1.cir: the deck has no analysis, such as .op, .ac or .tran".to_owned()
             ),
             "{source}"
         );
@@ -515,7 +509,7 @@ fn check_and_netlist_names_the_line_a_deck_cannot_run_from() {
 
     let (_, notice) = failure_notice(&mut app);
     assert!(
-        notice.starts_with("amp_tb.cir cannot run: line 3"),
+        notice.starts_with("amp_tb.cir, line 3: "),
         "the notice names the deck and the line: {notice}"
     );
     assert!(!deck_run_started(&app), "nothing starts");
@@ -547,13 +541,13 @@ fn a_missing_library_reads_the_same_in_its_finding_and_its_refusals() {
     assert!(!deck_run_started(&replay.app), "nothing starts");
     assert_eq!(
         failure_notice(&mut replay.app).1,
-        format!("amp_tb.cir did not run: line 2: {said}")
+        format!("amp_tb.cir, line 2: {said}")
     );
 
     replay.app.execute_command_key(ids::CHECK_AND_NETLIST);
     assert_eq!(
         failure_notice(&mut replay.app).1,
-        format!("amp_tb.cir cannot run: line 2: {said}")
+        format!("amp_tb.cir, line 2: {said}")
     );
 }
 
@@ -600,7 +594,7 @@ fn every_missing_file_is_a_problem_at_its_own_line() {
     press_run(&mut replay.app);
     assert_eq!(
         failure_notice(&mut replay.app).1,
-        format!("amp_tb.cir did not run: line 5: corners.lib not found {looked}")
+        format!("amp_tb.cir, line 5: corners.lib not found {looked}")
     );
 }
 

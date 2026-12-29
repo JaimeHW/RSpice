@@ -357,7 +357,7 @@ fn a_run_refused_by_a_card_in_an_include_opens_the_include_at_that_line() {
         super::notices_said(&mut app),
         [(
             "Deck did not run".to_owned(),
-            "inc.cir did not run: models.inc, line 3: Unterminated expression".to_owned()
+            "inc.cir: models.inc, line 3: Unterminated expression".to_owned()
         )]
     );
     let netlist = &app.state.code.netlist;

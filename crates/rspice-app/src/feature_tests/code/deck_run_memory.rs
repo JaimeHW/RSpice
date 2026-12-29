@@ -476,7 +476,7 @@ fn the_check_and_the_run_hold_a_deck_to_the_same_limits() {
         panic!("one notice: {notices:?}");
     };
     assert!(
-        notice.starts_with("tall.cir did not run: ") && notice.ends_with(&found),
+        notice.starts_with("tall.cir: ") && notice.ends_with(&found),
         "Run refuses it as the check found it: {notice}"
     );
     forget_machine_memory_here();

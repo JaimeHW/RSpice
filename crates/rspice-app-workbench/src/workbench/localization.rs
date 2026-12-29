@@ -1056,10 +1056,11 @@ define_messages! {
     NetlistDropNotAFile => "Only a deck file on this computer opens as a deck.",
     NetlistLibLineNotSection => "Line {line} is not a .lib line that chooses a section.",
     NetlistLibSectionChosen => "Line {line} now reads section {section}.",
-    NetlistDeckDidNotRunAt => "{name} did not run: line {line}: {error}",
     NetlistDeckDidNotRun => "{name} did not run: {error}",
-    NetlistDeckCannotRunAt => "{name} cannot run: line {line}: {error}",
     NetlistDeckCannotRun => "{name} cannot run: {error}",
+    // Under a title that already says the deck did not or cannot run.
+    NetlistDeckRefused => "{name}: {error}",
+    NetlistDeckRefusedAt => "{name}, line {line}: {error}",
     NetlistDeckEmpty => "The deck {name} is empty.",
     NetlistDeckChecked => "{name} checked · 0 blocking errors · {warnings} · {tasks}",
     NetlistDeckCheckedWarning => "1 warning",
@@ -1418,8 +1419,7 @@ define_messages! {
     ResourceGigabytes => "{amount} GB",
     // A deck's check or run refused on a card a file it includes wrote: the
     // deck, then that file and its own line.
-    NetlistDeckDidNotRunInFile => "{name} did not run: {file}, line {line}: {error}",
-    NetlistDeckCannotRunInFile => "{name} cannot run: {file}, line {line}: {error}",
+    NetlistDeckRefusedInFile => "{name}: {file}, line {line}: {error}",
     // The Generated netlist's states: a design with nothing to netlist, a
     // first build under way, a build replacing the deck shown, and a build
     // that cannot be made, on the page, its tab and the inspector.

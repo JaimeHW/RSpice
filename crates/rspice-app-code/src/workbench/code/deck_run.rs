@@ -794,16 +794,12 @@ fn refuse(
     error: &PreparationError,
 ) {
     let messages = cx.wb.messages();
-    let (in_file, at_line, without_line, title) = match verdict {
+    let (whole, title) = match verdict {
         Verdict::DidNotRun => (
-            MessageId::NetlistDeckDidNotRunInFile,
-            MessageId::NetlistDeckDidNotRunAt,
             MessageId::NetlistDeckDidNotRun,
             MessageId::NetlistDeckDidNotRunTitle,
         ),
         Verdict::CannotRun => (
-            MessageId::NetlistDeckCannotRunInFile,
-            MessageId::NetlistDeckCannotRunAt,
             MessageId::NetlistDeckCannotRun,
             MessageId::NetlistDeckCannotRunTitle,
         ),
@@ -814,7 +810,7 @@ fn refuse(
     if let Some(&shortfall) = error.memory_shortfall() {
         show_run_deck(cx);
         let whole = messages.format(
-            without_line,
+            whole,
             &[
                 ("name", name),
                 ("error", &shortfall.message_of(RunOf::Deck)),
@@ -836,10 +832,12 @@ fn refuse(
         .catalogued_limit()
         .map(|refusal| messages.resource_refusal(refusal));
     let finding = refusal.as_deref().unwrap_or(error.finding());
+    let reason = refusal.as_deref().unwrap_or(error.message());
     let place = failure_place(&cx.state.netlist, error, text);
+    // The notice's title says the deck did not run, so its words do not.
     let notice = match show_failure(cx, place.as_ref()) {
         Some((Some(file), line)) => messages.format(
-            in_file,
+            MessageId::NetlistDeckRefusedInFile,
             &[
                 ("name", name),
                 ("file", &file),
@@ -848,7 +846,7 @@ fn refuse(
             ],
         ),
         Some((None, line)) => messages.format(
-            at_line,
+            MessageId::NetlistDeckRefusedAt,
             &[
                 ("name", name),
                 ("line", &line.to_string()),
@@ -856,19 +854,16 @@ fn refuse(
             ],
         ),
         None => messages.format(
-            without_line,
-            &[
-                ("name", name),
-                ("error", refusal.as_deref().unwrap_or(error.message())),
-            ],
+            MessageId::NetlistDeckRefused,
+            &[("name", name), ("error", reason)],
         ),
     };
-    // On a line, the row says what the line's finding says; with none, the
-    // notice's sentence, which names the deck.
+    // On a line, the row says what the line's finding says; with none, a
+    // sentence that names the deck.
     let said = if place.is_some() {
         finding.to_owned()
     } else {
-        notice.clone()
+        messages.format(whole, &[("name", name), ("error", reason)])
     };
     list_refusal(cx, place, said);
     cx.model.report_listed_failure(messages.text(title), notice);
