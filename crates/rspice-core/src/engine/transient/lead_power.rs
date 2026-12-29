@@ -440,10 +440,12 @@ pub(super) fn record_lead_power(requests: &[LeadPowerRequest], result: &mut Tran
 
 fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Vec<Value>> {
     let points = result.time.len();
-    let voltage = |node: &str| -> Option<Vec<Value>> {
+    // Borrow the accepted waveforms. Ground needs no zero-filled vector
+    // and each difference is consumed exactly where it contributes power.
+    let voltage = |node: &str| -> Option<Option<&[Value]>> {
         let key = canonical_symbol(node);
         if matches!(key.as_str(), "0" | "GND" | "GND!") {
-            return Some(vec![0.0; points]);
+            return Some(None);
         }
         let index = result
             .node_names
@@ -453,11 +455,11 @@ fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Ve
             .voltages
             .get(index)
             .filter(|values| values.len() == points)
-            .cloned()
+            .map(|values| Some(values.as_slice()))
     };
-    let across = |positive: &str, negative: &str| -> Option<Vec<Value>> {
+    let across = |positive: &str, negative: &str| {
         let (positive, negative) = (voltage(positive)?, voltage(negative)?);
-        Some(positive.iter().zip(&negative).map(|(p, n)| p - n).collect())
+        Some(move |k: usize| positive.map_or(0.0, |v| v[k]) - negative.map_or(0.0, |v| v[k]))
     };
     let device_trace = |parameter: &str| {
         result
@@ -474,7 +476,13 @@ fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Ve
                 .and_then(|index| result.branch_currents.get(index))
                 .filter(|values| values.len() == points)?;
             let across = across(positive, negative)?;
-            Some(current.iter().zip(&across).map(|(i, v)| i * v).collect())
+            Some(
+                current
+                    .iter()
+                    .enumerate()
+                    .map(|(k, i)| i * across(k))
+                    .collect(),
+            )
         }
         Leads::Bjt {
             collector,
@@ -485,7 +493,7 @@ fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Ve
             let (vbe, vce) = (across(base, emitter)?, across(collector, emitter)?);
             Some(
                 (0..points)
-                    .map(|k| (ib[k] * vbe[k]).abs() + (ic[k] * vce[k]).abs())
+                    .map(|k| (ib[k] * vbe(k)).abs() + (ic[k] * vce(k)).abs())
                     .collect(),
             )
         }
@@ -498,7 +506,7 @@ fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Ve
             let (vds, vgs) = (across(drain, source)?, across(gate, source)?);
             Some(
                 (0..points)
-                    .map(|k| id[k] * vds[k] + ig[k] * vgs[k])
+                    .map(|k| id[k] * vds(k) + ig[k] * vgs(k))
                     .collect(),
             )
         }
