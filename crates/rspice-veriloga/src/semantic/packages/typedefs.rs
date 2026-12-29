@@ -429,13 +429,6 @@ impl SvTypes {
                 net.signedness = data.signedness;
                 true
             } else {
-                for item in &net.items {
-                    if let Some(value) = &item.init
-                        && !self.can_assign(&item.name, value, |_| false)
-                    {
-                        error_at = Some(self.assignment_error(&item.name, value.span()));
-                    }
-                }
                 module.digital_variables.push(DigitalVariableDecl {
                     kind: DigitalVariableKind::Integral(data.integral),
                     signedness: data.signedness,

@@ -342,6 +342,7 @@ impl Shapes {
 }
 
 mod access;
+mod enum_methods;
 mod patterns;
 mod waveform;
 pub(crate) use waveform::word_layouts;
@@ -354,7 +355,8 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         .iter()
         .chain(&module.localparams)
         .any(|p| p.sv_type.is_some());
-    let mut needs_layout = has_named_params || module.named_patterns;
+    let methods = enum_methods::bind(module)?;
+    let mut needs_layout = has_named_params || module.named_patterns || !methods.sites.is_empty();
     if let Some(types) = &module.sv_types {
         let mut arrays = None;
         for data in types.aliases.values() {
@@ -451,7 +453,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             layout.pattern(expr, extra)?;
         }
     }
-    if layouts.is_empty() && rows.is_empty() && !module.named_patterns {
+    if layouts.is_empty() && rows.is_empty() && !module.named_patterns && methods.sites.is_empty() {
         return Ok(());
     }
     let range = |key: &SmolStr| {
@@ -482,6 +484,11 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         }
     }
     let mut bindings = access::Access::new(shapes, &layouts);
+    types.aliases.extend(methods.aliases);
+    for name in methods.sites.keys() {
+        module.pending_hierarchical_references.remove(name);
+    }
+    bindings.methods = methods.sites;
     for (object, ty) in &types.objects {
         let Some(layout) = layouts.get(ty) else {
             continue;

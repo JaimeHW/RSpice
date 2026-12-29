@@ -1445,7 +1445,7 @@ impl Unroller<'_> {
             access.read(expression);
         }
         if let Some(access) = self.aggregates {
-            access.read(expression);
+            access.read(expression, &self.scoped_names);
         }
     }
 

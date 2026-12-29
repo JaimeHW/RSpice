@@ -280,3 +280,20 @@ endmodule"#;
     let report = testbench(&[("alias.sv", src)], &Default::default());
     assert_eq!(stdout(&report), "011010 011 010 6 2 3\n");
 }
+
+#[test]
+fn enum_endpoints_use_the_instance_parameter_values() {
+    let src = r#"module child #(parameter integer K=2)(output logic [3:0] o);
+    typedef enum logic [3:0] {A=K,B=K+1} state_t;
+    state_t s;
+    assign o=s.last();
+endmodule
+module top;
+    wire [3:0] x,y;
+    child #(.K(4)) a(x);
+    child #(.K(10)) b(y);
+    initial #1 $display("%0d %0d",x,y);
+endmodule"#;
+    let report = testbench(&[("endpoint.sv", src)], &Default::default());
+    assert_eq!(stdout(&report), "5 11\n");
+}

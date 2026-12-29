@@ -1765,6 +1765,14 @@ impl SemanticAnalyzer {
                 self.resolve_vector_range(declaration.range.as_ref(), "reg")
             };
             for item in &declaration.items {
+                // Check after elaboration so enum methods have their resolved type.
+                if let Some(value) = &item.init
+                    && let Some(types) = self.sv_types.as_deref()
+                    && !types.can_assign(&item.name, value, |_| false)
+                {
+                    self.errors
+                        .push(types.assignment_error(&item.name, value.span()));
+                }
                 self.push_digital_signal(
                     &mut signals,
                     &mut seen,

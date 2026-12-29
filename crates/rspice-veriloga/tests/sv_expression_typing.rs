@@ -376,6 +376,32 @@ fn enum_literals_and_aliases_keep_nominal_identity_and_four_state_values() {
 }
 
 #[test]
+fn enum_methods_preserve_declaration_order_type_and_encoding_without_reading_the_object() {
+    let source = r#"package fsm;
+    typedef enum logic [3:0] {P=4'b1xz0,Q=4'b0010,R=4'bz11z} phase_t;
+endpackage
+module m;
+    typedef enum logic signed [3:0] {A=-6,B=2,C=1} state_t;
+    typedef state_t alias_t;
+    alias_t s;
+    state_t v=s.last;
+    fsm::phase_t y;
+    logic [1:0] mem[s.num()];
+    logic [8:0] result;
+    initial begin
+        int A;
+        A=8;
+        s=s.first();
+        y=y.last();
+        mem[2]=s.num();
+        result={$size(mem)==3,mem[2]==3,$bits(s.num())==32,$bits(s.first())==4,
+                s<0,s===-6,v===1,y===4'bz11z,y.first()===4'b1xz0};
+    end
+endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["111111111"]);
+}
+
+#[test]
 fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
     let reject = |source: &str, expected: &str| {
         let error = VerilogACompiler::default()
@@ -406,10 +432,29 @@ fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
             reason,
         );
     }
+    for (body, message) in [
+        ("initial $display(a.num(1));", "take no arguments"),
+        ("initial begin int a; $display(a.num()); end", "hides enum"),
+        (
+            "if(1) begin : g logic a; initial $display(a.num()); end",
+            "not a module instance",
+        ),
+        (
+            "e mem[2]; initial $display(mem.first());",
+            "individual enum value",
+        ),
+    ] {
+        reject(
+            &format!("module m; typedef enum logic {{A,B}} e; e a; {body} endmodule"),
+            message,
+        );
+    }
     for write in [
         "initial a=0;",
         "initial a=C;",
         "initial a<=b;",
+        "initial a=b.first();",
+        "e x=b.last();",
         "assign a=b;",
         "initial a=1?A:C;",
         "e x=C;",

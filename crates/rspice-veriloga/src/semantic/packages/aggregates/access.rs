@@ -14,6 +14,7 @@ pub(super) struct Field<'a> {
 pub(crate) struct Access<'a> {
     pub(super) objects: BTreeMap<SmolStr, &'a Layout>,
     pub(super) fields: BTreeMap<SmolStr, Field<'a>>,
+    pub(super) methods: BTreeMap<SmolStr, enum_methods::Method>,
     shapes: Shapes,
     layouts: &'a BTreeMap<SmolStr, Layout>,
     failure: RefCell<Option<SemanticError>>,
@@ -24,6 +25,7 @@ impl<'a> Access<'a> {
         Self {
             shapes,
             layouts,
+            methods: Default::default(),
             objects: Default::default(),
             fields: Default::default(),
             failure: Default::default(),
@@ -157,7 +159,27 @@ impl<'a> Access<'a> {
         }
     }
 
-    pub(crate) fn read(&self, expr: &mut Expression) {
+    pub(crate) fn has_enum_methods(&self) -> bool {
+        !self.methods.is_empty()
+    }
+
+    pub(crate) fn read(&self, expr: &mut Expression, scope: &HashMap<SmolStr, SmolStr>) {
+        if !self.methods.is_empty() {
+            let site = match expr {
+                Expression::Call(call) => self
+                    .methods
+                    .get(&call.name)
+                    .map(|m| (m, call.args.is_empty())),
+                Expression::Identifier(id) => self.methods.get(&id.name).map(|m| (m, true)),
+                _ => None,
+            };
+            if let Some((method, no_args)) = site {
+                if let Some(value) = self.check(method.read(scope, no_args, expr.span())) {
+                    *expr = value;
+                }
+                return;
+            }
+        }
         if let Expression::ArrayLiteral(a) = expr
             && a.keys.is_some()
         {

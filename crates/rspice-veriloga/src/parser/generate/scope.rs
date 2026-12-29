@@ -185,6 +185,7 @@ impl Unroller<'_> {
                 }
                 let scoped = if self.package_name.is_some()
                     || self.calls.is_some()
+                    || self.aggregates.is_some_and(|a| a.has_enum_methods())
                     || !self.packed.is_empty()
                 {
                     // Remember lexical shadows for package names, default
