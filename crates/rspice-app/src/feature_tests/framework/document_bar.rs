@@ -22,12 +22,7 @@ fn multi_document_netlist_state() -> AppState {
     state
 }
 
-/// A schematic's tab names its cell alone and any other view's names its
-/// kind too. A cell whose name is open from two libraries names its library
-/// on every view's tab, the schematic of one and the symbol of the other
-/// alike, and two schematics of one cell, which would read the same, each
-/// name their view. The title bar names the one in front with its view, and
-/// the window its cell, each with the library where the tab has it.
+/// Every tab identifies its view. Ambiguous cell names include the library.
 #[test]
 fn tabs_that_would_read_alike_name_their_library() {
     use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
@@ -63,11 +58,11 @@ fn tabs_that_would_read_alike_name_their_library() {
     assert_eq!(
         labels,
         [
-            "user/filter",
+            "user/filter \u{b7} Schematic",
             "vendor/filter \u{b7} symbol",
-            "amp",
+            "amp \u{b7} Schematic",
             "amp \u{b7} symbol",
-            "osc \u{b7} schematic",
+            "osc \u{b7} Schematic",
             "osc \u{b7} schematic_lvs",
         ]
     );
@@ -981,8 +976,7 @@ fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
 }
 
 /// The narrow strip of a design whose tabs named their kind with an icon
-/// showed eight tabs across 821 pt before "+3". Named in words, a schematic
-/// by its cell alone, at least as many show, and where some go to "+N" the
+/// showed eight tabs across 821 pt before "+3". With text labels, at least as many show, and where some go to "+N" the
 /// tabs in view reach it, with no band of empty strip before it.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
