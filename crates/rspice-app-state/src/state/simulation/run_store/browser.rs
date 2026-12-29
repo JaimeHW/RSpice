@@ -912,6 +912,7 @@ fn recount(status: &mut SavedOutputMaterializationStatus, kept: &HashMap<String,
         SavedOutputMaterializationStatus::Materialized {
             waveform_name,
             sample_count,
+            ..
         } => {
             if let Some(rows) = kept.get(waveform_name) {
                 *sample_count = *rows;

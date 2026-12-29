@@ -497,6 +497,7 @@ fn reading(run: &SimulationRun, output: SavedOutputId, name: &str) -> Result<f64
                 SavedOutputMaterializationStatus::Materialized {
                     waveform_name,
                     sample_count: 1,
+                    ..
                 } => {
                     let sample = analysis
                         .waveforms

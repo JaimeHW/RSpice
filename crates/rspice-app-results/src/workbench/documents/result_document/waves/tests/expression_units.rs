@@ -133,6 +133,7 @@ fn historical_saved_outputs_recover_known_units_and_keep_unknown_axes_separate()
             status: SavedOutputMaterializationStatus::Materialized {
                 waveform_name: name.to_owned(),
                 sample_count: 2,
+                value: None,
             },
         });
     }

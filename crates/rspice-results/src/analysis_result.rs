@@ -798,7 +798,8 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
 fn no_value_reason(receipt: &crate::saved_output::SavedOutputReceipt) -> Option<String> {
     use crate::saved_output::SavedOutputMaterializationStatus;
     match &receipt.status {
-        SavedOutputMaterializationStatus::Evaluated { .. } => None,
+        SavedOutputMaterializationStatus::Evaluated { .. }
+        | SavedOutputMaterializationStatus::Materialized { value: Some(_), .. } => None,
         SavedOutputMaterializationStatus::Unavailable { reason } => Some(reason.trim().to_owned()),
         SavedOutputMaterializationStatus::Materialized { .. }
         | SavedOutputMaterializationStatus::MaterializedDcFamily { .. }

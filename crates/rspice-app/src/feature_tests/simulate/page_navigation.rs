@@ -356,6 +356,7 @@ fn a_saved_output_trace_is_resolved_from_the_receipt_not_the_waveform_names() {
         SavedOutputMaterializationStatus::Materialized {
             waveform_name: "V(out)".to_owned(),
             sample_count: 2,
+            value: None,
         };
     assert_eq!(
         page_outputs::materialized_traces(&app.state.model, &output),

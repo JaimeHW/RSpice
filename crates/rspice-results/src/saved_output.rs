@@ -149,6 +149,10 @@ pub enum SavedOutputMaterializationStatus {
     Materialized {
         waveform_name: String,
         sample_count: u64,
+        /// The one number the output is on an operating point, which solves a
+        /// single moment.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<ScalarOutputValue>,
     },
     /// One authored output evaluated independently for every retained DC
     /// member. Indices refer to this analysis' exact DC sweep evidence.
@@ -178,6 +182,7 @@ impl SavedOutputMaterializationStatus {
             Self::Materialized {
                 waveform_name,
                 sample_count,
+                ..
             } => Some((waveform_name.as_str(), *sample_count)),
             _ => None,
         };
@@ -279,12 +284,13 @@ impl SavedOutputReceipt {
         }
     }
 
-    /// The one number the output's expression evaluated to on this analysis,
-    /// when it evaluated to one.
+    /// The one number the output is on this analysis: what its expression
+    /// evaluated to, or what an operating point solved for it.
     #[must_use]
     pub const fn value(&self) -> Option<ScalarOutputValue> {
         match self.status {
             SavedOutputMaterializationStatus::Evaluated { value } => Some(value),
+            SavedOutputMaterializationStatus::Materialized { value, .. } => value,
             _ => None,
         }
     }

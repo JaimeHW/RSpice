@@ -746,6 +746,7 @@ fn materialize_in_the_run_section_evaluates_a_deferred_output() {
             rspice_app_state::state::SavedOutputMaterializationStatus::Materialized {
                 waveform_name,
                 sample_count: 2,
+                ..
             } if waveform_name == "output_voltage"
         ),
         "{:?}",

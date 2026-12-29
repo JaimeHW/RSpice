@@ -262,6 +262,9 @@ mod tests {
     use super::*;
     use rspice_results::analysis_type::AnalysisType;
     use rspice_results::saved_output::ComplexExpressionPolicy;
+    use rspice_simulation_contract::analysis_spec::AnalysisSpec;
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+    use rspice_vocabulary::product::AnalysisInstanceId;
 
     #[test]
     fn saved_output_dimensions_follow_the_bound_operands() {
@@ -295,5 +298,73 @@ mod tests {
         assert_eq!(read("V(out)+I(vdd)").unwrap().0.unit, None);
         assert!(read("V(out)+V(missing)").is_err());
         assert!(read("V(out)/").is_err());
+    }
+
+    /// An operating point solves a single moment, so a node's voltage there
+    /// is one number a limit can be held against, saved or not. A transient's
+    /// is a waveform, which has to be measured first.
+    #[test]
+    fn a_voltage_at_an_operating_point_is_one_number() {
+        let read = |expression: &str, save: bool, spec: AnalysisSpec, solved: AnalysisResult| {
+            let output = SavedOutput::new(
+                "vout",
+                expression,
+                SavedOutputCompatibility::AllCompatibleAnalyses,
+            )
+            .expect("a valid output")
+            .with_save(save);
+            let contract = PreparedSavedOutput::prepare(&output, AnalysisInstanceId::new(), &spec)
+                .expect("it prepares")
+                .expect("it applies");
+            let mut analysis = solved;
+            materialize_saved_outputs(&mut analysis, &[contract]);
+            analysis
+                .validate_retained_evidence()
+                .expect("the results are whole");
+            let mut evidence = analysis.saved_output_evidence(output.id);
+            assert_eq!(evidence.len(), 1, "{expression}");
+            evidence.remove(0)
+        };
+        let voltage =
+            |name: &str, value: f64| rspice_results::operating_point::OperatingPointValue {
+                name: name.to_owned(),
+                value,
+                unit: "V".to_owned(),
+            };
+        let solved = AnalysisResult::new(1, AnalysisType::DcOp, "OP", 0.0).with_dc_op(
+            rspice_results::operating_point::DcOpResult {
+                node_voltages: vec![voltage("V(in)", 5.0), voltage("V(out)", 3.0)],
+                ..Default::default()
+            },
+        );
+        for (expression, save, value) in [
+            ("V(out)", true, 3.0),
+            ("V(out)", false, 3.0),
+            ("V(in)-V(out)", true, 2.0),
+        ] {
+            let evidence = read(expression, save, AnalysisSpec::LegacyDcOp, solved.clone());
+            assert_eq!(evidence.value, Some(value), "{expression}, save = {save}");
+            assert!(evidence.passed, "{expression}");
+            assert_eq!(evidence.failure, None, "{expression}");
+            let unit = evidence.unit.expect("a voltage's unit");
+            assert_eq!(unit.symbol(), Some("V"), "{expression}");
+        }
+
+        let mut transient = AnalysisResult::new(1, AnalysisType::Transient, "TRAN", 0.0);
+        transient.waveforms =
+            vec![RetainedWaveform::new("V(out)", vec![0.0, 1.0], vec![0.0, 3.0]).with_unit("V")];
+        let transient_spec = AnalysisSpec::Transient {
+            stop_time: 1.0,
+            step_time: 0.25,
+            start_time: 0.0,
+            max_timestep: None,
+            uic: false,
+        };
+        let evidence = read("V(out)", true, transient_spec, transient);
+        assert_eq!(evidence.value, None);
+        assert_eq!(
+            evidence.failure.as_deref(),
+            Some("vout is a waveform, not one number")
+        );
     }
 }

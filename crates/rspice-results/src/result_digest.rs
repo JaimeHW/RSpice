@@ -2323,6 +2323,8 @@ fn encode_saved_output_status(
         SavedOutputMaterializationStatus::Materialized {
             waveform_name,
             sample_count,
+            // One of the waveform's own samples, which are digested with it.
+            value: _,
         } => {
             writer.u8(0);
             writer.string(waveform_name);

@@ -66,13 +66,20 @@ where
                     "complex expression policy applies only to derived-output receipts".to_owned(),
                 );
             }
-            if let Some(scalar) = receipt.value()
-                && (receipt.output_kind != SavedOutputKind::DerivedExpression
-                    || !scalar.value().is_finite())
-            {
-                return Err(
-                    "a saved-output value belongs to an expression and must be finite".to_owned(),
-                );
+            if let Some(scalar) = receipt.value() {
+                let placed = match &receipt.status {
+                    SavedOutputMaterializationStatus::Materialized { sample_count, .. } => {
+                        self.analysis_type == AnalysisType::DcOp && *sample_count == 1
+                    }
+                    _ => receipt.output_kind == SavedOutputKind::DerivedExpression,
+                };
+                if !placed || !scalar.value().is_finite() {
+                    return Err(
+                        "a saved-output value belongs to an expression or an operating point \
+                         and must be finite"
+                            .to_owned(),
+                    );
+                }
             }
             if let Some(bindings) = &receipt.source_bindings {
                 bindings.validate(receipt, self, quasi_periodic_basis.as_ref())?;

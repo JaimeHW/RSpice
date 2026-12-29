@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use super::dc_family::Sources;
 use super::*;
 use rspice_core::analysis::MeasurementUnit;
+use rspice_results::analysis_type::AnalysisType;
 use rspice_results::saved_output::SavedOutputDcMember;
 
 /// Only legacy scalars may omit their unit. Keeping Unknown prevents an
@@ -44,11 +45,26 @@ impl<W: OutputWaveform> ResolvedOutput<W> {
         }
     }
 
-    fn status(&self) -> SavedOutputMaterializationStatus {
+    /// The one number the output is on `analysis`, with its unit. An operating
+    /// point solves a single moment, so each of its traces is one number too.
+    fn number(&self, analysis: AnalysisType) -> Option<(ScalarOutputValue, MeasurementUnit)> {
+        match self {
+            Self::Value(value, unit) => Some((*value, unit.clone())),
+            Self::Single(waveform) if analysis == AnalysisType::DcOp => {
+                let waveform = waveform.as_ref();
+                let value = ScalarOutputValue::new(waveform.sample(0)?)?;
+                (waveform.x.len() == 1).then(|| (value, scalar_measurement_unit(waveform)))
+            }
+            Self::Single(_) | Self::DcFamily(_) => None,
+        }
+    }
+
+    fn status(&self, analysis: AnalysisType) -> SavedOutputMaterializationStatus {
         match self {
             Self::Single(waveform) => SavedOutputMaterializationStatus::Materialized {
                 waveform_name: waveform.as_ref().name.clone(),
                 sample_count: waveform.as_ref().x.len() as u64,
+                value: self.number(analysis).map(|(value, _)| value),
             },
             Self::Value(value, _) => SavedOutputMaterializationStatus::Evaluated { value: *value },
             Self::DcFamily(waveforms) => SavedOutputMaterializationStatus::MaterializedDcFamily {
@@ -148,7 +164,7 @@ fn adopt_output<W: OutputWaveform>(
     output: ResolvedOutput<W>,
     destinations: &mut HashMap<String, usize>,
 ) -> SavedOutputMaterializationStatus {
-    let status = output.status();
+    let status = output.status(analysis.analysis_type);
     for waveform in output.into_waveforms() {
         if let Some(index) = destinations.get(&waveform.as_ref().name) {
             let existing = &mut analysis.waveforms[*index];
@@ -261,7 +277,8 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
             SavedOutputMaterializationStatus::Unavailable {
                 reason: reason.clone(),
             }
-        } else if !contract.save() {
+        } else if !contract.save() && analysis.analysis_type != AnalysisType::DcOp {
+            // An operating point has one sample, which costs nothing to keep.
             // An expression is evaluated now even when the output waits to be
             // asked for: one that reads one number keeps it, so Verify can
             // judge it after every task, and one that gives nothing says why,
@@ -290,9 +307,7 @@ fn materialize_with_engine_policy<W: OutputWaveform>(
                 &destinations,
             ) {
                 Ok(output) => {
-                    if let ResolvedOutput::Value(_, unit) = &output {
-                        scalar_unit = Some(unit.clone());
-                    }
+                    scalar_unit = output.number(analysis.analysis_type).map(|(_, unit)| unit);
                     adopt_output(analysis, output, &mut destinations)
                 }
                 Err(reason) => SavedOutputMaterializationStatus::Unavailable { reason },
@@ -567,9 +582,8 @@ pub fn materialize_deferred_saved_output<W: OutputWaveform>(
         &destinations,
     )?;
     let mut candidate = analysis.clone();
-    if let ResolvedOutput::Value(_, unit) = &output {
-        candidate.saved_output_receipts[receipt_index].scalar_unit = Some(unit.clone());
-    }
+    candidate.saved_output_receipts[receipt_index].scalar_unit =
+        output.number(analysis.analysis_type).map(|(_, unit)| unit);
     candidate.saved_output_receipts[receipt_index].status =
         adopt_output(&mut candidate, output, &mut destinations);
     candidate.validate_retained_evidence()?;

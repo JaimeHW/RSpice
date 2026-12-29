@@ -194,6 +194,12 @@ fn saved_output_status(
         ),
     };
     match status {
+        SavedOutputMaterializationStatus::Materialized {
+            value: Some(value), ..
+        } => (
+            rspice_results::verification::format_value(value.value(), scalar_unit.unwrap_or("")),
+            None,
+        ),
         SavedOutputMaterializationStatus::Materialized { sample_count, .. } => {
             (points(*sample_count), None)
         }
