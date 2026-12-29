@@ -279,11 +279,41 @@ impl DataTable<'_> {
                 problem: None,
                 slot: 0.0,
             };
+            // A head with a line under its words, and every head beside it,
+            // keeps its words on the first line.
+            let line = if self.columns.iter().any(|column| column.under.is_some()) {
+                let height = super::head_line_height(ui);
+                let center = cell.center().y;
+                if let Some(under) = &column.under {
+                    let _ = paint_words(
+                        ui,
+                        Rect::from_x_y_ranges(cell.x_range(), center..=center + height),
+                        clip,
+                        span,
+                        Words {
+                            text: under,
+                            font: theme::sans(tokens::FS_0, FontWeight::Regular),
+                            align: column.head_edge(),
+                            color: t.color.text_dim,
+                            problem: None,
+                            slot: 0.0,
+                        },
+                    );
+                }
+                Some(Rect::from_x_y_ranges(
+                    cell.x_range(),
+                    center - height..=center,
+                ))
+            } else {
+                None
+            };
+            let wraps = self.two_line_heads && line.is_none();
+            let first = line.unwrap_or(cell);
             // A note follows the words on their line, muted.
             let painted = match &column.note {
                 Some(note) => paint_runs(
                     ui,
-                    cell,
+                    first,
                     clip,
                     span,
                     words,
@@ -293,8 +323,8 @@ impl DataTable<'_> {
                     ],
                     t.color.text_faint,
                 ),
-                None if self.two_line_heads => paint_wrapped(ui, cell, clip, span, words),
-                None => paint_words(ui, cell, clip, span, words),
+                None if wraps => paint_wrapped(ui, cell, clip, span, words),
+                None => paint_words(ui, first, clip, span, words),
             };
             let landed = painted.map(|painted| painted.landed);
             // A head cut short names itself in full where the reader points,
@@ -328,7 +358,7 @@ impl DataTable<'_> {
                 };
                 paint_sort_mark(
                     &ui.painter().with_clip_rect(clip),
-                    pos2(centre_x, cell.center().y),
+                    pos2(centre_x, first.center().y),
                     direction,
                     t.color.text_dim,
                 );

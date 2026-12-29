@@ -211,6 +211,8 @@ pub struct Column {
     check: Option<crate::widgets::CheckState>,
     /// Muted words after the head's own, on its line.
     note: Option<String>,
+    /// Muted words under the head's own, on a line of their own.
+    under: Option<String>,
     /// Words at the head's far end, in the head's tone, and whether they
     /// are figures, set in mono.
     end: Option<(String, bool)>,
@@ -233,6 +235,7 @@ impl Column {
             sortable: true,
             check: None,
             note: None,
+            under: None,
             end: None,
             menu: false,
         }
@@ -243,6 +246,14 @@ impl Column {
     /// [`Column::head_words`].
     pub fn note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into()).filter(|note: &String| !note.trim().is_empty());
+        self
+    }
+
+    /// The same column with `words` muted on a second line under its head's
+    /// own: the limit a column of values is read against, `≥ 1 V`. Every
+    /// head of the table then stands two lines tall, its words on the first.
+    pub fn under(mut self, words: impl Into<String>) -> Self {
+        self.under = Some(words.into()).filter(|words: &String| !words.trim().is_empty());
         self
     }
 
@@ -1346,6 +1357,15 @@ enum Kind {
     Tree,
 }
 
+/// What a copied row carries that no column shows: a head and a value for
+/// each, after the page's column `after`.
+pub struct CopiedOnly<'a> {
+    pub after: usize,
+    pub heads: &'a [&'a str],
+    /// The values of a row, by its place in the page's order.
+    pub words: &'a dyn Fn(usize) -> Vec<String>,
+}
+
 /// One table: its columns, its rows, and where it may grow.
 pub struct DataTable<'a> {
     id: &'a str,
@@ -1398,7 +1418,8 @@ pub struct DataTable<'a> {
     head_rules: bool,
     /// A head wider than its column wraps onto a second line.
     wrap_heads: bool,
-    /// This pass's heads stand two lines tall: one of them wraps.
+    /// This pass's heads stand two lines tall: one of them wraps, or has a
+    /// line of its own under its words.
     two_line_heads: bool,
     /// The table takes the keyboard this frame.
     focus: bool,
@@ -1419,6 +1440,8 @@ pub struct DataTable<'a> {
     continues: Option<&'a str>,
     /// Copy the selected rows this frame, as Ctrl+C does.
     copy: bool,
+    /// What a copied row carries that no column shows.
+    copied_only: Option<CopiedOnly<'a>>,
     /// A column head answers a press, or a secondary press, with its menu.
     /// The column head open for entry, painted as a field in its place.
     head_editor: Option<HeadEditor<'a>>,
@@ -1856,6 +1879,7 @@ impl<'a> DataTable<'a> {
             head_rules: true,
             wrap_heads: false,
             two_line_heads: false,
+            copied_only: None,
             focus: false,
             drags: false,
             drops: false,
@@ -2144,6 +2168,13 @@ impl<'a> DataTable<'a> {
         self
     }
 
+    /// A copied row carries `only` too: what the page says of the row beside
+    /// the table rather than in a column of it.
+    pub fn copied_only(mut self, only: CopiedOnly<'a>) -> Self {
+        self.copied_only = Some(only);
+        self
+    }
+
     /// Take the keyboard this frame, as a column browser's list does when
     /// the reader moves into it from its neighbour. Only a table with state
     /// holds the keyboard.
@@ -2375,8 +2406,10 @@ impl<'a> DataTable<'a> {
             }
         }
         // Heads that wrap stand a line taller when one of them needs the
-        // second line.
-        self.two_line_heads = self.wrap_heads && head_h > 0.0 && self.a_head_wraps(ui, available);
+        // second line, and heads with a line under their words always do.
+        self.two_line_heads = head_h > 0.0
+            && (self.columns.iter().any(|column| column.under.is_some())
+                || (self.wrap_heads && self.a_head_wraps(ui, available)));
         let head_h = if self.two_line_heads {
             head_h + head_line_height(ui)
         } else {
@@ -2786,7 +2819,7 @@ impl<'a> DataTable<'a> {
             let lines = shown
                 .iter()
                 .filter(|row| state.is_selected(**row))
-                .map(|row| self.copied_line(&named, rows.get(*row)))
+                .map(|row| self.copied_line(&named, *row, rows.get(*row)))
                 .collect::<Vec<_>>();
             ui.ctx().copy_text(
                 heads
@@ -3395,27 +3428,40 @@ impl<'a> DataTable<'a> {
             .filter(|(_, column)| !column.head.trim().is_empty())
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
-        let heads = named
-            .iter()
-            .map(|index| self.columns[*index].head.as_str())
-            .collect::<Vec<_>>()
-            .join("\t");
+        let mut heads = Vec::with_capacity(named.len());
+        for index in &named {
+            heads.push(self.columns[*index].head.as_str());
+            if let Some(only) = self.copied_after(*index) {
+                heads.extend(only.heads);
+            }
+        }
+        let heads = heads.join("\t");
         (named, Some(heads))
+    }
+
+    /// What a copied row carries after shown column `column`.
+    fn copied_after(&self, column: usize) -> Option<&CopiedOnly<'a>> {
+        self.copied_only
+            .as_ref()
+            .filter(|only| only.after == self.page_column(column))
     }
 
     /// One row's words under the `named` columns, tab-separated; a value the
     /// row does not hold is empty.
-    fn copied_line(&self, named: &[usize], cells: &[Cell]) -> String {
-        named
-            .iter()
-            .map(|index| {
+    fn copied_line(&self, named: &[usize], row: usize, cells: &[Cell]) -> String {
+        let mut words = Vec::with_capacity(named.len());
+        for index in named {
+            words.push(
                 cells
                     .get(*index)
                     .filter(|cell| cell.ink != Ink::Faint)
-                    .map_or("", |cell| cell.text.as_str())
-            })
-            .collect::<Vec<_>>()
-            .join("\t")
+                    .map_or_else(String::new, |cell| cell.text.clone()),
+            );
+            if let Some(only) = self.copied_after(*index) {
+                words.extend((only.words)(row));
+            }
+        }
+        words.join("\t")
     }
 
     /// The page's column under shown column `column`.
@@ -3497,6 +3543,7 @@ impl<'a> DataTable<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         for column in self.columns.iter() {
             column.head_words().hash(&mut hasher);
+            column.under.hash(&mut hasher);
             column.sortable.hash(&mut hasher);
         }
         self.order.hash(&mut hasher);
@@ -3527,6 +3574,10 @@ impl<'a> DataTable<'a> {
                         .fold(0.0, f32::max)
                 } else {
                     head_width(ui, &column.head_words())
+                };
+                let words = match column.under.as_deref().filter(|_| heads) {
+                    Some(under) => words.max(head_width(ui, under)),
+                    None => words,
                 };
                 let mark = if heads && column.sortable {
                     SORT_MARK_ROOM
