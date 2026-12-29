@@ -218,6 +218,8 @@ impl Engine {
         parameters: &[(String, Value)],
         abort: &dyn AbortSignal,
     ) -> Result<DesignVoltageTangents, SimulationError> {
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let mut nodes = None;
         let mut tangents = Err("the voltage terminals are not available".to_owned());
         let state = if parameters.is_empty() {
@@ -296,6 +298,8 @@ impl Engine {
         parameters: &[(String, Value)],
         abort: &dyn AbortSignal,
     ) -> Result<DesignParameterTangents, SimulationError> {
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let limits = self.config.resource_limits;
         let mut solved = Err("the operating point has no unknowns".to_owned());
         let operating_point = self

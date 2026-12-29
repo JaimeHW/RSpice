@@ -59,6 +59,8 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
@@ -941,6 +943,8 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         super::ac::validate_ac_frequencies(frequencies)?;
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);

@@ -850,6 +850,68 @@ fn a_pinned_temperature_removes_only_the_thermal_part_of_a_design_direction() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn run_temperature_rebinds_eager_values_before_nominal_and_tangent_solves() {
+    let base = SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    };
+    for card in ["", ".options temp={40*p}"] {
+        let source = format!(
+            "Eager thermal readings\n.param p=1\n{card}\n.param x={{TEMP}}\n\
+             .if (TEMPER > 50)\nV1 out 0 {{p*x}} AC {{p*x}}\n.else\nV1 out 0 1 AC 1\n.endif\n.end"
+        );
+        let deck = Netlist::parse(&source).unwrap();
+        let engine = if card.is_empty() {
+            Engine::new(base.clone())
+        } else {
+            Engine::new_with_resolved_config(base.clone())
+        };
+        check_thermal_direction(&engine, &deck, 75., 75.);
+        assert_eq!(
+            deck.params.get("x"),
+            Some(if card.is_empty() { 27. } else { 40. })
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn temperature_rebind_preserves_seed_and_refuses_to_erase_typed_edits() {
+    let source =
+        "Seeded source\n.options seed=37\n.param draw={aunif(0,1)}\nV1 out 0 {TEMP+draw}\n.end";
+    let mut deck = Netlist::parse(source).unwrap();
+    let expected = Netlist::parse(&source.replace(".end", ".temp 75\n.end")).unwrap();
+    let engine = Engine::new(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    let result = engine.run_dc_op(&deck).unwrap();
+    let node = result
+        .node_names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("out"))
+        .unwrap();
+    close(
+        result.node_voltages[node].into(),
+        (75. + expected.params.get("draw").unwrap()).into(),
+    );
+    assert_eq!(
+        deck.params.random().next_uniform(),
+        expected.params.random().next_uniform()
+    );
+    deck.elements[0].nodes[0] = "edited".into();
+    assert!(
+        engine
+            .run_dc_op(&deck)
+            .unwrap_err()
+            .to_string()
+            .contains("edited")
+    );
+    assert!(Engine::default().run_dc_op(&deck).is_ok());
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sensitivity_freezes_temperature_expressions_at_the_deck_bias() {
     // The complete APIs also accept a base engine with no deck options applied.
     let engine = Engine::default();

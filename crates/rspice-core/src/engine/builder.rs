@@ -7125,6 +7125,35 @@ impl Engine {
         Ok(gaps)
     }
 
+    /// Match the eager root bindings to the temperature at which the device
+    /// laws will be solved. Prepared study points already own their bindings.
+    pub(super) fn ambient_deck(
+        &self,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Box<Netlist>>, SimulationError> {
+        let Some(parsed) = netlist.eager_temperature_kelvin() else {
+            return Ok(None);
+        };
+        if parsed == self.config_for_deck(netlist).temperature {
+            return Ok(None);
+        }
+        let policy = self.replay_temperature(netlist, None);
+        let mut rebound = netlist
+            .replay_ambient_with_abort(
+                policy.fixed,
+                policy.fallback,
+                self.config.resource_limits,
+                abort,
+            )
+            .map_err(|error| map_build_parse_error("ambient temperature", error))?;
+        let mut overlay = netlist.ast_overlay().clone();
+        overlay.used_default_temperature = rebound.ast_overlay().used_default_temperature;
+        overlay.default_temperature = rebound.ast_overlay().default_temperature;
+        Self::reapply_ast_overlay_with_abort(&mut rebound, &overlay, abort)?;
+        Ok(Some(rebound))
+    }
+
     /// Build a circuit from a netlist, using a non-cancellable compatibility path.
     pub fn build_circuit(&self, netlist: &Netlist) -> Result<CircuitData, SimulationError> {
         self.build_circuit_with_abort(netlist, &NoAbort)
@@ -7141,6 +7170,8 @@ impl Engine {
         netlist: &Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<CircuitData, SimulationError> {
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         self.build_circuit_with_rf_ports(netlist, &[], abort)
             .map(|built| built.circuit)
     }

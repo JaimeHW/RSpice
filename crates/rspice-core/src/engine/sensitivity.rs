@@ -412,6 +412,8 @@ impl Engine {
         let progress = StudyProgress::new(abort)?;
         let setup = progress.stage(0.0, 0.2);
         let abort: &dyn AbortSignal = &setup;
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
 
@@ -1251,6 +1253,8 @@ impl Engine {
         runs: &mut usize,
         abort: &dyn AbortSignal,
     ) -> Result<DesignParameterResponse, SimulationError> {
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         if let Some((nominal, derivative)) = self.linear_parameter_sensitivity(
             netlist,
             output,
@@ -3379,6 +3383,8 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<(Vec<SensitivityResult>, SimulationResult), SimulationError> {
         let progress = StudyProgress::new(abort)?;
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let setup = progress.stage(0.0, 0.1);
         let deck = self.dc_sensitivity_deck(netlist, filters, &setup)?;
         progress.report(0.1)?;
@@ -3737,6 +3743,8 @@ impl Engine {
                     .to_string(),
             ));
         }
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let flat = self.flattened_sensitivity_netlist(netlist, abort)?;
         self.ensure_sensitivity_capability(&flat, abort)?;
         Self::validate_design_parameter_filters(&flat, filters, "AC")?;
@@ -3909,6 +3917,8 @@ impl Engine {
         };
         // Deck options can add or remove internal lead nodes. Resolve
         // authored probes in the same namespace as the sensitivity solve.
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let frequencies = ac_sweep
             .as_ref()

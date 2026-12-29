@@ -1,0 +1,203 @@
+//! A caller can select the ambient after parsing. Only a root that actually
+//! consumed the automatic TEMP, TEMPER or VT needs its eager values rebound.
+//! Use the reading taken at parse time, including its seed and expanded files.
+
+use super::*;
+use std::cell::Cell;
+use std::fmt::{self, Write};
+use std::sync::Arc;
+
+thread_local! {
+    static READ: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn read() {
+    READ.set(true);
+}
+
+/// Parser scopes and their temporary parameter contexts share this probe.
+/// A nested parse restores the enclosing probe even on cancellation.
+pub(super) struct Probe(bool);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        READ.set(self.0);
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Reading {
+    options: NetlistParseOptions,
+    kelvin: Value,
+    stamp: blake3::Hash,
+}
+
+impl Probe {
+    pub(super) fn begin() -> Self {
+        Self(READ.replace(false))
+    }
+
+    pub(super) fn finish(
+        self,
+        root: &mut Netlist,
+        options: NetlistParseOptions,
+        overrides: &[ParameterOverride],
+        abort: &dyn AbortSignal,
+    ) -> Result<(), ParseWithAbortError> {
+        // Study rows already carry their own binding plan.
+        if READ.get() && overrides.is_empty() {
+            root.ambient = Some(Arc::new(Reading {
+                options,
+                kelvin: root
+                    .options
+                    .temp
+                    .map(crate::constants::celsius_to_kelvin)
+                    .unwrap_or(crate::constants::TEMP_REFERENCE),
+                stamp: stamp(root, abort)?,
+            }));
+        }
+        Ok(())
+    }
+}
+
+/// Electrical fields remain publicly editable. Stream their debug
+/// representation as for checkpoint identity, without a full-deck string.
+fn stamp(root: &Netlist, abort: &dyn AbortSignal) -> Result<blake3::Hash, ParseWithAbortError> {
+    struct Digest<'a> {
+        abort: &'a dyn AbortSignal,
+        hash: blake3::Hasher,
+        written: usize,
+    }
+    impl Write for Digest<'_> {
+        fn write_str(&mut self, value: &str) -> fmt::Result {
+            self.written += value.len();
+            if self.written >= 8192 {
+                self.written = 0;
+                if self.abort.is_aborted() {
+                    return Err(fmt::Error);
+                }
+            }
+            self.hash.update(value.as_bytes());
+            Ok(())
+        }
+    }
+    let mut digest = Digest {
+        abort,
+        hash: blake3::Hasher::new(),
+        written: 0,
+    };
+    if let Some(source) = &root.source_text {
+        for chunk in source.as_bytes().chunks(8192) {
+            ensure_parse_not_aborted(abort)?;
+            digest.hash.update(chunk);
+        }
+    }
+    write!(
+        digest,
+        "{:?}{:?}",
+        (
+            &root.source_path,
+            &root.elements,
+            &root.models,
+            &root.subcircuits,
+            root.params.checkpoint_semantic_snapshot(),
+            &root.options,
+            &root.global_nodes,
+            &root.initial_conditions,
+            &root.device_initial_conditions,
+            &root.node_sets,
+            &root.bias_files
+        ),
+        (
+            &root.spectre_statistics,
+            &root.spectre_statistical_coordinate,
+            &root.veriloga_includes,
+            &root.connect_rules,
+            &root.spef_includes,
+            &root.wave_files,
+            &root.vector_files,
+            &root.analyses,
+            &root.measurements,
+            &root.assertions
+        )
+    )
+    .map_err(|_| ParseWithAbortError::Aborted)?;
+    Ok(digest.hash.finalize())
+}
+
+impl Netlist {
+    /// Ambient in kelvins of the root parser's eager readings, if any.
+    #[doc(hidden)]
+    pub fn eager_temperature_kelvin(&self) -> Option<Value> {
+        self.ambient.as_ref().map(|reading| reading.kelvin)
+    }
+
+    /// Retarget a root without reading the filesystem or discarding typed edits.
+    #[doc(hidden)]
+    pub fn replay_ambient_with_abort(
+        &self,
+        fixed: Option<Value>,
+        fallback: Option<DefaultTemperature>,
+        limits: crate::resource::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Box<Self>, ParseWithAbortError> {
+        ensure_parse_not_aborted(abort)?;
+        let refusal = |detail: &str| ParseError::Syntax {
+            line: 0,
+            message: format!(
+                "Cannot change eager TEMP values {detail}. Select the temperature before parsing the deck."
+            ),
+        };
+        let (Some(reading), Some(input)) = (&self.ambient, &self.source_text) else {
+            return Err(refusal("without the parsed source").into());
+        };
+        if reading.stamp != stamp(self, abort)? {
+            return Err(refusal("after the parsed deck has been edited").into());
+        }
+        let mut options = reading.options;
+        options.resource_limits = limits;
+        options.default_temperature = options.default_temperature.or(fallback);
+        let binding = fixed.map(|value| ParameterOverride {
+            name: "TEMP".into(),
+            value,
+            global: false,
+            direction: false,
+            reach: false,
+        });
+        let overrides = binding.as_slice();
+        Self::enforce_root_source_limits_with_abort(input, limits, abort)?;
+        let (Some(source), Some(path)) = (&self.replay_source, &self.source_path) else {
+            return Self::parse_with_parameter_overrides_and_abort(
+                input, options, overrides, abort,
+            )
+            .map(Box::new);
+        };
+        // The stored expansion owns the include and .lib bytes. A second
+        // resolution of external data after parsing could yield different data.
+        let mut next = Box::new(Self::parse_read_source_with_abort(
+            source, options, overrides, abort,
+        )?);
+        if !next.spef_includes.is_empty()
+            || !next.veriloga_includes.is_empty()
+            || !next.bias_files.loads.is_empty()
+            || !next.nport_files().is_empty()
+            || next.device_initial_conditions.as_ref().is_some_and(|card| {
+                matches!(card.source, DeviceInitialConditionSource::File { .. })
+            })
+        {
+            return Err(refusal("without resolving external files again").into());
+        }
+        next.normalize_model_string_paths_with_abort(path, abort)?;
+        next.normalize_source_file_paths_with_abort(path, abort)?;
+        next.normalize_measure_file_paths_with_abort(path, abort)?;
+        next.normalize_vector_file_paths(path);
+        next.source_text.clone_from(&self.source_text);
+        next.source_path.clone_from(&self.source_path);
+        next.replay_context.clone_from(&self.replay_context);
+        next.replay_source.clone_from(&self.replay_source);
+        next.included_source_paths
+            .clone_from(&self.included_source_paths);
+        next.resolved_includes.clone_from(&self.resolved_includes);
+        Ok(next)
+    }
+}

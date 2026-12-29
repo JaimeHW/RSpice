@@ -853,16 +853,27 @@ impl ParamContext {
             .or_else(|| self.global_params.get(key).copied())
     }
 
+    fn note_temperature_read(&self, key: &str) {
+        if self.temperature_defaults != 0
+            && self.temperature_defaults & temperature_bit(key) != 0
+            && key != "TNOM"
+        {
+            crate::netlist::ambient::read();
+        }
+    }
+
     /// Get a parameter value
     #[track_caller]
     pub fn get(&self, name: &str) -> Option<Value> {
         let key = uppercase_key(name);
         if self.has_any_parameter_binding(&key) {
+            self.note_temperature_read(&key);
             self.reach_read(&key);
             return self.effective_numeric_without_builtin(&key);
         }
         builtin_numeric_param(&key, || {
             // A builtin reads the effective temperature.
+            crate::netlist::ambient::read();
             self.reach_read("TEMP");
             self.reach_read("TEMPER");
             self.effective_numeric_without_builtin("TEMP")
@@ -877,6 +888,7 @@ impl ParamContext {
         let key = uppercase_key(name);
         let key = &*key;
         if self.has_any_parameter_binding(key) {
+            self.note_temperature_read(key);
             self.reach_read(key);
         }
         if self.has_parameter_binding(key) {

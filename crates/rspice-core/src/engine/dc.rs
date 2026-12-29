@@ -1776,6 +1776,8 @@ impl Engine {
         if lifecycle.is_none() {
             self.reset_convergence_quality();
         }
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
 
         let mut circuit = if let Some(circuit) = prepared {
@@ -2716,6 +2718,8 @@ impl Engine {
         mut linearize: Option<DcSweepLinearization<'_, '_>>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<DcSweepPointResult>, SimulationError> {
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let DcSourcePoints {
             name: source_name,

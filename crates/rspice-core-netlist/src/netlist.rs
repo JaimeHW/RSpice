@@ -14,6 +14,7 @@ use crate::config::ExpressionDialect;
 use control_command::preload::{ControlPlace, Preload, PreloadReader};
 
 mod add_resistors;
+mod ambient;
 mod assertion;
 pub mod bias_file;
 pub use assertion::{
@@ -1797,6 +1798,8 @@ pub struct Netlist {
     /// The root source as the parse that produced this netlist read it,
     /// which a replay of the same source reuses (see [`replay_source`]).
     pub(crate) replay_source: Option<std::sync::Arc<replay_source::ReplaySource>>,
+    /// Only roots that eagerly read the ambient need a run-time temperature check.
+    ambient: Option<std::sync::Arc<ambient::Reading>>,
 }
 
 impl Netlist {
@@ -2762,6 +2765,7 @@ impl Netlist {
         let options = options.with_control_script(control_script.is_some());
         let (sanitized, mut diagnostics, dispositions) =
             Self::sanitize_control_regions_with_abort(&declarative, preload, abort)?;
+        let ambient = ambient::Probe::begin();
         let mut netlist = parser::parse_netlist_with_parameter_overrides_and_abort(
             &sanitized, options, overrides, abort,
         )?;
@@ -2782,6 +2786,7 @@ impl Netlist {
         netlist.source_text = Some(input.to_string());
         netlist.source_path = None;
         netlist.replay_context = Some(NetlistReplayContext::InMemory);
+        ambient.finish(&mut netlist, options, overrides, abort)?;
         ensure_parse_not_aborted(abort)?;
         Ok(netlist)
     }
@@ -3022,6 +3027,7 @@ impl Netlist {
             &options,
             abort,
         )?;
+        let ambient = ambient::Probe::begin();
         let mut netlist = Self::parse_read_source_with_abort(&source, options, overrides, abort)?;
         netlist.resolve_nport_files_with_abort(&include_processor, file_path, abort)?;
         Self::normalize_model_string_paths_with_abort(&mut netlist, file_path, abort)?;
@@ -3052,6 +3058,7 @@ impl Netlist {
         netlist.source_text = Some(input.to_string());
         netlist.replay_context = Some(replay_context);
         netlist.replay_source = Some(source);
+        ambient.finish(&mut netlist, options, overrides, abort)?;
         ensure_parse_not_aborted(abort)?;
         Ok(netlist)
     }
@@ -3500,6 +3507,7 @@ impl Netlist {
             &options,
             abort,
         )?;
+        let ambient = ambient::Probe::begin();
         let mut netlist = Self::parse_read_source_with_abort(&source, options, overrides, abort)?;
         netlist.resolve_nport_files_with_abort(&processor, path, abort)?;
         Self::normalize_model_string_paths_with_abort(&mut netlist, path, abort)?;
@@ -3527,6 +3535,7 @@ impl Netlist {
             editor_sources: editor_sources.to_vec(),
         });
         netlist.replay_source = Some(source);
+        ambient.finish(&mut netlist, options, overrides, abort)?;
         ensure_parse_not_aborted(abort)?;
         Ok(netlist)
     }
@@ -4981,6 +4990,7 @@ impl Default for Netlist {
             skipped_model_cards: 0,
             library_models: Vec::new(),
             replay_source: None,
+            ambient: None,
         }
     }
 }

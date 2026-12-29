@@ -837,6 +837,7 @@ fn clone_netlist_with_abort(
         skipped_model_cards: source.skipped_model_cards,
         library_models: source.library_models.clone(),
         replay_source: None,
+        ambient: None,
     })
 }
 

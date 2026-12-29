@@ -185,10 +185,18 @@ mod tests {
         let deck = "replay\n.param rload=1k\nV1 a 0 1\n.include parts.inc\n.op\n.end\n";
         let netlist = Netlist::parse_with_path(deck, &path).expect("deck parses");
         assert_eq!(resistances(&netlist), [("R2".to_owned(), 1e3)]);
+        assert!(netlist.eager_temperature_kelvin().is_none());
+        let thermal =
+            Netlist::parse_with_path(&deck.replace("rload=1k", "rload={TEMP*1k}"), &path).unwrap();
 
         // The include changes after the first parse: a replay of the same
         // source keeps the first reading, with the new parameter value.
         std::fs::write(&include, "R3 a 0 {rload}\n").expect("include");
+        let hot = thermal
+            .replay_ambient_with_abort(Some(75.), None, Default::default(), &NoAbort)
+            .unwrap();
+        assert_eq!(resistances(&hot), [("R2".to_owned(), 75e3)]);
+        assert_eq!(hot.included_source_paths(), thermal.included_source_paths());
         let overrides = [ParameterOverride {
             name: "RLOAD".to_owned(),
             value: 2e3,

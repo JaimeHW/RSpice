@@ -464,6 +464,7 @@ impl ParseState {
             skipped_model_cards: self.skipped_model_cards,
             library_models: self.library_models,
             replay_source: None,
+            ambient: None,
         };
         if self.spice_dialect == crate::config::SpiceDialect::Ngspice {
             dialect_instances::apply_ngspice_instance_readings(&mut netlist);
