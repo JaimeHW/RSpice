@@ -2691,6 +2691,7 @@ pub(crate) mod tests {
     fn empty_state() -> CfgStateAllocation {
         let hir = HirModel {
             file_opens: Default::default(),
+            placed_variables: Default::default(),
             digital_observations: Vec::new(),
             discrete_reads: Vec::new(),
             discrete_inputs: Vec::new(),

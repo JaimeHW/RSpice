@@ -2,7 +2,8 @@
 //! distribution functions (LRM 2.4 section 9.13, IEEE 1364-2005 section
 //! 17.9), `$realtobits` (section 17.8), the plusarg queries (section 17.10),
 //! `$fopen` and the functions that read a file or a string (LRM 2.4 section
-//! 9.5), and the operations on strings only the run knows.
+//! 9.5), `$simprobe` (section 9.16), and the operations on strings only the
+//! run knows.
 //!
 //! Every analog route evaluates a call through [`AnalogSystemState::call`],
 //! so the interpreter, the native code and the browser's WebAssembly give
@@ -82,6 +83,8 @@ pub enum AnalogSystemFunction {
     Ftell,
     Fseek,
     Rewind,
+    /// `$simprobe`: a value another instance reports, as the host set it.
+    Simprobe,
     /// `{a, {n{b}}}`: each string's index and how often it is repeated.
     JoinStrings,
     /// `s.len()`.
@@ -95,7 +98,7 @@ pub enum AnalogSystemFunction {
 impl AnalogSystemFunction {
     /// The functions a source calls by name. The compiler itself writes the
     /// others, for a string built from one only the run knows.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Random,
         Self::Arandom,
         Self::DistUniform,
@@ -124,6 +127,7 @@ impl AnalogSystemFunction {
         Self::Ftell,
         Self::Fseek,
         Self::Rewind,
+        Self::Simprobe,
     ];
 
     /// The source spelling.
@@ -157,6 +161,7 @@ impl AnalogSystemFunction {
             Self::Ftell => "$ftell",
             Self::Fseek => "$fseek",
             Self::Rewind => "$rewind",
+            Self::Simprobe => "$simprobe",
             Self::JoinStrings => "string concatenation",
             Self::StringLength => "len",
             Self::Substring => "substr",
@@ -212,6 +217,7 @@ impl AnalogSystemFunction {
     pub const fn result(self) -> AnalogValueType {
         match self {
             Self::JoinStrings | Self::Substring | Self::FormatString => AnalogValueType::String,
+            Self::Simprobe => AnalogValueType::Real,
             _ if self.is_real_distribution() => AnalogValueType::Real,
             _ => AnalogValueType::Integer,
         }
@@ -315,6 +321,15 @@ pub enum AnalogSeed {
     Internal,
 }
 
+/// A quantity a `$simprobe` call may ask for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AnalogProbe {
+    /// The instance's name, as the call gives it.
+    pub instance: String,
+    pub quantity: String,
+}
+
 /// One call site: what it calls and the text its literals hold.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -337,8 +352,13 @@ pub struct AnalogSystemSite {
     /// empty for a call that neither reads nor stores a string variable.
     pub strings: Vec<String>,
     /// The types of the variables `$fscanf`, `$sscanf` and `$value$plusargs`
-    /// assign, or of the values `$sformatf` formats.
+    /// assign, or of the values `$sformatf` formats; one entry for a
+    /// `$simprobe` with a default, whose result then says whether the probe
+    /// was found.
     pub targets: Vec<AnalogValueType>,
+    /// Everything a `$simprobe` can ask for: one entry for each pair of texts
+    /// its two arguments can hold.
+    pub probes: Vec<AnalogProbe>,
     /// Where the call was written, for messages.
     pub file: String,
     /// One-based.
@@ -438,10 +458,13 @@ pub struct AnalogSystemState {
     outputs: Vec<Option<f64>>,
     strings: AnalogStrings,
     formatter: AnalogStringFormatter,
+    /// What each probe of each `$simprobe` last read, call after call; `None`
+    /// for one that names nothing in the circuit.
+    probed: Vec<Option<f64>>,
 }
 
 /// The checkpoint image's version.
-const CHECKPOINT_VERSION: u64 = 4;
+const CHECKPOINT_VERSION: u64 = 5;
 
 impl AnalogSystemState {
     /// The state of the instance the deck names `name`.
@@ -477,6 +500,7 @@ impl AnalogSystemState {
             plusargs: vec![None; sites.len()].into(),
             owners: owners.into(),
             instances: instances.into(),
+            probed: vec![None; sites.iter().map(|site| site.probes.len()).sum()],
             sites,
             initial: seeds.clone(),
             accepted: seeds.clone(),
@@ -561,6 +585,54 @@ impl AnalogSystemState {
         self.observation = None;
     }
 
+    /// Every quantity a `$simprobe` can ask for, with the call that asks. The
+    /// position in this list is the probe's number.
+    pub fn probes(&self) -> impl Iterator<Item = (&AnalogSystemSite, &AnalogProbe)> {
+        self.sites
+            .iter()
+            .flat_map(|site| site.probes.iter().map(move |probe| (site, probe)))
+    }
+
+    /// Set what probe `number` reads: the value at the last accepted point.
+    pub fn set_probed(&mut self, number: usize, value: f64) {
+        self.probed[number] = Some(value);
+    }
+
+    /// What probe `number` reads, if it names something in the circuit.
+    pub fn probed(&self, number: usize) -> Option<f64> {
+        self.probed.get(number).copied().flatten()
+    }
+
+    /// The value of the `$simprobe` at `site`.
+    fn probe(&mut self, site: usize, operands: &[f64]) -> Result<f64, String> {
+        let sites = Arc::clone(&self.sites);
+        let call = &sites[site];
+        let position = if call.text_variables.is_empty() {
+            Some(0)
+        } else {
+            let instance = self.text(site, 0, operands)?;
+            let quantity = self.text(site, 1, operands)?;
+            call.probes
+                .iter()
+                .position(|probe| *probe.instance == *instance && *probe.quantity == *quantity)
+        };
+        let first: usize = sites[..site].iter().map(|site| site.probes.len()).sum();
+        let value = position.and_then(|position| self.probed(first + position));
+        if !call.targets.is_empty() {
+            self.outputs.push(value);
+            return Ok(f64::from(u8::from(value.is_some())));
+        }
+        if let Some(value) = value {
+            return Ok(value);
+        }
+        Err(format!(
+            "{} finds no \"{}\" of an instance \"{}\", and the call gives no default value",
+            call.label(),
+            self.text(site, 1, operands)?,
+            self.text(site, 0, operands)?,
+        ))
+    }
+
     /// The candidate is thrown away.
     pub fn discard(&mut self) {
         self.candidate.clone_from(&self.accepted);
@@ -573,6 +645,9 @@ impl AnalogSystemState {
         self.candidate.clone_from(&self.initial);
         self.observation = None;
         self.output_site = None;
+        for value in self.probed.iter_mut().flatten() {
+            *value = 0.0;
+        }
     }
 
     /// Call `site` with its numeric operands. `files` is the instance's open
@@ -710,6 +785,7 @@ impl AnalogSystemState {
                 }
                 Ok(self.strings.index(owner, &joined))
             }
+            AnalogSystemFunction::Simprobe => self.probe(index, operands),
             AnalogSystemFunction::StringLength => {
                 Ok(self.held(index, operand(0)?)?.chars().count() as f64)
             }
@@ -918,7 +994,8 @@ impl AnalogSystemState {
     }
 
     /// The accepted state, for a checkpoint: each module occurrence's two
-    /// streams, each started internal seed and the strings the run read.
+    /// streams, each started internal seed, what each probe found last read,
+    /// and the strings the run read.
     pub fn checkpoint_words(&self) -> Vec<u64> {
         let mut words = vec![CHECKPOINT_VERSION, self.accepted.streams.len() as u64];
         for streams in &self.accepted.streams {
@@ -931,6 +1008,10 @@ impl AnalogSystemState {
                 Some(seed) => (1 << 32) | u64::from(*seed as u32),
                 None => 0,
             });
+        }
+        words.push(self.probed.len() as u64);
+        for value in &self.probed {
+            words.push(value.unwrap_or_default().to_bits());
         }
         self.strings.append_words(&mut words);
         words
@@ -958,13 +1039,23 @@ impl AnalogSystemState {
             .split_at_checked(2 * self.instances.len())
             .ok_or_else(truncated)?;
         let (count, rest) = rest.split_first().ok_or_else(truncated)?;
-        let Some((internal, strings)) = rest
+        let Some((internal, rest)) = rest
             .split_at_checked(self.sites.len())
             .filter(|_| *count == self.sites.len() as u64)
         else {
             return Err(format!(
                 "system-function checkpoint has {count} sites for a model with {}",
                 self.sites.len()
+            ));
+        };
+        let (count, rest) = rest.split_first().ok_or_else(truncated)?;
+        let Some((probed, strings)) = rest
+            .split_at_checked(self.probed.len())
+            .filter(|_| *count == self.probed.len() as u64)
+        else {
+            return Err(format!(
+                "system-function checkpoint has {count} probed values for a model with {}",
+                self.probed.len()
             ));
         };
         let mut seeds = Seeds {
@@ -985,6 +1076,10 @@ impl AnalogSystemState {
             };
         }
         self.strings = self.strings.restored(strings)?;
+        // A probe is found by its name, in the circuit that resumes.
+        for (value, &word) in self.probed.iter_mut().zip(probed) {
+            *value = value.map(|_| f64::from_bits(word));
+        }
         self.accepted = seeds.clone();
         self.candidate = seeds;
         self.observation = None;
@@ -1016,6 +1111,7 @@ mod tests {
             text_variables: Vec::new(),
             strings: Vec::new(),
             targets: Vec::new(),
+            probes: Vec::new(),
             file: "t.va".into(),
             line: 1,
         }
@@ -1203,6 +1299,56 @@ mod tests {
                 .restore_checkpoint_words(&words)
                 .is_err()
         );
+    }
+
+    /// A probe returns what the host set, its default's flag, or an error that
+    /// names the call; a checkpoint keeps the values.
+    #[test]
+    fn a_probe_reads_what_the_host_set() {
+        let probe = |instance: &str| AnalogProbe {
+            instance: instance.into(),
+            quantity: "i".into(),
+        };
+        let call = |targets: Vec<AnalogValueType>, instance: &str| AnalogSystemSite {
+            text: vec![instance.into(), "i".into()],
+            targets,
+            probes: vec![probe(instance)],
+            ..site(AnalogSystemFunction::Simprobe, AnalogSeed::Stream)
+        };
+        let sites: Arc<[AnalogSystemSite]> = vec![
+            call(Vec::new(), "r1"),
+            call(vec![AnalogValueType::Real], "r1"),
+            call(vec![AnalogValueType::Real], "r9"),
+            call(Vec::new(), "r9"),
+            AnalogSystemSite {
+                text_variables: vec![0],
+                strings: vec![String::new(), "r1".into(), "r9".into()],
+                probes: vec![probe("r1"), probe("r9")],
+                ..call(Vec::new(), "")
+            },
+        ]
+        .into();
+        let mut state = fresh(Arc::clone(&sites));
+        for (number, found) in [0, 1, 4].into_iter().zip([2.0, 3.0, 5.0]) {
+            state.set_probed(number, found);
+        }
+        assert_eq!(state.call(None, 0, &[]), Ok(2.0));
+        assert_eq!(state.call(None, 1, &[]), Ok(1.0));
+        assert_eq!(state.output(1, 0, -7.0), 3.0);
+        assert_eq!(state.call(None, 2, &[]), Ok(0.0));
+        assert_eq!(state.output(2, 0, -7.0), -7.0);
+        let missing = state.call(None, 3, &[]).unwrap_err();
+        assert!(missing.contains("t.va:1: $simprobe finds no \"i\" of an instance \"r9\""));
+        assert_eq!(state.call(None, 4, &[1.0]), Ok(5.0));
+        assert!(state.call(None, 4, &[2.0]).unwrap_err().contains("\"r9\""));
+        let words = state.checkpoint_words();
+        let mut resumed = fresh(sites);
+        resumed.set_probed(0, 0.0);
+        resumed.restore_checkpoint_words(&words).unwrap();
+        assert_eq!(resumed.probed(0), Some(2.0));
+        assert_eq!(resumed.probed(1), None);
+        state.reset_analysis();
+        assert_eq!(state.call(None, 0, &[]), Ok(0.0));
     }
 
     #[test]

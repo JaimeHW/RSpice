@@ -623,6 +623,22 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Every text the string `expression` can hold, or `None` when only the
+    /// run knows it.
+    pub(super) fn known_texts(
+        &self,
+        expression: &Expression,
+    ) -> Result<Option<Vec<SmolStr>>, (String, Span)> {
+        if !self.is_text(expression) {
+            return Ok(Some(Vec::new()));
+        }
+        if self.is_run_time_text(expression) {
+            return Ok(None);
+        }
+        let texts = self.texts_of(expression, &self.string_texts)?;
+        Ok(Some(texts.into_iter().collect()))
+    }
+
     /// The text of `expression` when it has one and no variable or condition
     /// chooses it.
     fn single_text(&self, expression: &Expression) -> Option<Result<SmolStr, (String, Span)>> {

@@ -16,12 +16,14 @@
 //! The call's site holds what is not a number: the function, where its seed
 //! lives, and its strings. `$fopen`'s file name, `$fscanf`'s format and
 //! `$sscanf`'s input and format may be a string literal, a string parameter or
-//! a string variable; a mode, a
+//! a string variable, and so may `$simprobe`'s names, when the compiler knows
+//! every text the variable can hold; a mode, a
 //! plusarg name and a `$value$plusargs` format, a literal or a string
 //! parameter (see `string_variables`). The module keeps one site per call.
 
 use rspice_veriloga_runtime::{
-    AnalogDrawScope, AnalogSeed, AnalogSystemFunction, AnalogSystemSite, AnalogValueType,
+    AnalogDrawScope, AnalogProbe, AnalogSeed, AnalogSystemFunction, AnalogSystemSite,
+    AnalogValueType,
 };
 use smol_str::SmolStr;
 
@@ -29,8 +31,8 @@ use super::string_variables::StringArgument;
 use super::{AnalyzedModule, AnalyzedStatement, SemanticAnalyzer, SymbolKind, visit_expression};
 use crate::analog_tasks::{AnalogSystemCall, SYSTEM_CALL, SYSTEM_OUTPUT};
 use crate::ast::{
-    AssignmentStmt, DigitalExpr, Expression, Identifier, LValue, NumberLit, SystemFunction,
-    UnaryExpr, UnaryOp, VarType,
+    AssignmentStmt, ConditionalExpr, DigitalExpr, Expression, Identifier, LValue, NumberLit,
+    SystemFunction, UnaryExpr, UnaryOp, VarType,
 };
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
@@ -158,6 +160,8 @@ impl SemanticAnalyzer {
         let mut texts = Texts::default();
         let mut seed = AnalogSeed::Stream;
         let mut scope = AnalogDrawScope::Unscoped;
+        let mut probes = Vec::new();
+        let mut default = None;
         match kind {
             _ if kind.is_random() => {
                 let parameters = kind.distribution_parameters();
@@ -355,15 +359,53 @@ impl SemanticAnalyzer {
                     operands.push(self.materialize_output_function_calls(argument, module, sink)?);
                 }
             }
+            AnalogSystemFunction::Simprobe => {
+                let (instance, quantity) = match args {
+                    [instance, quantity] => (instance, quantity),
+                    [instance, quantity, fallback] => {
+                        default =
+                            Some(self.materialize_output_function_calls(fallback, module, sink)?);
+                        (instance, quantity)
+                    }
+                    _ => return Err(arity(name, "2..3", args.len(), span)),
+                };
+                let instances = self.probe_texts(
+                    name,
+                    instance,
+                    "the instance name",
+                    &mut texts,
+                    module,
+                    sink,
+                )?;
+                let quantities = self.probe_texts(
+                    name,
+                    quantity,
+                    "the quantity name",
+                    &mut texts,
+                    module,
+                    sink,
+                )?;
+                for instance in &instances {
+                    probes.extend(quantities.iter().map(|quantity| AnalogProbe {
+                        instance: instance.to_string(),
+                        quantity: quantity.to_string(),
+                    }));
+                }
+                if default.is_some() {
+                    self.local_counter += 1;
+                    let value: SmolStr = format!("__sys{} @value", self.local_counter).into();
+                    self.register_function_temp(module, value.clone(), VarType::Real, span)?;
+                    outputs.push(Target::variable(value, AnalogValueType::Real, span));
+                }
+            }
             _ => unreachable!("every analog system function is matched"),
         }
         operands.append(&mut texts.operands);
         let targets = match kind {
             AnalogSystemFunction::Fscanf
             | AnalogSystemFunction::Sscanf
-            | AnalogSystemFunction::ValuePlusargs => {
-                outputs.iter().map(|target| target.kind).collect()
-            }
+            | AnalogSystemFunction::ValuePlusargs
+            | AnalogSystemFunction::Simprobe => outputs.iter().map(|target| target.kind).collect(),
             _ => Vec::new(),
         };
         let site = AnalogSystemSite {
@@ -375,11 +417,22 @@ impl SemanticAnalyzer {
             text_variables: texts.variables,
             strings: Vec::new(),
             targets,
+            probes,
             file: String::new(),
             line: 0,
         };
-        self.push_system_call(site, operands, outputs, span, module, sink)
-            .map(Some)
+        let found = outputs.first().map(|target| target.current.clone());
+        let result = self.push_system_call(site, operands, outputs, span, module, sink)?;
+        Ok(Some(match (default, found) {
+            // The probed value has no derivative; the default keeps its own.
+            (Some(default), Some(value)) => Expression::Conditional(ConditionalExpr {
+                condition: Box::new(result),
+                then_expr: Box::new(value),
+                else_expr: Box::new(default),
+                span,
+            }),
+            _ => result,
+        }))
     }
 
     /// An operation on strings only the run knows, as the variable its result
@@ -402,6 +455,7 @@ impl SemanticAnalyzer {
             text_variables: Vec::new(),
             strings: Vec::new(),
             targets,
+            probes: Vec::new(),
             file: String::new(),
             line: 0,
         };
@@ -498,6 +552,38 @@ impl SemanticAnalyzer {
             }
         }
         Ok(())
+    }
+
+    /// Every text a name in a `$simprobe` can hold, which the setup of the
+    /// run looks up; the call picks one of them.
+    fn probe_texts(
+        &mut self,
+        name: &str,
+        argument: &Expression,
+        what: &str,
+        texts: &mut Texts,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Vec<SmolStr>> {
+        let known = self
+            .known_texts(argument)
+            .map_err(|(detail, span)| refuse(name, detail, span))?;
+        self.text_argument(name, argument, what, texts, module, sink)?;
+        let mut known = known.ok_or_else(|| {
+            refuse(
+                name,
+                format!(
+                    "{what} must be known before the run starts, because it is looked up then. \
+                     This text comes from a file, a number or the instance's own name"
+                ),
+                argument.span(),
+            )
+        })?;
+        // A variable holds the empty text until it is assigned.
+        if known.len() > 1 {
+            known.retain(|text| !text.is_empty());
+        }
+        Ok(known)
     }
 
     /// The file descriptor a call reads through.

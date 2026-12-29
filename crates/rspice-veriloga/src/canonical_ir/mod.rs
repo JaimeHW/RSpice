@@ -97,7 +97,7 @@ pub use hir::{
     HirContributionKind, HirDiscreteRead, HirExprKind, HirExprRef, HirExpression, HirExternalLeaf,
     HirExternalNet, HirFormalPort, HirHoistedPort, HirInternalNode, HirLimiterArgument, HirLoop,
     HirModel, HirNodeAlias, HirOutputScaling, HirOutputVariable, HirParamRange, HirParameter,
-    HirParameterDimension, HirPort, HirPrivateSwitch, HirStatement, HirVariable,
+    HirParameterDimension, HirPort, HirPrivateSwitch, HirStatement, HirVariable, PlacedVariables,
 };
 pub use ids::{
     ArrayId, BlockId, BranchId, BranchUnknownId, ContributionId, DigitalLocalId, DigitalProcessId,

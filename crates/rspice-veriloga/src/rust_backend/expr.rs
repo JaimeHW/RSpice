@@ -677,8 +677,8 @@ impl ExprEmitter<'_> {
             crate::analog_tasks::SYSTEM_CALL | crate::analog_tasks::SYSTEM_OUTPUT => {
                 return Err(self.unsupported(
                     "a value-returning system function ($random, $arandom, $dist_*, \
-                     $rdist_*, $realtobits, $test$plusargs, $value$plusargs, $fopen or \
-                     $fscanf): those run on the interpreter, native and browser routes",
+                     $rdist_*, $realtobits, $test$plusargs, $value$plusargs, $fopen, \
+                     $fscanf or $simprobe): those run on the interpreter, native and browser routes",
                 ));
             }
             _ => return Err(self.unsupported(format!("system function '{name}'"))),

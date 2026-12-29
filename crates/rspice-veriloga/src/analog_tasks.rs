@@ -168,10 +168,6 @@ pub(crate) fn system_name_refusal(name: &str, role: &str) -> String {
             "'{name}' is a digital system function (Verilog-AMS LRM 2.4 table 9-7); analog \
              code reads the time with $abstime"
         )
-    } else if name == "$simprobe" {
-        "RSpice cannot read another instance's value with $simprobe yet; bring the value in \
-         through a port instead"
-            .to_owned()
     } else if STANDARD_SYSTEM_NAMES.contains(&name) {
         format!("System {role} '{name}' cannot be used in analog code")
     } else {

@@ -7837,6 +7837,36 @@ impl VerilogADevice {
             .map_or(&[], |system| system.sites())
     }
 
+    /// Every quantity a `$simprobe` of the model can ask for, with the call
+    /// that asks. A probe's place in this list is its number.
+    pub fn analog_probes(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            &rspice_veriloga_runtime::AnalogSystemSite,
+            &rspice_veriloga_runtime::AnalogProbe,
+        ),
+    > {
+        self.context
+            .analog_system
+            .as_deref()
+            .into_iter()
+            .flat_map(|system| system.probes())
+    }
+
+    /// Set what probe `number` reads until it is set again. One never set
+    /// names nothing, and its call gives its default.
+    pub fn set_analog_probe(&mut self, number: usize, value: f64) {
+        if let Some(system) = &mut self.context.analog_system {
+            system.set_probed(number, value);
+        }
+    }
+
+    /// What probe `number` reads, once it is set.
+    pub fn analog_probe(&self, number: usize) -> Option<f64> {
+        self.context.analog_system.as_deref()?.probed(number)
+    }
+
     /// Whether the host gave the instance a file table.
     pub fn has_analog_files(&self) -> bool {
         self.context.analog_files.is_some()

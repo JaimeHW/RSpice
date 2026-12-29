@@ -11375,6 +11375,7 @@ mod tests {
             variables: Vec::new(),
             event_state_variables: Vec::new(),
             analog_system_calls: Vec::new(),
+            placed_variables: Default::default(),
             switch_branch_variables: Vec::new(),
             private_switches: Vec::new(),
             branches: Vec::new(),

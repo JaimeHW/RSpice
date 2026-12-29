@@ -98,8 +98,8 @@ pub use analog_lifecycle::{
 };
 pub use analog_strings::substring;
 pub use analog_system::{
-    AnalogDrawScope, AnalogSeed, AnalogStringFormatter, AnalogSystemFunction, AnalogSystemSite,
-    AnalogSystemState, instance_stream_seed,
+    AnalogDrawScope, AnalogProbe, AnalogSeed, AnalogStringFormatter, AnalogSystemFunction,
+    AnalogSystemSite, AnalogSystemState, instance_stream_seed,
 };
 
 pub use charge_balance::{ChargeBalance, SolvedCharges};

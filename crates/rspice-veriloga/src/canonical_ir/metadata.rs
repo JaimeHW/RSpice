@@ -364,7 +364,8 @@ use smol_str::SmolStr;
 /// Version 250 types the variables an analog system call assigns and lists every argument a string variable supplies.
 /// Version 251 names the module occurrence that makes each analog system call.
 /// Version 252 names the module occurrence that makes each analog task call.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 252;
+/// Version 253 lists what each `$simprobe` can ask for and the variables of every module placed inside another.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 253;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

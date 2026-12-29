@@ -59,7 +59,15 @@ const ANALOG_SYSTEM_TASKS: &[&str] = &[
 
 /// Names analog code accepts that the editor does not explain yet.
 const UNEXPLAINED: &[&str] = &[
-    "$fgets", "$sscanf", "$feof", "$ferror", "$ftell", "$fseek", "$rewind", "$fflush",
+    "$fgets",
+    "$sscanf",
+    "$feof",
+    "$ferror",
+    "$ftell",
+    "$fseek",
+    "$rewind",
+    "$fflush",
+    "$simprobe",
 ];
 
 /// The plain-named calls that are analog operators (Verilog-AMS LRM 2.4

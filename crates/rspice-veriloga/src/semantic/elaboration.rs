@@ -1233,6 +1233,15 @@ impl<'a> HierarchyElaborator<'a> {
             scope.variables.insert(original, variable.name.clone());
             self.flattened.variables.push(variable);
         }
+        self.flattened.placed_variables.insert(
+            scope.instance_suffix.clone(),
+            scope
+                .variables
+                .iter()
+                .filter(|(name, _)| !name.starts_with("__") && !name.contains(['@', '#', '$']))
+                .map(|(name, flattened)| (name.clone(), flattened.clone()))
+                .collect(),
+        );
         for &slot in &child.event_state_variables {
             if slot >= child.variables.len() {
                 return Err(internal_error(format!(

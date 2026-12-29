@@ -1102,6 +1102,11 @@ pub struct HirPrivateSwitch {
     pub shorts: bool,
 }
 
+/// The variables of the modules placed inside one: by a module's path below
+/// it (`.stage.amp`), its declared names and the outer module's names for them.
+pub type PlacedVariables =
+    std::collections::BTreeMap<SmolStr, std::collections::BTreeMap<SmolStr, SmolStr>>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HirModel {
     pub module_id: ModuleId,
@@ -1152,6 +1157,10 @@ pub struct HirModel {
     /// used by a generated device. Runtime programs keep their own site table.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub file_opens: std::collections::BTreeMap<u32, rspice_veriloga_runtime::AnalogSystemSite>,
+    /// The variables of each module placed inside this one, by which another
+    /// instance's `$simprobe` finds them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub placed_variables: PlacedVariables,
     /// Every analog read of a discrete signal, in source order. Filled by the
     /// compile that owns the source map.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1521,6 +1530,7 @@ impl HirModel {
             compiler_version: metadata.compiler_version.clone(),
             feature_flags: metadata.feature_flags.clone(),
             default_transition: module.default_transition,
+            placed_variables: module.placed_variables.clone(),
             file_opens: module
                 .analog_system_calls
                 .iter()

@@ -145,6 +145,10 @@ pub struct AnalyzedModule {
     /// Each value-returning system-function call the statements make, by the
     /// site their materialized calls name.
     pub analog_system_calls: Vec<crate::analog_tasks::AnalogSystemCall<Span>>,
+    /// The variables of each module placed inside this one: by the module's
+    /// path (`.stage.amp`), its declared names and this module's names for
+    /// them.
+    pub placed_variables: crate::canonical_ir::PlacedVariables,
     /// Sorted event-state slots holding the retained kind of each switch branch.
     /// A change from the accepted kind implies an order-zero discontinuity.
     pub switch_branch_variables: Vec<usize>,
