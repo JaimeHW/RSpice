@@ -1621,6 +1621,13 @@ pub(crate) fn finish_decoding(
         context.place_linked_files(folder.as_deref());
     }
     project.workspace.restore_occurrences();
+    for (key, schematic) in &mut project.workspace.schematic_buffers {
+        let sheet = |id| {
+            let sheets = &project.workspace.design_management;
+            sheets.sheet_for_object_or_active(key, id)
+        };
+        schematic.stand_flags_off_wires(|one, other| sheet(one) == sheet(other));
+    }
     let unresolved_generated_bindings: usize = project
         .workspace
         .schematic_buffers

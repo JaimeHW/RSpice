@@ -140,6 +140,13 @@ impl Schematic {
         }
     }
 
+    /// Turn each off-sheet connector a stored drawing left lying along its
+    /// own wire, or over its own part, to a side that is free. `same_sheet`
+    /// says whether two objects are drawn on one sheet.
+    pub fn stand_flags_off_wires(&mut self, same_sheet: impl Fn(u64, u64) -> bool) {
+        super::label_side::stand_flags_off_wires(&mut self.document, same_sheet);
+    }
+
     pub fn document(&self) -> &SchematicDocument {
         &self.document
     }
