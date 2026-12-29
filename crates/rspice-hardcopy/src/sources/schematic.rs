@@ -7,7 +7,7 @@ use rspice_design::resolved_symbol::{
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
 use rspice_design::schematic::label_side::LabelGround;
 use rspice_design::schematic::off_sheet_references::{
-    PartnerReference, off_sheet_partner_references, placed_partner_references,
+    PartnerReference, off_sheet_partner_places, partner_places_text, placed_partner_references,
 };
 use rspice_design::schematic::{component_type::ComponentType, owned::Schematic};
 use rspice_design::symbol_resolver::SymbolResolver;
@@ -102,6 +102,9 @@ pub struct SchematicHardcopySource<'a> {
     /// What a follower letters under its values, by instance id: the name
     /// of the stimulus it follows, or that the stimulus was deleted.
     pub stimulus_marks: std::collections::BTreeMap<u64, String>,
+    /// The pages printed before the first of this drawing, which its
+    /// connectors count when they letter the page their partners stand on.
+    pub pages_before: u32,
 }
 
 pub struct SchematicSheetSetHardcopySource<'a> {
@@ -120,6 +123,8 @@ pub struct SchematicSheetSetHardcopySource<'a> {
     /// What a follower letters under its values; see
     /// [`SchematicHardcopySource::stimulus_marks`].
     pub stimulus_marks: std::collections::BTreeMap<u64, String>,
+    /// See [`SchematicHardcopySource::pages_before`].
+    pub pages_before: u32,
 }
 
 /// Resolve every governed schematic sheet in exact catalog order. Each sheet
@@ -165,6 +170,7 @@ pub fn resolve_all_schematic_sheets(
             sheet_id: Some(sheet.id()),
             parameter_labels: source.parameter_labels,
             stimulus_marks: source.stimulus_marks.clone(),
+            pages_before: source.pages_before,
             project_default_drawing_sheet: Some(source.project_default_drawing_sheet),
             project_title_block_field_values: Some(source.project_title_block_field_values),
             project_owner_logo: source.project_owner_logo,
@@ -344,7 +350,7 @@ pub fn resolve_schematic_source(
     // of the format each of those sheets prints on.
     if let Some((catalog, sheet_id)) = governed_sheet {
         let mut formats: HashMap<SheetId, Option<SchematicSheetFormat>> = HashMap::new();
-        let references = off_sheet_partner_references(
+        let places = off_sheet_partner_places(
             &source.schematic.document().net_labels,
             catalog,
             sheet_id,
@@ -368,9 +374,15 @@ pub fn resolve_schematic_source(
                     .and_then(|format| zone_on_sheet(format, point))
             },
         );
-        if !references.is_empty() {
+        if !places.is_empty() {
+            let references = places.into_iter().map(|(connector, mut places)| {
+                for place in &mut places {
+                    place.page = place.page.saturating_add(source.pages_before);
+                }
+                (connector, partner_places_text(&places))
+            });
             semantic.off_sheet_references =
-                sheet_partner_references(&source, references, &object_is_in_scope);
+                sheet_partner_references(&source, references.collect(), &object_is_in_scope);
         }
     }
     let open_terminals = sheet_open_terminals(&source, &object_is_in_scope);

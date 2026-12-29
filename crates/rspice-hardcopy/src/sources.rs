@@ -30,7 +30,9 @@ pub use geometry::{
 use geometry::{form_layer_mapping, layer_mapping, mapping_entry, symbol_bounds};
 use mapping::default_print_mapping;
 pub(crate) use mapping::{SYMBOL_PRINT_INK, TRACE_PRINT_INKS, WIRE_PRINT_INK};
-pub use prepared::{PreparedRetainedHardcopyResolution, RetainedHardcopySourceInput};
+pub use prepared::{
+    HardcopyCellDrawing, PreparedRetainedHardcopyResolution, RetainedHardcopySourceInput,
+};
 pub(crate) use quick_plot::PlotArea;
 pub(crate) use quick_plot::print_read;
 pub use quick_plot::{
@@ -97,7 +99,7 @@ pub const PAGE_GAP_UM: i64 = 5_000;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const MAX_WORKER_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(super) const WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+pub(super) const WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 const SCHEMATIC_EDGE_ALLOWANCE_UNITS: i64 = 16;
 const SYMBOL_EDGE_ALLOWANCE_UNITS: i64 = 10;
 /// Where a symbol printed alone letters a pin's name: this many micrometres

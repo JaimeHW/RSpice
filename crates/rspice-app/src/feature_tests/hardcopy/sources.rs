@@ -3,6 +3,7 @@
 
 mod app_resolution;
 mod quick_view;
+mod whole_design;
 
 use crate::feature_tests::hardcopy::{
     opening_plot, resolve_retained_hardcopy_source, source_reads,

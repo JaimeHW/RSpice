@@ -88,6 +88,7 @@ fn document_type_choice_prefers_active_extent_over_selection() {
             HardcopyScope::AllSheetsOrPanes,
         ],
         availability: RetainedHardcopySourceAvailability::Available,
+        cells_without_drawing: Vec::new(),
     };
     let candidates = vec![candidate];
     let choice = source_choice_for_active_extent(&candidates, candidates.first()).unwrap();

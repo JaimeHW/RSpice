@@ -21,7 +21,7 @@ pub(super) fn scope_label(
     match scope {
         HardcopyScope::Selection => "Selection",
         HardcopyScope::CurrentSheet => "This sheet",
-        HardcopyScope::VisibleHierarchy => "Visible hierarchy",
+        HardcopyScope::WholeHierarchy => "All cells in this design",
         HardcopyScope::ActivePlotDocument => "This plot",
         HardcopyScope::ActiveDocument => "This document",
         HardcopyScope::AllSheetsOrPanes => match kind {

@@ -30,7 +30,7 @@ use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-const PREPARED_WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 11;
+const PREPARED_WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 12;
 
 #[cfg(test)]
 mod tests;
@@ -40,6 +40,15 @@ mod tests;
 /// geometry. The worker consumes it with [`Self::resolve_owned`].
 pub struct PreparedRetainedHardcopyResolution {
     payload: RetainedHardcopySourceInput,
+}
+
+/// A cell the design uses below the open one, as its pages read it.
+pub struct HardcopyCellDrawing {
+    pub identity: HardcopySourceIdentity,
+    pub schematic: rspice_design::schematic::owned::Schematic,
+    /// Its sheets, each a page; none where it has no sheet of its own.
+    pub sheet_catalog: Option<SheetCatalog>,
+    pub stimulus_marks: std::collections::BTreeMap<u64, String>,
 }
 
 /// Unprepared source owners captured by a host; these inputs grant no publication permission.
@@ -62,6 +71,9 @@ pub enum RetainedHardcopySourceInput {
         scope: HardcopyScope,
         parameter_labels: SchematicParameterLabelVisibility,
         stimulus_marks: std::collections::BTreeMap<u64, String>,
+        /// The cells printed after this one under [`HardcopyScope::WholeHierarchy`]; none
+        /// under another scope.
+        cells_below: Vec<HardcopyCellDrawing>,
     },
     Symbol {
         project_id: ProjectId,
@@ -232,6 +244,46 @@ impl PreparedSchematicInterfaceOwner {
     }
 }
 
+/// A cell of the design as it crosses to the worker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreparedCellOwner {
+    identity: HardcopySourceIdentity,
+    schematic: CanonicalHardcopyOwner,
+    sheet_catalog: Option<CanonicalHardcopyOwner>,
+    stimulus_marks: std::collections::BTreeMap<u64, String>,
+}
+
+impl PreparedCellOwner {
+    fn capture(cell: HardcopyCellDrawing) -> Result<Self, HardcopySourceError> {
+        let schematic = PreparedSchematicOwner::capture(cell.schematic, Selection::default());
+        let catalog = cell.sheet_catalog.as_ref();
+        Ok(Self {
+            identity: cell.identity,
+            schematic: CanonicalHardcopyOwner::capture("prepared cell", &schematic)?,
+            sheet_catalog: catalog
+                .map(|catalog| CanonicalHardcopyOwner::capture("prepared cell sheets", catalog))
+                .transpose()?,
+            stimulus_marks: cell.stimulus_marks,
+        })
+    }
+
+    fn restore(self) -> Result<HardcopyCellDrawing, HardcopySourceError> {
+        let schematic = self
+            .schematic
+            .restore::<PreparedSchematicOwner>("prepared cell")?;
+        Ok(HardcopyCellDrawing {
+            identity: self.identity,
+            schematic: schematic.restore().0,
+            sheet_catalog: self
+                .sheet_catalog
+                .map(|catalog| catalog.restore::<SheetCatalog>("prepared cell sheets"))
+                .transpose()?,
+            stimulus_marks: self.stimulus_marks,
+        })
+    }
+}
+
 /// A pane of a result document as it crosses to the worker.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -309,6 +361,7 @@ enum PreparedRetainedHardcopyWorkerPayload {
         scope: HardcopyScope,
         parameter_labels: SchematicParameterLabelVisibility,
         stimulus_marks: std::collections::BTreeMap<u64, String>,
+        cells_below: Vec<PreparedCellOwner>,
     },
     Symbol {
         project_id: ProjectId,
@@ -363,9 +416,18 @@ macro_rules! validate_prepared_shape {
                 project_title_block_field_values,
                 all_sheets,
                 scope,
+                cells_below,
                 ..
             } => {
                 validate_project_source_identity(*project_id, identity, "cell-view")?;
+                for cell in cells_below {
+                    validate_project_source_identity(*project_id, &cell.identity, "cell-view")?;
+                }
+                if !cells_below.is_empty() && *scope != HardcopyScope::WholeHierarchy {
+                    return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
+                        "only the whole hierarchy prints the cells below a drawing".to_owned(),
+                    ));
+                }
                 validate_project_drawing_sheet_title_field_values(project_title_block_field_values)
                     .map_err(|error| {
                         HardcopySourceError::InvalidPreparedWorkerSnapshot(error.to_string())
@@ -381,7 +443,12 @@ macro_rules! validate_prepared_shape {
                     ));
                 }
                 match (*all_sheets, sheet_catalog.is_some(), *sheet_id, scope) {
-                    (true, true, None, HardcopyScope::AllSheetsOrPanes)
+                    (
+                        true,
+                        true,
+                        None,
+                        HardcopyScope::AllSheetsOrPanes | HardcopyScope::WholeHierarchy,
+                    )
                     | (false, true, Some(_), HardcopyScope::CurrentSheet)
                     | (
                         false,
@@ -389,7 +456,8 @@ macro_rules! validate_prepared_shape {
                         None,
                         HardcopyScope::Selection
                         | HardcopyScope::CurrentSheet
-                        | HardcopyScope::ActiveDocument,
+                        | HardcopyScope::ActiveDocument
+                        | HardcopyScope::WholeHierarchy,
                     )
                     | (
                         false,
@@ -506,13 +574,19 @@ impl RetainedHardcopySourceInput {
                 identity,
                 sheet_catalog,
                 sheet_id,
+                cells_below,
                 ..
-            } => validate_prepared_schematic_identity(
-                *project_id,
-                identity,
-                sheet_catalog.as_ref(),
-                *sheet_id,
-            ),
+            } => {
+                for cell in cells_below {
+                    validate_prepared_base_design_identity(*project_id, &cell.identity)?;
+                }
+                validate_prepared_schematic_identity(
+                    *project_id,
+                    identity,
+                    sheet_catalog.as_ref(),
+                    *sheet_id,
+                )
+            }
             Self::Symbol {
                 project_id,
                 identity,
@@ -617,6 +691,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 scope,
                 parameter_labels,
                 stimulus_marks,
+                cells_below,
             } => {
                 let schematic = PreparedSchematicOwner::capture(schematic, selection);
                 let mut library_manager = library_manager;
@@ -655,6 +730,10 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     scope,
                     parameter_labels,
                     stimulus_marks,
+                    cells_below: cells_below
+                        .into_iter()
+                        .map(PreparedCellOwner::capture)
+                        .collect::<Result<_, _>>()?,
                 }
             }
             RetainedHardcopySourceInput::Symbol {
@@ -732,6 +811,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 scope,
                 parameter_labels,
                 stimulus_marks,
+                cells_below,
             } => {
                 let (schematic, selection) = schematic
                     .restore::<PreparedSchematicOwner>("prepared schematic")?
@@ -756,6 +836,13 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     sheet_catalog.as_ref(),
                     sheet_id,
                 )?;
+                let cells_below = cells_below
+                    .into_iter()
+                    .map(PreparedCellOwner::restore)
+                    .collect::<Result<Vec<_>, _>>()?;
+                for cell in &cells_below {
+                    validate_prepared_base_design_identity(project_id, &cell.identity)?;
+                }
                 RetainedHardcopySourceInput::Schematic {
                     project_id,
                     identity,
@@ -772,6 +859,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     scope,
                     parameter_labels,
                     stimulus_marks,
+                    cells_below,
                 }
             }
             Self::Symbol {
@@ -1252,29 +1340,73 @@ impl PreparedRetainedHardcopyResolution {
                 scope,
                 parameter_labels,
                 stimulus_marks,
+                cells_below,
             } => {
                 let resolver = rspice_design::symbol_resolver::SymbolResolver::new(
                     library_manager.catalog(),
                     &schematic_buffers,
                 );
-                if all_sheets {
-                    let catalog = sheet_catalog.as_ref().ok_or_else(|| {
-                        HardcopySourceError::InvalidSheetPartition(
-                            "prepared all-sheets source lost its catalog".to_owned(),
-                        )
-                    })?;
-                    return resolve_all_schematic_sheets(SchematicSheetSetHardcopySource {
-                        identity,
-                        schematic: &schematic,
-                        expected_topology_version: schematic.topology_version(),
+                // A cell whole: each of its sheets, or its one drawing.
+                let whole_cell = |cell: HardcopyCellDrawing, pages_before: u32| match &cell
+                    .sheet_catalog
+                {
+                    Some(catalog) => {
+                        resolve_all_schematic_sheets(SchematicSheetSetHardcopySource {
+                            identity: cell.identity,
+                            schematic: &cell.schematic,
+                            expected_topology_version: cell.schematic.topology_version(),
+                            symbol_resolver: Some(&resolver),
+                            sheet_catalog: catalog,
+                            project_default_drawing_sheet: &project_default_drawing_sheet,
+                            project_title_block_field_values: &project_title_block_field_values,
+                            project_owner_logo: project_owner_logo.as_ref(),
+                            parameter_labels,
+                            stimulus_marks: cell.stimulus_marks,
+                            pages_before,
+                        })
+                    }
+                    None => resolve_schematic_source(SchematicHardcopySource {
+                        identity: cell.identity,
+                        schematic: &cell.schematic,
+                        selection: None,
+                        expected_topology_version: cell.schematic.topology_version(),
                         symbol_resolver: Some(&resolver),
-                        sheet_catalog: catalog,
-                        project_default_drawing_sheet: &project_default_drawing_sheet,
-                        project_title_block_field_values: &project_title_block_field_values,
+                        sheet_catalog: None,
+                        sheet_id: None,
+                        project_default_drawing_sheet: Some(&project_default_drawing_sheet),
+                        project_title_block_field_values: Some(&project_title_block_field_values),
                         project_owner_logo: project_owner_logo.as_ref(),
+                        scope: HardcopyScope::CurrentSheet,
                         parameter_labels,
+                        stimulus_marks: cell.stimulus_marks,
+                        pages_before,
+                    }),
+                };
+                let whole_hierarchy = scope == HardcopyScope::WholeHierarchy;
+                if all_sheets || whole_hierarchy {
+                    let open = HardcopyCellDrawing {
+                        identity: identity.clone(),
+                        schematic,
+                        sheet_catalog,
                         stimulus_marks,
-                    });
+                    };
+                    if !whole_hierarchy {
+                        return whole_cell(open, 0);
+                    }
+                    let mut pages = Vec::new();
+                    for cell in std::iter::once(open).chain(cells_below) {
+                        let before = u32::try_from(pages.len())
+                            .map_err(|_| HardcopySourceError::CoordinateOverflow)?;
+                        let cell = whole_cell(cell, before)?;
+                        pages.extend(cell.into_pages(&HardcopyScope::CurrentSheet)?);
+                    }
+                    let design = (identity.document_id, identity.revision);
+                    let mut identity = identity;
+                    identity.display_name = compact_display(
+                        &format!("{} · All cells", identity.display_name),
+                        "All cells",
+                    );
+                    return result_documents::join_pages(identity, &design, scope, pages);
                 }
                 resolve_schematic_source(SchematicHardcopySource {
                     identity,
@@ -1290,6 +1422,7 @@ impl PreparedRetainedHardcopyResolution {
                     scope,
                     parameter_labels,
                     stimulus_marks,
+                    pages_before: 0,
                 })
             }
             RetainedHardcopySourceInput::Symbol {

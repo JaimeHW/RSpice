@@ -239,7 +239,8 @@ pub enum HardcopyDocumentKind {
 pub enum HardcopyScope {
     Selection,
     CurrentSheet,
-    VisibleHierarchy,
+    /// The open cell and every cell its design uses below it, each once.
+    WholeHierarchy,
     ActivePlotDocument,
     ActiveDocument,
     AllSheetsOrPanes,
@@ -253,7 +254,7 @@ impl HardcopyScope {
         }
         let compatible = match self {
             Self::Selection | Self::ActiveDocument | Self::NamedPrintSet(_) => true,
-            Self::CurrentSheet | Self::VisibleHierarchy => matches!(
+            Self::CurrentSheet | Self::WholeHierarchy => matches!(
                 kind,
                 HardcopyDocumentKind::SchematicOrSymbol
                     | HardcopyDocumentKind::LayoutWithLayerLegend

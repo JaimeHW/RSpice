@@ -67,6 +67,7 @@ fn resolved(
         scope: HardcopyScope::ActiveDocument,
         parameter_labels: Default::default(),
         stimulus_marks: Default::default(),
+        pages_before: 0,
     })
     .unwrap()
 }

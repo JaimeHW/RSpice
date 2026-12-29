@@ -1710,6 +1710,7 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
             scope: HardcopyScope::CurrentSheet,
             parameter_labels: Default::default(),
             stimulus_marks: Default::default(),
+            pages_before: 0,
         })
         .unwrap();
         super::title_lettering::title_block_scene(&source)

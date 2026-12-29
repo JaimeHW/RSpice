@@ -30,6 +30,7 @@ fn schematic_digest_ignores_viewport_state_but_changes_with_authored_content() {
     let first = resolve_schematic_source(SchematicHardcopySource {
         parameter_labels: Default::default(),
         stimulus_marks: Default::default(),
+        pages_before: 0,
         identity: identity("schematic"),
         schematic: schematic.editor_ref().design,
         selection: None,
@@ -49,6 +50,7 @@ fn schematic_digest_ignores_viewport_state_but_changes_with_authored_content() {
     let second = resolve_schematic_source(SchematicHardcopySource {
         parameter_labels: Default::default(),
         stimulus_marks: Default::default(),
+        pages_before: 0,
         identity: HardcopySourceIdentity {
             document_id: first.authority().document_id(),
             ..identity("schematic")
@@ -74,6 +76,7 @@ fn schematic_digest_ignores_viewport_state_but_changes_with_authored_content() {
     let third = resolve_schematic_source(SchematicHardcopySource {
         parameter_labels: Default::default(),
         stimulus_marks: Default::default(),
+        pages_before: 0,
         identity: HardcopySourceIdentity {
             document_id: first.authority().document_id(),
             ..identity("schematic")
@@ -168,6 +171,7 @@ fn schematic_selection_exports_only_selected_durable_objects() {
         let resolved = resolve_schematic_source(SchematicHardcopySource {
             parameter_labels: Default::default(),
             stimulus_marks: Default::default(),
+            pages_before: 0,
             identity: identity("schematic"),
             schematic: schematic.editor_ref().design,
             selection: SchematicHardcopySelection::capture(
@@ -216,6 +220,7 @@ fn selected_probe_is_rejected_explicitly_without_mutating_the_schematic() {
     let error = resolve_schematic_source(SchematicHardcopySource {
         parameter_labels: Default::default(),
         stimulus_marks: Default::default(),
+        pages_before: 0,
         identity: identity("schematic"),
         schematic: schematic.editor_ref().design,
         selection: SchematicHardcopySelection::capture(

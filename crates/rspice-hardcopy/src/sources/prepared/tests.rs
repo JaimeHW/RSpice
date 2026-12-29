@@ -21,6 +21,7 @@ fn prepared_design_worker_fixture() -> (PreparedRetainedHardcopyResolution, Reso
     let expected = resolve_schematic_source(SchematicHardcopySource {
         parameter_labels: SchematicParameterLabelVisibility::ValuesOnly,
         stimulus_marks: Default::default(),
+        pages_before: 0,
         identity: identity.clone(),
         schematic: &schematic,
         selection: None,
@@ -51,6 +52,7 @@ fn prepared_design_worker_fixture() -> (PreparedRetainedHardcopyResolution, Reso
             project_owner_logo: None,
             all_sheets: false,
             scope: HardcopyScope::ActiveDocument,
+            cells_below: Vec::new(),
         })
         .unwrap();
     (prepared, expected)

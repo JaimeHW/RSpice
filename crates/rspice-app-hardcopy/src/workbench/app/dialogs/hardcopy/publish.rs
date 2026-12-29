@@ -736,7 +736,6 @@ pub fn active_retained_source_selection(
             matches!(
                 scope,
                 HardcopyScope::CurrentSheet
-                    | HardcopyScope::VisibleHierarchy
                     | HardcopyScope::ActivePlotDocument
                     | HardcopyScope::ActiveDocument
             )

@@ -22,10 +22,10 @@ use uuid::Uuid;
 
 use crate::product::DatasetId;
 #[cfg(test)]
-use crate::product::{ContentDigest, ObjectRevision};
+use crate::product::ObjectRevision;
 use crate::results::visualization_document::{Page, Pane, VisualizationDocument};
 use crate::state::{
-    AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisType,
+    AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisType, CellViewRef,
     SheetCatalog, SheetId, SimulationRun, ViewType,
 };
 
@@ -75,6 +75,9 @@ pub struct RetainedHardcopySourceDescriptor {
     pub document_kind: HardcopyDocumentKind,
     pub allowed_scopes: Vec<HardcopyScope>,
     pub availability: RetainedHardcopySourceAvailability,
+    /// The cells a drawing uses whose view has no drawing, which
+    /// [`HardcopyScope::WholeHierarchy`] leaves out.
+    pub cells_without_drawing: Vec<String>,
 }
 
 impl RetainedHardcopySourceDescriptor {
@@ -220,6 +223,14 @@ impl RetainedHardcopySourceAvailability {
 pub fn enumerate_retained_hardcopy_sources(
     reads: SourceReads<'_>,
 ) -> Vec<RetainedHardcopySourceDescriptor> {
+    sources_above(reads, &cells_below(reads.model))
+}
+
+/// The choices, with `below` the cells the open drawing uses.
+fn sources_above(
+    reads: SourceReads<'_>,
+    below: &CellsBelow,
+) -> Vec<RetainedHardcopySourceDescriptor> {
     let project_id = reads.model.workspace.content.project.id();
     let mut descriptors = Vec::new();
 
@@ -248,7 +259,7 @@ pub fn enumerate_retained_hardcopy_sources(
                 .design_management
                 .sheet_catalog(&active_key)
                 .is_some_and(|catalog| !catalog.sheets().is_empty());
-        let allowed_scopes = match (schematic, has_sheets) {
+        let mut allowed_scopes = match (schematic, has_sheets) {
             (true, true) => vec![
                 HardcopyScope::Selection,
                 HardcopyScope::CurrentSheet,
@@ -261,6 +272,9 @@ pub fn enumerate_retained_hardcopy_sources(
             ],
             (false, _) => vec![HardcopyScope::ActiveDocument],
         };
+        if schematic && !below.drawn.is_empty() {
+            allowed_scopes.push(HardcopyScope::WholeHierarchy);
+        }
         descriptors.push(RetainedHardcopySourceDescriptor {
             source_key: design_source_key.clone(),
             display_name: reads.model.workspace.content.active_display_path(),
@@ -276,6 +290,7 @@ pub fn enumerate_retained_hardcopy_sources(
                     ),
                 }
             },
+            cells_without_drawing: below.without_drawing.clone(),
         });
         if matches!(view_type, ViewType::Schematic | ViewType::Testbench)
             && let Some(catalog) = reads
@@ -299,6 +314,7 @@ pub fn enumerate_retained_hardcopy_sources(
                     document_kind: HardcopyDocumentKind::SchematicOrSymbol,
                     allowed_scopes: vec![HardcopyScope::CurrentSheet],
                     availability: RetainedHardcopySourceAvailability::Available,
+                    cells_without_drawing: Vec::new(),
                 });
             }
         }
@@ -326,6 +342,7 @@ pub fn enumerate_retained_hardcopy_sources(
                 HardcopyScope::ActiveDocument,
             ],
             availability,
+            cells_without_drawing: Vec::new(),
         });
     }
 
@@ -344,6 +361,7 @@ pub fn enumerate_retained_hardcopy_sources(
                 HardcopyScope::AllSheetsOrPanes,
             ],
             availability: visualization_document_pane_availability(reads.model, document, pane),
+            cells_without_drawing: Vec::new(),
         });
     }
 
@@ -406,6 +424,7 @@ fn source_set_descriptor(
         document_kind: source_set.document_kind(),
         allowed_scopes: vec![source_set.scope().clone()],
         availability,
+        cells_without_drawing: Vec::new(),
     }
 }
 
@@ -418,7 +437,13 @@ pub fn prepare_retained_hardcopy_resolution(
     source_key: &str,
     scope: HardcopyScope,
 ) -> Result<PreparedRetainedHardcopyResolution, HardcopySourceError> {
-    let descriptors = enumerate_retained_hardcopy_sources(reads);
+    // Only a print of all the cells asks which they are.
+    let below = if matches!(scope, HardcopyScope::WholeHierarchy) {
+        cells_below(reads.model)
+    } else {
+        CellsBelow::default()
+    };
+    let descriptors = sources_above(reads, &below);
     let mut matching = descriptors
         .iter()
         .filter(|descriptor| descriptor.source_key == source_key);
@@ -491,10 +516,10 @@ pub fn prepare_retained_hardcopy_resolution(
             return prepare_schematic_resolution(
                 reads,
                 schematic_sheet_identity(&active_cell_view_identity(reads)?, sheet)?,
-                catalog.cloned(),
-                Some(sheet.id()),
+                (catalog.cloned(), Some(sheet.id())),
                 false,
                 scope,
+                Vec::new(),
             );
         }
     }
@@ -524,10 +549,24 @@ pub fn prepare_retained_hardcopy_resolution(
                     return prepare_schematic_resolution(
                         reads,
                         identity,
-                        Some(catalog),
-                        None,
+                        (Some(catalog), None),
                         true,
                         scope,
+                        Vec::new(),
+                    );
+                }
+                if matches!(scope, HardcopyScope::WholeHierarchy) {
+                    let catalog =
+                        sheets_of(reads.model, &reads.model.workspace.content.active_view);
+                    let all_sheets = catalog.is_some();
+                    let cells = below.drawn.iter().map(|cell| cell_drawing(reads, cell));
+                    return prepare_schematic_resolution(
+                        reads,
+                        identity,
+                        (catalog, None),
+                        all_sheets,
+                        scope,
+                        cells.collect::<Result<_, _>>()?,
                     );
                 }
                 let active_sheet = catalog.and_then(|catalog| {
@@ -553,7 +592,8 @@ pub fn prepare_retained_hardcopy_resolution(
                     (HardcopyScope::Selection, _) => (identity, catalog.cloned(), None),
                     _ => (identity, None, None),
                 };
-                prepare_schematic_resolution(reads, identity, sheet_catalog, sheet_id, false, scope)
+                let sheet = (sheet_catalog, sheet_id);
+                prepare_schematic_resolution(reads, identity, sheet, false, scope, Vec::new())
             }
             ViewType::Symbol => {
                 let document = reads
@@ -777,18 +817,17 @@ const RUN_GONE: &str = "its run is no longer in the run history";
 fn prepare_schematic_resolution(
     reads: SourceReads<'_>,
     identity: HardcopySourceIdentity,
-    sheet_catalog: Option<SheetCatalog>,
-    sheet_id: Option<SheetId>,
+    (sheet_catalog, sheet_id): (Option<SheetCatalog>, Option<SheetId>),
     all_sheets: bool,
     scope: HardcopyScope,
+    cells_below: Vec<HardcopyCellDrawing>,
 ) -> Result<PreparedRetainedHardcopyResolution, HardcopySourceError> {
+    let drawn = reads.model.schematic.editor_ref().design;
     let stimuli = &reads.model.workspace.content.stimulus_library;
     PreparedRetainedHardcopyResolution::try_capture(RetainedHardcopySourceInput::Schematic {
         project_id: reads.model.workspace.content.project.id(),
         identity,
-        schematic: stimuli
-            .lettered(reads.model.schematic.editor_ref().design)
-            .into_owned(),
+        schematic: stimuli.lettered(drawn).into_owned(),
         selection: reads.model.schematic.session.editor.selection.clone(),
         library_manager: reads.model.library_manager.clone(),
         schematic_buffers: reads.model.workspace.content.schematic_buffers.clone(),
@@ -821,8 +860,81 @@ fn prepare_schematic_resolution(
         all_sheets,
         scope,
         parameter_labels: reads.parameter_labels,
-        stimulus_marks: stimuli.marks(reads.model.schematic.document()),
+        stimulus_marks: stimuli.marks(drawn.document()),
+        cells_below,
     })
+}
+
+/// The cells the design uses below the open drawing.
+#[derive(Default)]
+struct CellsBelow {
+    /// Those with a drawing, each once, in the order the design reaches them.
+    drawn: Vec<CellViewRef>,
+    /// Those whose view the design uses has none, a model's or a missing
+    /// cell's, by name.
+    without_drawing: Vec<String>,
+}
+
+fn cells_below(model: &Model) -> CellsBelow {
+    let content = &model.workspace.content;
+    let open = &content.active_view;
+    let libraries = &model.library_manager;
+    let mut below = CellsBelow::default();
+    if !matches!(
+        content.active_view_type(),
+        Some(ViewType::Schematic | ViewType::Testbench)
+    ) {
+        return below;
+    }
+    let Ok(design) = model
+        .workspace
+        .resolve_hierarchy_below(libraries, open, &model.schematic)
+    else {
+        return below;
+    };
+    let mut met = std::collections::HashSet::from([open.key().to_ascii_lowercase()]);
+    for binding in design.bindings {
+        let cell = binding.reference;
+        if !met.insert(cell.key().to_ascii_lowercase()) {
+            continue;
+        }
+        // A part that ends at the engine or in a model file is no cell of a
+        // library, and nobody looks for its drawing.
+        let is_a_cell = libraries
+            .get_library(&cell.library)
+            .is_some_and(|library| library.get_cell(&cell.cell).is_some());
+        if content.schematic_buffers.contains_key(&cell.key()) {
+            below.drawn.push(cell);
+        } else if is_a_cell || !binding.status.is_resolved() {
+            below.without_drawing.push(cell.display_path());
+        }
+    }
+    below
+}
+
+/// A cell below the open one as its pages read it.
+fn cell_drawing(
+    reads: SourceReads<'_>,
+    cell: &CellViewRef,
+) -> Result<HardcopyCellDrawing, HardcopySourceError> {
+    let content = &reads.model.workspace.content;
+    let drawn = content
+        .schematic_buffers
+        .get(&cell.key())
+        .ok_or_else(|| HardcopySourceError::SourceNotRetained(cell.display_path()))?;
+    Ok(HardcopyCellDrawing {
+        identity: cell_view_identity(reads, cell)?,
+        schematic: content.stimulus_library.lettered(drawn).into_owned(),
+        sheet_catalog: sheets_of(reads.model, cell),
+        stimulus_marks: content.stimulus_library.marks(drawn.document()),
+    })
+}
+
+/// The sheets of `cell`, or none where it has no sheet of its own.
+fn sheets_of(model: &Model, cell: &CellViewRef) -> Option<SheetCatalog> {
+    let design = &model.workspace.content.design_management;
+    let catalog = design.sheet_catalog(&cell.key())?;
+    (!catalog.sheets().is_empty()).then(|| catalog.clone())
 }
 
 /// `run` as its page reads it, each signal marked by whether the sheet draws
@@ -1221,8 +1333,15 @@ fn visualization_document_pane_availability(
 fn active_cell_view_identity(
     reads: SourceReads<'_>,
 ) -> Result<HardcopySourceIdentity, HardcopySourceError> {
+    cell_view_identity(reads, &reads.model.workspace.content.active_view)
+}
+
+fn cell_view_identity(
+    reads: SourceReads<'_>,
+    cell: &CellViewRef,
+) -> Result<HardcopySourceIdentity, HardcopySourceError> {
     let project_id = reads.model.workspace.content.project.id();
-    let view_key = reads.model.workspace.content.active_key();
+    let view_key = cell.key();
     let mut identity_material = b"rspice-cell-view-hardcopy-v1:".to_vec();
     identity_material.extend_from_slice(view_key.as_bytes());
     let document_control = &reads
@@ -1239,11 +1358,11 @@ fn active_cell_view_identity(
         HardcopyDocumentId::try_from_uuid(Uuid::new_v5(&project_id.as_uuid(), &identity_material))
             .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))?,
         reads.model.workspace.content.project.revision(),
-        reads.model.workspace.content.active_display_path(),
+        cell.display_path(),
     )?
     .with_publication(HardcopyPublicationIdentity::try_new(
         reads.model.workspace.content.project.name(),
-        reads.model.workspace.content.active_view.display_path(),
+        cell.display_path(),
         (!revision.is_empty()).then(|| revision.to_owned()),
         (!date.is_empty()).then(|| date.clone()),
     )?)
@@ -1275,5 +1394,3 @@ mod tests;
 
 #[cfg(test)]
 use crate::state::{Point, SymbolShape};
-#[cfg(test)]
-use rspice_hardcopy_contract::PrintObjectKind;

@@ -133,15 +133,14 @@ pub fn off_sheet_partner_references(
 ) -> HashMap<u64, String> {
     off_sheet_partner_places(net_labels, catalog, sheet, zone_at)
         .into_iter()
-        .map(|(connector, places)| {
-            let places = places
-                .iter()
-                .map(OffSheetPartnerPlace::reference)
-                .collect::<Vec<_>>()
-                .join(", ");
-            (connector, places)
-        })
+        .map(|(connector, places)| (connector, partner_places_text(&places)))
         .collect()
+}
+
+/// What a connector letters for partners at `places`, such as `p2 B3, p4 A1`.
+pub fn partner_places_text(places: &[OffSheetPartnerPlace]) -> String {
+    let places = places.iter().map(OffSheetPartnerPlace::reference);
+    places.collect::<Vec<_>>().join(", ")
 }
 
 /// The places [`off_sheet_partner_references`] letters for each off-sheet

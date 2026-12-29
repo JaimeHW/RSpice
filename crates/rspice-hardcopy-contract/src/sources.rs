@@ -220,7 +220,9 @@ impl HardcopySourceSetMember {
         )?;
         if matches!(
             self.scope,
-            HardcopyScope::AllSheetsOrPanes | HardcopyScope::NamedPrintSet(_)
+            HardcopyScope::AllSheetsOrPanes
+                | HardcopyScope::WholeHierarchy
+                | HardcopyScope::NamedPrintSet(_)
         ) {
             return Err(HardcopySourceError::InvalidSourceSet(
                 "source-set members cannot recursively name aggregate scopes".to_owned(),
