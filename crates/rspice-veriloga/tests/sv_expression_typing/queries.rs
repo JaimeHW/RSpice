@@ -297,6 +297,45 @@ fn conditional_queries_reject_incompatible_arrays() {
 }
 
 #[test]
+fn unevaluated_queries_check_array_casts_concatenations_and_comparisons() {
+    let source = r#"module m;
+        typedef logic [11:0] packed_t;
+        logic [7:4] a[0:2], b[8:6], longer[0:3], x;
+        logic [7:0] bytes[0:3];
+        int i;
+        localparam int N=$bits(packed_t'(a));
+        logic [7:0] result;
+        initial begin
+            i=1;
+            result={N===12,$bits(int'(bytes))===32,$bits(a==b)===1,
+                $bits((i?a:b)===a)===1,$bits($countones(a))===32,
+                $bits({a[i],{2{x}}})===12,$bits(&a[i])===1,
+                $bits($unsigned(x))===4};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111111"]);
+    for operand in [
+        "$signed(a)",
+        "$unsigned(i?a:b)",
+        "{a}",
+        "{x,{2{a}}}",
+        "a==longer",
+        "a!==x",
+        "a==?b",
+        "int'(a)",
+        "packed_t'(bytes)",
+        "signed'(a)",
+        "12'(a)",
+    ] {
+        let bad = source.replace("packed_t'(a)", operand);
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{operand}");
+    }
+}
+
+#[test]
 fn unevaluated_operators_require_valid_operand_types() {
     let source = r#"module m;
         logic [7:4] x,words[0:1];

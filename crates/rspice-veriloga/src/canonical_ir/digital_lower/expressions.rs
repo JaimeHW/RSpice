@@ -26,7 +26,7 @@ impl Shape {
     }
 }
 
-fn children(expression: &Expression) -> Vec<&Expression> {
+pub(super) fn children(expression: &Expression) -> Vec<&Expression> {
     match expression {
         Expression::Binary(value) => vec![&value.left, &value.right],
         Expression::Unary(value) => vec![&value.operand],

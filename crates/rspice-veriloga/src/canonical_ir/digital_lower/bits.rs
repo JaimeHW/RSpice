@@ -242,6 +242,19 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 .contains(&std::ptr::from_ref(value))
     };
     let integral = |value: &Expression| scalar(value) && !shapes.get(value).real;
+    let comparable = |left: &Expression, right: &Expression| {
+        operand_type(lowerer, shapes, left)
+            .zip(operand_type(lowerer, shapes, right))
+            .and_then(|(a, b)| a.compatible(&b, lowerer))
+            == Some(true)
+    };
+    // A cast to a data type may convert a fixed array as a bit stream
+    // only when the destination has exactly the same bit count.
+    let castable = |source: &Expression, width: u32| {
+        scalar(source)
+            || operand_type(lowerer, shapes, source).and_then(|ty| bit_count(lowerer, ty))
+                == Some(width)
+    };
     // A query has no assignment context of its own. In an unevaluated
     // function call, only the input formals supply one to their arguments.
     let mut pattern_widths = HashMap::<*const Expression, u32>::new();
@@ -259,9 +272,13 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 | BinaryOp::BitXor
                 | BinaryOp::Shl
                 | BinaryOp::Shr => integral(&op.left) && integral(&op.right),
-                BinaryOp::Eq | BinaryOp::Ne => true,
+                BinaryOp::Eq | BinaryOp::Ne => comparable(&op.left, &op.right),
                 _ => scalar(&op.left) && scalar(&op.right),
             },
+            Expression::Digital(DigitalExpr::CaseEquality(op)) => comparable(&op.left, &op.right),
+            Expression::Digital(DigitalExpr::WildcardEquality(op)) => {
+                integral(&op.left) && integral(&op.right)
+            }
             Expression::Digital(DigitalExpr::Reduction(op)) => integral(&op.operand),
             Expression::Digital(DigitalExpr::Xnor(op)) => integral(&op.left) && integral(&op.right),
             Expression::Digital(DigitalExpr::ArithmeticShiftRight(op)) => {
@@ -283,7 +300,10 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                         shapes.group_width(&literal.elements) == Some(width)
                     }
                 }),
-            Expression::ArrayLiteral(literal) => shapes.group_width(&literal.elements).is_some(),
+            Expression::ArrayLiteral(literal) => {
+                shapes.group_width(&literal.elements).is_some()
+                    && expressions::children(value).into_iter().all(integral)
+            }
             Expression::ArrayAccess(access) => known(&access.array) && integral(&access.index),
             Expression::Digital(DigitalExpr::ArraySelect(access)) => {
                 let rank = unpacked_rank(lowerer, &access.name);
@@ -303,13 +323,16 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                     }
             }
             Expression::Digital(DigitalExpr::IntegralCast(c)) => match &c.target {
-                IntegralCastTarget::Width(w) if named_cast(lowerer, w).is_some() => true,
-                IntegralCastTarget::Width(w) => {
-                    !shapes.get(w).real
-                        && shapes.indexed_width(w).is_some()
-                        && !shapes.get(&c.operand).real
+                IntegralCastTarget::Integral(_)
+                | IntegralCastTarget::Integer
+                | IntegralCastTarget::Time => castable(&c.operand, shapes.get(value).width),
+                IntegralCastTarget::Width(w) if named_cast(lowerer, w).is_some() => {
+                    castable(&c.operand, shapes.get(value).width)
                 }
-                IntegralCastTarget::Signing(_) => !shapes.get(&c.operand).real,
+                IntegralCastTarget::Width(w) => {
+                    !shapes.get(w).real && shapes.indexed_width(w).is_some() && integral(&c.operand)
+                }
+                IntegralCastTarget::Signing(_) => integral(&c.operand),
                 _ => true,
             },
             Expression::Digital(DigitalExpr::IndexedPartSelect(s)) => {
@@ -366,7 +389,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 } else if let Some(arity) = call.digital_pure_arity() {
                     argc == arity
                         && (!matches!(call.name.as_str(), "$signed" | "$unsigned")
-                            || !shapes.get(&call.args[0]).real)
+                            || integral(&call.args[0]))
                 } else if matches!(call.name.as_str(), "$realtobits" | "$bitstoreal" | "$size") {
                     argc == 1
                 } else if DigitalTimeQuery::from_name(&call.name).is_some() {
@@ -471,6 +494,14 @@ fn query_operand<'a>(
     if !valid_operand(lowerer, shapes, operand) {
         return None;
     }
+    operand_type(lowerer, shapes, operand)
+}
+
+fn operand_type<'a>(
+    lowerer: &ProcessLowerer<'_>,
+    shapes: &Shapes,
+    operand: &'a Expression,
+) -> Option<QueryOperand<'a>> {
     if matches!(operand, Expression::Conditional(_)) {
         let mut arms = operand.query_arms();
         let first = direct_operand(lowerer, shapes, arms.next()?)?;
@@ -591,7 +622,10 @@ fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -
     let [operand] = call.args.as_slice() else {
         return None;
     };
-    let target = query_operand(lowerer, shapes, operand)?;
+    bit_count(lowerer, query_operand(lowerer, shapes, operand)?)
+}
+
+fn bit_count(lowerer: &ProcessLowerer<'_>, target: QueryOperand<'_>) -> Option<u32> {
     let mut width = if target.element.real {
         // A scalar real has a 64-bit representation. An array of reals is
         // not a bit-stream type (IEEE 1800-2017 6.24.3 and 20.6.2).
