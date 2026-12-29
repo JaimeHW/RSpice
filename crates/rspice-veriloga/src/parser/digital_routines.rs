@@ -739,6 +739,9 @@ impl Parser<'_> {
                 ));
             }
             self.parse_attributes()?;
+            if statements.is_empty() {
+                self.parse_inherited_lifetime(self.automatic_routine)?;
+            }
             let declaration = matches!(
                 self.current().kind,
                 TokenKind::Real

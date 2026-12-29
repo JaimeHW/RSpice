@@ -555,8 +555,13 @@ fn outputs_claim_their_real_targets_and_report_conflicts_before_sealing() {
 #[test]
 fn block_lifetime_qualifiers_must_match_the_enclosing_frame() {
     top("task automatic f; begin automatic integer i; i=1; end endtask initial f();").unwrap();
+    top("initial fork : workers static int i=1; q=i; join").unwrap();
+    top("task automatic f; fork automatic integer i; i=1; join endtask initial f();").unwrap();
     for body in [
         "task automatic f; begin static integer i; i=1; end endtask initial f();",
+        "task automatic f; fork static integer i; i=1; join endtask initial f();",
+        "initial fork static $display(1); join",
+        "initial fork q=1; static integer i; join",
         "initial begin static $display(1); end",
         "initial begin q=1; static integer i; end",
     ] {
