@@ -604,6 +604,77 @@ endmodule
 }
 
 #[test]
+fn distinct_noise_replay_keeps_gain_definitions_and_state_without_copying_unrelated_writes() {
+    use rspice_veriloga::codegen::{AssignmentStep, Instruction};
+
+    let source = r#"module routed(p,n); inout p,n; electrical p,n;
+        real bias, slope, gain, source, a, b, signal, charge;
+        analog begin
+            bias=V(p,n);
+            signal=bias*bias;
+            charge=ddt(signal);
+            slope=bias+2.0;
+            gain=slope;
+            source=white_noise(1.0,"shared");
+            a=gain*source;
+            gain=3.0*slope;
+            b=gain*source;
+            I(p,n)<+signal+charge+a+b;
+        end endmodule"#;
+    let report = VerilogACompiler::default()
+        .compile_runtime(source, None)
+        .unwrap();
+    let model: rspice_veriloga::CompiledModel =
+        serde_json::from_slice(&serde_json::to_vec(&report.model).unwrap()).unwrap();
+    let writes = |steps: &[AssignmentStep], name: &str| {
+        steps
+            .iter()
+            .filter(|step| {
+                matches!(
+                    step,
+                    AssignmentStep::Assign(a) if model.variable_names[a.var_index] == name
+                )
+            })
+            .count()
+    };
+    assert_eq!(writes(&model.assignment_steps, "signal"), 1);
+    assert_eq!(writes(&model.noise_assignment_steps, "signal"), 0);
+    assert_eq!(writes(&model.noise_assignment_steps, "gain"), 2);
+    assert!(model.noise_assignment_steps.iter().any(|step| {
+        let AssignmentStep::Assign(a) = step else {
+            return false;
+        };
+        a.program
+            .instructions
+            .iter()
+            .any(|op| matches!(op, Instruction::DdtState(_)))
+    }));
+    #[cfg(feature = "wasm-jit")]
+    rspice_veriloga::wasm_jit::compile_model_value_module(&model, &report.canonical_ir).unwrap();
+    let mut device = rspice_veriloga::device::VerilogADevice::try_new_with_canonical_ir(
+        "X",
+        model,
+        &report.canonical_ir,
+        &[1, 0],
+    )
+    .unwrap();
+    device.try_set_analysis_type(3).unwrap();
+    for bias in [2.0, -1.0, 0.0] {
+        let noise = device
+            .try_noise_processes_at_frequency(&[bias], 1e3)
+            .unwrap();
+        assert_eq!(noise.len(), 1);
+        let gain = noise[0]
+            .injections
+            .iter()
+            .map(|i| i.gain)
+            .sum::<num_complex::Complex64>();
+        assert_eq!(gain.re, -4.0 * (bias + 2.0));
+        assert_eq!(gain.im, 0.0);
+    }
+}
+
+#[test]
 fn a_mirrored_noise_replay_is_an_empty_step_list() {
     let model = compile(
         r#"

@@ -624,36 +624,28 @@ impl CodeGenerator {
 
         // Generate evaluation steps (executed in order before contributions)
         let phase_start = web_time::Instant::now();
-        // The ordinary forest is the compile's largest allocation and nothing
-        // after this pass reads it, so it is handed over rather than borrowed:
-        // each item's boxed trees are freed the moment they are in the arena,
-        // and the list itself is gone when the call returns. That is what lets
-        // the largest shipped models compile inside a 32 GB box.
+        // Remember matching writes by index before consuming the ordinary IR.
+        let mut replay = if ir.noise_assignments_mirror_ordinary {
+            Vec::new()
+        } else {
+            assignment_liveness::replay_candidates(&ir.assignments, &ir.noise_assignments)
+        };
         model.assignment_steps = self.compile_assignment_items(
             std::mem::take(&mut ir.assignments),
             &arena,
             &emit_ctx,
             control,
         )?;
-        // A mirrored noise pass *is* the ordinary pass, so say so by leaving the
-        // list empty rather than by carrying a copy of it
-        // ([`CompiledModel::noise_assignment_steps`] documents the convention;
-        // the replay's two callers resolve it). Emitting it a second time
-        // produced the same instructions with a second set of per-emission slot
-        // numbers, which `state_renumbering` then rewrote back onto the first
-        // pass's sites — the two lists were identical in every model that left
-        // this compiler, and the twin was half of a large model's retained size.
-        // The site-keyed families (`laplace`, `zi`, `$table_model`, `absdelay`,
-        // `transition`, `slew`) are untouched, because those dedupe by site and
-        // a second emission never allocated from them either. What does move is
-        // the per-emission numbering of everything compiled after this pass:
-        // equations and noise sources now start where the ordinary pass ended
-        // rather than where a second emission of it ended. That shift is uniform
-        // across every per-emission family, so the k-th emission is still the
-        // k-th site and the renumbered slots are the ones they always were.
+        // A mirrored pass uses ordinary slots directly. A distinct pass
+        // still emits every stateful operation in its original order.
         model.noise_assignment_steps = if ir.noise_assignments_mirror_ordinary {
             Vec::new()
         } else {
+            assignment_liveness::defer_shared_writes(
+                &model.assignment_steps,
+                &mut ir.noise_assignments,
+                &mut replay,
+            );
             self.compile_assignment_items(
                 std::mem::take(&mut ir.noise_assignments),
                 &arena,
@@ -748,6 +740,7 @@ impl CodeGenerator {
                 injections,
             });
         }
+        assignment_liveness::finish_noise_replay(&mut model, replay, control)?;
         if timings {
             eprintln!(
                 "timing codegen.noise module={} elapsed={:.3}s sources={}",
