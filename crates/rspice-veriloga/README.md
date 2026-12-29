@@ -787,8 +787,12 @@ mode used for each group.
   `module lane #(type T=logic [1:0][7:0])(output T q='0);`, `q[1]` is
   the high byte. Passing `.T(bit [0:3][3:0])` makes `q[1]` the second
   nibble from the left. The same bounds apply to `$bits` and `$dimensions`
-  in each instance. Use flat typedefs for value parameters, routine
-  signatures and user-defined nettypes.
+  in each instance. Ports, value parameters, module variables and routine
+  locals can add outer dimensions to a named integral type. For instance,
+  given `typedef logic signed [3:0] digit;` and `typedef digit [1:0] pair;`,
+  `pair q;` declares two digits. Assigning `q[1]` to an eight-bit destination
+  sign-extends the high digit. The slice `q[1:1]` zero-extends it. Routine
+  arguments, function results and user-defined nettypes require flat types.
 * A [packed parameter](tests/sv_expression_typing/packed_dimensions.rs)
   can declare its axes directly. In
   `localparam logic [0:1][3:0] P = '{2'h3, 6'h15};`, each element is
