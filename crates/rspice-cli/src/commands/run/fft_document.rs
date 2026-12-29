@@ -754,6 +754,7 @@ fn validate_fft_publication(
         let sfdr_search_minimum = fft_sfdr_search_minimum_bin(result, request);
         let expected_metrics = crate::hdf5::fft_metric_expectations(
             &magnitudes,
+            fft_window_name(result.window),
             result.fundamental_bin,
             result.maximum_metric_bin,
             sfdr_search_minimum,
@@ -1641,6 +1642,7 @@ fn validate_fft_raw_metrics_against_bins(
     let magnitudes = bins.iter().map(|bin| bin.magnitude).collect::<Vec<_>>();
     let expected = crate::hdf5::fft_metric_expectations(
         &magnitudes,
+        &result.transform.window,
         result.transform.fundamental_bin,
         result.transform.maximum_metric_bin,
         result.transform.sfdr_search_minimum_bin,

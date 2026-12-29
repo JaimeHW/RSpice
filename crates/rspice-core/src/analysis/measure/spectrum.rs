@@ -5,6 +5,7 @@
 use super::MeasureResult;
 use crate::Value;
 use crate::analysis::transient::{TransientFftBin, TransientFftResult};
+use crate::netlist::FftWindow;
 use crate::netlist::measure::{FftMetric, MeasureStatement, MeasureType};
 
 /// Xyce's `.FFT` noise floor (N_IO_FFTAnalysis.C:95): SNR reports its
@@ -62,6 +63,7 @@ impl<'a> Spectra<'a> {
                 &spectrum.bins,
                 spectrum.fundamental_bin,
                 spectrum.point_count,
+                spectrum.window,
             )
         }) {
             Ok(bins) => bins,
@@ -111,6 +113,7 @@ impl<'a> Bins<'a> {
         bins: &'a [TransientFftBin],
         fundamental: usize,
         points: usize,
+        window: FftWindow,
     ) -> Result<Self, String> {
         let mut stats = Self {
             bins,
@@ -137,7 +140,7 @@ impl<'a> Bins<'a> {
         let mut scale = 0.0;
         for (index, bin) in bins.iter().enumerate().take(fundamental + 1) {
             let magnitude = checked_magnitude(index, bin)?;
-            if magnitude > scale {
+            if (index > 0 || window != FftWindow::Rectangular) && magnitude > scale {
                 scale = magnitude;
             }
             if index > 0 && index < fundamental && carrier > 0.0 {
@@ -299,7 +302,7 @@ mod tests {
             for (carrier, distortion, spur) in
                 [(1, 57., 5.), (2, 21., 5.), (3, 16., 5.), (8, 0., 0.)]
             {
-                let stats = Bins::reduce(&bins, carrier, 16).unwrap();
+                let stats = Bins::reduce(&bins, carrier, 16, FftWindow::Rectangular).unwrap();
                 assert_eq!(stats.noise_and_distortion, 57.);
                 assert_eq!(stats.distortion, distortion);
                 assert_eq!(stats.noise, 57. - distortion);
@@ -344,6 +347,7 @@ mod tests {
         assert_eq!(unavailable.expected, Some(0.0));
         for scale in [1e-200, 1.0, 1e200] {
             let bins = &mut result.fft_results[0].bins;
+            bins[0].magnitude = 1e15 * scale;
             bins[2].magnitude = scale;
             bins[6].magnitude = 0.0;
             let clean = ratios(&result.fft_results);
@@ -353,6 +357,9 @@ mod tests {
                     .all(|m| m.passed && m.value.unwrap().is_finite())
             );
             assert_eq!(clean[0].value, Some(-200.0));
+            result.fft_results[0].window = FftWindow::Hann;
+            assert!(ratios(&result.fft_results).iter().all(|m| !m.passed));
+            result.fft_results[0].window = FftWindow::Rectangular;
             result.fft_results[0].bins[6].magnitude = scale * 0.1;
             let distorted = ratios(&result.fft_results);
             assert!((distorted[0].value.unwrap() + 20.0).abs() < 1e-12);
@@ -437,7 +444,7 @@ mod tests {
                 phase_degrees: 0.0,
             })
             .collect::<Vec<_>>();
-        let bins = Bins::reduce(&values, 2, 16).unwrap();
+        let bins = Bins::reduce(&values, 2, 16, FftWindow::Rectangular).unwrap();
         let close = |value: Value, xyce: Value| (value - xyce).abs() <= 1.0e-5 * xyce.abs();
         assert!(
             close(bins.thd_db(None, 8), -1.485493e1),

@@ -1004,9 +1004,9 @@ fn transform(
                 index,
                 &bins,
                 fundamental_bin,
-                minimum_metric_bin,
+                analysis.minimum_frequency.map(|_| minimum_metric_bin),
                 maximum_metric_bin,
-                analysis.minimum_frequency.is_some(),
+                analysis.window,
                 abort,
             )
         })
@@ -1040,16 +1040,22 @@ fn calculate_metrics(
     request_index: usize,
     bins: &[TransientFftBin],
     fundamental_bin: usize,
-    minimum_metric_bin: usize,
+    minimum_metric_bin: Option<usize>,
     maximum_metric_bin: usize,
-    minimum_was_authored: bool,
+    window: FftWindow,
     abort: &dyn AbortSignal,
 ) -> Result<TransientFftMetrics, SimulationError> {
     let fundamental = bins.get(fundamental_bin).ok_or_else(|| {
         SimulationError::Circuit(".FFT fundamental bin is unavailable".to_string())
     })?;
     let fundamental_magnitude = fundamental.magnitude;
-    let scale = bins.iter().map(|bin| bin.magnitude).fold(0.0, Value::max);
+    // A rectangular transform separates the common mode before the
+    // butterflies. Tapers retain DC leakage and its numerical floor.
+    let start = usize::from(window == FftWindow::Rectangular);
+    let scale = bins[start..]
+        .iter()
+        .map(|bin| bin.magnitude)
+        .fold(0.0, Value::max);
     if !crate::analysis::fourier::resolved_fundamental(
         fundamental_magnitude,
         scale,
@@ -1100,11 +1106,11 @@ fn calculate_metrics(
     }
     let snr_db = -20.0 * noise_power.sqrt().max(FFT_DB_NOISE_FLOOR).log10();
 
-    let sfdr_lower = if !minimum_was_authored && maximum_metric_bin >= fundamental_bin {
+    let sfdr_lower = minimum_metric_bin.unwrap_or(if maximum_metric_bin >= fundamental_bin {
         fundamental_bin
     } else {
-        minimum_metric_bin
-    };
+        1
+    });
     let mut largest_spur: Option<&TransientFftBin> = None;
     for (bin, candidate) in bins
         .iter()
@@ -1680,7 +1686,7 @@ mod tests {
                 phase_degrees: 0.0,
             })
             .collect::<Vec<_>>();
-        let metrics = calculate_metrics(0, &bins, 1, 1, 4, false, &NoAbort)
+        let metrics = calculate_metrics(0, &bins, 1, None, 4, FftWindow::Rectangular, &NoAbort)
             .expect("a resolved pure fundamental has finite floor-limited metrics");
 
         assert_eq!(metrics.thd_ratio, 0.0);

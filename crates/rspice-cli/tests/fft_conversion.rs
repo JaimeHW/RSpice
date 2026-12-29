@@ -621,14 +621,15 @@ fn clean_tone_fft_metrics_use_relative_floors_at_both_scales() {
         "Scaled FFT carriers\n\
          V1 out 0 SIN(0 1 1k)\nR1 out 0 1k\n.options fft fftout=1\n.tran 1u 1m\n\
          .fft {1e-12*v(out)} np=8 format=unorm window=rect freq=1k\n\
-         .fft {2*v(out)} np=8 format=unorm window=rect freq=1k\n.end\n",
+         .fft {2*v(out)} np=8 format=unorm window=rect freq=1k\n\
+         .fft {2251799813685248+4*v(out)} np=4 format=unorm window=rect freq=1k\n.end\n",
     )
     .unwrap();
     let run = common::run_to_json(&deck, &output);
     assert!(run.status.success(), "{run:?}");
     let source = directory.join("waveform.fft.json");
     let expected = read_json(&source);
-    for (index, amplitude) in [1e-12, 2.0].into_iter().enumerate() {
+    for (index, amplitude) in [1e-12, 2.0, 4.0].into_iter().enumerate() {
         let metrics = &expected["results"][index]["metrics"];
         let fundamental = metrics["fundamental_magnitude"].as_f64().unwrap();
         assert!((fundamental / amplitude - 1.0).abs() < 1e-10);

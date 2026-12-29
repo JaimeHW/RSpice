@@ -136,6 +136,7 @@ pub(crate) fn fft_source_identity_is_valid(kind: &str, text: &str, authored: &st
 
 pub(crate) fn fft_metric_expectations(
     magnitudes: &[f64],
+    window: &str,
     fundamental_bin: usize,
     maximum_metric_bin: usize,
     sfdr_search_minimum_bin: usize,
@@ -145,7 +146,8 @@ pub(crate) fn fft_metric_expectations(
     // to the fundamental and the reporting floor bounds that dimensionless
     // ratio, so a clean tone reads the same at any amplitude, as Xyce's
     // zero-noise SNR (1/noiseFloor) does.
-    let scale = magnitudes.iter().copied().fold(0.0, f64::max);
+    let start = usize::from(window == "rectangular");
+    let scale = magnitudes[start..].iter().copied().fold(0.0, f64::max);
     if !rspice_core::analysis::fourier::resolved_fundamental(
         fundamental_magnitude,
         scale,
@@ -506,6 +508,7 @@ impl Hdf5FftMetrics {
         }
         let expected = fft_metric_expectations(
             &result.magnitude,
+            &result.window,
             result.fundamental_bin,
             result.maximum_metric_bin,
             result.sfdr_search_minimum_bin,

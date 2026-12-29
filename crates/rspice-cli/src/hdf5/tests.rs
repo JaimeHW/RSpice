@@ -274,8 +274,10 @@ fn fft_result(
     let fundamental_bin = 1;
     let maximum_metric_bin = bin_count - 1;
     let sfdr_search_minimum_bin = fundamental_bin;
+    let window = if ordinal == 1 { "hann" } else { "rectangular" };
     let expected_metrics = fft_metric_expectations(
         &magnitude,
+        window,
         fundamental_bin,
         maximum_metric_bin,
         sfdr_search_minimum_bin,
@@ -332,11 +334,7 @@ fn fft_result(
             "unnormalized".to_string()
         },
         mode: "hspice_compatible".to_string(),
-        window: if ordinal == 1 {
-            "hann".to_string()
-        } else {
-            "rectangular".to_string()
-        },
+        window: window.to_string(),
         window_name: if ordinal == 1 {
             "HANN".to_string()
         } else {
