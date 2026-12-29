@@ -8171,7 +8171,7 @@ impl Engine {
         let (floating_nodes, unreported_nodes) = collect_floating_nodes(
             self,
             &flat_elements,
-            self.nodal_shunt_conductance() > 0.0,
+            circuit.has_global_shunt(),
             capacitor_ic_dc_mode(self.config.spice_dialect),
             self.config.spice_dialect == SpiceDialect::Xyce,
             reference,
@@ -8190,7 +8190,7 @@ impl Engine {
         circuit.ic_solve_unset_components = model_policy::ic_solve_unset_components(
             &flat_elements,
             &floating_nodes,
-            self.nodal_shunt_conductance() > 0.0,
+            circuit.has_global_shunt(),
             capacitor_ic_dc_mode(self.config.spice_dialect),
             !matches!(
                 self.config.spice_dialect,

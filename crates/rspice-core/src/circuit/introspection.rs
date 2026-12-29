@@ -469,7 +469,7 @@ impl CircuitData {
             .extend(read.into_iter().filter(owned));
     }
 
-    /// Whether `.OPTIONS RSHUNT` installed a physical shunt on electrical nodes.
+    /// Whether `.OPTIONS RSHUNT` or `GSHUNT` supplies a DC path to ground.
     pub fn has_global_shunt(&self) -> bool {
         self.global_shunt_conductance > 0.0
     }

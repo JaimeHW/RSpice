@@ -2696,7 +2696,7 @@ pub(super) fn native_bsim4_model_params_upper_map(
 pub(super) fn collect_floating_nodes(
     engine: &Engine,
     flat_elements: &[crate::netlist::Element],
-    has_global_rshunt: bool,
+    has_global_shunt: bool,
     capacitor_ic_mode: crate::netlist::CapacitorIcDcMode,
     inductor_ic_enforced: bool,
     reference: Option<&str>,
@@ -2715,7 +2715,7 @@ pub(super) fn collect_floating_nodes(
         }
     };
 
-    if has_global_rshunt {
+    if has_global_shunt {
         if report && let Ok(diagnostics) = crate::netlist::analyze_xyce_connectivity(flat_elements)
         {
             warn_one_device_nodes(diagnostics.one_device_terminal_nodes);
@@ -2777,7 +2777,7 @@ pub(super) fn collect_floating_nodes(
 pub(super) fn ic_solve_unset_components(
     flat_elements: &[crate::netlist::Element],
     build_walk: &crate::netlist::DcGroundPathDiagnostics,
-    has_global_rshunt: bool,
+    has_global_shunt: bool,
     capacitor_ic_mode: crate::netlist::CapacitorIcDcMode,
     walk_again: bool,
     reference: Option<&str>,
@@ -2794,7 +2794,7 @@ pub(super) fn ic_solve_unset_components(
             }
         )
     });
-    if !winding_ic || has_global_rshunt {
+    if !winding_ic || has_global_shunt {
         return None;
     }
     let own_walk;

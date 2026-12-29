@@ -1722,6 +1722,29 @@ c1 a 0 1n
 }
 
 #[test]
+fn gshunt_can_supply_the_only_dc_path_before_an_ac_solve() {
+    let netlist = parse("Shunt return\n.options gshunt=.01\nI1 0 out 1m AC 1m\nC1 out 0 1u\n.end");
+    assert_close("DC bias", op_voltage(&netlist, "out"), 0.1, 1e-12);
+    let point = Engine::default()
+        .run_ac(&netlist, &[1e3])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let out = point
+        .node_names
+        .iter()
+        .position(|node| node.eq_ignore_ascii_case("out"))
+        .unwrap();
+    assert_close("AC real", point.voltages[out].re, 0., 1e-12);
+    assert_close(
+        "AC imaginary",
+        point.voltages[out].im,
+        -1. / std::f64::consts::TAU,
+        1e-12,
+    );
+}
+
+#[test]
 fn a_larger_gshunt_preserves_rshunt_in_ac_and_noise() {
     let engine = Engine::default();
     for resistance in [1e12, 1e18] {
