@@ -225,9 +225,9 @@ fn shared_decade_range(
 /// Why the text is not such an interval, in a sentence for the reader.
 pub(crate) fn parse_axis_range(text: &str, unit: &str) -> Result<(f64, f64), String> {
     let apart = text
-        .replace('\u{2026}', " ")
-        .replace("...", " ")
-        .replace("..", " ");
+        .replace('\u{2026}', ";")
+        .replace("...", ";")
+        .replace("..", ";");
     match FieldUnit::new(unit).read_list(&apart)?[..] {
         [minimum, maximum] if minimum < maximum => Ok((minimum, maximum)),
         [_, _] => Err("The range has to start below its end.".to_owned()),

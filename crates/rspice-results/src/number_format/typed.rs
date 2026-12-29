@@ -102,32 +102,43 @@ impl FieldUnit {
     /// Why one of them is not such a value, in a sentence for the reader.
     pub fn read_list(&self, text: &str) -> Result<Vec<f64>, String> {
         self.entries(text)
-            .iter()
+            .into_iter()
             .map(|entry| self.read(entry))
             .collect()
     }
 
-    /// The values `text` lists, each with its prefix and unit: a word that
-    /// starts no number belongs to the number before it.
-    fn entries(&self, text: &str) -> Vec<String> {
+    /// The values `text` lists, each as it was typed, with its prefix and
+    /// unit: a word that starts no number belongs to the number before it,
+    /// unless a comma or a semicolon stands between them.
+    fn entries<'a>(&self, text: &'a str) -> Vec<&'a str> {
         // A unit of several words may have a number among them, as
-        // `dB re 1 A rms` does; it scales nothing, so it is left out.
-        let text = if self.symbol.contains(' ') {
-            text.replace(&self.symbol, " ")
+        // `dB re 1 A rms` does; it scales nothing, so it is passed over.
+        let words = if self.symbol.contains(' ') {
+            text.replace(&self.symbol, &" ".repeat(self.symbol.len()))
         } else {
             text.to_owned()
         };
-        let mut entries: Vec<String> = Vec::new();
-        for word in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')) {
-            let starts_a_number = word.starts_with(|c: char| {
-                c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | '\u{2212}')
-            });
-            match entries.last_mut() {
-                Some(number) if !starts_a_number => number.push_str(word),
-                _ if word.is_empty() => {}
-                _ => entries.push(word.to_owned()),
+        let mut entries = Vec::new();
+        let mut entry = |from: usize, to: usize| {
+            let typed = words[from..to].trim_start();
+            let start = to - typed.len();
+            let typed = typed.trim_end();
+            if !typed.is_empty() {
+                entries.push(&text[start..start + typed.len()]);
             }
+        };
+        let (mut start, mut starts_a_word) = (0, true);
+        for (index, character) in words.char_indices() {
+            let separates = matches!(character, ',' | ';');
+            let starts_a_number =
+                character.is_ascii_digit() || matches!(character, '-' | '+' | '.' | '\u{2212}');
+            if separates || (starts_a_word && starts_a_number) {
+                entry(start, index);
+                start = index + usize::from(separates);
+            }
+            starts_a_word = separates || character.is_whitespace();
         }
+        entry(start, words.len());
         entries
     }
 
@@ -410,7 +421,18 @@ mod tests {
         }
         assert_eq!(hertz.print_list(&[1.0e4, 9.0e5, 1.0e6]), "10k, 900k, 1M");
         assert_eq!(hertz.read_list(" "), Ok(Vec::new()));
-        assert!(hertz.read_list("10k, fast").is_err());
+        // A refusal quotes the value that does not read, as it was typed.
+        for (text, quoted) in [
+            ("10k, fast", "fast"),
+            ("2 V 8 kHz", "2 V"),
+            ("1M;  7  V , 2M", "7  V"),
+        ] {
+            let why = hertz.read_list(text).expect_err(text);
+            assert!(
+                why.starts_with(&format!("\u{201c}{quoted}\u{201d} ")),
+                "{why}"
+            );
+        }
         let level = FieldUnit::new("dB re 1 A rms");
         assert_eq!(
             level.read_list("\u{2212}100 \u{2212}50 dB re 1 A rms"),
