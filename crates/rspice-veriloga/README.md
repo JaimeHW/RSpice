@@ -763,9 +763,10 @@ mode used for each group.
 
 * SystemVerilog `logic` module variables retain X and Z, packed bounds
   and signedness. `input logic` and `inout logic` are net ports.
-  `output logic` is a variable for procedural writes. Use `wire logic`
-  or `output wire logic` for continuous drivers. The supported declarations
-  work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
+  `output logic` declares a variable. Each bit of a `logic` or `integer`
+  variable can have one continuous driver or procedural writes such as
+  `always @(posedge clk) q <= d;`. The two kinds of writes cannot overlap.
+  Use `wire logic` or `output wire logic` to resolve multiple drivers.
   Two-state `bit` and explicit `input var` ports are also supported.
 * A [packed typedef or type parameter](tests/sv_ports/type_parameters.rs)
   can have multiple dimensions. For example, in
@@ -774,6 +775,10 @@ mode used for each group.
   nibble from the left. The same bounds apply to `$bits` and `$dimensions`
   in each instance. Use flat element types for routine signatures, value
   parameters, packed fields and user-defined nettypes.
+* [Real casts](tests/sv_expression_typing.rs) convert an expression at
+  its own width and signedness. For example, `real'(32'hffffffff)` gives
+  4294967295.0, `real'(3)/2` gives 1.5 and `real'(3/2)` gives 1.0.
+  `realtime'(x)` uses the same conversion as `real'(x)`. X and Z bits contribute zero.
 * [Fixed unpacked typedefs](tests/sv_arrays.rs) keep their own dimensions
   after those on the variable. In `typedef bit [3:0] row[2]; row bank[3];`,
   `bank` contains three rows of two nibbles. `$bits(bank)` is 24 and
