@@ -24,7 +24,7 @@ use crate::ui::widgets::{
     compact_page_bar_height,
 };
 use crate::workbench::app_state::{
-    Model, SizeBinEdit, UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner,
+    SizeBinEdit, UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::StandardCommand;
