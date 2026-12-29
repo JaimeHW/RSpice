@@ -22,25 +22,16 @@ impl EngineBridge {
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
-        let frequencies = rspice_core::analysis::ac::try_ac_sweep_frequencies_bounded_with_abort(
-            config.sweep_type.freq_variation(),
-            config.num_points,
-            config.start_freq,
-            config.stop_freq,
-            self.engine.config().resource_limits.max_result_values,
-            abort,
-        )
-        .map_err(|error| match error {
-            rspice_core::analysis::FrequencyGridError::Aborted => SimulationError::Aborted,
-            rspice_core::analysis::FrequencyGridError::LimitExceeded { requested, limit } => {
-                SimulationError::ResourceLimit {
-                    resource: "result_values".into(),
-                    requested,
-                    limit,
-                }
-            }
-            error => SimulationError::InvalidConfig(format!("AC frequency grid: {error}")),
-        })?;
+        let frequencies = rspice_core::analysis::ac::AcSweepProfile::for_netlist(netlist)
+            .frequencies(
+                config.sweep_type.freq_variation(),
+                config.num_points,
+                config.start_freq,
+                config.stop_freq,
+                self.engine.config().resource_limits.max_result_values,
+                abort,
+            )
+            .map_err(|error| sweep_error("AC", error))?;
         ensure_not_aborted(abort)?;
         self.run_ac_frequencies(netlist, frequencies, abort)
     }
@@ -282,7 +273,32 @@ impl EngineBridge {
             );
         }
         let noise_results = {
-            let frequencies = config.generate_frequencies();
+            let limit = engine.config().resource_limits.max_result_values;
+            let generated;
+            let frequencies = if let Some(points) = config.explicit_frequencies.as_deref() {
+                if points.len() > limit {
+                    return Err(sweep_error(
+                        "Noise",
+                        rspice_core::analysis::FrequencyGridError::LimitExceeded {
+                            requested: points.len(),
+                            limit,
+                        },
+                    ));
+                }
+                points
+            } else {
+                generated = rspice_core::analysis::ac::AcSweepProfile::for_netlist(netlist)
+                    .frequencies(
+                        config.sweep_type.freq_variation(),
+                        config.num_points,
+                        config.start_freq,
+                        config.stop_freq,
+                        limit,
+                        abort,
+                    )
+                    .map_err(|error| sweep_error("Noise", error))?;
+                &generated
+            };
             ensure_not_aborted(abort)?;
             if frequencies.is_empty() {
                 return Err(SimulationError::InvalidConfig(
@@ -295,7 +311,7 @@ impl EngineBridge {
                     output_node,
                     output_reference,
                     input_source,
-                    &frequencies,
+                    frequencies,
                     config.default_temperature(),
                     abort,
                 )
@@ -412,6 +428,23 @@ impl EngineBridge {
             summary: Some(summary),
             measurements,
         })
+    }
+}
+
+fn sweep_error(
+    analysis: &str,
+    error: rspice_core::analysis::FrequencyGridError,
+) -> SimulationError {
+    match error {
+        rspice_core::analysis::FrequencyGridError::Aborted => SimulationError::Aborted,
+        rspice_core::analysis::FrequencyGridError::LimitExceeded { requested, limit } => {
+            SimulationError::ResourceLimit {
+                resource: "result_values".into(),
+                requested,
+                limit,
+            }
+        }
+        error => SimulationError::InvalidConfig(format!("{analysis} frequency grid: {error}")),
     }
 }
 
@@ -846,6 +879,70 @@ R3 n 0 3k
             start_freq: 1.0e3,
             stop_freq: 2.0e3,
             ..NoiseAnalysisConfig::default()
+        }
+    }
+
+    #[test]
+    fn named_profile_applies_to_regular_ac_and_noise_but_preserves_explicit_frequencies() {
+        let bridge = EngineBridge::new();
+        let ac = AcAnalysisConfig {
+            num_points: 3,
+            stop_freq: 19.2,
+            ..AcAnalysisConfig::default()
+        };
+        let mut noise = NoiseAnalysisConfig {
+            sweep_type: ac.sweep_type,
+            num_points: ac.num_points,
+            start_freq: ac.start_freq,
+            stop_freq: ac.stop_freq,
+            ..exact_noise_config("V1")
+        };
+        for (source, count) in [("LTSPICE", 5), ("QSPICE", 4)] {
+            let deck = rspice_core::Netlist::parse(
+                &DIFFERENTIAL_NOISE_DECK
+                    .replace(".end", &format!(".options rspice_source={source}\n.end")),
+            )
+            .unwrap();
+            let SimulationResult::Ac { frequencies, .. } =
+                bridge.run_ac(&deck, &ac, &NoAbort).unwrap()
+            else {
+                panic!("expected AC");
+            };
+            assert_eq!(frequencies.len(), count);
+            assert_eq!(frequencies.last(), Some(&19.2));
+            let run = |config: &NoiseAnalysisConfig| {
+                let SimulationResult::Noise { frequencies, .. } =
+                    bridge.run_noise(&deck, config, &NoAbort).unwrap()
+                else {
+                    panic!("expected noise");
+                };
+                frequencies
+            };
+            assert_eq!(run(&noise), frequencies);
+            noise.explicit_frequencies = Some(vec![2., 4., 12.]);
+            assert_eq!(run(&noise), [2., 4., 12.]);
+            noise.explicit_frequencies = None;
+        }
+    }
+
+    #[test]
+    fn noise_checks_the_grid_limit_before_allocating_or_solving() {
+        let mut config = rspice_core::SimulationConfig::default();
+        config.resource_limits.max_result_values = 3;
+        let bridge = EngineBridge::try_with_config(config).unwrap();
+        let deck = rspice_core::Netlist::parse(DIFFERENTIAL_NOISE_DECK).unwrap();
+        let mut noise = exact_noise_config("V1");
+        noise.num_points = 1_000_000_000;
+        for points in [None, Some(vec![1., 2., 3., 4.])] {
+            noise.explicit_frequencies = points;
+            assert!(matches!(
+                bridge.run_noise(&deck, &noise, &NoAbort),
+                Err(SimulationError::ResourceLimit {
+                    requested: 4,
+                    limit: 3,
+                    ..
+                })
+            ));
         }
     }
 

@@ -335,12 +335,15 @@ fn run_base_analysis(
                 FrequencySweep::Octave => rspice_core::netlist::FreqVariation::Oct,
                 FrequencySweep::Linear => rspice_core::netlist::FreqVariation::Lin,
             };
-            let frequencies = rspice_core::analysis::ac::ac_sweep_frequencies(
-                variation,
-                *points_per_unit,
-                *start_freq,
-                *stop_freq,
-            );
+            let frequencies = rspice_core::analysis::ac::AcSweepProfile::for_netlist(netlist)
+                .frequencies(
+                    variation,
+                    *points_per_unit,
+                    *start_freq,
+                    *stop_freq,
+                    engine.config().resource_limits.max_result_values,
+                    abort,
+                )?;
             let result = engine
                 .run_ac_with_abort(netlist, &frequencies, abort)?
                 .into_iter()

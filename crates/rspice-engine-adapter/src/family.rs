@@ -27,8 +27,8 @@ use rspice_core::execution::{
     ResultAxisKind, RunCoordinateId, SignalUnit,
 };
 use rspice_core::netlist::{
-    AnalysisCommand, DcSecondSweep, DcSweepSpec, ElementKind, FftFormat, FreqVariation,
-    MonteCarloDistribution, PspCarrier, StbCarrier,
+    AnalysisCommand, DcSecondSweep, DcSweepSpec, ElementKind, FftFormat, MonteCarloDistribution,
+    PspCarrier, StbCarrier,
 };
 use rspice_core::{Engine, Netlist, SimulationError};
 
@@ -249,6 +249,18 @@ pub(crate) fn run_directive(
             "The deck authors a {card} card ({id}). {reason}"
         )));
     }
+    let sweep_frequencies = |variation, points, start, stop| {
+        rspice_core::analysis::ac::AcSweepProfile::for_command(netlist, command)
+            .frequencies(
+                variation,
+                points,
+                start,
+                stop,
+                engine.config().resource_limits.max_result_values,
+                abort,
+            )
+            .map_err(DirectiveFailure::FrequencyGrid)
+    };
     let projection = match command {
         AnalysisCommand::Op => operating_point(engine, netlist, id, abort),
         AnalysisCommand::Dc {
@@ -329,8 +341,7 @@ pub(crate) fn run_directive(
             start_freq,
             stop_freq,
         } => {
-            let frequencies =
-                sweep_frequencies(*variation, *points, *start_freq, *stop_freq, abort)?;
+            let frequencies = sweep_frequencies(*variation, *points, *start_freq, *stop_freq)?;
             let results = engine.run_ac_with_abort(netlist, &frequencies, abort)?;
             AnalysisResultDocument::from_ac(id, &results).map_err(map_result_document_error)
         }
@@ -457,8 +468,7 @@ pub(crate) fn run_directive(
             start_freq,
             stop_freq,
         } => {
-            let frequencies =
-                sweep_frequencies(*variation, *points, *start_freq, *stop_freq, abort)?;
+            let frequencies = sweep_frequencies(*variation, *points, *start_freq, *stop_freq)?;
             let results = engine.run_noise_named_with_input_source_and_abort(
                 netlist,
                 output_node,
@@ -504,8 +514,7 @@ pub(crate) fn run_directive(
             stop_freq,
             f2_over_f1,
         } => {
-            let frequencies =
-                sweep_frequencies(*variation, *points, *start_freq, *stop_freq, abort)?;
+            let frequencies = sweep_frequencies(*variation, *points, *start_freq, *stop_freq)?;
             let result =
                 engine.run_distortion_with_abort(netlist, &frequencies, *f2_over_f1, abort)?;
             AnalysisResultDocument::from_distortion(id, &result).map_err(map_result_document_error)
@@ -959,19 +968,6 @@ fn upstream_card<'a>(
             ))
         })?;
     Ok((upstream, command))
-}
-
-fn sweep_frequencies(
-    variation: FreqVariation,
-    points: usize,
-    start: f64,
-    stop: f64,
-    abort: &dyn AbortSignal,
-) -> Result<Vec<f64>, DirectiveFailure> {
-    rspice_core::analysis::ac::try_ac_sweep_frequencies_with_abort(
-        variation, points, start, stop, abort,
-    )
-    .map_err(DirectiveFailure::FrequencyGrid)
 }
 
 /// Harmonic-balance configuration for one authored `.HB` card.
