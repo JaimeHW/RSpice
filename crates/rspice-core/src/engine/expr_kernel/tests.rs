@@ -781,6 +781,9 @@ fn xyce_kernel_nan_signs_match_the_evaluators_without_advancing_history() {
         "v(a)+v(b)",
         "v(a)*v(b)",
         "v(a)*v(c)-v(b)*v(c)",
+        "v(a)%2",
+        "mod(v(a),2)",
+        "v(c)-sin(v(a))",
         "sdt(rand(time))+(v(a)+v(b))",
     ]
     .map(|text| crate::expr::parse_expression_strict(text).unwrap());

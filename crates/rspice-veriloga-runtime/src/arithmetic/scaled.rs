@@ -300,7 +300,10 @@ impl ScaledValue {
                 return Self::new(sum);
             }
             if !self.value.is_finite() || !other.value.is_finite() {
-                return Self::new(first_nan(sum, self.value));
+                // Preserve either NaN operand, preferring the left. In
+                // particular a + (-b) can compile to subtraction, which
+                // otherwise drops the negation of a NaN on the right.
+                return Self::new(first_nan(first_nan(sum, other.value), self.value));
             }
         }
         Self::product_sum(self, Self::new(1.0), other, Self::new(1.0))
@@ -426,6 +429,20 @@ impl ScaledValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adding_a_negated_nan_keeps_the_operand_sign() {
+        for nan in [f64::NAN, -f64::NAN] {
+            let negated = ScaledValue::new(std::hint::black_box(nan)).negated();
+            for lhs in [0.0, 1.0, f64::INFINITY, nan] {
+                let sum = ScaledValue::new(std::hint::black_box(lhs)).plus(negated);
+                assert_eq!(
+                    sum.binary64().to_bits(),
+                    if lhs.is_nan() { nan } else { -nan }.to_bits()
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_parts_compiled_code_carries_restore_every_exponent() {
