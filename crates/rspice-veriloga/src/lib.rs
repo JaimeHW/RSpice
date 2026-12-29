@@ -2394,7 +2394,7 @@ impl VerilogACompiler {
         measurements.checkpoint(PipelinePhase::CanonicalNoisePlanning)?;
         let phase_started = web_time::Instant::now();
         let noise_sources =
-            canonical_ir::CanonicalNoiseSourcePlan::from_hir_and_mir(&mut hir, &mut mir)
+            canonical_ir::CanonicalNoiseSourcePlan::from_fresh_mir(&mut hir, &mut mir)
                 .map_err(Self::canonical_ir_error)?;
         measurements.record(
             PipelinePhase::CanonicalNoisePlanning,

@@ -72,12 +72,31 @@ impl CanonicalNoiseSourcePlan {
         hir: &mut HirModel,
         mir: &mut MirModel,
     ) -> Result<Self, Vec<IrDiagnostic>> {
+        Self::extract(hir, mir, 0)
+    }
+
+    /// Immediately after MirModel::from_hir the original expressions match.
+    /// Only synthetic magnitudes and activation guards need copying.
+    pub(crate) fn from_fresh_mir(
+        hir: &mut HirModel,
+        mir: &mut MirModel,
+    ) -> Result<Self, Vec<IrDiagnostic>> {
+        let shared = hir.expressions.len();
+        debug_assert_eq!(shared, mir.expressions.len());
+        Self::extract(hir, mir, shared)
+    }
+
+    fn extract(
+        hir: &mut HirModel,
+        mir: &mut MirModel,
+        shared: usize,
+    ) -> Result<Self, Vec<IrDiagnostic>> {
         let mut sources = Vec::new();
         let mut diagnostics = Vec::new();
 
         let span = crate::metrics::FineSpan::new("noise.extract");
-        for equation in mir.equations.clone() {
-            if let Err(diagnostic) = extract_equation(hir, mir, &equation, &mut sources) {
+        for equation in &mir.equations {
+            if let Err(diagnostic) = extract_equation(hir, mir, equation, &mut sources) {
                 diagnostics.push(diagnostic);
             }
         }
@@ -93,7 +112,9 @@ impl CanonicalNoiseSourcePlan {
 
         if diagnostics.is_empty() {
             let span = crate::metrics::FineSpan::new("noise.arena_sync");
-            mir.expressions.clone_from(&hir.expressions);
+            mir.expressions.truncate(shared);
+            mir.expressions
+                .extend_from_slice(&hir.expressions[shared..]);
             span.finish(&format!("expressions={}", hir.expressions.len()));
             Ok(Self { sources })
         } else {

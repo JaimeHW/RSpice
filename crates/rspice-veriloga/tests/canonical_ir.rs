@@ -351,6 +351,29 @@ endmodule
 }
 
 #[test]
+fn canonical_noise_plan_synchronizes_both_fresh_and_independently_supplied_arenas() {
+    let mut artifact = VerilogACompiler::default()
+        .compile_canonical_ir(
+            r#"module synced(p); inout p; electrical p;
+                analog I(p) <+ V(p)>0.0 ? 2*white_noise(V(p),"power") : 0.0;
+                endmodule"#,
+        )
+        .unwrap();
+    assert_eq!(artifact.hir.expressions, artifact.mir.expressions);
+    assert!(artifact.noise_sources.sources[0].activation.is_some());
+
+    // Public callers can supply a different MIR, even one of the same size.
+    artifact.mir.expressions[0].kind = HirExprKind::NullArgument;
+    assert_ne!(artifact.hir.expressions, artifact.mir.expressions);
+    rspice_veriloga::canonical_ir::CanonicalNoiseSourcePlan::from_hir_and_mir(
+        &mut artifact.hir,
+        &mut artifact.mir,
+    )
+    .unwrap();
+    assert_eq!(artifact.hir.expressions, artifact.mir.expressions);
+}
+
+#[test]
 fn canonical_noise_plan_retains_scaled_guarded_sources_and_vbic13_names() {
     let artifact = VerilogACompiler::default()
         .compile_canonical_ir(
