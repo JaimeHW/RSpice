@@ -256,7 +256,7 @@ pub struct DigitalConstants {
     /// Mixed parameters need finite elaboration slots. Standalone Verilog
     /// can represent the exact payload using the digital $bitstoreal path.
     pub non_finite_reals: HashMap<SmolStr, f64>,
-    pub(crate) standalone_verilog: bool,
+    pub(crate) language: SourceLanguage,
     /// The module's functions, which a constant expression may call (IEEE
     /// 1364-2005 section 10.4.5).
     pub(crate) functions: ConstantFunctions,
@@ -2405,7 +2405,7 @@ impl SemanticAnalyzer {
     fn digital_constants(&self, module: &Module) -> DigitalConstants {
         let mut constants = DigitalConstants {
             objects: super::bits::ObjectTypes::of(module),
-            standalone_verilog: module.language == SourceLanguage::Verilog2005,
+            language: module.language,
             given: super::parameter_given::GivenParameters::new(module),
             functions: DigitalConstants::functions_of(module),
             ..Default::default()

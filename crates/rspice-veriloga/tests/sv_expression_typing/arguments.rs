@@ -176,6 +176,48 @@ fn digital_parameter_operators_keep_their_packed_operands() {
 }
 
 #[test]
+fn sv_initializers_see_earlier_and_own_names_but_not_later_locals() {
+    let src = r#"module m;
+        parameter integer W=4;
+        function automatic integer read();
+            integer prior=W;
+            logic [7:0] W=2;
+            return prior*16+W;
+        endfunction
+        function automatic integer nested(input integer W);
+            begin : scope
+                integer first=W, W=3;
+                return first*16+W;
+            end
+        endfunction
+        task automatic own(output integer value);
+            integer W=W;
+            value=W;
+        endtask
+        localparam integer V=read();
+        logic [7:0] live, folded, block_value, inner_value, own_value;
+        initial begin : scope
+            static integer before_local=W;
+            integer W;
+            live=read(); folded=V; block_value=before_local;
+            inner_value=nested(7); own(own_value);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(
+            src,
+            ["live", "folded", "block_value", "inner_value", "own_value"]
+        ),
+        ["01000010", "01000010", "00000100", "01110011", "xxxxxxxx"]
+    );
+    refused(
+        "module m; function automatic integer f(); integer v=W; integer W; return v; endfunction endmodule",
+        "visible at this initializer",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

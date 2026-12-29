@@ -600,6 +600,7 @@ pub(super) fn lower_routine(
         routines,
         local_arrays: Vec::new(),
         constant_expression: constant,
+        sv_visible_through: (routine.language == SourceLanguage::SystemVerilog).then_some(u32::MAX),
         time_scale,
         signals,
         arrays,

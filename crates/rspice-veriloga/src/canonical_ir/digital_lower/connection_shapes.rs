@@ -72,6 +72,7 @@ impl<'a> ConnectionShapes<'a> {
             routines: &super::routines::NO_ROUTINES,
             local_arrays: Vec::new(),
             constant_expression: false,
+            sv_visible_through: None,
             time_scale: self.time_scale,
             signals: &mut self.signals,
             arrays: &self.arrays,

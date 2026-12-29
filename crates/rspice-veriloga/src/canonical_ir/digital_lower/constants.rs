@@ -16,7 +16,7 @@ pub(super) struct ResolvedConstants {
     integers: HashMap<SmolStr, i64>,
     reals: HashMap<SmolStr, f64>,
     non_finite_reals: HashMap<SmolStr, f64>,
-    pub(super) standalone_verilog: bool,
+    pub(super) language: SourceLanguage,
     /// The functions a constant expression may call (section 10.4.5).
     pub functions: crate::semantic::ConstantFunctions,
 }
@@ -164,6 +164,7 @@ pub(super) fn constant_value(
         routines: &functions.table,
         local_arrays: Vec::new(),
         constant_expression: true,
+        sv_visible_through: None,
         time_scale,
         signals: &mut signals,
         arrays: &empty_arrays,
@@ -219,7 +220,7 @@ fn required_parameters<'a>(
     processes: &[AnalyzedDigitalProcess],
     assignments: &[crate::semantic::AnalyzedContinuousAssign],
     routines: &[crate::semantic::AnalyzedDigitalRoutine],
-    functions: &[crate::ast::DigitalRoutine],
+    source: &DigitalConstants,
     initializers: impl IntoIterator<Item = &'a Expression>,
 ) -> BTreeSet<String> {
     let mut required = BTreeSet::new();
@@ -227,12 +228,17 @@ fn required_parameters<'a>(
         collect_expression_reads(initializer, &mut required);
         // Isolated parameter expressions and overrides have no analyzed
         // routine bodies below to supply the calls' free parameter names.
-        if routines.is_empty() && !functions.is_empty() {
-            constant_function_reads(initializer, functions, &mut required);
+        if routines.is_empty() && !source.functions.is_empty() {
+            constant_function_reads(initializer, &source.functions, &mut required);
         }
     }
     for process in processes {
-        collect_parameters(&process.body, &BTreeSet::new(), &mut required);
+        collect_parameters(
+            &process.body,
+            &BTreeSet::new(),
+            source.language == SourceLanguage::SystemVerilog,
+            &mut required,
+        );
     }
     for routine in routines {
         collect_routine_parameters(&routine.routine, &mut required);
@@ -267,7 +273,7 @@ pub(super) fn digital_dependencies<'a>(
         &digital.processes,
         &digital.continuous_assigns,
         &digital.routines,
-        &digital.constants.functions,
+        &digital.constants,
         digital
             .signals
             .iter()
@@ -346,7 +352,9 @@ fn dependencies(
             // Only a standalone IEEE unit can keep the complete payload
             // exclusively in the immutable digital plan. A mixed parameter
             // must still be expressible in an analog elaboration slot.
-            if resolved.standalone_verilog && resolved.non_finite_real(&identifier.name).is_some() {
+            if resolved.language == SourceLanguage::Verilog2005
+                && resolved.non_finite_real(&identifier.name).is_some()
+            {
                 return None;
             }
             let value = scalar(expression, &resolved, time_scale)
@@ -366,13 +374,7 @@ pub(super) fn resolve<'a>(
     routines: &[crate::semantic::AnalyzedDigitalRoutine],
     initializers: impl IntoIterator<Item = &'a Expression>,
 ) -> Result<ResolvedConstants, Vec<DigitalLoweringDiagnostic>> {
-    let required = required_parameters(
-        processes,
-        assignments,
-        routines,
-        &source.functions,
-        initializers,
-    );
+    let required = required_parameters(processes, assignments, routines, source, initializers);
     let definitions = definitions(source);
     let mut resolved = seeded(source);
     resolve_names(
@@ -442,7 +444,7 @@ fn seeded(source: &DigitalConstants) -> ResolvedConstants {
         integers: source.integers.clone(),
         reals: source.reals.clone(),
         non_finite_reals: source.non_finite_reals.clone(),
-        standalone_verilog: source.standalone_verilog,
+        language: source.language,
         functions: source.functions.clone(),
     }
 }
@@ -697,6 +699,7 @@ fn resolve_one(
         routines: &functions.table,
         local_arrays: Vec::new(),
         constant_expression: true,
+        sv_visible_through: None,
         time_scale,
         signals: &mut signals,
         arrays: &empty_arrays,
@@ -941,6 +944,7 @@ pub(super) fn static_initializer(
         routines: &functions.table,
         local_arrays: Vec::new(),
         constant_expression: true,
+        sv_visible_through: None,
         time_scale,
         signals: &mut signals,
         arrays: &empty_arrays,
@@ -1001,6 +1005,7 @@ pub(super) fn static_initializer(
 fn collect_parameters(
     statement: &DigitalStatement,
     locals: &BTreeSet<String>,
+    sv: bool,
     reads: &mut BTreeSet<String>,
 ) {
     let expression =
@@ -1044,7 +1049,7 @@ fn collect_parameters(
         DigitalStatement::Wait(wait) => {
             expression(&wait.condition, reads);
             if let Some(inner) = &wait.statement {
-                collect_parameters(inner, locals, reads);
+                collect_parameters(inner, locals, sv, reads);
             }
         }
         DigitalStatement::SystemTask(task) => {
@@ -1057,10 +1062,11 @@ fn collect_parameters(
                 &block.variables,
                 &block.digital_variables,
                 locals.clone(),
+                sv,
                 reads,
             );
             for child in &block.statements {
-                collect_parameters(child, &locals, reads);
+                collect_parameters(child, &locals, sv, reads);
             }
         }
         DigitalStatement::BlockingAssign(assign) | DigitalStatement::NonblockingAssign(assign) => {
@@ -1074,9 +1080,9 @@ fn collect_parameters(
         }
         DigitalStatement::Conditional(branch) => {
             expression(&branch.condition, reads);
-            collect_parameters(&branch.then_branch, locals, reads);
+            collect_parameters(&branch.then_branch, locals, sv, reads);
             if let Some(branch) = &branch.else_branch {
-                collect_parameters(branch, locals, reads);
+                collect_parameters(branch, locals, sv, reads);
             }
         }
         DigitalStatement::Case(case) => {
@@ -1085,10 +1091,10 @@ fn collect_parameters(
                 for label in &item.labels {
                     expression(label, reads);
                 }
-                collect_parameters(&item.statement, locals, reads);
+                collect_parameters(&item.statement, locals, sv, reads);
             }
             if let Some(branch) = &case.default {
-                collect_parameters(branch, locals, reads);
+                collect_parameters(branch, locals, sv, reads);
             }
         }
         DigitalStatement::For(loop_) => {
@@ -1096,25 +1102,26 @@ fn collect_parameters(
                 collect_parameters(
                     &DigitalStatement::BlockingAssign(assignment.clone()),
                     locals,
+                    sv,
                     reads,
                 );
             }
             expression(&loop_.condition, reads);
-            collect_parameters(&loop_.body, locals, reads);
+            collect_parameters(&loop_.body, locals, sv, reads);
         }
         DigitalStatement::While(loop_) => {
             expression(&loop_.condition, reads);
-            collect_parameters(&loop_.body, locals, reads);
+            collect_parameters(&loop_.body, locals, sv, reads);
         }
         DigitalStatement::Repeat(loop_) => {
             expression(&loop_.count, reads);
-            collect_parameters(&loop_.body, locals, reads);
+            collect_parameters(&loop_.body, locals, sv, reads);
         }
-        DigitalStatement::Forever(loop_) => collect_parameters(&loop_.body, locals, reads),
+        DigitalStatement::Forever(loop_) => collect_parameters(&loop_.body, locals, sv, reads),
         DigitalStatement::Timing(wait) => {
             timing(&wait.control, reads);
             if let Some(body) = &wait.statement {
-                collect_parameters(body, locals, reads);
+                collect_parameters(body, locals, sv, reads);
             }
         }
     }
@@ -1142,19 +1149,22 @@ fn collect_routine_parameters(routine: &crate::ast::DigitalRoutine, reads: &mut 
         .map(|arg| arg.name.to_string())
         .collect();
     locals.insert(routine.name.to_string());
+    let sv = routine.language == SourceLanguage::SystemVerilog;
     let locals = collect_declarations(
         &routine.variables,
         &routine.digital_variables,
         locals,
+        sv,
         reads,
     );
-    collect_parameters(&routine.body, &locals, reads);
+    collect_parameters(&routine.body, &locals, sv, reads);
 }
 
 fn collect_declarations(
     variables: &[crate::ast::VariableDecl],
     digital_variables: &[crate::ast::DigitalVariableDecl],
     mut locals: BTreeSet<String>,
+    sv: bool,
     reads: &mut BTreeSet<String>,
 ) -> BTreeSet<String> {
     // Packed bounds and unpacked extents are resolved before the new
@@ -1166,20 +1176,31 @@ fn collect_declarations(
     let items = variables
         .iter()
         .flat_map(|d| &d.items)
-        .map(|item| (&item.name, &item.dimensions, &item.init))
+        .map(|item| (item.span.start, &item.name, &item.dimensions, &item.init))
         .chain(
             digital_variables
                 .iter()
                 .flat_map(|d| &d.items)
-                .map(|item| (&item.name, &item.dimensions, &item.init)),
+                .map(|item| (item.span.start, &item.name, &item.dimensions, &item.init)),
         );
-    for dimension in items.clone().flat_map(|(_, dims, _)| dims) {
+    for dimension in items.clone().flat_map(|(_, _, dims, _)| dims) {
         collect_visible(&dimension.start, &locals, reads);
         collect_visible(&dimension.end, &locals, reads);
     }
-    locals.extend(items.clone().map(|(name, _, _)| name.to_string()));
-    for value in items.filter_map(|(_, _, init)| init.as_ref()) {
-        collect_visible(value, &locals, reads);
+    if sv && items.clone().any(|(_, _, _, init)| init.is_some()) {
+        let mut ordered: Vec<_> = items.collect();
+        ordered.sort_by_key(|(offset, ..)| *offset);
+        for (_, name, _, init) in ordered {
+            locals.insert(name.to_string());
+            if let Some(value) = init {
+                collect_visible(value, &locals, reads);
+            }
+        }
+    } else {
+        locals.extend(items.clone().map(|(_, name, _, _)| name.to_string()));
+        for value in items.filter_map(|(_, _, _, init)| init.as_ref()) {
+            collect_visible(value, &locals, reads);
+        }
     }
     locals
 }

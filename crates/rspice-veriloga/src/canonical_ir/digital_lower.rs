@@ -133,8 +133,8 @@ use crate::analog_tasks::CDS_GET_ANALOG_VALUE;
 use crate::ast::DigitalProcessKind as AstKind;
 use crate::ast::{
     ArrayLiteralElement, BinaryOp, BranchAccess, DigitalAssign, DigitalCase, DigitalLValue,
-    DigitalStatement, EdgeKind, Expression, IndexedPartSelectExpr, ReductionOp, TimingControl,
-    UnaryOp, WrealResolution,
+    DigitalStatement, EdgeKind, Expression, IndexedPartSelectExpr, ReductionOp, SourceLanguage,
+    TimingControl, UnaryOp, WrealResolution,
 };
 use crate::four_state::FourStateBit;
 use crate::semantic::{
@@ -2566,6 +2566,7 @@ fn observation_lowerer<'a>(
         routines,
         local_arrays: Vec::new(),
         constant_expression: false,
+        sv_visible_through: None,
         time_scale,
         signals,
         arrays,
@@ -3174,6 +3175,8 @@ fn lower_process(
         routines,
         local_arrays: Vec::new(),
         constant_expression: false,
+        sv_visible_through: (constants.language == SourceLanguage::SystemVerilog)
+            .then_some(u32::MAX),
         time_scale,
         signals,
         arrays,
@@ -3538,6 +3541,9 @@ struct ProcessLowerer<'a> {
     local_arrays: Vec<super::digital::DigitalArray>,
     /// Closed parameter expressions may use pure analog math intrinsics.
     constant_expression: bool,
+    /// SV initializer visibility ends at the declaration being initialized.
+    /// The Verilog-AMS extension binds the entire local scope up front.
+    sv_visible_through: Option<u32>,
     time_scale: crate::time_scale::ModuleTimeScale,
     signals: &'a mut Vec<DigitalSignal>,
     arrays: &'a HashMap<DigitalSignalId, super::digital::DigitalArray>,
@@ -3687,13 +3693,20 @@ impl ProcessLowerer<'_> {
     /// name that meant the local in one pass and the module signal in the
     /// other would be two compilers disagreeing about one program.
     fn lookup_local(&self, name: &str) -> Option<DigitalLocalId> {
-        self.scopes.iter().rev().find_map(|scope| {
-            scope
-                .iter()
-                .rev()
-                .copied()
-                .find(|id| self.locals[usize::from(*id)].name.as_deref() == Some(name))
-        })
+        self.scopes
+            .iter()
+            .rev()
+            .enumerate()
+            .find_map(|(depth, scope)| {
+                scope.iter().rev().copied().find(|id| {
+                    let local = &self.locals[usize::from(*id)];
+                    local.name.as_deref() == Some(name)
+                        && (depth != 0
+                            || self
+                                .sv_visible_through
+                                .is_none_or(|end| local.span.start <= end))
+                })
+            })
     }
 
     fn resolved_signal(&self, name: &str) -> Option<DigitalSignalId> {
@@ -4142,10 +4155,9 @@ impl ProcessLowerer<'_> {
 
     /// Allocate a complete block scope before evaluating its initializers.
     ///
-    /// Name binding is lexical (VAMS-2023 6.8), including a declaration's own
-    /// name and forward references. All locals first have their type's default
-    /// value. RSpice's local-initializer extension then evaluates declaration
-    /// assignments in source order, interleaving numeric and packed declarations.
+    /// All locals first have their type's default value. Declaration
+    /// assignments then run in source order, interleaving numeric and
+    /// packed declarations. Visibility during assignment follows the dialect.
     fn declare_block_locals(&mut self, block: BlockId, inner: &crate::ast::DigitalBlock) {
         let names: BTreeSet<_> =
             inner
@@ -4269,7 +4281,10 @@ impl ProcessLowerer<'_> {
         // the authored order even though the AST separates declaration kinds.
         initializers.sort_by_key(|(offset, ..)| *offset);
         let mut static_values = std::borrow::Cow::Borrowed(self.constants);
-        for (_, name, init) in initializers {
+        for (offset, name, init) in initializers {
+            if let Some(end) = &mut self.sv_visible_through {
+                *end = offset;
+            }
             let Some(local) = self.lookup_local(name) else {
                 continue;
             };
@@ -4312,6 +4327,9 @@ impl ProcessLowerer<'_> {
                 self.assigned_value(block, init, self.local_width(local))
             };
             self.write_local(block, local, value);
+        }
+        if let Some(end) = &mut self.sv_visible_through {
+            *end = u32::MAX;
         }
     }
 
@@ -6972,7 +6990,9 @@ impl ProcessLowerer<'_> {
                     None => match self.constants.real(&identifier.name) {
                         Some(value) => self.real_constant(value),
                         None => match self.constants.non_finite_real(&identifier.name) {
-                            Some(value) if self.constants.standalone_verilog => {
+                            Some(value)
+                                if self.constants.language == SourceLanguage::Verilog2005 =>
+                            {
                                 // Keep the bit pattern lossless through JSON and checkpoint
                                 // round trips, with no non-finite floating constant in IR.
                                 let input = self.builder.push_leaf(
@@ -7781,6 +7801,13 @@ impl ProcessLowerer<'_> {
             }
             None if self.analog_variables.contains_key(name) => {
                 self.analog_variable(block, name, span)
+            }
+            None if self.sv_visible_through.is_some_and(|end| end != u32::MAX) => {
+                self.error(
+                    format!("`{name}` has no declaration visible at this initializer"),
+                    span,
+                );
+                self.unknown(1)
             }
             None if self.driver_array.is_some() => {
                 // Lowering a nettype's resolution function, whose scope holds
