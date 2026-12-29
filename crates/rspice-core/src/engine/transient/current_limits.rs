@@ -175,13 +175,14 @@ pub(super) fn plan(
         };
         let voltage_nodes = indices(&saved.voltages);
         let current_branches = indices(&saved.branch_currents);
-        let slots = super::lead_power::RowSlots {
-            node_names: nodes,
-            branch_names: branches,
-            voltage_nodes: &voltage_nodes,
-            current_branches: &current_branches,
-            device_values: None,
-        };
+        let slots = super::lead_power::RowSlots::new(
+            power_reads.len(),
+            nodes,
+            branches,
+            &voltage_nodes,
+            &current_branches,
+            None,
+        );
         for request in powers {
             let device = canonical_measure_signal_name(request.device());
             if !power_reads.contains(device.as_str()) {

@@ -16,6 +16,11 @@
 //! writes it, from the row's own lead values, so the sink keeps the power as
 //! a column and nothing reads the rows back to sum it after the run.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
+
+use rustc_hash::FxHashMap;
+
 use crate::Value;
 use crate::analysis::transient::{TransientDeviceOpTrace, TransientResult};
 use crate::engine::SimulationError;
@@ -102,8 +107,8 @@ pub(super) fn is_power_operator(operator: &str) -> bool {
     operator.eq_ignore_ascii_case("P") || operator.eq_ignore_ascii_case("W")
 }
 
-fn requested_devices(netlist: &Netlist) -> rustc_hash::FxHashMap<String, usize> {
-    let mut devices = rustc_hash::FxHashMap::default();
+fn requested_devices(netlist: &Netlist) -> FxHashMap<String, usize> {
+    let mut devices = FxHashMap::default();
     let mut push = |symbol: &str| {
         let next = devices.len();
         devices.entry(canonical_symbol(symbol)).or_insert(next);
@@ -165,7 +170,9 @@ pub(super) fn requested_lead_power(
     // then append the additional wildcard matches in deck order.
     let mut matches = vec![None; devices.len()];
     for element in &elements {
-        if let Some(&slot) = devices.get(&canonical_symbol(&element.name)) {
+        if !devices.is_empty()
+            && let Some(&slot) = devices.get(&canonical_symbol(&element.name))
+        {
             matches[slot].get_or_insert(element);
         } else if saved && netlist.saves.selects_power(&element.name) {
             matches.push(Some(element));
@@ -305,55 +312,166 @@ impl LeadPowerRequest {
     }
 }
 
+// A power batch resolves the same columns many times. Index the names
+// once when it pays, and only if that kind of lead is actually needed.
+const INDEX_REQUESTS: usize = 8;
+
+struct Symbols<'a> {
+    names: &'a [String],
+    index: Option<OnceCell<FxHashMap<Cow<'a, str>, usize>>>,
+}
+
+impl<'a> Symbols<'a> {
+    fn new(names: &'a [String], count: usize) -> Self {
+        Self {
+            names,
+            index: (count >= INDEX_REQUESTS).then(OnceCell::new),
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<usize> {
+        fn key(name: &str) -> Cow<'_, str> {
+            let name = name.trim();
+            if name.bytes().any(|c| c == b':' || c.is_ascii_lowercase()) {
+                Cow::Owned(canonical_symbol(name))
+            } else {
+                Cow::Borrowed(name)
+            }
+        }
+        let Some(index) = &self.index else {
+            fn folded(name: &str) -> impl Iterator<Item = u8> {
+                name.trim().bytes().map(|c| match c {
+                    b':' => b'.',
+                    _ => c.to_ascii_uppercase(),
+                })
+            }
+            return self
+                .names
+                .iter()
+                .position(|known| folded(known).eq(folded(name)));
+        };
+        index
+            .get_or_init(|| {
+                let mut map = FxHashMap::default();
+                map.reserve(self.names.len());
+                for (i, name) in self.names.iter().enumerate() {
+                    map.entry(key(name)).or_insert(i);
+                }
+                map
+            })
+            .get(key(name).as_ref())
+            .copied()
+    }
+}
+
+// Device names fold case only. Match device_value_position's preference
+// for the exact parameter spelling, then the first insensitive match.
+struct DeviceColumns<'a>(FxHashMap<(Cow<'a, str>, &'static str), (usize, bool)>);
+
+impl<'a> DeviceColumns<'a> {
+    fn key(device: &str) -> Cow<'_, str> {
+        if device.bytes().any(|b| b.is_ascii_lowercase()) {
+            Cow::Owned(device.to_ascii_uppercase())
+        } else {
+            Cow::Borrowed(device)
+        }
+    }
+
+    fn new(count: usize, names: impl Iterator<Item = (&'a str, &'a str)>) -> Option<Self> {
+        if count < INDEX_REQUESTS {
+            return None;
+        }
+        let mut map = FxHashMap::default();
+        for (i, (name, param)) in names.enumerate() {
+            let Some(key) = ["P", "ib", "ic", "id", "ig"]
+                .into_iter()
+                .find(|p| param.eq_ignore_ascii_case(p))
+            else {
+                continue;
+            };
+            let exact = key == param;
+            let value = map.entry((Self::key(name), key)).or_insert((i, exact));
+            if exact && !value.1 {
+                *value = (i, true);
+            }
+        }
+        Some(Self(map))
+    }
+
+    fn traces(count: usize, result: &'a TransientResult) -> Option<Self> {
+        Self::new(
+            count,
+            result
+                .device_op_traces
+                .iter()
+                .map(|t| (t.device_name.as_str(), t.parameter.as_str())),
+        )
+    }
+
+    fn get(&self, device: &str, parameter: &'static str) -> Option<usize> {
+        self.0.get(&(Self::key(device), parameter)).map(|&(i, _)| i)
+    }
+}
+
 /// Where a row holds the values a lead power reads, found as [`lead_power`]
 /// finds them in a result.
 pub(super) struct RowSlots<'a> {
-    pub(super) node_names: &'a [String],
-    pub(super) branch_names: &'a [String],
-    /// The node of each voltage slot, from slot 0.
-    pub(super) voltage_nodes: &'a [usize],
-    /// The branch of each current slot, after the voltages.
-    pub(super) current_branches: &'a [usize],
-    /// The first device-value slot and `(device, parameter)` of each.
-    pub(super) device_values: Option<(usize, &'a [(String, String)])>,
+    nodes: Symbols<'a>,
+    branches: Symbols<'a>,
+    voltage_nodes: &'a [usize],
+    current_branches: &'a [usize],
+    device_values: Option<(usize, &'a [(String, String)])>,
+    devices: Option<DeviceColumns<'a>>,
 }
 
-impl RowSlots<'_> {
+impl<'a> RowSlots<'a> {
+    pub(super) fn new(
+        count: usize,
+        node_names: &'a [String],
+        branch_names: &'a [String],
+        voltage_nodes: &'a [usize],
+        current_branches: &'a [usize],
+        device_values: Option<(usize, &'a [(String, String)])>,
+    ) -> Self {
+        let devices = device_values.and_then(|(_, columns)| {
+            DeviceColumns::new(count, columns.iter().map(|(d, p)| (d.as_str(), p.as_str())))
+        });
+        Self {
+            nodes: Symbols::new(node_names, count),
+            branches: Symbols::new(branch_names, count),
+            voltage_nodes,
+            current_branches,
+            device_values,
+            devices,
+        }
+    }
+
     /// The slot of `node`'s voltage: `Some(None)` at ground, which has none,
     /// and `None` when the row does not hold it.
     fn voltage(&self, node: &str) -> Option<Option<usize>> {
-        let key = canonical_symbol(node);
-        if key == "0" {
+        if node.trim() == "0" {
             return Some(None);
         }
-        let index = self
-            .node_names
-            .iter()
-            .position(|name| canonical_symbol(name) == key)?;
-        let slot = self.voltage_nodes.iter().position(|&node| node == index)?;
-        Some(Some(slot))
+        let index = self.nodes.get(node)?;
+        Some(Some(self.voltage_nodes.binary_search(&index).ok()?))
     }
 
-    /// The slot of `device`'s branch current.
     fn current(&self, device: &str) -> Option<usize> {
-        let key = canonical_symbol(device);
-        let index = self
-            .branch_names
-            .iter()
-            .position(|name| canonical_symbol(name) == key)?;
-        let slot = self
-            .current_branches
-            .iter()
-            .position(|&branch| branch == index)?;
+        let index = self.branches.get(device)?;
+        let slot = self.current_branches.binary_search(&index).ok()?;
         Some(self.voltage_nodes.len() + slot)
     }
 
-    /// The slot of `device`'s value `parameter`.
-    fn device_value(&self, device: &str, parameter: &str) -> Option<usize> {
+    fn device_value(&self, device: &str, parameter: &'static str) -> Option<usize> {
         let (first, columns) = self.device_values?;
-        let slot = columns.iter().position(|(known, known_parameter)| {
-            known.eq_ignore_ascii_case(device) && known_parameter.eq_ignore_ascii_case(parameter)
-        })?;
+        let slot = match &self.devices {
+            Some(index) => index.get(device, parameter),
+            None => crate::naming::device_value_position(
+                columns.iter().map(|(d, p)| (d.as_str(), p.as_str())),
+                device,
+                parameter,
+            ),
+        }?;
         Some(first + slot)
     }
 }
@@ -431,20 +549,52 @@ impl RowPower {
     }
 }
 
+struct PowerTraces<'a> {
+    result: &'a TransientResult,
+    devices: Option<DeviceColumns<'a>>,
+    nodes: Symbols<'a>,
+    branches: Symbols<'a>,
+}
+
+impl<'a> PowerTraces<'a> {
+    fn new(count: usize, result: &'a TransientResult) -> Self {
+        Self {
+            result,
+            devices: DeviceColumns::traces(count, result),
+            nodes: Symbols::new(&result.node_names, count),
+            branches: Symbols::new(&result.branch_names, count),
+        }
+    }
+
+    fn device(&self, device: &str, param: &'static str) -> Option<&'a [Value]> {
+        match &self.devices {
+            Some(index) => Some(&self.result.device_op_traces[index.get(device, param)?].values),
+            None => self.result.try_device_op_waveform_named(device, param),
+        }
+    }
+}
+
+pub(super) fn has_lead_powers(requests: &[LeadPowerRequest], result: &TransientResult) -> bool {
+    let traces = PowerTraces::new(requests.len(), result);
+    requests
+        .iter()
+        .all(|request| traces.device(&request.device, "P").is_some())
+}
+
 /// Publish each request's power as the device trace `P`, which the signal
 /// table also spells `W(dev)`. A request whose lead currents or voltages the
 /// run did not record publishes nothing.
 pub(super) fn record_lead_power(requests: &[LeadPowerRequest], result: &mut TransientResult) {
+    if requests.is_empty() {
+        return;
+    }
     let points = result.time.len();
+    let columns = PowerTraces::new(requests.len(), result);
     let traces: Vec<TransientDeviceOpTrace> = requests
         .iter()
-        .filter(|request| {
-            result
-                .try_device_op_waveform_named(&request.device, "P")
-                .is_none()
-        })
+        .filter(|request| columns.device(&request.device, "P").is_none())
         .filter_map(|request| {
-            let values = lead_power(request, result)?;
+            let values = lead_power(request, &columns)?;
             (values.len() == points).then(|| TransientDeviceOpTrace {
                 device_name: request.device.clone(),
                 parameter: "P".to_owned(),
@@ -455,19 +605,15 @@ pub(super) fn record_lead_power(requests: &[LeadPowerRequest], result: &mut Tran
     result.device_op_traces.extend(traces);
 }
 
-fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Vec<Value>> {
+fn lead_power(request: &LeadPowerRequest, columns: &PowerTraces<'_>) -> Option<Vec<Value>> {
+    let result = columns.result;
     let points = result.time.len();
-    // Borrow the accepted waveforms. Ground needs no zero-filled vector
-    // and each difference is consumed exactly where it contributes power.
+
     let voltage = |node: &str| -> Option<Option<&[Value]>> {
-        let key = canonical_symbol(node);
-        if key == "0" {
+        if node.trim() == "0" {
             return Some(None);
         }
-        let index = result
-            .node_names
-            .iter()
-            .position(|name| canonical_symbol(name) == key)?;
+        let index = columns.nodes.get(node)?;
         result
             .voltages
             .get(index)
@@ -478,18 +624,16 @@ fn lead_power(request: &LeadPowerRequest, result: &TransientResult) -> Option<Ve
         let (positive, negative) = (voltage(positive)?, voltage(negative)?);
         Some(move |k: usize| positive.map_or(0.0, |v| v[k]) - negative.map_or(0.0, |v| v[k]))
     };
-    let device_trace = |parameter: &str| {
-        result
-            .try_device_op_waveform_named(&request.device, parameter)
+    let device_trace = |parameter| {
+        columns
+            .device(&request.device, parameter)
             .filter(|values| values.len() == points)
     };
     match &request.leads {
         Leads::TwoTerminal { positive, negative } => {
-            let key = canonical_symbol(&request.device);
-            let current = result
-                .branch_names
-                .iter()
-                .position(|name| canonical_symbol(name) == key)
+            let current = columns
+                .branches
+                .get(&request.device)
                 .and_then(|index| result.branch_currents.get(index))
                 .filter(|values| values.len() == points)?;
             let across = across(positive, negative)?;
@@ -537,6 +681,42 @@ mod tests {
     use crate::netlist::Netlist;
 
     #[test]
+    fn indexed_power_preserves_the_first_alias_and_prefers_exact_parameters() {
+        let nodes = ["unused", " X1:base ", "x1.base", "OUT"].map(String::from);
+        let branches = ["X1:R", "X1.R"].map(String::from);
+        let columns = [
+            ("Q1", "IB"),
+            ("q1", "ib"),
+            ("q1", "ib"),
+            ("Q1", "Ic"),
+            ("Q1", "IC"),
+            ("X1:R", "p"),
+        ]
+        .map(|(d, p)| (d.to_owned(), p.to_owned()));
+        let request = super::LeadPowerRequest {
+            device: "Q1".to_owned(),
+            leads: super::Leads::Bjt {
+                base: "x1.base".to_owned(),
+                collector: "out".to_owned(),
+                emitter: "0".to_owned(),
+            },
+        };
+        for count in [1, super::INDEX_REQUESTS] {
+            let slots =
+                super::RowSlots::new(count, &nodes, &branches, &[1, 3], &[0], Some((3, &columns)));
+            assert_eq!(slots.current("x1.r"), Some(2));
+            assert_eq!(slots.device_value("x1.r", "P"), None);
+            assert_eq!(slots.device_value("x1:r", "P"), Some(8));
+            // Prefer the first exact "ib" and the first case variant of "ic".
+            let row = [2., 3., 0., -7., 1., 9., -2., 16., 0.];
+            assert_eq!(request.in_row(&slots).unwrap().sum(&row), 8.);
+            let sparse = super::RowSlots::new(count, &nodes, &branches, &[2, 3], &[1], None);
+            assert_eq!(sparse.voltage("x1.base"), None);
+            assert_eq!(sparse.current("X1:R"), None);
+        }
+    }
+
+    #[test]
     fn a_transient_prints_each_device_lead_power_as_xyce_sums_it() {
         let netlist = Netlist::parse_with_options(
             "lead power\n\
@@ -553,7 +733,7 @@ mod tests {
              .MODEL QM NPN BF=100 IS=1e-16\n\
              .MODEL NM NMOS LEVEL=1 VTO=0.5 KP=1e-4\n\
              .TRAN 0 1u\n\
-             .PRINT TRAN P(R1) W(C1) P(D1) P(V1) P(Q1) P(M1) I(R1) I(C1) I(D1) I(V1)\n\
+             .PRINT TRAN P(R1) W(C1) P(D1) P(V1) P(Q1) P(M1) P(RC) P(RD) I(R1) I(C1) I(D1) I(V1) I(RC) I(RD)\n\
              + IB(Q1) IC(Q1) ID(M1) IG(M1) V(1) V(2) V(3) V(4) V(5)\n\
              .END\n",
             crate::netlist::NetlistParseOptions {
@@ -592,6 +772,8 @@ mod tests {
                 ("W(C1)", at("I(C1)", row) * v("2")),
                 ("P(D1)", at("I(D1)", row) * (v("2") - v("3"))),
                 ("P(V1)", at("I(V1)", row) * v("1")),
+                ("P(RC)", at("I(RC)", row) * (v("1") - v("4"))),
+                ("P(RD)", at("I(RD)", row) * (v("1") - v("5"))),
                 (
                     "P(Q1)",
                     (at("IB(Q1)", row) * v("2")).abs() + (at("IC(Q1)", row) * v("4")).abs(),

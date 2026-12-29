@@ -135,15 +135,15 @@ impl TransientRowLayout {
         node_names: &[String],
         branch_names: &[String],
     ) -> Self {
-        let slots = RowSlots {
+        let slots = RowSlots::new(
+            requests.len(),
             node_names,
             branch_names,
-            voltage_nodes: &self.voltage_nodes,
-            current_branches: &self.current_branches,
-            device_values: self
-                .device_op_slots()
+            &self.voltage_nodes,
+            &self.current_branches,
+            self.device_op_slots()
                 .map(|first| (first, self.device_ops.as_slice())),
-        };
+        );
         self.powers = requests
             .iter()
             .filter_map(|request| request.in_row(&slots))

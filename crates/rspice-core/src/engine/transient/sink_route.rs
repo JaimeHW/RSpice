@@ -378,13 +378,8 @@ impl Engine {
     /// every signal the result has.
     pub fn transient_rows_are_whole(&self, netlist: &Netlist, result: &TransientResult) -> bool {
         netlist.fft_analyses.is_empty()
-            && lead_power::requested_lead_power(netlist, None).is_ok_and(|requests| {
-                requests.iter().all(|request| {
-                    result
-                        .try_device_op_waveform_named(request.device(), "P")
-                        .is_some()
-                })
-            })
+            && lead_power::requested_lead_power(netlist, None)
+                .is_ok_and(|requests| lead_power::has_lead_powers(&requests, result))
     }
 }
 
