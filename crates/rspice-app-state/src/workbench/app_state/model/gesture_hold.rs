@@ -49,8 +49,8 @@ fn holds(held: &HeldDesign, asked: Option<PlanDesign<'_>>) -> bool {
 struct Asked {
     at: HoldKey,
     drawing: u64,
-    /// Why it does not, `None` where it does.
-    unresolved: Option<String>,
+    /// Why it does not, one sentence for each cause; none where it does.
+    unresolved: Vec<String>,
 }
 
 type Projected = Result<Arc<DesignProjection>, ConfigurationExecutionPlanError>;
@@ -166,14 +166,14 @@ impl Model {
         }
         let (at, drawing) = (self.hold_key(), self.schematic.content_stamp());
         let still_resolves = self.held_projection.asked.as_ref().is_some_and(|asked| {
-            asked.unresolved.is_none() && asked.drawing == drawing && asked.at == at
+            asked.unresolved.is_empty() && asked.drawing == drawing && asked.at == at
         });
         let unresolved = if still_resolves {
-            None
+            Vec::new()
         } else {
             self.design_projection_through_gesture()
                 .err()
-                .map(|error| error.to_string())
+                .map_or_else(Vec::new, |error| error.causes())
         };
         self.held_projection.asked = Some(Asked {
             at,
@@ -194,7 +194,7 @@ impl Model {
             .held_projection
             .asked
             .as_ref()
-            .and_then(|asked| asked.unresolved.as_deref());
+            .map(|asked| asked.unresolved.as_slice());
         digest_of(&(
             self.workspace.content.project.id(),
             unresolved,

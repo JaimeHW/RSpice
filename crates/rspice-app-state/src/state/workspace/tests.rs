@@ -893,12 +893,12 @@ fn active_configuration_rejects_missing_dut_and_override_paths() {
     assert_eq!(resolution.unresolved_instances(), 2);
     assert!(resolution.bindings.iter().any(|binding| {
         binding.diagnostic.as_deref().is_some_and(|diagnostic| {
-            diagnostic.contains("configured DUT path /XMISSING does not exist")
+            diagnostic == "The configuration tests /XMISSING, which is not in the design"
         })
     }));
     assert!(resolution.bindings.iter().any(|binding| {
         binding.diagnostic.as_deref().is_some_and(|diagnostic| {
-            diagnostic.contains("scoped configuration override /XOTHER does not exist")
+            diagnostic == "The configuration overrides /XOTHER, which is not in the design"
         })
     }));
 }

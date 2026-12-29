@@ -32,7 +32,7 @@ fn a_code_is_one_word_per_label_word() {
 /// Why the design does not resolve is one finding: there before Run is
 /// pressed, Run's own once its check states it, and gone when it resolves.
 #[test]
-fn an_unresolved_design_is_one_finding() {
+fn each_cause_of_an_unresolved_design_is_one_finding_before_and_after_run() {
     let mut state = open_state();
     let listed = |state: &AppState| -> Vec<String> {
         let listed = listing::listing(state);
@@ -60,39 +60,36 @@ fn an_unresolved_design_is_one_finding() {
             unresolved_policy: rspice_app_state::state::UnresolvedBindingPolicy::BlockNetlist,
             black_box_policy:
                 rspice_app_state::state::ConfigurationBlackBoxPolicy::MaterializedSourceBoundariesOnly,
-            overrides: Vec::new(),
+            overrides: vec![rspice_app_state::state::ConfigurationSetOverride {
+                instance_path: "/XGONE".to_owned(),
+                executable_views: vec!["schematic".to_owned()],
+                stop_view: None,
+                eligible_platforms: rspice_app_state::state::ConfigurationPlatform::ALL.to_vec(),
+                target: None,
+            }],
             cell_bindings: Vec::new(),
             model_profile: rspice_app_state::state::ConfigurationModelProfile::ProjectRunSetSections,
             owner: "one finding test".to_owned(),
         })
         .expect("the fixture configuration is well formed");
     let _ = state.refresh_live_checks(now);
-    let reason = state
-        .model
-        .design_projection_through_gesture()
-        .expect_err("the design does not resolve")
-        .to_string();
-    assert_eq!(listed(&state), [reason.clone()]);
+    let causes = [
+        "The configuration tests /XABSENT, which is not in the design".to_owned(),
+        "The configuration overrides /XGONE, which is not in the design".to_owned(),
+    ];
+    assert_eq!(listed(&state), causes);
 
-    state.publish_dispatch_diagnostics(&PreflightReport {
-        project_revision: 4,
-        topology_root: String::new(),
-        topology_revision: 0,
-        topology_closure: Vec::new(),
-        simulation_plan_id: None,
-        simulation_plan_revision: None,
-        blockers: vec![PreflightIssue {
-            check: "Design".to_owned(),
-            headline: None,
-            observed: reason.clone(),
-            required: None,
-            remediation: PreflightRemediation::DesignChecks,
-        }],
-        advisories: Vec::new(),
-        prepared: None,
-    });
+    let report = rspice_app_runs::workbench::preflight::collect_report(&state);
+    state.publish_dispatch_diagnostics(&report);
     let _ = state.refresh_live_checks(now);
-    assert_eq!(listed(&state), [reason], "Run's finding stands for both");
+    let rows = listed(&state);
+    for cause in ["/XABSENT", "/XGONE"] {
+        assert_eq!(
+            rows.iter().filter(|row| row.contains(cause)).count(),
+            1,
+            "Run's finding stands for both: {rows:?}"
+        );
+    }
 
     state
         .model

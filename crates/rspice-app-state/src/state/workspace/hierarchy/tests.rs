@@ -301,7 +301,7 @@ fn an_override_pattern_is_measured_against_the_instances_the_walk_reached() {
             binding
                 .diagnostic
                 .as_deref()
-                .is_some_and(|diagnostic| diagnostic.contains("/* matches no instance"))
+                .is_some_and(|diagnostic| diagnostic.contains("/*, which matches no instance"))
         }),
         "the empty testbench has nothing for the pattern to select: {:?}",
         resolution

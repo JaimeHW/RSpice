@@ -559,7 +559,7 @@ fn check_input(model: &Model, catalog: &ConfigurationSetCatalog) -> Result<Check
             // Each unbound instance's own sentence names its cell and the
             // views it was searched for; nothing needs to wrap them.
             rspice_design::projection::ConfigurationExecutionPlanError::Unresolved(unbound) => {
-                format!("{unbound}.")
+                format!("{}.", unbound.join("; "))
             }
             error => error.to_string(),
         })?;

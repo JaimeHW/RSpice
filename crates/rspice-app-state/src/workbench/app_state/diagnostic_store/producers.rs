@@ -341,62 +341,81 @@ impl Model {
         .iter()
         .filter_map(|inputs| self.diagnostics.batch(inputs))
         .flat_map(|batch| &batch.records)
-        .find(|record| record.message == *observed)
+        .find(|record| after_cause(observed, &record.message).is_some())
         .map(|record| record.canonical.diagnostic_id)
     }
 
-    /// State why the configured design does not resolve, `reason`, or withdraw
-    /// it once it does. It is said once, here: the panels that list what the
-    /// design holds stay empty, and where Run's check states the same reason
-    /// that finding stands for both.
+    /// State why the configured design does not resolve, one finding for each
+    /// of `causes`, or withdraw it once it does. It is said once, here: the
+    /// panels that list what the design holds stay empty, and where Run's
+    /// check states the same cause that finding stands for both.
     pub(in crate::workbench::app_state) fn publish_design_resolution(
         &mut self,
-        reason: Option<String>,
+        mut causes: Vec<String>,
         facts: SlotFacts,
     ) {
         let inputs = DiagnosticInputs::DesignResolution;
-        let reason =
-            reason.filter(|reason| !self.states(&DiagnosticInputs::Dispatch, reason, facts));
-        let Some(reason) = reason else {
+        causes.retain(|cause| !self.states(&DiagnosticInputs::Dispatch, cause, facts));
+        if causes.is_empty() {
             if self.diagnostics.batch(&inputs).is_some() {
                 self.withdraw_diagnostics(&inputs);
             }
             return;
-        };
-        if self.states(&inputs, &reason, facts) {
+        }
+        if self.diagnostics.batch(&inputs).is_some_and(|batch| {
+            batch
+                .records
+                .iter()
+                .map(|record| &record.message)
+                .eq(&causes)
+                && self.diagnostic_batch_standing(batch, facts).is_current()
+        }) {
             return;
         }
         let project = self.workspace.content.project.id();
         let revision = self.workspace.content.project.revision().get();
-        let key = FindingKey::new(
-            PREFLIGHT_PRODUCER,
-            screaming_code("RUN", "Design"),
-            DESIGN_RESOLUTION_DOCUMENT,
-            String::new(),
-        );
-        let Some(canonical) = mint_canonical(
-            std::slice::from_ref(&key),
-            revision,
-            DESIGN_RESOLUTION_DOCUMENT,
-        )
-        .pop() else {
-            return;
-        };
+        let keys = causes
+            .iter()
+            .map(|_| {
+                FindingKey::new(
+                    PREFLIGHT_PRODUCER,
+                    screaming_code("RUN", "Design"),
+                    DESIGN_RESOLUTION_DOCUMENT,
+                    String::new(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let canonicals = mint_canonical(&keys, revision, DESIGN_RESOLUTION_DOCUMENT);
         let root = self.workspace.content.simulation_root_reference();
         let subject = DiagnosticSubject::new(project, root.cell.clone()).in_cell_view(root);
-        let record =
-            DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, reason).keyed(key);
-        self.publish_or_state_refusal(inputs, vec![record], facts);
+        let records = causes
+            .into_iter()
+            .zip(keys)
+            .zip(canonicals)
+            .map(|((cause, key), canonical)| {
+                DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject.clone(), cause)
+                    .keyed(key)
+            })
+            .collect();
+        self.publish_or_state_refusal(inputs, records, facts);
     }
 
-    /// Whether the findings of `inputs`, as they stand, state `observed`.
+    /// Whether the findings of `inputs`, as they stand, state `observed`: in
+    /// one finding, or in one for each of the causes it joins.
     fn states(&self, inputs: &DiagnosticInputs, observed: &str, facts: SlotFacts) -> bool {
         self.diagnostics.batch(inputs).is_some_and(|batch| {
-            batch
+            let mut unstated = observed;
+            while let Some(rest) = batch
                 .records
                 .iter()
-                .any(|record| record.message == observed)
-                && self.diagnostic_batch_standing(batch, facts).is_current()
+                .find_map(|record| after_cause(unstated, &record.message))
+            {
+                if rest.is_empty() {
+                    return self.diagnostic_batch_standing(batch, facts).is_current();
+                }
+                unstated = rest;
+            }
+            false
         })
     }
 
@@ -774,4 +793,15 @@ pub fn screaming_code(family: &str, label: &str) -> String {
         }
     }
     code
+}
+
+/// What follows `cause` in `observed`, a sentence that opens with it and joins
+/// any others to it with semicolons, or `None` where it opens with another.
+fn after_cause<'a>(observed: &'a str, cause: &str) -> Option<&'a str> {
+    let rest = observed.strip_prefix(cause).filter(|_| !cause.is_empty())?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix("; ").filter(|rest| !rest.is_empty())
+    }
 }

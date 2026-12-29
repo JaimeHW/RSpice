@@ -1081,6 +1081,8 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             required: None,
             remediation: PreflightRemediation::SimulationPlan { analysis: None },
         }),
+        // Each cell that does not resolve is a blocker of its own below.
+        Err(rspice_design::projection::ConfigurationExecutionPlanError::Unresolved(_)) => {}
         Err(error) => blockers.push(PreflightIssue {
             check: "Design".to_owned(),
             // The chip points at the finding, which Problems states whole.
@@ -1115,27 +1117,20 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
     let hierarchy_bindings = inspection.as_ref().map_or(&[][..], |projection| {
         projection.hierarchy_resolution().bindings.as_slice()
     });
+    // Check Design's own receipt for the design the test runs: the
+    // configuration and the waivers the page states its findings under.
+    let design_check = execution_projection
+        .is_ok()
+        .then(|| model.current_design_check(&root_reference, CheckScope::Design, facts))
+        .flatten();
     for binding in hierarchy_bindings
         .iter()
         .filter(|binding| !binding.status.is_resolved())
     {
-        let instance_scope = if binding.instance_count == 1 {
-            String::new()
-        } else {
-            format!(" · placed {} times", binding.instance_count)
-        };
-        let diagnostic = binding.diagnostic.clone().unwrap_or_else(|| {
-            format!(
-                "{}/{} is {}",
-                binding.reference.library,
-                binding.reference.cell,
-                binding.status.label()
-            )
-        });
         blockers.push(PreflightIssue {
             check: "Hierarchy".to_owned(),
-            headline: None,
-            observed: format!("{diagnostic}{instance_scope}"),
+            headline: Some("The design has an error".to_owned()),
+            observed: binding.why_unresolved(),
             required: Some("Bind every placed cell to a view that can run".to_owned()),
             remediation: PreflightRemediation::DesignChecks,
         });
@@ -1173,10 +1168,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
 
     unless_stopped()?;
     if execution_projection.is_ok() {
-        // Check Design's own receipt for the design the test runs: the
-        // configuration and the waivers the page states its findings under.
-        if let Some(result) = model.current_design_check(&root_reference, CheckScope::Design, facts)
-        {
+        if let Some(result) = design_check {
             blockers.extend(design_rule_blocker(&root_reference, result));
         } else {
             blockers.push(PreflightIssue {

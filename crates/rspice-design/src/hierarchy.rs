@@ -597,6 +597,26 @@ pub struct ResolvedHierarchyBinding {
     pub warnings: Vec<String>,
 }
 
+impl ResolvedHierarchyBinding {
+    /// Why this row does not resolve, in the one sentence every place that
+    /// reports it states.
+    #[must_use]
+    pub fn why_unresolved(&self) -> String {
+        let why = self.diagnostic.clone().unwrap_or_else(|| {
+            format!(
+                "{} is {}",
+                self.reference.display_path(),
+                self.status.label()
+            )
+        });
+        if self.instance_count > 1 {
+            format!("{why} · placed {} times", self.instance_count)
+        } else {
+            why
+        }
+    }
+}
+
 /// Immutable resolution receipt for the project configuration surface and
 /// preflight diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -753,12 +773,12 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             .map(|configuration| {
                 let mut paths = vec![(
                     configuration.dut_path().to_owned(),
-                    "configured DUT path".to_owned(),
+                    "The configuration tests".to_owned(),
                 )];
                 paths.extend(configuration.overrides().iter().map(|scoped| {
                     (
                         scoped.instance_path.clone(),
-                        "scoped configuration override".to_owned(),
+                        "The configuration overrides".to_owned(),
                     )
                 }));
                 paths
@@ -2101,9 +2121,12 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
         self.nodes[node].rows.push(index);
     }
 
-    /// Count `occurrence`, which no node holds, in `row`'s group.
+    /// List `row` for `occurrence`, which no node holds. It joins no group: it
+    /// says what is wrong with this one path, and no placed instance shares
+    /// that.
     fn list(&mut self, row: ResolvedHierarchyBinding, occurrence: InstancePath) {
-        let index = self.group(row);
+        let index = self.rows.len();
+        self.rows.push(row);
         self.listed.push((index, occurrence));
     }
 
@@ -2210,7 +2233,7 @@ fn unmet_requirement(
             reported.paths.push(path.clone());
             Some((
                 path.clone(),
-                format!("{purpose} {path} does not exist in the expanded hierarchy"),
+                format!("{purpose} {path}, which is not in the design"),
             ))
         }
         Err(HierarchyPathError::WildcardInPath(_)) => {
@@ -2221,15 +2244,17 @@ fn unmet_requirement(
                     {
                         return None;
                     }
-                    format!("{purpose} {pattern} matches no instance in the expanded hierarchy")
+                    format!("{purpose} {pattern}, which matches no instance of the design")
                 }
-                Err(error) => format!("{purpose} {text} is not a hierarchy pattern: {error}"),
+                Err(error) => {
+                    format!("{purpose} {text}, which is not a pattern of instances: {error}")
+                }
             };
             Some((InstancePath::root(), diagnostic))
         }
         Err(error) => Some((
             InstancePath::root(),
-            format!("{purpose} {text} is not a hierarchical path: {error}"),
+            format!("{purpose} {text}, which is not the path of an instance: {error}"),
         )),
     }
 }

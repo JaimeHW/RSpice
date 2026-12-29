@@ -265,10 +265,9 @@ fn unresolved_inspection_retains_diagnostics_and_reuses_the_execution_cache() {
             .bindings
             .iter()
             .any(|binding| {
-                binding
-                    .diagnostic
-                    .as_deref()
-                    .is_some_and(|message| message.contains("configured DUT path"))
+                binding.diagnostic.as_deref().is_some_and(|message| {
+                    message == "The configuration tests /X1, which is not in the design"
+                })
             })
     );
     assert!(

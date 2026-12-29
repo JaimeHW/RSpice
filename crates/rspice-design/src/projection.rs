@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use crate::configuration_set::ConfigurationSetCatalog;
 use crate::hierarchy::{
     ConfigurationExecutionPlan, HierarchyContext, HierarchyDocuments, HierarchyResolution,
-    HierarchySchematic, HierarchySourceFiles, resolve_hierarchy,
+    HierarchySchematic, HierarchySourceFiles, ResolvedHierarchyBinding, resolve_hierarchy,
 };
 use crate::library::LibraryCatalog;
 use crate::project_sources::ProjectSourceRegistry;
@@ -494,17 +494,8 @@ impl DesignProjection {
                 .bindings
                 .iter()
                 .filter(|binding| !binding.status.is_resolved())
-                .map(|binding| {
-                    binding.diagnostic.clone().unwrap_or_else(|| {
-                        format!(
-                            "{} is {}",
-                            binding.reference.display_path(),
-                            binding.status.label()
-                        )
-                    })
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
+                .map(ResolvedHierarchyBinding::why_unresolved)
+                .collect();
             return Err(ConfigurationExecutionPlanError::Unresolved(diagnostics));
         }
         Ok(self)
@@ -723,8 +714,10 @@ fn cell_view_digest(schematic: &impl ProjectionSource) -> Option<ContentDigest> 
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigurationExecutionPlanError {
-    #[error("The configuration hierarchy is unresolved: {0}")]
-    Unresolved(String),
+    /// Why each cell the design places and cannot run does not resolve, one
+    /// sentence each.
+    #[error("{}", .0.join("; "))]
+    Unresolved(Vec<String>),
     #[error("The project has no schematic of {0}")]
     MissingRoot(String),
     /// A drawing's sheets do not make one circuit, in words that name the
@@ -740,6 +733,17 @@ pub enum ConfigurationExecutionPlanError {
     /// is repaired.
     #[error("{0}")]
     LibraryUnavailable(String),
+}
+
+impl ConfigurationExecutionPlanError {
+    /// Each thing to mend, in a sentence of its own.
+    #[must_use]
+    pub fn causes(&self) -> Vec<String> {
+        match self {
+            Self::Unresolved(causes) => causes.clone(),
+            error => vec![error.to_string()],
+        }
+    }
 }
 
 // Count of cell-view materializations performed since the last reset, so a
