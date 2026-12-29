@@ -738,30 +738,37 @@ fn branch_form_resistance_has_the_same_physical_derivative() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sensitivity_freezes_temperature_expressions_at_the_deck_bias() {
+    // The complete APIs also accept a base engine with no deck options applied.
+    let engine = Engine::default();
+    let filters = ["R1:R".into(), "PARAM:p".into()];
     for (card, variable) in [(".temp 75", "TEMP"), (".options temp=75", "TEMPER")] {
-        let body = format!(
-            "Hot divider\n.param p=1\n{card}\nV1 in 0 1 AC 1\nR1 in out {{1k*p*{variable}}}\nR2 out 0 25k\n"
-        );
-        for sweep in ["", " AC LIN 1 1 1"] {
-            let (value, r, dr, dp) = match run(&body, "V(out)", "R1:R PARAM:p", sweep) {
-                SensitivityCardResult::Dc(dc) => (
-                    dc.output_value.into(),
-                    dc.get("R1").unwrap().nominal_value,
-                    dc.get("R1").unwrap().absolute.into(),
-                    dc.get("PARAM:P").unwrap().absolute.into(),
-                ),
-                SensitivityCardResult::Ac(ac) => (
-                    ac.output_values[0],
-                    ac.get("R1").unwrap().nominal_value,
-                    ac.get("R1").unwrap().absolute[0],
-                    ac.get("PARAM:P").unwrap().absolute[0],
-                ),
-            };
-            close(value, 0.25.into());
-            close(r.into(), 75e3.into());
-            close(dr, (-2.5e-6).into());
-            close(dp, (-0.1875).into());
-        }
+        let deck = Netlist::parse(&format!(
+            "Hot divider\n.param p=1\n{card}\nV1 in 0 1 AC 1\nR1 in out {{1k*p*{variable}}}\nR2 out 0 25k\n.end\n"
+        )).unwrap();
+        let output = rspice_core::analysis::AcSensitivityOutput::Voltage {
+            positive: engine
+                .build_circuit(&deck)
+                .unwrap()
+                .get_node_by_name("out")
+                .unwrap(),
+            negative: None,
+        };
+        let dc = engine
+            .run_sensitivity_dc_complete_with_abort(&deck, output.clone(), &filters, &NoAbort)
+            .unwrap();
+        let ac = engine
+            .run_sensitivity_ac_complete(&deck, output, &[1.], &filters)
+            .unwrap();
+        let r = dc.get("R1").unwrap();
+        close(dc.output_value.into(), 0.25.into());
+        close(r.nominal_value.into(), 75e3.into());
+        close(r.absolute.into(), (-2.5e-6).into());
+        close(dc.get("PARAM:P").unwrap().absolute.into(), (-0.1875).into());
+        let r = ac.get("R1").unwrap();
+        close(ac.output_values[0], 0.25.into());
+        close(r.nominal_value.into(), 75e3.into());
+        close(r.absolute[0], (-2.5e-6).into());
+        close(ac.get("PARAM:P").unwrap().absolute[0], (-0.1875).into());
     }
 }
 
