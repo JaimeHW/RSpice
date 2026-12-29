@@ -391,15 +391,39 @@ impl CircuitData {
             soi_exclusions(d.node_temp, d.instance_ic())
         );
         sample!(&self.vdmoses.devices, d, []);
-        sample!(&self.bjts.devices, d, [d.node_rth, d.node_xf1, d.node_xf2]);
+        let voltage = |n| {
+            solution_node_voltage(solution, n)
+                .ok_or("device power observation node outside solution")
+        };
+        for bjt in &self.bjts.devices {
+            let power = if dc_bias
+                && bjt.uses_legacy_gummel_poon()
+                && !bjt.mna_promoted()
+                && !bjt.has_intrinsic_state_unknowns()
+            {
+                // Without internal rows the four pin currents account for all
+                // conduction. Refer them to E before forming products.
+                let vc = voltage(bjt.node_collector)?;
+                let vb = voltage(bjt.node_base)?;
+                let ve = voltage(bjt.node_emitter)?;
+                let vs = voltage(bjt.node_substrate)?;
+                let [ic, ib, _, isub] = bjt.external_terminal_currents_at_bias(vc, vb, ve, vs);
+                ic * (vc - ve) + ib * (vb - ve) + isub * (vs - ve)
+            } else {
+                conductive_power(
+                    bjt,
+                    solution,
+                    self.num_nodes(),
+                    &[bjt.node_rth, bjt.node_xf1, bjt.node_xf2],
+                )
+                .map_err(|error| format!("device '{}': {error}", bjt.name))?
+            };
+            powers.insert(&bjt.name, power);
+        }
         if dc_bias {
             for jfet in &self.jfets {
                 // Multiply intrinsic branch drops by the same conductive currents
                 // as the DC report. The owned lead resistors are added below.
-                let voltage = |n| {
-                    solution_node_voltage(solution, n)
-                        .ok_or("JFET power observation node outside solution")
-                };
                 let vd = voltage(jfet.drain)?;
                 let vg = voltage(jfet.gate)?;
                 let vs = voltage(jfet.source)?;

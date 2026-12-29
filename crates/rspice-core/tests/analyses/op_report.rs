@@ -615,6 +615,39 @@ fn native_transistor_temperature_reports_cover_all_families_and_soi_self_heating
 }
 
 #[test]
+fn gp_conductive_power_uses_emitter_relative_voltages_and_the_substrate_current() {
+    for (kind, p) in [("NPN", 1.), ("PNP", -1.)] {
+        for (sub, vce, vbe, leads) in [
+            ("e", 1e-6, 1e-6, ""),
+            ("0", 1e-6, 1e-6, ""),
+            ("0", 0.8, 0.63, "RC=8 RB=20 RE=10"),
+        ] {
+            let net = Netlist::parse(&format!(
+                "GP power\nVC c e {}\nVB b e {}\nVE e 0 {}\nQ1 c b e {sub} qm\n\
+                 .model qm {kind}(BF=100 BR=10 IS=1e-14 SUBS=1 ISS=1e-14 {leads})\n.end\n",
+                p * vce,
+                p * vbe,
+                p * 50.,
+            ))
+            .unwrap();
+            let (op, report) = Engine::default().run_dc_op_with_report(&net).unwrap();
+            let current = |name| -p * op.branch_current_named(name).unwrap();
+            let mut expected = vce * current("VC") + vbe * current("VB");
+            if sub == "0" {
+                expected += 50. * current("VE");
+            }
+            let q = report.entries.iter().find(|e| e.name == "Q1").unwrap();
+            let power = q.params.iter().find(|(k, _)| *k == "power").unwrap().1;
+            assert!(expected > 0.);
+            assert!(
+                (power / expected - 1.).abs() < 1e-7,
+                "{kind} {sub} {leads}: {power} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn floating_jfet_conductive_power_balances_its_drives_and_includes_leads_once() {
     let engine = Engine::default();
     for (kind, sign) in [("NJF", 1.), ("PJF", -1.)] {
