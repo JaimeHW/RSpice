@@ -807,6 +807,13 @@ mode used for each group.
   `word.tag` occupies bit 16, `word.data.a` occupies bits 15 through 8,
   and `word.data.b` occupies bits 7 through 0. Packed union views must
   have equal widths.
+* [Single-precision conversions](tests/sv_expression_typing/shortreal.rs)
+  let a model exchange IEEE 754 binary32 data with a 32-bit bus.
+  `$bitstoshortreal(32'h3fc00000)` gives 1.5 and
+  `$shortrealtobits(1.5)` gives `32'h3fc00000`. X and Z input bits
+  become zero. Arithmetic on these single-precision results rounds at
+  each operation unless a real operand or real context promotes it.
+  Use `real` for storage. Explicit `shortreal` declarations are unsupported.
 * [Real casts](tests/sv_expression_typing.rs) convert an expression at
   its own width and signedness. For example, `real'(32'hffffffff)` gives
   4294967295.0, `real'(3)/2` gives 1.5 and `real'(3/2)` gives 1.0.
