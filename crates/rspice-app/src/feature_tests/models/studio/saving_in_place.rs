@@ -728,11 +728,11 @@ const BINNED: &str = "* bins\n\
                       .model nch.3 NMOS (LEVEL=1 VTO=0.73 LMIN=3u LMAX=4u WMIN=1u WMAX=9u)\n\
                       .model other NMOS (LEVEL=1 VTO=0.5)\n";
 
-/// Open the size bin at `bin` of the model being edited.
-fn open_bin(studio: &mut ModelsStudio, bin: usize) {
-    let edit = studio.app.state.models.workspace.editing.as_mut();
-    edit.expect("a model is being edited").open_bin(bin);
-    studio.pass(Vec::new());
+/// Open the size bin `bin` of the model being edited, from the list on the
+/// editor's bar.
+fn open_bin(studio: &mut ModelsStudio, bin: &str) {
+    studio.click(|label| label == "Size bin");
+    studio.click(|label| label == bin);
 }
 
 /// What the project's library `library` holds, card by card in its file's
@@ -764,7 +764,7 @@ fn a_copy_of_a_binned_transistor_keeps_every_size_bin() {
     let mut studio = ModelsStudio::open(app);
     studio.click(|label| label.starts_with("Name: nch,"));
     studio.click(|label| label == "Edit a copy in this project");
-    open_bin(&mut studio, 1);
+    open_bin(&mut studio, "nch.2");
     type_text(
         &mut studio,
         ".model nch.2 NMOS (LEVEL=1 VTO=0.62 LMIN=2u LMAX=3u WMIN=1u WMAX=9u)",
@@ -782,7 +782,7 @@ fn a_copy_of_a_binned_transistor_keeps_every_size_bin() {
 
     // One bin of the copy saved again, then the transistor given another
     // name by the text of one bin.
-    open_bin(&mut studio, 2);
+    open_bin(&mut studio, "nch.3");
     type_text(&mut studio, ".model nch.3 NMOS (LEVEL=1 VTO=0.63)");
     studio.click(|label| label == "Save");
     assert_eq!(
@@ -817,14 +817,14 @@ fn a_size_bin_is_saved_in_its_file_under_its_own_name() {
     let mut studio = ModelsStudio::open(app);
     studio.click(|label| label.starts_with("Name: nch,"));
     studio.click(|label| label == "Edit");
-    open_bin(&mut studio, 2);
+    open_bin(&mut studio, "nch.3");
     type_text(&mut studio, ".model nch.3 NMOS (LEVEL=1 VTO=0.63)");
     studio.click(|label| label == "Save");
     assert_eq!(said(&studio), "Saved nch.3 in bins.lib.");
 
-    open_bin(&mut studio, 0);
+    open_bin(&mut studio, "nch.1");
     type_text(&mut studio, ".model nch.1 NMOS (LEVEL=1\n+ VTO=0.61)");
-    open_bin(&mut studio, 2);
+    open_bin(&mut studio, "nch.3");
     type_text(&mut studio, ".model nch.3 NMOS (LEVEL=1 VTO=0.64)");
     studio.click(|label| label == "Discard");
     assert!(saved_cleanly(&studio), "Discard takes every bin back");
@@ -834,7 +834,7 @@ fn a_size_bin_is_saved_in_its_file_under_its_own_name() {
     assert!(saved_cleanly(&studio));
 
     // The bin below the one that grew is written where it stands now.
-    open_bin(&mut studio, 1);
+    open_bin(&mut studio, "nch.2");
     type_text(&mut studio, ".model nch.2 NMOS (LEVEL=1 VTO=0.62)");
     studio.click(|label| label == "Save");
     assert_eq!(said(&studio), "Saved nch.2 in bins.lib.");

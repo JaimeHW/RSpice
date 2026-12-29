@@ -18,7 +18,8 @@ use std::sync::Arc;
 use rspice_app_runs::workbench::model_bins::{DesignBins, InstanceBin};
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_runs::workbench::model_bins::{DesignBinsJob, DesignBinsRequest};
-use rspice_core::engine::{ModelBinAxisRange, ModelBinCardInspection, ModelBinCoverageGap};
+use rspice_core::engine::{ModelBinCardInspection, ModelBinCoverageGap};
+use rspice_model_library::{bin_range_text, bin_size_text};
 
 use super::*;
 
@@ -224,7 +225,7 @@ pub(super) fn bin_rows(
                 ("Bin width", card.geometry.width, Some("\u{b5}m")),
                 ("Bin fins", card.geometry.nfin, None),
             ] {
-                if let Some(text) = range_text(range, unit) {
+                if let Some(text) = bin_range_text(range, unit) {
                     property_row(ui, label, &text);
                 }
             }
@@ -255,13 +256,7 @@ pub(super) fn bin_rows(
 /// for the row's hover.
 fn outside_sentence(gap: &ModelBinCoverageGap) -> String {
     let at = |value: Option<f64>, unit: Option<&str>| {
-        value.map_or_else(
-            || "unset".to_owned(),
-            |value| match unit {
-                Some(unit) => format!("{} {unit}", significant(value * 1e6)),
-                None => significant(value),
-            },
-        )
+        value.map_or_else(|| "unset".to_owned(), |value| bin_size_text(value, unit))
     };
     let nearest = &gap.nearest.geometry;
     let mut size = vec![
@@ -274,7 +269,7 @@ fn outside_sentence(gap: &ModelBinCoverageGap) -> String {
         ("W", nearest.width, Some("\u{b5}m")),
         ("NFIN", nearest.nfin, None),
     ] {
-        if let Some(text) = range_text(range, unit) {
+        if let Some(text) = bin_range_text(range, unit) {
             window.push(format!("{axis} {text}"));
         }
     }
@@ -288,60 +283,4 @@ fn outside_sentence(gap: &ModelBinCoverageGap) -> String {
         gap.nearest.model,
         window.join(", ")
     )
-}
-
-/// A bin's window on one axis, in micrometres for a length or a width and
-/// as a count for fins: both ends, an open end said in words, `None` where
-/// the card does not bound the axis.
-fn range_text(range: ModelBinAxisRange, unit: Option<&str>) -> Option<String> {
-    let value = |bound: f64| match unit {
-        Some(_) => significant(bound * 1e6),
-        None => significant(bound),
-    };
-    let unit = unit.map_or_else(String::new, |unit| format!(" {unit}"));
-    match (range.min, range.max) {
-        (Some(min), Some(max)) => Some(format!("{}\u{2013}{}{unit}", value(min), value(max))),
-        (Some(min), None) => Some(format!("{}{unit} and up", value(min))),
-        (None, Some(max)) => Some(format!("up to {}{unit}", value(max))),
-        (None, None) => None,
-    }
-}
-
-/// Four significant figures, without trailing zeros.
-fn significant(value: f64) -> String {
-    let text = format!("{value:.4}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text.is_empty() || text == "-" {
-        "0".to_owned()
-    } else {
-        text.to_owned()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_window_reads_in_micrometres_with_its_open_ends_in_words() {
-        let range = |min, max| ModelBinAxisRange { min, max };
-        let um = Some("\u{b5}m");
-        assert_eq!(
-            range_text(range(Some(0.28e-6), Some(0.5e-6)), um).as_deref(),
-            Some("0.28\u{2013}0.5 \u{b5}m")
-        );
-        assert_eq!(
-            range_text(range(Some(10e-6), None), um).as_deref(),
-            Some("10 \u{b5}m and up")
-        );
-        assert_eq!(
-            range_text(range(None, Some(100e-6)), um).as_deref(),
-            Some("up to 100 \u{b5}m")
-        );
-        assert_eq!(range_text(range(None, None), um), None);
-        assert_eq!(
-            range_text(range(Some(2.0), Some(8.0)), None).as_deref(),
-            Some("2\u{2013}8")
-        );
-    }
 }

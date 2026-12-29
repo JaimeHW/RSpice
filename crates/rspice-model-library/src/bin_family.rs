@@ -103,6 +103,40 @@ pub struct BinRow<'a> {
     pub nfin: Option<ModelBinAxisRange>,
 }
 
+/// A bin's window on one axis, in micrometres for a length or a width and
+/// as a count for fins: both ends, an open end said in words, `None` where
+/// the card does not bound the axis.
+#[must_use]
+pub fn bin_range_text(range: ModelBinAxisRange, unit: Option<&str>) -> Option<String> {
+    let unit_after = unit.map_or_else(String::new, |unit| format!(" {unit}"));
+    let value = |bound: f64| bin_figure(bound, unit);
+    match (range.min, range.max) {
+        (Some(min), Some(max)) => Some(format!("{}\u{2013}{}{unit_after}", value(min), value(max))),
+        (Some(min), None) => Some(format!("{}{unit_after} and up", value(min))),
+        (None, Some(max)) => Some(format!("up to {}{unit_after}", value(max))),
+        (None, None) => None,
+    }
+}
+
+/// One size of a transistor as [`bin_range_text`] writes a window's ends.
+#[must_use]
+pub fn bin_size_text(value: f64, unit: Option<&str>) -> String {
+    let figure = bin_figure(value, unit);
+    unit.map_or_else(|| figure.clone(), |unit| format!("{figure} {unit}"))
+}
+
+/// Four decimals without trailing zeros, in micrometres where the figure has
+/// a unit.
+fn bin_figure(value: f64, unit: Option<&str>) -> String {
+    let text = format!("{:.4}", if unit.is_some() { value * 1e6 } else { value });
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() || text == "-" {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
 /// What an instance binds from one library: a card, or a binned family whose
 /// bin the simulator chooses from the instance's geometry.
 #[derive(Debug, Clone)]
@@ -299,6 +333,31 @@ mod tests {
         library.add_model(DeviceModel::new("nch_25", ModelType::Nmos));
         library.add_model(DeviceModel::new("rpoly", ModelType::Resistor));
         library
+    }
+
+    #[test]
+    fn a_window_reads_in_micrometres_with_its_open_ends_in_words() {
+        let range = |min, max| ModelBinAxisRange { min, max };
+        let um = Some("\u{b5}m");
+        assert_eq!(
+            bin_range_text(range(Some(0.28e-6), Some(0.5e-6)), um).as_deref(),
+            Some("0.28\u{2013}0.5 \u{b5}m")
+        );
+        assert_eq!(
+            bin_range_text(range(Some(10e-6), None), um).as_deref(),
+            Some("10 \u{b5}m and up")
+        );
+        assert_eq!(
+            bin_range_text(range(None, Some(100e-6)), um).as_deref(),
+            Some("up to 100 \u{b5}m")
+        );
+        assert_eq!(bin_range_text(range(None, None), um), None);
+        assert_eq!(
+            bin_range_text(range(Some(2.0), Some(8.0)), None).as_deref(),
+            Some("2\u{2013}8")
+        );
+        assert_eq!(bin_size_text(0.35e-6, um), "0.35 \u{b5}m");
+        assert_eq!(bin_size_text(4.0, None), "4");
     }
 
     #[test]

@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Rect, Ui, UiBuilder, pos2, vec2};
+use rspice_core::engine::ModelBinAxisRange;
 use rspice_core::library::WrittenDefinition;
-use rspice_model_library::DatasheetCurve;
+use rspice_model_library::{DatasheetCurve, bin_range_text};
 use rspice_vocabulary::property::{deck_number_spelling, shown_number_spelling};
 
 use crate::state::TextSnapshot;
@@ -21,7 +22,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{CellEditor, EditOutcome, TableState};
 use crate::ui::widgets::{
     ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
-    compact_page_bar_height,
+    compact_page_bar_height, compact_select_mono_width, compact_select_mono_with_details,
 };
 use crate::workbench::app_state::{
     SizeBinEdit, UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner,
@@ -61,6 +62,9 @@ pub struct ModelEdit {
     pub bins: Vec<SizeBinEdit>,
     /// Which size bin is open.
     pub bin: usize,
+    /// The sizes each bin is for, as the bar's list of them says; none until
+    /// the list is drawn, and again once a bin's text may have changed.
+    bin_sizes: Option<Vec<String>>,
     /// The library the part was read from.
     pub library: Option<String>,
     /// The file the model is written in, as the Text band names it; empty
@@ -188,7 +192,27 @@ impl ModelEdit {
             cards.clear();
         }
         self.bins = cards;
+        self.bin_sizes = None;
         self.take(open);
+    }
+
+    /// The size bins the bar lists, by name, each with the sizes it is for;
+    /// `read` is the open one's text.
+    fn bins_listed(&mut self, read: &WrittenDefinition) -> (Vec<String>, Vec<String>) {
+        let bins = &self.bins;
+        let sizes = self.bin_sizes.get_or_insert_with(|| {
+            let texts = bins.iter().map(|bin| bin.text.as_str());
+            texts
+                .map(|text| sizes_of(&card::written_definition(text, false)))
+                .collect()
+        });
+        let mut sizes = sizes.clone();
+        let mut names = bins.iter().map(|bin| bin.card.clone()).collect::<Vec<_>>();
+        if let (Some(size), Some(name)) = (sizes.get_mut(self.bin), names.get_mut(self.bin)) {
+            *size = sizes_of(read);
+            name.clone_from(&self.card);
+        }
+        (names, sizes)
     }
 
     fn take(&mut self, open: SizeBinEdit) {
@@ -201,7 +225,7 @@ impl ModelEdit {
     }
 
     /// Open the size bin at `bin`; the one open until now keeps its changes.
-    pub fn open_bin(&mut self, bin: usize) {
+    fn open_bin(&mut self, bin: usize) {
         if bin == self.bin {
             return;
         }
@@ -210,6 +234,7 @@ impl ModelEdit {
         };
         self.bins[self.bin] = self.open_card();
         self.bin = bin;
+        self.bin_sizes = None;
         self.editing = None;
         self.take(next);
     }
@@ -253,6 +278,9 @@ impl ModelEdit {
     }
 
     fn return_to(&mut self, step: Step) {
+        if step.bins.is_some() {
+            self.bin_sizes = None;
+        }
         for (bin, text) in self.bins.iter_mut().zip(step.bins.into_iter().flatten()) {
             bin.text = text;
         }
@@ -476,6 +504,7 @@ pub(super) fn recover(
         card: recovered.card,
         bins: recovered.bins,
         bin: recovered.bin,
+        bin_sizes: None,
         library: recovered.library,
         source_name: part
             .map(|part| part.source_name.clone())
@@ -555,6 +584,7 @@ fn edit_of(
         card: part.card.clone(),
         bins,
         bin,
+        bin_sizes: None,
         library: part.library.clone(),
         source_name: if copied {
             String::new()
@@ -590,6 +620,7 @@ fn new_card(name: &str, spice_type: &str) -> ModelEdit {
         card: name.to_owned(),
         bins: Vec::new(),
         bin: 0,
+        bin_sizes: None,
         library: None,
         source_name: String::new(),
         path: None,
@@ -733,6 +764,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         ][..if copyable { 5 } else { 4 }]
     };
     let name = edit.name.clone();
+    let (bins, sizes) = edit.bins_listed(&read);
+    let bin = edit.bin;
+    let mut bin_asked = None;
     let subcircuit = edit.subcircuit;
     let mut asked = None;
     let mut back = false;
@@ -749,7 +783,13 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             } else {
                 Button::new("Parts").show(ui).clicked()
             };
-            crumb(ui, &name, &kind_line);
+            if bins.is_empty() {
+                crumb(ui, Some(&name), &kind_line);
+            } else {
+                crumb(ui, None, "");
+                bin_asked = bin_choice(ui, &bins, &sizes, bin);
+                crumb(ui, Some(""), &kind_line);
+            }
             bar_actions(
                 ui,
                 "workbench.models.editor.bar",
@@ -993,6 +1033,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let Some(edit) = workspace.editing.as_mut() else {
         return;
     };
+    if let Some(bin) = bin_asked {
+        edit.open_bin(bin);
+        ui.ctx().request_repaint();
+    }
     match asked {
         Some(EditorAction::Undo) => edit.undo(),
         Some(EditorAction::Redo) => edit.redo(),
@@ -1216,43 +1260,86 @@ pub(super) fn keep_escape(ui: &Ui) {
     }
 }
 
-/// The bar's path after Parts: the model's name, then what it is.
-fn crumb(ui: &mut Ui, name: &str, kind: &str) {
+/// The bar's path after Parts: the model's name, then what it is. Without
+/// a name it is the path's mark alone, before a control that names the
+/// model; with an empty one, what stands after that control.
+fn crumb(ui: &mut Ui, name: Option<&str>, kind: &str) {
     let t = Tokens::get(ui.ctx());
+    let faint = theme::sans(tokens::FS_1, FontWeight::Regular);
+    let mut pieces = Vec::new();
+    if name != Some("") {
+        pieces.push(("\u{203a}  ", faint.clone(), t.color.text_faint));
+    }
+    if let Some(name) = name {
+        pieces.push((
+            name,
+            theme::mono(tokens::FS_1, FontWeight::SemiBold),
+            t.color.text,
+        ));
+        pieces.push(("  \u{b7}  ", faint.clone(), t.color.text_faint));
+        pieces.push((kind, faint, t.color.text_dim));
+    }
     let mut job = LayoutJob::default();
-    let mut put = |text: &str, font: FontId, color| {
+    for (text, font_id, color) in pieces {
         job.append(
             text,
             0.0,
             TextFormat {
-                font_id: font,
+                font_id,
                 color,
                 valign: egui::Align::Center,
                 ..Default::default()
             },
         );
-    };
-    put(
-        "\u{203a}  ",
-        theme::sans(tokens::FS_1, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    put(
-        name,
-        theme::mono(tokens::FS_1, FontWeight::SemiBold),
-        t.color.text,
-    );
-    put(
-        "  \u{b7}  ",
-        theme::sans(tokens::FS_1, FontWeight::Regular),
-        t.color.text_faint,
-    );
-    put(
-        kind,
-        theme::sans(tokens::FS_1, FontWeight::Regular),
-        t.color.text_dim,
-    );
+    }
     ui.add(egui::Label::new(job).selectable(false));
+}
+
+/// The open size bin's name on the bar, with a list of the others, each
+/// with the sizes it is for. Returns the one picked.
+fn bin_choice(ui: &mut Ui, bins: &[String], sizes: &[String], open: usize) -> Option<usize> {
+    let whole = bins
+        .iter()
+        .zip(sizes)
+        .map(|(bin, sizes)| format!("{bin}   {sizes}"))
+        .collect::<Vec<_>>();
+    let width = compact_select_mono_width(ui, &whole);
+    compact_select_mono_with_details(
+        ui,
+        "workbench.models.editor.bin",
+        "Size bin",
+        bins.get(open).map_or("", String::as_str),
+        bins,
+        sizes,
+        width,
+    )
+    .picked
+}
+
+/// The lengths, the widths and the fin counts the size bin `read` is for;
+/// empty where its card gives none as numbers.
+fn sizes_of(read: &WrittenDefinition) -> String {
+    let value = |name: &str| {
+        let mut written = read.parameters.iter();
+        written
+            .find(|written| written.name.eq_ignore_ascii_case(name))
+            .and_then(|written| written.value)
+    };
+    let mut sizes = Vec::new();
+    for (axis, min, max, unit) in [
+        ("L", "lmin", "lmax", Some("\u{b5}m")),
+        ("W", "wmin", "wmax", Some("\u{b5}m")),
+        ("NFIN", "nfinmin", "nfinmax", None),
+    ] {
+        let range = ModelBinAxisRange {
+            min: value(min),
+            max: value(max),
+        };
+        if let Some(text) = bin_range_text(range, unit) {
+            sizes.push(format!("{axis} {text}"));
+        }
+    }
+    sizes.join(", ")
 }
 
 /// What the model is, after its name on the bar.

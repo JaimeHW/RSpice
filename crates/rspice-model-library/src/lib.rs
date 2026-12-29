@@ -32,7 +32,9 @@ mod touchstone;
 mod types;
 
 pub use authoring::*;
-pub use bin_family::{BinFamily, BinRow, BindableModel, model_bin_family};
+pub use bin_family::{
+    BinFamily, BinRow, BindableModel, bin_range_text, bin_size_text, model_bin_family,
+};
 pub use binding::CornerModelBinding;
 #[cfg(any(test, feature = "catalog-test-observation"))]
 pub use catalog::{CATALOG_LIBRARY_SERIALIZATIONS, CATALOG_SORTS};
