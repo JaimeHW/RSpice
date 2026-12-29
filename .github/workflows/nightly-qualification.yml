@@ -358,21 +358,33 @@ jobs:
       - name: Compare compiled and interpreted digital processes
         if: ${{ !cancelled() }}
         run: >-
-          python3 tools/ci/checked_tests.py --require digital_process_execution --
-          cargo test --locked --release -p rspice-veriloga --features digital-oracle
-          --test digital_process_execution
+          python3 tools/ci/checked_tests.py
+          --require digital_process_execution=systemverilog::unpacked_slice_queries
+          --require sv_expression_typing=queries::unpacked_slices_of_packed_arrays
+          --require sv_ports=interfaces::views_bind_at_either_end
+          --require sv_arrays=continuous_copy_subscribes_only_to_the_corresponding_word
+          -- cargo test --locked --release -p rspice-veriloga --features digital-oracle
+          --test digital_process_execution --test sv_expression_typing --test sv_ports --test sv_arrays
       - name: Compare emulated AArch64 and interpreted digital processes
         if: ${{ !cancelled() }}
         run: >-
-          python3 tools/ci/checked_tests.py --require digital_process_execution --
-          cargo test --locked --release -p rspice-veriloga --features digital-oracle-a64
-          --test digital_process_execution
+          python3 tools/ci/checked_tests.py
+          --require digital_process_execution=systemverilog::unpacked_slice_queries
+          --require sv_expression_typing=queries::unpacked_slices_of_packed_arrays
+          --require sv_ports=interfaces::views_bind_at_either_end
+          --require sv_arrays=continuous_copy_subscribes_only_to_the_corresponding_word
+          -- cargo test --locked --release -p rspice-veriloga --features digital-oracle-a64
+          --test digital_process_execution --test sv_expression_typing --test sv_ports --test sv_arrays
       - name: Compare WebAssembly and interpreted digital processes
         if: ${{ !cancelled() }}
         run: >-
-          python3 tools/ci/checked_tests.py --require digital_process_execution --
-          cargo test --locked --release -p rspice-veriloga --features digital-oracle-wasm
-          --test digital_process_execution
+          python3 tools/ci/checked_tests.py
+          --require digital_process_execution=systemverilog::unpacked_slice_queries
+          --require sv_expression_typing=queries::unpacked_slices_of_packed_arrays
+          --require sv_ports=interfaces::views_bind_at_either_end
+          --require sv_arrays=continuous_copy_subscribes_only_to_the_corresponding_word
+          -- cargo test --locked --release -p rspice-veriloga --features digital-oracle-wasm
+          --test digital_process_execution --test sv_expression_typing --test sv_ports --test sv_arrays
 
   veriloga-release-probes:
     name: Verilog-A branch, state and JSON agreement
