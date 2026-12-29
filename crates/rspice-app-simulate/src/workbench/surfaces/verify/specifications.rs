@@ -1109,8 +1109,9 @@ fn poll_export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
 }
 
 /// The sheet's roll-up in words: how many specifications, and how many of
-/// them fail, err, went unmeasured or are waived. The navigator, the toolbar and the table
-/// all count from the same sheet, so they cannot disagree.
+/// them fail, err, went unmeasured, pass near a limit or are waived. The
+/// navigator, the toolbar and the table all count from the same sheet, so
+/// they cannot disagree.
 pub fn counts_line(sheet: &Sheet) -> String {
     let total = sheet.rows.len();
     if total == 0 {
@@ -1137,6 +1138,9 @@ pub fn counts_line(sheet: &Sheet) -> String {
             ));
         }
         parts.extend(sheet.unmeasured_words());
+        if counts.near > 0 {
+            parts.push(format!("{} near", counts.near));
+        }
         if counts.waived > 0 {
             parts.push(format!("{} waived", counts.waived));
         }

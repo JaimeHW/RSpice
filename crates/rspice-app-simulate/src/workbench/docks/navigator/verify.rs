@@ -402,7 +402,7 @@ pub(in crate::workbench) fn verification_flow_presentation(
     flow.of_run(model.changed_since_shown_run().as_deref())
 }
 
-/// "2 of 5 fail", "1 of 5 not measured" or "5 pass", said in full as the
+/// "2 of 5 fail", "1 of 5 not measured", "1 of 5 near" or "5 pass", said in full as the
 /// sheet's counts are.
 fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentation {
     let Some(sheet) = sheet.filter(|sheet| !sheet.rows.is_empty()) else {
@@ -435,10 +435,16 @@ fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPr
             "not measured"
         };
         format!("{} of {total} {words}", counts.not_measured)
+    } else if counts.near > 0 {
+        format!("{} of {total} near", counts.near)
     } else {
         format!("{total} pass")
     };
-    let mark = counts_problem(sheet).map_or(FlowMark::Passed, FlowMark::Problem);
+    // A pass near its limit is marked as its own row is.
+    let near = (counts.near > 0).then_some(Problem::Warning);
+    let mark = counts_problem(sheet)
+        .or(near)
+        .map_or(FlowMark::Passed, FlowMark::Problem);
     VerificationFlowPresentation::found(label, result, counts_line(sheet), mark)
 }
 
