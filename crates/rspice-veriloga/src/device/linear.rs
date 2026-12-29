@@ -335,6 +335,10 @@ impl Factor {
             // Only sums proven to carry a tangent can use its balancing
             // rule. An opaque scalar may have the same authored shape.
             (Unknown | Primal, _) | (_, Unknown | Primal) => Unknown,
+            // AD can retain the derivative of a constant in e.g. (1+x)^3.
+            // A zero term must leave the tangent visible to range guards.
+            (Slope(a, wide), Scalar(0.0)) => Slope(a, wide),
+            (Scalar(0.0), Slope(b, wide)) => Slope(if subtract { b.negated() } else { b }, wide),
             (Slope(a, aw), Slope(b, bw)) => {
                 let gain = a.plus(if subtract { b.negated() } else { b });
                 Slope(gain, aw || bw || !gain.is_regular())
@@ -555,7 +559,28 @@ fn direct_product(
                 .param_given
                 .get(i)
                 .map(|&given| Scalar(f64::from(given != 0))),
-            PushVariable(i) => {
+            ArrayIndex { lower, len } => {
+                let Scalar(raw) = stack.pop()? else {
+                    return None;
+                };
+                let offset =
+                    crate::array_index::checked_array_slot(raw, 0, len as usize, lower).ok()?;
+                Some(Scalar(offset as f64))
+            }
+            PushVariable(_) | PushVariableDyn(_) => {
+                // A bias-fixed index selects the same symbolic variable
+                // on each probe. A tangent or a transfer cannot select it.
+                let i = match op {
+                    PushVariable(i) => *i,
+                    PushVariableDyn(read) => {
+                        let Scalar(raw) = stack.pop()? else {
+                            return None;
+                        };
+                        crate::array_index::checked_array_slot(raw, read.base, read.len, read.lower)
+                            .ok()?
+                    }
+                    _ => unreachable!(),
+                };
                 let value = slots.get(i).copied().flatten();
                 if let Some(Action { stage, .. }) = value
                     && let Slope(input, true) = stages[stage].input
@@ -740,6 +765,22 @@ fn direct_product(
                 Some(Slope(v, false)) if matches!(op, Abs) => Some(Scalar(v.binary64().abs())),
                 _ => None,
             },
+            IntegerArithmetic(_) | Shl | Shr | BitAnd | BitOr | BitXor => {
+                use crate::integer_runtime::{IntegerBinaryOperation as Op, integer_binary};
+                let (Scalar(b), Scalar(a)) = (stack.pop()?, stack.pop()?) else {
+                    return None;
+                };
+                let operation = match *op {
+                    IntegerArithmetic(operation) => Op::Arithmetic(operation),
+                    Shl => Op::Shl,
+                    Shr => Op::Shr,
+                    BitAnd => Op::BitAnd,
+                    BitOr => Op::BitOr,
+                    BitXor => Op::BitXor,
+                    _ => unreachable!(),
+                };
+                integer_binary(operation, a, b).ok().map(Scalar)
+            }
             Min | Max | Gt | Lt | Ge | Le | Eq | Ne | And | Or => {
                 let (Scalar(b), Scalar(a)) = (stack.pop()?, stack.pop()?) else {
                     return None;

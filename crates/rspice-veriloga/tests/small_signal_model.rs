@@ -775,6 +775,38 @@ fn products_outside_the_probe_range_reach_nested_operators() {
 }
 
 #[test]
+fn bias_selected_gains_survive_compensating_scales_across_transfers() {
+    let j = Complex64::i();
+    for x in [-0.125_f64, 0.125] {
+        for (expr, slope) in [
+            ("ddt((1+x)**3.0)", j * (3.0 * (1.0 + x).powi(2))),
+            ("ddt((1-x)**3.0)", -j * (3.0 * (1.0 - x).powi(2))),
+            ("ddt(x*(1-2*(k&1)))", j * x.signum()),
+            ("ddt(r[k+2])", j * x.signum()),
+            (
+                "laplace_nd((k>0 ? -x : x),'{1},'{1,1})",
+                (1. - j) * (0.5 * x.signum()),
+            ),
+        ] {
+            let fixture = DeviceFixture::compile(&module(
+                "p,q",
+                "parameter real a=1e-250,b=1e250; real x,r[2:3]; integer k;",
+                &format!("x=V(p,q); k=(x<0); r[2]=x; r[3]=-x; I(p,q)<+{expr}*a*a*a*b*b*b;"),
+            ));
+            let mut device = fixture.device("X", &[1, 2]);
+            device.begin_analysis(1);
+            let mut ac = Admittance::new();
+            device
+                .try_stamp_small_signal_complex(&[x, 0.0], 1.0 / TAU, |r, c, g, b| {
+                    *ac.entry((r, c)).or_default() += Complex64::new(g, b);
+                })
+                .unwrap();
+            assert_close(expr, 1.0 / TAU, &ac, &branch_admittance(slope), 1e-12);
+        }
+    }
+}
+
+#[test]
 fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
     let j = Complex64::i();
     for (body, want, charge) in [
