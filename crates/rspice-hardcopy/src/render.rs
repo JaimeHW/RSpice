@@ -24,12 +24,14 @@ use krilla::{Document, SerializeSettings};
 mod compiler;
 mod glyph_runs;
 mod publication;
+mod sheet_objects;
 
 use compiler::*;
 use glyph_runs::PrintFaces;
 use rspice_fonts::{Face, PrintFace};
 
 pub use publication::*;
+pub use sheet_objects::*;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};

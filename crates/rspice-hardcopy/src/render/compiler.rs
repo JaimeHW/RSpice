@@ -25,6 +25,9 @@ pub(super) struct SemanticSceneCompiler<'a> {
     pub(super) cursors_and_markers: bool,
     /// Whether a plot's notes are drawn.
     pub(super) notes: bool,
+    /// Where each object of a sheet starts in `primitives`, for a caller that
+    /// keeps the objects apart.
+    pub(super) starts: Option<Vec<(SheetObject, usize)>>,
 }
 
 impl<'a> SemanticSceneCompiler<'a> {
@@ -46,6 +49,14 @@ impl<'a> SemanticSceneCompiler<'a> {
             mapping_ordinal: None,
             cursors_and_markers: true,
             notes: true,
+            starts: None,
+        }
+    }
+
+    /// What follows is drawn for `object`.
+    fn start(&mut self, object: SheetObject) {
+        if let Some(starts) = &mut self.starts {
+            starts.push((object, self.primitives.len()));
         }
     }
 
@@ -151,6 +162,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 mapping_ordinal: Some(child.ordinal),
                 cursors_and_markers: self.cursors_and_markers,
                 notes: self.notes,
+                starts: None,
             };
             match (
                 child.document.as_ref(),
@@ -436,9 +448,11 @@ impl<'a> SemanticSceneCompiler<'a> {
         // A filled shape's inside prints first, under every wire, part and
         // line of lettering, as the canvas lays it.
         for shape in &schematic.documentation_shapes {
+            self.start(SheetObject::Shape(shape.id));
             self.documentation_shape_fill(shape, documentation_stroke)?;
         }
         for wire in &schematic.wires {
+            self.start(SheetObject::Wire(wire.id));
             if let Some(bridge) = wire.drawn_bridge() {
                 self.wire_bridge(wire.points[0], bridge)?;
             } else if wire.points.len() >= 2 {
@@ -451,12 +465,15 @@ impl<'a> SemanticSceneCompiler<'a> {
             }
         }
         for bus in &schematic.buses {
+            self.start(SheetObject::Bus(bus.id));
             self.schematic_bus(bus, bus_stroke)?;
         }
         for tap in &schematic.bus_taps {
+            self.start(SheetObject::BusTap(tap.id));
             self.schematic_bus_tap(tap, tap_stroke)?;
         }
         for junction in &schematic.junctions {
+            self.start(SheetObject::Junction(junction.id));
             self.primitives.push(ScenePrimitive::Circle {
                 center: self.schematic_point(junction.pos)?,
                 radius: schematic_marks::width_um(drawing_metrics::JUNCTION_RADIUS_WORLD),
@@ -469,6 +486,7 @@ impl<'a> SemanticSceneCompiler<'a> {
             });
         }
         for label in &schematic.net_labels {
+            self.start(SheetObject::NetLabel(label.id));
             self.schematic_net_label(label)?;
             // Where an off-sheet connector's partners stand, after its tab.
             if let Some(text) = schematic
@@ -483,6 +501,7 @@ impl<'a> SemanticSceneCompiler<'a> {
         let library = SymbolLibrary::load_embedded()
             .map_err(|error| conversion_error(format!("embedded symbol library: {error}")))?;
         for semantic in &schematic.components {
+            self.start(SheetObject::Part(semantic.component.id));
             if let Some(symbol) = &semantic.resolved_symbol {
                 self.symbol_document(
                     symbol,
@@ -500,16 +519,19 @@ impl<'a> SemanticSceneCompiler<'a> {
                     self.port_direction_marks(&library, &semantic.component, component_stroke)?;
                 }
             }
+            self.start(SheetObject::PartLabels(semantic.component.id));
             self.instance_labels(semantic, schematic.parameter_labels)?;
         }
         // A pin nothing meets carries the canvas's hollow square, outlined in
         // the part's ink; a connected pin carries none.
         for terminal in &schematic.open_terminals {
+            self.start(SheetObject::PinMark(*terminal));
             self.open_pin_mark(*terminal, component_stroke)?;
         }
         // A pin marked no-connect carries the canvas's cross, in the wire ink
         // at a wire's weight.
         for terminal in &schematic.no_connect_terminals {
+            self.start(SheetObject::PinMark(*terminal));
             self.no_connect_mark(*terminal, wire_stroke)?;
         }
 
@@ -526,6 +548,7 @@ impl<'a> SemanticSceneCompiler<'a> {
         let variables = schematic.sheet_text_variables(page_label);
         let note_context = schematic.note_render_context(&variables);
         for note in &schematic.design_notes {
+            self.start(SheetObject::Note(note.id));
             let text = note.rendered_text(&note_context);
             if let Some(lettering) = note.lettering {
                 self.lettered_note(note, lettering, &text)?;
@@ -534,6 +557,7 @@ impl<'a> SemanticSceneCompiler<'a> {
             self.design_note_lines(note, &text, annotation_stroke.color)?;
         }
         for shape in &schematic.documentation_shapes {
+            self.start(SheetObject::Shape(shape.id));
             self.documentation_shape(
                 &shape.geometry,
                 symbol_document::styled_print_stroke(documentation_stroke, shape.style),
@@ -1692,7 +1716,7 @@ fn outside_span(start: i64, end: i64, cut: Option<(i64, i64)>) -> impl Iterator<
 
 mod plot_grid;
 mod schematic_marks;
-mod schematic_text;
+pub(in crate::render) mod schematic_text;
 mod sheet_frame;
 mod symbol_document;
 mod title_block;
