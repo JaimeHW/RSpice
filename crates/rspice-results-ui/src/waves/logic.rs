@@ -444,12 +444,21 @@ pub fn show_spaced_lanes(
             .map(|readout| readout.text)
     };
 
+    // Expansion changes the row scale. Reveal the bus once the new geometry
+    // is known, without following the header on subsequent wheel scrolls.
+    let reveal_id = response.id.with("reveal-bus");
+    let reveal = ui.data_mut(|data| data.remove_temp::<usize>(reveal_id));
     let mut top = rect.top();
     for (index, row) in input.rows.iter().enumerate() {
         let row_rect = Rect::from_min_size(
             pos2(rect.left(), top),
             vec2(rect.width(), row.height() * scale),
         );
+        if reveal == Some(index) && matches!(row, LaneRow::Bus { expanded: true, .. }) {
+            let mut target = row_rect;
+            target.set_height(target.height().min(ui.clip_rect().height()));
+            ui.scroll_to_rect(target, None);
+        }
         // Skip planning traces outside the vertical viewport, including their readouts.
         if !ui.is_rect_visible(row_rect) {
             top = row_rect.bottom();
@@ -634,6 +643,15 @@ pub fn show_spaced_lanes(
             && on_chevron
             && matches!(&input.rows[index], LaneRow::Bus { members, .. } if !members.is_empty())
         {
+            if matches!(
+                input.rows[index],
+                LaneRow::Bus {
+                    expanded: false,
+                    ..
+                }
+            ) {
+                ui.data_mut(|data| data.insert_temp(reveal_id, index));
+            }
             output.toggle_expanded = Some(index);
         } else {
             let extend = ui.input(|i| i.modifiers.command || i.modifiers.shift);

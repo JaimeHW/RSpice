@@ -36,7 +36,7 @@ pub struct StackOptions {
     /// The one analysis the stack shows, fitted to its height: the dock's
     /// Plot page. Its panes share the height down to the least a pane reads
     /// at, and the ones that do not fit are counted on a line above the
-    /// ruler that opens Results on the analysis; nothing scrolls. `None` is
+    /// ruler that opens Results. Digital lanes scroll within their own band. `None` is
     /// the Results sheet: every analysis, stacked, scrolling once the
     /// strips outgrow it.
     pub fitted: Option<AnalysisPresentationKey>,
@@ -183,9 +183,6 @@ pub struct EventLaneFrame {
     /// The gutter's name column; its value column is the rest of the margin.
     pub name_width: f32,
     pub right_margin: f32,
-    /// How many of the lanes, from the top, a fitted strip has room for;
-    /// `None` draws every one, in a band that scrolls through them.
-    pub rows: Option<usize>,
 }
 
 /// The shares of the strip the name column keeps between until the reader
@@ -1192,8 +1189,7 @@ pub fn show(
             );
         }
     };
-    // A fitted stack never scrolls: the wheel over a pane zooms it, and a
-    // strip cut by the foot reads as a fault.
+    // Only the lanes scroll in a fitted stack. The wheel over an analog pane zooms it.
     if options.fitted.is_some() {
         ui.scope(|ui| strips(ui));
     } else {
@@ -1610,12 +1606,12 @@ fn show_strip_plot(
     let count = panes.len();
     let gutter = strip_gutter(ui, host, model);
     let marker_height = event_marker_band(ui, host, model, (x_domain, gutter));
-    let (lanes_height, unseen_lanes) = event_lane_band(
+    let lanes_height = event_lane_band(
         ui,
         host,
         model,
         (x_domain, gutter),
-        (count, wanted_lanes, options.fitted.is_some()),
+        (count, wanted_lanes),
         &t,
     );
     let lane_height = marker_height + lanes_height;
@@ -1643,13 +1639,13 @@ fn show_strip_plot(
             available.height() - lane_height - WAVE_SHARED_X_HEIGHT,
             &needs,
             active,
-            unseen_xy + unseen_lanes,
+            unseen_xy,
         )
     } else {
         vec![true; count]
     };
     let unseen = shown.iter().filter(|shown| !**shown).count() + unseen_xy;
-    let overflow_height = if unseen + unseen_lanes > 0 {
+    let overflow_height = if unseen > 0 {
         FITTED_OVERFLOW_HEIGHT
     } else {
         0.0
@@ -1794,8 +1790,8 @@ fn show_strip_plot(
     if rects.len() == count {
         super::strip_drag::drops(ui, host, model, &rects);
     }
-    if unseen + unseen_lanes > 0 {
-        fitted_overflow(ui, host, model, (unseen, unseen_lanes, gutter), &t);
+    if unseen > 0 {
+        fitted_overflow(ui, host, model, unseen, gutter, &t);
     }
     let shared_x_height = if expanded_count == 0 {
         WAVE_SHARED_X_HEIGHT.min((available.height() - lane_height - overflow_height).max(0.0))
@@ -1836,14 +1832,13 @@ fn fitted_panes(room: f32, needs: &[f32], active: Option<usize>, unseen: usize) 
     shown
 }
 
-/// The line a fitted strip draws above its ruler when it has no room for
-/// every pane or lane: how many of each it does not draw, and the link that
-/// opens Results on the analysis, where every one stands.
+/// Count unfitted analog and XY panes. Digital rows stay in their scroll area.
 fn fitted_overflow(
     ui: &mut Ui,
     host: &mut impl StackHost,
     model: &StripModel,
-    (unseen, unseen_lanes, gutter): (usize, usize, Gutter),
+    unseen: usize,
+    gutter: Gutter,
     t: &Tokens,
 ) {
     let height = FITTED_OVERFLOW_HEIGHT.min(ui.available_height().max(0.0));
@@ -1856,19 +1851,7 @@ fn fitted_overflow(
         rect.top(),
         egui::Stroke::new(1.0, t.color.canvas_grid),
     );
-    let counted = |count: usize, one: &str| match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        _ => Some(format!("{count} {one}s")),
-    };
-    let count = format!(
-        "+{}",
-        [counted(unseen, "pane"), counted(unseen_lanes, "lane")]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let count = format!("+{unseen} pane{}", if unseen == 1 { "" } else { "s" });
     let mut line = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(egui::Rect::from_min_max(
@@ -2329,7 +2312,6 @@ fn event_frame(
         left_margin: gutter.width(),
         name_width: gutter.name,
         right_margin: gutter.right_margin(),
-        rows: None,
     }
 }
 
@@ -2358,19 +2340,17 @@ fn event_marker_band(
     height
 }
 
-/// Draw the strip's logic and bus lanes above its panes, on their time axis,
-/// and return the height they took, seam included, and how many of them a
-/// fitted strip had no room for.
+/// Draw the logic and bus lanes on the panes' time axis. Return their height including the seam.
 fn event_lane_band(
     ui: &mut Ui,
     host: &mut impl StackHost,
     model: &StripModel,
     domain: ((f64, f64), Gutter),
-    (pane_count, wanted, fitted): (usize, f32, bool),
+    (pane_count, wanted): (usize, f32),
     t: &Tokens,
-) -> (f32, usize) {
+) -> f32 {
     if wanted <= 0.0 {
-        return (0.0, 0);
+        return 0.0;
     }
     let available = ui.available_rect_before_wrap().height().max(0.0);
     let cap = if pane_count == 0 {
@@ -2378,47 +2358,22 @@ fn event_lane_band(
     } else {
         available * EVENT_LANE_SHARE
     };
-    // A fitted strip draws the lanes that fit whole, from the top, and
-    // counts the others with its panes; a stack's band scrolls through them.
-    let (height, rows, unseen) = if fitted {
-        let specs =
-            super::lanes::lane_specs(model, host.session().event_lanes.get(&model.analysis_key));
-        let room = if wanted <= cap || pane_count > 0 {
-            cap
-        } else {
-            cap - FITTED_OVERFLOW_HEIGHT
-        };
-        let (mut used, mut rows) = (0.0, 0);
-        for spec in &specs {
-            if used + spec.height() > room {
-                break;
-            }
-            used += spec.height();
-            rows += 1;
-        }
-        (used, Some(rows), specs.len() - rows)
-    } else {
-        (wanted.min(cap), None, 0)
-    };
-    if height <= 0.0 {
-        return (0.0, unseen);
+    if cap <= 0.0 {
+        return 0.0;
     }
-    // Spend spare space only after the compact rows fit. The time ruler,
-    // fitted overflow count and scroll range share the same height.
+    // The bus header and its bits share a scroll area in both workspaces.
+    // Keep the ruler outside it even when the last bus expands past the bottom.
     let row_scale = host
         .session()
         .lane_spacing
         .scale(wanted, cap, pane_count == 0);
-    // In Results keep the time ruler at the bottom even for fixed row heights.
-    // A fitted dock may also need space for its overflow link.
-    let height = if pane_count == 0 && !fitted {
+    let height = if pane_count == 0 {
         cap
     } else {
-        (height * row_scale).min(cap)
+        (wanted * row_scale).min(cap)
     };
     let frame = EventLaneFrame {
         row_scale,
-        rows,
         ..event_frame(host, model, domain)
     };
     ui.allocate_ui_with_layout(
@@ -2426,28 +2381,21 @@ fn event_lane_band(
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
             ui.set_height(height);
-            if rows.is_some() {
-                host.show_event_lanes(ui, model, frame);
-            } else {
-                // A scroll area is at least 64 points tall unless told
-                // otherwise, which would push the panes below the strip for
-                // one or two lanes.
-                egui::ScrollArea::vertical()
-                    .id_salt(("event-lanes", model.analysis_index))
-                    .max_height(height)
-                    .min_scrolled_height(height)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| host.show_event_lanes(ui, model, frame));
-            }
+            egui::ScrollArea::vertical()
+                .id_salt(("event-lanes", model.analysis_index))
+                .max_height(height)
+                .min_scrolled_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| host.show_event_lanes(ui, model, frame));
         },
     );
     if pane_count == 0 {
-        return (height, unseen);
+        return height;
     }
     let (seam, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter().rect_filled(seam, 0.0, t.color.canvas_grid);
-    (height + 1.0, unseen)
+    height + 1.0
 }
 
 fn show_unit_pane(
