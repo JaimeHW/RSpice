@@ -204,7 +204,10 @@ impl SemanticAnalyzer {
             statements: Vec::new(),
             span: routine.span,
         };
-        for local in self.collect_process_locals(&block) {
+        self.digital_scopes.push(scope);
+        let locals = self.collect_process_locals(&block, None);
+        let mut scope = self.digital_scopes.pop().expect("routine arguments");
+        for local in locals {
             self.push_routine_local(&mut scope, local);
         }
         scope

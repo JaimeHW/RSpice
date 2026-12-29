@@ -152,8 +152,17 @@ pub(crate) fn selector_constant(
     source: &DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
+    scoped_selector_constant(expression, source, time_scale, &[])
+}
+
+pub(crate) fn scoped_selector_constant(
+    expression: &Expression,
+    source: &DigitalConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    scopes: &[Vec<crate::semantic::AnalyzedProcessLocal>],
+) -> Option<crate::numeric_literal::NumericLiteralValue> {
     let resolved = constants::resolve(source, time_scale, &[], &[], &[], [expression]).ok()?;
-    constants::scalar(expression, &resolved, time_scale)
+    constants::analyzed_selector(expression, &resolved, time_scale, scopes)
 }
 
 /// Constant evaluation for source elaboration, not procedural digital code.
@@ -4180,17 +4189,14 @@ impl ProcessLowerer<'_> {
                     .flat_map(|d| d.items.iter().map(|item| item.name.to_string())),
             );
         }
-        // SV bounds see declarations preceding the item being sized. The
-        // parser retains source order within each list, so merge the lists
-        // as we go. Other dialects retain their whole-scope array checks.
-        let mut packed = inner.digital_variables.iter().peekable();
-        for declaration in &inner.variables {
-            if sv {
-                while let Some(earlier) = packed.next_if(|d| d.span.start < declaration.span.start)
-                {
-                    self.declare_packed_locals(block, earlier, &names);
+        for declaration in inner.local_declarations(sv) {
+            let declaration = match declaration {
+                crate::semantic::BlockDeclaration::Packed(decl) => {
+                    self.declare_packed_locals(block, decl, &names);
+                    continue;
                 }
-            }
+                crate::semantic::BlockDeclaration::Numeric(decl) => decl,
+            };
             // A `real` is not a narrow four-state value and does not go through
             // the width machinery at all: it is declared, initialized and read
             // in the real domain, which is what lets a process hold what a
@@ -4236,10 +4242,6 @@ impl ProcessLowerer<'_> {
                 self.locals[usize::from(local)].integer = true;
                 self.declare_local_array(block, local, &item.dimensions, &names);
             }
-        }
-
-        for declaration in packed {
-            self.declare_packed_locals(block, declaration, &names);
         }
     }
 

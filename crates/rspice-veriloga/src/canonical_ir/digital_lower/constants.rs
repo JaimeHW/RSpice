@@ -100,6 +100,38 @@ pub(crate) fn integer_assignment_constant(
     )
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum QueryScope<'a> {
+    Process(&'a ProcessLowerer<'a>),
+    Analysis(&'a [Vec<crate::semantic::AnalyzedProcessLocal>]),
+}
+
+fn analyzed_local<'a>(
+    scopes: &'a [Vec<crate::semantic::AnalyzedProcessLocal>],
+    name: &str,
+) -> Option<&'a crate::semantic::AnalyzedProcessLocal> {
+    scopes
+        .iter()
+        .rev()
+        .find_map(|scope| scope.iter().find(|local| local.name == name))
+}
+
+pub(super) fn analyzed_selector(
+    expression: &Expression,
+    resolved: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    scopes: &[Vec<crate::semantic::AnalyzedProcessLocal>],
+) -> Option<crate::numeric_literal::NumericLiteralValue> {
+    scalar_impl(
+        expression,
+        resolved,
+        time_scale,
+        None,
+        Context::SELF_DETERMINED,
+        (!scopes.is_empty()).then_some(QueryScope::Analysis(scopes)),
+    )
+}
+
 pub(super) fn scoped_index(
     scope: &ProcessLowerer<'_>,
     expression: &Expression,
@@ -111,7 +143,7 @@ pub(super) fn scoped_index(
         scope.time_scale,
         shapes,
         Context::SELF_DETERMINED,
-        Some(scope),
+        Some(QueryScope::Process(scope)),
     )? {
         crate::numeric_literal::NumericLiteralValue::Integer(value) => Some(value),
         crate::numeric_literal::NumericLiteralValue::Real(value) => {
@@ -126,7 +158,7 @@ fn scalar_impl(
     time_scale: crate::time_scale::ModuleTimeScale,
     shapes: Option<&expressions::Shapes>,
     context: Context,
-    scope: Option<&ProcessLowerer<'_>>,
+    scope: Option<QueryScope<'_>>,
 ) -> Option<crate::numeric_literal::NumericLiteralValue> {
     let (value, signed) = constant_value(expression, resolved, time_scale, shapes, context, scope)?;
     use crate::numeric_literal::NumericLiteralValue::{Integer, Real};
@@ -146,13 +178,16 @@ pub(super) fn constant_value(
     time_scale: crate::time_scale::ModuleTimeScale,
     shapes: Option<&expressions::Shapes>,
     context: Context,
-    scope: Option<&ProcessLowerer<'_>>,
+    scope: Option<QueryScope<'_>>,
 ) -> Option<(DigitalScalar, bool)> {
     let mut reads = BTreeSet::new();
     let queries = collect_reads(expression, &mut reads, false);
     if reads.iter().any(|name| {
-        scope.is_some_and(|scope| {
-            scope.lookup_local(name).is_some() || scope.index.contains_key(name.as_str())
+        scope.is_some_and(|scope| match scope {
+            QueryScope::Process(scope) => {
+                scope.lookup_local(name).is_some() || scope.index.contains_key(name.as_str())
+            }
+            QueryScope::Analysis(scopes) => analyzed_local(scopes, name).is_some(),
         }) || (name != "inf"
             && !resolved.bits.contains_key(name.as_str())
             && resolved.integer(name).is_none()
@@ -196,11 +231,19 @@ pub(super) fn constant_value(
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
-    if let Some(scope) =
-        scope.filter(|s| queries && s.sv_visible_through.is_some() && !s.locals.is_empty())
-    {
+    if queries {
         // Only unevaluated operands can refer to locals at this point.
-        bind_expression_locals(&mut lowerer, entry, expression, scope, false);
+        match scope {
+            Some(QueryScope::Process(scope))
+                if scope.sv_visible_through.is_some() && !scope.locals.is_empty() =>
+            {
+                bind_expression_locals(&mut lowerer, entry, expression, scope, false);
+            }
+            Some(QueryScope::Analysis(scopes)) => {
+                bind_analyzed_types(&mut lowerer, entry, expression, scopes)?
+            }
+            _ => {}
+        }
     }
     let prepared;
     let shapes = match shapes {
@@ -930,6 +973,70 @@ pub(super) fn initializer(
         None,
     )
     .map(Some)
+}
+
+/// Semantic select checks need lexical shapes, never the values of
+/// runtime locals. Keep them off the module's constant table, which also
+/// types the bodies of functions called by this expression.
+fn bind_analyzed_types(
+    lowerer: &mut ProcessLowerer<'_>,
+    entry: BlockId,
+    expression: &Expression,
+    scopes: &[Vec<crate::semantic::AnalyzedProcessLocal>],
+) -> Option<()> {
+    use crate::semantic::ProcessLocalKind;
+    let mut names = BTreeSet::new();
+    collect_expression_reads(expression, &mut names);
+    lowerer.sv_visible_through = Some(u32::MAX);
+    lowerer.scopes.push(Vec::new());
+    for name in names {
+        let Some(local) = analyzed_local(scopes, &name) else {
+            continue;
+        };
+        if local.dynamic_array
+            || matches!(
+                local.kind,
+                ProcessLocalKind::String | ProcessLocalKind::Event
+            )
+        {
+            return None;
+        }
+        let name = Some(local.name.clone());
+        let id = if local.kind == ProcessLocalKind::Real {
+            lowerer.declare_real_local(entry, name, local.span, None)
+        } else {
+            let integer = local.kind == ProcessLocalKind::Integer;
+            let shape = routines::RoutineShape {
+                real: false,
+                two_state: false,
+                integer,
+                signed: integer,
+                packed: integer || local.range.is_some(),
+                bounds: if integer {
+                    INTEGER_BOUNDS
+                } else {
+                    local.range.unwrap_or(VectorBounds::SCALAR)
+                },
+            };
+            lowerer.declare_local(entry, name, shape, local.span, None)
+        };
+        if let Some(bounds) = local.unpacked {
+            let dimensions: Vec<_> = local.dimensions.iter().map(|d| (d.msb, d.lsb)).collect();
+            let layout = crate::array_index::UnpackedArrayLayout::new(
+                &dimensions,
+                crate::semantic::max_array_elements(),
+            )
+            .ok()?;
+            lowerer.locals[usize::from(id)].frame_array =
+                Some(Box::new(local_arrays::RoutineArray {
+                    whole_values: true,
+                    layout,
+                    dimensions,
+                    bounds,
+                }));
+        }
+    }
+    Some(())
 }
 
 /// Bind the shapes of directly referenced locals for type queries. Only a

@@ -909,6 +909,32 @@ impl ProcessLocalKind {
     }
 }
 
+pub(crate) enum BlockDeclaration<'a> {
+    Numeric(&'a VariableDecl),
+    Packed(&'a DigitalVariableDecl),
+}
+
+impl DigitalBlock {
+    /// SV bounds see preceding declarations. The parser retains source
+    /// order within each list, so merge the lists without sorting or copying.
+    pub(crate) fn local_declarations(
+        &self,
+        sv: bool,
+    ) -> impl Iterator<Item = BlockDeclaration<'_>> {
+        let mut numeric = self.variables.iter().peekable();
+        let mut packed = self.digital_variables.iter().peekable();
+        std::iter::from_fn(move || {
+            if let Some(n) = numeric.peek()
+                && (!sv || packed.peek().is_none_or(|p| n.span.start <= p.span.start))
+            {
+                numeric.next().map(BlockDeclaration::Numeric)
+            } else {
+                packed.next().map(BlockDeclaration::Packed)
+            }
+        })
+    }
+}
+
 /// Where a name resolves.
 enum Resolution {
     /// A variable declared in an enclosing `begin`/`end` block.
@@ -2705,6 +2731,22 @@ impl SemanticAnalyzer {
         });
     }
 
+    fn local_selector(
+        &self,
+        expression: &Expression,
+    ) -> Option<crate::numeric_literal::NumericLiteralValue> {
+        crate::canonical_ir::digital_lower::scoped_selector_constant(
+            expression,
+            &self.digital_selector_constants,
+            self.current_time_scale,
+            if self.module_language == SourceLanguage::SystemVerilog {
+                &self.digital_scopes
+            } else {
+                &[]
+            },
+        )
+    }
+
     fn resolve_unpacked_range(
         &mut self,
         dimensions: &[ArrayDimension],
@@ -2722,11 +2764,7 @@ impl SemanticAnalyzer {
         let mut axes = Vec::with_capacity(dimensions.len());
         for dimension in dimensions {
             if dimension.by_size {
-                let size = crate::canonical_ir::digital_lower::selector_constant(
-                    &dimension.end,
-                    &self.digital_selector_constants,
-                    self.current_time_scale,
-                );
+                let size = self.local_selector(&dimension.end);
                 let bounds = match size {
                     Some(crate::numeric_literal::NumericLiteralValue::Integer(n)) => {
                         ArrayDimension::size_bounds(n)
@@ -2842,12 +2880,7 @@ impl SemanticAnalyzer {
         keyword: &str,
     ) -> Option<VectorBounds> {
         let bound = |expression| {
-            crate::canonical_ir::digital_lower::selector_constant(
-                expression,
-                &self.digital_selector_constants,
-                self.current_time_scale,
-            )
-            .map(|value| match value {
+            self.local_selector(expression).map(|value| match value {
                 crate::numeric_literal::NumericLiteralValue::Integer(value) => {
                     ConstantValue::Integer(value)
                 }
@@ -3152,22 +3185,25 @@ impl SemanticAnalyzer {
                 }
             }
             DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
-                let scope = self.collect_process_locals(block);
+                let sv = self.module_language == SourceLanguage::SystemVerilog;
+                let scope = self.collect_process_locals(block, sv.then_some((signals, index)));
                 self.digital_scopes.push(scope);
-                // Initializers are checked inside the scope they belong to, so
-                // `integer i = 0, j = i;` resolves the way it reads.
-                for declaration in &block.variables {
-                    for item in &declaration.items {
-                        if let Some(init) = &item.init {
-                            self.check_digital_expression(init, signals, index);
-                        }
-                    }
-                }
-                for declaration in &block.digital_variables {
-                    for item in &declaration.items {
-                        if let Some(init) = &item.init {
-                            self.check_digital_expression(init, signals, index);
-                        }
+                if !sv {
+                    // The Verilog-AMS extension sees the entire block.
+                    for init in block
+                        .variables
+                        .iter()
+                        .flat_map(|d| &d.items)
+                        .filter_map(|item| item.init.as_ref())
+                        .chain(
+                            block
+                                .digital_variables
+                                .iter()
+                                .flat_map(|d| &d.items)
+                                .filter_map(|item| item.init.as_ref()),
+                        )
+                    {
+                        self.check_digital_expression(init, signals, index);
                     }
                 }
                 for inner in &block.statements {
@@ -3284,89 +3320,101 @@ impl SemanticAnalyzer {
     pub(super) fn collect_process_locals(
         &mut self,
         block: &DigitalBlock,
+        check: Option<(&[AnalyzedDigitalSignal], &HashMap<SmolStr, usize>)>,
     ) -> Vec<AnalyzedProcessLocal> {
-        let mut scope: Vec<AnalyzedProcessLocal> = Vec::new();
-
-        for declaration in &block.variables {
-            let kind = match declaration.var_type {
-                VarType::Real => ProcessLocalKind::Real,
-                VarType::Integer => ProcessLocalKind::Integer,
-                VarType::String => ProcessLocalKind::String,
-            };
-            for item in &declaration.items {
-                let (unpacked, dimensions) =
-                    self.resolve_unpacked_range(&item.dimensions, &item.name);
-                if !item.dimensions.is_empty() && unpacked.is_none() {
-                    continue;
+        let check_initializer = |this: &mut Self, init: &Option<Expression>| {
+            if let (Some((signals, index)), Some(init)) = (check, init) {
+                this.check_digital_expression(init, signals, index);
+            }
+        };
+        self.digital_scopes.push(Vec::new());
+        for declaration in
+            block.local_declarations(self.module_language == SourceLanguage::SystemVerilog)
+        {
+            match declaration {
+                BlockDeclaration::Numeric(declaration) => {
+                    let kind = match declaration.var_type {
+                        VarType::Real => ProcessLocalKind::Real,
+                        VarType::Integer => ProcessLocalKind::Integer,
+                        VarType::String => ProcessLocalKind::String,
+                    };
+                    for item in &declaration.items {
+                        self.push_process_local(
+                            &item.name,
+                            item.span,
+                            &item.dimensions,
+                            kind,
+                            None,
+                            None,
+                        );
+                        check_initializer(self, &item.init);
+                    }
                 }
-                self.push_process_local(
-                    &mut scope,
-                    AnalyzedProcessLocal {
-                        read_only: None,
-                        dynamic_array: false,
-                        unpacked,
-                        dimensions,
-                        name: item.name.clone(),
-                        kind,
-                        range: None,
-                        // IEEE 1364-2005 section 3.9: an `integer` is 32 bits.
-                        // A `real` has no bit width, and says so with zero.
-                        width: u32::from(kind == ProcessLocalKind::Integer) * 32,
-                        span: item.span,
-                    },
-                );
+                BlockDeclaration::Packed(declaration) => {
+                    let range = self.resolve_vector_range(declaration.range.as_ref(), "reg");
+                    let kind = if declaration.kind == DigitalVariableKind::Event {
+                        ProcessLocalKind::Event
+                    } else {
+                        ProcessLocalKind::Reg
+                    };
+                    for item in &declaration.items {
+                        self.push_process_local(
+                            &item.name,
+                            item.span,
+                            &item.dimensions,
+                            kind,
+                            range,
+                            declaration.const_lifetime.map(|_| ReadOnlyLocal::Const),
+                        );
+                        check_initializer(self, &item.init);
+                    }
+                }
             }
         }
-
-        for declaration in &block.digital_variables {
-            let range = self.resolve_vector_range(declaration.range.as_ref(), "reg");
-            for item in &declaration.items {
-                let (unpacked, dimensions) =
-                    self.resolve_unpacked_range(&item.dimensions, &item.name);
-                if !item.dimensions.is_empty() && unpacked.is_none() {
-                    continue;
-                }
-                self.push_process_local(
-                    &mut scope,
-                    AnalyzedProcessLocal {
-                        read_only: declaration.const_lifetime.map(|_| ReadOnlyLocal::Const),
-                        dynamic_array: false,
-                        unpacked,
-                        dimensions,
-                        name: item.name.clone(),
-                        kind: if declaration.kind == DigitalVariableKind::Event {
-                            ProcessLocalKind::Event
-                        } else {
-                            ProcessLocalKind::Reg
-                        },
-                        range,
-                        width: range.map_or(1, VectorBounds::width),
-                        span: item.span,
-                    },
-                );
-            }
-        }
-
-        scope
+        self.digital_scopes.pop().expect("block scope")
     }
 
     fn push_process_local(
         &mut self,
-        scope: &mut Vec<AnalyzedProcessLocal>,
-        local: AnalyzedProcessLocal,
+        name: &SmolStr,
+        span: Span,
+        axes: &[ArrayDimension],
+        kind: ProcessLocalKind,
+        range: Option<VectorBounds>,
+        read_only: Option<ReadOnlyLocal>,
     ) {
-        let existing = scope.iter().find(|entry| entry.name == local.name);
-        if let Some(existing) = existing {
+        let (unpacked, dimensions) = self.resolve_unpacked_range(axes, name);
+        if !axes.is_empty() && unpacked.is_none() {
+            return;
+        }
+        let scope = self.digital_scopes.last_mut().expect("block scope");
+        if let Some(existing) = scope.iter().find(|entry| entry.name == *name) {
+            let first_defined = existing.span;
             self.record_error_at(
                 SemanticErrorKind::DuplicateSymbol {
-                    name: local.name.clone(),
-                    first_defined: existing.span,
+                    name: name.clone(),
+                    first_defined,
                 },
-                local.span,
+                span,
             );
             return;
         }
-        scope.push(local);
+        let width = match kind {
+            ProcessLocalKind::Integer => 32,
+            ProcessLocalKind::Real | ProcessLocalKind::String => 0,
+            ProcessLocalKind::Reg | ProcessLocalKind::Event => range.map_or(1, VectorBounds::width),
+        };
+        scope.push(AnalyzedProcessLocal {
+            read_only,
+            dynamic_array: false,
+            unpacked,
+            dimensions,
+            name: name.clone(),
+            kind,
+            range,
+            width,
+            span,
+        });
     }
 
     fn check_timing_control(
@@ -3571,7 +3619,14 @@ impl SemanticAnalyzer {
         index: &HashMap<SmolStr, usize>,
     ) -> Option<ConstantValue> {
         let mut runtime_name = false;
-        super::flow_probes::visit_expression(expression, &mut |expression| {
+        crate::ast::visit_expression_while(expression, &mut |expression| {
+            // The object is not read. The selector evaluator checks any
+            // separate dimension argument as a value expression.
+            if self.module_language == SourceLanguage::SystemVerilog
+                && matches!(expression, Expression::SystemFunction(call) if call.is_object_query())
+            {
+                return false;
+            }
             let name = match expression {
                 Expression::Identifier(identifier) => Some(&identifier.name),
                 Expression::ArrayAccess(access) => Some(&access.array),
@@ -3588,17 +3643,13 @@ impl SemanticAnalyzer {
             {
                 runtime_name = true;
             }
+            true
         });
         if runtime_name {
             return None;
         }
         use crate::numeric_literal::NumericLiteralValue::{Integer, Real};
-        crate::canonical_ir::digital_lower::selector_constant(
-            expression,
-            &self.digital_selector_constants,
-            self.current_time_scale,
-        )
-        .map(|value| match value {
+        self.local_selector(expression).map(|value| match value {
             Integer(value) => ConstantValue::Integer(value),
             Real(value) => ConstantValue::Real(value),
         })

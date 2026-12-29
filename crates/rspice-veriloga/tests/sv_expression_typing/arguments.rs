@@ -316,6 +316,41 @@ fn later_locals_do_not_hide_parameters_in_declaration_bounds() {
 }
 
 #[test]
+fn local_queries_can_size_declarations_and_fixed_or_indexed_selects() {
+    let src = r#"module m;
+        parameter integer W=4;
+        function automatic integer width(); return $bits(W); endfunction
+        function automatic integer part(input logic [3:0] arg);
+            // The call sees module W (32 bits) while the direct query sees
+            // the local W (2 bits), so this is a descending range [33:5].
+            logic [1:0] W;
+            logic [$bits(W)+width()-1:5] extra;
+            logic [$bits(arg)-1:0] word;
+            integer a[$bits(word)];
+            logic [7:0] data;
+            data='1;
+            return data[0+:$size(a)] + data[$bits(word)-1:0] + $bits(extra[6:5]);
+        endfunction
+        localparam integer FOLDED=part(0);
+        logic [7:0] live, folded, first;
+        initial begin : scope
+            static logic [7:0] data='1, v=data[W-1:0];
+            integer W;
+            live=part(0); folded=FOLDED; first=v;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["live", "folded", "first"]),
+        ["00100000", "00100000", "00001111"]
+    );
+    refused(
+        "module m; parameter integer W=1; initial begin : block integer W; logic [7:0] data; data[0+:$size(data,W)]=1; end endmodule",
+        "positive constant",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;
