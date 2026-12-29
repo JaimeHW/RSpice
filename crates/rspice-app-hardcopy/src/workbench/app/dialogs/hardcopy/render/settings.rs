@@ -152,6 +152,14 @@ impl<'u> Rows<'u> {
         self.lines(label, Tokens::get(self.ui.ctx()).metrics.ctl_h, control)
     }
 
+    /// A sentence about the row above it.
+    fn note(&mut self, text: &str) {
+        let text = faint_text(self.ui, text);
+        self.lines("", tokens::FS_0, |ui, _| {
+            ui.add(egui::Label::new(text).wrap());
+        });
+    }
+
     /// A row `height` tall, its label level with its first line.
     ///
     /// Every row is its own id scope named by its label, so a row that shows
@@ -908,6 +916,10 @@ fn content_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &m
             .entries()
             .iter()
             .any(|entry| entry.include_in_legend());
+    // The values the last run solved, on a drawing it answers for.
+    let values = draft.printable_values().map(|solved| solved.out_of_date);
+    let lettered_values = draft.letters_solved_values();
+    let mut letters_values = lettered_values;
     let mut checks: Vec<(&str, &mut bool)> = vec![("Title block", &mut title_block)];
     if legend {
         checks.push(("Legend", &mut draft.include_legends));
@@ -922,7 +934,16 @@ fn content_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &m
         checks.push(("Schematic grid", &mut draft.include_schematic_grid));
         checks.push(("Paper", &mut draft.include_sheet_paper));
     }
+    if values.is_some() {
+        checks.push(("Operating-point values", &mut letters_values));
+    }
     check_grid(rows, "Show", &mut checks);
+    if letters_values != lettered_values {
+        draft.solved_values = Some(letters_values);
+    }
+    if values == Some(true) {
+        rows.note("The design has changed since these values were solved, so they print faded.");
+    }
     if title_block != shown_title_block {
         if sheet.is_some() {
             draft.include_sheet_title_block = title_block;
