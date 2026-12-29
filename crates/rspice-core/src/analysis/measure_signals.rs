@@ -7624,53 +7624,10 @@ fn materialize_differential_voltage_signals(
         }
     };
     for statement in statements {
-        match &statement.measure_type {
-            MeasureType::Delay { trig, targ, .. } => {
-                for clause in [trig, targ] {
-                    if let TriggerEvent::When(condition) = &clause.event {
-                        add(&condition.left);
-                        if let MeasureOperand::Waveform(right) = &condition.right {
-                            add(right);
-                        }
-                    }
-                }
-            }
-            MeasureType::Find { signal, when, .. }
-            | MeasureType::Derivative { signal, when, .. } => {
-                add(signal);
-                if let Some(when) = when {
-                    add(&when.left);
-                    if let MeasureOperand::Waveform(right) = &when.right {
-                        add(right);
-                    }
-                }
-            }
-            MeasureType::When { condition, .. } => {
-                add(&condition.left);
-                if let MeasureOperand::Waveform(right) = &condition.right {
-                    add(right);
-                }
-            }
-            MeasureType::ErrorFunction {
-                measured,
-                comparison,
-                ..
-            } => {
-                add(measured);
-                add(comparison);
-            }
-            MeasureType::FileError { signal, .. }
-            | MeasureType::Min { signal, .. }
-            | MeasureType::Max { signal, .. }
-            | MeasureType::PeakToPeak { signal, .. }
-            | MeasureType::Avg { signal, .. }
-            | MeasureType::Rms { signal, .. }
-            | MeasureType::Integ { signal, .. }
-            | MeasureType::OnOff { signal, .. }
-            | MeasureType::Fourier { signal, .. }
-            | MeasureType::FftMetric { signal, .. } => add(signal),
-            MeasureType::Param { .. } | MeasureType::Equation { .. } => {}
-        }
+        visit_waveforms(statement, &mut add);
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
     }
 
     let signal_index = CanonicalMeasureSignalIndex::new(signals);
@@ -7694,7 +7651,6 @@ fn materialize_differential_voltage_signals(
             continue;
         };
         let waveform = positive
-            .iter()
             .zip(negative)
             .map(|(positive, negative)| positive - negative)
             .collect();
@@ -7719,20 +7675,26 @@ fn measurement_node_waveform<'a>(
     node: &str,
     point_count: usize,
     signals: &CanonicalMeasureSignalIndex<'a>,
-) -> Result<Option<Vec<Value>>, String> {
-    if node == "0" {
-        return Ok(Some(vec![0.0; point_count]));
-    }
-    let Some(waveform) = signals.get(node)? else {
-        return Ok(None);
+) -> Result<Option<impl Iterator<Item = Value> + 'a>, String> {
+    // Both sides can span a long transient. Borrow the original samples
+    // and represent ground by an implicit zero instead of a third column.
+    let values = if node == "0" {
+        None
+    } else {
+        let Some(waveform) = signals.get(node)? else {
+            return Ok(None);
+        };
+        if waveform.len() != point_count {
+            return Err(format!(
+                "measurement node '{node}' has {} points, expected {point_count}",
+                waveform.len()
+            ));
+        }
+        Some(waveform)
     };
-    if waveform.len() != point_count {
-        return Err(format!(
-            "measurement node '{node}' has {} points, expected {point_count}",
-            waveform.len()
-        ));
-    }
-    Ok(Some(waveform.to_owned()))
+    Ok(Some(
+        (0..point_count).map(move |i| values.map_or(0.0, |v| v[i])),
+    ))
 }
 
 /// Evaluate the netlist's transient .MEAS statements against a result.
