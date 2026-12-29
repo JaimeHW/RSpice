@@ -170,7 +170,8 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
 /// the run Verify judges; when it started, after "Reference" for the plan's
 /// reference, "Failed" or "Stopped" for a run that did not finish and "Out of
 /// date" for one something has changed since, which `changed` says; and, on
-/// hover, its full label, how it ended and what has changed.
+/// hover, its full label, how it ended and what has changed. The list has no
+/// room for two of those words and the time: the time stays in the label.
 pub(in crate::workbench) fn run_flow(
     run: &SimulationRun,
     reference: bool,
@@ -193,7 +194,9 @@ pub(in crate::workbench) fn run_flow(
     if changed.is_some() {
         result.push("Out of date".to_owned());
     }
-    result.extend(run_time(run));
+    if result.len() < 2 {
+        result.extend(run_time(run));
+    }
     let mut sentence = format!("{} \u{b7} {word}", run.label);
     if reference {
         sentence.push_str(" \u{b7} reference");
@@ -450,7 +453,11 @@ fn corners_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentat
     let points = sheet.points.len();
     let result = match failing_points(sheet) {
         0 => sheet.points_words(),
-        failing => format!("{} of {} fail", grouped_count(failing), grouped_count(points)),
+        failing => format!(
+            "{} of {} fail",
+            grouped_count(failing),
+            grouped_count(points)
+        ),
     };
     let mark = match counts_problem(sheet) {
         Some(problem) => FlowMark::Problem(problem),

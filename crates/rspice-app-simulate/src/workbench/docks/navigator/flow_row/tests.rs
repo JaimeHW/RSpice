@@ -260,6 +260,13 @@ fn a_run_row_leads_with_its_verdict_and_says_when_it_started() {
         Some("The circuit has changed since Run 3."),
     );
     assert_eq!(changed.result, format!("Out of date \u{b7} {time}"));
+    let changed_reference = run_flow(
+        &completed,
+        true,
+        None,
+        Some("The circuit has changed since Run 3."),
+    );
+    assert_eq!(changed_reference.result, "Reference \u{b7} Out of date");
     assert_eq!(changed.mark, FlowMark::Nothing);
     assert_eq!(
         changed.sentence,
