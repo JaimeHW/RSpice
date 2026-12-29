@@ -72,6 +72,13 @@ fn bounds(
                 dims.ranges.push(lowerer.declared_range_of(name));
             }
         }
+    } else if let Expression::Call(call) = operand
+        && let Some(result) = lowerer.user_function(call).and_then(|sig| sig.result)
+        && result.packed
+    {
+        // A call retains its declared result type, including a one-bit
+        // vector. An operator on that result gets a normalized range below.
+        dims.ranges.push(result.bounds);
     } else if !shape.real && shape.width > 1 {
         dims.ranges.push(VectorBounds {
             msb: i64::from(shape.width) - 1,

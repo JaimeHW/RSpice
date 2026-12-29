@@ -201,6 +201,23 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn query_a_function_result_using_its_declared_packed_range() {
+    let source = r#"module m;
+        logic [7:0] q;
+        function automatic logic [-3:0] ascending(); return 1; endfunction
+        function automatic bit [5:5] one(); return 0; endfunction
+        localparam int FIRST=$left(ascending());
+        if ($size(one())==1) begin : chosen
+            initial q={FIRST===-3, $increment(ascending())===-1,
+                $high(ascending())===0, $dimensions(one())===1,
+                $left(one())===5, $right(one())===5, $bits(one())===1,
+                $left(ascending()+4'b0)===3};
+        end else initial q=0;
+    endmodule"#;
+    assert_eq!(execute(source, ["q"]), ["11111111"]);
+}
+
+#[test]
 fn partial_unpacked_queries_keep_the_remaining_axes_and_normalize_packed_slices() {
     let source = r#"module m;
         logic [3:0] z[1:3][0:2][3:5];
