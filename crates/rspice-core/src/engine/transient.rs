@@ -4040,6 +4040,8 @@ impl Engine {
                 omitted.join(", ")
             )));
         }
+        let mut circuit = circuit;
+        engine.prepare_pss_sources(&mut circuit, netlist, config)?;
         // Event shooting starts its orbit after the stabilization, so a
         // startup that has ended by then is no part of it.
         if super::pss_event::takes_event_shooting(&circuit) {
@@ -4048,17 +4050,6 @@ impl Engine {
                 None => Ok(()),
             };
         }
-        let mut circuit = circuit;
-        let basis = crate::circuit::SourceTimeBasis::new(
-            config.period() / config.points_per_period as Value,
-            config.period(),
-        );
-        basis.validate().map_err(SimulationError::Circuit)?;
-        circuit.set_independent_source_context(
-            basis,
-            engine.source_rules(netlist),
-            engine.config.resource_limits,
-        );
         let grid_steps = Self::ensure_pss_source_contract(
             &circuit,
             config.period(),

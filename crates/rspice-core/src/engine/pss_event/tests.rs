@@ -59,6 +59,41 @@ vin in 0 dc 0.5 sin(0.5 0.2 1meg 0 0 -83)
 .end
 ";
 
+#[test]
+fn event_shooting_admits_the_timing_it_will_integrate() {
+    let input =
+        |source| Netlist::parse(&SC_PULSE.replace("sin(0.5 0.2 1meg 0 0 -83)", source)).unwrap();
+    let engine = Engine::default();
+    let config = PssConfig::new(1e6).with_tstab(10e-6);
+    let validate = |netlist: &Netlist| {
+        engine.validate_pss_source_contract_with_abort(
+            netlist,
+            &["vin".into(), "vph1".into(), "vph2".into()],
+            &config,
+            &NoAbort,
+        )
+    };
+    // Missing PER takes TSTOP, one PSS period, even when stabilization
+    // takes ten. The two 10 ns ramps add one 10 ns rectangle to PW.
+    let pulse = input("PULSE(0.5 1 0 10n 10n 480n)");
+    validate(&pulse).unwrap();
+    let solved = engine.run_pss(&pulse, config.clone()).unwrap();
+    assert!((mean(&solved.result, "in") - 0.745).abs() < 1e-5);
+
+    // ngspice reads the SFFM delay. A quiet startup is not an orbit.
+    let delayed = input("SFFM(0.5 0.1 1meg 0.04 1meg 100u)\n.options rspice_dialect=ngspice");
+    for error in [
+        validate(&delayed).unwrap_err(),
+        engine.run_pss(&delayed, config.clone()).unwrap_err(),
+    ] {
+        let detail = error.to_string();
+        assert!(
+            detail.contains("VIN") && detail.contains("tstab"),
+            "{detail}"
+        );
+    }
+}
+
 /// The filter's orbit holds the sample its carrier peaks at: the fixed
 /// point of y = 0.1·x_s + 0.9·y is x_s = 0.5 + 0.2/(1 + (ω₀·Ron·C1)²)
 /// = 0.6999921 V, and v(a) tracks the carrier through Ron·C1 = 1 ns while

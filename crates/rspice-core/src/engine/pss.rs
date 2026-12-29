@@ -2539,6 +2539,31 @@ impl Engine {
         Ok((result, end.into_checkpoint()?))
     }
 
+    /// Source timing uses one requested period even when stabilization
+    /// runs longer or the shooting mesh is refined.
+    pub(super) fn pss_source_basis(config: &PssConfig) -> crate::circuit::SourceTimeBasis {
+        crate::circuit::SourceTimeBasis::new(
+            config.period() / config.points_per_period as Value,
+            config.period(),
+        )
+    }
+
+    pub(super) fn prepare_pss_sources(
+        &self,
+        circuit: &mut CircuitData,
+        netlist: &Netlist,
+        config: &PssConfig,
+    ) -> Result<(), SimulationError> {
+        let basis = Self::pss_source_basis(config);
+        basis.validate().map_err(SimulationError::Circuit)?;
+        circuit.set_independent_source_context(
+            basis,
+            self.source_rules(netlist),
+            self.config.resource_limits,
+        );
+        Ok(())
+    }
+
     /// Which shooting solves this netlist's PSS: event shooting when native
     /// shooting refuses it only for state event shooting carries and event
     /// shooting's own preflight admits it, else native shooting; either on
@@ -2554,12 +2579,14 @@ impl Engine {
         if !super::pss_event::takes_event_shooting(&circuit) {
             return Ok(PssRoute::Native(Box::new(circuit)));
         }
-        let circuit = if circuit.integrals_in_expressions && !circuit.integral_nodes.is_empty() {
+        let mut circuit = if circuit.integrals_in_expressions && !circuit.integral_nodes.is_empty()
+        {
             self.resolved_for_event_shooting(netlist)
                 .build_time_domain_circuit_with_abort(netlist, abort)?
         } else {
             circuit
         };
+        self.prepare_pss_sources(&mut circuit, netlist, config)?;
         match super::pss_event::admission_refusal(&circuit, config) {
             Some(refusal) => Err(refusal),
             None => Ok(PssRoute::Event(Box::new(circuit))),
@@ -2731,16 +2758,7 @@ impl Engine {
             &mut circuit,
             config.period() / config.points_per_period as Value,
         );
-        let source_basis = crate::circuit::SourceTimeBasis::new(
-            config.period() / config.points_per_period as Value,
-            config.period(),
-        );
-        source_basis.validate().map_err(SimulationError::Circuit)?;
-        circuit.set_independent_source_context(
-            source_basis,
-            self.source_rules(netlist),
-            self.config.resource_limits,
-        );
+        self.prepare_pss_sources(&mut circuit, netlist, &config)?;
         Self::freeze_pss_independent_sources(&mut circuit, frozen_sources)?;
         Self::ensure_analysis_capability(&circuit, super::CapabilityAnalysis::Pss)?;
         Self::ensure_supported_xyce_memristor_small_signal(&circuit, "PSS")?;
