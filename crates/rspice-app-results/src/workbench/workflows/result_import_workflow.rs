@@ -28,7 +28,7 @@ use rspice_formats::spice_raw::streamed_import::{
 use rspice_results::number_format::fmt_column_reading;
 use rspice_results::provenance::AnalysisResultFamilyMember;
 use rspice_ui_kit::panels::{Fact, PANEL_INSET, PANEL_SECTION_H, fact_rows, panel_body};
-use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights};
+use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_width};
 use rspice_ui_kit::widgets::{
     Button, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
     DialogTransactionTone, FormRows, Problem, band_header, problem_line,
@@ -1807,10 +1807,11 @@ fn result_import_plot_facts(facts: &mut Vec<(&str, String)>, draft: &ResultImpor
 }
 
 fn result_import_signal_label(waveform: &RetainedTrace) -> String {
-    waveform.unit.as_deref().map_or_else(
-        || waveform.name.clone(),
-        |unit| format!("{}  [{}]", waveform.name, unit),
-    )
+    match waveform.unit.as_deref() {
+        // A bare number has no unit to name.
+        None | Some("1") => waveform.name.clone(),
+        Some(unit) => format!("{}  [{}]", waveform.name, unit),
+    }
 }
 
 /// The first rows of the coordinate and the included signals under their
@@ -1848,9 +1849,41 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
         return;
     }
 
+    let coordinate_unit = result_import_coordinate_unit(draft).map_or("", |(unit, _)| unit);
+    let units = included
+        .iter()
+        .map(|(waveform, _)| {
+            browser_signal_unit(
+                &waveform.name,
+                waveform.unit.as_deref(),
+                analysis_default_unit(draft.analysis_type),
+            )
+        })
+        .collect::<Vec<_>>();
+    // Each column as wide as its name, so signals that differ only at the end
+    // of a long one are told apart.
+    let heads = std::iter::once(draft.coordinate_name.as_str())
+        .chain(included.iter().map(|(waveform, _)| waveform.name.as_str()))
+        .map(|head| (head, fitted_width(ui, head, []).clamp(96.0, 220.0)))
+        .collect::<Vec<_>>();
+    let columns = heads
+        .iter()
+        .map(|&(head, width)| {
+            Column::name(head, width)
+                .align(rspice_ui_kit::widgets::table::Align::Right)
+                .unsortable()
+        })
+        .collect::<Vec<_>>();
+    // The rows end clear of the level bar columns wider than the page take.
+    let across = heads.iter().map(|(_, width)| width).sum::<f32>();
+    let level_bar = if across > ui.available_width() + 0.5 {
+        rspice_ui_kit::theme::scroll_thumb_room(ui)
+    } else {
+        0.0
+    };
     let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
     let fit = Dialog::body_fill_floor(ui).map_or(usize::MAX, |floor| {
-        let room = floor - ui.cursor().top() - PANEL_SECTION_H - lines.head;
+        let room = floor - ui.cursor().top() - PANEL_SECTION_H - lines.head - level_bar;
         (room / lines.row + 1e-3).floor().max(1.0) as usize
     });
     let rows = included[0].1.len().min(draft.sample_count.max(1)).min(fit);
@@ -1872,25 +1905,6 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
         "Source preview",
         (!shown.is_empty()).then_some(shown.as_str()),
     );
-    let coordinate_unit = result_import_coordinate_unit(draft).map_or("", |(unit, _)| unit);
-    let units = included
-        .iter()
-        .map(|(waveform, _)| {
-            browser_signal_unit(
-                &waveform.name,
-                waveform.unit.as_deref(),
-                analysis_default_unit(draft.analysis_type),
-            )
-        })
-        .collect::<Vec<_>>();
-    let reading = |head: &str| {
-        Column::name(head, 96.0)
-            .align(rspice_ui_kit::widgets::table::Align::Right)
-            .unsortable()
-    };
-    let columns = std::iter::once(reading(&draft.coordinate_name))
-        .chain(included.iter().map(|(waveform, _)| reading(&waveform.name)))
-        .collect::<Vec<_>>();
     DataTable::new("rspice.result-import.preview", &columns, rows).show(ui, |row| {
         std::iter::once(Cell::quantity(fmt_column_reading(
             included[0].1[row].0,
@@ -1901,8 +1915,10 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
             first_rows
                 .get(row)
                 .and_then(|(_, sample)| *sample)
-                .map_or_else(Cell::absent, |value| {
-                    Cell::quantity(fmt_column_reading(value, unit, digits))
+                .map_or_else(Cell::absent, |value| match unit.is_empty() {
+                    // A logic level or a word's code is counted, not measured.
+                    true if value.fract() == 0.0 => Cell::number(format!("{value}")),
+                    _ => Cell::quantity(fmt_column_reading(value, unit, digits)),
                 })
         }))
         .collect()
