@@ -1653,7 +1653,8 @@ struct TransientResumePlan<'a> {
 /// Circuit construction and resume validation finish before the integration
 /// frame is entered. In particular, model compilation must not share that
 /// frame's stack reservation with the circuit builder and semantic analyzer.
-struct PreparedTransientCircuit {
+struct PreparedTransientCircuit<'a> {
+    lead_power: &'a [lead_power::LeadPowerRequest],
     circuit: crate::circuit::CircuitData,
     modified_trapezoidal_coefficients: CompanionCoefficients,
     resume_continuation: Option<ProposedIntegrationContinuation>,
@@ -1661,8 +1662,8 @@ struct PreparedTransientCircuit {
 
 /// Identity construction can parse expanded behavioral expressions. Finish it
 /// after admission and before reserving the integration body's large frame.
-struct AdmittedTransientCircuit {
-    prepared: PreparedTransientCircuit,
+struct AdmittedTransientCircuit<'a> {
+    prepared: PreparedTransientCircuit<'a>,
     identity: CheckpointIdentity,
 }
 
@@ -1710,6 +1711,8 @@ struct TransientNodeNamespace<'a> {
     /// moved to (`X1.A__EVENT_0`): the deck net records the same bit under
     /// the author's name, so these are kept only when `esave` lists them.
     converter_endpoints: &'a std::collections::BTreeSet<usize>,
+    /// Canonical terminal names resolved against the flattened circuit.
+    power_nodes: &'a HashSet<String>,
 }
 
 /// Resolve a run's bus declarations onto the node ids the sample hook keys by.
@@ -2031,6 +2034,7 @@ impl TransientCapturePlan {
             names: node_names,
             event_only: event_only_nodes,
             converter_endpoints,
+            power_nodes,
         } = nodes;
         // Measurement evaluation currently happens after integration. Until
         // measurements become online reducers, retain all analog operands for
@@ -2041,20 +2045,6 @@ impl TransientCapturePlan {
             || !netlist.assertions.is_empty()
             || !netlist.vector_files.is_empty()
             || netlist.options.output_snapshots.unwrap_or(false);
-        // P()/W() are terminal quantities, not merely branch-current aliases:
-        // the power is summed after integration from each requested device's
-        // terminal voltages. Those nodes are resolved against the flattened
-        // deck as the sum resolves them and looked up by the same spelling,
-        // so a hierarchical device's ports are the nodes the sum reads. A
-        // deck that cannot be flattened, which the run refuses when it
-        // resolves the power, retains every voltage.
-        let power_reads = lead_power::LeadPowerReads::of(netlist);
-        let retains_power_voltage = |name: &str| match &power_reads {
-            Ok(reads) => reads
-                .as_ref()
-                .is_some_and(|reads| reads.reads_voltage(name)),
-            Err(_) => true,
-        };
         let mut explicit_saves = netlist.saves.clone();
         let save_owns_complete_wildcard = netlist
             .output_requests
@@ -2101,7 +2091,8 @@ impl TransientCapturePlan {
                     .is_some_and(|nodes| nodes.contains(&Self::canonical_symbol(name)));
                 retain_all
                     || retains_bias_voltages
-                    || retains_power_voltage(name)
+                    || (!power_nodes.is_empty()
+                        && power_nodes.contains(&crate::netlist::canonical_symbol(name)))
                     || (project_xyce_complete_print_wildcard && externally_visible)
                     || complete_save_wildcard.as_ref().is_some_and(|saves| {
                         externally_visible && saves.retains_voltage_operand(name)
@@ -5466,6 +5457,7 @@ impl Engine {
             abort,
             plan,
             PreparedTransientCircuit {
+                lead_power: &lead_power,
                 circuit,
                 modified_trapezoidal_coefficients,
                 resume_continuation,
@@ -5488,7 +5480,7 @@ impl Engine {
         window: TransientRunWindow<'_>,
         abort: &dyn AbortSignal,
         plan: TransientResumePlan<'_>,
-        prepared: PreparedTransientCircuit,
+        prepared: PreparedTransientCircuit<'_>,
     ) -> Result<
         (
             TransientResult,
@@ -5531,7 +5523,7 @@ impl Engine {
         window: TransientRunWindow<'_>,
         abort: &dyn AbortSignal,
         plan: TransientResumePlan<'_>,
-        admitted: AdmittedTransientCircuit,
+        admitted: AdmittedTransientCircuit<'_>,
     ) -> Result<
         (
             TransientResult,
@@ -5543,6 +5535,7 @@ impl Engine {
         let AdmittedTransientCircuit {
             prepared:
                 PreparedTransientCircuit {
+                    lead_power,
                     mut circuit,
                     modified_trapezoidal_coefficients,
                     resume_continuation,
@@ -5592,9 +5585,10 @@ impl Engine {
         // spelling (`@x1[iout]`, `x1:iout`, `IA(x1)`) put the meter there.
         // A transistor's lead power is summed from the lead currents it
         // reports.
-        let mut requested_values = lead_power::LeadPowerReads::of(netlist)?
-            .map(|reads| reads.device_values().to_vec())
-            .unwrap_or_default();
+        let lead_power::LeadPowerReads {
+            nodes: power_nodes,
+            device_values: mut requested_values,
+        } = lead_power::LeadPowerReads::of(lead_power);
         // A magnetic N() probe retains the underlying accepted vector. Its
         // alternate spellings share that trace in output projection.
         let mut magnetic_branches = HashSet::new();
@@ -7044,13 +7038,15 @@ impl Engine {
         let code_model_buses = code_model_bus_declarations(&circuit, &node_names, &digital_buses);
         digital_buses.extend(code_model_buses);
         let converter_endpoints = circuit.mixed_converter_event_endpoints();
+        let node_namespace = TransientNodeNamespace {
+            names: &node_names,
+            event_only: &event_only_nodes,
+            converter_endpoints: &converter_endpoints,
+            power_nodes: &power_nodes,
+        };
         let (esave_variables, esave_nets) = TransientCapturePlan::validate_esave_list(
             netlist,
-            TransientNodeNamespace {
-                names: &node_names,
-                event_only: &event_only_nodes,
-                converter_endpoints: &converter_endpoints,
-            },
+            node_namespace,
             &circuit.mixed_boundary_trace_nodes(),
             &digital_buses,
             |request| {
@@ -7088,17 +7084,14 @@ impl Engine {
         }
         let mut capture_plan = TransientCapturePlan::compile(
             netlist,
-            TransientNodeNamespace {
-                names: &node_names,
-                event_only: &event_only_nodes,
-                converter_endpoints: &converter_endpoints,
-            },
+            node_namespace,
             &branch_names,
             retain_xyce_voltage_source_currents.then_some(circuit.voltage_sources.names.as_slice()),
             external_wildcard_nodes.as_ref(),
             &digital_buses,
             esave_nets.as_ref(),
         );
+        drop(power_nodes);
         if !magnetic_branches.is_empty() {
             for (name, keep) in branch_names.iter().zip(&mut capture_plan.branch_currents) {
                 *keep |= magnetic_branches.contains(&crate::netlist::canonical_symbol(name));
@@ -7423,9 +7416,9 @@ impl Engine {
                     // run that records its device values in its result rather
                     // than its rows sums its powers after the run.
                     let powers = if initial_device_ops.is_some() && device_ops.is_empty() {
-                        Vec::new()
+                        &[][..]
                     } else {
-                        lead_power::requested_lead_power(netlist)?
+                        lead_power
                     };
                     let layout = layout
                         .with_step_and_stores(
@@ -7436,7 +7429,7 @@ impl Engine {
                                 .collect(),
                         )
                         .with_device_ops(device_ops)
-                        .with_lead_powers(&powers, &result.node_names, &result.branch_names)
+                        .with_lead_powers(powers, &result.node_names, &result.branch_names)
                         .with_constants(circuit.requested_static_instance_parameters(netlist));
                     result
                         .device_op_traces

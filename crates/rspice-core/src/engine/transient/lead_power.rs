@@ -50,63 +50,46 @@ pub(super) struct LeadPowerRequest {
     leads: Leads,
 }
 
-/// Whether any transient output or measure names `P(dev)` or `W(dev)`.
-pub(super) fn requests_lead_power(netlist: &Netlist) -> bool {
-    !requested_devices(netlist).is_empty() || netlist.saves.requests_power()
-}
-
 /// What a run's lead powers read of it: each requested device's lead
 /// voltages and the lead currents a transistor reports.
 #[derive(Debug, Default)]
 pub(super) struct LeadPowerReads {
     /// The lead nodes, as [`canonical_symbol`] spells them.
-    nodes: std::collections::HashSet<String>,
+    pub(super) nodes: std::collections::HashSet<String>,
     /// `(device, parameter)` of each transistor lead current.
-    device_values: Vec<(String, &'static str)>,
+    pub(super) device_values: Vec<(String, &'static str)>,
 }
 
 impl LeadPowerReads {
-    /// What `netlist`'s lead powers read, `None` when it asks for none.
-    pub(super) fn of(netlist: &Netlist) -> Result<Option<Self>, SimulationError> {
-        if !requests_lead_power(netlist) {
-            return Ok(None);
-        }
+    pub(super) fn of(requests: &[LeadPowerRequest]) -> Self {
         let mut reads = Self::default();
-        for request in requested_lead_power(netlist)? {
-            let (nodes, values): (Vec<&String>, &[&'static str]) = match &request.leads {
-                Leads::TwoTerminal { positive, negative } => (vec![positive, negative], &[]),
+        for request in requests {
+            let (first, second, third, values): (_, _, _, &[&'static str]) = match &request.leads {
+                Leads::TwoTerminal { positive, negative } => (positive, negative, None, &[]),
                 Leads::Bjt {
                     collector,
                     base,
                     emitter,
-                } => (vec![collector, base, emitter], &["ib", "ic"]),
+                } => (collector, base, Some(emitter), &["ib", "ic"]),
                 Leads::Fet {
                     drain,
                     gate,
                     source,
-                } => (vec![drain, gate, source], &["id", "ig"]),
+                } => (drain, gate, Some(source), &["id", "ig"]),
             };
-            reads
-                .nodes
-                .extend(nodes.into_iter().map(|node| canonical_symbol(node)));
+            reads.nodes.extend(
+                [first, second]
+                    .into_iter()
+                    .chain(third)
+                    .map(|node| canonical_symbol(node)),
+            );
             reads.device_values.extend(
                 values
                     .iter()
                     .map(|&parameter| (request.device.clone(), parameter)),
             );
         }
-        Ok(Some(reads))
-    }
-
-    /// Whether a lead power reads the voltage of the node named `node`, as
-    /// [`lead_power`] looks it up.
-    pub(super) fn reads_voltage(&self, node: &str) -> bool {
-        self.nodes.contains(&canonical_symbol(node))
-    }
-
-    /// `(device, parameter)` of each transistor lead current a power reads.
-    pub(super) fn device_values(&self) -> &[(String, &'static str)] {
-        &self.device_values
+        reads
     }
 }
 
