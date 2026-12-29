@@ -67,6 +67,7 @@ impl CircuitData {
             part_ties: Vec::new(),
             global_shunt_conductance: 0.0,
             small_signal_shunt_conductance: 0.0,
+            private_series_nodes: Box::default(),
             terminal_probe_nodes: HashMap::new(),
             terminal_probe_source_names: HashSet::new(),
             passive_leads: None,
@@ -309,6 +310,39 @@ impl CircuitData {
     #[inline]
     pub(in crate::circuit) fn is_ground_name(name: &str) -> bool {
         crate::naming::is_spice_ground_name(name)
+    }
+
+    /// The flattener reserves the second pin of each series helper for
+    /// its owner and rejects collisions with authored nodes. RF helpers
+    /// added later allocate that pin under a unique name. A chain such as
+    /// Lser followed by Rser therefore contributes two private junctions.
+    pub(crate) fn bind_private_series_nodes(
+        &mut self,
+        elements: &[crate::netlist::Element],
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<(), crate::SimulationError> {
+        use crate::netlist::{ElementProvenance, GeneratedPassiveHelperRole as Role};
+        let mut private = Vec::new();
+        for (index, element) in elements.iter().enumerate() {
+            if index.is_multiple_of(256) && abort.is_aborted() {
+                return Err(crate::SimulationError::Aborted);
+            }
+            if let ElementProvenance::GeneratedPassiveHelper {
+                role: Role::SeriesResistance | Role::SeriesInductance,
+                ..
+            } = &element.provenance
+                && let [outside, inside] = element.nodes.as_slice()
+                && outside != inside
+                && let Some(&node) = self.node_map.get(inside)
+                && node != 0
+            {
+                private.push(node);
+            }
+        }
+        private.sort_unstable();
+        private.dedup();
+        self.private_series_nodes = private.into_boxed_slice();
+        Ok(())
     }
 
     /// Look up an existing node ID by name.

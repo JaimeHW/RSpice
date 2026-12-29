@@ -254,6 +254,40 @@ fn terminal_current_probes_reject_collisions_missing_pins_and_resource_overflow(
 }
 
 #[test]
+fn series_helpers_keep_shunts_outside_the_terminal_meter() {
+    let engine = Engine::default();
+    let omega = std::f64::consts::TAU;
+    for (name, device, bias, reactance) in [
+        (
+            "C1",
+            "C1 out 0 1m Rser=50 Lser=12",
+            0.,
+            12. * omega - 1e3 / omega,
+        ),
+        ("L1", "L1 out 0 12 Rser=50", 0.002, 12. * omega),
+    ] {
+        for option in ["RSHUNT=100", "GSHUNT=.01", "CSHUNT=.001"] {
+            let mut netlist = Netlist::parse(&format!(
+                "Series shunts\nV1 out 0 .1 AC 1\n{device}\n.options {option}\n.end"
+            ))
+            .unwrap();
+            netlist.add_terminal_current_probe(probe(name, 0));
+            let op = engine.run_dc_op(&netlist).unwrap();
+            let dc = op.branch_current_named("VMETER").unwrap();
+            assert!((dc - bias).abs() < 1e-12, "{device} {option}");
+            let ac = engine.run_ac(&netlist, &[1.]).unwrap();
+            let meter = ac[0]
+                .branch_names
+                .iter()
+                .position(|name| name == "VMETER")
+                .unwrap();
+            let drop = ac[0].currents[meter] * rspice_core::Complex64::new(50., reactance);
+            assert!((drop - 1.).norm() < 1e-11, "{device} {option}");
+        }
+    }
+}
+
+#[test]
 fn terminal_current_probes_keep_shunt_ownership_when_ground_is_inferred() {
     let mut netlist =
         Netlist::parse("Implicit reference\nV1 p n 1\nR1 p n 1k\n.options RSHUNT=10k\n.end\n")

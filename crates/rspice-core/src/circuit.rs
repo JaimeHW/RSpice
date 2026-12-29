@@ -681,6 +681,9 @@ pub struct CircuitData {
     /// RSHUNT alone in frequency-domain analyses. DC and transient
     /// linearizations switch this to the full conductance.
     pub(crate) small_signal_shunt_conductance: Value,
+    /// Sorted private junctions behind generated series impedances.
+    /// Only the external terminals own global shunts.
+    private_series_nodes: Box<[NodeId]>,
     /// Private meter nodes map to their authored external terminal. They add no
     /// physical shunts and must not become the implicit ground reference.
     pub(crate) terminal_probe_nodes: HashMap<NodeId, NodeId>,

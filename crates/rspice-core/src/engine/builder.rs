@@ -13188,6 +13188,15 @@ impl Engine {
             bypass.abstol,
         )));
 
+        if (has_passive_helpers || !rf_ports.is_empty())
+            && (circuit.global_shunt_conductance() != 0.0
+                || circuit.small_signal_shunt_conductance != 0.0
+                || self.config.cshunt.is_some()
+                || circuit.parameter_direction.is_some())
+        {
+            circuit.bind_private_series_nodes(&flat_elements, abort)?;
+        }
+
         // `.OPTIONS CSHUNT`. ngspice realizes this as one real capacitor from
         // every voltage node to ground (`inppas4.c`), not as a solver
         // conditioning term: the capacitors damp the fast edges a switching
@@ -13231,7 +13240,7 @@ impl Engine {
                     let node = circuit.get_node_by_name(name)?;
                     (node > 0
                         && !circuit.is_discrete_net(node)
-                        && !circuit.terminal_probe_nodes.contains_key(&node))
+                        && circuit.accepts_global_shunt_at(node - 1))
                     .then_some((node, name))
                 })
                 .collect();

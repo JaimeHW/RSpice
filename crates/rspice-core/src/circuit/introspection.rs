@@ -404,6 +404,10 @@ impl CircuitData {
     pub(crate) fn accepts_global_shunt_at(&self, index: usize) -> bool {
         !self.is_non_electrical_state_matrix_index(index)
             && !self.terminal_probe_nodes.contains_key(&(index + 1))
+            && self
+                .private_series_nodes
+                .binary_search(&(index + 1))
+                .is_err()
     }
 
     /// Whether this zero-based matrix row takes the numerical nodal GMIN floor.

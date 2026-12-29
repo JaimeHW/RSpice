@@ -71,6 +71,76 @@ fn port_noise_uses_the_resolved_ambient_even_with_an_authored_temperature() {
 }
 
 #[test]
+fn global_shunts_load_the_port_planes_without_loading_the_generators() {
+    for kind in ["V", "P"] {
+        let run = |shunts: &str| {
+            let netlist = Netlist::parse(&format!(
+                "RF shunts\n{kind}1 a b 0 portnum=1 z0=50\n{kind}2 d 0 0 portnum=2 z0=50\n\
+                 R1 a b 150\nR2 d 0 75\nR3 d a 2k\n\
+                 R4 a __RSPICE_SP_V1_PORT 500\nR5 __RSPICE_SP_V1_PORT 0 150\n{shunts}\n.end"
+            ))
+            .unwrap();
+            Engine::default()
+                .run_sp_over_grid_with_abort(&netlist, &[1.], true, &NoAbort)
+                .unwrap()
+        };
+        for (option, explicit) in [
+            (
+                ".options rshunt=75",
+                "Ra a 0 75\nRb b 0 75\nRd d 0 75\nRx __RSPICE_SP_V1_PORT 0 75",
+            ),
+            (
+                ".options cshunt=.001",
+                "Ca a 0 .001\nCb b 0 .001\nCd d 0 .001\nCx __RSPICE_SP_V1_PORT 0 .001",
+            ),
+        ] {
+            let actual = run(option);
+            let expected = run(explicit);
+            let cy = &actual.port_noise.unwrap().points[0].current_correlation;
+            let reference = &expected.port_noise.unwrap().points[0].current_correlation;
+            for row in 0..2 {
+                for col in 0..2 {
+                    let reflection = actual.scattering.data[0].get(row + 1, col + 1);
+                    let target = expected.scattering.data[0].get(row + 1, col + 1);
+                    assert!((reflection - target).norm() < 1e-12, "{kind} {option}");
+                    assert!(
+                        (cy[row][col] - reference[row][col]).norm() < 1e-33,
+                        "{kind} {option}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn global_shunts_leave_source_series_current_at_the_external_load() {
+    for (source, option) in [
+        ("V1", "rser=50"),
+        ("P1", "z0=50"),
+        ("V1", "portnum=1 z0=50"),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "Series current\n{source} a 0 1 AC 1 {option}\nR1 a 0 150\n.options rshunt=75\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let dc = engine.run_dc_op(&netlist).unwrap();
+        assert!(
+            (dc.branch_current_named(source).unwrap() + 0.01).abs() < 1e-12,
+            "{option}"
+        );
+        let ac = engine.run_ac(&netlist, &[1.]).unwrap();
+        let index = ac[0]
+            .branch_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(source))
+            .unwrap();
+        assert!((ac[0].currents[index] + 0.01).norm() < 1e-12, "{option}");
+    }
+}
+
+#[test]
 fn configured_ports_are_resolved_after_hierarchy_and_shared_with_noise() {
     let defaults = [Port::single_ended(1, "p", 50.0)];
     for declaration in [
