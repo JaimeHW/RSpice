@@ -888,3 +888,71 @@ fn unpacked_defaults_evaluate_once_per_element_in_declaration_order() {
     endmodule"#;
     assert_eq!(execute(source, ["result"]), ["010101100111"]);
 }
+
+#[test]
+fn conditional_arrays_evaluate_the_predicate_once_and_only_the_selected_arm() {
+    for (start, expected) in [(0, "0100001100010010"), (1, "0100010100100110")] {
+        let source = r#"module m;
+            logic[15:0] result;
+            initial begin
+                int i,j;
+                logic [3:0] words[2:1];
+                i=START; j=4;
+                words=i++ ? '{default:j++} : '{default:j--};
+                result={words[2],words[1],i[3:0],j[3:0]};
+            end
+        endmodule"#
+            .replace("START", &start.to_string());
+        assert_eq!(execute(&source, ["result"]), [expected]);
+    }
+}
+
+#[test]
+fn ambiguous_array_choices_compare_whole_elements_after_conversion() {
+    let source = r#"module m;
+        logic [3:0] a[2:1], b[-2:-1], dest[0:1], rows[0:1][0:1];
+        bit [3:0] converted[2];
+        logic [7:0] words, two_state, known;
+        logic [15:0] matrix;
+        initial begin
+            a='{10,12}; b='{12,12};
+            dest=1'bx ? a : b;
+            words={dest[0],dest[1]};
+            converted=1'bz ? '{10,4'bx1z1} : '{12,5};
+            two_state={converted[0], converted[1]};
+            rows=1'bz ? '{'{10,12},'{3,4}} : '{'{12,12},'{3,4}};
+            matrix={rows[0][0], rows[0][1], rows[1][0], rows[1][1]};
+            dest=4'b0x01 ? (0 ? b : a) : b;
+            known={dest[0],dest[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["words", "two_state", "matrix", "known"]),
+        ["xxxx1100", "00000101", "xxxxxxxx00110100", "10101100"]
+    );
+}
+
+#[test]
+fn ambiguous_choices_run_both_array_arms_once_and_handle_real_elements() {
+    let source = r#"module m;
+        logic [11:0] result;
+        logic [1:0] checks;
+        function automatic logic [1:0] compare(input logic cond);
+            real r[2];
+            r=cond ? '{1.25,2.5} : '{1.25,3.5};
+            return {r[0]==1.25,r[1]==0.0};
+        endfunction
+        initial begin
+            int k;
+            logic[3:0] a[0:1];
+            k=4;
+            a=1'bx ? '{default:k++} : '{default:k++};
+            result={a[0],a[1],k[3:0]};
+            checks=compare(1'bz);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["result", "checks"]),
+        ["xxxxxxxx1000", "11"]
+    );
+}

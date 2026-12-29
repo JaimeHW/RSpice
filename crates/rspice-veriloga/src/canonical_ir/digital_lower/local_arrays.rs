@@ -204,33 +204,82 @@ impl ProcessLowerer<'_> {
                 "whole-array assignment to `{name}` requires SystemVerilog automatic array storage"
             )
         })?;
-        if let Expression::Identifier(id) = expression
-            && self.two_state_name(name) != self.two_state_name(&id.name)
-        {
-            return Err(
-                "array copy requires equivalent two-state or four-state element types".into(),
-            );
-        }
-        let elements = crate::array_values::assignment_elements(
-            expression,
-            &array,
-            |name| self.array_value_type(name),
-            |count| self.array_pattern_count(count),
-        )?;
-        let mut targets = Vec::with_capacity(elements.len());
-        let mut values = Vec::with_capacity(elements.len());
-        for (ordinal, element) in elements.into_iter().enumerate() {
-            let target = crate::array_values::digital_target(name, &array.layout, ordinal, span);
-            let value = if self.lvalue_is_real(&target) {
-                self.real_expression(block, &element)
-            } else {
-                let size = self.lvalue_size(&target);
-                self.assigned_value(block, &element, size)
-            };
-            targets.push(target);
-            values.push(value);
-        }
+        let values = self.array_rhs(block, name, &array, expression)?;
+        let targets = (0..values.len())
+            .map(|ordinal| crate::array_values::digital_target(name, &array.layout, ordinal, span))
+            .collect();
         Ok((targets, values))
+    }
+
+    pub(super) fn array_rhs(
+        &mut self,
+        block: BlockId,
+        name: &str,
+        array: &crate::array_values::ArrayType,
+        expression: &Expression,
+    ) -> Result<Vec<ValueId>, String> {
+        if matches!(expression, Expression::Conditional(_)) {
+            expressions::conditional_array(self, block, name, array, expression)
+        } else {
+            self.array_operand(block, name, array, expression, false)
+        }
+    }
+
+    pub(super) fn array_operand(
+        &mut self,
+        block: BlockId,
+        name: &str,
+        array: &crate::array_values::ArrayType,
+        expression: &Expression,
+        conditional: bool,
+    ) -> Result<Vec<ValueId>, String> {
+        use crate::array_values::{ElementType, element_read};
+        let two_state = self.two_state_name(name);
+        let packed = !matches!(array.element, ElementType::Integral { width: 1, .. })
+            || self.array_element_size(name).packed;
+        let lower = |this: &mut Self, element: &Expression| {
+            match array.element {
+                ElementType::Real => this.real_expression(block, element),
+                ElementType::Integral { width, .. } => {
+                    let value =
+                        this.assigned_value(block, element, AssignmentSize { width, packed });
+                    if !conditional {
+                        return value;
+                    }
+                    // Compare the converted elements, as they would be stored.
+                    let value = this.resize(block, value, width, false);
+                    if two_state {
+                        this.convert_two_state(block, value)
+                    } else {
+                        value
+                    }
+                }
+                ElementType::String => unreachable!("digital array element type"),
+            }
+        };
+        if let Expression::Identifier(id) = expression {
+            if two_state != self.two_state_name(&id.name) {
+                return Err(
+                    "array copy requires equivalent two-state or four-state element types".into(),
+                );
+            }
+            let source = self
+                .array_value_type(&id.name)
+                .ok_or_else(|| format!("`{}` is not an unpacked array value", id.name))?;
+            array.check_copy_from(&source)?;
+            return Ok((0..source.layout.len())
+                .map(|ordinal| {
+                    lower(
+                        self,
+                        &element_read(&id.name, &source.layout, ordinal, id.span),
+                    )
+                })
+                .collect());
+        }
+        let elements = initializer_elements(expression, &array.layout, |count| {
+            self.array_pattern_count(count)
+        })?;
+        Ok(elements.into_iter().map(|item| lower(self, item)).collect())
     }
 
     pub(super) fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {

@@ -362,6 +362,10 @@ fn continuous_array_drivers_check_shape_element_type_and_each_variable_writer() 
     for (body, message) in [
         ("wire a[2][3], b[3][2]; assign a=b;", "equal extents"),
         (
+            "wire a[2], b[2], c[3]; assign a=1 ? b : c;",
+            "equal extents",
+        ),
+        (
             "wire [1:0] a[2]; wire [2:0] b[2]; assign a=b;",
             "equivalent source",
         ),
@@ -449,4 +453,30 @@ fn continuous_reads_watch_only_the_selected_memory_words_and_live_indices() {
     );
     assert_eq!(dependencies("dynamic_word").len(), 9);
     assert!(dependencies("shape").is_empty());
+}
+
+#[test]
+fn conditional_array_driver_watches_the_predicate_and_both_sources() {
+    let ir = compile(
+        "module m;
+        logic pick;
+        logic [3:0] a[2:1], b[2];
+        wire [3:0] out[0:1];
+        assign out=pick ? a : b;
+    endmodule",
+    )
+    .unwrap();
+    let plan = &ir.digital;
+    assert_eq!(plan.drivers.len(), 2);
+    assert_eq!(plan.processes.len(), 1);
+    let mut names: Vec<_> = plan.processes[0]
+        .static_sensitivity
+        .as_ref()
+        .unwrap()
+        .terms
+        .iter()
+        .map(|t| plan.signals[usize::from(t.signal)].name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a[1]", "a[2]", "b[0]", "b[1]", "pick"]);
 }

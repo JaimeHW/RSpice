@@ -1,7 +1,7 @@
 //! Continuous assignment sensitivity and whole-array copies (IEEE 1800-2017 7.6).
 use super::super::digital::DigitalArrayRef;
 use super::*;
-use crate::array_values::{ArrayType, ElementType, initializer_elements};
+use crate::array_values::{ArrayType, ElementType};
 
 /// Equal ordinals correspond even when each dimension runs the other way.
 fn word(base: DigitalSignalId, ty: &ArrayType, ordinal: usize) -> DigitalSignalId {
@@ -135,18 +135,12 @@ impl ProcessLowerer<'_> {
             return Ok(());
         }
 
-        let elements = initializer_elements(value, &target.layout, |count| {
-            self.array_pattern_count(count)
-        })
-        .map_err(refuse)?;
         let id = allocate();
         let entry = self.builder.create_block();
-        // Evaluate the complete pattern before the first variable write.
-        let size = self.signal_size(storage.base);
-        let values: Vec<_> = elements
-            .into_iter()
-            .map(|element| self.assigned_value(entry, element, size))
-            .collect();
+        // Evaluate the complete array before the first variable write.
+        let values = self
+            .array_rhs(entry, name, &target, value)
+            .map_err(refuse)?;
         self.validate_analog_event_reads(value);
         if !self.diagnostics.is_empty() {
             return Err(self.diagnostics);

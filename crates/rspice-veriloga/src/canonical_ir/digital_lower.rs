@@ -6101,20 +6101,21 @@ impl ProcessLowerer<'_> {
         self.lvalue_size(target).width
     }
 
+    fn array_element_size(&self, name: &str) -> AssignmentSize {
+        self.frame_array(name)
+            .map(|id| self.local_size(id))
+            .or_else(|| {
+                self.digital_array(name)
+                    .map(|array| self.signal_size(array.base))
+            })
+            .unwrap_or(AssignmentSize::SCALAR)
+    }
+
     fn lvalue_size(&mut self, target: &DigitalLValue) -> AssignmentSize {
-        let element = |name| {
-            self.frame_array(name)
-                .map(|id| self.local_size(id))
-                .or_else(|| {
-                    self.digital_array(name)
-                        .map(|array| self.signal_size(array.base))
-                })
-                .unwrap_or(AssignmentSize::SCALAR)
-        };
         match target {
             DigitalLValue::ArraySelect(access) => {
                 if self.selects_array_element(access) {
-                    element(&access.name)
+                    self.array_element_size(&access.name)
                 } else {
                     self.packed_select_size(&access.select)
                 }
@@ -6126,7 +6127,7 @@ impl ProcessLowerer<'_> {
                     .get(name.as_str())
                     .map_or(AssignmentSize::SCALAR, |signal| self.signal_size(*signal)),
             },
-            DigitalLValue::BitSelect { name, .. } => element(name),
+            DigitalLValue::BitSelect { name, .. } => self.array_element_size(name),
             DigitalLValue::PartSelect { msb, lsb, .. } => {
                 AssignmentSize::vector(self.part_select_width(msb, lsb))
             }

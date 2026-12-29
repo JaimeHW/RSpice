@@ -1049,7 +1049,8 @@ pub(super) fn lower_prepared(
             }
             Work::Then(frame, else_expression) => {
                 let then_value = values.pop().expect("conditional first arm");
-                let then_at_else = frame.finish_then(lowerer, then_value);
+                let mut then_at_else = then_value;
+                frame.finish_then(lowerer, std::slice::from_mut(&mut then_at_else));
                 let block = frame.else_block;
                 let mode = domain_mode(frame.domain);
                 pending.push(Work::Else(frame, then_value, then_at_else));
@@ -2450,6 +2451,7 @@ fn apply(
 struct ConditionalFrame {
     block: BlockId,
     condition: ValueId,
+    is_false: ValueId,
     is_true: ValueId,
     then_block: BlockId,
     else_block: BlockId,
@@ -2518,6 +2520,7 @@ impl ConditionalFrame {
         Self {
             block,
             condition,
+            is_false,
             is_true,
             then_block,
             else_block,
@@ -2526,7 +2529,7 @@ impl ConditionalFrame {
         }
     }
 
-    fn finish_then(&self, lowerer: &mut ProcessLowerer<'_>, then_value: ValueId) -> ValueId {
+    fn finish_then(&self, lowerer: &mut ProcessLowerer<'_>, then_at_else: &mut [ValueId]) {
         lowerer.builder.set_terminator(
             self.then_block,
             CfgTerminator::Branch {
@@ -2545,12 +2548,13 @@ impl ConditionalFrame {
             ConditionalDomain::Real { .. } => lowerer.real_constant(0.0),
             ConditionalDomain::FourState(context) => lowerer.unknown(context.width),
         };
-        let then_at_else = lowerer.builder.merge_values(
-            self.else_block,
-            &[(self.block, placeholder), (self.then_block, then_value)],
-        );
+        for value in then_at_else {
+            *value = lowerer.builder.merge_values(
+                self.else_block,
+                &[(self.block, placeholder), (self.then_block, *value)],
+            );
+        }
         lowerer.builder.seal_block(self.else_block);
-        then_at_else
     }
 
     fn finish(
@@ -2560,12 +2564,24 @@ impl ConditionalFrame {
         then_at_else: ValueId,
         else_value: ValueId,
     ) -> ValueId {
+        let mut result = [self.select(lowerer, self.condition, then_at_else, else_value)];
+        self.join(lowerer, &[then_value], &mut result);
+        result[0]
+    }
+
+    fn select(
+        &self,
+        lowerer: &mut ProcessLowerer<'_>,
+        condition: ValueId,
+        then_value: ValueId,
+        else_value: ValueId,
+    ) -> ValueId {
         let (ty, kind) = match self.domain {
             ConditionalDomain::Real { .. } => (
                 CfgValueType::Real,
                 CfgValueKind::DigitalRealSelect {
-                    condition: self.condition,
-                    then_value: then_at_else,
+                    condition,
+                    then_value,
                     else_value,
                 },
             ),
@@ -2574,13 +2590,22 @@ impl ConditionalFrame {
                     width: context.width,
                 },
                 CfgValueKind::DigitalSelect {
-                    condition: self.condition,
-                    then_value: then_at_else,
+                    condition,
+                    then_value,
                     else_value,
                 },
             ),
         };
-        let else_result = lowerer.builder.push(self.else_block, ty, kind);
+        lowerer.builder.push(self.else_block, ty, kind)
+    }
+
+    fn join(
+        self,
+        lowerer: &mut ProcessLowerer<'_>,
+        then_values: &[ValueId],
+        results: &mut [ValueId],
+    ) {
+        debug_assert_eq!(then_values.len(), results.len());
         lowerer.builder.set_terminator(
             self.else_block,
             CfgTerminator::Jump {
@@ -2588,17 +2613,150 @@ impl ConditionalFrame {
                 args: Vec::new(),
             },
         );
-        let result = lowerer.builder.merge_values(
-            self.join,
-            &[
-                (self.then_block, then_value),
-                (self.else_block, else_result),
-            ],
-        );
+        for (&then_value, result) in then_values.iter().zip(results) {
+            *result = lowerer.builder.merge_values(
+                self.join,
+                &[(self.then_block, then_value), (self.else_block, *result)],
+            );
+        }
         lowerer.builder.seal_block(self.join);
         lowerer.builder.continue_at(self.block, self.join);
-        result
     }
+
+    // IEEE 1800-2017 11.4.11 compares each outer element by logical
+    // equality. If the element is itself an array, a single differing
+    // word defaults the entire row. A known false predicate bypasses this.
+    fn finish_array(
+        self,
+        lowerer: &mut ProcessLowerer<'_>,
+        then_values: &[ValueId],
+        then_at_else: &[ValueId],
+        results: &mut [ValueId],
+        stride: usize,
+        default: ValueId,
+    ) {
+        let flag = CfgValueType::FourState { width: 1 };
+        let block = self.else_block;
+        for (a, b) in then_at_else
+            .chunks_exact(stride)
+            .zip(results.chunks_exact_mut(stride))
+        {
+            let mut matches = None;
+            for (&left, &right) in a.iter().zip(b.iter()) {
+                let compare = match self.domain {
+                    ConditionalDomain::Real { .. } => CfgValueKind::DigitalRealCompare {
+                        op: RealCompareOp::Eq,
+                        left,
+                        right,
+                    },
+                    ConditionalDomain::FourState(_) => CfgValueKind::DigitalEquality {
+                        left,
+                        right,
+                        negate: false,
+                        signed: false,
+                    },
+                };
+                let same = lowerer.builder.push(block, flag, compare);
+                matches = Some(match matches {
+                    None => same,
+                    Some(previous) => lowerer.builder.push(
+                        block,
+                        flag,
+                        CfgValueKind::DigitalBitwise {
+                            op: BitwiseOp::And,
+                            left: previous,
+                            right: same,
+                        },
+                    ),
+                });
+            }
+            let keep = lowerer.builder.push(
+                block,
+                flag,
+                CfgValueKind::DigitalBitwise {
+                    op: BitwiseOp::Or,
+                    left: self.is_false,
+                    right: matches.expect("nonempty array element"),
+                },
+            );
+            for value in b {
+                *value = self.select(lowerer, keep, *value, default);
+            }
+        }
+        self.join(lowerer, then_values, results);
+    }
+}
+
+// Use a single control-flow split for each array conditional. Distributing
+// the predicate over element reads would repeat side effects and change
+// evaluation order for X/Z predicates. Nested choices use an explicit stack.
+pub(super) fn conditional_array(
+    lowerer: &mut ProcessLowerer<'_>,
+    block: BlockId,
+    name: &str,
+    target: &crate::array_values::ArrayType,
+    value: &Expression,
+) -> Result<Vec<ValueId>, String> {
+    use crate::array_values::ElementType;
+    let domain = match target.element {
+        ElementType::Integral { width, signed } => {
+            ConditionalDomain::FourState(Context { width, signed })
+        }
+        ElementType::Real => ConditionalDomain::Real { short: false },
+        ElementType::String => return Err("conditional string arrays are unsupported".into()),
+    };
+    let stride = target.layout.axes()[0].stride();
+    let default = match domain {
+        ConditionalDomain::Real { .. } => lowerer.real_constant(0.0),
+        ConditionalDomain::FourState(context) if lowerer.two_state_name(name) => {
+            lowerer.builder.push_leaf(
+                CfgValueType::FourState {
+                    width: context.width,
+                },
+                CfgValueKind::FourStateConstant(FourStateValue::from_u64(context.width, 0)),
+            )
+        }
+        ConditionalDomain::FourState(context) => lowerer.unknown(context.width),
+    };
+    enum Work<'a> {
+        Operand(BlockId, &'a Expression),
+        Then(ConditionalFrame, &'a Expression),
+        Else(ConditionalFrame, Vec<ValueId>, Vec<ValueId>),
+    }
+    let mut work = vec![Work::Operand(block, value)];
+    let mut values = Vec::new();
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Operand(block, Expression::Conditional(choice)) => {
+                let condition = lowerer.condition(block, &choice.condition);
+                let frame = ConditionalFrame::start(lowerer, block, condition, domain);
+                let next = frame.then_block;
+                work.push(Work::Then(frame, &choice.else_expr));
+                work.push(Work::Operand(next, &choice.then_expr));
+            }
+            Work::Operand(block, expression) => {
+                values = lowerer.array_operand(block, name, target, expression, true)?;
+            }
+            Work::Then(frame, alternate) => {
+                let mut at_else = values.clone();
+                frame.finish_then(lowerer, &mut at_else);
+                let next = frame.else_block;
+                work.push(Work::Else(frame, std::mem::take(&mut values), at_else));
+                work.push(Work::Operand(next, alternate));
+            }
+            Work::Else(frame, then_values, at_else) => {
+                frame.finish_array(
+                    lowerer,
+                    &then_values,
+                    &at_else,
+                    &mut values,
+                    stride,
+                    default,
+                );
+            }
+        }
+    }
+    Ok(values)
 }
 
 // A logical RHS is evaluated only if the left truth value is not the known
