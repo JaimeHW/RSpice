@@ -10,14 +10,30 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use super::Model;
+use super::{Model, SlotFacts};
+use crate::product::ContentDigest;
+use crate::state::ViewType;
 use crate::state::workspace::{ConfigurationExecutionPlanError, DesignProjection};
+use crate::workbench::app_state::diagnostic_store::digest_of;
 
 /// The projection the rails last read, or why the design did not resolve,
 /// with the open view and the stamps of everything but the drawing it was
 /// read under. Runtime only: a copy of the model reads its own.
 #[derive(Debug, Default)]
-pub struct HeldProjection(RefCell<Option<(HoldKey, Projected)>>);
+pub struct HeldProjection {
+    read: RefCell<Option<(HoldKey, Projected)>>,
+    asked: Option<Asked>,
+}
+
+/// The last answer to whether the open drawing's design resolves, and what it
+/// was read from: the key above with the open drawing's own stamp.
+#[derive(Debug)]
+struct Asked {
+    at: HoldKey,
+    drawing: u64,
+    /// Why it does not, `None` where it does.
+    unresolved: Option<String>,
+}
 
 type Projected = Result<Arc<DesignProjection>, ConfigurationExecutionPlanError>;
 
@@ -41,16 +57,9 @@ impl Model {
     /// drawing has moved since. A design that did not resolve before the
     /// gesture is not projected again until it ends either.
     pub fn design_projection_through_gesture(&self) -> Projected {
-        let key = HoldKey {
-            view: self.workspace.content.active_view.key(),
-            stamps: [
-                self.workspace.content.stamp(),
-                self.library_manager.content_stamp(),
-                self.library_manager.references_stamp(),
-            ],
-        };
+        let key = self.hold_key();
         if self.canvas_gesture_in_progress()
-            && let Some((held_key, held)) = &*self.held_projection.0.borrow()
+            && let Some((held_key, held)) = &*self.held_projection.read.borrow()
             && *held_key == key
         {
             return held.clone();
@@ -60,8 +69,70 @@ impl Model {
             &self.workspace.content.active_view,
             &self.schematic,
         ));
-        *self.held_projection.0.borrow_mut() = Some((key, projection.clone()));
+        *self.held_projection.read.borrow_mut() = Some((key, projection.clone()));
         projection
+    }
+
+    fn hold_key(&self) -> HoldKey {
+        HoldKey {
+            view: self.workspace.content.active_view.key(),
+            stamps: [
+                self.workspace.content.stamp(),
+                self.library_manager.content_stamp(),
+                self.library_manager.references_stamp(),
+            ],
+        }
+    }
+
+    /// Keep Problems stating why the open drawing's design does not resolve,
+    /// from the moment it does not until it does again. A design seen to
+    /// resolve is not read again until it changes.
+    pub fn refresh_design_resolution(&mut self, facts: SlotFacts) {
+        if !self.project_open.is_open()
+            || self.canvas_gesture_in_progress()
+            || !matches!(
+                self.workspace.content.active_view_type(),
+                Some(ViewType::Schematic | ViewType::Testbench)
+            )
+        {
+            return;
+        }
+        let (at, drawing) = (self.hold_key(), self.schematic.content_stamp());
+        let still_resolves = self.held_projection.asked.as_ref().is_some_and(|asked| {
+            asked.unresolved.is_none() && asked.drawing == drawing && asked.at == at
+        });
+        let unresolved = if still_resolves {
+            None
+        } else {
+            self.design_projection_through_gesture()
+                .err()
+                .map(|error| error.to_string())
+        };
+        self.held_projection.asked = Some(Asked {
+            at,
+            drawing,
+            unresolved: unresolved.clone(),
+        });
+        self.publish_design_resolution(unresolved, facts);
+    }
+
+    /// What Problems' statement that the design does not resolve is about: the
+    /// reason last read, and the project and libraries it was read from. The
+    /// drawing itself is left out, since every edit to it is read at once and
+    /// a gesture's moves are not read before the drop.
+    pub(in crate::workbench::app_state) fn design_resolution_digest(
+        &self,
+    ) -> Result<ContentDigest, String> {
+        let unresolved = self
+            .held_projection
+            .asked
+            .as_ref()
+            .and_then(|asked| asked.unresolved.as_deref());
+        digest_of(&(
+            self.workspace.content.project.id(),
+            unresolved,
+            self.hold_key().stamps,
+        ))
     }
 
     /// An inspected projection admitted for execution, as a reader states

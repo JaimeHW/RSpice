@@ -474,7 +474,7 @@ fn a_vector_terminal_shows_its_bus_once_and_a_rejected_join_stays_open() {
     document.buses.push(bus);
     state.sync_active_schematic_to_workspace();
     let sheet = sheet_connectivity(&state.model);
-    assert!(sheet.unresolved.is_none(), "{:?}", sheet.unresolved);
+    assert!(!sheet.nets.is_empty(), "the fixture design resolves");
     assert_eq!(
         sheet.terminals[&1],
         [("data[0:7]".into(), Some("RX[7:0]".into()))]
@@ -1251,7 +1251,7 @@ fn unresolve_configuration(state: &mut DesignTestHost) {
 }
 
 #[test]
-fn the_inspector_states_an_unresolved_configuration_instead_of_buffer_connectivity() {
+fn an_unresolved_configuration_has_no_connectivity_to_inspect() {
     let mut state = DesignTestHost::default();
     state
         .model
@@ -1272,13 +1272,6 @@ fn the_inspector_states_an_unresolved_configuration_instead_of_buffer_connectivi
     unresolve_configuration(&mut state);
 
     let sheet = sheet_connectivity(&state.model);
-    let reason = sheet
-        .unresolved
-        .expect("the projection refuses an unresolvable configuration");
-    assert!(
-        reason.contains("XABSENT"),
-        "the inspector must state the projection's own reason: {reason}"
-    );
     assert!(
         sheet.nets.is_empty() && sheet.terminals.is_empty(),
         "an unresolved configuration must not fall back to the editor buffer"
@@ -1356,7 +1349,7 @@ fn the_inspector_reads_the_projection_so_coincident_pages_stay_two_nets() {
         .expect("the second conductor belongs to the second page");
 
     let sheet = sheet_connectivity(&state.model);
-    assert!(sheet.unresolved.is_none(), "the fixture design resolves");
+    assert!(!sheet.nets.is_empty(), "the fixture design resolves");
     assert_eq!(
         sheet.nets.len(),
         2,

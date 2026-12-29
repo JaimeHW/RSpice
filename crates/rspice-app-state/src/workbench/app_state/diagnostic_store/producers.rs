@@ -28,6 +28,8 @@ const RUN_DOCUMENT: &str = "simulation-run";
 const DISPATCH_DOCUMENT: &str = "simulation-dispatch";
 /// The document the Netlist page's refusal to build is about.
 const GENERATED_NETLIST_DOCUMENT: &str = "generated-netlist";
+/// The document an unresolved design's finding is about.
+const DESIGN_RESOLUTION_DOCUMENT: &str = "design-resolution";
 /// The rule code every dispatch advisory carries.
 const ADVISORY_CODE: &str = "RUN-ADVISORY";
 
@@ -219,7 +221,7 @@ impl Model {
     pub fn publish_dispatch_diagnostics(&mut self, report: &PreflightReport, facts: SlotFacts) {
         let records = self.dispatch_records(report);
         self.publish_or_state_refusal(DiagnosticInputs::Dispatch, records, facts);
-        self.withdraw_generated_netlist_run_states();
+        self.withdraw_what_run_states();
     }
 
     /// The same records, decided against the dispatch inputs as they stood
@@ -235,7 +237,7 @@ impl Model {
             self.diagnostics
                 .insert(inputs_at_press, DiagnosticInputs::Dispatch, records, None);
         self.state_refusal(published);
-        self.withdraw_generated_netlist_run_states();
+        self.withdraw_what_run_states();
     }
 
     /// State why the Netlist page's Generated netlist cannot be built, as Run
@@ -257,7 +259,12 @@ impl Model {
                 causes
                     .iter()
                     .filter(|cause| {
-                        !self.dispatch_states(&cause.observed, facts)
+                        !self.states(&DiagnosticInputs::Dispatch, &cause.observed, facts)
+                            && !self.states(
+                                &DiagnosticInputs::DesignResolution,
+                                &cause.observed,
+                                facts,
+                            )
                             && !matches!(
                                 &cause.remedy,
                                 Some(PreflightRemediation::VerilogAModule { bundle, module })
@@ -328,6 +335,7 @@ impl Model {
             .observed;
         [
             DiagnosticInputs::GeneratedNetlist,
+            DiagnosticInputs::DesignResolution,
             DiagnosticInputs::Dispatch,
         ]
         .iter()
@@ -337,37 +345,83 @@ impl Model {
         .map(|record| record.canonical.diagnostic_id)
     }
 
-    /// Whether Run's check, as it stands, lists `observed` among its findings.
-    fn dispatch_states(&self, observed: &str, facts: SlotFacts) -> bool {
-        self.diagnostics
-            .batch(&DiagnosticInputs::Dispatch)
-            .is_some_and(|batch| {
-                batch
-                    .records
-                    .iter()
-                    .any(|record| record.message == observed)
-                    && self.diagnostic_batch_standing(batch, facts).is_current()
-            })
+    /// State why the configured design does not resolve, `reason`, or withdraw
+    /// it once it does. It is said once, here: the panels that list what the
+    /// design holds stay empty, and where Run's check states the same reason
+    /// that finding stands for both.
+    pub(in crate::workbench::app_state) fn publish_design_resolution(
+        &mut self,
+        reason: Option<String>,
+        facts: SlotFacts,
+    ) {
+        let inputs = DiagnosticInputs::DesignResolution;
+        let reason =
+            reason.filter(|reason| !self.states(&DiagnosticInputs::Dispatch, reason, facts));
+        let Some(reason) = reason else {
+            if self.diagnostics.batch(&inputs).is_some() {
+                self.withdraw_diagnostics(&inputs);
+            }
+            return;
+        };
+        if self.states(&inputs, &reason, facts) {
+            return;
+        }
+        let project = self.workspace.content.project.id();
+        let revision = self.workspace.content.project.revision().get();
+        let key = FindingKey::new(
+            PREFLIGHT_PRODUCER,
+            screaming_code("RUN", "Design"),
+            DESIGN_RESOLUTION_DOCUMENT,
+            String::new(),
+        );
+        let Some(canonical) = mint_canonical(
+            std::slice::from_ref(&key),
+            revision,
+            DESIGN_RESOLUTION_DOCUMENT,
+        )
+        .pop() else {
+            return;
+        };
+        let root = self.workspace.content.simulation_root_reference();
+        let subject = DiagnosticSubject::new(project, root.cell.clone()).in_cell_view(root);
+        let record =
+            DiagnosticRecord::new(canonical, DiagnosticLevel::Error, subject, reason).keyed(key);
+        self.publish_or_state_refusal(inputs, vec![record], facts);
     }
 
-    /// Withdraw the Netlist page's refusal once Run's check lists every cause
-    /// it states, so each cause is one finding.
-    fn withdraw_generated_netlist_run_states(&mut self) {
-        let inputs = DiagnosticInputs::GeneratedNetlist;
-        let restated = self.diagnostics.batch(&inputs).is_some_and(|generated| {
-            self.diagnostics
-                .batch(&DiagnosticInputs::Dispatch)
-                .is_some_and(|dispatch| {
-                    generated.records.iter().all(|record| {
-                        dispatch
-                            .records
-                            .iter()
-                            .any(|run| run.message == record.message)
+    /// Whether the findings of `inputs`, as they stand, state `observed`.
+    fn states(&self, inputs: &DiagnosticInputs, observed: &str, facts: SlotFacts) -> bool {
+        self.diagnostics.batch(inputs).is_some_and(|batch| {
+            batch
+                .records
+                .iter()
+                .any(|record| record.message == observed)
+                && self.diagnostic_batch_standing(batch, facts).is_current()
+        })
+    }
+
+    /// Withdraw what the Netlist page and an unresolved design state once
+    /// Run's check lists every cause of it, so each cause is one finding.
+    fn withdraw_what_run_states(&mut self) {
+        for inputs in [
+            DiagnosticInputs::GeneratedNetlist,
+            DiagnosticInputs::DesignResolution,
+        ] {
+            let restated = self.diagnostics.batch(&inputs).is_some_and(|earlier| {
+                self.diagnostics
+                    .batch(&DiagnosticInputs::Dispatch)
+                    .is_some_and(|dispatch| {
+                        earlier.records.iter().all(|record| {
+                            dispatch
+                                .records
+                                .iter()
+                                .any(|run| run.message == record.message)
+                        })
                     })
-                })
-        });
-        if restated {
-            self.withdraw_diagnostics(&inputs);
+            });
+            if restated {
+                self.withdraw_diagnostics(&inputs);
+            }
         }
     }
 

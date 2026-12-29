@@ -256,7 +256,8 @@ fn run_batches(state: &AppState) -> Vec<u64> {
             | DiagnosticInputs::SheetOverflow { .. }
             | DiagnosticInputs::LayoutCheck { .. }
             | DiagnosticInputs::Stimuli
-            | DiagnosticInputs::GeneratedNetlist => None,
+            | DiagnosticInputs::GeneratedNetlist
+            | DiagnosticInputs::DesignResolution => None,
         })
         .collect()
 }

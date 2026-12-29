@@ -242,6 +242,7 @@ impl AppState {
         let facts = self.slot_facts();
         self.model.refresh_lettering(facts);
         self.model.refresh_sheet_overflow(facts);
+        self.model.refresh_design_resolution(facts);
         rspice_app_design::workbench::surfaces::stimulus::refresh_problems(
             &mut self.model,
             &self.design.property_registry,

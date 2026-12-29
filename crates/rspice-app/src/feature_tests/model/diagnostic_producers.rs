@@ -29,6 +29,81 @@ fn a_code_is_one_word_per_label_word() {
     );
 }
 
+/// Why the design does not resolve is one finding: there before Run is
+/// pressed, Run's own once its check states it, and gone when it resolves.
+#[test]
+fn an_unresolved_design_is_one_finding() {
+    let mut state = open_state();
+    let listed = |state: &AppState| -> Vec<String> {
+        let listed = listing::listing(state);
+        (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .filter(|row| row.current())
+            .map(|row| row.message.to_owned())
+            .collect()
+    };
+    let now = rspice_app_state::time_compat::Instant::now();
+    let _ = state.refresh_live_checks(now);
+    assert!(listed(&state).is_empty(), "{:?}", listed(&state));
+
+    let content = &mut state.model.workspace.content;
+    let resolving = (*content.configuration_sets).clone();
+    let root = content.active_view.clone();
+    content
+        .configuration_sets
+        .create(rspice_app_state::state::ConfigurationSetDefinition {
+            name: "Unresolvable DUT".to_owned(),
+            root,
+            dut_path: "/XABSENT".to_owned(),
+            executable_view_policy: vec!["schematic".to_owned()],
+            stop_views: Vec::new(),
+            unresolved_policy: rspice_app_state::state::UnresolvedBindingPolicy::BlockNetlist,
+            black_box_policy:
+                rspice_app_state::state::ConfigurationBlackBoxPolicy::MaterializedSourceBoundariesOnly,
+            overrides: Vec::new(),
+            cell_bindings: Vec::new(),
+            model_profile: rspice_app_state::state::ConfigurationModelProfile::ProjectRunSetSections,
+            owner: "one finding test".to_owned(),
+        })
+        .expect("the fixture configuration is well formed");
+    let _ = state.refresh_live_checks(now);
+    let reason = state
+        .model
+        .design_projection_through_gesture()
+        .expect_err("the design does not resolve")
+        .to_string();
+    assert_eq!(listed(&state), [reason.clone()]);
+
+    state.publish_dispatch_diagnostics(&PreflightReport {
+        project_revision: 4,
+        topology_root: String::new(),
+        topology_revision: 0,
+        topology_closure: Vec::new(),
+        simulation_plan_id: None,
+        simulation_plan_revision: None,
+        blockers: vec![PreflightIssue {
+            check: "Design".to_owned(),
+            headline: None,
+            observed: reason.clone(),
+            required: None,
+            remediation: PreflightRemediation::DesignChecks,
+        }],
+        advisories: Vec::new(),
+        prepared: None,
+    });
+    let _ = state.refresh_live_checks(now);
+    assert_eq!(listed(&state), [reason], "Run's finding stands for both");
+
+    state
+        .model
+        .workspace
+        .content
+        .replace_configuration_sets(resolving)
+        .expect("the configuration publishes");
+    let _ = state.refresh_live_checks(now);
+    assert!(listed(&state).is_empty(), "{:?}", listed(&state));
+}
+
 /// The blocker's own destination is what the row follows. Before this the
 /// only way to reach it was the dialog's Action button.
 #[test]

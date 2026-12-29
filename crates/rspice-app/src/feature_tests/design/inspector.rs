@@ -176,7 +176,6 @@ fn terminals_head_only_open_pins_and_vanish_without_terminals() {
     let mut sheet = SheetConnectivity {
         nets: std::sync::Arc::new(Vec::new()),
         terminals: HashMap::new(),
-        unresolved: None,
     };
     let painted =
         painted_panel(|ui| terminals_section(ui, &mut app.design_cx(), &component, &sheet));
@@ -244,7 +243,6 @@ fn terminals_list_each_pin_and_a_press_selects_its_net() {
                 ("-".to_owned(), None),
             ],
         )]),
-        unresolved: None,
     };
 
     let ctx = egui::Context::default();

@@ -40,9 +40,9 @@ use crate::workbench::app::dialogs::selection::shared_properties::selected_insta
 use crate::workbench::app_state::Model;
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{
-    Problem, PropertyRowCaption, problem_line, property_row, property_row_captioned,
-    property_row_combo, property_row_combo_noted, property_row_input_captioned,
-    property_row_input_with_hint, property_row_problem,
+    Problem, PropertyRowCaption, property_row, property_row_captioned, property_row_combo,
+    property_row_combo_noted, property_row_input_captioned, property_row_input_with_hint,
+    property_row_problem,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::{
@@ -413,9 +413,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         return;
     }
     let sheet = sheet_connectivity(cx.model);
-    if let Some(reason) = sheet.unresolved.as_deref() {
-        unresolved_projection_note(ui, reason);
-    }
     let inspected = match cx.state.inspector_holds_failed_edit {
         Some(editing) => DesignSubject::Component(editing),
         None => subject(cx.model, &sheet.nets),
@@ -446,13 +443,10 @@ pub struct SheetConnectivity {
     /// Instance ID → declared terminals in symbol order, each with the net
     /// it binds or `None` when the pin is open.
     pub terminals: HashMap<u64, Vec<(String, Option<String>)>>,
-    /// Why the design projection could not be built, when it could not.
-    /// Present means the two collections above are empty by refusal rather
-    /// than because the sheet has nothing on it.
-    pub unresolved: Option<String>,
 }
 
-/// Resolve the open sheet's connectivity from the design projection.
+/// Resolve the open sheet's connectivity from the design projection: none of
+/// it while the design does not resolve, which Problems says why.
 ///
 /// The projection is memoized on the content it derives from, so reading it
 /// per frame costs a digest rather than a hierarchy walk — and reading it is
@@ -461,15 +455,11 @@ pub struct SheetConnectivity {
 /// depends on instance values and port parameters, which do not advance the
 /// schematic topology version.
 pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
-    let projection = match model.design_projection_through_gesture() {
-        Ok(projection) => projection,
-        Err(error) => {
-            return SheetConnectivity {
-                nets: std::sync::Arc::new(Vec::new()),
-                terminals: HashMap::new(),
-                unresolved: Some(error.to_string()),
-            };
-        }
+    let Ok(projection) = model.design_projection_through_gesture() else {
+        return SheetConnectivity {
+            nets: std::sync::Arc::new(Vec::new()),
+            terminals: HashMap::new(),
+        };
     };
     let hierarchy =
         HierarchySource::from_design_projection(model.library_manager.catalog(), &projection);
@@ -545,11 +535,7 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
         })
         .collect();
 
-    SheetConnectivity {
-        nets,
-        terminals,
-        unresolved: None,
-    }
+    SheetConnectivity { nets, terminals }
 }
 
 /// The order a cell instance's ports are read in, as its card lists its
@@ -597,13 +583,6 @@ pub fn viewed_nets(
             &content.active_view.key(),
         ),
     }
-}
-
-/// State the reason the configured design did not resolve where the sheet's
-/// connectivity rows would have been. An inspector that silently showed the
-/// editor buffer's nets instead would name conductors the run will not have.
-fn unresolved_projection_note(ui: &mut Ui, reason: &str) {
-    problem_line(ui, Problem::Warning, reason);
 }
 
 // =============================================================================

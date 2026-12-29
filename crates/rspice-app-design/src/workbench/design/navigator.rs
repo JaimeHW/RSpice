@@ -596,17 +596,12 @@ fn net_is_in_scope(model: &Model, scope: SheetScope, net: &DesignNet) -> bool {
 pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let scope = sheet_visibility::sheet_scope(ui.ctx());
     let query = normalized(cx.wb.navigator_filter());
-    // The rail lists the nets the configured design has. When that design
-    // does not resolve, the reason takes the list's place: a rail populated
+    // The rail lists the nets the configured design has. While that design
+    // does not resolve it lists none, and Problems says why: a rail populated
     // from the editor buffer would offer conductors the run has no name for.
-    let projection = match cx.model.design_projection_through_gesture() {
-        Ok(projection) => projection,
-        Err(error) => {
-            if navigator_section_header(ui, DesignNavigatorSection::Nets, "\u{2014}") {
-                empty_navigator_row(ui, &error.to_string());
-            }
-            return true;
-        }
+    let Some(projection) = design_projection(cx.model) else {
+        let _ = navigator_section_header(ui, DesignNavigatorSection::Nets, "\u{2014}");
+        return true;
     };
     let buses = declared_buses(cx.model);
     // Which bus each bit's net belongs to, and where among its bits.
@@ -1263,9 +1258,7 @@ fn whole_design_rf_ports(model: &Model) -> Vec<crate::simulation::placed_sources
 /// The frozen projection, or `None` when the configured design does not
 /// resolve.
 ///
-/// The rails that join it to the editor's buffer state no error of their own:
-/// the Nets rail above already puts the reason in the reader's way, and every
-/// object rail repeating it would spend the panel on one sentence.
+/// No rail states the reason: Problems does, once.
 fn design_projection(
     model: &Model,
 ) -> Option<std::sync::Arc<crate::state::workspace::DesignProjection>> {

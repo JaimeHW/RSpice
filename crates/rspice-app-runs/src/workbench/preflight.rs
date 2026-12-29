@@ -1071,9 +1071,14 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
         Err(_) if plan_configuration.is_some() => {}
         Err(error) => blockers.push(PreflightIssue {
             check: "Design".to_owned(),
-            headline: None,
+            // The chip points at the finding, which Problems states whole.
+            headline: Some("The design has an error".to_owned()),
             observed: error.to_string(),
-            required: Some("Point the test at a design whose cells all resolve".to_owned()),
+            required: (!matches!(
+                error,
+                rspice_design::projection::ConfigurationExecutionPlanError::DesignManagement(_)
+            ))
+            .then(|| "Point the test at a design whose cells all resolve".to_owned()),
             remediation: PreflightRemediation::DesignChecks,
         }),
         Ok(projection)

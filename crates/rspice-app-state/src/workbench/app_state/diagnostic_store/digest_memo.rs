@@ -152,6 +152,8 @@ impl DigestKey {
                     project,
                 })
             }
+            // A sentence and three stamps, digested as quickly as a key is.
+            DiagnosticInputs::DesignResolution => None,
             DiagnosticInputs::RuleDeck => Some(Self::RuleDeck {
                 deck: model.workspace.content.design_rules.stamp(),
                 project,

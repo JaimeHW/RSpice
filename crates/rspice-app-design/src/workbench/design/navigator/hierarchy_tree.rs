@@ -1151,23 +1151,19 @@ fn canvas_selected_occurrence(model: &Model) -> Option<InstancePath> {
         .ok()
 }
 
-/// The design projection, or the reason there is none, stated in the
-/// section's own place. A tree built from the editor's buffers would offer
-/// occurrences the run has no binding for.
+/// The design projection, or the section's header alone while the design does
+/// not resolve, which Problems says why. A tree built from the editor's
+/// buffers would offer occurrences the run has no binding for.
 fn resolved_projection(
     ui: &mut Ui,
     model: &Model,
     section: DesignNavigatorSection,
 ) -> Option<Arc<DesignProjection>> {
-    match model.design_projection_through_gesture() {
-        Ok(projection) => Some(projection),
-        Err(error) => {
-            if navigator_section_header(ui, section, "\u{2014}") {
-                empty_navigator_row(ui, &error.to_string());
-            }
-            None
-        }
+    let projection = model.design_projection_through_gesture().ok();
+    if projection.is_none() {
+        let _ = navigator_section_header(ui, section, "\u{2014}");
     }
+    projection
 }
 
 /// The context menu of the object one occurrence row stands for.

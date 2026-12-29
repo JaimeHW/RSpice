@@ -713,6 +713,8 @@ pub enum DiagnosticInputs {
     /// Why the Netlist page's Generated netlist cannot be built, in Run's
     /// words, and the configured design and solver setup it was built from.
     GeneratedNetlist,
+    /// Why the configured design does not resolve, stated while it is drawn.
+    DesignResolution,
 }
 
 impl DiagnosticInputs {
@@ -721,7 +723,9 @@ impl DiagnosticInputs {
             Self::DesignCheck { .. } | Self::LiveCheck { .. } => DiagnosticOwner::DesignRules,
             Self::SymbolPins { .. } => DiagnosticOwner::SymbolPins,
             // Run's reason, stated before Run is pressed, beside Run's own.
-            Self::Dispatch | Self::GeneratedNetlist => DiagnosticOwner::Dispatch,
+            Self::Dispatch | Self::GeneratedNetlist | Self::DesignResolution => {
+                DiagnosticOwner::Dispatch
+            }
             Self::Run { .. } | Self::CampaignMember { .. } => DiagnosticOwner::Run,
             Self::RuleDeck => DiagnosticOwner::RuleDeck,
             Self::Lettering => DiagnosticOwner::Lettering,
@@ -781,6 +785,7 @@ impl DiagnosticInputs {
             Self::Stimuli => "the project's stimuli, or the simulator the test writes its deck \
                               for, have changed since this was reported"
                 .to_owned(),
+            Self::DesignResolution => "the design has changed since this was reported".to_owned(),
             Self::GeneratedNetlist => "the design or the test the netlist is built from has \
                                        changed since this was reported"
                 .to_owned(),
@@ -833,6 +838,7 @@ impl DiagnosticInputs {
             }
             Self::Dispatch | Self::RuleDeck | Self::Lettering | Self::Stimuli => owner.to_owned(),
             Self::GeneratedNetlist => format!("{owner}\u{1f}generated-netlist"),
+            Self::DesignResolution => format!("{owner}\u{1f}design-resolution"),
             Self::Run { run_sequence } => format!("{owner}\u{1f}{run_sequence:020}"),
             // After every run, and in the order the campaign dispatched them.
             Self::CampaignMember {
@@ -890,6 +896,7 @@ impl DiagnosticInputs {
             // Decided as a run of the design is: against the design and the
             // setup the netlist is built from.
             Self::GeneratedNetlist => dispatched_setup_digest(scope, &"generated-netlist"),
+            Self::DesignResolution => model.design_resolution_digest(),
         }
     }
 
@@ -1683,7 +1690,8 @@ impl Model {
                 | DiagnosticInputs::SheetOverflow { .. }
                 | DiagnosticInputs::LayoutCheck { .. }
                 | DiagnosticInputs::Stimuli
-                | DiagnosticInputs::GeneratedNetlist => false,
+                | DiagnosticInputs::GeneratedNetlist
+                | DiagnosticInputs::DesignResolution => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();
@@ -1723,7 +1731,8 @@ impl Model {
                 | DiagnosticInputs::SheetOverflow { .. }
                 | DiagnosticInputs::LayoutCheck { .. }
                 | DiagnosticInputs::Stimuli
-                | DiagnosticInputs::GeneratedNetlist => false,
+                | DiagnosticInputs::GeneratedNetlist
+                | DiagnosticInputs::DesignResolution => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();

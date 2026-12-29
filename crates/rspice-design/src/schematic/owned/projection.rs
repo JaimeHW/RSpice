@@ -14,6 +14,10 @@ use rspice_design_model::{
 };
 use std::collections::HashMap;
 
+/// What is missing where a pin is joined to another sheet and no wire of its
+/// own sheet reaches it.
+pub(crate) const UNWIRED_JOINED_PIN: &str = "cross-sheet component terminal connection";
+
 impl Schematic {
     pub fn materialize_design_management_schematic(
         &self,
@@ -292,7 +296,7 @@ fn projected_cross_sheet_anchor(
                 .any(|wire| wire.contains_point(anchor))
             {
                 return Err(DesignManagementError::MissingReference {
-                    domain: "cross-sheet component terminal connection",
+                    domain: UNWIRED_JOINED_PIN,
                     identity: format!("{}:{}", component_id, terminal_name),
                 });
             }

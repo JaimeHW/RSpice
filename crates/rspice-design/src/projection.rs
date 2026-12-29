@@ -40,7 +40,10 @@ use crate::hierarchy::{
 };
 use crate::library::LibraryCatalog;
 use crate::project_sources::ProjectSourceRegistry;
-use crate::schematic::{document::SchematicDocument, owned::Schematic};
+use crate::schematic::{
+    document::SchematicDocument,
+    owned::{Schematic, UNWIRED_JOINED_PIN},
+};
 use crate::stamped::Stamped;
 use rspice_design_model::{
     cell_view::CellViewRef,
@@ -697,6 +700,30 @@ fn cell_view_identity(source: &SchematicSource<'_>) -> Option<ContentDigest> {
     Some(ContentDigest::from_bytes(hasher.finalize().into()))
 }
 
+/// Why the sheets of `cell_view_key` do not make one circuit. A pin joined to
+/// another sheet that no wire of its own sheet reaches is told by its part's
+/// name, as the drawing letters it.
+fn sheets_apart(
+    error: &DesignManagementError,
+    drawing: &SchematicDocument,
+    cell_view_key: &str,
+) -> String {
+    if let DesignManagementError::MissingReference {
+        domain: UNWIRED_JOINED_PIN,
+        identity,
+    } = error
+        && let Some((id, pin)) = identity.split_once(':')
+        && let Ok(id) = id.parse::<u64>()
+        && let Some(part) = drawing.components.iter().find(|part| part.id == id)
+    {
+        return format!(
+            "No wire reaches pin {pin} of {}, which joins another sheet.",
+            part.name
+        );
+    }
+    format!("The sheets of {cell_view_key} cannot be joined: {error}.")
+}
+
 fn cell_view_digest(schematic: &impl ProjectionSource) -> Option<ContentDigest> {
     #[cfg(any(test, feature = "schematic-test-fixtures"))]
     CELL_VIEW_DIGESTS.with(|count| count.set(count.get().wrapping_add(1)));
@@ -715,7 +742,9 @@ pub enum ConfigurationExecutionPlanError {
     Unresolved(String),
     #[error("The configuration root {0} has no materialized schematic buffer")]
     MissingRoot(String),
-    #[error("The design-management projection is invalid: {0}")]
+    /// A drawing's sheets do not make one circuit, in words that name the
+    /// part whose connection is broken where there is one.
+    #[error("{0}")]
     DesignManagement(String),
     /// The simulation plan names a configuration that cannot be run, in
     /// words that say which and what to do.
@@ -925,7 +954,11 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
         let materialized = source
             .materialize(self.design_management, cell_view_key)
             .map_err(|error| {
-                ConfigurationExecutionPlanError::DesignManagement(error.to_string())
+                ConfigurationExecutionPlanError::DesignManagement(sheets_apart(
+                    &error,
+                    source.as_ref(),
+                    cell_view_key,
+                ))
             })?;
         if let Some(memo_key) = memo_key {
             self.cache
