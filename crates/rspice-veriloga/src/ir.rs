@@ -4875,6 +4875,9 @@ pub mod autodiff {
                         }
                     }
                     IrAssignmentItem::Assign(assignment) => {
+                        if let Some(target) = &mut assignment.index {
+                            target.index = self.assign(arena, target.index);
+                        }
                         assignment.expr = self.assign(arena, assignment.expr);
                     }
                     IrAssignmentItem::Loop { condition, body } => {

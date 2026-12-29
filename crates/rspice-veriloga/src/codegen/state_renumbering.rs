@@ -899,8 +899,9 @@ impl StateSlotMapping {
     }
 }
 
-/// Visit programs in emission order. An indexed assignment evaluates the
-/// value program before the index for the purposes of allocating slots.
+/// Match the canonical statement roots. For an indexed assignment the
+/// index owns the first sites even though the generator emits the value
+/// program first. Pair each program with its own portion of the layout.
 fn visit_assignment_programs(
     steps: &[AssignmentStep],
     visit: &mut impl FnMut(&BytecodeProgram),
@@ -915,8 +916,8 @@ fn visit_assignment_programs(
             AssignmentStep::Task(task) => task.expressions().for_each(&mut *visit),
             AssignmentStep::Assign(assignment) => visit(&assignment.program),
             AssignmentStep::AssignIndexed { index, value, .. } => {
-                visit(value);
                 visit(index);
+                visit(value);
             }
             AssignmentStep::Loop { condition, body } => {
                 visit(condition);

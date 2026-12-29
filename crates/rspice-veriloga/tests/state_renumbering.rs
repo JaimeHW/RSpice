@@ -207,6 +207,73 @@ fn unrolled_nested_filters_have_independent_histories() {
 }
 
 #[test]
+fn unrolled_indexed_writes_keep_each_filter_history() {
+    use CanonicalStateFamily::*;
+    let compiler = VerilogACompiler::new(CompilerOptions::default());
+    for (family, call) in [
+        (TransitionFilter, "transition(V(p)+i,0,1)"),
+        (DelayBuffer, "absdelay(V(p)+i,0.25,0.5)"),
+        (SlewFilter, "slew(V(p)+i,1,-1)"),
+        (ZiFilter, "zi_nd(V(p)+i,'{1},'{1},1,0.1,0)"),
+        (LaplaceFilter, "laplace_nd(V(p)+i,'{1},'{1,1})"),
+    ] {
+        let source = format!(
+            "module writes(p); inout p; electrical p; genvar i; real a[0:1];
+             analog begin
+               a[0]=0; a[1]=0;
+               for(i=0;i<2;i=i+1) a[({call})>0.5]=i+1;
+               I(p)<+a[0]+2*a[1];
+             end endmodule"
+        );
+        let report = compiler
+            .compile_runtime(&source, None)
+            .unwrap_or_else(|e| panic!("{call}: {e}"));
+        let sites = CanonicalStateLayout::from_hir(&report.canonical_ir.hir);
+        assert_eq!(sites.family_len(family), 2, "{call}");
+    }
+}
+
+#[test]
+fn indexed_write_pairs_the_index_before_the_value_in_canonical_order() {
+    let source = "module indexed(p); inout p; electrical p; real a[0:1];
+        analog begin
+          a[0]=0; a[1]=0;
+          a[transition(V(p),0,1,1,0.125)>0.5]=transition(2*V(p),0,2,2,0.25);
+          I(p)<+a[0]+2*a[1];
+        end endmodule";
+    let report = VerilogACompiler::new(CompilerOptions::default())
+        .compile_runtime(source, None)
+        .unwrap();
+    assert_eq!(
+        report.model.transition_tolerances,
+        [Some(0.125), Some(0.25)]
+    );
+    let mut device = VerilogADevice::try_new_with_canonical_ir(
+        "X",
+        Arc::new(report.model),
+        &report.canonical_ir,
+        &[1],
+    )
+    .unwrap();
+    assert_eq!(device.is_using_native(), cfg!(feature = "native"));
+    device.set_analysis_type(2);
+    // The index reaches the threshold at 1.5 s. Only the following
+    // samples go to a[1] and acquire its factor of two.
+    for (t, input, expected) in [
+        (0., 0., 0.),
+        (1., 1., 0.),
+        (1.5, 1., 0.5),
+        (2., 1., 2.),
+        (3., 1., 4.),
+    ] {
+        device.set_time(t);
+        device.update_voltages(&[input]);
+        assert_eq!(device.try_evaluate().unwrap()[0], expected, "at {t}");
+        device.try_advance_state().unwrap();
+    }
+}
+
+#[test]
 fn one_canonical_site_owns_one_integration_slot() {
     let (model, artifact) = compile_runtime_pair(TWICE_EMITTED_DDT, "one-site");
     let emitted = integration_slots(&model);
