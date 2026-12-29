@@ -98,7 +98,6 @@ pub use generated_veriloga_catalog::{
     GeneratedVerilogAModelDescriptor, generated_veriloga_devices,
     generated_veriloga_library_binding, validate_generated_veriloga_binding,
 };
-pub use hierarchy::SheetMoveConnectivityPlan;
 pub use hierarchy::{
     HierarchyExtractionCandidate, HierarchyExtractionError, HierarchyExtractionPlan,
     HierarchyExtractionTerminal, HierarchyNetConnectivity, hierarchy_terminal_direction,

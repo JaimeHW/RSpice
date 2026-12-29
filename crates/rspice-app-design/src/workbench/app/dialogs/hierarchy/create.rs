@@ -1463,6 +1463,17 @@ mod tests {
         (state, first, [r4, r5], to_r6)
     }
 
+    /// The deck of the open drawing with its sheets laid apart.
+    fn netlist(model: &Model) -> String {
+        Model::hierarchy_netlist(
+            &model.laid_apart(&model.schematic).expect("laid apart"),
+            &model.workspace.content.schematic_buffers,
+            &model.library_manager,
+            &model.source_data(),
+        )
+        .netlist
+    }
+
     /// The cut was worked out with the sheets lying over each other: a wire of
     /// the first sheet joined R4 and R5, was copied into the cell and was
     /// taken off its own sheet, and the net R4 shares with the first sheet by
@@ -1471,15 +1482,6 @@ mod tests {
     #[test]
     fn a_cell_is_cut_from_the_sheet_in_front_alone() {
         let (mut state, first, _, _) = two_sheets_over_each_other();
-        let netlist = |model: &Model| {
-            Model::hierarchy_netlist(
-                &model.laid_apart(&model.schematic).expect("laid apart"),
-                &model.workspace.content.schematic_buffers,
-                &model.library_manager,
-                &model.source_data(),
-            )
-            .netlist
-        };
         let on_the_first = |model: &Model| {
             let mut sheet = model.schematic.document().clone();
             sheet.components.retain(|part| first.contains(&part.id));
@@ -1508,28 +1510,60 @@ mod tests {
         assert_eq!(on_the_first(&state.model), sheet);
     }
 
-    /// Moving the same two parts to another sheet carries nothing of the
-    /// first sheet with them, and ties the one net they leave behind to the
-    /// wire on their own sheet.
+    /// The same two parts moved to a sheet of their own take nothing of the
+    /// first sheet with them. An off-sheet connector on each sheet joins the
+    /// one net they leave behind, so the circuit is as it was. On the first
+    /// sheet they would lie on its parts, and are refused with nothing moved.
     #[test]
     fn a_move_to_another_sheet_is_worked_out_on_the_sheet_in_front_alone() {
-        let (state, first, parts, to_r6) = two_sheets_over_each_other();
-        let plan = (state.model)
-            .selected_component_sheet_move_plan()
-            .expect("the parts can move");
-        assert!(
-            !plan.moved_object_ids.iter().any(|id| first.contains(id)),
-            "{plan:?}"
+        let (mut state, first, parts, to_r6) = two_sheets_over_each_other();
+        let key = state.model.workspace.content.active_view.key();
+        let catalogs = &mut state.model.workspace.content.design_management;
+        let catalog = catalogs.sheet_catalog_mut(&key).expect("the catalog");
+        let [main, second] = [0, 1].map(|index| catalog.sheets()[index].id());
+        let third = catalog
+            .create_sheet(
+                rspice_design_model::design_management::SheetDefinition {
+                    name: "Sheet 3".to_owned(),
+                },
+                Some(second),
+            )
+            .expect("a third sheet");
+        catalog.set_active(second).expect("in front");
+        let before = connections(&netlist(&state.model));
+        let drawing = |model: &Model| {
+            let drawn = model.schematic.document().clone();
+            (drawn.components, drawn.wires, drawn.net_labels)
+        };
+        let drawn = drawing(&state.model);
+
+        let refused = (state.model)
+            .move_selection_to_sheet(main)
+            .expect_err("the first sheet has parts in those places");
+        assert_eq!(
+            refused,
+            "Nothing was moved to \u{201c}Sheet 1\u{201d}: pin + of R4 would meet what is drawn \
+             there already and be joined to pin + of R1."
         );
-        assert!(
-            parts
-                .iter()
-                .all(|part| plan.moved_object_ids.contains(part))
-        );
-        let cut = (plan.boundaries.iter())
-            .map(|cut| (cut.stationary_wire_id, cut.moved_component_id))
+        assert_eq!(drawing(&state.model), drawn);
+
+        let moved = (state.model)
+            .move_selection_to_sheet(third)
+            .expect("the parts move");
+        assert_eq!(moved.nets_connected, 1);
+        assert_eq!(connections(&netlist(&state.model)), before);
+        let catalog = state.model.active_sheet_catalog().expect("the catalog");
+        let on = |id| catalog.sheet_for_object(id);
+        assert!(first.iter().all(|id| on(*id) == Some(main)));
+        assert!(parts.iter().all(|id| on(*id) == Some(third)));
+        assert_eq!(on(to_r6), Some(second));
+        let document = state.model.schematic.document();
+        let mut joined = (document.net_labels.iter())
+            .filter(|label| label.name == "R5_n")
+            .map(|label| (on(label.id), label.kind.is_off_sheet()))
             .collect::<Vec<_>>();
-        assert_eq!(cut, [(to_r6, parts[1])]);
+        joined.sort_by_key(|(sheet, _)| *sheet != Some(second));
+        assert_eq!(joined, [(Some(second), true), (Some(third), true)]);
     }
 
     /// Parts wired as any ordinary circuit is were refused as a cell: the

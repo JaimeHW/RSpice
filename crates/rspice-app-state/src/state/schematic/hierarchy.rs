@@ -6,11 +6,8 @@ use super::{ComponentType, PortDirection, PortDiscipline, Rotation};
 use super::{LibraryCellInstance, Point, SchematicState};
 pub use hierarchy_edit::{
     HierarchyExtractionError, HierarchyExtractionPlan, HierarchyExtractionTerminal,
-    HierarchyNetConnectivity, SheetMoveConnectivityPlan, hierarchy_terminal_direction,
-    terminal_signal,
+    HierarchyNetConnectivity, hierarchy_terminal_direction, terminal_signal,
 };
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 /// Complete non-mutating result ready for project-level validation/publication.
@@ -51,7 +48,6 @@ impl HierarchyExtractionCandidate {
 mod tests {
     use super::*;
     use crate::simulation::table_route::generate_netlist;
-    use crate::state::WireConnection;
 
     fn terminals(schematic: &SchematicState) -> Vec<HierarchyExtractionTerminal> {
         schematic
@@ -637,149 +633,6 @@ mod tests {
         candidate
             .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("boundary extraction retains the electrical contract");
-    }
-
-    #[test]
-    fn sheet_move_plan_retains_boundary_wire_and_names_exact_moved_terminal() {
-        let mut schematic = SchematicState::default();
-        let selected = schematic.add_component(ComponentType::Resistor, Point::origin());
-        let stationary = schematic.add_component(ComponentType::Resistor, Point::new(80, 0));
-        let selected_terminal = schematic
-            .design
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == selected)
-            .expect("selected component")
-            .terminal_positions_resolved(None)
-            .into_iter()
-            .max_by_key(|(_, point)| point.x)
-            .expect("selected terminal");
-        let stationary_terminal = schematic
-            .design
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == stationary)
-            .expect("stationary component")
-            .terminal_positions_resolved(None)
-            .into_iter()
-            .min_by_key(|(_, point)| point.x)
-            .expect("stationary terminal");
-        let wire = schematic
-            .add_wire(vec![selected_terminal.1, stationary_terminal.1])
-            .expect("boundary wire");
-        schematic
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(
-                wire,
-                0,
-                selected,
-                selected_terminal.0.clone(),
-            ));
-        schematic
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(
-                wire,
-                1,
-                stationary,
-                stationary_terminal.0,
-            ));
-        schematic
-            .session
-            .editor
-            .selection
-            .select_component(selected);
-
-        let plan = schematic
-            .plan_hierarchy_extraction(
-                &terminals(&schematic),
-                &connectivity(&schematic),
-                &bounds(&schematic),
-            )
-            .expect("hierarchy connectivity plan");
-        let sheet_move = plan
-            .sheet_move_connectivity(schematic.design.document(), schematic.topology_version())
-            .expect("typed sheet move");
-
-        assert_eq!(sheet_move.source_component_ids, [selected]);
-        assert_eq!(sheet_move.moved_object_ids, [selected]);
-        assert_eq!(sheet_move.boundaries.len(), 1);
-        let boundary = &sheet_move.boundaries[0];
-        assert_eq!(boundary.stationary_wire_id, wire);
-        assert_eq!(boundary.stationary_point, selected_terminal.1);
-        assert_eq!(boundary.moved_component_id, selected);
-        assert_eq!(boundary.moved_terminal_name, selected_terminal.0);
-    }
-
-    #[test]
-    fn sheet_move_plan_moves_complete_internal_scalar_topology() {
-        let mut schematic = SchematicState::default();
-        let left = schematic.add_component(ComponentType::Resistor, Point::origin());
-        let right = schematic.add_component(ComponentType::Resistor, Point::new(80, 0));
-        let left_terminal = schematic
-            .design
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == left)
-            .expect("left component")
-            .terminal_positions_resolved(None)
-            .into_iter()
-            .max_by_key(|(_, point)| point.x)
-            .expect("left terminal");
-        let right_terminal = schematic
-            .design
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == right)
-            .expect("right component")
-            .terminal_positions_resolved(None)
-            .into_iter()
-            .min_by_key(|(_, point)| point.x)
-            .expect("right terminal");
-        let wire = schematic
-            .add_wire(vec![left_terminal.1, right_terminal.1])
-            .expect("internal wire");
-        schematic
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(wire, 0, left, left_terminal.0));
-        schematic
-            .design
-            .document_mut_for_test()
-            .connections
-            .push(WireConnection::new(wire, 1, right, right_terminal.0));
-        let label = schematic.add_net_label(left_terminal.1, "sense".to_owned());
-        schematic.session.editor.selection.select_component(left);
-        schematic.session.editor.selection.select_component(right);
-
-        let plan = schematic
-            .plan_hierarchy_extraction(
-                &terminals(&schematic),
-                &connectivity(&schematic),
-                &bounds(&schematic),
-            )
-            .expect("hierarchy connectivity plan");
-        let sheet_move = plan
-            .sheet_move_connectivity(schematic.design.document(), schematic.topology_version())
-            .expect("verified internal sheet move");
-
-        assert!(sheet_move.boundaries.is_empty());
-        assert_eq!(
-            sheet_move.moved_object_ids,
-            [left, right, wire, label]
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-        );
     }
 
     #[test]

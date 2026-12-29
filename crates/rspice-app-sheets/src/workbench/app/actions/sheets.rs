@@ -12,8 +12,8 @@
 //! outcome on the status bar.
 
 use crate::state::{
-    DrawingSheetInheritance, DrawingSheetNewSheetPolicy, MoveSelectionRequest,
-    SchematicSheetFormat, SheetCatalog, SheetDefinition, SheetDeleteResolution, SheetId,
+    DrawingSheetInheritance, DrawingSheetNewSheetPolicy, SchematicSheetFormat, SheetCatalog,
+    SheetDefinition, SheetDeleteResolution, SheetId,
 };
 use crate::workbench::app::dialogs::delete_sheet::PendingSheetDelete;
 use crate::workbench::app_state::Model;
@@ -268,15 +268,6 @@ pub(in crate::workbench) fn counted_objects(count: usize) -> String {
     }
 }
 
-/// `count` explicit boundary ports, in words.
-fn counted_ports(count: usize) -> String {
-    if count == 1 {
-        "1 explicit boundary port".to_owned()
-    } else {
-        format!("{count} explicit boundary ports")
-    }
-}
-
 /// Delete a sheet now, as one undo step, for an empty sheet or a confirmed
 /// delete. `destination` is the sheet its objects move to; `None` deletes
 /// them with it. The status line says what went.
@@ -349,58 +340,26 @@ pub fn move_sheet(
     workbench.report(outcome)
 }
 
-/// Move the retained instance selection onto `destination`, creating the typed
-/// off-sheet ports every boundary net now needs.
+/// Move the selected instances onto `destination`. The status line says how
+/// many nets off-sheet connectors now carry between the two sheets.
 pub(in crate::workbench) fn move_selection_to_sheet(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
     destination: SheetId,
 ) -> Result<String, String> {
-    let outcome = move_selection(model, destination);
+    let outcome = model.move_selection_to_sheet(destination).map(|moved| {
+        let went = format!(
+            "Moved {} to \u{201c}{}\u{201d}.",
+            counted_objects(moved.moved.len()),
+            model.sheet_name(destination)
+        );
+        match moved.nets_connected {
+            0 => went,
+            1 => format!("{went} Off-sheet connectors join its net on both sheets."),
+            nets => format!("{went} Off-sheet connectors join {nets} nets on both sheets."),
+        }
+    });
     workbench.report(outcome)
-}
-
-/// The Sheets rail's "Move selection here" publishes through
-/// [`Model::sheet_move_boundary_resolution`], so a boundary net receives the
-/// typed contract every move gives it.
-fn move_selection(model: &mut Model, destination: SheetId) -> Result<String, String> {
-    let connectivity = model.selected_component_sheet_move_plan()?;
-    let all_objects = live_object_ids(model);
-    let source = model
-        .active_sheet_catalog()
-        .and_then(|catalog| {
-            connectivity
-                .source_component_ids
-                .first()
-                .and_then(|object_id| catalog.sheet_for_object(*object_id))
-                .or_else(|| catalog.active_sheet_id())
-        })
-        .ok_or_else(|| Model::NO_SHEET_CATALOG.to_owned())?;
-    if source == destination {
-        return Err("The selection already lives on that sheet.".to_owned());
-    }
-    let resolution = Model::sheet_move_boundary_resolution(&connectivity, source, destination);
-    let moved = connectivity.moved_object_ids.clone();
-    let receipt = model.edit_sheet_catalog("move selection to sheet", move |catalog| {
-        let active = catalog.active_sheet_id();
-        catalog
-            .reconcile_object_assignments(catalog.revision(), all_objects, active)
-            .map_err(|error| error.to_string())?;
-        catalog
-            .move_selection(MoveSelectionRequest {
-                expected_catalog_revision: catalog.revision(),
-                object_ids: moved,
-                destination_sheet_id: destination,
-                boundary_resolution: resolution,
-            })
-            .map_err(|error| error.to_string())
-    })?;
-    Ok(format!(
-        "Moved {} to \u{201c}{}\u{201d} with {}.",
-        counted_objects(receipt.object_ids.len()),
-        model.sheet_name(destination),
-        counted_ports(receipt.created_port_ids.len())
-    ))
 }
 
 /// A drawing with no sheet catalog is one sheet. Its first new sheet creates

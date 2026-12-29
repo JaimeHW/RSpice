@@ -7,6 +7,7 @@ use super::super::{
     hierarchy_edit::HierarchySource,
 };
 use super::*;
+use rspice_design::schematic::sheet_move::{SheetMove, SheetMoveError, SheetMoveSource};
 use std::collections::HashMap;
 
 impl SchematicState {
@@ -83,6 +84,21 @@ impl SchematicState {
             instance_pins: candidate.instance_pins,
             child_step,
         })
+    }
+
+    /// This schematic with the parts `source` names moved to another sheet,
+    /// as a candidate a project step publishes; its own undo history gains
+    /// nothing.
+    pub(crate) fn with_selection_on_another_sheet<'s>(
+        &self,
+        source: &SheetMoveSource<'_>,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
+    ) -> Result<(Self, SheetMove), SheetMoveError> {
+        let mut candidate = self.clone();
+        let moved = candidate.design.move_to_sheet(source, symbol)?;
+        candidate.session.is_dirty = true;
+        candidate.session.editor.selection.clear();
+        Ok((candidate, moved))
     }
 
     // The document was already cloned by its owner. Clone only editor/session

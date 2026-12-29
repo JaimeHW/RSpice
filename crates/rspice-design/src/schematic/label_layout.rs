@@ -1,10 +1,11 @@
 //! Where a schematic's text stands, in world units.
 //!
-//! The canvas and the printed page each place an instance's
-//! name and value, a net label's name and flag, a bus declaration, a tap's
-//! bit slice and a probe's reference through this one layout, so a reviewer
-//! finds every label in the same place on screen, in an export and on paper. It is pure geometry: a renderer scales and offsets it into its
-//! own space and sets the type itself.
+//! The canvas and the printed page each place an instance's name and value, a
+//! net label's name and flag, a bus declaration, a tap's bit slice and a
+//! probe's reference through this one layout, so a reviewer finds every label
+//! in the same place on screen, in an export and on paper. It is pure
+//! geometry: a renderer scales and offsets it into its own space and sets the
+//! type itself.
 
 use rspice_design_model::{Point, design_management::CrossSheetPortDirection};
 

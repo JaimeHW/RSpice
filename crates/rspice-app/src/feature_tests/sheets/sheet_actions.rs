@@ -600,6 +600,53 @@ fn deleting_a_sheet_can_move_its_objects_to_a_picked_sheet() {
     assert_eq!(catalog.sheet_for_object(20), Some(second));
 }
 
+/// A part moved to another sheet leaves its wire to the part that stays: an
+/// off-sheet connector on each sheet carries the net, and one Undo puts the
+/// drawing and its sheets back as they were.
+#[test]
+fn moving_a_part_leaves_connectors_and_one_undo_takes_it_all_back() {
+    let (mut state, first, second) = two_sheet_state();
+    let schematic = &mut state.model.schematic;
+    schematic.add_component(ComponentType::Resistor, Point::new(30, 60));
+    let part = schematic.add_component(ComponentType::Resistor, Point::new(110, 60));
+    let wire = schematic
+        .add_wire(vec![Point::new(50, 60), Point::new(90, 60)])
+        .expect("the wire between them");
+    state.sync_active_schematic_to_workspace();
+    let drawing = |state: &AppState| {
+        let drawn = state.model.schematic.document().clone();
+        (drawn.components, drawn.wires, drawn.net_labels)
+    };
+    let drawn = drawing(&state);
+    (state.model.schematic.session.editor.selection).select_component(part);
+
+    (state.model)
+        .move_selection_to_sheet(second)
+        .expect("the part moves");
+
+    let catalog = active_sheet_catalog(&state).expect("catalog");
+    assert_eq!(catalog.sheet_for_object(part), Some(second));
+    assert_eq!(catalog.sheet_for_object(wire), Some(first));
+    let labels = &state.model.schematic.document().net_labels;
+    let connectors = (labels.iter())
+        .map(|label| {
+            let sheet = catalog.sheet_for_object(label.id);
+            (sheet, label.kind.is_off_sheet())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(connectors.len(), 2);
+    assert!(connectors.contains(&(Some(first), true)));
+    assert!(connectors.contains(&(Some(second), true)));
+    assert_eq!(labels[0].name, labels[1].name);
+
+    state
+        .undo_project_design()
+        .expect("one guarded transaction");
+    assert_eq!(drawing(&state), drawn);
+    let catalog = active_sheet_catalog(&state).expect("catalog");
+    assert_eq!(catalog.sheet_for_object(part), Some(first));
+}
+
 /// A confirmation is for the outcome it showed. When the sheet's objects
 /// change while it is open, the confirmed delete is not run on the new
 /// outcome.

@@ -2,27 +2,29 @@
 //! through one connectivity authority.
 //!
 //! Hierarchy extraction and a sheet move both carry the selected instances
-//! across a boundary, so both read the same extraction plan: the instances'
-//! terminals with their resolved contracts, and the nets the hierarchical
-//! netlist joins them by. A boundary net then receives the same typed
-//! contract whichever surface asked for the move.
+//! across a boundary, so both read the same facts: the instances' terminals
+//! with their resolved contracts, and the nets the hierarchical netlist joins
+//! them by. A cell gets a port for each net it cuts, and a sheet an off-sheet
+//! connector.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::Model;
+use super::sheet_catalog::live_object_ids;
 use crate::state::{
-    CellViewRef, Component, ComponentType, CrossSheetDiscipline, CrossSheetPortAnchor,
-    CrossSheetPortDefinition, CrossSheetPortDirection, CrossSheetPortEndpoint,
-    CrossSheetSignalType, HierarchyExtractionCandidate, HierarchyExtractionError,
-    HierarchyExtractionPlan, HierarchyExtractionTerminal, HierarchyNetConnectivity, LibraryManager,
-    MoveBoundaryResolution, Point, PortDirection, PortDiscipline, SchematicState, SheetId,
-    SheetMoveConnectivityPlan, hierarchy_terminal_direction, terminal_signal,
+    CellViewRef, Component, ComponentType, DesignManagementCatalog, HierarchyExtractionCandidate,
+    HierarchyExtractionError, HierarchyExtractionPlan, HierarchyExtractionTerminal,
+    HierarchyNetConnectivity, LibraryManager, Point, PortDirection, PortDiscipline, SchematicState,
+    SheetId, SheetMembership, hierarchy_terminal_direction, terminal_signal,
 };
+use crate::workbench::app_state::design_history::DesignManagementHistoryEntry;
 use rspice_design::hierarchy::HierarchySource;
 use rspice_design::resolved_symbol::ResolvedCellSymbol;
 use rspice_design::schematic::document::SchematicDocument;
-use rspice_design::schematic::owned::{Schematic, projected_point_sheet};
+use rspice_design::schematic::owned::{Schematic, projected_point_sheet, projected_sheet_offset};
+use rspice_design::schematic::sheet_move::{SheetMove, SheetMoveSource};
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use rspice_simulation::netlist_gen::{NetlistResult, generate_netlist_hierarchical};
 
 /// Why a selection of more than whole instances does not move to another
@@ -116,26 +118,32 @@ impl Model {
             .collect::<HashMap<_, _>>();
         let terminals = components
             .iter()
-            .flat_map(|component| {
-                symbols
-                    .named_terminal_points(component)
-                    .into_iter()
-                    .map(move |(name, point)| {
-                        let (direction, discipline) =
-                            self.resolved_terminal_contract(component, &name);
-                        HierarchyExtractionTerminal {
-                            component_id: component.id,
-                            direction,
-                            discipline,
-                            terminal_name: name,
-                            point,
-                        }
-                    })
-            })
+            .flat_map(|component| self.extraction_terminals(&symbols, component))
             .collect::<Vec<_>>();
         sheet
             .plan_hierarchy_extraction(&terminals, nets, &component_bounds)
             .map_err(|error| error.to_string())
+    }
+
+    /// Each pin of `component` where it stands, with what it carries.
+    fn extraction_terminals<'a>(
+        &'a self,
+        symbols: &SchematicSymbolContext,
+        component: &'a Component,
+    ) -> impl Iterator<Item = HierarchyExtractionTerminal> + use<'a> {
+        symbols
+            .named_terminal_points(component)
+            .into_iter()
+            .map(move |(name, point)| {
+                let (direction, discipline) = self.resolved_terminal_contract(component, &name);
+                HierarchyExtractionTerminal {
+                    component_id: component.id,
+                    direction,
+                    discipline,
+                    terminal_name: name,
+                    point,
+                }
+            })
     }
 
     /// The parent and child `plan` makes of the open drawing. Only the sheet
@@ -175,16 +183,23 @@ impl Model {
         &self,
         drawing: &'a SchematicState,
     ) -> Result<Cow<'a, SchematicDocument>, String> {
-        if self.multi_sheet_catalog().is_none() {
+        self.laid_apart_by(drawing, &self.workspace.content.design_management)
+    }
+
+    /// [`Self::laid_apart`] with the sheets as `management` has them.
+    fn laid_apart_by<'a>(
+        &self,
+        drawing: &'a SchematicState,
+        management: &DesignManagementCatalog,
+    ) -> Result<Cow<'a, SchematicDocument>, String> {
+        let key = self.workspace.content.active_schematic_reference().key();
+        if (management.sheet_catalog(&key)).is_none_or(|catalog| catalog.sheets().len() < 2) {
             return Ok(Cow::Borrowed(drawing.document()));
         }
         drawing
             .editor_ref()
             .design
-            .materialize_design_management_schematic(
-                &self.workspace.content.design_management,
-                &self.workspace.content.active_schematic_reference().key(),
-            )
+            .materialize_design_management_schematic(management, &key)
             .map(|(document, _)| Cow::Owned(document))
             .map_err(|error| error.to_string())
     }
@@ -233,79 +248,182 @@ impl Model {
         nets
     }
 
-    /// What a move of the selected instances to another sheet carries, by the
-    /// same reading of the drawing: the conductors that only they reach, and
-    /// an exact typed contract for every terminal on a net they leave. A net
-    /// that reaches another sheet by its name does so from any sheet, so that
-    /// alone keeps none of it behind.
-    pub fn selected_component_sheet_move_plan(&self) -> Result<SheetMoveConnectivityPlan, String> {
-        if !self.sheet_move_available() {
-            return Err(SHEET_MOVE_REFUSAL.to_owned());
+    /// Move the selected instances to sheet `destination` of the open cell
+    /// view with the wires only they use, as one step. A net the move cuts
+    /// gets an off-sheet connector on each sheet, and ground or a supply its
+    /// own symbol. Refused, with nothing changed, where the circuit would not
+    /// be the same one afterwards.
+    pub fn move_selection_to_sheet(&mut self, destination: SheetId) -> Result<SheetMove, String> {
+        if let Some(refusal) = self.sheet_move_refusal() {
+            return Err(refusal.to_owned());
         }
-        let sheets_apart = self.laid_apart(&self.schematic)?;
-        let mut nets = self.drawing_nets(Self::hierarchy_netlist(
+        let owner = self.workspace.content.active_schematic_reference();
+        let key = owner.key();
+        let before = (*self.workspace.content.design_management).clone();
+        let mut candidate = before.clone();
+        let catalog = candidate
+            .sheet_catalog_mut(&key)
+            .ok_or_else(|| Self::NO_SHEET_CATALOG.to_owned())?;
+        let origin = catalog
+            .active_sheet_id()
+            .ok_or_else(|| Self::NO_SHEET_CATALOG.to_owned())?;
+        if catalog.find(destination).is_none() {
+            return Err(Self::NO_SUCH_SHEET.to_owned());
+        }
+        if origin == destination {
+            return Err("The selection already lives on that sheet.".to_owned());
+        }
+        catalog
+            .reconcile_object_assignments(
+                catalog.revision(),
+                live_object_ids(&self.schematic),
+                Some(origin),
+            )
+            .map_err(|error| error.to_string())?;
+
+        let nets = self.nets_laid_apart(&self.schematic, &candidate)?;
+        let pins_before = self.pin_nets(&self.schematic, &candidate, &nets);
+        let (mut after_schematic, outcome) = self.with_selection_moved(nets, destination)?;
+        let catalog = candidate
+            .sheet_catalog_mut(&key)
+            .ok_or_else(|| Self::NO_SHEET_CATALOG.to_owned())?;
+        for (sheet, objects) in [
+            (destination, &outcome.moved),
+            (origin, &outcome.drawn_on_source),
+        ] {
+            if !objects.is_empty() {
+                catalog
+                    .assign_objects(catalog.revision(), sheet, objects.iter().copied())
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        candidate.validate().map_err(|error| error.to_string())?;
+        let nets = self.nets_laid_apart(&after_schematic, &candidate)?;
+        let pins_after = self.pin_nets(&after_schematic, &candidate, &nets);
+        if let Some(change) = changed_pin(
+            self.schematic.document(),
+            &pins_before,
+            &pins_after,
+            &outcome.moved,
+        ) {
+            return Err(format!(
+                "Nothing was moved to \u{201c}{}\u{201d}: {change}",
+                self.sheet_name(destination)
+            ));
+        }
+
+        let terminals = {
+            let symbols = self.schematic_symbol_context();
+            let parts = &after_schematic.document().components;
+            (parts.iter())
+                .flat_map(|part| {
+                    (symbols.named_terminal_points(part).into_iter())
+                        .map(move |(name, point)| (part.id, name, point))
+                })
+                .collect::<Vec<_>>()
+        };
+        after_schematic.rebuild_connections_from_terminals(
+            &terminals,
+            &SheetMembership::of(candidate.sheet_catalog(&key)),
+        );
+        self.workspace
+            .content
+            .replace_design_management(candidate)
+            .map_err(|error| error.to_string())?;
+        let before_schematic = std::mem::replace(&mut self.schematic, after_schematic);
+        self.workspace
+            .insert_schematic_editor(key.clone(), self.schematic.clone());
+        let after = (*self.workspace.content.design_management).clone();
+        self.record_design_management_transaction(DesignManagementHistoryEntry {
+            description: "move selection to sheet".to_owned(),
+            owner,
+            before,
+            after,
+            before_schematics: BTreeMap::from([(key.clone(), before_schematic)]),
+            after_schematics: BTreeMap::from([(key, self.schematic.clone())]),
+            references: Default::default(),
+        });
+        Ok(outcome)
+    }
+
+    /// The open drawing with the selection moved to `destination`, worked out
+    /// from `nets`, the nets of the drawing as it stands.
+    fn with_selection_moved(
+        &self,
+        nets: NetlistResult,
+        destination: SheetId,
+    ) -> Result<(SchematicState, SheetMove), String> {
+        let document = self.schematic.document();
+        let mut names_in_use = (nets.point_to_net.values())
+            .chain(document.net_labels.iter().map(|label| &label.name))
+            .map(|name| name.trim().trim_end_matches('!').to_ascii_lowercase())
+            .collect::<HashSet<_>>();
+        names_in_use.extend(
+            (document.buses.iter())
+                .filter_map(|bus| bus.declaration.as_ref())
+                .map(|declaration| declaration.name.to_ascii_lowercase()),
+        );
+        let nets = self.drawing_nets(nets);
+        let sheets = self.open_sheet_membership();
+        let on_source = |id: u64| !sheets.out_of_view(id);
+        let symbols = self.schematic_symbol_context();
+        let pins = (document.components.iter())
+            .filter(|part| on_source(part.id))
+            .flat_map(|part| self.extraction_terminals(&symbols, part))
+            .collect::<Vec<_>>();
+        self.schematic
+            .with_selection_on_another_sheet(
+                &SheetMoveSource {
+                    selected: &self.schematic.session.editor.selection.components,
+                    pins: &pins,
+                    point_to_net: &nets.point_to_net,
+                    names_in_use: &names_in_use,
+                    on_source: &on_source,
+                    on_destination: &|id| sheets.sheet(id) == Some(destination),
+                },
+                |part| symbols.resolved_symbol(part),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    /// The nets of `drawing`, the open cell view's, with its sheets as
+    /// `management` has them laid side by side.
+    fn nets_laid_apart(
+        &self,
+        drawing: &SchematicState,
+        management: &DesignManagementCatalog,
+    ) -> Result<NetlistResult, String> {
+        let sheets_apart = self.laid_apart_by(drawing, management)?;
+        Ok(Self::hierarchy_netlist(
             &sheets_apart,
             &self.workspace.content.schematic_buffers,
             &self.library_manager,
             &self.source_data(),
-        ));
-        nets.elsewhere.clear();
-        let sheet = self.sheet_in_view();
-        self.plan_extraction(&sheet, &nets)?
-            .sheet_move_connectivity(sheet.document(), self.schematic.topology_version())
-            .map_err(|error| error.to_string())
+        ))
     }
 
-    /// The explicit boundary-port contract for one sheet move of `plan`
-    /// from `source` to `destination`.
-    pub fn sheet_move_boundary_resolution(
-        plan: &SheetMoveConnectivityPlan,
-        source: SheetId,
-        destination: SheetId,
-    ) -> MoveBoundaryResolution {
-        let ports = plan
-            .boundaries
-            .iter()
-            .map(|boundary| CrossSheetPortDefinition {
-                net_name: boundary.net_name.clone(),
-                first: CrossSheetPortEndpoint {
-                    sheet_id: source,
-                    anchor: CrossSheetPortAnchor::WirePoint {
-                        wire_id: boundary.stationary_wire_id,
-                        point: boundary.stationary_point,
-                    },
-                },
-                second: CrossSheetPortEndpoint {
-                    sheet_id: destination,
-                    anchor: CrossSheetPortAnchor::ComponentTerminal {
-                        component_id: boundary.moved_component_id,
-                        terminal_name: boundary.moved_terminal_name.clone(),
-                    },
-                },
-                direction: match boundary.direction {
-                    PortDirection::In => CrossSheetPortDirection::Input,
-                    PortDirection::Out => CrossSheetPortDirection::Output,
-                    PortDirection::InOut => CrossSheetPortDirection::InOut,
-                    PortDirection::Supply => CrossSheetPortDirection::Supply,
-                },
-                signal_type: match (boundary.direction, boundary.discipline) {
-                    (PortDirection::Supply, _) => CrossSheetSignalType::Power,
-                    (_, PortDiscipline::Logic) => CrossSheetSignalType::Logic,
-                    _ => CrossSheetSignalType::Analog,
-                },
-                discipline: match boundary.discipline {
-                    PortDiscipline::Electrical => CrossSheetDiscipline::Electrical,
-                    PortDiscipline::Logic => CrossSheetDiscipline::Logic,
-                    PortDiscipline::Wreal => CrossSheetDiscipline::Wreal,
-                    PortDiscipline::Thermal => CrossSheetDiscipline::Thermal,
-                },
-            })
-            .collect::<Vec<_>>();
-        if ports.is_empty() {
-            MoveBoundaryResolution::VerifiedNoBoundaryNets
-        } else {
-            MoveBoundaryResolution::ExplicitPorts { ports }
+    /// The net each pin of `drawing` is on in `nets`, by part and pin.
+    fn pin_nets(
+        &self,
+        drawing: &SchematicState,
+        management: &DesignManagementCatalog,
+        nets: &NetlistResult,
+    ) -> PinNets {
+        let key = self.workspace.content.active_schematic_reference().key();
+        let catalog = management.sheet_catalog(&key);
+        let symbols = self.schematic_symbol_context();
+        let mut pins = PinNets::new();
+        for part in &drawing.document().components {
+            let laid = catalog.map_or_else(Point::origin, |catalog| {
+                projected_sheet_offset(catalog, part.id)
+            });
+            for (name, point) in symbols.named_terminal_points(part) {
+                if let Some(net) = nets.point_to_net.get(&(point + laid)) {
+                    pins.insert((part.id, name), net.clone());
+                }
+            }
         }
+        pins
     }
 
     /// The hierarchical netlist of `schematic` among `buffers` and
@@ -354,4 +472,61 @@ impl Model {
                 (Some(contract.direction), contract.discipline)
             })
     }
+}
+
+/// The net each pin is on, by its part and its name.
+type PinNets = BTreeMap<(u64, String), String>;
+
+/// The first pin of `document` that `after` has with other pins than
+/// `before`, told as a sentence, the parts that `moved` first. `None` while
+/// every pin is joined to what it was joined to.
+fn changed_pin(
+    document: &SchematicDocument,
+    before: &PinNets,
+    after: &PinNets,
+    moved: &BTreeSet<u64>,
+) -> Option<String> {
+    type Pin = (u64, String);
+    fn by_net(pins: &PinNets) -> HashMap<&str, BTreeSet<&Pin>> {
+        let mut nets = HashMap::<_, BTreeSet<_>>::new();
+        for (pin, net) in pins {
+            nets.entry(&**net).or_default().insert(pin);
+        }
+        nets
+    }
+    let said = |(id, pin): &Pin| {
+        let part = (document.components.iter())
+            .find(|part| part.id == *id)
+            .map_or("?", |part| &part.name);
+        format!("pin {pin} of {part}")
+    };
+    let (nets_before, nets_after) = (by_net(before), by_net(after));
+    fn of<'p>(
+        nets: &HashMap<&str, BTreeSet<&'p Pin>>,
+        pins: &PinNets,
+        pin: &Pin,
+    ) -> BTreeSet<&'p Pin> {
+        let net = pins.get(pin).and_then(|net| nets.get(&**net));
+        net.cloned().unwrap_or_default()
+    }
+    let mut pins = before.keys().collect::<Vec<_>>();
+    pins.sort_by_key(|(id, _)| !moved.contains(id));
+    pins.into_iter().find_map(|pin| {
+        let was_with = of(&nets_before, before, pin);
+        let is_with = of(&nets_after, after, pin);
+        let known = |other: &&&Pin| document.components.iter().any(|part| part.id == other.0);
+        if let Some(met) = is_with.difference(&was_with).find(known) {
+            return Some(format!(
+                "{} would meet what is drawn there already and be joined to {}.",
+                said(pin),
+                said(met)
+            ));
+        }
+        let lost = was_with.difference(&is_with).next()?;
+        Some(if *lost == pin {
+            format!("{} would lose its net.", said(pin))
+        } else {
+            format!("{} would no longer reach {}.", said(pin), said(lost))
+        })
+    })
 }

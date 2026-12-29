@@ -524,7 +524,7 @@ impl Model {
 }
 
 /// Every stable identity the drawing `schematic` holds.
-fn live_object_ids(schematic: &SchematicState) -> HashSet<u64> {
+pub(super) fn live_object_ids(schematic: &SchematicState) -> HashSet<u64> {
     let document = schematic.document();
     let mut ids = HashSet::new();
     ids.extend(document.components.iter().map(|object| object.id));

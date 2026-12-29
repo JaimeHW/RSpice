@@ -5,7 +5,7 @@
 //! child candidates. The application validates both candidates against the
 //! project hierarchy before publishing either document.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::{
     component::{Component, LibraryCellInstance},
@@ -186,35 +186,6 @@ pub struct HierarchyExtractionPlan {
     nets: Vec<PlannedNet>,
 }
 
-/// One exact scalar boundary that must remain electrically identical when a
-/// group of instances moves to another sheet in the same cell view.
-///
-/// The stationary side is anchored to retained wire geometry while the moved
-/// side names the exact component terminal.  Keeping both identities avoids
-/// the ambiguous "object origin" anchors that previously made multi-terminal
-/// instances impossible to materialize safely.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SheetMoveBoundary {
-    pub net_name: String,
-    pub direction: PortDirection,
-    pub discipline: PortDiscipline,
-    pub stationary_wire_id: u64,
-    pub stationary_point: Point,
-    pub moved_component_id: u64,
-    pub moved_terminal_name: String,
-}
-
-/// Complete, topology-bound object and boundary plan for a same-cell sheet
-/// move. Internal scalar conductors move with the selected instances; shared
-/// nets remain on the source sheet and receive explicit typed contracts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SheetMoveConnectivityPlan {
-    pub topology_version: u64,
-    pub source_component_ids: Vec<u64>,
-    pub moved_object_ids: Vec<u64>,
-    pub boundaries: Vec<SheetMoveBoundary>,
-}
-
 impl HierarchyExtractionPlan {
     /// The new cell's pins as its symbol stands them, parallel to `ports`:
     /// each on the edge facing where its net goes, its direction as the
@@ -242,165 +213,6 @@ impl HierarchyExtractionPlan {
             .iter()
             .filter(|net| !net.boundary && !net.global_ground)
             .map(|net| net.source_name.as_str())
-    }
-
-    /// Convert the canonical hierarchy connectivity receipt into a same-cell
-    /// sheet-move plan without guessing at net or terminal identity.
-    pub fn sheet_move_connectivity(
-        &self,
-        document: &SchematicDocument,
-        topology_version: u64,
-    ) -> Result<SheetMoveConnectivityPlan, HierarchyExtractionError> {
-        if self.topology_version != topology_version {
-            return Err(HierarchyExtractionError::InvalidConnectivity(
-                "the schematic topology changed while the sheet move was being reviewed".to_owned(),
-            ));
-        }
-
-        let selected = self
-            .source_component_ids
-            .iter()
-            .copied()
-            .collect::<HashSet<_>>();
-        let mut moved_object_ids = self
-            .source_component_ids
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let mut boundaries = Vec::new();
-
-        for net in &self.nets {
-            let selected_terminals = self
-                .source_terminals
-                .iter()
-                .filter(|terminal| {
-                    selected.contains(&terminal.component_id)
-                        && self.point_to_net.get(&terminal.point) == Some(&net.source_name)
-                })
-                .collect::<Vec<_>>();
-            if selected_terminals.is_empty() {
-                continue;
-            }
-
-            if net.boundary || net.global_ground {
-                let direction = inferred_direction(&net.source_name, &selected_terminals);
-                let discipline = inferred_discipline(&net.source_name, &selected_terminals)?;
-                for terminal in selected_terminals {
-                    let connection = document.connections
-                        .iter()
-                        .find(|connection| {
-                            connection.component_id == terminal.component_id
-                                && connection
-                                    .terminal_name
-                                    .eq_ignore_ascii_case(&terminal.terminal_name)
-                        })
-                        .ok_or_else(|| {
-                            HierarchyExtractionError::InvalidConnectivity(format!(
-                                "terminal {}:{} has no canonical wire connection for a cross-sheet boundary",
-                                terminal.component_id, terminal.terminal_name
-                            ))
-                        })?;
-                    let wire = document
-                        .wires
-                        .iter()
-                        .find(|wire| wire.id == connection.wire_id)
-                        .ok_or_else(|| {
-                            HierarchyExtractionError::InvalidConnectivity(format!(
-                                "terminal {}:{} references missing wire {}",
-                                terminal.component_id, terminal.terminal_name, connection.wire_id
-                            ))
-                        })?;
-                    let stationary_point = wire
-                        .points
-                        .get(connection.point_index)
-                        .copied()
-                        .ok_or_else(|| {
-                            HierarchyExtractionError::InvalidConnectivity(format!(
-                                "terminal {}:{} references invalid point {} on wire {}",
-                                terminal.component_id,
-                                terminal.terminal_name,
-                                connection.point_index,
-                                connection.wire_id
-                            ))
-                        })?;
-                    if stationary_point != terminal.point
-                        || self.point_to_net.get(&stationary_point) != Some(&net.source_name)
-                    {
-                        return Err(HierarchyExtractionError::InvalidConnectivity(format!(
-                            "terminal {}:{} no longer resolves to retained net '{}'",
-                            terminal.component_id, terminal.terminal_name, net.source_name
-                        )));
-                    }
-                    boundaries.push(SheetMoveBoundary {
-                        net_name: net.source_name.clone(),
-                        direction,
-                        discipline,
-                        stationary_wire_id: wire.id,
-                        stationary_point,
-                        moved_component_id: terminal.component_id,
-                        moved_terminal_name: terminal.terminal_name.clone(),
-                    });
-                }
-                continue;
-            }
-
-            for wire in &document.wires {
-                let wire_net = wire
-                    .points
-                    .iter()
-                    .find_map(|point| self.point_to_net.get(point));
-                if wire_net == Some(&net.source_name) {
-                    if wire
-                        .points
-                        .iter()
-                        .filter_map(|point| self.point_to_net.get(point))
-                        .any(|resolved| resolved != &net.source_name)
-                    {
-                        return Err(HierarchyExtractionError::InvalidConnectivity(format!(
-                            "wire {} spans more than one canonical net",
-                            wire.id
-                        )));
-                    }
-                    moved_object_ids.insert(wire.id);
-                }
-            }
-            for junction in &document.junctions {
-                if self.point_to_net.get(&junction.pos) == Some(&net.source_name) {
-                    moved_object_ids.insert(junction.id);
-                }
-            }
-            for label in &document.net_labels {
-                if self.point_to_net.get(&label.pos) == Some(&net.source_name) {
-                    moved_object_ids.insert(label.id);
-                }
-            }
-        }
-
-        boundaries.sort_by(|left, right| {
-            (
-                left.net_name.to_ascii_lowercase(),
-                left.moved_component_id,
-                left.moved_terminal_name.to_ascii_lowercase(),
-                left.stationary_wire_id,
-                left.stationary_point.x,
-                left.stationary_point.y,
-            )
-                .cmp(&(
-                    right.net_name.to_ascii_lowercase(),
-                    right.moved_component_id,
-                    right.moved_terminal_name.to_ascii_lowercase(),
-                    right.stationary_wire_id,
-                    right.stationary_point.x,
-                    right.stationary_point.y,
-                ))
-        });
-
-        Ok(SheetMoveConnectivityPlan {
-            topology_version: self.topology_version,
-            source_component_ids: self.source_component_ids.clone(),
-            moved_object_ids: moved_object_ids.into_iter().collect(),
-            boundaries,
-        })
     }
 }
 
@@ -1320,8 +1132,7 @@ impl HierarchySource<'_> {
 /// the deck's card for the part puts on its net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalSignal {
-    /// The discipline Create hierarchy, a sheet move and the design rules
-    /// read: logic for a pin that reads or drives a logic level.
+    /// The discipline Create hierarchy and the design rules read: logic for a pin that reads or drives a logic level.
     pub discipline: PortDiscipline,
     /// What the part's own card puts on the pin's net, where that card
     /// decides it: a converter's word, clock and flags are event ports of
@@ -1427,7 +1238,7 @@ pub fn hierarchy_terminal_direction(
     }
 }
 
-fn inferred_direction(
+pub(super) fn inferred_direction(
     source_name: &str,
     terminals: &[&HierarchyExtractionTerminal],
 ) -> PortDirection {
@@ -1479,7 +1290,7 @@ fn inferred_discipline(
 /// that net. An unnamed net lends it the first selected pin instead: its
 /// automatic name ("net3") would collide with the child's own unnamed nets,
 /// which are numbered afresh inside the child.
-fn inferred_port_name(
+pub(super) fn inferred_port_name(
     source_name: &str,
     components: &[&Component],
     first: &HierarchyExtractionTerminal,
@@ -1549,7 +1360,7 @@ fn facing_side(inferred: SymbolPinSide, toward_x: i64) -> SymbolPinSide {
     }
 }
 
-fn auto_net_name(source_name: &str) -> bool {
+pub(super) fn auto_net_name(source_name: &str) -> bool {
     source_name.strip_prefix("net").is_some_and(|suffix| {
         !suffix.is_empty() && suffix.chars().all(|character| character.is_ascii_digit())
     })
@@ -1577,7 +1388,7 @@ fn sanitize_identifier(raw: &str) -> String {
     value
 }
 
-fn unique_port_name(base: String, reserved: &mut HashSet<String>) -> String {
+pub(super) fn unique_port_name(base: String, reserved: &mut HashSet<String>) -> String {
     let base = if base.is_empty() {
         "PORT".to_owned()
     } else {
@@ -3041,7 +2852,7 @@ fn checked_add(point: Point, delta: Point) -> Option<Point> {
     ))
 }
 
-fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
+pub(super) fn point_on_segment(point: Point, a: Point, b: Point) -> bool {
     if a.x == b.x {
         point.x == a.x && point.y >= a.y.min(b.y) && point.y <= a.y.max(b.y)
     } else if a.y == b.y {

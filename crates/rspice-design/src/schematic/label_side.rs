@@ -236,6 +236,18 @@ pub fn placed_label_sides<'s>(
         .collect()
 }
 
+/// Whether the label `id` of `ground` covers nothing there with its name on
+/// `side`.
+pub(super) fn covers_nothing_on<'s>(
+    ground: LabelGround<'_>,
+    id: u64,
+    side: NetLabelSide,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> bool {
+    (ground.labels().find(|label| label.id == id))
+        .is_none_or(|label| SheetInk::of(ground, symbol, name_reach(label)).is_clear(label, side))
+}
+
 /// Plan repairs to colliding net names on one sheet. Clear names, imported
 /// drawings and supply glyphs keep their author's placement. The index is
 /// built once and each accepted turn is visible to the next label.
@@ -485,6 +497,36 @@ pub(super) fn stand_flags_off_wires(
     stand_labels(document, turned);
 }
 
+/// The way a symbol with its pin at `at` stands clear of what reaches that
+/// point: `upright` where nothing comes from there, else the first side that
+/// is free.
+pub(super) fn free_side_at(
+    ground: LabelGround<'_>,
+    at: Point,
+    upright: NetLabelSide,
+) -> NetLabelSide {
+    let mut reached = conductor_runs_at(ground, at);
+    reached.extend(
+        ground
+            .parts()
+            .filter_map(|part| pin_lead_at(part, None, at)),
+    );
+    [
+        upright,
+        NetLabelSide::Right,
+        NetLabelSide::Left,
+        NetLabelSide::Below,
+        NetLabelSide::Above,
+    ]
+    .into_iter()
+    .find(|side| {
+        !reached
+            .iter()
+            .any(|reach| away_from(Point::origin() - *reach) == *side)
+    })
+    .unwrap_or(upright)
+}
+
 /// The parts of one state of a drawing by the points their pins end at.
 struct PinIndex<'d>(HashMap<Point, Vec<&'d Component>>);
 
@@ -619,7 +661,7 @@ fn side_among<'d, 's>(
 
 /// The side a name stands on to read away from something that reaches its
 /// point from `reach`, a unit step along one axis.
-fn away_from(reach: Point) -> NetLabelSide {
+pub(super) fn away_from(reach: Point) -> NetLabelSide {
     match (reach.x, reach.y) {
         (1, _) => NetLabelSide::Left,
         (-1, _) => NetLabelSide::Right,

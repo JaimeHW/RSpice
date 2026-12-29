@@ -66,6 +66,7 @@ mod replacement_wires;
 pub mod rotation;
 pub mod select_same;
 pub mod selection;
+pub mod sheet_move;
 #[cfg(test)]
 mod shelf_sweep;
 pub mod spice_directive;
