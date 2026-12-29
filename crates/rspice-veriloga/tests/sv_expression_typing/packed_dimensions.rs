@@ -1259,3 +1259,23 @@ fn static_initializers_resolve_array_choices_in_declaration_order() {
         ]
     );
 }
+
+#[test]
+fn replicated_static_patterns_reuse_values_without_aliasing_words_or_scopes() {
+    let source = r#"module m;
+        localparam logic [3:0] W=4'hb;
+        logic [3:0] a[3:0]='{2{W,4'b1xz0}};
+        logic [15:0] words, other;
+        initial begin
+            const static logic [3:0] W=3;
+            const static logic [3:0] b[2][2]='{default:W+1};
+            a[3]++;
+            words={a[3],a[2],a[1],a[0]};
+            other={b[0][0],b[0][1],b[1][0],b[1][1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["words", "other"]),
+        ["11001xz010111xz0", "0100010001000100"]
+    );
+}

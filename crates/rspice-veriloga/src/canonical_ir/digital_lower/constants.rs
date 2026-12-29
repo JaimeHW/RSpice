@@ -1126,7 +1126,9 @@ impl ArrayInitializer<'_> {
                     return Ok(values);
                 }
             }
+            let mut repeated = false;
             let elements = crate::array_values::initializer_elements(value, layout, |count| {
+                repeated = true;
                 if let Some(scope) = scope {
                     return scope.array_pattern_count(count);
                 }
@@ -1136,7 +1138,19 @@ impl ArrayInitializer<'_> {
                 }
             })
             .map_err(refuse)?;
+            // Replicated leaves share their AST node. Each has the same target
+            // and static scope here. Reuse the first converted word without
+            // retaining any expressions or caching procedural evaluations.
+            let mut first = HashMap::new();
             for (i, item) in elements.into_iter().enumerate() {
+                let slot = layout.declaration_slot(i).expect("initializer element");
+                if repeated {
+                    let previous = *first.entry(std::ptr::from_ref(item)).or_insert(slot);
+                    if previous != slot {
+                        values[slot] = values[previous].clone();
+                        continue;
+                    }
+                }
                 let mut word = static_initializer(
                     self.name,
                     size,
@@ -1151,7 +1165,7 @@ impl ArrayInitializer<'_> {
                 {
                     bits.coerce_two_state();
                 }
-                store(i, word);
+                values[slot] = Some(word);
             }
             Ok(values)
         };
