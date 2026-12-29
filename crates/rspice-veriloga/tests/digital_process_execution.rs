@@ -510,6 +510,38 @@ fn digital_instance_parameter_values_keep_the_child_scope() {
 }
 
 #[test]
+fn realtime_rounds_after_converting_large_ticks_to_module_units() {
+    use rspice_veriloga::canonical_ir::DigitalClock;
+    for (power, unit) in [
+        "1fs", "10fs", "100fs", "1ps", "10ps", "100ps", "1ns", "10ns", "100ns", "1us", "10us",
+        "100us", "1ms", "10ms", "100ms", "1s", "10s", "100s",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut h = Harness::from_source(&format!(
+            "`timescale {unit}/1fs\nmodule wide; real rt; initial rt=$realtime; endmodule"
+        ));
+        for tick in [
+            (1_u64 << 53) - 1,
+            (1 << 53) + 1,
+            (1 << 53) + 3,
+            10_000_000_000_000_001,
+            (1 << 63) + 513,
+            u64::MAX,
+        ] {
+            h.store.clock = Some(DigitalClock {
+                tick,
+                absolute_seconds: format!("{tick}e-15").parse().unwrap(),
+            });
+            assert!(matches!(h.start(0), DigitalProcessOutcome::Finished));
+            let exact = format!("{tick}e-{power}").parse::<f64>().unwrap();
+            assert_eq!(h.get_real("rt"), exact, "{tick} fs in {unit}");
+        }
+    }
+}
+
+#[test]
 fn digital_clock_queries_preserve_integer_bits_rounding_and_resume_time() {
     use rspice_veriloga::canonical_ir::{CfgValueKind, CfgValueType, DigitalClock};
     let source = "`timescale 10ns/1ps\nmodule clocked;

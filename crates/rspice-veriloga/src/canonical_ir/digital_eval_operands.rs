@@ -766,7 +766,23 @@ pub(crate) fn time_query<E: DigitalEnvironment + ?Sized>(
         .map_err(|_| DigitalEvalError::InvalidClock)?;
     match query {
         DigitalTimeQuery::AbsoluteTime => Ok(DigitalScalar::Real(clock.absolute_seconds)),
-        DigitalTimeQuery::RealTime => Ok(DigitalScalar::Real(clock.tick as f64 / divisor as f64)),
+        DigitalTimeQuery::RealTime => {
+            // Above 2^53 a cast can round away the very tick that changes
+            // the rounded quotient. Both 32-bit halves and every allowed
+            // divisor (10^0 through 10^17) are exactly representable.
+            let units = if clock.tick <= 1 << 53 || divisor == 1 {
+                clock.tick as f64 / divisor as f64
+            } else {
+                let high = (clock.tick >> 32) as f64;
+                let low = f64::from(clock.tick as u32);
+                rspice_veriloga_runtime::arithmetic::sum_products_ratio(
+                    [(high, 4_294_967_296.0), (low, 1.0)].into_iter(),
+                    [(divisor as f64, 1.0)].into_iter(),
+                )
+                .map_err(|_| DigitalEvalError::InvalidClock)?
+            };
+            Ok(DigitalScalar::Real(units))
+        }
         DigitalTimeQuery::Time | DigitalTimeQuery::ShortTime => {
             // Round nonnegative time to the nearest module unit using integer
             // division, including exact half units. No f64 round trip may
