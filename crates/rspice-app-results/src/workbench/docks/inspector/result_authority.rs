@@ -15,7 +15,7 @@ use rspice_app_workbench::workbench::docks::navigator::grouped_count;
 use rspice_results::saved_output::{SavedOutputMaterializationStatus, SavedOutputReceipt};
 use rspice_results_ui::operational::{self, OperationalResponse};
 use rspice_ui_kit::panels::Problem;
-use rspice_ui_kit::panels::section_block_gap;
+use rspice_ui_kit::panels::{section_block_gap, section_header_words};
 
 /// How long the run took; while it runs, how long it has run so far, counted on as the frame is
 /// drawn again.
@@ -155,14 +155,19 @@ pub(super) fn result_run(
 }
 
 /// The analysis's saved outputs, one row each: the output's name, then the
-/// points it holds, or why it holds none. A deferred output keeps its recipe
+/// points it holds, or why it holds none. `point` names the point of the run
+/// they are of, where the run solved more than one. A deferred output keeps its recipe
 /// rather than its samples, and its row carries the action that evaluates it.
 /// Returns the receipt the reader asked to materialize.
-pub(super) fn saved_outputs(ui: &mut Ui, receipts: &[SavedOutputReceipt]) -> Option<usize> {
+pub(super) fn saved_outputs(
+    ui: &mut Ui,
+    receipts: &[SavedOutputReceipt],
+    point: Option<&str>,
+) -> Option<usize> {
     if receipts.is_empty() {
         return None;
     }
-    section_header(ui, "Saved outputs", None);
+    section_header_words(ui, "Saved outputs", point);
     let mut requested = None;
     for (index, receipt) in receipts.iter().enumerate() {
         let (status, detail) = saved_output_status(&receipt.status, receipt.scalar_display_unit());

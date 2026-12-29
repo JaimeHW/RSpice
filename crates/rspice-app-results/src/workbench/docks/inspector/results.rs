@@ -110,19 +110,48 @@ fn results_rows(
     }
 }
 
+/// Which of the run's points `analysis` was solved at, as the plot's legend
+/// names it; none for one the run solved once.
+fn solved_point(
+    run: &crate::state::SimulationRun,
+    analysis: &crate::state::AnalysisResult,
+) -> Option<String> {
+    if let Some(member) = analysis.family_member() {
+        return Some(member.label());
+    }
+    let provenance = analysis.provenance()?;
+    let point = provenance.pvt_point()?;
+    let authored = provenance.authored_source_instance_id();
+    let solved_again = run.analyses.iter().any(|other| {
+        other.id != analysis.id
+            && other
+                .provenance()
+                .is_some_and(|other| other.authored_source_instance_id() == authored)
+    });
+    solved_again.then(|| {
+        if point.is_nominal() {
+            rspice_results::sweep_table::NOMINAL_POINT.to_owned()
+        } else {
+            point.label()
+        }
+    })
+}
+
 /// The active analysis's saved outputs, under the run that holds them, and the
 /// materialization the reader asked for from them. A deferred output's
 /// samples are evaluated from the run's retained data on request; the log
 /// says what came of it.
 fn saved_outputs(ui: &mut Ui, state: &mut ResultsParts<'_>) {
-    let Some(run_id) = state.model.simulation.active_run().map(|run| run.run_id) else {
+    let Some(run) = state.model.simulation.active_run() else {
         return;
     };
     let Some(analysis) = state.model.simulation.active_analysis() else {
         return;
     };
-    let analysis_id = analysis.id;
-    let Some(receipt_index) = result_authority::saved_outputs(ui, &analysis.saved_output_receipts)
+    let (run_id, analysis_id) = (run.run_id, analysis.id);
+    let point = solved_point(run, analysis);
+    let Some(receipt_index) =
+        result_authority::saved_outputs(ui, &analysis.saved_output_receipts, point.as_deref())
     else {
         return;
     };
