@@ -10211,7 +10211,7 @@ impl Engine {
             // 9-ulp gap split in half can advance 4 ulps, then 5. Integrate
             // those elapsed widths to preserve charge. Prescribed intervals,
             // model floors and exact event clocks retain their own rules.
-            if short_native_schedule
+            if numerical.timestep == TimestepPolicy::Native
                 && dt < t * Value::EPSILON.sqrt()
                 && locked_grid.is_none()
                 && !has_exact_transient_history

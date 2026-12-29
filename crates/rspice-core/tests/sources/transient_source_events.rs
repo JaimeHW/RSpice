@@ -889,10 +889,19 @@ fn native_short_pulse_integrates_the_elapsed_clock_interval() {
     // The midpoint before a breakpoint can round to either side. Use a
     // capacitor and a rectangular pulse of matching duration so that its
     // exact charge gives 1 V whichever time steps were selected.
-    for ticks in [9., 11., 31., 127.] {
+    // The two wider pulses still lose precision at their internal
+    // steps, but need no tightening of the normal merge tolerance.
+    for (ticks, tail) in [
+        (9., 32.),
+        (11., 32.),
+        (31., 32.),
+        (127., 32.),
+        (450_361., 450_361.),
+        (45_035_997., 45_035_997.),
+    ] {
         let width = ticks * f64::EPSILON;
         let end = 1. + width;
-        let stop = end + 32. * f64::EPSILON;
+        let stop = end + tail * f64::EPSILON;
         let deck = Netlist::parse(&format!(
             "pulse\nI1 0 out PWL(0 0 0 1 {width:e} 1 {width:e} 0) TD=1\nC1 out 0 {width:e}\nR1 out 0 1e18\n.end"
         ))
