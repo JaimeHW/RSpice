@@ -2350,7 +2350,11 @@ impl SemanticAnalyzer {
         if self.errors.len() > errors_before {
             return Err(self.errors.remove(errors_before).into());
         }
-        let parameter_assignments = parameter_assignments::ParameterAssignments::analyze(module)?;
+        let parameter_assignments = parameter_assignments::ParameterAssignments::analyze(
+            module,
+            &self.digital_selector_constants,
+            &self.digital_function_names,
+        )?;
         let mut localparam_types = Vec::with_capacity(module.localparams.len());
         for localparam in &module.localparams {
             let mut effective = localparam.clone();
@@ -9284,6 +9288,22 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// Preserve the packed spelling when a scalar slot can carry this
+    /// value exactly. Wider or X/Z values may require digital elaboration.
+    fn numeric_parameter_literal(literal: Expression, span: Span) -> Expression {
+        if let Expression::Digital(DigitalExpr::FourState(bits)) = &literal
+            && let Ok(value) = crate::numeric_literal::parse_numeric_literal(&bits.value.raw)
+                .and_then(|number| number.as_exact_f64(&bits.value.raw))
+        {
+            return Expression::Number(NumberLit {
+                value,
+                raw: bits.value.raw.clone(),
+                span,
+            });
+        }
+        literal
+    }
+
     /// Fold a closed numeric scalar default in its declared assignment context,
     /// using exactly the evaluator used for digital constants and child overrides.
     /// Numeric parameter identifiers stay symbolic so defaults respond to
@@ -9324,24 +9344,7 @@ impl SemanticAnalyzer {
                 self.current_time_scale,
             )
         {
-            return match value {
-                Expression::Digital(DigitalExpr::FourState(literal)) => {
-                    // Preserve the packed spelling while entering the scalar
-                    // ABI only when its numeric value is exactly representable.
-                    // Digital-only constants can retain wider and X/Z values.
-                    match crate::numeric_literal::parse_numeric_literal(&literal.value.raw)
-                        .and_then(|value| value.as_exact_f64(&literal.value.raw))
-                    {
-                        Ok(value) => Ok(Expression::Number(NumberLit {
-                            value,
-                            raw: literal.value.raw.clone(),
-                            span: expression.span(),
-                        })),
-                        Err(_) => Ok(Expression::Digital(DigitalExpr::FourState(literal))),
-                    }
-                }
-                value => Ok(value),
-            };
+            return Ok(Self::numeric_parameter_literal(value, expression.span()));
         }
         // Runtime queries, unsupported constant functions and parameter
         // dependencies keep their existing executable expression. They must

@@ -22,7 +22,18 @@ pub(super) struct ParameterAssignments {
 }
 
 impl ParameterAssignments {
-    pub(super) fn analyze(module: &Module) -> CompileResult<Self> {
+    pub(super) fn analyze(
+        module: &Module,
+        source: &DigitalConstants,
+        function_names: &HashSet<SmolStr>,
+    ) -> CompileResult<Self> {
+        // A digital call accepts four-state arguments before the result is
+        // converted to the parameter's type. Keep those arguments out of
+        // the analog scalar normalizer, including in a nested expression.
+        let digital_call = |expr: &Expression| {
+            matches!(expr, Expression::Call(call)
+            if module.numeric_storage_is_digital() && !call.resolved_builtin && function_names.contains(&call.name))
+        };
         let order = parameter_defaults::declaration_order(module);
         let declarations: Vec<_> = order
             .iter()
@@ -48,6 +59,7 @@ impl ParameterAssignments {
             if let Some(default) = &parameter.default {
                 visit_expression(default, &mut |expr| {
                     if needs_digital_value(expr, module, parameter.dimensions.is_empty())
+                        || (parameter.dimensions.is_empty() && digital_call(expr))
                         || Self::selected_parameter(expr).is_some_and(|name| {
                             by_name
                                 .get_or_insert_with(build_index)
@@ -75,12 +87,12 @@ impl ParameterAssignments {
                 fixed_given: HashSet::new(),
             });
         }
-        let given = parameter_given::GivenParameters::new(module);
+        let given = &source.given;
         let assignments = crate::canonical_ir::digital_lower::parameter_assignments(
             &declarations,
-            &given,
-            &DigitalConstants::functions_of(module),
-            crate::semantic::bits::ObjectTypes::of(module),
+            given,
+            &source.functions,
+            source.objects.clone(),
             module.time_scale,
         )
         .map_err(|errors| {
@@ -124,7 +136,9 @@ impl ParameterAssignments {
                 )
             })?;
             fixed_given.extend(dependencies);
+            let mut calls = false;
             flow_probes::visit_expression(&folded, &mut |expression| {
+                calls |= digital_call(expression);
                 let name = match expression {
                     Expression::Identifier(value) => Some(&value.name),
                     Expression::ArrayAccess(value) => Some(&value.array),
@@ -135,15 +149,28 @@ impl ParameterAssignments {
                     pending.push(name.clone());
                 }
             });
+            if calls {
+                let mut names = std::collections::BTreeSet::new();
+                crate::canonical_ir::digital_lower::constant_function_reads(
+                    &folded,
+                    &source.functions,
+                    &mut names,
+                );
+                pending.extend(
+                    names
+                        .into_iter()
+                        .filter_map(|name| by_name.get(name.as_str()).map(|p| p.name.clone())),
+                );
+            }
             Ok(())
         };
         // Only the selected operand and its indices require elaboration.
         // Keep the enclosing expression symbolic, including its assignment
         // boundary, so independent numeric inputs and the result stay mutable.
         if !selected_defaults.is_empty() {
-            let mut source = None;
             let scalar_select = |value: &Expression| {
                 needs_digital_value(value, module, true)
+                    || digital_call(value)
                     || Self::selected_parameter(value)
                         .and_then(|name| by_name.get(name))
                         .is_some_and(|p| p.dimensions.is_empty())
@@ -161,7 +188,6 @@ impl ParameterAssignments {
                     *default = literal.clone();
                     continue;
                 }
-                let source = source.get_or_insert_with(|| DigitalConstants::from_module(module));
                 let mut operand = parameter.clone();
                 operand.param_type = ParamType::Real;
                 operand.type_is_explicit = false;
@@ -169,26 +195,48 @@ impl ParameterAssignments {
                 operand.signedness = None;
                 operand.packed_range = None;
                 operand.dimensions.clear();
-                let mut stack = vec![default];
+                let mut exact = false;
+                let mut stack = vec![&mut *default];
                 while let Some(value) = stack.pop() {
                     if scalar_select(value) {
                         read(value, &mut pending)?;
                         operand.span = value.span();
                         operand.default = Some(value.clone());
-                        *value = crate::canonical_ir::digital_lower::parameter_override_literal(
-                            &operand,
-                            source,
-                            module.time_scale,
-                        )
-                        .map_err(|message| {
-                            SemanticError::new(
-                                SemanticErrorKind::InvalidExpression(message),
-                                operand.span,
+                        let literal =
+                            crate::canonical_ir::digital_lower::parameter_override_literal(
+                                &operand,
+                                source,
+                                module.time_scale,
                             )
-                        })?;
+                            .map_err(|message| {
+                                SemanticError::new(
+                                    SemanticErrorKind::InvalidExpression(message),
+                                    operand.span,
+                                )
+                            })?;
+                        *value = if module.numeric_storage_is_digital() {
+                            SemanticAnalyzer::numeric_parameter_literal(literal, operand.span)
+                        } else {
+                            literal
+                        };
+                        if module.numeric_storage_is_digital()
+                            && matches!(value, Expression::Digital(DigitalExpr::FourState(_)))
+                        {
+                            exact = true;
+                            break;
+                        }
                     } else {
                         flow_probes::for_child_mut(value, &mut |child| stack.push(child));
                     }
+                }
+                // A nonnumeric operand cannot remain in a scalar formula.
+                // Retain the full assignment and its remaining dependencies.
+                if exact
+                    && let Some(literal) =
+                        values.get(&parameter.name).and_then(|v| v.value.as_ref())
+                {
+                    read(default, &mut pending)?;
+                    *default = literal.clone();
                 }
             }
         }

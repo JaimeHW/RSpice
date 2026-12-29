@@ -210,7 +210,7 @@ pub(crate) fn expression_dependencies<'a>(
     constants::expression_dependencies(source, time_scale, expressions)
 }
 
-pub(crate) use constants::ParameterAssignment;
+pub(crate) use constants::{ParameterAssignment, constant_function_reads};
 
 pub(crate) fn parameter_assignments(
     declarations: &[&crate::ast::ParameterDecl],

@@ -59,6 +59,73 @@ fn four_state_atom_qualifiers_are_limited_to_their_declaration_context() {
 }
 
 #[test]
+fn scalar_parameter_defaults_call_functions_with_four_state_arguments() {
+    let src = r#"module m;
+        function automatic integer echo(input integer v);
+            return v;
+        endfunction
+        parameter integer P=echo('1);
+        localparam integer Z=echo(echo('z));
+        localparam K=echo(4'bx101)+1;
+        parameter real R=echo('1);
+        logic [31:0] p,z,k;
+        logic r;
+        initial begin p=P; z=Z; k=K; r=R<0; end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["p", "z", "k", "r"]),
+        ["1".repeat(32), "z".repeat(32), "x".repeat(32), "1".into()]
+    );
+}
+
+#[test]
+fn constant_function_arguments_and_body_read_the_specialized_parameters() {
+    let src = r#"module leaf #(parameter integer N=3) ();
+        function automatic integer invert(input integer a);
+            return a ^ N;
+        endfunction
+        function automatic integer combine(input integer a, b);
+            return invert(a) + b;
+        endfunction
+        localparam integer V=combine('1, N*2);
+        logic [7:0] v;
+        initial v=V;
+    endmodule
+    module m; leaf #(.N(27)) u(); endmodule"#;
+    // (~27) + 2 * 27 = 26.
+    assert_eq!(execute(src, ["u.v"]), ["00011010"]);
+}
+
+#[test]
+fn a_nested_constant_call_guards_only_the_inputs_it_consumes() {
+    let src = r#"module m;
+        parameter integer BODY=3, BASE=7, ARG=BASE+1, BUMP=2;
+        function automatic integer f(input integer a);
+            return a^BODY;
+        endfunction
+        parameter integer V=f(ARG)+BUMP, W=ARG[0]+BUMP;
+    endmodule"#;
+    let ir = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("m.sv".into(), src.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap();
+    let fixed = |name: &str| {
+        ir.hir
+            .parameters
+            .iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .elaboration_value
+    };
+    assert_eq!(fixed("BODY"), Some(3.0));
+    assert_eq!(fixed("BASE"), Some(7.0));
+    assert_eq!(fixed("ARG"), Some(8.0));
+    assert_eq!(fixed("BUMP"), None);
+    assert_eq!(fixed("V"), None);
+    assert_eq!(fixed("W"), None);
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

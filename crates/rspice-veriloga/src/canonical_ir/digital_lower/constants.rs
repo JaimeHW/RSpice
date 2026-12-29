@@ -198,11 +198,17 @@ fn required_parameters<'a>(
     processes: &[AnalyzedDigitalProcess],
     assignments: &[crate::semantic::AnalyzedContinuousAssign],
     routines: &[crate::semantic::AnalyzedDigitalRoutine],
+    functions: &[crate::ast::DigitalRoutine],
     initializers: impl IntoIterator<Item = &'a Expression>,
 ) -> BTreeSet<String> {
     let mut required = BTreeSet::new();
     for initializer in initializers {
         collect_expression_reads(initializer, &mut required);
+        // Isolated parameter expressions and overrides have no analyzed
+        // routine bodies below to supply the calls' free parameter names.
+        if routines.is_empty() && !functions.is_empty() {
+            constant_function_reads(initializer, functions, &mut required);
+        }
     }
     for process in processes {
         collect_parameters(&process.body, &BTreeSet::new(), &mut required);
@@ -279,6 +285,7 @@ pub(super) fn digital_dependencies<'a>(
         &digital.processes,
         &digital.continuous_assigns,
         &digital.routines,
+        &digital.constants.functions,
         digital
             .signals
             .iter()
@@ -377,7 +384,13 @@ pub(super) fn resolve<'a>(
     routines: &[crate::semantic::AnalyzedDigitalRoutine],
     initializers: impl IntoIterator<Item = &'a Expression>,
 ) -> Result<ResolvedConstants, Vec<DigitalLoweringDiagnostic>> {
-    let required = required_parameters(processes, assignments, routines, initializers);
+    let required = required_parameters(
+        processes,
+        assignments,
+        routines,
+        &source.functions,
+        initializers,
+    );
     let definitions = definitions(source);
     let mut resolved = seeded(source);
     resolve_names(
@@ -1168,6 +1181,16 @@ fn constant_reads(
     reads: &mut BTreeSet<String>,
 ) {
     collect_expression_reads(expression, reads);
+    constant_function_reads(expression, functions, reads);
+}
+
+/// Free names in the function bodies reached by an expression, excluding
+/// arguments and other local declarations shadowing module parameters.
+pub(crate) fn constant_function_reads(
+    expression: &Expression,
+    functions: &[crate::ast::DigitalRoutine],
+    reads: &mut BTreeSet<String>,
+) {
     for function in constant_functions::reachable(functions, &[expression]) {
         let mut locals: BTreeSet<String> = function
             .arguments
