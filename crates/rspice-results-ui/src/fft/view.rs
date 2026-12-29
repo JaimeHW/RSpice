@@ -482,8 +482,13 @@ fn fundamental_reading(
         })
 }
 
-/// The THD in percent and in decibels as the card reads them.
+/// The THD in percent and in decibels as the card reads them. With every
+/// harmonic under the noise floor none is counted, and the THD is under it
+/// too rather than nothing, which has no decibels.
 fn thd_readings(analysis: &crate::fft::data::SpectrumAnalysis, digits: usize) -> [String; 2] {
+    if analysis.thd_percent == Some(0.0) {
+        return [BELOW_FLOOR.to_owned(), BELOW_FLOOR.to_owned()];
+    }
     let absent = absent_thd(analysis.harmonic_coverage);
     [
         short_figure(analysis.thd_percent, "%", &absent, digits),
@@ -1249,6 +1254,23 @@ mod tests {
                 .any(|row| row.starts_with("— Nyquist at HD")),
             "{withheld:?}"
         );
+    }
+
+    /// A tone with every harmonic under the noise floor has its THD there
+    /// too, on the card and in print, and never a decibel figure of nothing.
+    #[test]
+    fn a_tone_without_harmonics_has_its_thd_below_the_floor() {
+        let mut fft = rich_tone(5);
+        let analysis = fft.analysis.as_mut().expect("a spectrum");
+        analysis.thd_percent = Some(0.0);
+        analysis.thd_db = Some(f64::NEG_INFINITY);
+        let printed = card_figures(analysis, &QuantityPresentationPolicy::default(), 4);
+        for (name, figure) in &printed[1..] {
+            assert_eq!((*name, figure.as_str()), ("THD", BELOW_FLOOR));
+        }
+        let rows = details(&fft);
+        assert!(rows.iter().any(|row| row == BELOW_FLOOR), "{rows:?}");
+        assert!(!rows.iter().any(|row| row.contains("inf")), "{rows:?}");
     }
 
     /// A density reads the rms level over the window's noise bandwidth,
