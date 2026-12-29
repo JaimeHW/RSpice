@@ -133,10 +133,14 @@ const CLOCK_RESOLUTION_ULPS: Value = 8.0;
 #[doc(hidden)]
 pub fn clock_resolution(time: Value) -> Value {
     let magnitude = time.abs();
-    if !magnitude.is_finite() {
-        return 0.0;
+    if magnitude < Value::MAX {
+        CLOCK_RESOLUTION_ULPS * (magnitude.next_up() - magnitude)
+    } else if magnitude == Value::MAX {
+        // MAX shares its spacing with the rest of the final binade.
+        CLOCK_RESOLUTION_ULPS * (Value::MAX - Value::MAX.next_down())
+    } else {
+        0.0
     }
-    CLOCK_RESOLUTION_ULPS * (magnitude.next_up() - magnitude)
 }
 
 /// Dialect-specific behavior for approaching and leaving breakpoints.
@@ -496,7 +500,9 @@ impl BreakpointManager {
         for (clock, boundary) in [(prior, 0.0), (next, stop)] {
             let other = clock.unwrap_or(boundary);
             let gap = (time - other).abs();
-            if gap < clock_resolution(time.max(other)) {
+            // The step starts on the earlier clock. Its spacing can be
+            // half the later spacing when a gap crosses a power of two.
+            if gap < clock_resolution(time.min(other)) {
                 if clock.is_some() {
                     return;
                 }
@@ -2246,6 +2252,12 @@ mod breakpoint_manager_tests {
             );
         }
         assert_eq!(clock_resolution(0.0), 8.0 * 0.0_f64.next_up());
+        for end in [Value::MAX, -Value::MAX] {
+            assert_eq!(
+                clock_resolution(end),
+                clock_resolution(Value::MAX.next_down())
+            );
+        }
         assert_eq!(clock_resolution(Value::INFINITY), 0.0);
     }
 
@@ -2410,6 +2422,18 @@ mod breakpoint_manager_tests {
             clock = expected;
         }
         assert_eq!(schedule.next_after(clock), None);
+
+        let earlier = 1.0 - 2.0_f64.powi(-50);
+        assert_eq!(clock_resolution(earlier), 1.0 - earlier);
+        for pair in [[earlier, 1.0], [1.0, earlier]] {
+            let mut schedule = BreakpointManager::new_with_tolerance(1e-10);
+            for time in pair {
+                schedule.add_native_source_clock(time, stop);
+            }
+            schedule.set_step_floor(clock_resolution(earlier));
+            schedule.mark_breakpoint_solved(earlier);
+            assert_eq!(schedule.next_after(earlier), Some(1.0));
+        }
     }
 
     #[test]
