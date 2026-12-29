@@ -7656,6 +7656,9 @@ fn solve_folded<T: Copy + Into<Complex64>>(
                 && load.im.abs() < tolerance
                 && weak_terminal_return((csc, layout, values), operation, j, a);
         }
+        // Near parallel resonance the two terminal currents also
+        // cancel. Reserve two guard bits for the resulting loss.
+        let tolerance = 4.0 * tolerance;
         if lead.im.abs() >= tolerance || load.im != 0.0 {
             return false;
         }
@@ -14679,12 +14682,14 @@ mod tests {
 
     #[test]
     fn a_parallel_resonance_retains_the_winding_loss_from_both_terminals() {
-        // Unit inductive reactance behind a nanohm of lead resistance,
-        // in parallel with a capacitor close to resonance.
+        // Unit inductive reactance with leads near and at resonance.
+        check_parallel_resonance(1e-9, 1.0 - 1e-10);
+        check_parallel_resonance(1.0 / 6e7, 1.0);
+    }
+
+    fn check_parallel_resonance(r: Value, b: Value) {
         let unit = Complex64::ONE;
-        let r = 1e-9;
         let g = unit * (1.0 / r);
-        let b = 1.0 - 1e-10;
         let entries = [
             (0, 0, g + Complex64::I * b),
             (0, 1, -g),
