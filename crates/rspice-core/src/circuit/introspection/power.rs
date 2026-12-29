@@ -346,6 +346,7 @@ impl CircuitData {
         report: &mut DeviceOpReport,
         solution: &[Value],
         dc_bias: bool,
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let mut powers = HashMap::<&str, Value>::new();
         // Static F stamps include built-in nonlinear resistors and omit charge
@@ -354,6 +355,9 @@ impl CircuitData {
         macro_rules! sample {
             ($devices:expr, $device:ident, $excluded:expr) => {
                 for $device in $devices {
+                    if !wants(&$device.name) {
+                        continue;
+                    }
                     let value = conductive_power($device, solution, self.num_nodes(), &$excluded)
                         .map_err(|error| format!("device '{}': {error}", $device.name))?;
                     powers.insert(&$device.name, value);
@@ -361,6 +365,9 @@ impl CircuitData {
             };
         }
         for mos in &self.mosfets.devices {
+            if !wants(&mos.name) {
+                continue;
+            }
             let value =
                 if dc_bias && let Some([vgs, vds, vbs]) = mos.held_branch_voltages_at(solution) {
                     // The source is a local reference, eliminating the common
@@ -396,6 +403,9 @@ impl CircuitData {
                 .ok_or("device power observation node outside solution")
         };
         for bjt in &self.bjts.devices {
+            if !wants(&bjt.name) {
+                continue;
+            }
             let power = if dc_bias
                 && bjt.uses_legacy_gummel_poon()
                 && !bjt.mna_promoted()
@@ -422,6 +432,9 @@ impl CircuitData {
         }
         if dc_bias {
             for jfet in &self.jfets {
+                if !wants(&jfet.name) {
+                    continue;
+                }
                 // Multiply intrinsic branch drops by the same conductive currents
                 // as the DC report. The owned lead resistors are added below.
                 let vd = voltage(jfet.drain)?;
@@ -439,6 +452,10 @@ impl CircuitData {
         }
         // A split RSW sidewall dissipates inside the diode it belongs to.
         for diode in &self.diodes.devices {
+            let owner = diode.split_sidewall_owner().unwrap_or(&diode.name);
+            if !wants(owner) {
+                continue;
+            }
             let value = if dc_bias {
                 // At the accepted DC point this is the junction's F current,
                 // including GMIN. Subtracting terminal powers can lose the
@@ -449,9 +466,7 @@ impl CircuitData {
                 conductive_power(diode, solution, self.num_nodes(), &[])
                     .map_err(|error| format!("device '{}': {error}", diode.reported_label()))?
             };
-            *powers
-                .entry(diode.split_sidewall_owner().unwrap_or(&diode.name))
-                .or_insert(0.0) += value;
+            *powers.entry(owner).or_insert(0.0) += value;
         }
         for (index, owner) in self.resistors.device_owners.iter().enumerate() {
             let Some(power) = owner.as_deref().and_then(|owner| powers.get_mut(owner)) else {

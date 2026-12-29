@@ -1067,6 +1067,87 @@ fn refuse_inside(
     }
 }
 
+/// What a `$simprobe` reads of a Verilog-A instance.
+#[cfg(feature = "veriloga")]
+pub(super) enum ProbedQuantity {
+    /// A variable of a runtime instance, as declared.
+    Variable(String),
+    /// A quantity a generated instance reports.
+    Reported(String),
+    /// A named branch the run solves the current of.
+    Branch(String),
+    /// The current into `port`; `asked` is the name [`materialize`] meters it
+    /// by.
+    Terminal { port: String, asked: String },
+}
+
+/// What `quantity` names inside the instance of `element`, as `@X1[quantity]`
+/// does, or a sentence that says why it names nothing. `i` is the current of
+/// an instance with at most two ports, as `I(X1)` is.
+#[cfg(feature = "veriloga")]
+pub(super) fn probed_quantity(
+    element: &Element,
+    ports: &InstancePorts,
+    quantity: &str,
+) -> Result<ProbedQuantity, String> {
+    let instance = element.name.as_str();
+    let mut found = resolve_inside(ports, quantity, Asked::Quantity);
+    if matches!(found, Ok(None))
+        && quantity.eq_ignore_ascii_case("i")
+        && (1..=2).contains(&ports.ports.len())
+    {
+        found = Ok(Some(Inside::Port(0)));
+    }
+    let port = match &found {
+        Ok(Some(Inside::Variable(name))) if ports.runtime => {
+            return Ok(ProbedQuantity::Variable((*name).to_owned()));
+        }
+        Ok(Some(Inside::Variable(name))) => {
+            return Ok(ProbedQuantity::Reported((*name).to_owned()));
+        }
+        Ok(Some(Inside::Branch(name, true))) => {
+            return Ok(ProbedQuantity::Branch((*name).to_owned()));
+        }
+        Ok(Some(Inside::Port(index))) => &ports.ports[*index],
+        _ => {
+            let written = format!("{instance}:{quantity}");
+            let refusal = refuse_inside(instance, element, ports, &written, Asked::Quantity, found);
+            return Err(refusal.map_or_else(
+                || format!("`{written}` cannot be read"),
+                |error| match error {
+                    SimulationError::Netlist(detail) => detail,
+                    other => other.to_string(),
+                },
+            ));
+        }
+    };
+    let twin = ports
+        .ports
+        .iter()
+        .any(|other| other.label == port.label && other.name != port.name);
+    if port.node.is_none() || port.width != 1 || twin {
+        return Err(format!(
+            "no current is read into the port '{}' of '{instance}': {}",
+            port.name,
+            if port.node.is_none() {
+                "the card leaves it unconnected"
+            } else if twin {
+                "another port's name differs from it only in case"
+            } else {
+                "it has more than one bit"
+            }
+        ));
+    }
+    Ok(ProbedQuantity::Terminal {
+        port: port.name.clone(),
+        asked: if ports.runtime {
+            port.name.clone()
+        } else {
+            port.label.clone()
+        },
+    })
+}
+
 /// The name after the last separator of a request such as `V(X1.d)`.
 fn written_inner(written: &str) -> &str {
     let inner = written
@@ -1088,13 +1169,16 @@ pub(super) struct Materialized {
 
 /// Insert a meter on every Verilog-A instance terminal the deck asks for,
 /// note the module variables it reads, and refuse a request that names
-/// nothing inside an instance, all before any device is built.
+/// nothing inside an instance, all before any device is built. `probed` lists
+/// the terminals a `$simprobe` reads besides, by instance and by name or
+/// label.
 pub(super) fn materialize(
     netlist: &Netlist,
     elements: &mut Vec<Element>,
     known_device_names: &mut super::terminal_probes::KnownDeviceNames,
     max_elements: usize,
     ports_of: impl Fn(&Element) -> Option<InstancePorts>,
+    probed: &[(String, String)],
     abort: &dyn AbortSignal,
 ) -> Result<Materialized, SimulationError> {
     let mut materialized = Materialized {
@@ -1102,7 +1186,17 @@ pub(super) fn materialize(
         variable_reads: Vec::new(),
         pending_nodes: Vec::new(),
     };
-    let requests = CurrentRequests::of(netlist);
+    let mut requests = CurrentRequests::of(netlist);
+    for (instance, terminal) in probed {
+        requests
+            .parameters
+            .entry(canonical_symbol(instance))
+            .or_default()
+            .push(AskedParameter {
+                name: terminal.clone(),
+                folded: false,
+            });
+    }
     // A deck that keeps every vector keeps each runtime instance's described
     // variables with it, as it keeps the instance's nodes.
     let keeps_everything = netlist.saves.keeps_everything();

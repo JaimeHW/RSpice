@@ -152,6 +152,21 @@ impl CircuitData {
             })
     }
 
+    /// The value of one static instance parameter, read from the installed
+    /// device or, when none answers, from the deck
+    /// ([`authored_static_parameter`]).
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn named_static_parameter(
+        &self,
+        netlist: &crate::netlist::Netlist,
+        device: &str,
+        parameter: &str,
+    ) -> Option<Value> {
+        self.static_instance_parameter(device, parameter)
+            .or_else(|| authored_static_parameter(netlist, &mut None, device, parameter))
+            .map(|(_, value)| value)
+    }
+
     /// The installed values of every static instance parameter a save,
     /// output or measurement names, as `(device, parameter, value)` with
     /// the parameter spelled as authored. A pair no installed device answers is read from the deck

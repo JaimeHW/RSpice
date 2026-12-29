@@ -17,7 +17,10 @@ impl CircuitData {
         catalog
     }
 
-    fn visit_intrinsic_voltage_nodes(&self, mut visit: impl FnMut(&str, OpLabel, NodeId, NodeId)) {
+    pub(super) fn visit_intrinsic_voltage_nodes(
+        &self,
+        mut visit: impl FnMut(&str, OpLabel, NodeId, NodeId),
+    ) {
         macro_rules! fet {
             ($name:expr, $d:expr, $g:expr, $s:expr, $b:expr) => {{
                 for (label, positive, negative) in [
@@ -140,6 +143,7 @@ impl CircuitData {
         report: &mut DeviceOpReport,
         solution: &[Value],
         dc_drops: Option<&DcVoltageDrops>,
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         let mut entries = report
             .entries
@@ -155,6 +159,9 @@ impl CircuitData {
         };
         let mut error = None;
         self.visit_intrinsic_voltage_nodes(|name, label, positive, negative| {
+            if !wants(name) {
+                return;
+            }
             let value = voltage(positive).zip(voltage(negative)).map(|(p, n)| p - n);
             match (
                 entries.get_mut(name),

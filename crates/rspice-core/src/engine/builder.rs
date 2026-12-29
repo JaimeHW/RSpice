@@ -176,6 +176,8 @@ pub use mixed_modules::{BoundaryPortLayout, boundary_port_layout};
 #[cfg(feature = "veriloga")]
 mod real_converters;
 #[cfg(feature = "veriloga")]
+mod simprobes;
+#[cfg(feature = "veriloga")]
 mod veriloga_instances;
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 mod veriloga_terminal_meters;
@@ -8206,27 +8208,103 @@ impl Engine {
         // SPICE card the generated route will build is metered on the
         // terminals that routing gives it.
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+        let ports_of = |element: &crate::netlist::Element| {
+            let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
+                return veriloga_terminal_meters::card_routed_ports(netlist, element, &self.config);
+            };
+            #[cfg(feature = "veriloga")]
+            if let Some(binding) = veriloga_models.get(&normalize_model_key(subckt_name)) {
+                return binding
+                    .model
+                    .as_ref()
+                    .map(|entry| veriloga_terminal_meters::runtime_instance_ports(element, entry));
+            }
+            veriloga_terminal_meters::generated_instance_ports(element, subckt_name)
+        };
+        // What a module reads of other instances with `$simprobe` is looked
+        // up here for the same reasons, and first, so a terminal one reads is
+        // metered with those the deck reads.
+        #[cfg(feature = "veriloga")]
+        let mut planned_probes = {
+            let mut prepare = |element: &crate::netlist::Element| {
+                let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
+                    return Ok(None);
+                };
+                let Some(entry) = veriloga_models
+                    .get(&normalize_model_key(subckt_name))
+                    .and_then(|binding| binding.model.as_ref())
+                else {
+                    return Ok(None);
+                };
+                veriloga_instances::prepare(
+                    netlist,
+                    element,
+                    entry,
+                    &mut instance_specializations,
+                    self.config.temperature,
+                    crate::xspice::verilog::compiler_delay_select(self.config.hdl.delay_select),
+                    abort,
+                )
+                .map(Some)
+            };
+            let asking: HashSet<&str> = veriloga_models
+                .iter()
+                .filter(|(_, binding)| binding.model.as_ref().is_some_and(simprobes::may_call))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            let mut callers = Vec::new();
+            if !asking.is_empty() {
+                for element in &flat_elements {
+                    if let ElementKind::Subcircuit { subckt_name, .. } = &element.kind
+                        && asking.contains(normalize_model_key(subckt_name).as_str())
+                        && let Some(prepared) = prepare(element)?
+                        && simprobes::calls(&prepared.model)
+                    {
+                        callers.push(simprobes::Caller {
+                            instance: element.name.clone(),
+                            model: std::sync::Arc::clone(&prepared.model),
+                        });
+                    }
+                }
+            }
+            if callers.is_empty() {
+                simprobes::Planned::default()
+            } else {
+                simprobes::plan(
+                    &callers,
+                    &mut flat_elements,
+                    &lead_meters,
+                    &mut known_device_names,
+                    self.config.resource_limits.max_flattened_elements,
+                    &ports_of,
+                    &mut |element| {
+                        Ok(prepare(element)?
+                            .and_then(|prepared| prepared.canonical_ir)
+                            .map(|artifact| artifact.hir.placed_variables.clone()))
+                    },
+                    abort,
+                )?
+            }
+        };
+        #[cfg(feature = "veriloga")]
+        for meter in std::mem::take(&mut planned_probes.meters) {
+            let private = circuit.get_or_create_node(&meter.private);
+            let external = circuit.get_or_create_node(&meter.external);
+            circuit.terminal_probe_nodes.insert(private, external);
+            lead_meters.push(meter);
+        }
+        #[cfg(feature = "veriloga")]
+        let probed_terminals = planned_probes.terminals.as_slice();
+        #[cfg(all(not(feature = "veriloga"), feature = "veriloga-builtins-base"))]
+        let probed_terminals: &[(String, String)] = &[];
+        #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
         let veriloga_terminal_meters = veriloga_terminal_meters::materialize(
             netlist,
             &mut flat_elements,
             &mut known_device_names,
             self.config.resource_limits.max_flattened_elements,
-            |element| {
-                let ElementKind::Subcircuit { subckt_name, .. } = &element.kind else {
-                    return veriloga_terminal_meters::card_routed_ports(
-                        netlist,
-                        element,
-                        &self.config,
-                    );
-                };
-                #[cfg(feature = "veriloga")]
-                if let Some(binding) = veriloga_models.get(&normalize_model_key(subckt_name)) {
-                    return binding.model.as_ref().map(|entry| {
-                        veriloga_terminal_meters::runtime_instance_ports(element, entry)
-                    });
-                }
-                veriloga_terminal_meters::generated_instance_ports(element, subckt_name)
-            },
+            ports_of,
+            probed_terminals,
             abort,
         )?;
 
@@ -13116,6 +13194,8 @@ impl Engine {
         if has_passive_helpers {
             circuit.bind_passive_leads(&flat_elements);
         }
+        #[cfg(feature = "veriloga")]
+        simprobes::resolve(&mut circuit, netlist, planned_probes)?;
         // Resolve behavioral source expression references once every node
         // exists.
         let no_device_names = HashSet::new();

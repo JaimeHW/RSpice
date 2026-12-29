@@ -3534,15 +3534,13 @@ impl Engine {
                     circuit
                         .transient_device_op_report(
                             solution,
-                            &diode_history.cqd_prev,
-                            &bjt_history.accepted_terminal_currents,
-                            Some(&bjt_history.accepted_external_bc_current),
-                            Some([
-                                &jfet_history.accepted_cqgs,
-                                &jfet_history.accepted_cqgd,
-                                &jfet_history.accepted_cqds,
-                            ]),
-                            Some(&mosfet_history.accepted_displacement_currents),
+                            &accepted_device_currents(
+                                diode_history,
+                                bjt_history,
+                                jfet_history,
+                                mosfet_history,
+                            ),
+                            &|_| true,
                         )
                         .map_err(SimulationError::Circuit)?,
                 ),
@@ -3578,15 +3576,13 @@ impl Engine {
                 &|circuit| {
                     circuit.transient_device_op_report(
                         solution,
-                        &diode_history.cqd_prev,
-                        &bjt_history.accepted_terminal_currents,
-                        Some(&bjt_history.accepted_external_bc_current),
-                        Some([
-                            &jfet_history.accepted_cqgs,
-                            &jfet_history.accepted_cqgd,
-                            &jfet_history.accepted_cqds,
-                        ]),
-                        Some(&mosfet_history.accepted_displacement_currents),
+                        &accepted_device_currents(
+                            diode_history,
+                            bjt_history,
+                            jfet_history,
+                            mosfet_history,
+                        ),
+                        &|_| true,
                     )
                 },
             )?;
@@ -7400,6 +7396,11 @@ impl Engine {
             circuit
                 .set_veriloga_analysis_phase(rspice_veriloga_runtime::AnalogAnalysisPhase::Point)
                 .map_err(SimulationError::Circuit)?;
+            circuit
+                .accept_simprobes(&solution, |circuit, wants| {
+                    circuit.initial_transient_device_op_report(&solution, wants)
+                })
+                .map_err(SimulationError::Circuit)?;
             Self::publish_pending_model_finish(abort, origin_model_finish.take())?;
             Self::deliver_accepted_analog_tasks(
                 &mut circuit,
@@ -7442,7 +7443,7 @@ impl Engine {
                 SavedDeviceOps::keep(
                     saved_device_ops,
                     circuit
-                        .initial_transient_device_op_report(&solution)
+                        .initial_transient_device_op_report(&solution, &|_| true)
                         .map_err(SimulationError::Circuit)?,
                 ),
                 Self::veriloga_terminal_meter_observables(&circuit, &solution)?,
@@ -7559,7 +7560,7 @@ impl Engine {
                 &solution,
                 num_nodes,
                 None,
-                &|circuit| circuit.initial_transient_device_op_report(&solution),
+                &|circuit| circuit.initial_transient_device_op_report(&solution, &|_| true),
             )?;
         }
         drop(branch_currents);
@@ -7849,7 +7850,7 @@ impl Engine {
                     SavedDeviceOps::keep(
                         saved_device_ops,
                         circuit
-                            .initial_transient_device_op_report(&solution)
+                            .initial_transient_device_op_report(&solution, &|_| true)
                             .map_err(SimulationError::Circuit)?,
                     ),
                     &Self::veriloga_terminal_meter_observables(&circuit, &solution)?,
@@ -8373,15 +8374,13 @@ impl Engine {
                         circuit
                             .transient_device_op_report(
                                 &solution,
-                                &diode_history.cqd_prev,
-                                &bjt_history.accepted_terminal_currents,
-                                Some(&bjt_history.accepted_external_bc_current),
-                                Some([
-                                    &jfet_history.accepted_cqgs,
-                                    &jfet_history.accepted_cqgd,
-                                    &jfet_history.accepted_cqds,
-                                ]),
-                                Some(&mosfet_history.accepted_displacement_currents),
+                                &accepted_device_currents(
+                                    &diode_history,
+                                    &bjt_history,
+                                    &jfet_history,
+                                    &mosfet_history,
+                                ),
+                                &|_| true,
                             )
                             .map_err(SimulationError::Circuit)?,
                     ),
@@ -14290,6 +14289,19 @@ impl Engine {
                     ));
 
                     solution.clone_from(&new_solution);
+                    if circuit.has_simprobes() {
+                        let accepted = accepted_device_currents(
+                            &diode_history,
+                            &bjt_history,
+                            &jfet_history,
+                            &mosfet_history,
+                        );
+                        circuit
+                            .accept_simprobes(&solution, |circuit, wants| {
+                                circuit.transient_device_op_report(&solution, &accepted, wants)
+                            })
+                            .map_err(SimulationError::Circuit)?;
+                    }
                     // A force-accepted point is an accepted point: the next
                     // step's injected densities follow its bias exactly as
                     // they follow an ordinary acceptance's.
@@ -15175,6 +15187,19 @@ impl Engine {
             xyce_step_failure_count = 0;
 
             solution.clone_from(&new_solution);
+            if circuit.has_simprobes() {
+                let accepted = accepted_device_currents(
+                    &diode_history,
+                    &bjt_history,
+                    &jfet_history,
+                    &mosfet_history,
+                );
+                circuit
+                    .accept_simprobes(&solution, |circuit, wants| {
+                        circuit.transient_device_op_report(&solution, &accepted, wants)
+                    })
+                    .map_err(SimulationError::Circuit)?;
+            }
             // Spectre practice: the injected noise densities follow the
             // instantaneous bias. Re-derive them from the point just accepted
             // so the next step's stamp carries this bias, and never from a
@@ -15970,15 +15995,13 @@ impl Engine {
                 circuit
                     .transient_device_op_report(
                         &solution,
-                        &diode_history.cqd_prev,
-                        &bjt_history.accepted_terminal_currents,
-                        Some(&bjt_history.accepted_external_bc_current),
-                        Some([
-                            &jfet_history.accepted_cqgs,
-                            &jfet_history.accepted_cqgd,
-                            &jfet_history.accepted_cqds,
-                        ]),
-                        Some(&mosfet_history.accepted_displacement_currents),
+                        &accepted_device_currents(
+                            &diode_history,
+                            &bjt_history,
+                            &jfet_history,
+                            &mosfet_history,
+                        ),
+                        &|_| true,
                     )
                     .map_err(SimulationError::Circuit)?,
             );

@@ -20,8 +20,12 @@ impl CircuitData {
         &self,
         report: &mut DeviceOpReport,
         solution: &[Value],
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         for load in &self.electronic_loads {
+            if !wants(&load.name) {
+                continue;
+            }
             let voltage_at = |node| {
                 solution_node_voltage(solution, node).ok_or_else(|| {
                     format!("electronic load '{}': node outside solution", load.name)

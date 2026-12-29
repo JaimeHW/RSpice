@@ -133,6 +133,26 @@ pub(in crate::engine) struct JfetTransientHistory {
 }
 
 pub(super) use crate::numerics::integration::TwoTerminalChargeHistory as DiodeTransientHistory;
+
+/// What the companions of these families carried at the last accepted point.
+pub(super) fn accepted_device_currents<'a>(
+    diodes: &'a DiodeTransientHistory,
+    bjts: &'a BjtTransientHistory,
+    jfets: &'a JfetTransientHistory,
+    mosfets: &'a MosfetTransientHistory,
+) -> crate::circuit::AcceptedDeviceCurrents<'a> {
+    crate::circuit::AcceptedDeviceCurrents {
+        diode_displacement: &diodes.cqd_prev,
+        bjt_terminals: &bjts.accepted_terminal_currents,
+        bjt_external_bc: Some(&bjts.accepted_external_bc_current),
+        jfet_displacement: Some([
+            &jfets.accepted_cqgs,
+            &jfets.accepted_cqgd,
+            &jfets.accepted_cqds,
+        ]),
+        mosfet_displacement: Some(&mosfets.accepted_displacement_currents),
+    }
+}
 impl JfetTransientHistory {
     /// Move the clock past an accepted step of `dt`.
     pub(super) fn pass_step(&mut self, dt: Value) {

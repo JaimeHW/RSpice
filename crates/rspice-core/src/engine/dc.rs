@@ -3031,6 +3031,29 @@ impl Engine {
                     &mut solution,
                     abort,
                 )?;
+                engine.settle_simprobes(
+                    &mut circuit,
+                    &mut matrix,
+                    &mut solution,
+                    |circuit, matrix, from| {
+                        let solution = engine.solve_nonlinear_with_guess_and_abort(
+                            circuit,
+                            matrix,
+                            Some(from),
+                            abort,
+                        )?;
+                        let mut solution = engine
+                            .dc_static_probe_polished_solution(circuit, matrix, &solution)
+                            .unwrap_or(solution);
+                        engine.settle_and_check_dc_solution(
+                            circuit,
+                            matrix,
+                            &mut solution,
+                            abort,
+                        )?;
+                        Ok(solution)
+                    },
+                )?;
                 if circuit.has_nonlinear_devices() || !circuit.generic_switches.is_empty() {
                     engine.try_observe_dc_operating_point(&mut circuit, &mut matrix, &solution)?;
                 }

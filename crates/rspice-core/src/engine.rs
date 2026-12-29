@@ -122,6 +122,7 @@ pub use sensitivity::{
     DcSweepSensitivityPoint, DesignParameterTangent, DesignParameterTangents, DesignTangentMethod,
     DesignVoltageTangents, OperatingPointDirection, SensitivityCardResult,
 };
+mod simprobes;
 mod small_signal_bias;
 mod small_signal_state;
 pub use small_signal_state::{SmallSignalCardResult, StateLinearizedResult, TransientState};

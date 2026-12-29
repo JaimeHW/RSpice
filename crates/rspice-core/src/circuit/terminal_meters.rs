@@ -214,7 +214,17 @@ impl CircuitData {
     pub(crate) fn place_veriloga_variable_reads(&mut self, reads: Vec<VerilogAVariableReads>) {
         self.veriloga_variable_reads = reads;
         #[cfg(feature = "veriloga")]
-        for reads in &mut self.veriloga_variable_reads {
+        {
+            let mut reads = std::mem::take(&mut self.veriloga_variable_reads);
+            self.find_veriloga_variables(&mut reads);
+            self.veriloga_variable_reads = reads;
+        }
+    }
+
+    /// Find where each variable of `reads` stands in its built instance.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn find_veriloga_variables(&self, reads: &mut [VerilogAVariableReads]) {
+        for reads in reads {
             if reads.variables.is_empty() {
                 continue;
             }
@@ -251,11 +261,12 @@ impl CircuitData {
         }
     }
 
-    /// Compute and read each variable the deck reads of a runtime Verilog-A
-    /// instance, at the instance's last evaluation.
+    /// Compute and read each variable the deck or a `$simprobe` reads of a
+    /// runtime Verilog-A instance, at the instance's last evaluation.
     #[cfg(feature = "veriloga")]
     pub(super) fn observe_veriloga_variables(&mut self) -> Result<(), String> {
-        for reads in &self.veriloga_variable_reads {
+        let probed = self.simprobes.iter().flat_map(|all| &all.reads);
+        for reads in self.veriloga_variable_reads.iter().chain(probed) {
             let Some(places) = &reads.places else {
                 continue;
             };
@@ -272,11 +283,13 @@ impl CircuitData {
         Ok(())
     }
 
-    /// Read each variable the deck reads of a runtime Verilog-A instance, as
-    /// the instance holds it. The instance is not evaluated.
+    /// Read each variable the deck or a `$simprobe` reads of a runtime
+    /// Verilog-A instance, as the instance holds it. The instance is not
+    /// evaluated.
     #[cfg(feature = "veriloga")]
     pub(super) fn read_veriloga_variables(&mut self) {
-        for reads in &mut self.veriloga_variable_reads {
+        let probed = self.simprobes.iter_mut().flat_map(|all| &mut all.reads);
+        for reads in self.veriloga_variable_reads.iter_mut().chain(probed) {
             let Some(places) = &reads.places else {
                 continue;
             };

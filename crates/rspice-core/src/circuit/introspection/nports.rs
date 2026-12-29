@@ -8,8 +8,12 @@ impl CircuitData {
         &self,
         report: &mut DeviceOpReport,
         solution: &[Value],
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         for block in &self.nports {
+            if !wants(&block.name) {
+                continue;
+            }
             let mut power = 0.0;
             for (&(positive, negative), &branch) in block.terminals.iter().zip(&block.branches) {
                 let node = |node| {

@@ -93,10 +93,12 @@ pub(crate) use external_models::{
 mod capacitive_islands;
 mod force_accept;
 mod introspection;
+pub(crate) use introspection::{
+    AcceptedDeviceCurrents, RowStamp, StampedFamily, visit_instance_parameters,
+};
 pub use introspection::{
     DcBranchVoltageLoop, DeviceOpEntry, DeviceOpReport, ModuleOpQuantity, ModuleOpReport,
 };
-pub(crate) use introspection::{RowStamp, StampedFamily, visit_instance_parameters};
 mod linear_stamping;
 pub(crate) use linear_stamping::BiasCurrents;
 mod magnetic;
@@ -128,7 +130,11 @@ pub(crate) use passive_leads::DcVoltageDrops;
 mod resistor_conditioning;
 pub(crate) use resistor_conditioning::DcSourceSweep;
 mod scheduler;
+mod simprobes;
 pub(crate) use scheduler::{Activation, ActivationLanes, AnalogEventLanding, ModelDiscontinuity};
+pub(crate) use simprobes::Simprobes;
+#[cfg(feature = "veriloga")]
+pub(crate) use simprobes::{Simprobe, SimprobeCaller, SimprobeSource};
 mod xspice_dispatch;
 pub(crate) use net_kind::{NetKind, NetKinds};
 mod nonlinear;
@@ -709,6 +715,8 @@ pub struct CircuitData {
     /// instance, beyond what an operating point lists anyway; empty for a
     /// deck that names none.
     pub(crate) veriloga_variable_reads: Vec<VerilogAVariableReads>,
+    /// What each `$simprobe` reads; none when no call names anything here.
+    pub(crate) simprobes: Option<Box<Simprobes>>,
     pub(crate) mos_terminal_layouts: HashMap<String, MosTerminalLayout>,
     pub(crate) bjt_terminal_layouts: HashMap<String, BjtTerminalLayout>,
     pub(crate) device_model_safety: HashMap<String, DeviceModelSafety>,

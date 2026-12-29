@@ -18,6 +18,17 @@ mod power;
 pub use dc_branch_loops::DcBranchVoltageLoop;
 pub(crate) use power::{RowStamp, StampedFamily};
 
+/// What the devices' companions carried at a transient's last accepted
+/// point, by family, in the order each family stores its devices.
+#[derive(Clone, Copy)]
+pub(crate) struct AcceptedDeviceCurrents<'a> {
+    pub(crate) diode_displacement: &'a [Value],
+    pub(crate) bjt_terminals: &'a [Option<[Value; 4]>],
+    pub(crate) bjt_external_bc: Option<&'a [Value]>,
+    pub(crate) jfet_displacement: Option<[&'a [Value]; 3]>,
+    pub(crate) mosfet_displacement: Option<&'a [[Value; 5]]>,
+}
+
 /// One device's operating-point summary line.
 #[derive(Debug, Clone)]
 pub struct DeviceOpEntry {
@@ -744,15 +755,22 @@ impl CircuitData {
     /// cached by the last accepted Newton solution. Call after a DC
     /// operating point (or any analysis that leaves devices at a solution).
     pub fn device_op_report(&self) -> DeviceOpReport {
-        self.device_op_report_at(None)
+        self.device_op_report_at(None, &|_| true)
     }
 
-    /// [`Self::device_op_report`], with the devices whose last load may have
-    /// stopped short of `solution` reported there.
-    fn device_op_report_at(&self, solution: Option<&[Value]>) -> DeviceOpReport {
+    /// [`Self::device_op_report`] of the devices `wants` names, with those
+    /// whose last load may have stopped short of `solution` reported there.
+    pub(super) fn device_op_report_at(
+        &self,
+        solution: Option<&[Value]>,
+        wants: &dyn Fn(&str) -> bool,
+    ) -> DeviceOpReport {
         let mut entries = Vec::new();
 
         for mosfet in &self.mosfets.devices {
+            if !wants(&mosfet.name) {
+                continue;
+            }
             let op = mosfet.op_values();
             let [id, ig, is, ib] = mosfet.reported_currents(op.id);
             entries.push(DeviceOpEntry::new(
@@ -783,6 +801,9 @@ impl CircuitData {
         }
 
         for dev in &self.bsim3v3.devices {
+            if !wants(&dev.name) {
+                continue;
+            }
             let (id, vgs, vds, vbs, vth, vdsat, gm, gds, gmbs, region) = dev.op_values();
             entries.push(DeviceOpEntry::new(
                 dev.name.clone(),
@@ -807,6 +828,9 @@ impl CircuitData {
         }
 
         for dev in &self.bsim4v8.devices {
+            if !wants(&dev.name) {
+                continue;
+            }
             let (id, vgs, vds, vbs, vth, vdsat, output_vdsat, gm, gds, gmbs, region) =
                 solution.map_or_else(|| dev.op_values(), |solution| dev.op_values_at(solution));
             entries.push(DeviceOpEntry::new(
@@ -833,6 +857,9 @@ impl CircuitData {
         }
 
         for dev in &self.b3soi_fd.devices {
+            if !wants(&dev.name) {
+                continue;
+            }
             let (id, vgs, vds, vbs, vth, vdsat, gm, gds, gmbs, region) = dev.op_values();
             entries.push(DeviceOpEntry::new(
                 dev.name.clone(),
@@ -858,6 +885,9 @@ impl CircuitData {
         }
 
         for dev in &self.b3soi.devices {
+            if !wants(&dev.name) {
+                continue;
+            }
             let (id, vgs, vds, vbs, vth, vdsat, gm, gds, gmbs, region) = dev.op_values();
             entries.push(DeviceOpEntry::new(
                 dev.name.clone(),
@@ -883,6 +913,9 @@ impl CircuitData {
         }
 
         for dev in &self.b3soi_pd.devices {
+            if !wants(&dev.name) {
+                continue;
+            }
             let (id, vgs, vds, vbs, vth, vdsat, gm, gds, gmbs, region) = dev.op_values();
             entries.push(DeviceOpEntry::new(
                 dev.name.clone(),
@@ -908,6 +941,9 @@ impl CircuitData {
         }
 
         for vdmos in &self.vdmoses.devices {
+            if !wants(&vdmos.name) {
+                continue;
+            }
             let (id, vgs, vds, diode_id, power, region) = vdmos.op_values();
             entries.push(DeviceOpEntry::new(
                 vdmos.name.clone(),
@@ -928,6 +964,9 @@ impl CircuitData {
         }
 
         for bjt in &self.bjts.devices {
+            if !wants(&bjt.name) {
+                continue;
+            }
             let (vbe, vbc, ic, ib, gm) = bjt.op_values();
             let (gpi, gmu, _, go) = bjt.op_conductances();
             let [_, _, ie, is] = bjt.operating_point_terminal_currents();
@@ -972,7 +1011,7 @@ impl CircuitData {
         // junction's own values ride along as its *SW fields.
         let sidewalls = self.diodes.split_sidewall_indices();
         for (diode, sidewall) in self.diodes.devices.iter().zip(&sidewalls) {
-            if diode.split_sidewall_owner().is_some() {
+            if diode.split_sidewall_owner().is_some() || !wants(&diode.name) {
                 continue;
             }
             let (vd, id, gd, cd) = diode.op_values();
@@ -1019,6 +1058,9 @@ impl CircuitData {
             let Some(state) = self.resistors.thermal.get(index).and_then(Option::as_ref) else {
                 continue;
             };
+            if !wants(name) {
+                continue;
+            }
             entries.push(DeviceOpEntry::new(
                 name.clone(),
                 OpLabel::RESISTOR,
@@ -1031,6 +1073,9 @@ impl CircuitData {
         }
 
         for jfet in &self.jfets {
+            if !wants(&jfet.name) {
+                continue;
+            }
             let (vgs, vds, _, gm, gds, _, _) = jfet.op_values();
             let [id, ig, is, igs, igd] = jfet.reported_currents([0.0; 3]);
             let device_kind = match jfet.params.channel_model {
@@ -1071,6 +1116,9 @@ impl CircuitData {
         // compact-model parameters. The transient engine refreshes this value
         // on every accepted point before collecting the report.
         for (index, name) in self.capacitors.names.iter().enumerate() {
+            if !wants(name) {
+                continue;
+            }
             if self.capacitors.is_internal(index)
                 || self
                     .capacitors
@@ -1104,6 +1152,9 @@ impl CircuitData {
         const XYCE_MU_0: Value = 4.0e-7 * std::f64::consts::PI;
         let mut record_core =
             |name: &str, device: &crate::device::passive::JilesAthertonInductor, si: bool| {
+                if !wants(name) {
+                    return;
+                }
                 let h_si = device.magnetic_field();
                 let h = if si { h_si } else { XYCE_H_CGS_FACTOR * h_si };
                 let m = device.xyce_core_reported_magnetization();
@@ -1158,6 +1209,9 @@ impl CircuitData {
         // resolved back out of that same catalog on read.
         #[cfg(feature = "veriloga-builtins-base")]
         for device in self.generated_veriloga_devices.iter() {
+            if !wants(&device.instance_name) {
+                continue;
+            }
             let currents = device.terminal_currents();
             let terminals = device.external_terminals();
             debug_assert_eq!(terminals.len(), currents.len());
@@ -1194,6 +1248,9 @@ impl CircuitData {
 
         // The code models that report a bias, the multi-bit converters.
         entries.extend(self.xspice_instances.iter().filter_map(|instance| {
+            if !wants(&instance.name) {
+                return None;
+            }
             let (kind, params) = instance.op_report()?;
             Some(DeviceOpEntry::new(
                 instance.name.clone(),
@@ -1225,21 +1282,63 @@ impl CircuitData {
         #[cfg_attr(not(feature = "veriloga"), allow(unused_variables))]
         reads_module: &dyn Fn(&str) -> bool,
     ) -> Result<DeviceOpReport, String> {
-        let mut report = self.device_op_report();
-        self.add_electronic_load_entries(&mut report, solution)?;
-        self.add_nport_entries(&mut report, solution)?;
-        self.with_dc_terminal_drives(solution, |held| {
-            held.replace_jfet_report_currents(&mut report, solution, None)?;
-            held.replace_mosfet_report_currents(&mut report, solution, None)?;
-            held.apply_veriloga_terminal_meters(&mut report, solution)?;
-            held.add_conductive_power_observations(&mut report, solution, true)?;
-            held.add_intrinsic_voltage_observations(&mut report, solution, Some(drops))
-        })?;
-        #[cfg(feature = "veriloga-builtins-base")]
-        self.add_generated_veriloga_outputs(&mut report, solution);
+        #[cfg_attr(not(feature = "veriloga"), allow(unused_mut))]
+        let mut report = self.native_op_report_for_solution(solution, drops, &|_| true)?;
         #[cfg(feature = "veriloga")]
         self.add_runtime_veriloga_operating_points(&mut report, solution, reads_module)?;
         Ok(report)
+    }
+
+    /// [`Self::device_op_report_for_solution`] of the devices `wants` names,
+    /// without the runtime Verilog-A instances.
+    pub(super) fn native_op_report_for_solution(
+        &mut self,
+        solution: &[Value],
+        drops: &DcVoltageDrops,
+        wants: &dyn Fn(&str) -> bool,
+    ) -> Result<DeviceOpReport, String> {
+        let mut report = self.device_op_report_at(None, wants);
+        self.add_electronic_load_entries(&mut report, solution, wants)?;
+        self.add_nport_entries(&mut report, solution, wants)?;
+        self.with_dc_terminal_drives(solution, |held| {
+            held.replace_jfet_report_currents(&mut report, solution, None, wants)?;
+            held.replace_mosfet_report_currents(&mut report, solution, None, wants)?;
+            held.apply_veriloga_terminal_meters(&mut report, solution)?;
+            held.add_conductive_power_observations(&mut report, solution, true, wants)?;
+            held.add_intrinsic_voltage_observations(&mut report, solution, Some(drops), wants)
+        })?;
+        #[cfg(feature = "veriloga-builtins-base")]
+        self.add_generated_veriloga_outputs(&mut report, solution, wants);
+        Ok(report)
+    }
+
+    /// Add to `report` the names that only a solved point fills: the power,
+    /// the intrinsic voltages and a module's outputs. The values are not the
+    /// devices'.
+    #[cfg(feature = "veriloga")]
+    pub(super) fn name_unsolved_quantities(
+        &self,
+        report: &mut DeviceOpReport,
+        solution: &[Value],
+        wants: &dyn Fn(&str) -> bool,
+    ) {
+        let loads = self.add_electronic_load_entries(report, solution, wants);
+        let nports = self.add_nport_entries(report, solution, wants);
+        let power = self.add_conductive_power_observations(report, solution, false, wants);
+        if loads.and(nports).and(power).is_err() {
+            for entry in &mut report.entries {
+                entry.params.push((OpLabel::POWER.as_str(), 0.0));
+            }
+        }
+        for entry in &mut report.entries {
+            self.visit_intrinsic_voltage_nodes(|name, label, _, _| {
+                if entry.name == name {
+                    entry.params.push((label.as_str(), 0.0));
+                }
+            });
+        }
+        #[cfg(feature = "veriloga-builtins-base")]
+        self.add_generated_veriloga_outputs(report, solution, wants);
     }
 
     /// Give each generated Verilog-A instance the operating-point outputs its
@@ -1251,10 +1350,15 @@ impl CircuitData {
     /// An output that shares a terminal current's label is the module's and
     /// keeps the name, as on a runtime-compiled instance.
     #[cfg(feature = "veriloga-builtins-base")]
-    fn add_generated_veriloga_outputs(&self, report: &mut DeviceOpReport, solution: &[Value]) {
+    fn add_generated_veriloga_outputs(
+        &self,
+        report: &mut DeviceOpReport,
+        solution: &[Value],
+        wants: &dyn Fn(&str) -> bool,
+    ) {
         for device in self.generated_veriloga_devices.iter() {
             let outputs = device.output_descriptors();
-            if outputs.is_empty() {
+            if outputs.is_empty() || !wants(&device.instance_name) {
                 continue;
             }
             let values = device.operating_point_outputs(solution, self.num_nodes);
@@ -1292,6 +1396,7 @@ impl CircuitData {
         report: &mut DeviceOpReport,
         solution: &[Value],
         displacement: Option<&[[Value; 5]]>,
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         if displacement.is_some_and(|currents| currents.len() != self.mosfets.len()) {
             return Err("accepted MOSFET displacement current count mismatch".to_string());
@@ -1304,12 +1409,13 @@ impl CircuitData {
         // device law; where it does not — a transient continued from a
         // periodic orbit solved without the conditioning GMIN — reading
         // ID/IS off the resistor and IG/IB off the device would mix two laws.
-        for (index, (mosfet, entry)) in self
+        for ((index, mosfet), entry) in self
             .mosfets
             .devices
             .iter()
-            .zip(&mut report.entries)
             .enumerate()
+            .filter(|(_, mosfet)| wants(&mosfet.name))
+            .zip(&mut report.entries)
         {
             let currents = mosfet.reported_currents_at(
                 solution,
@@ -1332,6 +1438,7 @@ impl CircuitData {
         report: &mut DeviceOpReport,
         solution: &[Value],
         displacement: Option<[&[Value]; 3]>,
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         if displacement.is_some_and(|columns| {
             columns
@@ -1347,7 +1454,9 @@ impl CircuitData {
                 "JFET" | "JFET2" | "JFET2_XYCE" | "MESFET" | "HFET1" | "HFET2"
             )
         });
-        for (index, (jfet, entry)) in self.jfets.iter().zip(entries).enumerate() {
+        let jfets = self.jfets.iter().enumerate();
+        let jfets = jfets.filter(|(_, jfet)| wants(&jfet.name));
+        for ((index, jfet), entry) in jfets.zip(entries) {
             let displacement =
                 displacement.map_or([0.0; 3], |columns| columns.map(|column| column[index]));
             let currents = jfet.authored_reported_currents(solution, displacement)?;
@@ -1368,16 +1477,21 @@ impl CircuitData {
     /// companions. Ordinary `.OP` and every other parameter retain the static
     /// report; these overrides exist only for this transient sample and cannot
     /// leak into a later analysis. A generated Verilog-A instance lists its
-    /// module's outputs at the sample, as at an operating point.
+    /// module's outputs at the sample, as at an operating point. Only the
+    /// devices `wants` names are reported.
     pub(crate) fn transient_device_op_report(
         &self,
         solution: &[Value],
-        accepted_diode_displacement_currents: &[Value],
-        accepted_bjt_terminal_currents: &[Option<[Value; 4]>],
-        accepted_bjt_external_bc_currents: Option<&[Value]>,
-        accepted_jfet_displacement_currents: Option<[&[Value]; 3]>,
-        accepted_mosfet_displacement_currents: Option<&[[Value; 5]]>,
+        accepted: &AcceptedDeviceCurrents<'_>,
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<DeviceOpReport, String> {
+        let &AcceptedDeviceCurrents {
+            diode_displacement: accepted_diode_displacement_currents,
+            bjt_terminals: accepted_bjt_terminal_currents,
+            bjt_external_bc: accepted_bjt_external_bc_currents,
+            jfet_displacement: accepted_jfet_displacement_currents,
+            mosfet_displacement: accepted_mosfet_displacement_currents,
+        } = accepted;
         if accepted_diode_displacement_currents.len() != self.diodes.devices.len() {
             return Err(format!(
                 "accepted diode current count mismatch: history has {}, circuit has {}",
@@ -1385,22 +1499,24 @@ impl CircuitData {
                 self.diodes.devices.len()
             ));
         }
-        let mut report = self.device_op_report_at(Some(solution));
-        self.add_electronic_load_entries(&mut report, solution)?;
-        self.add_nport_entries(&mut report, solution)?;
-        self.add_conductive_power_observations(&mut report, solution, false)?;
-        self.add_intrinsic_voltage_observations(&mut report, solution, None)?;
+        let mut report = self.device_op_report_at(Some(solution), wants);
+        self.add_electronic_load_entries(&mut report, solution, wants)?;
+        self.add_nport_entries(&mut report, solution, wants)?;
+        self.add_conductive_power_observations(&mut report, solution, false, wants)?;
+        self.add_intrinsic_voltage_observations(&mut report, solution, None, wants)?;
         #[cfg(feature = "veriloga-builtins-base")]
-        self.add_generated_veriloga_outputs(&mut report, solution);
+        self.add_generated_veriloga_outputs(&mut report, solution, wants);
         self.replace_mosfet_report_currents(
             &mut report,
             solution,
             accepted_mosfet_displacement_currents,
+            wants,
         )?;
         self.replace_jfet_report_currents(
             &mut report,
             solution,
             accepted_jfet_displacement_currents,
+            wants,
         )?;
         let node_voltage = |node: NodeId| {
             if node == 0 {
@@ -1409,23 +1525,18 @@ impl CircuitData {
                 solution.get(node - 1).copied().unwrap_or(0.0)
             }
         };
-        let junction_currents = self
-            .diodes
-            .devices
-            .iter()
-            .zip(accepted_diode_displacement_currents.iter().copied())
-            .map(|(diode, displacement_current)| {
-                let voltage = node_voltage(diode.node_anode) - node_voltage(diode.node_cathode);
-                diode.stamped_conduction_current(voltage) + displacement_current
-            })
-            .collect::<Vec<_>>();
+        let junction_current = |index: usize| {
+            let diode = &self.diodes.devices[index];
+            let voltage = node_voltage(diode.node_anode) - node_voltage(diode.node_cathode);
+            diode.stamped_conduction_current(voltage) + accepted_diode_displacement_currents[index]
+        };
         let sidewalls = self.diodes.split_sidewall_indices();
         for (index, diode) in self.diodes.devices.iter().enumerate() {
-            if diode.split_sidewall_owner().is_some() {
+            if diode.split_sidewall_owner().is_some() || !wants(&diode.name) {
                 continue;
             }
-            let sidewall_current = sidewalls[index].map(|sidewall| junction_currents[sidewall]);
-            let total_current = junction_currents[index] + sidewall_current.unwrap_or(0.0);
+            let sidewall_current = sidewalls[index].map(junction_current);
+            let total_current = junction_current(index) + sidewall_current.unwrap_or(0.0);
             let entry = report
                 .entries
                 .iter_mut()
@@ -1473,7 +1584,7 @@ impl CircuitData {
             .zip(accepted_bjt_terminal_currents.iter())
             .enumerate()
         {
-            let Some(intrinsic) = intrinsic else {
+            let Some(intrinsic) = intrinsic.as_ref().filter(|_| wants(&bjt.name)) else {
                 continue;
             };
             let external_bc_current =
@@ -1509,6 +1620,7 @@ impl CircuitData {
     pub(crate) fn initial_transient_device_op_report(
         &self,
         solution: &[Value],
+        wants: &dyn Fn(&str) -> bool,
     ) -> Result<DeviceOpReport, String> {
         let currents = self
             .bjts
@@ -1522,11 +1634,14 @@ impl CircuitData {
         let diode_displacement_currents = vec![0.0; self.diodes.devices.len()];
         self.transient_device_op_report(
             solution,
-            &diode_displacement_currents,
-            &currents,
-            None,
-            None,
-            None,
+            &AcceptedDeviceCurrents {
+                diode_displacement: &diode_displacement_currents,
+                bjt_terminals: &currents,
+                bjt_external_bc: None,
+                jfet_displacement: None,
+                mosfet_displacement: None,
+            },
+            wants,
         )
     }
 

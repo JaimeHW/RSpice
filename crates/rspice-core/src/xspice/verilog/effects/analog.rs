@@ -71,13 +71,6 @@ pub(crate) fn configure_device(
                 opens_files = true;
                 None
             }
-            AnalogSystemFunction::Simprobe => {
-                return Err(format!(
-                    "{}: RSpice cannot read another instance's value yet; bring the value in \
-                     through a port instead",
-                    site.label()
-                ));
-            }
             _ => None,
         });
     }

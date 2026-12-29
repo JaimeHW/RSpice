@@ -75,6 +75,7 @@ impl CircuitData {
             veriloga_terminal_meters: Vec::new(),
             veriloga_terminal_labels: Vec::new(),
             veriloga_variable_reads: Vec::new(),
+            simprobes: None,
             mos_terminal_layouts: HashMap::new(),
             bjt_terminal_layouts: HashMap::new(),
             device_model_safety: HashMap::new(),
