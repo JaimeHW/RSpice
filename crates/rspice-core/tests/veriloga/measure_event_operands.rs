@@ -105,6 +105,60 @@ fn value(results: &[MeasureResult], name: &str) -> f64 {
 }
 
 #[test]
+fn nested_event_ports_resolve_for_measurements_and_assertions() {
+    let scratch = Scratch::new("ports");
+    let stimulus = scratch.write("stim.stim", "0 0s\n1n 1s\n");
+    let netlist = parse(&format!(
+        "* nested digital and real ports
+.subckt digi data out_r
+a_src [data] src
+a_d2r [data] out_r d2r
+.model d2r d_to_real (zero=-1 one=2 delay=100p)
+.model src d_source(input_file=\"{stimulus}\")
+.ends
+.subckt pair d r
+Xp d r digi
+.ends
+Xq din rout pair
+V1 out 0 1
+R1 out 0 1k
+.tran .2n 2n
+.print tran d(Xq:Xp:data)
+.meas tran before FIND D(Xq:Xp:data) AT=999p
+.meas tran after FIND D(Xq.Xp.data) AT=1001p
+.meas tran low FIND E(Xq:Xp:out_r) AT=1099p
+.meas tran high FIND E(Xq.Xp.out_r) AT=1101p
+.assert data COND='D(Xq.Xp.data)==1' FROM=1.5n
+.assert output COND='E(Xq.Xp.out_r)==2' FROM=1.5n
+.param ROUT=3
+.func E(x) {{x*10}}
+.meas tran user PARAM='E(ROUT)'
+.end\n"
+    ));
+    let result = run(&netlist);
+    let measurements = evaluate_tran_measurements(&netlist, &result);
+    for (name, expected) in [
+        ("before", 0.0),
+        ("after", 1.0),
+        ("low", -1.0),
+        ("high", 2.0),
+        ("user", 30.0),
+    ] {
+        assert_eq!(value(&measurements, name), expected, "{name}");
+    }
+    let reports =
+        rspice_core::analysis::evaluate_tran_assertions(&netlist, &result, &rspice_core::NoAbort)
+            .unwrap();
+    assert_eq!(reports.len(), 2);
+    for report in reports {
+        assert!(
+            report.error.is_none() && report.violations.is_empty(),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn hdl_event_measurements_preserve_spelling_in_both_save_orders() {
     let scratch = Scratch::new("case");
     let module = scratch.write(
@@ -126,6 +180,7 @@ endmodule
         parse(&format!(
             "* case-sensitive trace names\n.hdl \"{module}\" module=bench\n\
          X1 bench\nV1 p 0 1\nR1 p 0 1k\n.tran 0.1n 4n\n.esave {names}\n\
+         .print tran D(X1:State)\n\
          .meas tran lo FIND D(x1.state) AT=2n\n.meas tran hi FIND D(X1.State) AT=2n\n\
          .meas tran cold FIND E(X1.temp) AT=2n\n.meas tran hot FIND E(x1.Temp) AT=2n\n\
          .meas tran first FIND D(X1.data) AT=2n\n.meas tran second FIND D(X1.Data) AT=2n\n\
@@ -139,6 +194,14 @@ endmodule
     ] {
         let netlist = deck(names);
         let result = run(&netlist);
+        let columns = rspice_core::analysis::evaluate_tran_output_requests_with_abort(
+            &netlist,
+            &result,
+            Default::default(),
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+        assert_eq!(columns[0].2, vec![1.; result.time.len()]);
         let measurements = evaluate_tran_measurements(&netlist, &result);
         for (name, expected) in [
             ("lo", 0.0),

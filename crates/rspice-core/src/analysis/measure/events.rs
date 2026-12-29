@@ -27,9 +27,9 @@ use super::{
     lookup_signal, measure_condition_crossing, point_event_axis_in_window,
     select_measure_condition_occurrence,
 };
+use crate::Netlist;
 use crate::Value;
 use crate::analysis::transient::TransientResult;
-use crate::netlist::canonical_symbol;
 use crate::netlist::measure::ExtremaOutput;
 use crate::xspice::{DigitalState, DigitalValue};
 
@@ -282,6 +282,7 @@ impl EventOperands {
     /// The table for `statements` over `result`, or `None` when no
     /// transient statement names an event operand.
     pub(crate) fn new(
+        netlist: &Netlist,
         statements: &[&MeasureStatement],
         result: &TransientResult,
     ) -> Option<Arc<Self>> {
@@ -295,9 +296,9 @@ impl EventOperands {
                 let Some((domain, name)) = event_operand(text) else {
                     continue;
                 };
-                series
-                    .entry(operand_key(domain, name))
-                    .or_insert_with(|| resolve(domain, name, text.trim(), result, start, end));
+                series.entry(operand_key(domain, name)).or_insert_with(|| {
+                    resolve(domain, name, text.trim(), netlist, result, start, end)
+                });
             }
         }
         (!series.is_empty()).then(|| Arc::new(Self { series }))
@@ -309,31 +310,22 @@ impl EventOperands {
     }
 }
 
-/// The step function `D(name)` (`digital`) or `E(name)` reads over the span
-/// of `result`, or the sentence refusing the operand.
+/// Read a net over the run's accepted span. A streamed result holds only
+/// the first rows and supplies its complete span separately.
 pub(crate) fn event_steps(
     digital: bool,
     name: &str,
+    netlist: &Netlist,
     result: &TransientResult,
+    span: Option<(Value, Value)>,
 ) -> Result<Steps, String> {
-    let Some((&start, &end)) = result.time.first().zip(result.time.last()) else {
+    let Some((start, end)) = span.or_else(|| Some((*result.time.first()?, *result.time.last()?)))
+    else {
         let accessor = if digital { 'D' } else { 'E' };
         return Err(format!(
             "{accessor}({name}) has no accepted time span to read"
         ));
     };
-    event_steps_within(digital, name, result, start, end)
-}
-
-/// [`event_steps`] over the run's accepted span `start ..= end`, for a result
-/// that holds the run's whole event histories but only its first rows.
-pub(crate) fn event_steps_within(
-    digital: bool,
-    name: &str,
-    result: &TransientResult,
-    start: Value,
-    end: Value,
-) -> Result<Steps, String> {
     let (domain, accessor) = if digital {
         (Domain::Digital, 'D')
     } else {
@@ -343,23 +335,49 @@ pub(crate) fn event_steps_within(
         domain,
         name,
         &format!("{accessor}({name})"),
+        netlist,
         result,
         start,
         end,
     )
 }
 
+/// Preserve the case of HDL identifiers and any ambiguity at the named
+/// endpoint. Only a miss can fall through to a connected subcircuit port.
+fn named_event<'a, T>(
+    netlist: &Netlist,
+    result: &TransientResult,
+    name: &str,
+    candidates: impl Iterator<Item = (&'a str, T)> + Clone,
+) -> Result<Option<T>, String> {
+    let direct = result.named_event(name, candidates.clone())?;
+    if direct.is_some() || !name.contains(['.', ':']) {
+        return Ok(direct);
+    }
+    if name.contains(':')
+        && let Some(found) = result.named_event(&name.replace(':', "."), candidates.clone())?
+    {
+        return Ok(Some(found));
+    }
+    let Some(alias) = crate::engine::Engine::resolve_hierarchical_node_name(netlist, name) else {
+        return Ok(None);
+    };
+    result.named_event(&alias, candidates)
+}
+
 fn resolve(
     domain: Domain,
     name: &str,
     text: &str,
+    netlist: &Netlist,
     result: &TransientResult,
     start: Value,
     end: Value,
 ) -> Result<Steps, String> {
-    let wanted = name.replace(':', ".");
     let digital = |node: &str| {
-        result.named_event(
+        named_event(
+            netlist,
+            result,
             node,
             result
                 .digital_traces
@@ -368,8 +386,10 @@ fn resolve(
         )
     };
     let real = || {
-        result.named_event(
-            &wanted,
+        named_event(
+            netlist,
+            result,
+            name,
             result
                 .real_traces
                 .iter()
@@ -387,7 +407,7 @@ fn resolve(
                 .digital_buses
                 .iter()
                 .map(|bus| (bus.name.as_str(), (None, Some(bus))));
-            let selected = result.named_event(&wanted, signals.chain(buses))?;
+            let selected = named_event(netlist, result, name, signals.chain(buses))?;
             if let Some((Some(trace), _)) = selected {
                 let points = trace
                     .points
@@ -436,7 +456,7 @@ fn resolve(
                     .map(|point| (point.time, Level::Known(point.value)));
                 return Ok(Steps::new(points, start, end));
             }
-            if digital(&wanted)?.is_some() {
+            if digital(name)?.is_some() {
                 return Err(format!(
                     "{text} names '{name}', a digital event net: its values are D({name})"
                 ));
@@ -451,37 +471,38 @@ fn resolve(
 /// net it is connected to.
 pub(crate) fn digital_output_trace<'r>(
     name: &str,
-    netlist: &crate::Netlist,
+    netlist: &Netlist,
     result: &'r TransientResult,
 ) -> Result<&'r crate::analysis::transient::DigitalTrace, String> {
-    for candidate in crate::engine::Engine::node_lookup_candidates(netlist, name) {
-        let nets = result
-            .digital_traces
-            .iter()
-            .map(|trace| (trace.node_name.as_str(), Ok(trace)));
-        let buses = result
-            .digital_buses
-            .iter()
-            .map(|bus| (bus.name.as_str(), Err(bus)));
-        match result.named_event(&candidate, nets.chain(buses))? {
-            Some(Ok(trace)) => return Ok(trace),
-            Some(Err(bus)) => {
-                let bits = match bus.members.as_slice() {
-                    [first, .., last] => format!("D({first}) to D({last})"),
-                    [only] => format!("D({only})"),
-                    [] => "of which it has none".to_string(),
-                };
-                return Err(format!(
-                    "'{name}' is a bus of {} bits, and an output card's D() reads one digital \
+    let nets = result
+        .digital_traces
+        .iter()
+        .map(|trace| (trace.node_name.as_str(), Ok(trace)));
+    let buses = result
+        .digital_buses
+        .iter()
+        .map(|bus| (bus.name.as_str(), Err(bus)));
+    match named_event(netlist, result, name, nets.chain(buses))? {
+        Some(Ok(trace)) => Ok(trace),
+        Some(Err(bus)) => {
+            let bits = match bus.members.as_slice() {
+                [first, .., last] => format!("D({first}) to D({last})"),
+                [only] => format!("D({only})"),
+                [] => "of which it has none".to_string(),
+            };
+            Err(format!(
+                "'{name}' is a bus of {} bits, and an output card's D() reads one digital \
                      node: name its bits, {bits}",
-                    bus.members.len()
-                ));
-            }
-            None => {}
+                bus.members.len()
+            ))
         }
+        None => Err(unrecorded(
+            Domain::Digital,
+            name,
+            &format!("D({name})"),
+            result,
+        )),
     }
-    let text = format!("D({name})");
-    Err(unrecorded(Domain::Digital, name, &text, result))
 }
 
 /// Why `result` holds no value for the event operand `text`, which names
@@ -561,6 +582,7 @@ pub(crate) fn private_endpoint_refusal(name: &str, result: &TransientResult) -> 
 /// event net has no sampled column there; the step function belongs on a card
 /// of its own, whose result the expression may then name.
 pub(crate) fn expression_refusal(
+    netlist: &Netlist,
     statement: &MeasureStatement,
     result: &TransientResult,
 ) -> Option<String> {
@@ -582,7 +604,7 @@ pub(crate) fn expression_refusal(
         })
         .unwrap_or(text);
     let parsed = crate::netlist::expr::parse_expression(body).ok()?;
-    let operand = expression_event_operand(&parsed, result)?;
+    let operand = expression_event_operand(&parsed, netlist, result)?;
     Some(format!(
         "{measure} cannot read {operand}, an event step function: an expression is evaluated \
          on the sampled points of the analysis, where an event net has no column. Measure \
@@ -594,37 +616,43 @@ pub(crate) fn expression_refusal(
 /// net or bus of `result`.
 fn expression_event_operand(
     expression: &crate::netlist::expr::Expr,
+    netlist: &Netlist,
     result: &TransientResult,
 ) -> Option<String> {
     use crate::netlist::expr::Expr;
     match expression {
         Expr::FnCall { name, args } => {
-            if let [Expr::Param(net) | Expr::StringLiteral(net)] = args.as_slice() {
-                let wanted = canonical_symbol(net);
-                let digital = name.eq_ignore_ascii_case("D")
-                    && (result
+            if let [Expr::Param(net) | Expr::StringLiteral(net)] = args.as_slice()
+                && matches!(name.as_str(), "D" | "E")
+                && !netlist.params.has_function(name)
+            {
+                let present = if name == "D" {
+                    let nodes = result
                         .digital_traces
                         .iter()
-                        .any(|trace| canonical_symbol(&trace.node_name) == wanted)
-                        || result
-                            .digital_buses
-                            .iter()
-                            .any(|bus| canonical_symbol(&bus.name) == wanted));
-                let real = name.eq_ignore_ascii_case("E")
-                    && result
+                        .map(|trace| (trace.node_name.as_str(), ()));
+                    let buses = result
+                        .digital_buses
+                        .iter()
+                        .map(|bus| (bus.name.as_str(), ()));
+                    named_event(netlist, result, net, nodes.chain(buses))
+                } else {
+                    let nodes = result
                         .real_traces
                         .iter()
-                        .any(|trace| canonical_symbol(&trace.node_name) == wanted);
-                if digital || real {
+                        .map(|trace| (trace.node_name.as_str(), ()));
+                    named_event(netlist, result, net, nodes)
+                };
+                if !matches!(present, Ok(None)) {
                     return Some(format!("{name}({net})"));
                 }
             }
             args.iter()
-                .find_map(|argument| expression_event_operand(argument, result))
+                .find_map(|argument| expression_event_operand(argument, netlist, result))
         }
-        Expr::UnaryOp { operand, .. } => expression_event_operand(operand, result),
-        Expr::BinOp { left, right, .. } => expression_event_operand(left, result)
-            .or_else(|| expression_event_operand(right, result)),
+        Expr::UnaryOp { operand, .. } => expression_event_operand(operand, netlist, result),
+        Expr::BinOp { left, right, .. } => expression_event_operand(left, netlist, result)
+            .or_else(|| expression_event_operand(right, netlist, result)),
         Expr::Number(_) | Expr::ComplexNumber(_) | Expr::StringLiteral(_) | Expr::Param(_) => None,
     }
 }

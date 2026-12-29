@@ -8286,7 +8286,7 @@ fn evaluate_tran_measurements_with_signals_directed(
     };
     // A card's `D()`/`E()` operands read the run's event traces as step
     // functions; the sampled table above holds no event column.
-    let events = current_result.and_then(|result| EventOperands::new(&statements, result));
+    let events = current_result.and_then(|result| EventOperands::new(netlist, &statements, result));
     let policy = MeasureEvaluationPolicy {
         global_default: netlist.options.measure_default_value,
         equation_default: -1.0,
@@ -8323,7 +8323,9 @@ fn evaluate_tran_measurements_with_signals_directed(
     // An expression reads sampled points, where an event net has no column.
     if let Some(current) = current_result {
         for (statement, result) in statements.iter().zip(&mut results) {
-            if let Some(refusal) = super::measure::events::expression_refusal(statement, current) {
+            if let Some(refusal) =
+                super::measure::events::expression_refusal(netlist, statement, current)
+            {
                 *result = MeasureResult::failed_for_statement(statement, &refusal);
             }
         }

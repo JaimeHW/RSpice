@@ -37,7 +37,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::error::SimulationError;
-use super::measure::events::{Level, Steps, event_steps, event_steps_within};
+use super::measure::events::{Level, Steps, event_steps};
 use super::measure_signals::{DcSweepSeries, retained_transient_signal_map};
 use super::transient::TransientResult;
 use crate::Value;
@@ -121,7 +121,7 @@ pub fn evaluate_tran_assertions(
         analysis: AssertAnalysis::Tran,
         axis: &result.time,
         signals,
-        params: &netlist.params,
+        netlist,
         transient: Some(result),
         span: None,
         abort: &crate::NoAbort,
@@ -365,7 +365,7 @@ fn solved_points(
         analysis,
         axis: series.axis(),
         signals,
-        params: &netlist.params,
+        netlist,
         transient: None,
         span: None,
         abort,
@@ -463,7 +463,7 @@ struct Source<'a> {
     /// Time, or the swept value; one entry per solved point.
     axis: &'a [Value],
     signals: HashMap<String, &'a [Value]>,
-    params: &'a ParamContext,
+    netlist: &'a Netlist,
     transient: Option<&'a TransientResult>,
     /// The run's first and last accepted time, when `transient` holds only its
     /// first rows: the span its event operands step over.
@@ -719,7 +719,7 @@ impl<'a> Compiler<'_, 'a> {
                     return self
                         .operand(name.clone(), |_| Ok(Operand::Column(Cow::Borrowed(values))));
                 }
-                let value = crate::netlist::expr::evaluate(expression, self.source.params)
+                let value = crate::netlist::expr::evaluate(expression, &self.source.netlist.params)
                     .map_err(|_| {
                         format!(
                             "'{name}' is neither a signal of this result nor a parameter of the \
@@ -756,11 +756,8 @@ impl<'a> Compiler<'_, 'a> {
                 let digital = name == "D";
                 let text = format!("{name}({net})");
                 self.operand(text.clone(), |source| match source.transient {
-                    Some(result) => match source.span {
-                        Some((start, end)) => event_steps_within(digital, &net, result, start, end),
-                        None => event_steps(digital, &net, result),
-                    }
-                    .map(Operand::Steps),
+                    Some(result) => event_steps(digital, &net, source.netlist, result, source.span)
+                        .map(Operand::Steps),
                     None => Err(format!(
                         "{text} is an event operand, and {} solves points that carry no event \
                          values",
@@ -1000,7 +997,7 @@ fn evaluate_statement(
                     (
                         Program {
                             operands: vec![Operand::Column(column)],
-                            params: source.params,
+                            params: &source.netlist.params,
                         },
                         Check::Band {
                             value: Node::Operand(0),
@@ -1128,13 +1125,16 @@ fn compile<'p>(source: &Source<'p>, text: &str) -> Result<(Program<'p>, Node), S
     // An ordinary numeric call evaluates its free variables against the
     // nominal deck. Expose those leaves to the column compiler on a DC grid.
     let expanded;
-    let text = if source.analysis == AssertAnalysis::Dc && source.params.function_count() != 0 {
-        expanded = crate::netlist::expr::expand_output_user_functions(text, source.params)?;
-        &expanded
-    } else {
-        text
-    };
+    let text =
+        if source.analysis == AssertAnalysis::Dc && source.netlist.params.function_count() != 0 {
+            expanded =
+                crate::netlist::expr::expand_output_user_functions(text, &source.netlist.params)?;
+            &expanded
+        } else {
+            text
+        };
     let expression = source
+        .netlist
         .params
         .parse_expression(text)
         .map_err(|error| format!("'{text}' is not an expression: {error}"))?;
@@ -1147,7 +1147,7 @@ fn compile<'p>(source: &Source<'p>, text: &str) -> Result<(Program<'p>, Node), S
     Ok((
         Program {
             operands: compiler.operands,
-            params: source.params,
+            params: &source.netlist.params,
         },
         node,
     ))
@@ -1739,7 +1739,7 @@ impl<'n> TranAssertStream<'n> {
             analysis: AssertAnalysis::Tran,
             axis: &probe.time,
             signals: retained_transient_signal_map(probe),
-            params: &netlist.params,
+            netlist,
             transient: Some(probe),
             span: Some((first, stop)),
             abort: &crate::NoAbort,
@@ -1796,7 +1796,7 @@ impl<'n> TranAssertStream<'n> {
                                 source.device_column(&instance, parameter).map(|column| {
                                     let program = Program {
                                         operands: vec![Operand::Column(column)],
-                                        params: source.params,
+                                        params: &source.netlist.params,
                                     };
                                     let check = Check::Band {
                                         value: Node::Operand(0),
