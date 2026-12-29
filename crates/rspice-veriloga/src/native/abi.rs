@@ -3882,18 +3882,11 @@ unsafe fn rspice_absdelay_native_impl(
     {
         return output;
     }
-    let evaluate = |evaluation: rspice_veriloga_runtime::transport_delay::DelayEvaluation| {
-        if mixed {
-            evaluation.apply_mixed_derivative(input_derivative, delay_derivative)
-        } else if derivative {
-            Ok(evaluation.delay_coefficient.mul_add(
-                delay_derivative,
-                evaluation.input_coefficient * input_derivative,
-            ))
-        } else {
-            Ok(evaluation.output)
-        }
-    };
+    use rspice_veriloga_runtime::transport_delay::DelayAction;
+    let action = DelayAction::from_direction(
+        derivative.then_some([input_derivative, delay_derivative]),
+        mixed,
+    );
     if ctx.delay_buffers.is_null() {
         set_native_context_error(
             ctx,
@@ -3934,10 +3927,7 @@ unsafe fn rspice_absdelay_native_impl(
         };
     }
     if ctx.static_dae_probe != 0 {
-        return match buffers[buffer_id]
-            .static_dae_with_coefficients(ctx.time, input, delay_time, max_delay)
-            .and_then(evaluate)
-        {
+        return match buffers[buffer_id].static_dae(ctx.time, input, delay_time, max_delay, action) {
             Ok(value) => value,
             Err(error) => {
                 set_native_context_error(ctx, error);
@@ -3971,10 +3961,7 @@ unsafe fn rspice_absdelay_native_impl(
             }
         };
     }
-    match buffers[buffer_id]
-        .eval_before_arrival_with_coefficients(ctx.time, input, delay_time, max_delay)
-        .and_then(evaluate)
-    {
+    match buffers[buffer_id].eval_before_arrival(ctx.time, input, delay_time, max_delay, action) {
         Ok(value) => value,
         Err(error) => {
             set_native_context_error(ctx, error);

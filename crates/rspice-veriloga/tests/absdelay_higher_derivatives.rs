@@ -227,3 +227,52 @@ fn absdelay_higher_input_derivatives_preserve_primal_history() {
         }
     }
 }
+
+#[test]
+fn bounded_delay_slope_can_be_outside_binary64_before_the_chain_rule() {
+    use rspice_veriloga::codegen::StampIndex;
+    for (scale, time) in [
+        (2_f64.powi(-1000), 2_f64.powi(80)),
+        (2_f64.powi(1000), 2_f64.powi(-32)),
+    ] {
+        let source = format!(
+            "module scaled_delay(p,c,n); inout p,c,n; electrical p,c,n; real z;
+             analog begin
+                z=absdelay({scale:e}*V(p),{:e}+{:e}*V(c),{time:e});
+                I(p)<+{time:e}*z;
+                I(n)<+{time:e}*ddx(z,V(c));
+             end endmodule",
+            time / 2.,
+            1. / scale
+        );
+        let r = VerilogACompiler::default()
+            .compile_runtime(&source, None)
+            .unwrap();
+        let mut dev =
+            VerilogADevice::try_new_with_canonical_ir("D", r.model, &r.canonical_ir, &[1, 2, 3])
+                .unwrap();
+        #[cfg(feature = "native")]
+        assert!(dev.is_using_native());
+        dev.set_analysis_type(2);
+        dev.set_timestep(time);
+        dev.set_time(0.);
+        dev.update_voltages(&[0.; 3]);
+        dev.try_evaluate().unwrap();
+        dev.try_advance_state().unwrap();
+        dev.set_time(time);
+        dev.update_voltages(&[1., 0., 0.]);
+        // The endpoint change is scale and d(td)/dV(c) is its reciprocal.
+        // The factor of time cancels the denominator of the interpolation.
+        assert_eq!(dev.try_evaluate().unwrap()[1], -1.);
+        let gain = dev
+            .try_compute_jacobian()
+            .unwrap()
+            .into_iter()
+            .filter(|e| {
+                matches!(e.row, StampIndex::Terminal(0)) && matches!(e.col, StampIndex::Terminal(1))
+            })
+            .map(|e| e.value)
+            .sum::<f64>();
+        assert_eq!(gain, -1.);
+    }
+}

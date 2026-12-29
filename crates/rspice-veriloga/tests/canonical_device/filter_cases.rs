@@ -191,6 +191,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "mixed_delay",
             "I(y)<+ddx(absdelay(V(x),0.125*V(x),0.5),V(x));",
         ),
+        (
+            "sub_ulp_delay",
+            "I(y)<+absdelay(V(x),1e-20+V(x)*(V(x)-1),2);",
+        ),
         ("delay_cap", "I(y)<+ddt(absdelay(V(x),0.25));"),
         ("asym", "I(y)<+laplace_nd(V(x),'{2},'{1,3});"),
         ("cancel", "I(y)<+laplace_nd(V(x),'{0,2},'{0,1,3});"),

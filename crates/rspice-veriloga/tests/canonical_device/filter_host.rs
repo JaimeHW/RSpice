@@ -389,6 +389,15 @@ fn transport() {
     let (y, g, ..) = sample!(m, 3., 1., 1., be(1.), false);
     check(y, 0.375);
     check(g, -0.25);
+    let mut tiny = sub_ulp_delay::Instance::new(&[1, 2]);
+    sample!(tiny, 0., 0., 0., be(0.), false);
+    tiny.validate_advance_state().unwrap();
+    tiny.apply_validated_advance_state();
+    // At x=1, td=1e-20 and d(td)/dx=1. The stamp must keep
+    // (1 - td) - 1 even though the value itself rounds to one.
+    let (y, g, ..) = sample!(tiny, 1., 1., 1., be(1.), false);
+    check(y, 1.);
+    assert_eq!(g, -1e-20);
     let mut c = delay_cap::Instance::new(&[1, 2]);
     let (_, _, re, im) = sample!(c, 4., 0., 0., be(0.), true);
     check(re, 0.25_f64.sin());

@@ -4938,6 +4938,37 @@ endmodule
     }
 
     #[test]
+    fn wasm_absdelay_keeps_the_control_residue_below_a_time_ulp() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = "module tiny(p,n); inout p,n; electrical p,n; real x;
+            analog begin x=V(p,n); I(p,n)<+absdelay(x,1e-20+x*(x-1),2); end endmodule";
+        for postfix in [false, true] {
+            let mut h = FusedKernelHarness::for_source_with_plan(source, "tiny", postfix);
+            h.reset();
+            let value = h.stamp_value_export(0);
+            let gain = h.jacobian_export(0, 0);
+            for time in [0., 1.] {
+                let ctx = h.store.data_mut().context_mut();
+                ctx.analysis_type = 2;
+                ctx.time = time;
+                ctx.set_timestep(1.);
+                ctx.begin_stateful_evaluation();
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize, time);
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.);
+                h.call_assignments();
+                h.call_prelude();
+                assert_eq!(h.call(&value), 0);
+                assert_eq!(h.read_f64(FRAME_RESULT_OFFSET as usize), time);
+                if time == 1. {
+                    assert_eq!(h.call(&gain), 0);
+                    assert_eq!(h.read_f64(FRAME_RESULT_OFFSET as usize), -1e-20);
+                }
+                h.store.data_mut().context_mut().advance_state().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn wasm_absdelay_higher_moving_delay_derivatives_preserve_primal_history() {
         use super::abi::FRAME_RESULT_OFFSET;
         use crate::vm::VerilogAEvaluationMode as Mode;

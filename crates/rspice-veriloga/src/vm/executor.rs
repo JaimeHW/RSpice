@@ -20,6 +20,7 @@ use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_int
 use crate::small_signal::Cut;
 use crate::timing_contract::{NormalizedSlewRates, normalize_slew_rates};
 use rspice_veriloga_runtime::PortableMath as _;
+use rspice_veriloga_runtime::transport_delay::DelayAction;
 
 /// Convert an event-control operand to the Verilog-AMS `integer` it must be.
 ///
@@ -1470,23 +1471,28 @@ impl<'a> Vm<'a> {
                     })?;
                 let result = if !self.context.evaluation_mode.dynamic_operators_enabled() {
                     buffer
-                        .static_dae_with_coefficients(current_time, current_value, delay_time, None)
+                        .static_dae(
+                            current_time,
+                            current_value,
+                            delay_time,
+                            None,
+                            DelayAction::Value,
+                        )
                         .map_err(VmError::InvalidRuntimeConfiguration)?
-                        .output
                 } else if !is_transient {
                     buffer
                         .eval_operating_point(current_time, current_value, delay_time, None)
                         .map_err(VmError::InvalidRuntimeConfiguration)?
                 } else {
                     buffer
-                        .eval_before_arrival_with_coefficients(
+                        .eval_before_arrival(
                             current_time,
                             current_value,
                             delay_time,
                             None,
+                            DelayAction::Value,
                         )
                         .map_err(VmError::InvalidRuntimeConfiguration)?
-                        .output
                 };
 
                 self.stack.push(result);
@@ -1516,24 +1522,24 @@ impl<'a> Vm<'a> {
                     })?;
                 let result = if !self.context.evaluation_mode.dynamic_operators_enabled() {
                     buffer
-                        .static_dae_with_coefficients(
+                        .static_dae(
                             current_time,
                             current_value,
                             delay_time,
                             Some(max_delay),
+                            DelayAction::Value,
                         )
                         .map_err(VmError::InvalidRuntimeConfiguration)?
-                        .output
                 } else if is_transient {
                     buffer
-                        .eval_before_arrival_with_coefficients(
+                        .eval_before_arrival(
                             current_time,
                             current_value,
                             delay_time,
                             Some(max_delay),
+                            DelayAction::Value,
                         )
                         .map_err(VmError::InvalidRuntimeConfiguration)?
-                        .output
                 } else {
                     buffer
                         .eval_operating_point(
@@ -1622,19 +1628,8 @@ impl<'a> Vm<'a> {
                     self.stack.push(tangent);
                     return Ok(());
                 }
-                let evaluate =
-                    |evaluation: rspice_veriloga_runtime::transport_delay::DelayEvaluation| {
-                        if mixed {
-                            evaluation
-                                .apply_mixed_derivative(input_derivative, delay_derivative)
-                                .map_err(VmError::InvalidNumericResult)
-                        } else {
-                            Ok(evaluation.delay_coefficient.mul_add(
-                                delay_derivative,
-                                evaluation.input_coefficient * input_derivative,
-                            ))
-                        }
-                    };
+                let action =
+                    DelayAction::from_direction(Some([input_derivative, delay_derivative]), mixed);
                 let current_time = self.context.time;
                 let is_transient = self.context.analysis_type == 2;
                 let buffer = self
@@ -1647,20 +1642,13 @@ impl<'a> Vm<'a> {
                         ))
                     })?;
                 let result = if !self.context.evaluation_mode.dynamic_operators_enabled() {
-                    let evaluation = buffer
-                        .static_dae_with_coefficients(current_time, input, delay_time, max_delay)
-                        .map_err(VmError::InvalidRuntimeConfiguration)?;
-                    evaluate(evaluation)?
+                    buffer
+                        .static_dae(current_time, input, delay_time, max_delay, action)
+                        .map_err(VmError::InvalidRuntimeConfiguration)?
                 } else if is_transient {
-                    let evaluation = buffer
-                        .eval_before_arrival_with_coefficients(
-                            current_time,
-                            input,
-                            delay_time,
-                            max_delay,
-                        )
-                        .map_err(VmError::InvalidRuntimeConfiguration)?;
-                    evaluate(evaluation)?
+                    buffer
+                        .eval_before_arrival(current_time, input, delay_time, max_delay, action)
+                        .map_err(VmError::InvalidRuntimeConfiguration)?
                 } else {
                     buffer
                         .small_signal_delay(current_time, input, delay_time, max_delay)
