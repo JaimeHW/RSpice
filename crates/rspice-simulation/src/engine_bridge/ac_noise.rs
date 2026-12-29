@@ -302,11 +302,6 @@ impl EngineBridge {
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
 
-        validate_noise_results(&noise_results)?;
-        let measurements =
-            rspice_core::analysis::evaluate_noise_measurements(netlist, &noise_results);
-        ensure_not_aborted(abort)?;
-
         // The named API above validates the selected independent source and
         // computes a real transfer normalization before returning. Only that
         // successful path is allowed to publish an input-referred spectrum.
@@ -316,6 +311,8 @@ impl EngineBridge {
             .collect::<Vec<_>>();
         let (output_noise, input_noise, contributors) =
             collect_noise_series(&noise_results, true, abort)?;
+        let measurements =
+            rspice_core::analysis::evaluate_noise_measurements(netlist, &noise_results);
 
         // Ranked band-integrated contributor summary — the table the noise
         // viewer's right panel shows. Consumes the per-frequency results
@@ -330,7 +327,7 @@ impl EngineBridge {
         integration_results.sort_by(|left, right| left.frequency.total_cmp(&right.frequency));
         let integrated = rspice_core::analysis::IntegratedNoise::new(integration_results);
         ensure_not_aborted(abort)?;
-        let contribution_summary = integrated.contribution_summary();
+        let (contribution_summary, output_rms) = integrated.contribution_summary_with_total();
         ensure_not_aborted(abort)?;
         let mut rows = Vec::with_capacity(contribution_summary.len());
         for contribution in contribution_summary {
@@ -345,9 +342,10 @@ impl EngineBridge {
         let (rows, contributors) =
             retain_contribution_evidence(rows, contributors, config.contribution_detail);
         let (total_rms, input_rms) = retain_integrated_totals(
-            integrated.total_output_noise(),
+            output_rms,
             input_noise
                 .as_ref()
+                .filter(|_| config.integration_mode == NoiseIntegrationMode::Enabled)
                 .map(|_| integrated.total_input_referred_noise()),
             config.integration_mode,
         );
@@ -477,7 +475,10 @@ fn validate_ac_results(
     Ok(())
 }
 
-fn validate_noise_results(results: &[NoiseResult]) -> Result<(), SimulationError> {
+fn validate_noise_results(
+    results: &[NoiseResult],
+    abort: &dyn AbortSignal,
+) -> Result<(), SimulationError> {
     let Some(first) = results.first() else {
         return Err(SimulationError::SolverError(
             "noise engine returned no solved points".to_owned(),
@@ -543,7 +544,9 @@ fn validate_noise_results(results: &[NoiseResult]) -> Result<(), SimulationError
             "noise engine returned duplicate contribution identities".to_owned(),
         ));
     }
+    let mut catalog = None;
     for (point_index, result) in results.iter().enumerate() {
+        ensure_not_aborted(abort)?;
         if !result.frequency.is_finite() || result.frequency < 0.0 {
             return Err(SimulationError::SolverError(format!(
                 "noise result point {} has an invalid frequency",
@@ -584,8 +587,16 @@ fn validate_noise_results(results: &[NoiseResult]) -> Result<(), SimulationError
                 point_index + 1
             )));
         }
-        for contribution in &result.contributions {
-            if !result.contribution_catalog.contains(&contribution.identity) {
+        for (index, contribution) in result.contributions.iter().enumerate() {
+            // Ordinary device sweeps follow catalog order. Sparse, repeated or
+            // reordered mechanisms share one lookup index across all rows.
+            if first.contribution_catalog.get(index) != Some(&contribution.identity)
+                && !catalog
+                    .get_or_insert_with(|| {
+                        first.contribution_catalog.iter().collect::<HashSet<_>>()
+                    })
+                    .contains(&contribution.identity)
+            {
                 return Err(SimulationError::SolverError(format!(
                     "noise result point {} contains an uncataloged contribution",
                     point_index + 1
@@ -615,7 +626,7 @@ fn collect_noise_series(
     input_is_normalized: bool,
     abort: &dyn AbortSignal,
 ) -> Result<NoiseSeries, SimulationError> {
-    validate_noise_results(results)?;
+    validate_noise_results(results, abort)?;
     let point_count = results.len();
     let mut output_noise = Vec::with_capacity(point_count);
     let mut input_noise = (input_is_normalized
@@ -860,6 +871,16 @@ R3 n 0 3k
         second.input_referred_density = 17.0;
         second.contributions[0].output_contribution = 7.0;
         second.contributions[1].output_contribution = 6.0;
+
+        second.contributions.reverse();
+        let mut missing = second.clone();
+        missing.contributions[1].identity = NoiseSourceIdentity::device("absent");
+        assert!(
+            collect_noise_series(&[missing], false, &NoAbort)
+                .unwrap_err()
+                .to_string()
+                .contains("uncataloged")
+        );
 
         let (output, input, contributors) =
             collect_noise_series(&[point, second], false, &NoAbort).expect("conversion succeeds");
