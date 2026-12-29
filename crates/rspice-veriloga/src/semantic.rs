@@ -70,17 +70,29 @@ impl SemanticAnalyzer {
     /// VAMS 2.4 section 4.2.3 exempts expressions containing analog operators.
     /// Scan once per tree, including a long chain with an operator at its head.
     fn logical_pass(&self, expression: &Expression, pass: LogicalPass) -> LogicalPass {
-        let mut result = pass;
+        if self.contains_analog_operator(expression) {
+            LogicalPass::Preserve
+        } else {
+            pass
+        }
+    }
+
+    fn contains_analog_operator(&self, expression: &Expression) -> bool {
+        let mut found = false;
         visit_expression(expression, &mut |value| {
-            if result == LogicalPass::Preserve {
+            if found {
                 return;
             }
-            let analog = match value {
+            found = match value {
                 Expression::AnalogOperator(_) | Expression::NoiseSource(_) => true,
                 Expression::Call(call) if self.user_function_for_call(call).is_none() => {
                     self.functions
                         .get(&call.name)
                         .is_some_and(|f| f.is_analog_operator)
+                        // These variable-arity filters have their own argument
+                        // checks outside the function registry.
+                        || call.name.eq_ignore_ascii_case("transition")
+                        || is_zi_operator_name(&call.name)
                         || matches!(
                             call.name.as_str(),
                             "limexp"
@@ -96,11 +108,8 @@ impl SemanticAnalyzer {
                 }
                 _ => false,
             };
-            if analog {
-                result = LogicalPass::Preserve;
-            }
         });
-        result
+        found
     }
 }
 
@@ -15083,10 +15092,9 @@ pub(crate) fn filter_vector_roles(normalized: &str) -> Option<(&'static str, &'s
 }
 
 fn is_zi_operator_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "zi_zp" | "zi_zd" | "zi_np" | "zi_nd"
-    )
+    ["zi_zp", "zi_zd", "zi_np", "zi_nd"]
+        .iter()
+        .any(|operator| name.eq_ignore_ascii_case(operator))
 }
 
 /// Canonical name of a source-level analog operator whose state must be

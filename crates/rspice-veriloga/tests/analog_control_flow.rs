@@ -206,6 +206,28 @@ fn logical_operators_with_analog_operators_keep_both_operands_live() {
 }
 
 #[test]
+fn logical_operands_keep_transition_and_sampled_histories_live() {
+    for filter in ["transition(V(u),0,1)", "zi_nd(V(u),'{1},'{1},1,0.25,0)"] {
+        for (guard, first) in [("i &&", 0.), ("!i ||", 1.)] {
+            let fixture = model(
+                "integer i;",
+                &format!("i=V(u); I(p)<+({guard} ({filter}>0.5));"),
+            );
+            let mut device = fixture.device("X", &[1, 2]);
+            device.set_analysis_type(2);
+            // At t=0 the left operand decides the result. Both filters
+            // must nevertheless start at zero before the input changes.
+            for (t, input, expected) in [(0., 0., first), (1., 1., 0.), (2., 1., 1.)] {
+                device.set_time(t);
+                device.set_timestep(1.);
+                check(&mut device, input, expected, 0.);
+                device.try_advance_state().unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn long_logical_chains_skip_the_last_failing_operand() {
     for (operator, condition, expected) in [(" && ", "1", 0.), (" || ", "0", 1.)] {
         let chain = format!(
