@@ -553,6 +553,45 @@ where
     }
 }
 
+/// Interpolate an interior ramp sample from its original endpoints. A
+/// transition interrupted in mid-flight can have a negative effective
+/// start time. Only use the short difference test when its first operand
+/// has the greater magnitude.
+pub(crate) fn interpolate_ramp(
+    start_time: f64,
+    end_time: f64,
+    time: f64,
+    start: f64,
+    end: f64,
+) -> Result<f64, ArithmeticError> {
+    let elapsed = time - start_time;
+    let remaining = end_time - time;
+    let duration = end_time - start_time;
+    // Reconstruct the smaller operand of each time difference to
+    // verify it was exact before using the short weighted sum.
+    if start_time >= 0.0
+        && time - elapsed == start_time
+        && end_time - remaining == time
+        && end_time - duration == start_time
+        && let Some(value) =
+            certified_sum_products([(start, remaining), (end, elapsed)].into_iter(), duration)
+    {
+        return Ok(value);
+    }
+    // Recover cancellation, extreme products and rounded time
+    // differences directly from the original arguments.
+    sum_products_ratio(
+        [
+            (start, end_time),
+            (-start, time),
+            (end, time),
+            (-end, start_time),
+        ]
+        .into_iter(),
+        [(end_time, 1.0), (start_time, -1.0)].into_iter(),
+    )
+}
+
 /// Divide a sum of products by a finite positive divisor in binary64 pairs.
 /// Return a result only if the error bound proves the rounding. Otherwise
 /// leave the quotient to the exact engine.

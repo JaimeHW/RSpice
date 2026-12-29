@@ -363,7 +363,7 @@ impl TransitionFilter {
                 // destination without depending on this trial's input.
                 input_coefficient = Self::advance_to(&mut state, time)?;
             } else {
-                Self::advance_segment(&mut state, time);
+                Self::advance_segment(&mut state, time)?;
             }
         }
         state.time = time;
@@ -407,28 +407,44 @@ impl TransitionFilter {
         Ok(())
     }
 
-    fn output_at(state: &TransitionState, time: f64) -> f64 {
+    fn output_at(state: &TransitionState, time: f64) -> Result<f64, String> {
         let Some(active) = state.active else {
-            return state.output;
+            return Ok(state.output);
         };
         // At an interruption the stored output is the exact incoming
         // value. Reconstructing it from a rounded effective origin can
         // introduce a jump, including on a retry at the same time.
         if time == state.time {
-            return state.output;
+            return Ok(state.output);
         }
         if time >= active.end_time {
-            return active.destination;
+            return Ok(active.destination);
         }
+        let start = active.origin_value;
+        let end = active.destination;
         let duration = active.end_time - active.origin_time;
-        let fraction = (time - active.origin_time) / duration;
-        let span = active.destination - active.origin_value;
-        if span.is_finite() {
-            active.origin_value + fraction * span
-        } else {
-            let half = 0.5 * active.origin_value;
-            2.0 * fraction.mul_add(0.5 * active.destination - half, half)
+        // Measure from the closer endpoint. The other weight can round to
+        // one while a small remaining signal is still representable.
+        if duration.is_finite()
+            && (start == 0.0 || end == 0.0 || start.is_sign_negative() == end.is_sign_negative())
+        {
+            let elapsed = time - active.origin_time;
+            let remaining = active.end_time - time;
+            let (distance, near, far) = if elapsed <= remaining {
+                (elapsed, start, end)
+            } else {
+                (remaining, end, start)
+            };
+            if near == 0.0 {
+                return Ok(crate::arithmetic::product_div(distance, far, duration));
+            }
+            let weight = distance / duration;
+            if weight.is_normal() {
+                return Ok(weight.mul_add(far - near, near));
+            }
         }
+        crate::arithmetic::interpolate_ramp(active.origin_time, active.end_time, time, start, end)
+            .map_err(|error| format!("transition ramp is not representable: {error:?}"))
     }
 
     /// Return the gain from the last queued destination at the trial time.
@@ -445,20 +461,21 @@ impl TransitionFilter {
             } else {
                 Arc::make_mut(queue).pop_front();
             }
-            Self::advance_segment(state, event.start_time);
+            Self::advance_segment(state, event.start_time)?;
             gain = Self::apply_transition(state, event, time)?;
         }
 
-        Self::advance_segment(state, time);
+        Self::advance_segment(state, time)?;
         Ok(gain)
     }
 
-    fn advance_segment(state: &mut TransitionState, time: f64) {
-        state.output = Self::output_at(state, time);
+    fn advance_segment(state: &mut TransitionState, time: f64) -> Result<(), String> {
+        state.output = Self::output_at(state, time)?;
         if state.active.is_some_and(|active| time >= active.end_time) {
             state.active = None;
         }
         state.time = time;
+        Ok(())
     }
 
     /// Apply one transition at its exact leading corner. The interruption
@@ -702,7 +719,7 @@ impl TransitionFilter {
             if event.start_time > time {
                 return Self::visible_corner(&projected, Some(event), time);
             }
-            Self::advance_segment(&mut projected, event.start_time);
+            Self::advance_segment(&mut projected, event.start_time).ok()?;
             Self::apply_transition(&mut projected, *event, event.start_time).ok()?;
         }
         Self::visible_corner(&projected, None, time)
@@ -1433,6 +1450,26 @@ mod tests {
             .unwrap();
         assert_eq!(evaluation.output, 1.0);
         assert_eq!(evaluation.input_coefficient, 0.0);
+    }
+
+    #[test]
+    fn transition_interpolates_from_the_original_endpoints() {
+        let sample = |start, initial, target, time, width| {
+            let mut filter = seeded_transition(initial);
+            filter.set_input_step_origin(Some(start));
+            filter.eval(target, time, 0., width, width).unwrap()
+        };
+        // At the nearest binary64 value to one third the line has
+        // not quite crossed zero. 3 * time rounded separately loses it.
+        assert_eq!(sample(0., -1., 2., 1. / 3., 1.), -f64::EPSILON / 4.);
+        assert_eq!(sample(1e-22, -1e21, 1e21, 0.5, 1.), -0.1);
+        let huge = 2.0_f64.powi(1000);
+        let tiny = 2.0_f64.powi(-80);
+        assert_eq!(sample(0., 0., huge, tiny, huge), tiny);
+        // At the final tick before the corner, subtracting two nearly
+        // equal full-scale values would corrupt the remaining signal.
+        let time = 1.0_f64.next_down();
+        assert_eq!(sample(0., 1e300, 0., time, 1.), (1. - time) * 1e300);
     }
 
     #[test]

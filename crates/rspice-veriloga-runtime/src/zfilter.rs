@@ -1096,35 +1096,14 @@ impl ZiFilter {
         if start == end {
             return Ok(end);
         }
-        let elapsed = time - self.ramp_start_time;
-        let remaining = self.ramp_end_time - time;
-        let duration = self.ramp_end_time - self.ramp_start_time;
-        // Reconstruct the smaller operand of each time difference to
-        // verify it was exact before using the short weighted sum.
-        if time - elapsed == self.ramp_start_time
-            && self.ramp_end_time - remaining == time
-            && self.ramp_end_time - duration == self.ramp_start_time
-            && let Some(value) = crate::arithmetic::certified_sum_products(
-                [(start, remaining), (end, elapsed)].into_iter(),
-                duration,
-            )
-        {
-            return Ok(value);
-        }
-        // Recover cancellation, extreme products and rounded time
-        // differences directly from the original arguments.
-        checked_sum_products_ratio(
-            [
-                (start, self.ramp_end_time),
-                (-start, time),
-                (end, time),
-                (-end, self.ramp_start_time),
-            ]
-            .into_iter(),
-            [(self.ramp_end_time, 1.0), (self.ramp_start_time, -1.0)].into_iter(),
-            "Zi transition output",
-            false,
+        crate::arithmetic::interpolate_ramp(
+            self.ramp_start_time,
+            self.ramp_end_time,
+            time,
+            start,
+            end,
         )
+        .map_err(|error| arithmetic_error(error, "Zi transition output", false))
     }
 
     fn next_ramp_corner_after(&self, time: f64) -> Option<f64> {
