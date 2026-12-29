@@ -30,7 +30,15 @@ use rspice_core::solver::StaticMatrix;
 ///
 /// Small enough to keep exponential junction terms in range for every built-in,
 /// large enough to leave the models off their exact-zero fast paths.
-const BENCH_NODE_BIAS: Value = 0.35;
+pub(super) const BENCH_NODE_BIAS: Value = 0.35;
+
+/// Move off the warm-up bias on the first call and keep walking across
+/// sample boundaries, including runs with one iteration per sample.
+#[inline]
+pub(super) fn next_stamp_bias(step: &mut usize) -> Value {
+    *step = (*step + 1) % 64;
+    BENCH_NODE_BIAS + *step as Value * 1.0e-5
+}
 
 /// Seed current for branch unknowns, in amperes.
 const BENCH_BRANCH_CURRENT: Value = 1.0e-6;
@@ -237,15 +245,12 @@ fn benchmark_model(
 
     let samples = config.samples.max(1);
     let iterations = config.iterations.max(1);
+    let mut step = 0;
     let mut per_stamp_ns = Vec::with_capacity(samples);
     for _ in 0..samples {
         let started = Instant::now();
-        for iteration in 0..iterations {
-            // Walk the bias by a sub-millivolt step per call. Newton never
-            // stamps the same point twice, and holding the vector fixed would
-            // let any future bias-keyed caching report throughput this backend
-            // does not actually have.
-            voltages[0] = BENCH_NODE_BIAS + (iteration % 64) as Value * 1.0e-5;
+        for _ in 0..iterations {
+            voltages[0] = next_stamp_bias(&mut step);
             instance
                 .stamp(
                     &mut matrix,

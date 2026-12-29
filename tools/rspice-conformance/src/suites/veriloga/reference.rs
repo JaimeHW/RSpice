@@ -22,9 +22,9 @@
 //!   computed, so exactly one evaluation is charged per iteration.
 //! * **Limiting.** Both sides run with Newton limiting engaged, because that is
 //!   what a solver pays for.
-//! * **Bias motion.** The bias advances every iteration on both sides. Newton
-//!   never stamps the same point twice, and a fixed vector would let either
-//!   side report throughput that bias-keyed caching had manufactured.
+//! * **Bias motion.** Both sides advance the bias every iteration. The
+//!   reference moves the external and intrinsic drain together so that the
+//!   operating point cannot be reused at a fixed channel voltage.
 //! * **Model card.** Defaults on both sides, for the reason
 //!   [`super::bench`] gives: what a backend's cost depends on is operation
 //!   count and derivative width, which defaults exercise faithfully, and no
@@ -47,10 +47,7 @@ use rspice_core::Value;
 use rspice_core::device::mosfet::bsim4v8::{Bsim4v8, Bsim4v8Device, Bsim4v8Geometry, Bsim4v8Model};
 use rspice_core::device::{MatrixStamper, NonlinearDevice};
 
-/// Bias applied to every ungrounded node, in volts.
-///
-/// Matches [`super::bench`] so the two tables can be read against each other.
-const REFERENCE_NODE_BIAS: Value = 0.35;
+use super::bench::{BENCH_NODE_BIAS, next_stamp_bias};
 
 /// Nominal and operating temperature, in kelvin.
 const REFERENCE_TEMPERATURE: Value = 300.15;
@@ -87,6 +84,7 @@ pub struct ReferenceStampBenchResult {
 /// should be compared as ratios rather than differenced.
 struct DenseStamper {
     matrix: Vec<Value>,
+    rhs: Vec<Value>,
     size: usize,
 }
 
@@ -94,16 +92,17 @@ impl DenseStamper {
     fn new(size: usize) -> Self {
         Self {
             matrix: vec![0.0; size * size],
+            rhs: vec![0.0; size],
             size,
         }
     }
 
-    fn clear(&mut self) {
-        self.matrix.fill(0.0);
+    fn entries(&self) -> impl Iterator<Item = &Value> {
+        self.matrix.iter().chain(&self.rhs)
     }
 
     fn wrote_anything(&self) -> bool {
-        self.matrix.iter().any(|value| *value != 0.0)
+        self.entries().any(|value| *value != 0.0)
     }
 }
 
@@ -114,14 +113,21 @@ impl MatrixStamper for DenseStamper {
         }
     }
 
-    fn stamp_rhs(&mut self, _index: NodeId, _value: Value) {
-        // BSIM4's nonlinear stamp writes its equivalent currents through the
-        // matrix path; the trait's rhs hook is unused by this device.
+    fn stamp_rhs(&mut self, index: NodeId, value: Value) {
+        if index > 0 && index <= self.size {
+            self.rhs[index - 1] += value;
+        }
     }
 }
 
 /// Every terminal ungrounded, matching the generated harness.
-const BSIM4_NODE_COUNT: usize = 13;
+const BSIM4_NODE_COUNT: usize = 12;
+
+fn step_drain_bias(device: &Bsim4v8Device, voltages: &mut [Value], step: &mut usize) {
+    let bias = next_stamp_bias(step);
+    voltages[device.node_drain_external - 1] = bias;
+    voltages[device.node_drain - 1] = bias;
+}
 
 fn bsim4_default_device() -> Result<Bsim4v8Device, String> {
     // An empty card selects every BSIM4 default, which is the hand-written
@@ -166,7 +172,7 @@ pub fn run_reference_stamp_benchmark(
     let mut device = bsim4_default_device()?;
     let mut stamper = DenseStamper::new(BSIM4_NODE_COUNT);
     let mut rhs = vec![0.0; BSIM4_NODE_COUNT];
-    let mut voltages = vec![REFERENCE_NODE_BIAS; BSIM4_NODE_COUNT];
+    let mut voltages = vec![BENCH_NODE_BIAS; BSIM4_NODE_COUNT];
 
     // One untimed pass, for the same reason the generated harness takes one:
     // it populates whatever the device caches on first evaluation, and timing
@@ -175,23 +181,26 @@ pub fn run_reference_stamp_benchmark(
     device.stamp_nonlinear(&voltages, &mut stamper, &mut rhs);
     if !stamper.wrote_anything() {
         return Err(
-            "hand-written BSIM4 wrote no matrix entries at the reference bias; the timing would be meaningless"
+            "hand-written BSIM4 wrote no contributions at the reference bias; the timing would be meaningless"
                 .to_string(),
         );
     }
 
     let samples = config.samples.max(1);
     let iterations = config.iterations.max(1);
+    let mut step = 0;
     let mut per_stamp_ns = Vec::with_capacity(samples);
     for _ in 0..samples {
         let started = Instant::now();
-        for iteration in 0..iterations {
-            voltages[0] = REFERENCE_NODE_BIAS + (iteration % 64) as Value * 1.0e-5;
+        for _ in 0..iterations {
+            step_drain_bias(&device, &mut voltages, &mut step);
             device.update(&voltages);
-            stamper.clear();
             device.stamp_nonlinear(&voltages, &mut stamper, &mut rhs);
         }
         let elapsed = started.elapsed();
+        if !stamper.entries().chain(&rhs).all(|value| value.is_finite()) {
+            return Err("hand-written BSIM4 produced a non-finite matrix or RHS entry".into());
+        }
         per_stamp_ns.push(elapsed.as_secs_f64() * 1.0e9 / iterations as f64);
     }
 
@@ -214,7 +223,7 @@ mod tests {
         let mut device = bsim4_default_device().expect("reference device");
         let mut stamper = DenseStamper::new(BSIM4_NODE_COUNT);
         let mut rhs = vec![0.0; BSIM4_NODE_COUNT];
-        let voltages = vec![REFERENCE_NODE_BIAS; BSIM4_NODE_COUNT];
+        let voltages = vec![BENCH_NODE_BIAS; BSIM4_NODE_COUNT];
         device.update(&voltages);
         device.stamp_nonlinear(&voltages, &mut stamper, &mut rhs);
         assert!(
@@ -224,13 +233,33 @@ mod tests {
     }
 
     #[test]
+    fn every_timed_stamp_changes_the_intrinsic_bias() {
+        let mut device = bsim4_default_device().unwrap();
+        let mut voltages = vec![BENCH_NODE_BIAS; BSIM4_NODE_COUNT];
+        device.update(&voltages);
+        let mut step = 0;
+        for _ in 0..130 {
+            step_drain_bias(&device, &mut voltages, &mut step);
+            assert!(!device.is_linearized_at(&voltages));
+            device.update(&voltages);
+            assert!(device.is_linearized_at(&voltages));
+        }
+    }
+
+    #[test]
     fn the_dense_stamper_drops_ground_without_panicking() {
         let mut stamper = DenseStamper::new(2);
         stamper.stamp(0, 1, 1.0);
         stamper.stamp(1, 0, 1.0);
         stamper.stamp(9, 9, 1.0);
+        stamper.stamp_rhs(0, 1.0);
+        stamper.stamp_rhs(9, 1.0);
         assert!(!stamper.wrote_anything());
+        stamper.stamp_rhs(2, 2.0);
+        stamper.stamp_rhs(2, -0.5);
+        assert_eq!(stamper.rhs, [0.0, 1.5]);
         stamper.stamp(1, 1, 1.0);
+        assert_eq!(stamper.matrix[0], 1.0);
         assert!(stamper.wrote_anything());
     }
 }
