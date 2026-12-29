@@ -408,6 +408,19 @@ impl SimulateFeature {
                 return;
             }
         }
+        let unmet = cx
+            .model
+            .simulation
+            .retained
+            .run_by_sequence(run_sequence)
+            .and_then(|run| {
+                rspice_results::verification::shortfalls(run)
+                    .into_iter()
+                    .next()
+            });
+        if let Some(unmet) = unmet {
+            cx.state.selected_specification = Some(unmet.measurement);
+        }
         let _ = cx.model.simulation.select_run_by_sequence(run_sequence);
         cx.state.verification_page = crate::state::VerificationPage::Specifications;
         cx.wb.activate(Workspace::Verify);

@@ -392,11 +392,13 @@ fn the_tests_end_names_a_test_that_does_not_meet_its_specifications() {
                 == Some(strict)
         })
         .expect("the strict test's run");
+    let shortfall = "vout is 900 mV. It must be at least 1 V.";
     assert_eq!(
         *unmet,
         [crate::simulation::controller::UnmetTest {
             test: strict_name.clone(),
             run_sequence: of_strict.id,
+            shortfalls: vec![shortfall.to_owned()],
         }]
     );
     assert_eq!(
@@ -407,7 +409,7 @@ fn the_tests_end_names_a_test_that_does_not_meet_its_specifications() {
         rspice_results::specification_verdict::SpecificationVerdictStatus::BoundFailure
     );
     let words = of_strict.unmet_specifications().expect("it is not met");
-    assert_eq!(words.said_of_run(), "does not meet its specification");
+    assert_eq!(words.fail_words(), "the specification fails");
     let line = state
         .model
         .log_buffer
@@ -417,9 +419,6 @@ fn the_tests_end_names_a_test_that_does_not_meet_its_specifications() {
     assert_eq!(line.severity, crate::diagnostics::LogSeverity::Error);
     assert_eq!(
         line.message,
-        format!(
-            "Enabled tests finished: 3 completed, 0 failed. {strict_name} does not meet its \
-             specifications."
-        )
+        format!("Enabled tests finished: 3 completed, 0 failed\n{strict_name}: {shortfall}")
     );
 }

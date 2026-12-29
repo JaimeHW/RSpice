@@ -314,7 +314,8 @@ pub struct OpenInVerify {
 }
 
 /// Open Verify on the run of sequence `run_sequence`, with the test it is of
-/// open, whose limits Verify judges it by. Raised by the notice of a run
+/// open, whose limits Verify judges it by, and the first specification the
+/// run does not meet selected. Raised by the notice of a run
 /// that does not meet its specifications, and taken straight after the call
 /// that raised it by the simulate feature, whose view it is.
 #[derive(Clone, Copy, Debug)]

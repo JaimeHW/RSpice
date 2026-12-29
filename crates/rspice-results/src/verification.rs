@@ -16,6 +16,7 @@ pub(crate) mod points;
 mod sheet;
 mod spelling;
 mod statistics;
+mod unmet;
 
 pub use crate::specification_verdict::Evidence;
 pub use checks::{
@@ -28,6 +29,7 @@ pub use sheet::{
 };
 pub use spelling::{difference_text, format_bound, format_value, limit_text, written_bound};
 pub use statistics::{JointYield, PointStatistics, Statistics, Trial, YieldCount};
+pub use unmet::{Shortfall, shortfalls, told_lines};
 
 #[cfg(test)]
 mod tests;

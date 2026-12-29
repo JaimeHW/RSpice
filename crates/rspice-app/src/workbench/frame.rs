@@ -884,7 +884,6 @@ const NOTHING_RETAINED: &str =
 fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Option<RunNotice> {
     use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
     use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
-    use rspice_results::run::UnmetSpecifications;
 
     let run = state.model.simulation.retained.run_by_stable_id(run_id)?;
     let sequence = run.id;
@@ -945,18 +944,25 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         // summary; a notice per test would bury the one that failed.
         Lifecycle::Completed if membership.is_some() => return None,
         // It simulated, and what it found is not what the test asks for:
-        // that is the news, and the warnings follow it.
-        Lifecycle::Completed if unmet.is_some() => (
+        // that is the news, each specification with its value and its limit,
+        // and the warnings follow it.
+        Lifecycle::Completed if let Some(unmet) = unmet => (
             ToastKind::Error,
-            format!(
-                "Run {sequence} {}",
-                unmet.map(UnmetSpecifications::said_of_run).unwrap_or_default()
-            ),
-            match run.log.findings(LogSeverity::Warning) {
-                0 => saved,
-                1 => format!("{saved} \u{b7} 1 warning"),
-                warnings => format!("{saved} \u{b7} {warnings} warnings"),
-            },
+            format!("Run {sequence}: {}", unmet.fail_words()),
+            rspice_results::verification::told_lines(
+                rspice_results::verification::shortfalls(run)
+                    .into_iter()
+                    .map(|shortfall| shortfall.sentence)
+                    .collect(),
+            )
+            .into_iter()
+            .chain(match run.log.findings(LogSeverity::Warning) {
+                0 => None,
+                1 => Some("1 warning".to_owned()),
+                warnings => Some(format!("{warnings} warnings")),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
         ),
         Lifecycle::Completed => match run.log.findings(LogSeverity::Warning) {
             0 => (
@@ -1057,9 +1063,7 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
 fn campaign_notice(
     outcome: rspice_app_runs::simulation::controller::prepared_run::CampaignOutcome,
 ) -> RunNotice {
-    use rspice_app_runs::simulation::controller::prepared_run::{
-        CampaignOutcome, unmet_test_names,
-    };
+    use rspice_app_runs::simulation::controller::{UnmetTest, prepared_run::CampaignOutcome};
     use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
     match outcome {
@@ -1084,20 +1088,30 @@ fn campaign_notice(
             log_id,
         } => {
             let counts = format!(
-                "{completed} completed, {failed} failed{} \u{b7} {}",
+                "{completed} completed, {failed} failed{}",
                 if skipped == 0 {
                     String::new()
                 } else {
                     format!(", {skipped} skipped")
-                },
-                rspice_app_state::quantity::format_elapsed(elapsed_seconds)
+                }
             );
             let (title, detail) = if unmet.is_empty() {
-                ("Enabled tests finished".to_owned(), counts)
+                let elapsed = rspice_app_state::quantity::format_elapsed(elapsed_seconds);
+                (
+                    "Enabled tests finished".to_owned(),
+                    format!("{counts} \u{b7} {elapsed}"),
+                )
             } else {
+                // The title counts the tests; how the others ended is said
+                // where one of them did not complete.
+                let others = (failed + skipped > 0).then_some(counts);
                 (
                     shell_host::unmet_tests_title(unmet.len(), completed + failed + skipped),
-                    format!("{} \u{b7} {counts}", unmet_test_names(&unmet)),
+                    UnmetTest::told(&unmet)
+                        .into_iter()
+                        .chain(others)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
                 )
             };
             RunNotice {
@@ -2489,11 +2503,13 @@ mod tests {
         announce_run_completion(&ctx, &mut app);
         end(&mut app, run);
         announce_run_completion(&ctx, &mut app);
-        let (kind, title, _, action) = newest(&app);
+        let (kind, title, detail, action) = newest(&app);
         assert_eq!(kind, ToastKind::Error);
+        assert_eq!(title, format!("Run {run}: both specifications fail"));
         assert_eq!(
-            title,
-            format!("Run {run} does not meet any of its 2 specifications")
+            detail,
+            "gain was not measured: nothing in the run answered it.\n\
+             bandwidth was not measured: nothing in the run answered it."
         );
         assert_eq!(
             action,
@@ -2517,6 +2533,11 @@ mod tests {
         );
         app.after_contribution();
         assert_eq!(app.state.workbench.workspace, Workspace::Verify);
+        assert_eq!(
+            app.state.simulate.selected_specification.as_deref(),
+            Some("gain"),
+            "at the first specification that fails"
+        );
         assert_eq!(
             app.state
                 .model
@@ -2562,6 +2583,7 @@ mod tests {
                 unmet: vec![UnmetTest {
                     test: "Default test".to_owned(),
                     run_sequence: first,
+                    shortfalls: vec!["gain is 38 dB. It must be at least 40 dB.".to_owned()],
                 }],
                 elapsed_seconds: 40.0,
                 log_id: 0,
@@ -2572,7 +2594,7 @@ mod tests {
             (
                 ToastKind::Error,
                 "1 of 2 tests does not meet its specifications".to_owned(),
-                "Default test \u{b7} 2 completed, 0 failed \u{b7} 40.00 s".to_owned(),
+                "Default test: gain is 38 dB. It must be at least 40 dB.".to_owned(),
                 Some(NotificationAction::OpenRunInVerify {
                     run_sequence: first
                 }),

@@ -20,6 +20,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::chrome::toolbar::run_config_chip::SINGLE_RUN;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, invalidate_preflight, record_plan_refusal};
+use rspice_results::run::UnmetSpecifications;
+use rspice_results::verification::{shortfalls, told_lines};
 
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,9 @@ pub struct TestsListState {
     findings: HashMap<SimulationPlanId, Findings>,
     /// What the Simulate menu asked of the tests since the surface last drew.
     asked: Vec<TestsAction>,
+    /// What the run last pointed at does not meet, by the run and how often
+    /// parts of it ran again: judging a large run takes longer than a frame.
+    shortfalls: Option<((u64, usize), String)>,
 }
 
 impl TestsListState {
@@ -130,9 +135,8 @@ struct TestRow {
     run: Option<RunNow>,
     /// The sequence of its newest kept run.
     last_run: Option<u64>,
-    /// What is said of that run where it does not meet the test's
-    /// specifications: `does not meet 1 of its 3 specifications`.
-    unmet: Option<String>,
+    /// How much of the test's specifications that run does not meet.
+    unmet: Option<UnmetSpecifications>,
 }
 
 /// Where a test's run stands while it goes or waits to.
@@ -221,8 +225,7 @@ fn test_rows(model: &Model) -> Vec<TestRow> {
                 last_run,
                 unmet: last_run
                     .and_then(|sequence| model.simulation.retained.run_by_sequence(sequence))
-                    .and_then(|run| run.unmet_specifications())
-                    .map(rspice_results::run::UnmetSpecifications::said_of_run),
+                    .and_then(|run| run.unmet_specifications()),
             }
         })
         .collect()
@@ -343,6 +346,35 @@ impl TestsListState {
             vec![pressed]
         }
     }
+
+    /// What the run `sequence` does not meet: how many specifications fail,
+    /// then a line for each of the first.
+    fn shortfalls_of(&mut self, model: &Model, sequence: u64, unmet: UnmetSpecifications) -> &str {
+        let run = model.simulation.retained.run_by_sequence(sequence);
+        let read = (sequence, run.map_or(0, |run| run.reruns.len()));
+        if self
+            .shortfalls
+            .as_ref()
+            .is_none_or(|(known, _)| *known != read)
+        {
+            let sentences = run.map(|run| shortfalls(run)).unwrap_or_default();
+            let lines = told_lines(
+                sentences
+                    .into_iter()
+                    .map(|shortfall| shortfall.sentence)
+                    .collect(),
+            );
+            let words = [format!("Run {sequence}: {}", unmet.fail_words())]
+                .into_iter()
+                .chain(lines)
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.shortfalls = Some((read, words));
+        }
+        self.shortfalls
+            .as_ref()
+            .map_or("", |(_, words)| words.as_str())
+    }
 }
 
 /// Draw the tests list; what the reader asked of it, in the order asked.
@@ -434,11 +466,12 @@ pub(crate) fn tests_list(
         if let Some(why) = &row.lost_cell {
             response.clone().on_hover_text(why);
         } else if row.run.is_none()
-            && let (Some(sequence), Some(unmet)) = (row.last_run, &row.unmet)
+            && let (Some(sequence), Some(unmet)) = (row.last_run, row.unmet)
+            && response.hovered()
         {
             response
                 .clone()
-                .on_hover_text(format!("Run {sequence} {unmet}."));
+                .on_hover_text(list.shortfalls_of(model, sequence, unmet));
         }
         row_ids.push(response.id);
         if response.has_focus() {

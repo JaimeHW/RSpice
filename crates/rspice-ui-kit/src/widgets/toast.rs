@@ -54,7 +54,7 @@ pub enum NotificationAction {
     /// Activate the retained dataset of the run with this display sequence.
     OpenRunInResults { run_sequence: u64 },
     /// Open Verify on the run with this display sequence and the test it is
-    /// of, whose specifications the run does not meet.
+    /// of, at the first specification the run does not meet.
     OpenRunInVerify { run_sequence: u64 },
     /// Show the plot pane beside the drawing on the run with this display
     /// sequence, for a run that ended while the reader had the pane closed.
@@ -83,7 +83,7 @@ impl NotificationAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::OpenRunInResults { .. } => "Open in Results",
-            Self::OpenRunInVerify { .. } => "Open in Verify",
+            Self::OpenRunInVerify { .. } => "Show in Verify",
             Self::ShowPlot { .. } => "Show plot",
             Self::ShowInConsole { .. } => "Show in Console",
             Self::LocateModelFile => "Locate\u{2026}",
@@ -201,7 +201,8 @@ const TOAST_DRAIN_HEIGHT: f32 = 2.0;
 /// display's full rate for five seconds per notice.
 const TOAST_DRAIN_STEP: Duration = Duration::from_millis(33);
 const TOAST_COLUMN_GAP: f32 = 10.0;
-/// The most lines a toast's message takes before it is cut.
+/// The most lines a toast's message takes before it is cut. One written as a
+/// list takes two for each of its lines.
 const TOAST_MESSAGE_MAX_ROWS: usize = 4;
 
 /// Where the stack stands: the window's bottom-right corner, its margins
@@ -645,8 +646,9 @@ const fn toast_live(kind: ToastKind) -> egui::accesskit::Live {
     }
 }
 
-/// A toast's detail, wrapped to the card and cut at four lines with an
-/// ellipsis. A console paragraph must not turn one notice into a page.
+/// A toast's detail, wrapped to the card and cut at
+/// [`TOAST_MESSAGE_MAX_ROWS`] lines with an ellipsis. A console paragraph
+/// must not turn one notice into a page.
 fn message_galley(ui: &Ui, message: &str, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(
         message.to_owned(),
@@ -658,7 +660,7 @@ fn message_galley(ui: &Ui, message: &str, width: f32) -> Arc<Galley> {
     );
     job.wrap = TextWrapping {
         max_width: width,
-        max_rows: TOAST_MESSAGE_MAX_ROWS,
+        max_rows: TOAST_MESSAGE_MAX_ROWS.max(2 * message.lines().count()),
         break_anywhere: false,
         overflow_character: Some('\u{2026}'),
     };

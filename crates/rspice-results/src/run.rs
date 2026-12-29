@@ -30,15 +30,16 @@ pub struct UnmetSpecifications {
 }
 
 impl UnmetSpecifications {
-    /// What is said of the run: `does not meet 1 of its 3 specifications`.
+    /// What the run's end is told with, after its number: `1 of 3
+    /// specifications fails`.
     #[must_use]
-    pub fn said_of_run(self) -> String {
+    pub fn fail_words(self) -> String {
         match (self.unmet, self.of) {
-            (1, 1) => "does not meet its specification".to_owned(),
-            (unmet, of) if unmet == of => {
-                format!("does not meet any of its {of} specifications")
-            }
-            (unmet, of) => format!("does not meet {unmet} of its {of} specifications"),
+            (1, 1) => "the specification fails".to_owned(),
+            (2, 2) => "both specifications fail".to_owned(),
+            (unmet, of) if unmet == of => format!("all {of} specifications fail"),
+            (1, of) => format!("1 of {of} specifications fails"),
+            (unmet, of) => format!("{unmet} of {of} specifications fail"),
         }
     }
 

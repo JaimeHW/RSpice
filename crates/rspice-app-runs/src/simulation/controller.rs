@@ -131,6 +131,27 @@ use self::live_transient::LiveTransientAccumulator;
 pub struct UnmetTest {
     pub test: String,
     pub run_sequence: u64,
+    /// What each specification it does not meet asks, and what the run gave.
+    pub shortfalls: Vec<String>,
+}
+
+impl UnmetTest {
+    /// What `tests` do not meet, each specification after its test's name:
+    /// `Bias: vlow is 2.5 V. It must be at most 2.4 V.`, three at most and
+    /// then how many more there are.
+    #[must_use]
+    pub fn told(tests: &[Self]) -> Vec<String> {
+        rspice_results::verification::told_lines(
+            tests
+                .iter()
+                .flat_map(|test| {
+                    test.shortfalls
+                        .iter()
+                        .map(|shortfall| format!("{}: {shortfall}", test.test))
+                })
+                .collect(),
+        )
+    }
 }
 
 /// One enabled test, prepared and waiting for its turn.

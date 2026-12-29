@@ -92,9 +92,12 @@ fn with_unit(number: &str, unit: &str) -> String {
     }
 }
 
+/// How many significant digits a value is printed with.
+pub(super) const VALUE_DIGITS: usize = 4;
+
 /// The unit a number is printed with: none for a count or a ratio, whose
 /// recorded unit is no unit (`3`, never `3 count`).
-fn printed(unit: &str) -> &str {
+pub(super) fn printed(unit: &str) -> &str {
     if names_no_unit(unit) { "" } else { unit }
 }
 
@@ -102,7 +105,7 @@ fn printed(unit: &str) -> &str {
 /// digits, an SI prefix where the unit takes one.
 #[must_use]
 pub fn format_value(value: f64, unit: &str) -> String {
-    fmt_si_significant(value, printed(unit), 4)
+    fmt_si_significant(value, printed(unit), VALUE_DIGITS)
 }
 
 /// One bound of a limit in the notation of the values held against it,
@@ -111,7 +114,7 @@ pub fn format_value(value: f64, unit: &str) -> String {
 /// a rounding resolved them leaves it as it was written.
 #[must_use]
 pub fn format_bound(value: f64, unit: &str) -> String {
-    fmt_si_significant(value, printed(unit), 4)
+    fmt_si_significant(value, printed(unit), VALUE_DIGITS)
 }
 
 /// The words a field that states `unit` opens with: the bound as it is
@@ -217,7 +220,7 @@ pub fn difference_text(difference: f64, of: f64, unit: &str) -> String {
             .map_or(0, |(_, digits)| digits.len());
         return with_unit(&format!("{sign}{:.decimals$}{exponent}", 0.0), rest);
     }
-    let digits = (steps.abs().log10().floor() as usize + 1).min(4);
+    let digits = (steps.abs().log10().floor() as usize + 1).min(VALUE_DIGITS);
     let rounded = shifted(steps, decade);
     let sign = if rounded > 0.0 { "+" } else { "" };
     let text = if prefixed(of, unit) {

@@ -4,6 +4,7 @@ mod checks;
 mod sheet;
 mod spelling;
 mod statistics;
+mod unmet;
 mod unrun;
 
 use rspice_vocabulary::product::{
