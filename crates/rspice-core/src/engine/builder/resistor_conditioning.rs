@@ -60,6 +60,26 @@ fn parallel_leads_share_one_weak_load_but_held_fanout_does_not() {
 }
 
 #[test]
+fn a_shared_current_reaches_the_middle_of_each_path() {
+    let links = (1..=3)
+        .map(|i| format!("RA{i} out m{i} 2m\nR{i} m{i} n{i} 2m\nRB{i} n{i} a 2m\n"))
+        .collect::<String>();
+    let deck = Netlist::parse(&format!(
+        "Shared current\nI1 0 out 1u AC 1u\nR0 a 0 4.1Meg\n{links}\
+        RW out a 4.1Meg\nV2 va 0 4.1 AC 4.1\nRX va xb 2m\nI2 xb 0 1u AC 1u\n.end"
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let dc = engine.run_dc_op(&deck).unwrap();
+    let ac = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+    let expected = 1e-6 / (3. + 6e-3 / 4.1e6);
+    assert!((dc.try_dc_observable_named("I(R1)").unwrap() / expected - 1.).abs() < 1e-10);
+    let branch = |name: &str| ac.branch_names.iter().position(|s| s == name);
+    assert!((ac.currents[branch("R1").unwrap()] / expected - 1.).norm() < 1e-10);
+    assert!(branch("RX").is_none() && branch("RW").is_none());
+}
+
+#[test]
 fn parallel_ac_links_use_their_small_signal_conductance() {
     let links = (1..=8)
         .map(|i| format!("R{i} out a 10 AC=1m\n"))

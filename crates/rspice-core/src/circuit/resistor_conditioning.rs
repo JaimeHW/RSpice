@@ -1386,6 +1386,14 @@ impl CircuitData {
             group[node] = owner;
             if owner != 0 {
                 weakest[owner] = weakest[owner].min(weakest[node]);
+                // The current can stay divided through several series
+                // sections. Bound both the diagonal and the fan-out over
+                // the same passive group that carries the weak load.
+                if shared {
+                    let (total, count) = incident[node];
+                    incident[owner].0 = incident[owner].0.max(total);
+                    incident[owner].1 = incident[owner].1.max(count);
+                }
                 let load = self.shunt_at(node - 1, shunt);
                 if load > 0. {
                     weakest[owner] = weakest[owner].min(load);
@@ -1521,21 +1529,17 @@ impl CircuitData {
                 return Err(SimulationError::Aborted);
             }
             let (p, n) = (stamp.pp.row, stamp.nn.row);
+            let id = owner(p, n);
             let g = conductances[i].abs();
-            let mut strong = g;
-            // A held terminal supplies each load independently. At a free
-            // terminal the full diagonal can hide a shared return. Cap
-            // each link's share by its own strength times the fan-out,
-            // keeping unrelated small loads in nodal form.
-            if shared && conductances[i] > 0. {
-                for node in [p, n] {
-                    if group[node] != 0 {
-                        let (total, count) = incident[node];
-                        strong = strong.max(total.min(g * count as Value));
-                    }
-                }
-            }
-            if at_risk(strong, load_at(p, n, weakest[owner(p, n)])) && self.can_promote_link(i) {
+            // Limit the bound by the link's own strength so that weak
+            // arms stay nodal. Held-to-held and grounded links use id 0.
+            let strong = if shared && conductances[i] > 0. {
+                let (total, count) = incident[id];
+                g.max(total.min(g * count as Value))
+            } else {
+                g
+            };
+            if at_risk(strong, load_at(p, n, weakest[id])) && self.can_promote_link(i) {
                 promote.push(i);
             }
         }
