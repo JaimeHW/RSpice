@@ -709,6 +709,44 @@ mod tests {
     }
 
     #[test]
+    fn user_time_lists_follow_the_root_clock_policy_across_includes_and_overrides() {
+        let first = 1e-9_f64;
+        let second = f64::from_bits(first.to_bits() + 9);
+        let third = f64::from_bits(first.to_bits() + 18);
+        for (root, child, native) in [
+            ("best", "xyce", true),
+            ("xyce", "best", false),
+            ("ngspice", "best", false),
+        ] {
+            let deck = format!(
+                "clock lists\n.options output outputtimepoints={second:e},{second:e}\n\
+                 .options timeint breakpoints={first:e}\n.inc child.inc\n\
+                 .options rspice_dialect={root}\n.end"
+            );
+            let included = format!(
+                ".options rspice_dialect={child}\n.options output outputtimepoints={first:e}\n\
+                 .options timeint breakpoints={second:e}\n"
+            );
+            let netlist = with_sources(&deck, None, &[("child.inc", &included)]);
+            let expected = if native {
+                vec![first, second]
+            } else {
+                vec![first]
+            };
+            assert_eq!(netlist.options.output_time_points, expected);
+            assert_eq!(netlist.options.timeint_breakpoints, expected);
+            let overlay = crate::netlist::simulation_options_with_overrides(
+                &format!("OUTPUT OUTPUTTIMEPOINTS={third:e}"),
+                &netlist.params,
+                &netlist.options,
+                &NoAbort,
+            )
+            .unwrap();
+            assert_eq!(overlay.output_time_points.len(), if native { 3 } else { 1 });
+        }
+    }
+
+    #[test]
     fn editable_profile_values_exclude_comments_and_inactive_scopes() {
         let deck = "title RSPICE_DIALECT=xyce\r\n\
             .lib tt\r\n.options rspice_dialect=xyce\r\n.endl tt\r\n\

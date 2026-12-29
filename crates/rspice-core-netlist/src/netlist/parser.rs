@@ -153,6 +153,7 @@ fn options_overlay(
         &mut stream,
         line,
         params,
+        current.spice_dialect.unwrap_or(params.source_rules.dialect),
         &mut candidate,
         &mut HashSet::new(),
         &mut diagnostics,

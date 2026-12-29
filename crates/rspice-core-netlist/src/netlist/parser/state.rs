@@ -757,6 +757,8 @@ pub(super) struct ParseLineContext<'a> {
     pub(super) origin: &'a NetlistSourceLocation,
     /// The compatibility dialect the deck is read in.
     pub(super) spice_dialect: crate::config::SpiceDialect,
+    /// Options schedule the whole deck, including when read in an include.
+    pub(super) root_dialect: crate::config::SpiceDialect,
     pub(super) deferred_body_params: Option<&'a mut Vec<(String, String)>>,
     /// Sink for  parameters written as an unresolvable bare
     /// identifier, carrying the parameter name, the reference, and the line.
@@ -807,6 +809,7 @@ pub(super) struct ParseCommandContext<'a> {
     pub(super) origin: &'a NetlistSourceLocation,
     /// The compatibility dialect the deck is read in.
     pub(super) spice_dialect: crate::config::SpiceDialect,
+    pub(super) root_dialect: crate::config::SpiceDialect,
     pub(super) defer_scoped_values: bool,
     pub(super) deferred_body_params: Option<&'a mut Vec<(String, String)>>,
     /// Sink for `.model` parameters written as an unresolvable bare

@@ -13,6 +13,7 @@ pub(in crate::netlist::parser) fn parse_options_command(
     stream: &mut TokenStream,
     line_num: usize,
     params: &ParamContext,
+    root_dialect: crate::config::SpiceDialect,
     options: &mut super::SimulationOptions,
     unknown_warned: &mut std::collections::HashSet<String>,
     diagnostics: &mut Vec<ParseDiagnostic>,
@@ -844,7 +845,11 @@ pub(in crate::netlist::parser) fn parse_options_command(
                         params,
                         "TIMEINT.BREAKPOINTS",
                     )?;
-                    append_canonical_time_points(&mut options.timeint_breakpoints, values);
+                    append_canonical_time_points(
+                        &mut options.timeint_breakpoints,
+                        values,
+                        root_dialect,
+                    );
                 }
                 // The run's step ceiling is deliberately outside `TIMEINT`: that
                 // package's own ceiling is `DELMAX`, and a second key inside it
@@ -1319,7 +1324,11 @@ pub(in crate::netlist::parser) fn parse_options_command(
                         params,
                         "OUTPUT.OUTPUTTIMEPOINTS",
                     )?;
-                    append_canonical_time_points(&mut options.output_time_points, values);
+                    append_canonical_time_points(
+                        &mut options.output_time_points,
+                        values,
+                        root_dialect,
+                    );
                 }
                 OptionId::SavePrecision => {
                     options.single_precision_saves =

@@ -59,6 +59,7 @@ pub(super) fn parse_command(
         spef_includes,
         origin,
         spice_dialect,
+        root_dialect,
         defer_scoped_values,
         deferred_body_params,
         model_bare_ident_deferrals,
@@ -266,6 +267,7 @@ pub(super) fn parse_command(
                 stream,
                 line_num,
                 params,
+                root_dialect,
                 options,
                 unknown_warned,
                 diagnostics,
@@ -2537,12 +2539,21 @@ fn parse_time_point_vector_option(
     Ok(values)
 }
 
-fn append_canonical_time_points(target: &mut Vec<Value>, mut values: Vec<Value>) {
+fn append_canonical_time_points(
+    target: &mut Vec<Value>,
+    mut values: Vec<Value>,
+    root_dialect: crate::config::SpiceDialect,
+) {
     target.append(&mut values);
     target.sort_by(Value::total_cmp);
-    target.dedup_by(|left, right| {
-        (*left - *right).abs() <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
-    });
+    if root_dialect == crate::config::SpiceDialect::BestAvailable {
+        // The native solver checks representability at the actual clock.
+        target.dedup();
+    } else {
+        target.dedup_by(|left, right| {
+            (*left - *right).abs() <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
+        });
+    }
 }
 
 fn parse_boolean_option(
