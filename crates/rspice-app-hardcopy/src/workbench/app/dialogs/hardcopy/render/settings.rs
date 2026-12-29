@@ -404,8 +404,14 @@ fn printer_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, action: &mu
             *action = BodyAction::SelectPrinter(device_id);
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-        Some(Destination::RuntimePrint) => draft.format = runtime_print_format_choice(),
-        Some(Destination::File(format)) => draft.format = format,
+        Some(Destination::RuntimePrint) => {
+            draft.format = runtime_print_format_choice();
+            draft.follow_target();
+        }
+        Some(Destination::File(format)) => {
+            draft.format = format;
+            draft.follow_target();
+        }
         None => {}
     }
 }

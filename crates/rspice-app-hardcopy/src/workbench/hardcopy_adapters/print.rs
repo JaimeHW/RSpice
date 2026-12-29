@@ -548,6 +548,21 @@ pub struct PrinterDiscoveryReport {
 }
 
 impl PrinterDiscoveryReport {
+    /// A list of one printer, the system's default, which starts on
+    /// `default_paper`.
+    #[cfg(test)]
+    pub(crate) fn of(capabilities: PrinterCapabilitySnapshot, default_paper: Option<i16>) -> Self {
+        Self {
+            printers: vec![PrinterCatalogEntry {
+                capabilities,
+                is_default: true,
+                queue_status_flags: 0,
+                default_paper_platform_id: default_paper,
+            }],
+            failures: Vec::new(),
+        }
+    }
+
     #[must_use]
     pub fn printers(&self) -> &[PrinterCatalogEntry] {
         &self.printers

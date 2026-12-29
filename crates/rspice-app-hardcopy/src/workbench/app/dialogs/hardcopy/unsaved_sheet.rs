@@ -1,13 +1,15 @@
-//! A drawing sheet with nothing saved for it follows its target until the
-//! user changes the page.
+//! A page with nothing saved for it follows its target until the user
+//! changes it.
 //!
-//! Exported, it is laid out as drawn: its own paper, at 1:1. Sent to a
-//! printer, it is fitted to the printable area of the printer's paper (its
-//! own when the printer offers it), inside the widest margin the driver
-//! cannot print, so a print with nothing saved is never refused for ink the
-//! printer cannot reach. Only a 1:1 the user chose can be. The dialog lays
-//! the page out again only while it is exactly as the dialog last laid it;
-//! anything the user changed stays, and goes along to another source.
+//! In a file, a drawing sheet is laid out as drawn: its own paper, at 1:1.
+//! Anything else is fitted to A4 where the project's lengths are metric and
+//! to US Letter where they are in inches. Sent to a printer, either is fitted
+//! to the printable area of the paper the printer starts on (a sheet's own
+//! when the printer offers it), clear of the margin the driver cannot print,
+//! so a print with nothing saved is never refused for ink the printer cannot
+//! reach. Only a 1:1 the user chose can be. The dialog lays the page out
+//! again only while it is exactly as the dialog last laid it; anything the
+//! user changed stays, and goes along to another source.
 
 use super::*;
 use crate::workbench::hardcopy_adapters::print::{
@@ -20,17 +22,60 @@ use rspice_hardcopy_contract::PrinterRasterGeometry;
 /// printer selection matches them.
 const PAPER_MATCH_UM: u64 = 100;
 
-/// How the dialog last laid the page out and, for a drawing sheet with
-/// nothing saved, how the sheet was drawn.
+/// How the dialog last laid the page out and, where nothing is saved for the
+/// source, how a file lays it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PageAsLaid {
-    as_drawn: Option<HardcopySetup>,
+    in_file: Option<HardcopySetup>,
     laid_out: HardcopySetup,
 }
 
+/// The page of a file of `document`, where nothing is saved for it: its own
+/// sheets' or, with none, the usual paper where lengths are read in `unit`.
+pub(super) fn page_in_file(document: &ResolvedHardcopyDocument, unit: LengthUnit) -> HardcopySetup {
+    if let Some(sheets) = sheet_as_drawn(document) {
+        return sheets;
+    }
+    let letter = HardcopySetup::default();
+    match unit {
+        LengthUnit::Inches => letter,
+        LengthUnit::Millimetres => with_page(
+            &letter,
+            PaperSize::Standard(StandardPaper::A4),
+            letter.physical_page().margins(),
+            letter.scale(),
+        )
+        .unwrap_or(letter),
+    }
+}
+
+/// `setup` on `paper` inside `margins`, at `scale`.
+fn with_page(
+    setup: &HardcopySetup,
+    paper: PaperSize,
+    margins: PageMargins,
+    scale: ScaleMode,
+) -> Result<HardcopySetup, HardcopyError> {
+    HardcopySetup::try_new_with_schematic(
+        PhysicalPageSetup::try_new(paper, margins, setup.physical_page().orientation())?,
+        scale,
+        setup.render().clone(),
+        setup.decorations().clone(),
+        setup.schematic(),
+        setup.print_mapping().clone(),
+    )
+}
+
+fn prints_sheets(setup: &HardcopySetup) -> bool {
+    matches!(
+        setup.physical_page().paper(),
+        PaperSize::MatchAuthoredSheets(_)
+    )
+}
+
 impl PageAsLaid {
-    pub(super) const fn new(as_drawn: Option<HardcopySetup>, laid_out: HardcopySetup) -> Self {
-        Self { as_drawn, laid_out }
+    pub(super) const fn new(in_file: Option<HardcopySetup>, laid_out: HardcopySetup) -> Self {
+        Self { in_file, laid_out }
     }
 
     /// Whether `page` is laid out as the dialog last did.
@@ -40,56 +85,72 @@ impl PageAsLaid {
 }
 
 impl HardcopyDialogState {
-    /// Fit a sheet with nothing saved to the printable area of the paper it
-    /// prints on with this printer, in the sheet's own orientation, centred,
+    /// Lay the page out for where it now goes, while the reader has left it
+    /// as the dialog last laid it.
+    pub(crate) fn follow_target(&mut self) {
+        if self.format == OutputFormat::NativePrinter {
+            self.fit_page_to_printer();
+        } else if let Some((in_file, _)) = self.followed_unsaved_page() {
+            self.lay_out_unsaved_page(&in_file);
+        }
+    }
+
+    /// Fit a page with nothing saved to the printable area of the paper it
+    /// prints on with this printer, in its own orientation, centred, a sheet
     /// with the header, legend and provenance bands still off. Its margin is
     /// set once the driver's printable rectangle for that paper is known; see
-    /// [`Self::keep_unsaved_sheet_inside`]. Returns whether the page was laid
+    /// [`Self::keep_unsaved_page_inside`]. Returns whether the page was laid
     /// out again.
-    pub fn fit_unsaved_sheet_to_printer(
+    pub fn fit_unsaved_page_to_printer(
         &mut self,
         capabilities: &PrinterCapabilitySnapshot,
         default_paper: Option<i16>,
     ) -> bool {
-        let Some((as_drawn, _)) = self.followed_unsaved_sheet() else {
+        let Some((in_file, _)) = self.followed_unsaved_page() else {
             return false;
         };
-        let Some(paper) = unsaved_sheet_paper(&as_drawn, capabilities.papers(), default_paper)
+        let Some(paper) = unsaved_page_paper(&in_file, capabilities.papers(), default_paper) else {
+            return false;
+        };
+        let margins = if prints_sheets(&in_file) {
+            PageMargins::uniform(Length::ZERO)
+        } else {
+            in_file.physical_page().margins()
+        };
+        let Ok(fitted) = offered_paper(paper)
+            .and_then(|paper| with_page(&in_file, paper, margins, ScaleMode::FitPrintableArea))
         else {
             return false;
         };
-        let Ok(fitted) = fitted_to(&as_drawn, paper, Length::ZERO) else {
-            return false;
-        };
-        self.lay_out_unsaved_sheet(&fitted)
+        self.lay_out_unsaved_page(&fitted)
     }
 
-    /// Keep a fitted sheet with nothing saved inside the widest margin the
-    /// driver cannot print, the same on every side so the sheet stays centred
-    /// on its paper.
-    pub fn keep_unsaved_sheet_inside(&mut self, geometry: PrinterRasterGeometry, dpi: u16) {
-        let Some((_, laid_out)) = self.followed_unsaved_sheet() else {
+    /// Keep a fitted page with nothing saved clear of the widest margin the
+    /// driver cannot print: a sheet inside just that on every side, so it
+    /// stays centred on its paper, any other page inside its own margins where
+    /// they are wider.
+    pub fn keep_unsaved_page_inside(&mut self, geometry: PrinterRasterGeometry, dpi: u16) {
+        let Some((in_file, laid_out)) = self.followed_unsaved_page() else {
             return;
         };
+        let widest = widest_unprintable_margin(geometry, dpi, self.display_unit);
         let physical = laid_out.physical_page();
-        let Ok(page) = PhysicalPageSetup::try_new(
-            physical.paper().clone(),
-            PageMargins::uniform(widest_unprintable_margin(geometry, dpi, self.display_unit)),
-            physical.orientation(),
-        ) else {
+        let own = physical.margins();
+        let margins = if prints_sheets(&in_file) {
+            PageMargins::uniform(widest)
+        } else {
+            PageMargins {
+                top: own.top.max(widest),
+                right: own.right.max(widest),
+                bottom: own.bottom.max(widest),
+                left: own.left.max(widest),
+            }
+        };
+        let paper = physical.paper().clone();
+        let Ok(inside) = with_page(&laid_out, paper, margins, laid_out.scale()) else {
             return;
         };
-        let Ok(inside) = HardcopySetup::try_new_with_schematic(
-            page,
-            laid_out.scale(),
-            laid_out.render().clone(),
-            laid_out.decorations().clone(),
-            laid_out.schematic(),
-            laid_out.print_mapping().clone(),
-        ) else {
-            return;
-        };
-        self.lay_out_unsaved_sheet(&inside);
+        self.lay_out_unsaved_page(&inside);
     }
 
     /// How far the ink of the page in preview reaches into the strip the
@@ -161,20 +222,20 @@ impl HardcopyDialogState {
             })
     }
 
-    /// How the unsaved sheet was drawn and how it is laid out, while the page
-    /// is still as the dialog last laid it.
-    fn followed_unsaved_sheet(&self) -> Option<(HardcopySetup, HardcopySetup)> {
+    /// How a file lays out the page with nothing saved and how it is laid out
+    /// now, while it is still as the dialog last laid it.
+    fn followed_unsaved_page(&self) -> Option<(HardcopySetup, HardcopySetup)> {
         let laid = self.page_as_laid.as_ref()?;
-        let as_drawn = laid.as_drawn.as_ref()?;
+        let in_file = laid.in_file.as_ref()?;
         let current = self.page_layout().ok()?;
         laid.is_same_page(&current)
-            .then(|| (as_drawn.clone(), laid.laid_out.clone()))
+            .then(|| (in_file.clone(), laid.laid_out.clone()))
     }
 
     /// Lay the page out as `layout` does, leaving where it is sent, its
     /// colour, fonts and print mapping as they are, and remember the page as
     /// the draft now builds it.
-    fn lay_out_unsaved_sheet(&mut self, layout: &HardcopySetup) -> bool {
+    fn lay_out_unsaved_page(&mut self, layout: &HardcopySetup) -> bool {
         let unit = self.display_unit;
         let physical = layout.physical_page();
         let margins = physical.margins();
@@ -215,12 +276,12 @@ fn same_page(left: &HardcopySetup, right: &HardcopySetup) -> bool {
         && left.schematic() == right.schematic()
 }
 
-/// The paper a sheet with nothing saved prints on: its own when the printer
-/// offers it, otherwise the driver's default paper. When the driver names
-/// none, the offered paper of the sheet's own family (A4 for an ISO sheet,
-/// US Letter for any other), and failing that the first paper offered.
-fn unsaved_sheet_paper<'a>(
-    as_drawn: &HardcopySetup,
+/// The paper a page with nothing saved prints on: a sheet's own when the
+/// printer offers it, otherwise the driver's default paper. When the driver
+/// names none, the offered paper of the page's own family (A4 for an ISO
+/// size, US Letter for any other), and failing that the first paper offered.
+fn unsaved_page_paper<'a>(
+    in_file: &HardcopySetup,
     papers: &'a [PrinterPaperCapability],
     default_paper: Option<i16>,
 ) -> Option<&'a PrinterPaperCapability> {
@@ -231,7 +292,7 @@ fn unsaved_sheet_paper<'a>(
                 && paper_height.abs_diff(height.micrometres()) <= PAPER_MATCH_UM
         })
     };
-    let sheet = match as_drawn.physical_page().paper() {
+    let sheet = match in_file.physical_page().paper() {
         PaperSize::MatchAuthoredSheets(media) => media
             .first()
             .filter(|first| {
@@ -242,7 +303,11 @@ fn unsaved_sheet_paper<'a>(
             .map(AuthoredSheetMedia::portrait_dimensions),
         _ => None,
     };
-    let family = sheet.map_or(StandardPaper::Letter, |(width, height)| {
+    let own = match in_file.physical_page().paper() {
+        PaperSize::Standard(standard) => Some(standard.portrait_dimensions()),
+        _ => sheet,
+    };
+    let family = own.map_or(StandardPaper::Letter, |(width, height)| {
         let ratio = height.micrometres() as f64 / width.micrometres().max(1) as f64;
         if (ratio - std::f64::consts::SQRT_2).abs() < 0.01 {
             StandardPaper::A4
@@ -259,13 +324,8 @@ fn unsaved_sheet_paper<'a>(
         .or_else(|| papers.first())
 }
 
-/// The sheet as drawn, fitted to the printable area of `paper` inside
-/// `margin`, in the sheet's own orientation.
-fn fitted_to(
-    as_drawn: &HardcopySetup,
-    paper: &PrinterPaperCapability,
-    margin: Length,
-) -> Result<HardcopySetup, HardcopyError> {
+/// A printer's `paper` as a page setup names it.
+fn offered_paper(paper: &PrinterPaperCapability) -> Result<PaperSize, HardcopyError> {
     let (width_um, height_um) = paper.portrait_dimensions_um();
     let (width, height) = (
         Length::from_micrometres(width_um),
@@ -287,7 +347,7 @@ fn fitted_to(
         standard_width.micrometres().abs_diff(width_um) <= PAPER_MATCH_UM
             && standard_height.micrometres().abs_diff(height_um) <= PAPER_MATCH_UM
     });
-    let paper = match standard {
+    Ok(match standard {
         Some(standard) => PaperSize::Standard(standard),
         None => PaperSize::Custom(CustomPaper::try_new(
             paper.display_name(),
@@ -295,19 +355,7 @@ fn fitted_to(
             height,
             LengthUnit::Millimetres,
         )?),
-    };
-    HardcopySetup::try_new_with_schematic(
-        PhysicalPageSetup::try_new(
-            paper,
-            PageMargins::uniform(margin),
-            as_drawn.physical_page().orientation(),
-        )?,
-        ScaleMode::FitPrintableArea,
-        as_drawn.render().clone(),
-        as_drawn.decorations().clone(),
-        as_drawn.schematic(),
-        as_drawn.print_mapping().clone(),
-    )
+    })
 }
 
 /// The widest strip on any side of the page the driver cannot print,

@@ -769,8 +769,9 @@ impl HardcopyDialogState {
     }
 
     /// Open on `document`, laid out as `saved` says or, with nothing saved,
-    /// as the sheet is drawn, its lengths read in `display_unit`: the
-    /// project's unit, as the sheet's own size is.
+    /// as a file of it is, its lengths read in `display_unit`: the project's
+    /// unit, as a sheet's own size is. A printer's paper takes over once the
+    /// printer is known.
     pub fn open_resolved(
         &mut self,
         workflow: HardcopyWorkflow,
@@ -781,15 +782,17 @@ impl HardcopyDialogState {
         let authority = document.authority().clone();
         let extent = document.content_extent();
         let mapping = document.default_print_mapping().clone();
-        let as_drawn = saved.is_none().then(|| sheet_as_drawn(&document)).flatten();
-        self.open(workflow, authority, extent, saved.or(as_drawn.as_ref()));
+        let in_file = saved
+            .is_none()
+            .then(|| unsaved_sheet::page_in_file(&document, display_unit));
+        self.open(workflow, authority, extent, saved.or(in_file.as_ref()));
         self.set_display_unit(display_unit)?;
         self.resolved_document = Some(std::sync::Arc::new(document));
         self.print_mapping = mapping;
         self.page_as_laid = self
             .page_layout()
             .ok()
-            .map(|laid_out| Box::new(unsaved_sheet::PageAsLaid::new(as_drawn, laid_out)));
+            .map(|laid_out| Box::new(unsaved_sheet::PageAsLaid::new(in_file, laid_out)));
         self.refresh_preview();
         Ok(())
     }

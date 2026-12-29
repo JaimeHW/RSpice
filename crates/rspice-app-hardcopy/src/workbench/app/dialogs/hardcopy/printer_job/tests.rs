@@ -70,6 +70,18 @@ fn sheet(id: u128, size: SchematicPageSize) -> ResolvedHardcopyDocument {
     .unwrap()
 }
 
+/// A drawing on no sheet, as a plot is on none.
+fn without_a_sheet(id: u128) -> ResolvedHardcopyDocument {
+    let identity = HardcopySourceIdentity::try_new(
+        format!("drawing-{id}"),
+        HardcopyDocumentId::try_from_uuid(uuid::Uuid::from_u128(id)).unwrap(),
+        ObjectRevision::INITIAL,
+        "Drawing",
+    )
+    .unwrap();
+    resolve_blank_schematic_sheet_with_format(identity, HardcopyScope::CurrentSheet, None).unwrap()
+}
+
 /// Print, open on an A3 sheet with nothing saved, on a printer with two trays.
 fn printing_a3() -> HardcopyDialogState {
     let mut draft = HardcopyDialogState::default();
@@ -232,4 +244,57 @@ fn a_new_job_starts_at_600_dpi_or_the_finest_that_is_usual() {
     assert_eq!(usual(&[300, 720, 1_200, 2_400]), Some(1_200));
     assert_eq!(usual(&[2_400, 4_800]), Some(2_400));
     assert_eq!(usual(&[]), None);
+}
+
+/// A page nobody changed starts on the paper of where it goes: a printer's,
+/// a drawing's own in a file, and for anything else A4 or US Letter as the
+/// project reads its lengths. One the reader changed stays.
+#[test]
+fn a_page_starts_on_the_paper_of_where_it_goes_until_it_is_changed() {
+    let paper = |draft: &HardcopyDialogState| draft.paper.clone();
+    let opened = |document: ResolvedHardcopyDocument, unit: LengthUnit| {
+        let mut draft = HardcopyDialogState::default();
+        draft
+            .open_resolved(HardcopyWorkflow::Print, document, None, unit)
+            .unwrap();
+        draft
+    };
+    let a4 = PaperDraft::Standard(StandardPaper::A4);
+    let letter = PaperDraft::Standard(StandardPaper::Letter);
+
+    let mut draft = opened(without_a_sheet(3), LengthUnit::Inches);
+    assert_eq!(paper(&draft), letter);
+    draft = opened(without_a_sheet(3), LengthUnit::Millimetres);
+    assert_eq!(paper(&draft), a4);
+    draft.take_printer_list(Ok(PrinterDiscoveryReport::of(
+        printer("Office", &[]),
+        Some(1),
+    )));
+    assert_eq!(paper(&draft), letter, "the printer starts on Letter");
+    assert!(draft.printer_job.is_some());
+    draft.format = OutputFormat::PdfVector;
+    draft.follow_target();
+    assert_eq!(paper(&draft), a4);
+
+    let mut draft = opened(sheet(4, SchematicPageSize::A3), LengthUnit::Millimetres);
+    draft.format = OutputFormat::PdfVector;
+    draft.follow_target();
+    draft.error = None;
+    let page = draft.page_layout().unwrap();
+    draft.take_printer_list(Ok(PrinterDiscoveryReport::of(
+        printer("Office", &[]),
+        Some(1),
+    )));
+    assert_eq!(draft.page_layout().unwrap(), page, "a file keeps its page");
+    draft.take_printer_list(Err("no printers".to_owned()));
+    assert_eq!(draft.error, None, "a file needs no printer");
+    assert_eq!(paper(&draft), PaperDraft::MatchAuthoredSheets);
+
+    draft.paper = PaperDraft::Standard(StandardPaper::A2);
+    draft.format = OutputFormat::NativePrinter;
+    draft.take_printer_list(Ok(PrinterDiscoveryReport::of(
+        printer("Office", &[]),
+        Some(1),
+    )));
+    assert_eq!(paper(&draft), PaperDraft::Standard(StandardPaper::A2));
 }

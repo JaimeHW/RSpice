@@ -6,6 +6,8 @@
 //! paper or the orientation changes.
 
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workbench::hardcopy_adapters::print::PrinterDiscoveryReport;
 use crate::workbench::hardcopy_adapters::print::{
     PrinterCapabilitySnapshot, PrinterDriverSettingsSuggestion, PrinterPaperCapability,
     resolve_native_printer_mode,
@@ -115,7 +117,7 @@ pub(crate) struct AnsweredMode {
 
 impl HardcopyDialogState {
     /// Print to `printer`, with the choices made so far or, where the reader
-    /// set it up in its driver's own dialog, with `settings`. A sheet with
+    /// set it up in its driver's own dialog, with `settings`. A page with
     /// nothing saved is fitted to the paper the printer gives it, unless the
     /// driver's settings just named one.
     pub(crate) fn choose_printer(
@@ -140,9 +142,41 @@ impl HardcopyDialogState {
         self.refresh_preview();
     }
 
-    /// Fit a sheet with nothing saved to the paper the chosen printer gives
+    /// Take the list of printers once they have answered. A print to a file
+    /// only offers them: its page, and a job on its way, are no printer's.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_printer_list(&mut self, answer: Result<PrinterDiscoveryReport, String>) {
+        let to_printer = self.format == OutputFormat::NativePrinter;
+        let (report, refusal) = match answer {
+            Ok(report) => (Some(report), None),
+            Err(error) => (None, Some(error)),
+        };
+        let printers = report.as_ref().map(PrinterDiscoveryReport::printers);
+        let preferred = printers.and_then(|printers| {
+            printers
+                .iter()
+                .find(|entry| entry.capabilities().device_id() == self.printer_id)
+                .or_else(|| printers.iter().find(|entry| entry.is_default()))
+                .or_else(|| printers.first())
+                .map(|entry| entry.capabilities().clone())
+        });
+        self.printer_report = report;
+        if !to_printer {
+            return;
+        }
+        if let Some(printer) = preferred {
+            self.choose_printer(printer, None);
+            return;
+        }
+        self.clear_printer();
+        self.error = Some(refusal.unwrap_or_else(|| {
+            "The printing system reports no printer whose capabilities can be read.".to_owned()
+        }));
+    }
+
+    /// Fit a page with nothing saved to the paper the chosen printer gives
     /// it, inside the margin the printer cannot print.
-    fn fit_page_to_printer(&mut self) {
+    pub(super) fn fit_page_to_printer(&mut self) {
         if self.format != OutputFormat::NativePrinter {
             return;
         }
@@ -159,12 +193,12 @@ impl HardcopyDialogState {
                     .find(|entry| entry.capabilities().device_id() == printer.device_id())
             })
             .and_then(|entry| entry.default_paper_platform_id());
-        if self.fit_unsaved_sheet_to_printer(&printer, default_paper)
+        if self.fit_unsaved_page_to_printer(&printer, default_paper)
             && self.remake_printer_job()
             && let Some(job) = self.printer_job.as_ref()
         {
             let (geometry, dpi) = (job.raster_geometry(), job.resolution_dpi());
-            self.keep_unsaved_sheet_inside(geometry, dpi);
+            self.keep_unsaved_page_inside(geometry, dpi);
         }
     }
 
@@ -392,7 +426,7 @@ impl HardcopyDialogState {
         self.printer_capabilities = last.printer_capabilities;
         self.printer_mode = last.printer_mode;
         self.printer_discovery_busy = last.printer_discovery_busy;
-        self.fit_page_to_printer();
+        self.follow_target();
         self.refresh_preview();
         Ok(())
     }

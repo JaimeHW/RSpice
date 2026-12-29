@@ -836,33 +836,7 @@ pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
         return;
     };
     parts.dialog.printer_discovery_busy = false;
-    match result {
-        Ok(report) => {
-            let preferred = report
-                .printers()
-                .iter()
-                .find(|entry| entry.capabilities().device_id() == parts.dialog.printer_id)
-                .or_else(|| report.printers().iter().find(|entry| entry.is_default()))
-                .or_else(|| report.printers().first())
-                .map(|entry| entry.capabilities().clone());
-            parts.dialog.printer_report = Some(report);
-            match preferred {
-                Some(capabilities) => parts.dialog.choose_printer(capabilities, None),
-                None => {
-                    parts.dialog.clear_printer();
-                    parts.dialog.error = Some(
-                        "The printing system reports no printer whose capabilities can be read."
-                            .to_owned(),
-                    );
-                }
-            }
-        }
-        Err(error) => {
-            parts.dialog.printer_report = None;
-            parts.dialog.clear_printer();
-            parts.dialog.error = Some(error);
-        }
-    }
+    parts.dialog.take_printer_list(result);
 }
 
 #[cfg(target_arch = "wasm32")]

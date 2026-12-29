@@ -397,7 +397,7 @@ fn fits_on(papers: &[(i16, &str, u64, u64)], default_paper: Option<i16>, expecte
     let metadata = current_metadata(&parts).unwrap();
     let dialog = parts.dialog;
     assert!(
-        dialog.fit_unsaved_sheet_to_printer(&printer(papers), default_paper),
+        dialog.fit_unsaved_page_to_printer(&printer(papers), default_paper),
         "a sheet with nothing saved was not fitted to the printer"
     );
     let (portrait_width, portrait_height) = expected.portrait_dimensions();
@@ -406,7 +406,7 @@ fn fits_on(papers: &[(i16, &str, u64, u64)], default_paper: Option<i16>, expecte
         u32::try_from(portrait_width.micrometres()).unwrap(),
     );
     let geometry = landscape_geometry(width_um, height_um, 4_200);
-    dialog.keep_unsaved_sheet_inside(geometry, 300);
+    dialog.keep_unsaved_page_inside(geometry, 300);
     dialog.refresh_preview();
 
     let setup = dialog.build_setup().unwrap();
