@@ -1303,3 +1303,68 @@ fn packed_typedef_keeps_unwritten_variable_bits_x_and_undriven_net_bits_z() {
         assert_eq!(stdout(&report), "x11xxxxx z11zzzzz 39 93 9\n3 9\n");
     }
 }
+
+#[test]
+fn static_and_automatic_constants_keep_their_values_across_calls_and_waits() {
+    let src = r#"module top;
+    function automatic int doubled(input int k);
+        const int a=2*k;
+        return a;
+    endfunction
+    function int offset(input int k);
+        const static logic signed [3:0] delta=-3;
+        const static int value=delta*2;
+        return k+value;
+    endfunction
+    task automatic capture(input int k, output int value);
+        const int sampled=doubled(k);
+        #1 value=sampled;
+    endtask
+    initial begin
+        const static integer x=10, y=x+20;
+        int a,b;
+        capture(x,a);
+        capture(y,b);
+        $display("%0d %0d %0d %0d",a,b,offset(x),offset(y));
+    end
+endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("locals.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "20 60 4 24\n");
+    }
+}
+
+#[test]
+fn static_constants_precede_all_processes_and_automatic_values_refresh_at_entry() {
+    let src = r#"module top;
+    initial begin : cfg
+        const static int bias=7;
+    end
+    initial begin
+        const static bit [3:0] lut[2:1]='{4'bx111,4'b1z00};
+        int i;
+        $display("%0d %0d %0d",cfg.bias,lut[2],lut[1]);
+        for (i=0;i<3;i++) begin
+            const automatic int v=i+cfg.bias;
+            const automatic int a[2]='{i,v+1};
+            #1 $display("%0d %0d %0d",v,a[0],a[1]);
+        end
+    end
+    endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("lifetime.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "7 7 8\n7 0 8\n8 1 9\n9 2 10\n");
+    }
+}

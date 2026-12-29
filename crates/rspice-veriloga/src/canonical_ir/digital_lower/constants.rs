@@ -7,8 +7,9 @@ use std::collections::HashSet;
 
 /// Canonical values stay in the lowering layer; semantic declarations keep
 /// source expressions and never depend on the executable value representation.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ResolvedConstants {
+    pub static_words: HashSet<SmolStr>,
     pub layouts: HashMap<SmolStr, bits::Layout>,
     pub bits: HashMap<SmolStr, (FourStateValue, bool)>,
     pub bounds: HashMap<SmolStr, VectorBounds>,
@@ -21,6 +22,26 @@ pub(super) struct ResolvedConstants {
 }
 
 impl ResolvedConstants {
+    pub(super) fn initialize_local_const(
+        &mut self,
+        name: &SmolStr,
+        value: &FourStateValue,
+        bounds: Option<VectorBounds>,
+        signed: bool,
+    ) {
+        // A static local can hide a parameter of the same name.
+        self.integers.remove(name);
+        self.reals.remove(name);
+        self.non_finite_reals.remove(name);
+        self.layouts.remove(name);
+        if let Some(range) = bounds {
+            self.bounds.insert(name.clone(), range);
+        } else {
+            self.bounds.remove(name);
+        }
+        self.bits.insert(name.clone(), (value.clone(), signed));
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.bits.contains_key(name)
             || self.integers.contains_key(name)
@@ -414,6 +435,7 @@ fn definitions(source: &DigitalConstants) -> HashMap<&str, &ParameterDecl> {
 
 fn seeded(source: &DigitalConstants) -> ResolvedConstants {
     ResolvedConstants {
+        static_words: HashSet::new(),
         layouts: HashMap::new(),
         bits: HashMap::new(),
         bounds: HashMap::new(),

@@ -853,8 +853,7 @@ pub struct ElaboratedDigitalSignal {
 /// consults the module's signals.
 #[derive(Debug, Clone)]
 pub struct AnalyzedProcessLocal {
-    /// An implicit foreach index can only be written by its loop.
-    pub read_only: bool,
+    pub(super) read_only: Option<ReadOnlyLocal>,
     pub unpacked: Option<VectorBounds>,
     /// Authored unpacked axes; storage bounds above are flat for rank > 1.
     pub dimensions: Vec<VectorBounds>,
@@ -869,6 +868,13 @@ pub struct AnalyzedProcessLocal {
     pub dynamic_array: bool,
     pub width: u32,
     pub span: Span,
+}
+
+/// Why user code cannot assign a local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadOnlyLocal {
+    ForeachIndex,
+    Const,
 }
 
 /// What a process-local declaration declared.
@@ -1078,7 +1084,7 @@ impl SemanticAnalyzer {
         for property in &module.properties {
             if let Some(DigitalStatement::BlockingAssign(action)) = &property.failure {
                 for (name, span) in action.target.written_names() {
-                    self.check_const_write(name, span, &signals, &index);
+                    self.check_read_only_write(name, span, &signals, &index);
                 }
             }
         }
@@ -1792,7 +1798,7 @@ impl SemanticAnalyzer {
                     &mut seen,
                     item,
                     DigitalSignalClass::Variable(declaration.kind),
-                    declaration.is_const,
+                    declaration.const_lifetime.is_some(),
                     declaration.signedness,
                     bounds,
                 );
@@ -3207,7 +3213,7 @@ impl SemanticAnalyzer {
                         .last_mut()
                         .and_then(|scope| scope.iter_mut().find(|local| local.name == *name))
                 {
-                    local.read_only = true;
+                    local.read_only = Some(ReadOnlyLocal::ForeachIndex);
                 }
                 self.check_digital_statement(&statement.body, signals, index);
             }
@@ -3243,7 +3249,7 @@ impl SemanticAnalyzer {
                     ProceduralContinuousKind::Force | ProceduralContinuousKind::Release => {
                         for (name, span) in statement.target.written_names() {
                             if self.is_modport_input(name, span)
-                                || self.check_const_write(name, span, signals, index)
+                                || self.check_read_only_write(name, span, signals, index)
                             {
                                 continue;
                             }
@@ -3296,7 +3302,7 @@ impl SemanticAnalyzer {
                 self.push_process_local(
                     &mut scope,
                     AnalyzedProcessLocal {
-                        read_only: false,
+                        read_only: None,
                         dynamic_array: false,
                         unpacked,
                         dimensions,
@@ -3323,7 +3329,7 @@ impl SemanticAnalyzer {
                 self.push_process_local(
                     &mut scope,
                     AnalyzedProcessLocal {
-                        read_only: false,
+                        read_only: declaration.const_lifetime.map(|_| ReadOnlyLocal::Const),
                         dynamic_array: false,
                         unpacked,
                         dimensions,
@@ -3745,20 +3751,42 @@ impl SemanticAnalyzer {
         true
     }
 
-    fn check_const_write(
+    fn check_read_only_write(
         &mut self,
         name: &SmolStr,
         span: Span,
         signals: &[AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
     ) -> bool {
-        if let Resolution::Digital(position) = self.resolve_digital_name(name, index)
-            && signals[position].is_const
-        {
-            self.reject_const_write(name, span);
-            return true;
+        let target = self.resolve_digital_name(name, index);
+        self.reject_read_only(name, span, &target, signals)
+    }
+
+    fn reject_read_only(
+        &mut self,
+        name: &SmolStr,
+        span: Span,
+        target: &Resolution,
+        signals: &[AnalyzedDigitalSignal],
+    ) -> bool {
+        let read_only = match target {
+            Resolution::Digital(position) if signals[*position].is_const => {
+                Some(ReadOnlyLocal::Const)
+            }
+            Resolution::ProcessLocal(local) => local.read_only,
+            _ => None,
+        };
+        match read_only {
+            Some(ReadOnlyLocal::ForeachIndex) => self.record_error_at(
+                SemanticErrorKind::InvalidContribution(format!(
+                    "foreach index `{name}` is read-only"
+                )),
+                span,
+            ),
+            Some(ReadOnlyLocal::Const) => self.reject_const_write(name, span),
+            None => return false,
         }
-        false
+        true
     }
 
     fn reject_const_write(&mut self, name: &SmolStr, span: Span) {
@@ -3781,19 +3809,14 @@ impl SemanticAnalyzer {
         if self.is_modport_input(name, span) {
             return false;
         }
-        match self.resolve_digital_name(name, index) {
+        let target = self.resolve_digital_name(name, index);
+        if self.reject_read_only(name, span, &target, signals) {
+            return false;
+        }
+        match target {
             // A process-local is a variable of the process, so a procedural
             // assignment writes it and a continuous one cannot reach it at all.
             Resolution::ProcessLocal(local) => {
-                if local.read_only {
-                    self.record_error_at(
-                        SemanticErrorKind::InvalidContribution(format!(
-                            "foreach index `{name}` is read-only"
-                        )),
-                        span,
-                    );
-                    return false;
-                }
                 if !procedural {
                     self.record_error_at(
                         SemanticErrorKind::InvalidContribution(format!(
@@ -3809,10 +3832,6 @@ impl SemanticAnalyzer {
             }
             Resolution::Digital(position) => {
                 let signal = &signals[position];
-                if signal.is_const {
-                    self.reject_const_write(name, span);
-                    return false;
-                }
                 if !self.input_variables.is_empty() && self.input_variables.contains(name) {
                     self.record_error_at(
                         SemanticErrorKind::InvalidContribution(format!(
@@ -4813,7 +4832,7 @@ impl SemanticAnalyzer {
                 | DigitalArgumentUse::ArrayOutput
                 | DigitalArgumentUse::ArrayOrOutput => {
                     if let Some(target) = super::digital_walk::system_call_output_name(argument) {
-                        self.check_const_write(target, argument.span(), signals, index);
+                        self.check_read_only_write(target, argument.span(), signals, index);
                     } else {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(

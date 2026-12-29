@@ -579,7 +579,7 @@ impl Build {
 
     fn reg(&self, name: &str, init: Option<Expression>) -> DigitalVariableDecl {
         DigitalVariableDecl {
-            is_const: false,
+            const_lifetime: None,
             kind: DigitalVariableKind::Reg,
             signedness: Signedness::Unsigned,
             range: None,

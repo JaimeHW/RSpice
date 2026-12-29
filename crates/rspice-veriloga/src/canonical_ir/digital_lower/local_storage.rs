@@ -1,5 +1,5 @@
 //! Promote only observable or deferred static locals into the shared signal store.
-use super::super::digital::DigitalLocalStorage;
+use super::super::digital::{DigitalInitialValue, DigitalLocalStorage};
 use super::*;
 
 impl ProcessLowerer<'_> {
@@ -71,7 +71,7 @@ impl ProcessLowerer<'_> {
             if let Some(signal) = self.analog_local_signal(local) {
                 self.bind_local_identity(local, signal, None);
                 self.locals[usize::from(local)].shared = Some(signal);
-                self.write_local(entry, local, value);
+                self.install_local_value(entry, local, signal, value);
                 continue;
             }
             let declaration = &self.locals[usize::from(local)];
@@ -129,6 +129,119 @@ impl ProcessLowerer<'_> {
                 origin: None,
             });
             self.locals[usize::from(local)].shared = Some(signal);
+            self.install_local_value(entry, local, signal, value);
+        }
+    }
+
+    // Only the declaration initializer sees these values. A const variable
+    // cannot become an elaboration constant in a range or generate expression.
+    pub(super) fn static_dependencies(
+        &self,
+        init: &Expression,
+        values: &mut std::borrow::Cow<'_, ResolvedConstants>,
+        is_const: bool,
+    ) -> Result<(), String> {
+        let mut reads = BTreeSet::new();
+        collect_expression_reads(init, &mut reads);
+        for read in reads {
+            if let Some(id) = self.lookup_local(&read) {
+                let source = &self.locals[usize::from(id)];
+                if let Some(bits) = source.static_const.as_deref() {
+                    values.to_mut().initialize_local_const(
+                        &SmolStr::from(read),
+                        bits,
+                        source.packed.then_some(source.bounds),
+                        source.signed,
+                    );
+                    continue;
+                }
+            } else if let Some(id) = self.index.get(read.as_str()) {
+                let source = &self.signals[usize::from(*id)];
+                if self.constants.static_words.contains(read.as_str())
+                    && let Some(DigitalInitialValue::FourState(bits)) = &source.initial_value
+                {
+                    values.to_mut().initialize_local_const(
+                        &SmolStr::from(read),
+                        bits,
+                        source.bounds.map(|(msb, lsb)| VectorBounds { msb, lsb }),
+                        source.signed,
+                    );
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            if is_const {
+                // A type query is allowed to name a mutable object.
+                let mut value_reads = BTreeSet::new();
+                collect_reads(init, &mut value_reads, false);
+                if value_reads.contains(&read) {
+                    return Err(format!(
+                        "A static const initializer needs a known constant value for `{read}`."
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn initialize_static_scalar(
+        &mut self,
+        block: BlockId,
+        local: DigitalLocalId,
+        name: &str,
+        init: &Expression,
+        constants: &ResolvedConstants,
+    ) {
+        let declaration = &mut self.locals[usize::from(local)];
+        let mut value = match constants::static_initializer(
+            name,
+            declaration.width,
+            init,
+            declaration.span,
+            constants,
+            self.time_scale,
+        ) {
+            Ok(value) => value,
+            Err(errors) => {
+                self.diagnostics.extend(errors);
+                return;
+            }
+        };
+        if let DigitalInitialValue::FourState(bits) = &mut value {
+            if declaration.two_state {
+                bits.coerce_two_state();
+            }
+            if declaration.const_lifetime.is_some() {
+                declaration.static_const = Some(Box::new(bits.clone()));
+            }
+            if declaration.shared.is_none() {
+                let id = self.builder.push_leaf(
+                    CfgValueType::FourState {
+                        width: bits.width(),
+                    },
+                    CfgValueKind::FourStateConstant(bits.clone()),
+                );
+                self.builder
+                    .write_variable(CfgVariable::DigitalLocal(local), block, id);
+            }
+        }
+        if let Some(signal) = declaration.shared {
+            self.signals[usize::from(signal)].initial_value = Some(value);
+        }
+    }
+
+    fn install_local_value(
+        &mut self,
+        entry: BlockId,
+        local: DigitalLocalId,
+        signal: DigitalSignalId,
+        value: ValueId,
+    ) {
+        if let Some(bits) = self.locals[usize::from(local)].static_const.take() {
+            self.signals[usize::from(signal)].initial_value =
+                Some(DigitalInitialValue::FourState(*bits));
+        } else {
             self.write_local(entry, local, value);
         }
     }

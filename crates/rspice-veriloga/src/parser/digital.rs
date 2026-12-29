@@ -797,18 +797,36 @@ impl Parser<'_> {
     pub(super) fn parse_const_variable(
         &mut self,
         module: Option<&mut Module>,
-        automatic: bool,
+        local_automatic: Option<bool>,
     ) -> Result<DigitalVariableDecl, ParseError> {
         let start = self.current_span();
         self.advance();
         if self.sv_var() {
             self.advance();
         }
-        self.parse_inherited_lifetime(automatic)?;
+        let lifetime = if self.check_identifier_text("automatic") {
+            if local_automatic.is_none() {
+                return Err(self.error(ParseErrorKind::SvRefused(
+                    "automatic const requires a block, task or function".into(),
+                )));
+            }
+            self.advance();
+            ConstLifetime::Automatic
+        } else if local_automatic == Some(true) {
+            if self.sv_word("static") {
+                return Err(self.unsupported_current("static local in an automatic routine"));
+            }
+            ConstLifetime::Automatic
+        } else {
+            if self.sv_word("static") {
+                self.advance();
+            }
+            ConstLifetime::Static
+        };
         let declaration = if Self::four_state_atom(self.current()) {
             let (signedness, range) = self.parse_atom_shape()?;
             DigitalVariableDecl {
-                is_const: true,
+                const_lifetime: Some(lifetime),
                 kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                 signedness,
                 range: Some(range),
@@ -817,7 +835,7 @@ impl Parser<'_> {
             }
         } else if self.check(TokenKind::Reg) || self.sv_integral().is_some() {
             let mut declaration = self.parse_digital_variable_decl(module)?;
-            declaration.is_const = true;
+            declaration.const_lifetime = Some(lifetime);
             declaration.span = start.extend(declaration.span);
             declaration
         } else {
@@ -844,7 +862,7 @@ impl Parser<'_> {
         if self.sv_qualified_atom() {
             let (signedness, range) = self.parse_atom_shape()?;
             return Ok(DigitalVariableDecl {
-                is_const: false,
+                const_lifetime: None,
                 kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                 signedness,
                 range: Some(range),
@@ -866,7 +884,7 @@ impl Parser<'_> {
             && self.match_token(TokenKind::Real)
         {
             return Ok(DigitalVariableDecl {
-                is_const: false,
+                const_lifetime: None,
                 kind: DigitalVariableKind::Real,
                 signedness: Signedness::Unsigned,
                 range: None,
@@ -896,7 +914,7 @@ impl Parser<'_> {
             );
         }
         Ok(DigitalVariableDecl {
-            is_const: false,
+            const_lifetime: None,
             kind: ty.map_or(DigitalVariableKind::Reg, DigitalVariableKind::Integral),
             signedness,
             range,
@@ -1859,7 +1877,8 @@ impl Parser<'_> {
                     | TokenKind::Reg
                     | TokenKind::Parameter
                     | TokenKind::Localparam
-            ) || self.packed_variable_declaration()
+            ) || self.sv_word("const")
+                || self.packed_variable_declaration()
                 || self.keyword_declaration_follows();
             if declaration && name.is_none() && self.language != SourceLanguage::SystemVerilog {
                 // IEEE 1364-2005 section 9.8.1 (syntax 9-13): only a named
@@ -1875,6 +1894,10 @@ impl Parser<'_> {
                 ));
             }
             match self.current().kind {
+                _ if self.sv_word("const") => {
+                    digital_variables
+                        .push(self.parse_const_variable(None, Some(self.automatic_routine))?);
+                }
                 _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
@@ -2116,7 +2139,7 @@ impl Parser<'_> {
                         )
                     };
                 declarations.push(DigitalVariableDecl {
-                    is_const: false,
+                    const_lifetime: None,
                     kind,
                     signedness,
                     range,

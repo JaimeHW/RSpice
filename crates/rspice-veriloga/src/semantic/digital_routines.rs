@@ -115,6 +115,21 @@ impl SemanticAnalyzer {
             }
             let scope = self.routine_scope(routine);
             self.digital_scopes.push(scope);
+            let initializers = routine
+                .variables
+                .iter()
+                .flat_map(|decl| &decl.items)
+                .filter_map(|item| item.init.as_ref())
+                .chain(
+                    routine
+                        .digital_variables
+                        .iter()
+                        .flat_map(|decl| &decl.items)
+                        .filter_map(|item| item.init.as_ref()),
+                );
+            for init in initializers {
+                self.check_digital_expression(init, signals, index);
+            }
             if routine.is_function() {
                 self.check_function_restrictions(routine, module.language);
             }
@@ -238,7 +253,7 @@ impl SemanticAnalyzer {
             }
         };
         AnalyzedProcessLocal {
-            read_only: false,
+            read_only: None,
             unpacked: None,
             dimensions: Vec::new(),
             name: name.clone(),

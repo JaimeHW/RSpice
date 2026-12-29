@@ -677,7 +677,10 @@ pub(super) fn lower_routine(
             bounds: local.bounds,
             signed: local.signed,
         };
-        if routine.automatic || constant {
+        if routine.automatic
+            || constant
+            || local.const_lifetime == Some(crate::ast::ConstLifetime::Automatic)
+        {
             let count = local
                 .frame_array
                 .as_deref()
@@ -767,7 +770,7 @@ pub(super) fn lower_routine(
         result: result_local,
         exit: None,
     });
-    lowerer.initialize_block_locals(entry, &variables);
+    lowerer.initialize_block_locals(entry, &variables, true);
     let exit = lowerer.statement(entry, &routine.body);
     // A task that disables itself returns from here, as its end does.
     match lowerer
@@ -902,9 +905,7 @@ impl ProcessLowerer<'_> {
             return block;
         };
         self.scopes.push(scope);
-        if self.process.is_none() {
-            self.initialize_block_locals(block, fork);
-        }
+        self.initialize_block_locals(block, fork, true);
         let named = fork.name.as_ref().map(|name| {
             let scope = self.enter_scope(name, DigitalScopeKind::Block);
             (scope.is_some(), self.open_unwind(scope, name, true))

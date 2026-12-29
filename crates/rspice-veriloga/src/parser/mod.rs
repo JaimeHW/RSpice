@@ -621,10 +621,6 @@ impl<'a> Parser<'a> {
         self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("logic")
     }
 
-    fn sv_const(&self) -> bool {
-        self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("const")
-    }
-
     fn sv_var(&self) -> bool {
         self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("var")
     }
@@ -1489,7 +1485,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let items = self.parse_digital_decl_items()?;
                 module.digital_variables.push(DigitalVariableDecl {
-                    is_const: false,
+                    const_lifetime: None,
                     kind: DigitalVariableKind::Reg,
                     signedness: Signedness::Unsigned,
                     range: Some(digital_routines::fixed_range(31, start)),
@@ -1497,8 +1493,8 @@ impl<'a> Parser<'a> {
                     span: start.extend(self.previous_span()),
                 });
             }
-            _ if self.sv_const() => {
-                let variable = self.parse_const_variable(Some(module), false)?;
+            _ if self.sv_word("const") => {
+                let variable = self.parse_const_variable(Some(module), None)?;
                 module.digital_variables.push(variable);
             }
             _ if self.packed_variable_declaration() => {
@@ -2703,7 +2699,7 @@ impl<'a> Parser<'a> {
             // the port's shape already says so.
             PortNetType::Reg | PortNetType::Time | PortNetType::Variable(_) => {
                 module.digital_variables.push(DigitalVariableDecl {
-                    is_const: false,
+                    const_lifetime: None,
                     kind: match declaration.net_type {
                         Some(PortNetType::Variable(ty)) => DigitalVariableKind::Integral(ty),
                         _ => DigitalVariableKind::Reg,
@@ -2720,7 +2716,7 @@ impl<'a> Parser<'a> {
             // neither, and the analyzer refuses each by name where it can say
             // which one was written.
             PortNetType::Real => module.digital_variables.push(DigitalVariableDecl {
-                is_const: false,
+                const_lifetime: None,
                 kind: DigitalVariableKind::Real,
                 signedness: declaration.signedness,
                 range: declaration.range.clone(),

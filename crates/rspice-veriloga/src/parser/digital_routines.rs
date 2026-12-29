@@ -193,7 +193,7 @@ impl Parser<'_> {
             }
         }
         Ok(DigitalVariableDecl {
-            is_const: false,
+            const_lifetime: None,
             kind,
             signedness: Signedness::Unsigned,
             range,
@@ -299,6 +299,9 @@ impl Parser<'_> {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
                     self.parse_routine_argument_declaration(&mut arguments)?;
                 }
+                _ if self.sv_word("const") => {
+                    digital_variables.push(self.parse_const_variable(None, Some(automatic))?);
+                }
                 _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }
@@ -317,7 +320,7 @@ impl Parser<'_> {
                         .locals
                         .push((digital_variables.len(), decl.nettype.expect("named type")));
                     digital_variables.push(DigitalVariableDecl {
-                        is_const: false,
+                        const_lifetime: None,
                         kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                         signedness: Signedness::Unsigned,
                         range: None,
@@ -744,7 +747,8 @@ impl Parser<'_> {
                     | TokenKind::Reg
                     | TokenKind::Parameter
                     | TokenKind::Localparam
-            ) || self.packed_variable_declaration()
+            ) || self.sv_word("const")
+                || self.packed_variable_declaration()
                 || self.keyword_declaration_follows();
             if declaration && name.is_none() && self.language != SourceLanguage::SystemVerilog {
                 // IEEE 1364-2005 section 9.8.2 (syntax 9-14): only a named
@@ -760,6 +764,10 @@ impl Parser<'_> {
                 ));
             }
             match self.current().kind {
+                _ if self.sv_word("const") => {
+                    digital_variables
+                        .push(self.parse_const_variable(None, Some(self.automatic_routine))?);
+                }
                 _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
                 }

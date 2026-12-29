@@ -256,7 +256,7 @@ impl Resolver {
                         ),
                     };
                     DigitalVariableDecl {
-                        is_const: false,
+                        const_lifetime: None,
                         kind,
                         signedness,
                         range,
@@ -284,7 +284,7 @@ impl Resolver {
                     item(&declared.dimensions)?;
                     Some((
                         DigitalVariableDecl {
-                            is_const: declaration.is_const,
+                            const_lifetime: declaration.const_lifetime,
                             kind: declaration.kind,
                             signedness: declaration.signedness,
                             range: declaration.range.clone(),
@@ -318,7 +318,7 @@ impl Resolver {
                     };
                     Some((
                         DigitalVariableDecl {
-                            is_const: false,
+                            const_lifetime: None,
                             kind,
                             signedness: if kind == DigitalVariableKind::Integer {
                                 Signedness::Signed
@@ -371,7 +371,7 @@ impl Resolver {
                         .unwrap();
                     item(&declared.dimensions)?;
                     borrowed = DigitalVariableDecl {
-                        is_const: declaration.is_const,
+                        const_lifetime: declaration.const_lifetime,
                         kind: declaration.kind,
                         signedness: declaration.signedness,
                         range: declaration.range.clone(),
@@ -406,7 +406,7 @@ impl Resolver {
                         }
                     };
                     borrowed = DigitalVariableDecl {
-                        is_const: false,
+                        const_lifetime: None,
                         kind,
                         signedness: if kind == DigitalVariableKind::Integer {
                             Signedness::Signed
@@ -434,6 +434,14 @@ impl Resolver {
                     ));
                 }
             }
+        }
+        if borrowed.const_lifetime == Some(crate::ast::ConstLifetime::Automatic) {
+            return Err(error(
+                format!(
+                    "an automatic variable cannot be referenced by the hierarchical name `{written}`"
+                ),
+                span,
+            ));
         }
         dependencies.extend(borrowed.range.iter().flat_map(|r| [&r.msb, &r.lsb]));
         let dependencies = SourceParameters::new(source).dependencies(dependencies)?;

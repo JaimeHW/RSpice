@@ -249,7 +249,9 @@ impl ProcessLowerer<'_> {
             self.locals[usize::from(local)].shared = Some(array.base);
             return;
         }
-        let initial = self.read_local(block, local);
+        let initial = (self.locals[usize::from(local)].const_lifetime
+            != Some(crate::ast::ConstLifetime::Static))
+        .then(|| (block, self.read_local(block, local)));
         self.store_array(
             local,
             RoutineArray {
@@ -258,7 +260,7 @@ impl ProcessLowerer<'_> {
                 dimensions: axes,
                 bounds: VectorBounds { msb, lsb },
             },
-            Some((block, initial)),
+            initial,
             "",
         );
     }
@@ -391,6 +393,7 @@ impl ProcessLowerer<'_> {
         block: BlockId,
         local: DigitalLocalId,
         expression: &Expression,
+        constants: Option<&ResolvedConstants>,
     ) {
         let (_, array) = self.locals[usize::from(local)].array.expect("local array");
         let declaration = self
@@ -409,6 +412,38 @@ impl ProcessLowerer<'_> {
                 return;
             }
         };
+        if let Some(constants) = constants {
+            let source = &self.locals[usize::from(local)];
+            for (offset, element) in elements.into_iter().enumerate() {
+                let slot = layout
+                    .declaration_slot(offset)
+                    .expect("initializer element");
+                let signal = &mut self.signals[usize::from(array.base) + slot];
+                match constants::static_initializer(
+                    &signal.name,
+                    source.width,
+                    element,
+                    element.span(),
+                    constants,
+                    self.time_scale,
+                ) {
+                    Ok(mut value) => {
+                        if source.two_state
+                            && let super::super::digital::DigitalInitialValue::FourState(bits) =
+                                &mut value
+                        {
+                            bits.coerce_two_state();
+                        }
+                        signal.initial_value = Some(value);
+                    }
+                    Err(errors) => {
+                        self.diagnostics.extend(errors);
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         let real = self.local_is_real(local);
         let width = self.local_width(local);
         // Evaluate the complete pattern before publishing it. Bounds preserve

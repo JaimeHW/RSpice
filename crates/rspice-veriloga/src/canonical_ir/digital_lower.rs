@@ -3031,7 +3031,6 @@ fn initialize_signals<'a>(
     // A static const may initialize a later variable. Make the converted
     // value visible only to initializers, never to constant expressions
     // such as vector bounds, or in place of a runtime signal read.
-    let mut added = Vec::new();
     for (declared, &base) in declarations {
         if declared.initializer.is_none() {
             continue;
@@ -3052,13 +3051,13 @@ fn initialize_signals<'a>(
                     if let Some(range) = declared.range {
                         constants.bounds.insert(name.clone(), range);
                     }
-                    added.push(name);
+                    constants.static_words.insert(name.clone());
                 }
             }
             signal.initial_value = value;
         }
     }
-    for name in added {
+    for name in &constants.static_words {
         constants.bits.remove(name);
         constants.bounds.remove(name);
     }
@@ -3352,6 +3351,8 @@ enum LoopUpdate<'a> {
 
 /// A lexical local represented by SSA values or shared scalar/array storage.
 struct ProcessLocal {
+    const_lifetime: Option<crate::ast::ConstLifetime>,
+    static_const: Option<Box<FourStateValue>>,
     /// `None` for a counter the lowering invented, which no source name can
     /// reach and which therefore cannot be shadowed or read by mistake.
     name: Option<SmolStr>,
@@ -3790,6 +3791,8 @@ impl ProcessLowerer<'_> {
         let id = DigitalLocalId::from(self.locals.len());
         let width = bounds.width();
         self.locals.push(ProcessLocal {
+            const_lifetime: None,
+            static_const: None,
             name,
             shared: None,
             slot: None,
@@ -3848,6 +3851,8 @@ impl ProcessLowerer<'_> {
     ) -> DigitalLocalId {
         let id = DigitalLocalId::from(self.locals.len());
         self.locals.push(ProcessLocal {
+            const_lifetime: None,
+            static_const: None,
             name,
             shared: None,
             slot: None,
@@ -4066,7 +4071,7 @@ impl ProcessLowerer<'_> {
                 let first = self.locals.len();
                 self.declare_block_locals(entry, block);
                 if self.process.is_some() {
-                    self.initialize_block_locals(entry, block);
+                    self.initialize_block_locals(entry, block, false);
                 }
                 if block.name.is_some() {
                     self.name_block_locals(first);
@@ -4218,6 +4223,7 @@ impl ProcessLowerer<'_> {
                     None,
                 );
                 self.locals[usize::from(local)].packed = declaration.range.is_some();
+                self.locals[usize::from(local)].const_lifetime = declaration.const_lifetime;
                 self.declare_local_array(block, local, &item.dimensions, &names);
             }
         }
@@ -4225,23 +4231,38 @@ impl ProcessLowerer<'_> {
 
     /// A routine has to install its slots (including arguments) or shared
     /// storage before evaluating any declaration assignments.
-    fn initialize_block_locals(&mut self, block: BlockId, inner: &crate::ast::DigitalBlock) {
+    fn initialize_block_locals(
+        &mut self,
+        block: BlockId,
+        inner: &crate::ast::DigitalBlock,
+        entering: bool,
+    ) {
+        let automatic_only = entering && self.process.is_some();
+        let automatic = |d: &crate::ast::DigitalVariableDecl| {
+            d.const_lifetime == Some(crate::ast::ConstLifetime::Automatic)
+        };
+        if automatic_only && !inner.digital_variables.iter().any(automatic) {
+            return;
+        }
         let mut initializers: Vec<_> = inner
             .variables
             .iter()
+            .filter(|_| !automatic_only)
             .flat_map(|d| &d.items)
             .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?)))
             .chain(
                 inner
                     .digital_variables
                     .iter()
+                    .filter(|d| self.process.is_none() || automatic(d) == entering)
                     .flat_map(|d| &d.items)
                     .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?))),
             )
             .collect();
         // These offsets belong to the same preprocessed source stream. Keep
         // the authored order even though the AST separates declaration kinds.
-        initializers.sort_by_key(|(offset, _, _)| *offset);
+        initializers.sort_by_key(|(offset, ..)| *offset);
+        let mut static_values = std::borrow::Cow::Borrowed(self.constants);
         for (_, name, init) in initializers {
             let Some(local) = self.lookup_local(name) else {
                 continue;
@@ -4251,36 +4272,32 @@ impl ProcessLowerer<'_> {
                 self.initialize_frame_array(block, name, init);
                 continue;
             }
-            if self.process.is_none() && declaration.array.is_some() {
-                self.error("an array in a routine needs element assignments instead of a declaration initializer", init.span());
+            let static_const = declaration.const_lifetime
+                == Some(crate::ast::ConstLifetime::Static)
+                && declaration.slot.is_none();
+            let stored = declaration.shared.is_some() && self.process.is_none();
+            if (stored || static_const)
+                && let Err(detail) =
+                    self.static_dependencies(init, &mut static_values, static_const)
+            {
+                self.error(detail, init.span());
                 continue;
             }
-            if let Some(signal) = declaration.shared
-                && self.process.is_none()
-            {
-                let storage = &mut self.signals[usize::from(signal)];
-                match constants::static_initializer(
-                    &storage.name,
-                    storage.width,
-                    init,
-                    declaration.span,
-                    self.constants,
-                    self.time_scale,
-                ) {
-                    Ok(mut value) => {
-                        if storage.kind.is_two_state()
-                            && let super::digital::DigitalInitialValue::FourState(bits) = &mut value
-                        {
-                            bits.coerce_two_state();
-                        }
-                        storage.initial_value = Some(value);
-                    }
-                    Err(errors) => self.diagnostics.extend(errors),
+            if declaration.array.is_some() {
+                if stored && !static_const {
+                    self.error("an array in a routine needs element assignments instead of a declaration initializer", init.span());
+                } else {
+                    self.initialize_local_array(
+                        block,
+                        local,
+                        init,
+                        static_const.then_some(&*static_values),
+                    );
                 }
                 continue;
             }
-            if self.locals[usize::from(local)].array.is_some() {
-                self.initialize_local_array(block, local, init);
+            if stored || static_const {
+                self.initialize_static_scalar(block, local, name, init, &static_values);
                 continue;
             }
             let value = if self.local_is_real(local) {
@@ -4311,9 +4328,7 @@ impl ProcessLowerer<'_> {
                     return block;
                 };
                 self.scopes.push(scope);
-                if self.process.is_none() {
-                    self.initialize_block_locals(block, inner);
-                }
+                self.initialize_block_locals(block, inner, true);
                 let named = inner.name.as_ref().map(|name| {
                     let scope = self.enter_scope(name, DigitalScopeKind::Block);
                     let forks = inner.statements.iter().any(local_storage::contains_fork);

@@ -10,6 +10,7 @@ use crate::semantic::bits::Object;
 mod dimensions;
 pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
 
+#[derive(Clone)]
 pub(super) struct Layout {
     named: Option<crate::ast::SvIntegralType>,
     element: Shape,

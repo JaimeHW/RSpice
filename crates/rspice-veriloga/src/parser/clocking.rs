@@ -16,7 +16,7 @@ fn storage(module: &mut Module, name: SmolStr, span: Span, event: bool) {
         })
     });
     module.digital_variables.push(DigitalVariableDecl {
-        is_const: false,
+        const_lifetime: None,
         kind: if event {
             DigitalVariableKind::Event
         } else {

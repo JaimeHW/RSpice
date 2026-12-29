@@ -75,6 +75,41 @@ fn const_variables_are_read_only_after_their_declaration() {
 }
 
 #[test]
+fn a_local_const_cannot_be_written_through_a_call_or_an_initializer() {
+    for body in [
+        "initial begin const static int x=1; x++; end",
+        "initial begin const static int x=1; force x=3; end",
+        "initial begin : b const static int x=1; end initial b.x=3;",
+        "task t(output int y); y=3; endtask initial begin const static int x=1; t(x); end",
+        "function automatic int f(input int v); const int x=v, y=x++; return y; endfunction",
+        "const int x=1; function automatic int f(); int y=x++; return y; endfunction",
+    ] {
+        let error = top(body).unwrap_err().to_string();
+        assert!(error.contains("read-only"), "{body}: {error}");
+    }
+}
+
+#[test]
+fn static_const_initializers_cannot_read_runtime_values() {
+    for body in [
+        "initial begin const static int x=d; end",
+        "initial begin const static int a[2]='{0,d}; end",
+        "initial begin const automatic int a=1; const static int b=a; end",
+        "function int f(input int k); const static int y=k; return y; endfunction initial d=f(5);",
+    ] {
+        let error = top(body).unwrap_err().to_string();
+        assert!(
+            error.contains("static const initializer"),
+            "{body}: {error}"
+        );
+    }
+    let error = top("initial begin : b const automatic int x=1; end initial d=b.x;")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("automatic variable"), "{error}");
+}
+
+#[test]
 fn ff_reuses_one_static_edge_wait_including_async_reset() {
     let source = "`define FF always_ff\nmodule top; logic clk, rst, d, q;
         `FF @(posedge clk or negedge rst) if (!rst) q <= 0; else q <= d;

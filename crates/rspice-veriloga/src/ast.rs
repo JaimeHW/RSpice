@@ -3484,11 +3484,17 @@ impl IntegralCastTarget {
     }
 }
 
-/// `reg [msb:lsb] q;`
+/// When the declaration initializer of a read-only variable runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstLifetime {
+    Static,
+    Automatic,
+}
+
 #[derive(Debug, Clone)]
 pub struct DigitalVariableDecl {
     /// A const variable accepts only its declaration initializer.
-    pub is_const: bool,
+    pub const_lifetime: Option<ConstLifetime>,
     pub kind: DigitalVariableKind,
     pub signedness: Signedness,
     pub range: Option<VectorRange>,
