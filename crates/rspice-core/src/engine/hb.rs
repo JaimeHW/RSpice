@@ -3640,6 +3640,28 @@ mod tests {
     }
 
     #[test]
+    fn qspice_hb_pulse_uses_the_extended_waveform_period() {
+        let deck = Netlist::parse(
+            "period\n.options rspice_dialect=qspice\nV1 a 0 PULSE(0 1 -3 1 1 4 2)\n.end",
+        )
+        .unwrap();
+        let crate::netlist::ElementKind::VoltageSource(pulse) = &deck.elements[0].kind else {
+            panic!("expected a voltage source");
+        };
+        assert_eq!(Engine::hb_pulse_period(pulse), 6.0);
+        let spectrum = Engine::hb_source_spectrum(
+            0.0,
+            Some(pulse),
+            &HbConfig::new(1.0 / 6.0).with_harmonics(2),
+            &[1],
+            SpiceDialect::BestAvailable,
+        )
+        .unwrap();
+        assert!((spectrum.dc - 5.0 / 6.0).abs() < 1e-14);
+        assert_eq!(spectrum.harmonics[0].0, 1);
+    }
+
+    #[test]
     fn pulse_source_coefficients_are_analytic_and_grid_invariant() {
         let minimal_grid = HbConfig::new(10.0e3)
             .with_harmonics(50)

@@ -889,6 +889,7 @@ mod tests {
 
     #[test]
     fn pulse_timing_uses_the_selected_profile_including_deferred_sources() {
+        use crate::netlist::PulseTimingRule::{Dialect, Qspice};
         let timing = |netlist: &Netlist| {
             let mut pulses = crate::netlist::flatten_netlist(netlist)
                 .unwrap()
@@ -896,25 +897,36 @@ mod tests {
                 .filter_map(|e| match &e.kind {
                     ElementKind::VoltageSource(SourceSpec::Pulse {
                         delay,
+                        width,
                         period,
                         pulse_count,
+                        timing_rule,
                         ..
                     })
                     | ElementKind::CurrentSource(SourceSpec::Pulse {
                         delay,
+                        width,
                         period,
                         pulse_count,
+                        timing_rule,
                         ..
-                    }) => Some([*delay, *period, *pulse_count]),
+                    }) => Some(([*delay, *width, *period, *pulse_count], *timing_rule)),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            pulses.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            pulses.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]));
             pulses
         };
         let deck = "profiles\n.inc local.inc\n.param later=15\nX1 c 0 cell span=17\n\
-                    Vroot x 0 pulse(0 1 -3 1 1 17 10 .5)\n.end\n";
+                    Vroot x 0 pulse(0 1 -3 1 1 19 10 .5)\n.end\n";
         for (profile, delay, count) in [("ltspice", 0., 1.), ("qspice", -3., 0.5)] {
+            let parsed = |width| {
+                if profile == "qspice" {
+                    ([delay, width, 10., count], Qspice)
+                } else {
+                    ([delay, width, width + 2., count], Dialect)
+                }
+            };
             let library = format!(
                 ".options rspice_dialect={profile}\nV1 a 0 pulse(0 1 -3 1 1 {{later}} 10 .5)\n\
                  .subckt cell p n params: span=12\nI2 p n pulse(0 1 -3 1 1 {{span}} 10 .5)\n.ends\n"
@@ -922,7 +934,7 @@ mod tests {
             let netlist = with_sources(deck, None, &[("local.inc", &library)]);
             assert_eq!(
                 timing(&netlist),
-                [[-3., 10., 0.5], [delay, 17., count], [delay, 19., count]]
+                [parsed(15.), parsed(17.), ([-3., 19., 10., 0.5], Dialect)]
             );
             let replay = netlist
                 .replay_root_source_with_parameter_overrides_and_abort(
@@ -938,14 +950,14 @@ mod tests {
                     &NoAbort,
                 )
                 .unwrap();
-            assert_eq!(timing(&replay)[1], [delay, 18., count]);
+            assert_eq!(timing(&replay)[0], parsed(16.));
 
             // A source marker alone must preserve explicit arguments.
             let source = format!(
                 "card\nV1 a 0 pulse(0 1 -3 1 1 17 10 .5)\n.options rspice_source={profile}\n.end"
             );
             let legacy = Netlist::parse(&source).unwrap();
-            assert_eq!(timing(&legacy), [[-3., 10., 0.5]]);
+            assert_eq!(timing(&legacy), [([-3., 17., 10., 0.5], Dialect)]);
             let selected = Netlist::parse_with_options(
                 &source.replace(&format!("rspice_source={profile}"), "rspice_dialect=rspice"),
                 NetlistParseOptions {
@@ -954,7 +966,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert_eq!(timing(&selected), [[delay, 19., count]]);
+            assert_eq!(timing(&selected), [parsed(17.)]);
             assert_ne!(
                 selected.params.checkpoint_semantic_snapshot(),
                 legacy.params.checkpoint_semantic_snapshot()

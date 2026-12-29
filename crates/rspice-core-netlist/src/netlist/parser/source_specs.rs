@@ -1308,8 +1308,9 @@ fn parse_pulse_spec(
         close_source_args(stream, line_num, "PULSE", has_paren)?;
     }
 
-    // Apply the card's own input profile before it leaves its source scope.
-    if matches!(params.source_profile, Some(Ltspice | Qspice))
+    // QSPICE uses the authored PER for standalone bias and extends it
+    // only when resolving the waveform. LTspice always uses the extension.
+    if params.source_profile == Some(Ltspice)
         && let (Some(tr), Some(tf), Some(pw)) = (rise, fall, width)
         && tr > 0.0
         && tf > 0.0

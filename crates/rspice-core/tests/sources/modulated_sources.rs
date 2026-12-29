@@ -65,6 +65,30 @@ fn advanced_source_bias_reaches_ac_and_dc_sweeps_without_replacing_an_authored_d
 }
 
 #[test]
+fn advanced_source_bias_uses_the_authored_qspice_period_before_transient_extension() {
+    // QSPICE64 counts and folds PER as written for .op. In .tran these
+    // pulses all run with a six-second period. The first PER includes its
+    // end, while an expired count has already returned to V1.
+    for (advance, period, expected) in [
+        (2.0, 0.0, 0.0),
+        (2.0, 2.0, 1.0),
+        (2.5, 2.0, 0.5),
+        (4.0, 2.0, 0.0),
+    ] {
+        let net = Netlist::parse(&format!(
+            "period\n.options rspice_dialect=qspice\n\
+             V1 n 0 PULSE(0 1 -{advance} 1 1 4 {period} 2)\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let op = engine.run_dc_op(&net).unwrap();
+        assert_eq!(op.try_voltage_named("n"), Some(expected));
+        let tr = engine.run_tran(&net, 0.25, 0.1).unwrap();
+        assert_eq!(tr.try_voltage_waveform_named("n").unwrap()[0], 1.0);
+    }
+}
+
+#[test]
 fn advanced_source_bias_uses_standalone_defaults_only_in_explicit_profiles() {
     for (profile, card, expected) in [
         ("rspice_dialect=qspice", "PULSE(0 2 -1p 0 0 4m 10m)", 2.0),

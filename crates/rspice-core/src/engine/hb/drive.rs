@@ -4,6 +4,31 @@ use faer::Mat;
 use faer::linalg::solvers::Solve;
 
 impl Engine {
+    /// HB and QPSS need the waveform period. Explicit QSPICE cards keep
+    /// the original PER for the independent source's standalone bias.
+    pub(super) fn hb_pulse_period(spec: &SourceSpec) -> Value {
+        let SourceSpec::Pulse {
+            timing_rule,
+            period,
+            ..
+        } = spec
+        else {
+            unreachable!("PULSE source");
+        };
+        if *timing_rule == crate::netlist::PulseTimingRule::Qspice && *period > 0.0 {
+            crate::circuit::VoltageSources::resolve_source_pulse_timing_with_defaults(
+                spec,
+                0.0,
+                0.0,
+                crate::engine::SpiceDialect::BestAvailable,
+            )
+            .expect("PULSE source")
+            .4
+        } else {
+            *period
+        }
+    }
+
     /// Minimum basis for the authored clocks supported by the HB source
     /// stamper. This is a lower bound, not a nonlinear spectral-error estimate.
     fn hb_source_required_harmonic(
@@ -36,8 +61,8 @@ impl Engine {
             SourceSpec::MultiTone(source) => {
                 Self::hb_multi_tone_required_harmonic(source, fundamental)
             }
-            SourceSpec::Pulse { v1, v2, period, .. } if v1 != v2 => {
-                harmonic(period.recip(), "PULSE")
+            SourceSpec::Pulse { v1, v2, .. } if v1 != v2 => {
+                harmonic(Self::hb_pulse_period(spec).recip(), "PULSE")
             }
             SourceSpec::Dc(_)
             | SourceSpec::Ac { .. }
@@ -321,7 +346,6 @@ impl Engine {
                 rise,
                 fall,
                 width,
-                period,
                 pulse_count,
                 ..
             } => {
@@ -332,7 +356,7 @@ impl Engine {
                     *rise,
                     *fall,
                     *width,
-                    *period,
+                    Self::hb_pulse_period(spec),
                     *pulse_count,
                     spec,
                     config,

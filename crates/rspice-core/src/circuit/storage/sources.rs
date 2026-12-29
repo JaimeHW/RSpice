@@ -3204,26 +3204,45 @@ impl VoltageSources {
         if let SourceSpec::Pulse {
             v1,
             v2,
+            period,
             pulse_count,
             timing_rule: PulseTimingRule::Qspice,
             ..
         } = spec
         {
-            let (td, tr, tf, pw, per) =
+            let (td, tr, tf, pw, resolved) =
                 Self::resolve_source_pulse_timing_with_defaults(spec, 0.0, 0.0, dialect)
                     .expect("PULSE source");
             if Self::pulse_holds_v2(spec) && td + tr <= 0.0 {
                 return *v2;
             }
-            // A cycle starting exactly at zero still publishes V1.
-            if tr == 0.0 && per > 0.0 && (-td) % per == 0.0 {
+            // QSPICE uses the authored duration here, before the transient
+            // stretches a short period to accommodate TR + PW + TF.
+            let elapsed = -td;
+            if *period < 0.0 || (*pulse_count > 0.0 && elapsed >= period * pulse_count) {
+                return *v1;
+            }
+            // The first period includes its endpoint. Subsequent seams
+            // publish V1. Keep a finite cycle for an uncounted zero PER.
+            let per = if *period > 0.0 { *period } else { resolved };
+            let phase = if per > 0.0 && elapsed > per {
+                let cycle = (elapsed / per).floor();
+                if cycle < 2.0_f64.powi(52) {
+                    elapsed - cycle * per
+                } else {
+                    elapsed % per
+                }
+            } else {
+                elapsed
+            };
+            if phase <= 0.0 {
                 return *v1;
             }
             return Self::pulse_limit::<false>(
                 [*v1, *v2],
-                [td, tr, tf, pw, per],
-                Self::pulse_train_end(td, per, *pulse_count, PulseTimingRule::Qspice),
-                0.0,
+                [0.0, tr, tf, pw, 0.0],
+                Value::INFINITY,
+                phase,
                 SourceTimeSide::RightLimit,
             );
         }

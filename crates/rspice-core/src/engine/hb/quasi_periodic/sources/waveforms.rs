@@ -3,13 +3,13 @@ use super::*;
 
 impl Projector<'_> {
     pub(super) fn pulse(&mut self, spec: &SourceSpec) -> Result<Vec<Complex64>, SimulationError> {
-        let SourceSpec::Pulse { v1, v2, period, .. } = spec else {
+        let SourceSpec::Pulse { v1, v2, .. } = spec else {
             unreachable!()
         };
         if v1 == v2 {
             return self.constant(*v1);
         }
-        let frequency = period.recip();
+        let frequency = Engine::hb_pulse_period(spec).recip();
         let tuple = self.tuple(frequency)?;
         let config = HbConfig::new(frequency).with_harmonics(self.max_order(&tuple));
         // QPSS uses continuous Fourier coefficients for piecewise-linear
