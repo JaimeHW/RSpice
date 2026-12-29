@@ -2506,36 +2506,9 @@ impl<'a> DataTable<'a> {
         let pinned_tops = LineTops::new(pinned_lines, heights);
         let tops = LineTops::new(lines, heights);
 
-        // Where the columns go.
-        let bands_h = band_h * self.bands.len() as f32;
-        let pinned_h = pinned_tops.total();
-        let mut body_max = (self.max_height - bands_h - head_h - pinned_h).max(row_h);
-        let lines_h = tops.total();
-        // A table in a pane that scrolls shows every row. One in a panel
-        // body that does not is as tall as its rows when they fit in what
-        // the page gave it and the panel leaves it; when they do not, it
-        // shows whole rows, at least the fewest a reader scrolls, so its
-        // last row ends on its edge, where the next section's rule meets it.
-        let panel_body_h = match self.panel {
-            PanelFit::Free => None,
-            PanelFit::EveryRow => {
-                body_max = lines_h.max(row_h);
-                Some(lines_h)
-            }
-            PanelFit::WholeRows => {
-                let room = (ui.available_height() - bands_h - head_h - pinned_h)
-                    .max(LEAST_SCROLLED_ROWS * row_h)
-                    .min(body_max);
-                if lines_h > room + 0.5 {
-                    body_max = (room / row_h).floor().max(1.0) * row_h;
-                    Some(body_max)
-                } else {
-                    Some(lines_h)
-                }
-            }
-        };
-        // The bar floats over the last column's trailing room, which holds no
-        // words, so the columns keep their width whether it shows or not.
+        // Where the columns go. The upright bar floats over the last column's
+        // trailing room, which holds no words, so the columns keep their width
+        // whether it shows or not.
         let viewport_w = available.max(1.0);
         let least: f32 = self.columns.iter().map(|column| column.width).sum();
         let scrolls_x = least > viewport_w + 0.5;
@@ -2564,6 +2537,42 @@ impl<'a> DataTable<'a> {
                     Columns::new(widths, frozen, viewport_w).trail(trail),
                     scrolls_x,
                 )
+            }
+        };
+
+        // And the lines.
+        let bands_h = band_h * self.bands.len() as f32;
+        let pinned_h = pinned_tops.total();
+        let mut body_max = (self.max_height - bands_h - head_h - pinned_h).max(row_h);
+        // The level bar floats over the foot of the rows, so where there is one
+        // they end clear of it and it covers none of them.
+        let bar_h = if scrolls_x {
+            theme::scroll_thumb_room(ui)
+        } else {
+            0.0
+        };
+        let lines_h = tops.total() + bar_h;
+        // A table in a pane that scrolls shows every row. One in a panel
+        // body that does not is as tall as its rows when they fit in what
+        // the page gave it and the panel leaves it; when they do not, it
+        // shows whole rows, at least the fewest a reader scrolls, so its
+        // last row ends on its edge, where the next section's rule meets it.
+        let panel_body_h = match self.panel {
+            PanelFit::Free => None,
+            PanelFit::EveryRow => {
+                body_max = lines_h.max(row_h);
+                Some(lines_h)
+            }
+            PanelFit::WholeRows => {
+                let room = (ui.available_height() - bands_h - head_h - pinned_h)
+                    .max(LEAST_SCROLLED_ROWS * row_h)
+                    .min(body_max);
+                if lines_h > room + 0.5 {
+                    body_max = (room / row_h).floor().max(1.0) * row_h;
+                    Some(body_max)
+                } else {
+                    Some(lines_h)
+                }
             }
         };
 
