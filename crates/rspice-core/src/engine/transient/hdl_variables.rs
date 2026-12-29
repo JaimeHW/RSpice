@@ -88,10 +88,8 @@ impl HdlVariableCapture {
                     .chain(variables.iter().map(|(_, name, _)| name.as_str()))
                     .collect::<std::collections::HashSet<_>>()
             });
-            let mut name = format!("{name}$state");
-            while used.contains(name.as_str()) {
-                name.push('$');
-            }
+            let name =
+                crate::analysis::transient::real_state_trace_name(name, |n| used.contains(n));
             RealState { name, trace: None }
         };
         for host in &circuit.mixed_signal_hosts {

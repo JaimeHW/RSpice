@@ -29,7 +29,7 @@ use super::{
 };
 use crate::Netlist;
 use crate::Value;
-use crate::analysis::transient::TransientResult;
+use crate::analysis::transient::{RealTrace, TransientResult, real_state_trace_name};
 use crate::netlist::measure::ExtremaOutput;
 use crate::xspice::{DigitalState, DigitalValue};
 
@@ -234,6 +234,55 @@ impl Steps {
             (to > from).then_some((from, to, self.levels[index]))
         })
     }
+}
+
+/// A four-state HDL real retains numbers and validity on separate clocks.
+/// The same number can resume after X or Z with no new numeric sample.
+fn real_steps(trace: &RealTrace, result: &TransientResult, start: Value, end: Value) -> Steps {
+    let state = || {
+        let authored = |name: &str| result.hdl_sources.iter().any(|source| source.trace == name);
+        if result.digital_traces.is_empty() || !authored(&trace.node_name) {
+            return None;
+        }
+        let name = real_state_trace_name(&trace.node_name, |n| {
+            result.node_names.iter().any(|node| node == n) || authored(n)
+        });
+        result
+            .digital_traces
+            .iter()
+            .find(|state| state.node_name == name)
+    };
+    let numbers = trace
+        .points
+        .iter()
+        .map(|point| (point.time, Level::Known(point.value)));
+    let Some(state) = state() else {
+        return Steps::new(numbers, start, end);
+    };
+    let mut states = state.points.iter().peekable();
+    let mut numbers = numbers.peekable();
+    let mut valid = Level::Undefined('x');
+    let mut held = Level::Undefined('x');
+    let points = std::iter::from_fn(|| {
+        let time = if states
+            .peek()
+            .is_some_and(|s| numbers.peek().is_none_or(|n| s.time <= n.0))
+        {
+            let state = states.next()?;
+            valid = digital_level(state.value);
+            state.time
+        } else {
+            let (time, number) = numbers.next()?;
+            held = number;
+            time
+        };
+        let level = match valid {
+            Level::Known(_) => held,
+            Level::Undefined(_) => valid,
+        };
+        Some((time, level))
+    });
+    Steps::new(points, start, end)
 }
 
 /// The word of a bus whose members are `members`, declared MSB first.
@@ -450,11 +499,7 @@ fn resolve(
         }
         Domain::Real => {
             if let Some(trace) = real()? {
-                let points = trace
-                    .points
-                    .iter()
-                    .map(|point| (point.time, Level::Known(point.value)));
-                return Ok(Steps::new(points, start, end));
+                return Ok(real_steps(trace, result, start, end));
             }
             if digital(name)?.is_some() {
                 return Err(format!(

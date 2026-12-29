@@ -1037,6 +1037,16 @@ pub struct RealTrace {
     pub points: Vec<RealTracePoint>,
 }
 
+/// A four-state real's companion must not hide a deck net or a traced HDL
+/// variable. Use the same exact spelling when capturing and reading it.
+pub(crate) fn real_state_trace_name(name: &str, used: impl Fn(&str) -> bool) -> String {
+    let mut state = format!("{name}$state");
+    while used(&state) {
+        state.push('$');
+    }
+    state
+}
+
 //=============================================================================
 // HDL source map
 //=============================================================================

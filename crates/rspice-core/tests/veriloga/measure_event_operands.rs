@@ -443,6 +443,71 @@ module sink(w, d);\n\
 endmodule\n";
 
 #[test]
+fn four_state_real_measurements_follow_release_and_resume_without_new_numbers() {
+    let scratch = Scratch::new("release");
+    let source = scratch.write(
+        "release.va",
+        "`timescale 1ns/1ps
+module release_source(q);
+  output q; wreal4state q; reg drive, fault, q$state, p$state; real p;
+  initial begin q$state=0; p$state=1'bz; p=7.5; end
+  assign q = fault ? `wrealXState : drive ? 2.5 : `wrealZState;
+  initial begin drive = 0; fault=0; #1 drive = 1; #1 drive = 0; #1 drive = 1; #1 fault=1; #1 fault=0;end
+endmodule
+module release_sink(q);
+  input q; wreal4state q; reg seen;
+  always @(q) seen = 1;
+endmodule\n",
+    );
+    let netlist = parse(&format!(
+        "* check .meas event read of four-state release
+xs data release_source
+xr data release_sink
+r1 idle 0 1k
+.va \"{source}\" release_source module=release_source
+.va \"{source}\" release_sink module=release_sink
+.esave data xs.q xs.q$state xs.p xs.p$state
+.tran .1n 6n
+.meas tran initial FIND E(data) AT=0.5n
+.meas tran driven FIND E(data) AT=1.5n
+.meas tran off FIND E(data) AT=2.5n
+.meas tran bad FIND E(data) AT=4.5n
+.meas tran again FIND E(data) AT=5.5n
+.meas tran mean AVG E(data) FROM=1.5n TO=5.5n
+.meas tran plain FIND E(xs.p) AT=2.5n
+.meas tran held FIND E(xs.q) AT=3.5n
+.meas tran broken FIND E(xs.q) AT=2.5n
+.assert released COND='isunknown(E(data))' FROM=2.1n TO=2.9n
+.assert fault COND='isunknown(E(xs.q))' FROM=4.1n TO=4.9n
+.assert returned COND='E(xs.q)==2.5' FROM=3.1n TO=3.9n
+.end\n"
+    ));
+    let result = run(&netlist);
+    let results = evaluate_tran_measurements(&netlist, &result);
+    for name in ["initial", "off", "broken"] {
+        assert!(error(&results, name).contains(" is z at "), "{name}");
+    }
+    assert!(error(&results, "bad").contains(" is x at "));
+    assert!(error(&results, "mean").contains(" is z over "));
+    for name in ["driven", "held", "again"] {
+        assert_eq!(value(&results, name), 2.5, "{name}");
+    }
+    // The declared p$state is unrelated to the ordinary real p. The
+    // declared q$state forces the companion of q to take another name.
+    assert_eq!(value(&results, "plain"), 7.5);
+    let reports =
+        rspice_core::analysis::evaluate_tran_assertions(&netlist, &result, &rspice_core::NoAbort)
+            .unwrap();
+    assert_eq!(reports.len(), 3);
+    for report in reports {
+        assert!(
+            report.error.is_none() && report.violations.is_empty(),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn two_event_operands_cross_on_the_step_of_their_difference() {
     let scratch = Scratch::new("difference");
     let stimulus = scratch.write("change.stim", "0 0s\n1n 1s\n1.5n 0s\n");
