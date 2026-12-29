@@ -47,6 +47,33 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn vccs_gain_and_flattened_multiplicity_have_distinct_directions() {
+    for m in [-2., 0., 2.] {
+        let body = format!(
+            "VCCS multiplicity\nX1 out cell M=3\nR1 out 0 1\n.subckt cell out\n\
+             VX x 0 1 AC 1 90\nG1 out 0 x 0 -.003 M={m}\n.ends\n"
+        );
+        let SensitivityCardResult::Dc(dc) = run(&body, "V(out)", "X1.G1:M", "") else {
+            unreachable!()
+        };
+        close(dc.get("X1.G1_M").unwrap().absolute.into(), 0.003.into());
+        let SensitivityCardResult::Ac(ac) =
+            run(&body, "V(out)", "X1.G1:GM X1.G1_M", " AC LIN 1 1 1")
+        else {
+            unreachable!()
+        };
+        let copies = ac.get("X1.G1_M").unwrap();
+        assert_eq!(copies.nominal_value, 3. * m);
+        close(copies.absolute[0], ComplexValue::new(0., 0.003));
+        close(
+            ac.get("X1.G1").unwrap().absolute[0],
+            ComplexValue::new(0., -3. * m),
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn literal_controlled_gains_resolve_small_signals_on_a_common_rail() {
     // I(VX) = -1. E2 reads the controlled voltage, or H2 reads the
     // opposing current in V1. V(s) is independent of the gain.

@@ -1713,11 +1713,19 @@ impl Engine {
             let mut primary_aliases: &[&str] = &[];
             let mut add_field =
                 |field: AcSensitivityElementField, parameter: &str, nominal_value: Value| {
+                    // GM owns the bare G name. A separate M vector keeps
+                    // both directions selectable on a controlled source.
+                    let vector_name =
+                        if matches!(field, AcSensitivityElementField::SourceMultiplicity) {
+                            format!("{name}_M")
+                        } else {
+                            name.clone()
+                        };
                     Self::add_ac_sensitivity_target(
                         &mut targets,
                         &mut seen,
                         AcSensitivityTarget {
-                            vector_name: name.clone(),
+                            vector_name,
                             element: name.clone(),
                             element_type,
                             parameter: parameter.to_string(),
@@ -1835,20 +1843,10 @@ impl Engine {
                     multiplicity,
                     ..
                 } => {
-                    Self::add_ac_sensitivity_target(
-                        &mut targets,
-                        &mut seen,
-                        AcSensitivityTarget {
-                            vector_name: format!("{name}_M"),
-                            element: name.clone(),
-                            element_type,
-                            parameter: "M".to_string(),
-                            nominal_value: multiplicity.value,
-                            location: AcSensitivityLocation::ElementField {
-                                element_index,
-                                field: AcSensitivityElementField::SourceMultiplicity,
-                            },
-                        },
+                    add_field(
+                        AcSensitivityElementField::SourceMultiplicity,
+                        "M",
+                        multiplicity.value,
                     );
                     Self::add_ac_sensitivity_target(
                         &mut targets,

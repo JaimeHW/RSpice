@@ -926,8 +926,19 @@ impl Engine {
                 let index = Self::linear_device_index(target)?;
                 let element = &netlist.elements[index];
                 let mut copies = None;
-                let direction = if let ElementKind::Vccs { multiplicity, .. } = &element.kind {
-                    ElementParameterDirection::Gain(multiplicity.value.into())
+                let direction = if let ElementKind::Vccs {
+                    multiplicity,
+                    transconductance,
+                    ..
+                } = &element.kind
+                {
+                    // Differentiate the product directly, including M = 0.
+                    let gain = if target.parameter == "M" {
+                        *transconductance
+                    } else {
+                        multiplicity.value
+                    };
+                    ElementParameterDirection::Gain(gain.into())
                 } else if matches!(
                     element.kind,
                     ElementKind::Vcvs { .. } | ElementKind::Cccs { .. } | ElementKind::Ccvs { .. }
@@ -1020,6 +1031,10 @@ impl Engine {
                     | AcSensitivityElementField::VccsTransconductance
                     | AcSensitivityElementField::CcvsTransresistance,
             } => Some(element_index),
+            AcSensitivityLocation::ElementField {
+                element_index,
+                field: AcSensitivityElementField::SourceMultiplicity,
+            } if target.element_type == ElementType::Transconductance => Some(element_index),
             AcSensitivityLocation::ElementParameter { element_index, .. }
                 if matches!(
                     (target.element_type, target.parameter.as_str()),
