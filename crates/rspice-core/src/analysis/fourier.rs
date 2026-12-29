@@ -1457,19 +1457,37 @@ fn shared_grid_harmonic(
 /// and the closed forms above.
 fn linear_basis_moments(phi: Value) -> ((Value, Value), (Value, Value)) {
     if phi.abs() < 1.0 {
-        // sum_n (-j phi)^n / (n! (n + k + 1))
-        let mut moments = [(0.0, 0.0); 2];
-        let mut term = (1.0, 0.0);
-        for n in 0..24 {
-            for (k, moment) in moments.iter_mut().enumerate() {
-                let denominator = (n + k + 1) as Value;
-                moment.0 += term.0 / denominator;
-                moment.1 += term.1 / denominator;
+        // Split the real and imaginary parts of both moments into even
+        // powers of phi. The first omitted term is at most 1/19! on this
+        // interval. Evaluate the four series together without divisions.
+        const COEFFICIENTS: [[Value; 4]; 9] = {
+            let mut terms = [[0.0; 4]; 9];
+            let mut k = 0;
+            let mut factorial = 1.0;
+            while k < terms.len() {
+                let n = (2 * k) as Value;
+                let odd = factorial * (n + 1.0);
+                let next = odd * (n + 2.0);
+                terms[k] = [
+                    1.0 / odd,
+                    1.0 / next,
+                    1.0 / (factorial * (n + 2.0)),
+                    1.0 / (odd * (n + 3.0)),
+                ];
+                factorial = next;
+                k += 1;
             }
-            let factor = phi / (n + 1) as Value;
-            term = (term.1 * factor, -term.0 * factor);
+            terms
+        };
+        let x = -phi * phi;
+        let mut result = COEFFICIENTS[8];
+        for row in COEFFICIENTS[..8].iter().rev() {
+            for (value, &coefficient) in result.iter_mut().zip(row) {
+                *value = *value * x + coefficient;
+            }
         }
-        return (moments[0], moments[1]);
+        let [a, b, c, d] = result;
+        return ((a, -phi * b), (c, -phi * d));
     }
     let (sin_phi, cos_phi) = phi.sin_cos();
     let half = (0.5 * phi).sin();
