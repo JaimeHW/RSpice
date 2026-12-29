@@ -49,6 +49,15 @@ pub(crate) enum SourceTimeSide {
     RightLimit,
 }
 
+/// A source corner less than one resolvable step before the stop is
+/// delivered at the stop. Read its incoming side at the source's own
+/// clock. Unrelated sources still supply the exact final time.
+#[derive(Debug)]
+struct HorizonClocks {
+    stop: Value,
+    by_index: Vec<(usize, Value)>,
+}
+
 /// What an independent source is driving with: its DC operating value, the
 /// small-signal magnitude and phase an `.AC` sweep excites it at, and the
 /// authored waveform specification the transient engine plays. A source built
@@ -295,6 +304,7 @@ pub struct VoltageSources {
     csc_indices: Vec<[Option<CscIndex>; 4]>,
     /// Optional transient context used to resolve source defaults.
     transient_context: Option<TransientSourceContext>,
+    horizon_clocks: Option<Arc<HorizonClocks>>,
     /// What a run adds to each source's waveform at every instant; empty in a
     /// run that adds nothing.
     steady_offsets: Vec<Value>,
@@ -860,6 +870,24 @@ macro_rules! shared_source_methods {
                 prepare_exp_train(spec, context);
             }
             self.transient_context = Some(context);
+            self.horizon_clocks = None;
+        }
+
+        pub(crate) fn set_horizon_clocks(&mut self, stop: Value, by_index: Vec<(usize, Value)>) {
+            self.horizon_clocks =
+                (!by_index.is_empty()).then(|| Arc::new(HorizonClocks { stop, by_index }));
+        }
+
+        #[inline]
+        fn source_clock(&self, index: usize, time: Value, side: SourceTimeSide) -> Value {
+            if side == SourceTimeSide::LeftLimit
+                && let Some(clocks) = &self.horizon_clocks
+                && time == clocks.stop
+                && let Ok(i) = clocks.by_index.binary_search_by_key(&index, |&(i, _)| i)
+            {
+                return clocks.by_index[i].1;
+            }
+            time
         }
 
         /// Publish Xyce's accepted-state breakpoint tolerance to source devices.
@@ -923,13 +951,21 @@ macro_rules! shared_source_methods {
         pub(crate) fn transient_specs_named_with_pwl(
             &self,
         ) -> impl Iterator<Item = (&str, &crate::netlist::SourceSpec, PwlSnapshot<'_>)> {
+            self.indexed_transient_specs()
+                .map(|(_, name, spec, pwl)| (name, spec, pwl))
+        }
+
+        pub(crate) fn indexed_transient_specs(
+            &self,
+        ) -> impl Iterator<Item = (usize, &str, &crate::netlist::SourceSpec, PwlSnapshot<'_>)> {
             self.names
                 .iter()
                 .zip(&self.source_specs)
                 .zip(&self.pwl_records)
-                .filter_map(|((name, spec), record)| {
+                .enumerate()
+                .filter_map(|(i, ((name, spec), record))| {
                     spec.as_ref()
-                        .map(|spec| (name.as_str(), spec, record.snapshot()))
+                        .map(|spec| (i, name.as_str(), spec, record.snapshot()))
                 })
         }
     };
@@ -1777,7 +1813,7 @@ impl VoltageSources {
         let value = match &self.source_specs[index] {
             Some(spec) => Self::source_time_component_on_side::<false>(
                 spec,
-                time,
+                self.source_clock(index, time, side),
                 self.transient_context,
                 self.pwl_snapshot(index),
                 side,
@@ -1821,6 +1857,7 @@ impl VoltageSources {
             if !time.is_finite() {
                 return None;
             }
+            let time = self.source_clock(index, time, side);
             return match order {
                 0 => Some(self.transient_value_at_on_side(index, time, side)),
                 1 => self.source_specs[index].as_ref().map_or(Some(0.0), |spec| {
@@ -3436,6 +3473,7 @@ pub struct CurrentSources {
     pwl_records: Vec<PwlRecord>,
     /// Optional transient context used to resolve source defaults.
     transient_context: Option<TransientSourceContext>,
+    horizon_clocks: Option<Arc<HorizonClocks>>,
     incidence: OnceLock<Arc<CurrentRows>>,
 }
 
@@ -3462,7 +3500,7 @@ impl CurrentSources {
         match self.source_specs.get(index).and_then(Option::as_ref) {
             Some(spec) => VoltageSources::source_time_component_on_side::<false>(
                 spec,
-                time,
+                self.source_clock(index, time, side),
                 self.transient_context,
                 self.pwl_records[index].snapshot(),
                 side,
@@ -3501,6 +3539,7 @@ impl CurrentSources {
             if !time.is_finite() {
                 return None;
             }
+            let time = self.source_clock(index, time, side);
             return match order {
                 0 => Some(self.value_at_time_on_side(index, time, side)),
                 1 => self.source_specs[index].as_ref().map_or(Some(0.0), |spec| {

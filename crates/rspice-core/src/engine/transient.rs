@@ -6545,7 +6545,7 @@ impl Engine {
         };
         let mut checkpoint_stop =
             state_capture.and_then(state_capture::TransientStateCapture::checkpoint_stop);
-        Self::collect_transient_source_breakpoints(
+        let horizon_sources = Self::collect_transient_source_breakpoints(
             &circuit,
             source_window,
             &mut breakpoints,
@@ -7210,6 +7210,14 @@ impl Engine {
         // and the checkpoint seam must all describe the same source values.
         // Keep them fixed when comparing integration algorithms.
         let incoming_source_limits = source_rules.dialect == SpiceDialect::BestAvailable;
+        if incoming_source_limits && self.config.locked_time_grid.is_none() {
+            circuit
+                .voltage_sources
+                .set_horizon_clocks(tstop, horizon_sources.voltage);
+            circuit
+                .current_sources
+                .set_horizon_clocks(tstop, horizon_sources.current);
+        }
         let mut current_limits = if physical_sources.is_some()
             || (incoming_source_limits
                 && !netlist.measurements.is_empty()

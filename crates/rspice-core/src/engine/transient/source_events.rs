@@ -15,6 +15,28 @@ pub(in crate::engine) enum PhysicalSourceOwner {
     Current(usize),
 }
 
+/// Keep the original storage index when DC-only entries have no source spec.
+pub(super) fn owned_sources(
+    circuit: &crate::CircuitData,
+) -> impl Iterator<
+    Item = (
+        PhysicalSourceOwner,
+        &str,
+        &SourceSpec,
+        crate::circuit::PwlSnapshot<'_>,
+    ),
+> {
+    let voltage = circuit
+        .voltage_sources
+        .indexed_transient_specs()
+        .map(|(i, name, spec, pwl)| (PhysicalSourceOwner::Voltage(i), name, spec, pwl));
+    let current = circuit
+        .current_sources
+        .indexed_transient_specs()
+        .map(|(i, name, spec, pwl)| (PhysicalSourceOwner::Current(i), name, spec, pwl));
+    voltage.chain(current)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine) struct PhysicalSourceEvent {
     pub time: Value,
@@ -414,23 +436,6 @@ impl Engine {
         }
         let (basis, rules) = circuit.independent_source_event_basis().map_err(failure)?;
         let mut events = Vec::new();
-        // Preserve storage indices even when DC-only entries have no SourceSpec.
-        let voltage = circuit
-            .voltage_sources
-            .source_specs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, spec)| spec.as_ref().map(|_| index))
-            .zip(circuit.voltage_sources.transient_specs_named_with_pwl())
-            .map(|(index, entry)| (PhysicalSourceOwner::Voltage(index), entry));
-        let current = circuit
-            .current_sources
-            .source_specs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, spec)| spec.as_ref().map(|_| index))
-            .zip(circuit.current_sources.transient_specs_named_with_pwl())
-            .map(|(index, entry)| (PhysicalSourceOwner::Current(index), entry));
         let expected = circuit
             .voltage_sources
             .source_specs
@@ -444,7 +449,7 @@ impl Engine {
         let words =
             std::mem::size_of::<PhysicalSourceEvent>().div_ceil(std::mem::size_of::<Value>()) + 1;
         let maximum = limits.max_result_values / words;
-        for (owner, (name, spec, waveform)) in voltage.chain(current) {
+        for (owner, name, spec, waveform) in owned_sources(circuit) {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }

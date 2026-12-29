@@ -717,6 +717,74 @@ fn pat_cycles_share_one_seam_clock_and_keep_the_finite_endpoint() {
 }
 
 #[test]
+fn native_stop_uses_each_coalesced_sources_incoming_clock() {
+    use rspice_core::engine::TransientStartupMode;
+
+    for stop in [1_f64, 1.25, 1e-9] {
+        let before = stop.next_down();
+        let earlier = f64::from_bits(stop.to_bits() - 3);
+        let start = f64::from_bits(stop.to_bits() - 8);
+        let width = stop - start;
+        let step = stop / 8.;
+        // The final activation of Ivalid is one resolvable step before
+        // the stop. The later sources land at the stop itself and must
+        // contribute no charge to the interval that ends there.
+        let deck = Netlist::parse(&format!(
+            "incoming clocks\n\
+            Vquiet quiet 0 0\nR0 quiet 0 1\n\
+            Vedge x 0 PWL(0 0 0 1 {stop:e} 1) TD={before:e}\nRx x 0 1k\n\
+            Iedge 0 v PWL(0 0 0 2 {stop:e} 2) TD={earlier:e}\n\
+            Ivalid 0 v PWL(0 0 0 1 {stop:e} 1) TD={start:e}\n\
+            C1 v 0 {width:e}\nR1 v 0 1e18\n\
+            Vother y 0 PWL(0 0 {stop:e} 1)\nRy y 0 1\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let whole = engine.run_tran(&deck, stop, step).unwrap();
+        assert_eq!(whole.time.last(), Some(&stop));
+        assert!(whole.time.contains(&start));
+        assert!(!whole.time.contains(&earlier));
+        assert!(!whole.time.contains(&before));
+        let end = |name| {
+            *whole
+                .try_voltage_waveform_named(name)
+                .unwrap()
+                .last()
+                .unwrap()
+        };
+        assert_eq!(end("x"), 0.);
+        assert_eq!(end("y"), 1.);
+        assert!(
+            (end("v") - 1.).abs() < 1e-12,
+            "at {stop:e} got {:e} V",
+            end("v")
+        );
+
+        let (_, cut) = engine
+            .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                &deck,
+                (stop, step),
+                start,
+                TransientStartupMode::OperatingPoint,
+                &NoAbort,
+            )
+            .unwrap();
+        let state = cut.into_checkpoint().unwrap();
+        let (tail, _) = engine
+            .run_tran_resume_with_abort(&deck, &state, stop, step, &NoAbort)
+            .unwrap();
+        let offset = whole.time.len() - tail.time.len();
+        assert_eq!(tail.time, whole.time[offset..]);
+        for node in ["v", "x", "y"] {
+            assert_eq!(
+                tail.try_voltage_waveform_named(node).unwrap(),
+                &whole.try_voltage_waveform_named(node).unwrap()[offset..]
+            );
+        }
+    }
+}
+
+#[test]
 fn native_pulse_before_a_clock_spacing_change_keeps_its_final_step() {
     for stop in [
         1.0,
