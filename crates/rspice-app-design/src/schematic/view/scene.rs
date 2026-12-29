@@ -1455,6 +1455,18 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
         .operating_point_badges
         .current(voltage_badge_fingerprint(state, &dc_op))
         .map_or_else(|| voltage_badges(state, &dc_op), |badges| badges.to_vec());
+    // The net whose wire is selected stands with the selection, as one lit
+    // from the navigator does. Wires of several nets select no one net.
+    let selected_wires = &state.model.schematic.session.editor.selection.wires;
+    if !selected_wires.is_empty() {
+        let mut selected = annotations.iter_mut().filter(|annotation| {
+            matches!(&annotation.subject, BadgeSubject::Net { wires, .. }
+                if wires.iter().any(|wire| selected_wires.contains(wire)))
+        });
+        if let (Some(net), None) = (selected.next(), selected.next()) {
+            net.class = 0;
+        }
+    }
     let back_annotation = state.design.schematic_visibility.back_annotation;
 
     let retained_currents = retained_annotation.is_none_or(|annotation| {
@@ -1829,6 +1841,41 @@ pub mod tests {
         );
         assert!(annotations[1].selected_current);
         assert_eq!(annotations[1].class, 0);
+    }
+
+    /// Selecting a wire selects its net: the net's voltage then stands with
+    /// the selection, whatever is in its way. Wires of two nets do not.
+    #[test]
+    fn a_net_whose_wire_is_selected_shows_its_voltage() {
+        let mut state = state_with_operating_point();
+        let out = state
+            .model
+            .schematic
+            .add_wire(vec![Point::new(20, 10), Point::new(40, 10)])
+            .expect("a wire");
+        state.model.simulation.source.cross_probe.update(
+            state.model.workspace.content.active_view.clone(),
+            HashMap::from([(Point::new(20, 10), "out".to_owned())]),
+            HashMap::from([("out".to_owned(), vec![Point::new(20, 10)])]),
+            HashMap::new(),
+            state.model.schematic.topology_version(),
+        );
+        let class = |state: &DesignTestHost| {
+            operating_point_annotations(&canvas_facts(state))
+                .into_iter()
+                .find(|badge| matches!(badge.subject, BadgeSubject::Net { .. }))
+                .map(|badge| badge.class)
+        };
+        assert_eq!(class(&state), Some(3));
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .wires
+            .insert(out);
+        assert_eq!(class(&state), Some(0));
     }
 
     /// A net named by a label on the sheet shows its value only, set right
