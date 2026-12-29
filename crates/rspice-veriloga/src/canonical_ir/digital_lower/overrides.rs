@@ -173,7 +173,7 @@ impl ProcessLowerer<'_> {
         target: &DigitalLValue,
     ) -> Option<DigitalWriteTarget> {
         let mut reads = BTreeSet::new();
-        collect_lvalue_index_reads(target, &mut reads);
+        collect_index_reads(target, &mut reads, false);
         let runtime_index = reads.iter().any(|read| {
             self.lookup_local(read).is_some()
                 || self.index.contains_key(read.as_str())

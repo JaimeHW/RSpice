@@ -274,6 +274,22 @@ fn disjoint_static_prefixes_are_independent_even_when_the_range_is_reversed() {
 }
 
 #[test]
+fn force_and_release_accept_static_queries_but_refuse_runtime_dimensions() {
+    use rspice_veriloga::canonical_ir::digital::DigitalWriteSelect;
+    let plan = top("logic [3:0] a; wire [7:0] w;
+         initial begin force w[$bits(a)]=d; release w[$size(a)]; end")
+    .unwrap();
+    assert_eq!(plan.overrides.len(), 2);
+    for site in &plan.overrides {
+        assert_eq!(site.targets[0].target.select, DigitalWriteSelect::Bit(4));
+    }
+    let error = top("logic [3:0] a; wire [7:0] w; initial force w[$size(a,d)]=1;")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("must be a constant"), "{error}");
+}
+
+#[test]
 fn dynamic_selects_and_system_tasks_reserve_their_complete_prefix() {
     for (decl, statement) in [
         ("logic [3:0] r;", "r[rst] = d;"),
