@@ -7685,8 +7685,8 @@ fn measurement_node_waveform<'a>(
 ) -> Result<Option<impl Iterator<Item = Value> + 'a>, String> {
     // Both sides can span a long transient. Borrow the original samples
     // and represent ground by an implicit zero instead of a third column.
-    let values = if node == "0" {
-        None
+    let (values, zeros) = if node == "0" {
+        (&[][..], point_count)
     } else {
         let Some(waveform) = signals.get(node)? else {
             return Ok(None);
@@ -7697,10 +7697,13 @@ fn measurement_node_waveform<'a>(
                 waveform.len()
             ));
         }
-        Some(waveform)
+        (waveform, 0)
     };
     Ok(Some(
-        (0..point_count).map(move |i| values.map_or(0.0, |v| v[i])),
+        values
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0.0, zeros)),
     ))
 }
 
