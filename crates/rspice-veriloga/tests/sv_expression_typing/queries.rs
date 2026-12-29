@@ -313,6 +313,49 @@ fn a_function_inside_a_type_selected_branch_keeps_its_result_width() {
 }
 
 #[test]
+fn generated_nettypes_keep_imported_and_local_data_ranges_across_specialization() {
+    for (width, expected) in [(4, "00000100"), (9, "00001001")] {
+        let source = format!(
+            r#"package p; nettype logic [5:0] bus; endpackage
+    module leaf #(parameter int W=4)();
+        import p::*;
+        nettype logic [W-1:0] local_bus;
+        logic [7:0] result;
+        if (W==4) begin : row
+            bus n;
+            if ($bits(n)==6) initial result=W;
+            else initial result=1;
+        end else begin : row
+            local_bus n;
+            if ($bits(n)==W) initial result=$bits(n);
+            else initial result=1;
+        end
+    endmodule
+    module m; leaf #(.W({width})) u(); endmodule"#
+        );
+        assert_eq!(execute(&source, ["u.result"]), [expected]);
+    }
+}
+
+#[test]
+fn selected_generated_declarations_must_resolve_visible_types() {
+    for body in ["missing n;", "wire missing n;", "late n;", "wire late n;"] {
+        let source = format!(
+            "module m;
+            typedef logic [3:0] word;
+            int result;
+            if ($bits(word)==4) begin : row {body} initial result=$bits(n); end
+            typedef logic [2:0] late;
+        endmodule"
+        );
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{body}");
+    }
+}
+
+#[test]
 fn nested_generate_queries_follow_named_objects_and_signatures() {
     let source = r#"module m;
         typedef logic [7:4] word;

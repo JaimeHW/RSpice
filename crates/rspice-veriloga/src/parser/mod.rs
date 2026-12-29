@@ -7019,7 +7019,7 @@ pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error:
     expanded.unspecialized_parameters = module.unspecialized_parameters.clone();
     let mut next_process_id = template.next_process_id;
     generate::expand(&mut expanded, &mut next_process_id)?;
-    if expanded.sv_types.is_some() {
+    if expanded.sv_types.is_some() || expanded.language == SourceLanguage::SystemVerilog {
         crate::semantic::packages::type_parameters::generated_objects(&mut expanded)?;
     }
     crate::semantic::defparam::apply_generated(&mut expanded, &template.defparams)?;

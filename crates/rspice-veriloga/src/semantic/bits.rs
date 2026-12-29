@@ -179,7 +179,7 @@ impl ObjectTypes {
         }
         for net in &module.digital_nets {
             // Named objects take their full shape from the alias below.
-            if generated && net.nettype.is_some() {
+            if generated && net.nettype.is_some() && !net.kind.bound_nettype() {
                 continue;
             }
             for item in &net.items {

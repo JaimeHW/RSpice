@@ -4,9 +4,39 @@
 
 use super::*;
 
-pub(super) struct BoundNettype {
-    pub(super) kind: DigitalNetKind,
-    pub(super) packed: Option<Box<SvPackedType>>,
+impl BoundNettype {
+    pub(crate) fn apply(
+        &self,
+        net: &mut DigitalNetDecl,
+        rows: &mut HashMap<SmolStr, Vec<VectorRange>>,
+    ) {
+        net.kind = self.kind;
+        if let Some(data) = &self.packed {
+            if data.record.is_some()
+                && let Some(first) = net.items.first()
+            {
+                // The storage range is private. Record patterns are sized by
+                // member, even for a net with a user-defined resolver.
+                rows.remove(&first.name);
+            }
+            net.range = data.range.clone();
+            net.signedness = data.signedness;
+        }
+    }
+}
+
+impl SvTypes {
+    pub(super) fn attach_record(&mut self, ty: &SvPackedType, name: &SmolStr) {
+        let Some(layout) = &ty.record else { return };
+        let rspice_veriloga_runtime::packed_word::PackedKind::Record(origin) = layout.kind else {
+            return;
+        };
+        let key: SmolStr = format!("\0record:{origin}").into();
+        self.aliases
+            .entry(key.clone())
+            .or_insert_with(|| ty.clone());
+        self.objects.insert(name.clone(), key);
+    }
 }
 
 pub(super) struct Definition<'u> {

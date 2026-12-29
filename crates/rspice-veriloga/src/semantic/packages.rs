@@ -34,7 +34,7 @@ mod typedefs;
 use crate::ast::*;
 use crate::error::{SemanticError, SemanticErrorKind};
 use crate::source::Span;
-use nettypes::BoundNettype;
+
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -675,6 +675,42 @@ impl Unit {
             }
         }
 
+        // The template can later select a different branch. Bind known
+        // nettypes here, while imports and resolver slots are available.
+        // Undefined names are checked only in the selected branch.
+        let mut generated = HashMap::new();
+        if let Some(template) = &module.generate_template
+            && (!nettypes.is_empty()
+                || bound
+                    .values()
+                    .any(|(_, decl)| matches!(decl, Declared::Nettype(_)))
+                || scoped
+                    .iter()
+                    .any(|((_, decl), _)| matches!(decl, Declared::Nettype(_))))
+        {
+            for net in template
+                .module
+                .generates
+                .iter()
+                .flat_map(GenerateConstruct::written_blocks)
+                .flat_map(|block| &block.items.digital_nets)
+            {
+                let Some(target) = &net.nettype else { continue };
+                if net.kind != DigitalNetKind::UNBOUND_NETTYPE
+                    || context.check_order(target).is_err()
+                {
+                    continue;
+                }
+                let key = target.written();
+                if let Some(binding) = net_resolutions.get(key.as_str()) {
+                    generated.insert(target.span, binding.clone());
+                } else if let Ok(def) = context.nettype(target, types_in_scope, 0) {
+                    let binding = def.bind(&mut parameters, &mut resolvers)?;
+                    generated.insert(target.span, binding.clone());
+                    net_resolutions.insert(key.into(), binding);
+                }
+            }
+        }
         for (&name, &(scope, found)) in &bound {
             parameters.import(name.into(), scope, found)?;
         }
@@ -688,6 +724,10 @@ impl Unit {
             parameters.import(scope.qualify(name), scope, found)?;
         }
         let mut types = parameters.attach_types(types);
+        if !generated.is_empty() {
+            std::sync::Arc::make_mut(types.get_or_insert_with(Default::default))
+                .generated_nettypes = Some(std::sync::Arc::new(generated));
+        }
         // Nettype names are not data type aliases. Attach storage and
         // tracing information under a private key so variable conversion
         // cannot accidentally turn a resolved net into a variable.
@@ -703,17 +743,7 @@ impl Unit {
                 else {
                     return;
                 };
-                let Some(layout) = &ty.record else { return };
-                let rspice_veriloga_runtime::packed_word::PackedKind::Record(origin) = layout.kind
-                else {
-                    return;
-                };
-                let key: SmolStr = format!("\0record:{origin}").into();
-                types
-                    .aliases
-                    .entry(key.clone())
-                    .or_insert_with(|| ty.clone());
-                types.objects.insert(name.clone(), key);
+                types.attach_record(ty, name);
             };
             for decl in &module.digital_nets {
                 if let Some(target) = &decl.nettype {
@@ -785,18 +815,7 @@ impl BoundModule {
             if let Some(target) = &net.nettype
                 && let Some(bound) = self.net_resolutions.get(target.written().as_str())
             {
-                net.kind = bound.kind;
-                if let Some(data) = &bound.packed {
-                    if data.record.is_some()
-                        && let Some(first) = net.items.first()
-                    {
-                        // The storage range is private. Record patterns are sized by
-                        // member, even for a net with a user-defined resolver.
-                        module.packed_rows.remove(&first.name);
-                    }
-                    net.range = data.range.clone();
-                    net.signedness = data.signedness;
-                }
+                bound.apply(net, &mut module.packed_rows);
             }
         }
         for port in &mut module.port_declarations {

@@ -306,32 +306,7 @@ impl<'u> ModuleScope<'_, 'u> {
                 }
             }
         }
-        for net in &self.module.digital_nets {
-            let Some(target) = &net.nettype else { continue };
-            let name: SmolStr = target.written().into();
-            if !types.aliases.contains_key(&name) {
-                continue;
-            }
-            if let Some(decl) = self.module.typedefs.iter().find(|ty| ty.name == name)
-                && target.span.start < decl.span.start
-            {
-                return Err(error(
-                    format!("typedef `{name}` must be declared before use"),
-                    target.span,
-                ));
-            }
-            if net.kind != DigitalNetKind::UNBOUND_NETTYPE {
-                types.explicit_net_types.push((name.clone(), target.span));
-            }
-            for item in &net.items {
-                let data = &types.aliases[&name];
-                let rank = item.dimensions.len() + data.unpacked.len();
-                if rank != 0 && data.enumeration.is_some() {
-                    types.enum_ranks.insert(item.name.clone(), rank);
-                }
-                types.objects.insert(item.name.clone(), name.clone());
-            }
-        }
+        types.register_objects(self.module, false)?;
         // Importing a type alone must retain even its unreferenced labels.
         types.imported_enums = self.unit.enum_values.clone();
         Ok(Some(Arc::new(types)))
@@ -370,6 +345,56 @@ impl SvTypes {
                     format!("inout port requires a four-state net, found `{ty}`"),
                     port.span,
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_objects(
+        &mut self,
+        module: &Module,
+        generated: bool,
+    ) -> Result<(), SemanticError> {
+        let nettypes = self.generated_nettypes.clone();
+        for net in &module.digital_nets {
+            let Some(target) = &net.nettype else { continue };
+            if net.kind.bound_nettype() {
+                if let Some(ty) = nettypes
+                    .as_deref()
+                    .and_then(|table| table.get(&target.span))
+                    .and_then(|bound| bound.packed.as_deref())
+                {
+                    for item in &net.items {
+                        self.attach_record(ty, &item.name);
+                    }
+                }
+                continue;
+            }
+            let name: SmolStr = target.written().into();
+            if !self.aliases.contains_key(&name) {
+                if generated {
+                    return Err(missing(target));
+                }
+                continue;
+            }
+            if let Some(decl) = module.typedefs.iter().find(|ty| ty.name == name)
+                && target.span.start < decl.span.start
+            {
+                return Err(error(
+                    format!("typedef `{name}` must be declared before use"),
+                    target.span,
+                ));
+            }
+            if net.kind != DigitalNetKind::UNBOUND_NETTYPE {
+                self.explicit_net_types.push((name.clone(), target.span));
+            }
+            for item in &net.items {
+                let data = &self.aliases[&name];
+                let rank = item.dimensions.len() + data.unpacked.len();
+                if rank != 0 && data.enumeration.is_some() {
+                    self.enum_ranks.insert(item.name.clone(), rank);
+                }
+                self.objects.insert(item.name.clone(), name.clone());
             }
         }
         Ok(())

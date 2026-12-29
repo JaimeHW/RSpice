@@ -556,21 +556,8 @@ pub(crate) fn generated_objects(module: &mut Module) -> crate::error::CompileRes
     if !module.digital_nets.iter().any(|net| net.nettype.is_some()) {
         return Ok(());
     }
-    let Some(mut types) = module.sv_types.take() else {
-        return Ok(());
-    };
-    for net in &module.digital_nets {
-        if let Some(target) = &net.nettype {
-            let key: SmolStr = target.written().into();
-            if types.aliases.contains_key(&key) {
-                for item in &net.items {
-                    Arc::make_mut(&mut types)
-                        .objects
-                        .insert(item.name.clone(), key.clone());
-                }
-            }
-        }
-    }
+    let mut types = module.sv_types.take().unwrap_or_default();
+    Arc::make_mut(&mut types).register_objects(module, true)?;
     types.apply(module);
     module.sv_types = Some(types);
     crate::parser::flatten_typed_objects(module)?;

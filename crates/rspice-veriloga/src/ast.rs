@@ -297,8 +297,17 @@ pub(crate) struct SvWaveField {
     pub range: Option<(i64, i64)>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct BoundNettype {
+    pub(crate) kind: DigitalNetKind,
+    pub(crate) packed: Option<Box<SvPackedType>>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct SvTypes {
+    /// Nettype bindings of authored generate items. Every instance and
+    /// iteration shares the declaration's original resolver slot.
+    pub generated_nettypes: Option<std::sync::Arc<std::collections::HashMap<Span, BoundNettype>>>,
     pub imported_enums: std::sync::Arc<SvEnumValues>,
     pub packed_fields: std::collections::BTreeMap<SmolStr, Vec<SvWaveField>>,
     /// Enumerators actually visible here, including scoped spellings.
@@ -3252,6 +3261,10 @@ impl DigitalNetKind {
         integral: None,
         resolution: None,
     };
+
+    pub(crate) fn bound_nettype(self) -> bool {
+        self.user_declaration().is_some() && self != Self::UNBOUND_NETTYPE
+    }
 
     pub(crate) const fn user_declaration(self) -> Option<u32> {
         match self {

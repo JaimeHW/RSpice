@@ -972,6 +972,19 @@ impl Unroller<'_> {
             })
             .collect::<Vec<_>>();
         self.expand_items(&block.items, out, true);
+        if let Some(bindings) = self
+            .query_types
+            .as_deref()
+            .and_then(|t| t.generated_nettypes.as_deref())
+        {
+            for net in &mut out.digital_nets {
+                if let Some(target) = &net.nettype
+                    && let Some(bound) = bindings.get(&target.span)
+                {
+                    bound.apply(net, &mut out.packed_rows);
+                }
+            }
+        }
 
         // A nested condition can query the type of a generated object or
         // function. Use the qualified declarations with this iteration's
