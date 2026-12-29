@@ -477,6 +477,20 @@ impl QueryOperand<'_> {
         if !a_array || !b_array {
             return Some(a_array == b_array);
         }
+        // Integral shape alone does not make independently declared
+        // enumerations equivalent. The scope owns both declaration Arcs.
+        if let Some(enums) = &lowerer.constants.enums {
+            let id = |value: &Self| {
+                let name = value.object?.0;
+                enums
+                    .get(name)
+                    .filter(|_| lowerer.lookup_local(name).is_none())
+                    .map(std::sync::Arc::as_ptr)
+            };
+            if id(self) != id(other) {
+                return Some(false);
+            }
+        }
         let (a, left) = self.array_shape(lowerer)?;
         let (b, right) = other.array_shape(lowerer)?;
         Some(

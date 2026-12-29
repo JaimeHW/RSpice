@@ -15,6 +15,7 @@ use std::collections::HashSet;
 pub(super) struct ResolvedConstants {
     pub(super) preparing: constant_functions::Preparing,
     pub(super) parameter_array_types: crate::ast::ParameterArrayTypes,
+    pub(super) enums: crate::semantic::bits::EnumOrigins,
     pub static_words: HashSet<SmolStr>,
     pub layouts: HashMap<SmolStr, bits::Layout>,
     pub bits: HashMap<SmolStr, (FourStateValue, bool)>,
@@ -571,6 +572,7 @@ fn seeded(source: &DigitalConstants) -> ResolvedConstants {
         preparing: Default::default(),
         parameter_array_types: source.parameter_array_types.clone(),
         static_words: HashSet::new(),
+        enums: source.objects.enums.clone(),
         layouts: HashMap::new(),
         bits: HashMap::new(),
         bounds: HashMap::new(),
@@ -692,6 +694,7 @@ pub(super) fn parameter_assignments(
         .collect::<Result<Vec<_>, _>>()?;
     let declarations: Vec<_> = prepared.iter().map(|value| value.as_ref()).collect();
     let mut resolved = ResolvedConstants {
+        enums: objects.enums.clone(),
         functions: functions.clone(),
         ..Default::default()
     };

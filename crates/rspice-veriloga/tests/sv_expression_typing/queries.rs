@@ -301,6 +301,38 @@ fn conditional_fixed_array_queries_keep_element_and_unpacked_axes() {
 }
 
 #[test]
+fn enum_array_queries_preserve_aliases_and_check_each_specialization() {
+    let source = r#"package palette;
+        typedef enum logic [7:4] {RED,GREEN} color_t;
+        typedef enum logic [7:4] {ON,OFF} flag_t;
+        typedef color_t alias_t;
+    endpackage
+    module leaf #(parameter type T=palette::color_t)();
+        palette::color_t a[0:2];
+        T b[8:6];
+        int i;
+        localparam int W=$bits(i?a:b);
+        logic [3:0] result;
+        initial result=W;
+    endmodule
+    module m; leaf #(.T(palette::alias_t)) u(); endmodule"#;
+    for (expr, expected) in [("$bits(i?a:b)", "1100"), ("$bits(a===b)", "0001")] {
+        let valid = source.replace("$bits(i?a:b)", expr);
+        assert_eq!(execute(&valid, ["u.result"]), [expected]);
+        for ty in ["palette::flag_t", "logic [7:4]"] {
+            let bad = valid.replace(
+                "u(); endmodule",
+                &format!("u(); leaf #(.T({ty})) invalid(); endmodule"),
+            );
+            let result = VerilogACompiler::default()
+                .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")));
+            assert!(result.is_err(), "{expr} with {ty}");
+        }
+    }
+}
+
+#[test]
 fn conditional_queries_reject_incompatible_arrays() {
     for other in [
         "logic [7:4] b[0:3]",

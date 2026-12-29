@@ -5,7 +5,22 @@ use smol_str::SmolStr;
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ObjectTypes(Option<Arc<HashMap<SmolStr, Object>>>);
+pub(crate) struct ObjectTypes {
+    values: Option<Arc<HashMap<SmolStr, Object>>>,
+    pub enums: EnumOrigins,
+}
+
+// Aliases share their enum declaration. Keep the small subset of
+// names with nominal identity out of the ordinary object layouts.
+pub(crate) type EnumOrigins = Option<Arc<HashMap<SmolStr, Arc<SvEnumeration>>>>;
+
+fn inherit_enum(enums: &mut EnumOrigins, name: &SmolStr, source: &str) {
+    if let Some(map) = enums
+        && let Some(identity) = map.get(source).cloned()
+    {
+        Arc::make_mut(map).insert(name.clone(), identity);
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Object {
@@ -29,16 +44,23 @@ pub(crate) enum PackedRanges {
 
 impl ObjectTypes {
     pub fn get(&self, name: &str) -> Option<&Object> {
-        self.0.as_ref()?.get(name)
+        self.values.as_ref()?.get(name)
     }
 
     pub fn of(module: &Module) -> Self {
         let mut types = HashMap::new();
+        let mut enums: EnumOrigins = None;
         // A cast of the form T'(expr) can name a typedef even in a module
         // with no explicit type queries. Its width is resolved in exactly
         // the same dependency graph as any other constant dimension.
         if let Some(table) = &module.sv_types {
             for (name, data) in &table.aliases {
+                if module.queries_bits
+                    && let Some(identity) = &data.enumeration
+                {
+                    Arc::make_mut(enums.get_or_insert_with(Default::default))
+                        .insert(name.clone(), identity.clone());
+                }
                 types.insert(
                     name.clone(),
                     Object {
@@ -61,20 +83,23 @@ impl ObjectTypes {
                 );
             }
         }
-        if !module.queries_bits {
-            return if types.is_empty() {
-                Self::default()
-            } else {
-                Self(Some(Arc::new(types)))
-            };
+        if !module.queries_bits && types.is_empty() {
+            return Self::default();
         }
-        let mut scope = Self(Some(Arc::new(types)));
-        scope.add_objects(module, false);
+        let mut scope = Self {
+            values: Some(Arc::new(types)),
+            enums,
+        };
+        if module.queries_bits {
+            scope.add_objects(module, false);
+        }
         scope
     }
 
     pub(crate) fn add_objects(&mut self, module: &Module, generated: bool) {
-        let Some(types) = &mut self.0 else { return };
+        let Some(types) = &mut self.values else {
+            return;
+        };
         let types = Arc::make_mut(types);
         // Packed rows are a single vector in signal storage. Preserve each
         // declared range for dimension queries, including after specialization.
@@ -103,6 +128,7 @@ impl ObjectTypes {
         // Generated variables have no entry in the unexpanded template.
         if let Some(table) = &module.sv_types {
             for (name, key) in &table.objects {
+                inherit_enum(&mut self.enums, name, key);
                 if let Some(Object {
                     packed: PackedRanges::Aggregate(data),
                     ..
@@ -254,6 +280,7 @@ impl ObjectTypes {
                     else {
                         continue;
                     };
+                    inherit_enum(&mut self.enums, &item.name, &key);
                     object.named = None;
                     object.span = item.span;
                     object.writable = net.kind == DigitalNetKind::UNBOUND_NETTYPE;
@@ -277,6 +304,7 @@ impl ObjectTypes {
         // declaration so parameterized dimensions survive specialization.
         for input in module.clocking.iter().flat_map(|block| &block.signals) {
             if let Some(object) = types.get(&input.source.name).cloned() {
+                inherit_enum(&mut self.enums, &input.storage, &input.source.name);
                 types.insert(input.storage.clone(), object);
             }
         }
@@ -285,10 +313,15 @@ impl ObjectTypes {
     // register_scope allocates unique concrete names, even in the presence
     // of escaped identifiers. Removing them restores the outer object table.
     pub(crate) fn remove_generated<'a>(&mut self, names: impl Iterator<Item = &'a SmolStr>) {
-        if let Some(types) = &mut self.0 {
+        if let Some(types) = &mut self.values {
             let types = Arc::make_mut(types);
             for name in names {
                 types.remove(name);
+                if let Some(enums) = &mut self.enums
+                    && enums.contains_key(name)
+                {
+                    Arc::make_mut(enums).remove(name);
+                }
             }
         }
     }
