@@ -536,7 +536,7 @@ fn compile_and_time(
     // a change that regresses the real build.
     let started = Instant::now();
     let compile = portable_math::rustc()
-        .arg("--edition=2021")
+        .arg("--edition=2024")
         .arg("-C")
         .arg("opt-level=3")
         .arg("-C")

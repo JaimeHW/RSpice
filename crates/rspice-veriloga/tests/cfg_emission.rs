@@ -276,7 +276,7 @@ for call in calls {{ println!("{{call}}"); }}
     let binary = directory.join(format!("output_tasks{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&source, &program).unwrap();
     let compiled = portable_math::rustc()
-        .args(["--edition=2021", "-O", "-o"])
+        .args(["--edition=2024", "-O", "-o"])
         .arg(&binary)
         .arg(&source)
         .output()
@@ -1161,7 +1161,7 @@ fn compile_and_run(directory: &Path, name: &str, program: &str) -> Vec<f64> {
     std::fs::write(&source, program).expect("scratch directory is writable");
 
     let compile = portable_math::rustc()
-        .arg("--edition=2021")
+        .arg("--edition=2024")
         .arg("-O")
         .arg("-o")
         .arg(&binary)
