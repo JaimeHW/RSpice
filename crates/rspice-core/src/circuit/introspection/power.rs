@@ -392,7 +392,26 @@ impl CircuitData {
         );
         sample!(&self.vdmoses.devices, d, []);
         sample!(&self.bjts.devices, d, [d.node_rth, d.node_xf1, d.node_xf2]);
-        sample!(&self.jfets, d, []);
+        if dc_bias {
+            for jfet in &self.jfets {
+                // Multiply intrinsic branch drops by the same conductive currents
+                // as the DC report. The owned lead resistors are added below.
+                let voltage = |n| {
+                    solution_node_voltage(solution, n)
+                        .ok_or("JFET power observation node outside solution")
+                };
+                let vd = voltage(jfet.drain)?;
+                let vg = voltage(jfet.gate)?;
+                let vs = voltage(jfet.source)?;
+                let [ids, igs, igd] = jfet.conductive_branch_currents_at(solution);
+                powers.insert(
+                    &jfet.name,
+                    ids * (vd - vs) + igs * (vg - vs) + igd * (vg - vd),
+                );
+            }
+        } else {
+            sample!(&self.jfets, d, []);
+        }
         // A split RSW sidewall dissipates inside the diode it belongs to.
         for diode in &self.diodes.devices {
             let value = if dc_bias {

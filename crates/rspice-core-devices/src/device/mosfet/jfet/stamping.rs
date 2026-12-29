@@ -218,12 +218,9 @@ impl Jfet {
         Self::report_branch_currents([self.eval_ids, self.eval_igs, self.eval_igd], displacement)
     }
 
+    /// Intrinsic conductive currents D-S, G-S and G-D at the accepted point.
     #[doc(hidden)]
-    pub fn authored_reported_currents(
-        &self,
-        solution: &[Value],
-        displacement: [Value; 3],
-    ) -> Result<[Value; 5], String> {
+    pub fn conductive_branch_currents_at(&self, solution: &[Value]) -> [Value; 3] {
         // Cached evaluations can be anchored away from accepted voltages.
         // Include the same movement from that anchor that supplied KCL.
         let stamp = self.linearized_branch_stamp(solution);
@@ -233,12 +230,21 @@ impl Jfet {
         let vgs = vg - vs;
         let vgd = vg - vd;
         let vds = vd - vs;
+        [
+            stamp.ids_eq + stamp.gm * vgs + stamp.gds * vds,
+            stamp.igs_eq + stamp.ggs * vgs,
+            stamp.igd_eq + stamp.ggd * vgd + stamp.gmg * vgs + stamp.gmd * vds,
+        ]
+    }
+
+    #[doc(hidden)]
+    pub fn authored_reported_currents(
+        &self,
+        solution: &[Value],
+        displacement: [Value; 3],
+    ) -> Result<[Value; 5], String> {
         let mut currents = Self::report_branch_currents(
-            [
-                stamp.ids_eq + stamp.gm * vgs + stamp.gds * vds,
-                stamp.igs_eq + stamp.ggs * vgs,
-                stamp.igd_eq + stamp.ggd * vgd + stamp.gmg * vgs + stamp.gmd * vds,
-            ],
+            self.conductive_branch_currents_at(solution),
             displacement,
         );
         for (index, external, internal, conductance) in [

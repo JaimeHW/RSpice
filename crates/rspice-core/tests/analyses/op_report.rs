@@ -615,6 +615,36 @@ fn native_transistor_temperature_reports_cover_all_families_and_soi_self_heating
 }
 
 #[test]
+fn floating_jfet_conductive_power_balances_its_drives_and_includes_leads_once() {
+    let engine = Engine::default();
+    for (kind, sign) in [("NJF", 1.), ("PJF", -1.)] {
+        for (drop, leads) in [(1e-6, ""), (-1e-6, ""), (0.1, "RD=17 RS=53")] {
+            let vds = sign * drop;
+            let vgs = -sign * 0.25;
+            let deck = Netlist::parse(&format!(
+                "Floating JFET\nV1 d s {vds}\nVG g s {vgs}\nVS s 0 50\nJ1 d g s jm\n\
+                 .model jm {kind}(BETA=1m VTO=-2 LAMBDA=.03 IS=1e-14 {leads})\n.end\n"
+            ))
+            .unwrap();
+            let (op, report) = engine.run_dc_op_with_report(&deck).unwrap();
+            let expected = -vds * op.branch_current_named("V1").unwrap()
+                - vgs * op.branch_current_named("VG").unwrap();
+            let jfet = report
+                .entries
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case("j1"))
+                .unwrap();
+            let power = jfet.params.iter().find(|(k, _)| *k == "power").unwrap().1;
+            assert!(expected > 0.);
+            assert!(
+                (power / expected - 1.).abs() < 1e-7,
+                "{kind} {drop} V: {power} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn conductive_power_observations_balance_native_devices_and_owned_series_losses() {
     use rspice_core::netlist::ElementKind;
     let engine = Engine::new(SimulationConfig::default());
