@@ -1814,12 +1814,13 @@ fn serialize_host_document(state: &LiveHost<'_>, doc: &str) -> Option<Vec<u8>> {
                 return None;
             }
         };
-        // Result datasets are deliberately not streamed — every participant
-        // holds a full seat and runs the mirrored design locally — and the
-        // host's on-disk path is machine-local, so neither crosses the wire.
+        // Result datasets are deliberately not streamed: every participant
+        // holds a full seat and runs the mirrored design locally.
         project.file.simulation_results = Default::default();
-        project.file.simulation_results_warning = None;
-        project.file.workspace.project.path = None;
+        if let Err(error) = project.file.leave_this_computer() {
+            log::warn!("live project snapshot failed: {error}");
+            return None;
+        }
         return match crate::io::project_io::serialize_project_file(&project) {
             Ok(text) => Some(text.into_bytes()),
             Err(error) => {
