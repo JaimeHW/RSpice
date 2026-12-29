@@ -15,6 +15,7 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::docks::console::CONSOLE_BODY_PADDING_TOP;
+use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultStepCoordinate};
 use rspice_results::result_presentation::{AnalysisPresentationKey, WavePanePresentationKey};
 use rspice_results::visualization_document::{Strip, StripAxis, StripMember};
 use rspice_results_ui::selection::SelectedResultTrace;
@@ -233,6 +234,63 @@ fn the_analysis_select_lists_both_and_switches() {
     assert_eq!(shown(&user), Some(AC), "the pick is shown");
     assert!(plots(&user, "|V(out)|"), "the sweep is plotted");
     assert!(!plots(&user, "V(in)"), "the transient gives way");
+}
+
+/// The points of a stepped transient are drawn as one, so the select names
+/// them once, by their number, whichever of them the data browser shows.
+#[test]
+fn the_analysis_select_names_a_stepped_analysis_once() {
+    let mut user = plot_page(vec![wave("V(in)", "V", 1.0)], 320.0);
+    let simulation = &mut user.app.state.model.simulation;
+    let ran = simulation.retained.runs.first().expect("the run").clone();
+    let solved = ran.analyses[TRAN].provenance().expect("its plan").clone();
+    let mut run = SimulationRun::new(1);
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    run.add_analysis(ran.analyses[AC].clone());
+    for (index, value) in [1.0e-9, 2.0e-9, 5.0e-9].into_iter().enumerate() {
+        let member = AnalysisResultFamilyMember::StepPoint {
+            index,
+            coordinate: vec![AnalysisResultStepCoordinate {
+                name: "c".to_owned(),
+                value,
+                unit: String::new(),
+            }],
+        };
+        let label = format!("Transient \u{b7} {}", member.label());
+        let solved = solved
+            .clone()
+            .with_family_member(Some(member))
+            .expect("a point of the sweep");
+        run.add_analysis(
+            AnalysisResult::new(index as u64 + 3, AnalysisType::Transient, label)
+                .with_provenance(solved)
+                .with_waveforms(vec![wave("V(in)", "V", 1.0)]),
+        );
+    }
+    simulation.retained.runs = vec![run].into();
+    simulation.select_run(0);
+    simulation.select_analysis(3);
+    user.settle();
+
+    user.click("Analysis");
+    let listed: Vec<&str> = user
+        .named
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| name.starts_with("Transient"))
+        .collect();
+    assert!(!listed.is_empty(), "the select lists the transient");
+    assert!(
+        listed
+            .iter()
+            .all(|name| *name == "Transient \u{b7} 3 points"),
+        "{listed:?}"
+    );
+    user.click("AC Analysis");
+    assert_eq!(shown(&user), Some(AC));
+    user.click("Analysis");
+    user.click("Transient \u{b7} 3 points");
+    assert_eq!(shown(&user), Some(1), "the first point stands for them all");
 }
 
 /// A probe of a signal the other analysis holds switches the page to that

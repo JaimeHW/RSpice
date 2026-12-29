@@ -626,9 +626,20 @@ fn show_strips(ui: &mut Ui, state: &mut ResultsParts<'_>, stack: Stack) {
     let trace_width = state.model.preferences.wave_trace_width();
     let fitted = match stack {
         Stack::Sheet => None,
+        // A member of a family is drawn on the family's strip.
         Stack::PlotPage(analysis) => analysis
-            .filter(|analysis| models.iter().any(|model| model.analysis_key == *analysis))
-            .or_else(|| models.first().map(|model| model.analysis_key)),
+            .and_then(|analysis| {
+                let own = models.iter().find(|model| model.analysis_key == analysis);
+                own.or_else(|| {
+                    let (index, _) = analysis.resolve(state.model.simulation.active_run()?)?;
+                    models.iter().find(|model| {
+                        let family = model.family.as_ref();
+                        family.is_some_and(|family| family.holds(index))
+                    })
+                })
+            })
+            .or_else(|| models.first())
+            .map(|model| model.analysis_key),
     };
     state.results.fitted_strip = fitted;
     let zone = ui.available_rect_before_wrap();

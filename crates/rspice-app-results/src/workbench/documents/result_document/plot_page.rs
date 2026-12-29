@@ -12,7 +12,10 @@ use crate::ui::tokens::Tokens;
 use egui::Ui;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::presentation::well_hint;
+use rspice_results_ui::waves::FamilyMembers;
 use rspice_vocabulary::source_revision::SourceRevision;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 /// The dock's Plot page: its toolbar band, then the shown analysis' plot,
 /// flush to the dock's sides and foot. This is the same canonical retained
@@ -223,7 +226,8 @@ fn run_name(ui: &mut Ui, run: &SimulationRun) {
 }
 
 /// The select that picks the analysis the page plots, each named as the data
-/// browser names it.
+/// browser names it, and the points of a stepped one, which are drawn as one,
+/// by their number.
 fn analysis_picker(ui: &mut Ui, state: &mut ResultsParts<'_>, offered: &[OfferedAnalysis]) {
     let labels: Vec<String> = offered
         .iter()
@@ -232,7 +236,7 @@ fn analysis_picker(ui: &mut Ui, state: &mut ResultsParts<'_>, offered: &[Offered
     let shown = state.model.simulation.view.active_analysis_idx;
     let selected = offered
         .iter()
-        .position(|analysis| Some(analysis.index) == shown)
+        .position(|analysis| shown.is_some_and(|shown| analysis.draws(shown)))
         .map_or("", |position| labels[position].as_str());
     let width = rspice_ui_kit::widgets::compact_select_mono_width(ui, &labels);
     let output = rspice_ui_kit::widgets::compact_select_mono_with_response(
@@ -252,17 +256,31 @@ fn analysis_picker(ui: &mut Ui, state: &mut ResultsParts<'_>, offered: &[Offered
 }
 
 /// An analysis of the shown run the Plot page offers: one a sheet of the
-/// page draws, with a signal or an expression of it plotted.
+/// page draws, with a signal or an expression of it plotted. The points of a
+/// sweep, the trials of a study and the corners of a test share one strip, so
+/// they are one offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OfferedAnalysis {
-    /// Its place in the run.
+    /// Its place in the run, the first member's for a family.
     index: usize,
     key: AnalysisPresentationKey,
-    /// The authored analysis it solved, which the plan's next run solves
-    /// too.
-    authored: AnalysisInstanceId,
-    /// What the data browser calls it.
+    /// The analyses its strip draws, by their place in the run, each with the
+    /// authored analysis it solved, which the plan's next run solves too.
+    drawn: Arc<[(usize, AnalysisInstanceId)]>,
+    /// What the data browser calls it, or how many members a family has.
     label: String,
+}
+
+impl OfferedAnalysis {
+    /// Whether its strip draws the run's analysis at `index`.
+    fn draws(&self, index: usize) -> bool {
+        self.drawn.iter().any(|(drawn, _)| *drawn == index)
+    }
+
+    /// Whether it solved the plan's analysis `authored`.
+    fn solved(&self, authored: AnalysisInstanceId) -> bool {
+        self.drawn.iter().any(|(_, solved)| *solved == authored)
+    }
 }
 
 /// The analyses of the shown run a sheet of the Plot page draws, each with
@@ -333,23 +351,65 @@ fn read_offer(state: ResultsReads<'_>) -> Vec<(OfferedAnalysis, bool)> {
     let Some(run) = state.model.simulation.active_run() else {
         return Vec::new();
     };
-    run.analyses
+    let families: Vec<_> = rspice_results_ui::waves::families_of(&run.analyses).collect();
+    let family_at: HashMap<usize, &FamilyMembers> = families
         .iter()
-        .enumerate()
-        .filter(|(_, analysis)| page_draws(state, run, analysis))
-        .map(|(index, analysis)| {
-            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-            let plotted = analysis.waveforms.iter().any(|waveform| {
-                state.results.session.waveform_visibility(
-                    &SourceWaveformPresentationKey::new(key, &waveform.name),
-                    waveform.visible,
+        .flat_map(|family| {
+            family
+                .members
+                .iter()
+                .map(move |(index, _)| (*index, family))
+        })
+        .collect();
+    let host_of = |index: usize| {
+        let family = family_at.get(&index);
+        family.map_or(index, |family| family.members[0].0)
+    };
+    // By the analysis that hosts the strip: whether any it draws is plotted.
+    let mut strips: BTreeMap<usize, bool> = BTreeMap::new();
+    for (index, analysis) in run.analyses.iter().enumerate() {
+        if !page_draws(state, run, analysis) {
+            continue;
+        }
+        let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+        let plotted = analysis.waveforms.iter().any(|waveform| {
+            state.results.session.waveform_visibility(
+                &SourceWaveformPresentationKey::new(key, &waveform.name),
+                waveform.visible,
+            )
+        }) || history_plotted(state, analysis, key);
+        *strips.entry(host_of(index)).or_default() |= plotted;
+    }
+    strips
+        .into_iter()
+        .map(|(index, plotted)| {
+            let analysis = &run.analyses[index];
+            let solved = |index: usize| {
+                let analysis = &run.analyses[index];
+                (
+                    index,
+                    create_document::source_analysis_identity(run, analysis),
                 )
-            }) || history_plotted(state, analysis, key);
+            };
+            let (drawn, label) = match family_at.get(&index) {
+                Some(family) => (
+                    family
+                        .members
+                        .iter()
+                        .map(|(index, _)| solved(*index))
+                        .collect(),
+                    family.title(&analysis.label),
+                ),
+                None => (
+                    Arc::from([solved(index)]),
+                    crate::workbench::docks::navigator::results::analysis_label(analysis),
+                ),
+            };
             let offered = OfferedAnalysis {
                 index,
-                key,
-                authored: create_document::source_analysis_identity(run, analysis),
-                label: crate::workbench::docks::navigator::results::analysis_label(analysis),
+                key: AnalysisPresentationKey::new(run.dataset_id, analysis),
+                drawn,
+                label,
             };
             (offered, plotted)
         })
@@ -414,7 +474,7 @@ fn settle_shown(state: &mut ResultsParts<'_>, offered: &[OfferedAnalysis]) {
     };
     let (dataset, writing) = (run.dataset_id, !run.lifecycle.is_terminal());
     let shown = state.model.simulation.view.active_analysis_idx;
-    let shown_offered = shown.is_some_and(|index| offered.iter().any(|a| a.index == index));
+    let shown_offered = shown.is_some_and(|index| offered.iter().any(|a| a.draws(index)));
     if shown_offered && state.results.settled_runs.contains(&dataset) {
         return;
     }
@@ -435,19 +495,14 @@ fn settle_shown(state: &mut ResultsParts<'_>, offered: &[OfferedAnalysis]) {
 /// first of those, which a run still writing does not wait past.
 fn chosen(state: ResultsReads<'_>, offered: &[OfferedAnalysis]) -> Option<(usize, bool)> {
     let followed = state.results.plot_page_followed;
-    if let Some(found) = followed.and_then(|followed| {
-        offered
-            .iter()
-            .find(|analysis| analysis.authored == followed)
-    }) {
+    if let Some(found) =
+        followed.and_then(|followed| offered.iter().find(|analysis| analysis.solved(followed)))
+    {
         return Some((found.index, true));
     }
     let leading = state.model.sim_setup.leading_analysis_instances();
     for (rank, lead) in leading.iter().enumerate() {
-        if let Some(found) = offered
-            .iter()
-            .find(|analysis| analysis.authored == lead.id())
-        {
+        if let Some(found) = offered.iter().find(|analysis| analysis.solved(lead.id())) {
             return Some((found.index, followed.is_none() && rank == 0));
         }
     }

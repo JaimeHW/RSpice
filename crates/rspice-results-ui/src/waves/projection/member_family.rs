@@ -372,11 +372,15 @@ pub(super) fn family_subtitle(host_label: &str, family: &Family) -> String {
     let Some(first) = family.members.first() else {
         return host_label.to_owned();
     };
-    format!(
-        "{} · {}",
-        host_base(host_label, &first.label),
-        member_count(family.kind, family.members.len(), family.nominal)
+    counted_title(
+        host_label,
+        &first.label,
+        &member_count(family.kind, family.members.len(), family.nominal),
     )
+}
+
+fn counted_title(host_label: &str, host: &str, count: &str) -> String {
+    format!("{} · {count}", host_base(host_label, host))
 }
 
 /// An analysis' title with its member named as the family's legend names
@@ -470,6 +474,12 @@ pub struct FamilyMembers {
 }
 
 impl FamilyMembers {
+    /// Whether the run's analysis at `index` is a member.
+    #[must_use]
+    pub fn holds(&self, index: usize) -> bool {
+        self.members.iter().any(|(member, _)| *member == index)
+    }
+
     /// How many members the family has, in words: `5 points`, `nominal and
     /// 12 trials`.
     #[must_use]
@@ -549,6 +559,14 @@ impl FamilyMembers {
         }
     }
 
+    /// The family in few words, its analysis and its count: `AC · 5 points`.
+    /// `host_label` is the host member's own label.
+    #[must_use]
+    pub fn title(&self, host_label: &str) -> String {
+        let host = self.members.first().map_or("", |(_, label)| label.as_str());
+        counted_title(host_label, host, &self.count())
+    }
+
     /// The pane drawing the family, named by its analysis, its span and
     /// its count: `AC · C1 = 1n … 5n (5 points)`. `host_label` is the
     /// host member's own label, `AC · C1=1nF`. The count's number and noun
@@ -579,15 +597,18 @@ pub fn family_of<A: AsRef<AnalysisResult<RetainedTrace>>>(
     analyses: &[A],
     analysis: usize,
 ) -> Option<FamilyMembers> {
+    families_of(analyses).find(|family| family.holds(analysis))
+}
+
+/// Every family of `analyses`, each drawn on one strip.
+pub fn families_of<A: AsRef<AnalysisResult<RetainedTrace>>>(
+    analyses: &[A],
+) -> impl Iterator<Item = FamilyMembers> {
     member_families(analyses)
         .into_values()
-        .find_map(|role| match role {
-            FamilyRole::Host(family)
-                if family.members.iter().any(|slot| slot.analysis == analysis) =>
-            {
-                family.named()
-            }
-            _ => None,
+        .filter_map(|role| match role {
+            FamilyRole::Host(family) => family.named(),
+            FamilyRole::Member => None,
         })
 }
 
