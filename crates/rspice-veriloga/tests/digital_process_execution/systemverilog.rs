@@ -334,6 +334,57 @@ fn constant_and_dynamic_array_indices_subscribe_to_their_longest_static_prefix()
 }
 
 #[test]
+fn invalid_constant_selects_read_and_write_no_static_storage() {
+    for (decl, valid, invalid) in [
+        ("logic [7:0] x", "x", "x[3'bx]"),
+        ("logic [7:0] x", "x", "x[3'bz +: 2]"),
+        ("logic [7:0] x", "x", "x[65'h10000000000000000]"),
+        ("logic [7:0] x", "x", "x[64'h7fffffffffffffff +: 2]"),
+        ("logic [7:0] x[-1:1]", "x[-1]", "x[2'bz]"),
+        ("logic [7:0] x[1:2]", "x[1]", "x[1][3'bx]"),
+        ("logic [7:0] x[1:2][2:1]", "x[1][2]", "x[1][2'bx]"),
+    ] {
+        let mut h = fixture(&format!(
+            "{decl}; logic [7:0] out,unused;
+             always_comb begin out={valid}; {invalid}=1; end
+             always_latch unused={invalid};"
+        ));
+        let stop = expect_suspended(h.start(0));
+        assert_eq!(
+            event(&stop),
+            [DigitalSensitivityTerm::whole(h.signal(valid), None)],
+            "{invalid}"
+        );
+        h.set(valid, "01100101");
+        expect_suspended(h.resume(0, stop.resume_state()));
+        assert_eq!(h.get("out"), "01100101");
+        assert_eq!(h.get(valid), "01100101");
+        let fixed = expect_suspended(h.start(1));
+        assert!(event(&fixed).is_empty(), "{invalid}");
+    }
+}
+
+#[test]
+fn invalid_static_prefix_keeps_index_side_effects_and_runtime_reads() {
+    let mut h = fixture(
+        "logic [7:0] mem[1:2][2:1]; int calls; logic d,y; logic [7:0] q;
+         function automatic int pick(); begin calls++; pick=d; end endfunction
+         always_comb begin calls=0; y=mem[2'bx][pick()][pick()]; end
+         always_comb q=mem[d][2'bx];",
+    );
+    let fixed = expect_suspended(h.start(0));
+    assert_eq!(h.get("calls"), format!("{:032b}", 2));
+    assert_eq!(h.get("y"), "x");
+    assert_eq!(
+        event(&fixed),
+        [DigitalSensitivityTerm::whole(h.signal("d"), None)]
+    );
+    // A dynamic first index stops the static prefix before the invalid select.
+    let dynamic = expect_suspended(h.start(1));
+    assert_eq!(event(&dynamic).len(), 5);
+}
+
+#[test]
 fn dynamic_second_index_reads_just_the_statically_selected_row() {
     let mut h = fixture(
         "logic mem[1:2][7:6]; logic [2:0] col; logic y;

@@ -68,8 +68,7 @@ impl WritePrefix {
 
 /// Reuse the evaluator's operations for sized index arithmetic. Never run
 /// arbitrary expressions, chase a cyclic graph, or allocate to an unchecked
-/// width while inspecting an artifact. Unknown selects retain the containing
-/// storage as their static prefix.
+/// width while inspecting an artifact.
 fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option<FourStateValue> {
     use CfgValueKind::*;
     *budget = budget.checked_sub(1)?;
@@ -128,9 +127,19 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
     (value.width() == width).then_some(value)
 }
 
-fn coordinate(values: &[CfgValue], id: ValueId, signed: bool) -> Option<i64> {
-    let node = values.get(usize::from(id))?;
-    match &node.kind {
+/// IEEE 1800-2017 11.5.1–3. A constant X/Z or unrepresentable selector
+/// cannot name any storage. A runtime selector retains the preceding prefix.
+pub(super) enum Coordinate {
+    Dynamic,
+    Known(i64),
+    Invalid,
+}
+
+fn coordinate(values: &[CfgValue], id: ValueId, signed: bool) -> Coordinate {
+    let Some(node) = values.get(usize::from(id)) else {
+        return Coordinate::Dynamic;
+    };
+    let index = match &node.kind {
         CfgValueKind::FourStateConstant(value)
             if value.width() > 0
                 && value.width() <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
@@ -143,8 +152,14 @@ fn coordinate(values: &[CfgValue], id: ValueId, signed: bool) -> Option<i64> {
         }
         CfgValueKind::IntegerConstant(value) => Some(i64::from(*value)),
         CfgValueKind::RealConstant(value) => crate::array_index::checked_rounded_i64(*value).ok(),
-        _ => constant_bits(values, id, &mut 128)?.bit_index(signed),
-    }
+        _ => {
+            let Some(bits) = constant_bits(values, id, &mut 128) else {
+                return Coordinate::Dynamic;
+            };
+            bits.bit_index(signed)
+        }
+    };
+    index.map_or(Coordinate::Invalid, Coordinate::Known)
 }
 
 /// Flat start and remaining span of a multidimensional static prefix.
@@ -162,11 +177,15 @@ fn array_offset(
         UnpackedArrayLayout::new(dimensions, crate::semantic::max_array_elements()).ok()?;
     let mut offset = 0;
     for (axis, &(index, signed)) in layout.axes().iter().zip(indices) {
-        let Some(index) = coordinate(values, index, signed) else {
-            return Some((
-                offset as i64,
-                Some(u32::try_from(axis.len() * axis.stride()).ok()?),
-            ));
+        let index = match coordinate(values, index, signed) {
+            Coordinate::Known(index) => index,
+            Coordinate::Invalid => return None,
+            Coordinate::Dynamic => {
+                return Some((
+                    offset as i64,
+                    Some(u32::try_from(axis.len() * axis.stride()).ok()?),
+                ));
+            }
         };
         offset += checked_integer_array_slot(index, 0, axis.len(), axis.left.min(axis.right))
             .ok()?
@@ -175,18 +194,23 @@ fn array_offset(
     Some((offset as i64, None))
 }
 
-pub(super) fn constant_index(function: &CfgFunction, index: ValueId, signed: bool) -> Option<i64> {
-    let node = function.values.get(usize::from(index))?;
+pub(super) fn packed_index(function: &CfgFunction, index: ValueId, signed: bool) -> Coordinate {
+    let Some(node) = function.values.get(usize::from(index)) else {
+        return Coordinate::Dynamic;
+    };
     if let CfgValueKind::DigitalArrayOffset {
         dimensions,
         indices,
     } = &node.kind
     {
         if node.value_type != (CfgValueType::FourState { width: 64 }) {
-            return None;
+            return Coordinate::Dynamic;
         }
-        let (offset, dynamic) = array_offset(&function.values, dimensions, indices)?;
-        return dynamic.is_none().then_some(offset);
+        return match array_offset(&function.values, dimensions, indices) {
+            Some((offset, None)) => Coordinate::Known(offset),
+            Some((_, Some(_))) => Coordinate::Dynamic,
+            None => Coordinate::Invalid,
+        };
     }
     coordinate(&function.values, index, signed)
 }
@@ -209,10 +233,12 @@ pub(super) fn array_prefix(
             return None;
         }
         array_offset(values, dimensions, indices)?
-    } else if let Some(index) = coordinate(values, index, signed) {
-        (index, None)
     } else {
-        (array.lower, Some(array.len))
+        match coordinate(values, index, signed) {
+            Coordinate::Known(index) => (index, None),
+            Coordinate::Invalid => return None,
+            Coordinate::Dynamic => (array.lower, Some(array.len)),
+        }
     };
     let first = array.element(index)?;
     let len = dynamic.unwrap_or(1);
@@ -303,8 +329,13 @@ pub(super) fn write_prefix(
     let select = match select {
         DigitalArrayWriteSelect::Whole => DigitalWriteSelect::Whole,
         DigitalArrayWriteSelect::Part { msb, lsb } => DigitalWriteSelect::Part { msb, lsb },
-        DigitalArrayWriteSelect::Bit { index, signed } => constant_index(function, index, signed)
-            .map_or(DigitalWriteSelect::Whole, DigitalWriteSelect::Bit),
+        DigitalArrayWriteSelect::Bit { index, signed } => {
+            match packed_index(function, index, signed) {
+                Coordinate::Known(index) => DigitalWriteSelect::Bit(index),
+                Coordinate::Invalid => return None,
+                Coordinate::Dynamic => DigitalWriteSelect::Whole,
+            }
+        }
         DigitalArrayWriteSelect::Indexed {
             base,
             signed,
@@ -327,8 +358,13 @@ pub(super) fn write_prefix(
                     &DigitalWriteSelect::Whole,
                 );
             }
+            let base = match packed_index(function, base, signed) {
+                Coordinate::Known(base) => Some(base),
+                Coordinate::Invalid => return None,
+                Coordinate::Dynamic => None,
+            };
             if let super::digital::IndexedOrigin::Fixed(offset) = origin {
-                let (low, size) = if let Some(base) = constant_index(function, base, signed) {
+                let (low, size) = if let Some(base) = base {
                     let slice =
                         super::digital::indexed_slice(bounds, base, width, ascending, offset)?;
                     (slice.storage, slice.width)
@@ -342,7 +378,7 @@ pub(super) fn write_prefix(
                     high: low.checked_add(size - 1)?,
                 });
             }
-            if let Some(base) = constant_index(function, base, signed) {
+            if let Some(base) = base {
                 let (msb, lsb) = indexed_part_bounds(bounds, base, width, ascending)?;
                 DigitalWriteSelect::Part { msb, lsb }
             } else {

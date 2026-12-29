@@ -7,9 +7,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::cfg::{CfgFunction, CfgTerminator, CfgValueKind as Kind, DigitalWait};
 use super::digital::{
     CanonicalDigitalPlan, CfgDigitalProcess, DigitalProcessKind, DigitalRoutineId,
-    DigitalSensitivityOrigin as Origin, DigitalSensitivityTerm as Term, indexed_part_bounds,
+    DigitalSensitivityOrigin as Origin, DigitalSensitivityTerm as Term, indexed_slice,
 };
-use super::digital_ownership::{array_prefix, constant_index, routine_private, write_prefix};
+use super::digital_ownership::{
+    Coordinate, array_prefix, packed_index, routine_private, write_prefix,
+};
 use super::ids::{DigitalSignalId as Signal, ValueId};
 use crate::semantic::VectorBounds;
 
@@ -200,13 +202,7 @@ impl Access {
                     }
                     _ => continue,
                 };
-                self.read(
-                    plan,
-                    process,
-                    id,
-                    routine,
-                    projections.get(&value.id).copied(),
-                )?;
+                self.read(plan, process, id, routine, projections.get(&value.id))?;
             }
         }
         Ok(())
@@ -218,7 +214,7 @@ impl Access {
         process: &CfgDigitalProcess,
         id: Signal,
         routine: bool,
-        projection: Option<(i64, i64)>,
+        projection: Option<&std::ops::Range<i64>>,
     ) -> Result<(), String> {
         let signal = plan.signal(id).ok_or("undeclared implicit event signal")?;
         if signal
@@ -232,11 +228,11 @@ impl Access {
         let width = signal.width.max(1);
         let (start, end) = match projection {
             None => (0, width),
-            Some((msb, lsb)) => {
+            Some(range) => {
                 let limit = i64::from(width);
                 (
-                    msb.min(lsb).clamp(0, limit) as u32,
-                    msb.max(lsb).saturating_add(1).clamp(0, limit) as u32,
+                    range.start.clamp(0, limit) as u32,
+                    range.end.clamp(0, limit) as u32,
                 )
             }
         };
@@ -314,23 +310,27 @@ fn merge(ranges: &mut Vec<Interval>) {
 // Signal reads have no common-subexpression elimination across source
 // occurrences. Narrow only a read with a single, statically selected use.
 // A run-time index reads the entire prefix plus the index itself.
-fn projections(function: &CfgFunction) -> HashMap<ValueId, (i64, i64)> {
+fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>> {
+    use super::digital::IndexedOrigin;
     let mut selected = HashMap::new();
     for node in &function.values {
         let (input, positions) = match node.kind {
-            Kind::DigitalPartSelect { input, msb, lsb } => (input, (msb, lsb)),
+            Kind::DigitalPartSelect { input, msb, lsb } => {
+                (input, msb.min(lsb)..msb.max(lsb).saturating_add(1))
+            }
             Kind::DigitalBitSelect {
                 input,
                 index,
                 signed,
                 bounds: (msb, lsb),
-            } => {
-                let Some(bit) = constant_index(function, index, signed) else {
-                    continue;
-                };
-                let pos = VectorBounds { msb, lsb }.position_of(bit);
-                (input, (pos, pos))
-            }
+            } => match packed_index(function, index, signed) {
+                Coordinate::Dynamic => continue,
+                Coordinate::Invalid => (input, 0..0),
+                Coordinate::Known(bit) => {
+                    let pos = VectorBounds { msb, lsb }.position_of(bit);
+                    (input, pos..pos.saturating_add(1))
+                }
+            },
             Kind::DigitalIndexedPartSelect {
                 input,
                 base,
@@ -341,35 +341,30 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, (i64, i64)> {
                 bounds: (msb, lsb),
             } => {
                 let bounds = VectorBounds { msb, lsb };
-                if let super::digital::IndexedOrigin::Dynamic(_) = origin {
-                    continue;
-                }
-                if let super::digital::IndexedOrigin::Field { offset, width, .. } = origin {
-                    let low = i64::from(offset);
-                    (input, (low + i64::from(width) - 1, low))
-                } else if let super::digital::IndexedOrigin::Fixed(offset) = origin {
-                    if let Some(base) = constant_index(function, base, signed) {
-                        let Some(slice) =
-                            super::digital::indexed_slice(bounds, base, width, ascending, offset)
-                        else {
-                            continue;
+                let span = |low: u32, width: u32| i64::from(low)..i64::from(low) + i64::from(width);
+                let positions = match origin {
+                    IndexedOrigin::Dynamic(_) => continue,
+                    IndexedOrigin::Field { offset, width, .. } => span(offset, width),
+                    IndexedOrigin::Fixed(_) | IndexedOrigin::Whole => {
+                        let offset = if let IndexedOrigin::Fixed(offset) = origin {
+                            offset
+                        } else {
+                            0
                         };
-                        let low = i64::from(slice.storage);
-                        (input, (low + i64::from(slice.width) - 1, low))
-                    } else {
-                        let low = i64::from(offset);
-                        (input, (low + i64::from(bounds.width()) - 1, low))
+                        match packed_index(function, base, signed) {
+                            Coordinate::Dynamic if matches!(origin, IndexedOrigin::Whole) => {
+                                continue;
+                            }
+                            Coordinate::Dynamic => span(offset, bounds.width()),
+                            Coordinate::Invalid => 0..0,
+                            Coordinate::Known(base) => {
+                                indexed_slice(bounds, base, width, ascending, offset)
+                                    .map_or(0..0, |slice| span(slice.storage, slice.width))
+                            }
+                        }
                     }
-                } else {
-                    let Some(base) = constant_index(function, base, signed) else {
-                        continue;
-                    };
-                    let Some((left, right)) = indexed_part_bounds(bounds, base, width, ascending)
-                    else {
-                        continue;
-                    };
-                    (input, (bounds.position_of(left), bounds.position_of(right)))
-                }
+                };
+                (input, positions)
             }
             _ => continue,
         };
