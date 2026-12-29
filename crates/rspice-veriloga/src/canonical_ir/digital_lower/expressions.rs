@@ -21,7 +21,8 @@ pub(crate) struct Shape {
 
 impl Shape {
     fn common_short(self, other: Self) -> bool {
-        (self.short || other.short) && (!self.real || self.short) && (!other.real || other.short)
+        let full_precision = |operand: Self| operand.real && !operand.short;
+        (self.short || other.short) && !full_precision(self) && !full_precision(other)
     }
 }
 
