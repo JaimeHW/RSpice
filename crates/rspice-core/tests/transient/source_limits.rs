@@ -484,6 +484,23 @@ fn a_measurement_needs_no_source_time_basis_in_a_passive_circuit() {
 }
 
 #[test]
+fn bare_voltage_operands_observe_the_outgoing_value_without_a_wrapped_probe() {
+    for operand in ["a", "{a}", "{2*a-a}"] {
+        let deck = Netlist::parse(&format!(
+            "bare voltage\nV1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)\nR1 a 0 1k\n\
+             .tran 100p 10n 0 100p\n.meas tran vs INTEG {operand}\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+        let values = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+        assert!(
+            (values[0].value.unwrap() / 1e-12 - 1.).abs() < 1e-6,
+            "{operand}"
+        );
+    }
+}
+
+#[test]
 fn outgoing_measurements_resolve_subcircuit_pins_even_without_a_physical_probe() {
     let deck = Netlist::parse(
         "aliased jumps\n\

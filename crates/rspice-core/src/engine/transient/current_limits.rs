@@ -9,7 +9,7 @@ use super::{
     DerivedTransientBranchCurrent, DiodeTransientHistory, Engine, Netlist, SimulationError,
     TransientRows, Value,
 };
-use crate::analysis::measure::{MeasureType, canonical_measure_signal_name};
+use crate::analysis::measure::canonical_measure_signal_name;
 use crate::circuit::{CircuitData, SourceTimeSide};
 use crate::engine::TransientStoreTrace;
 
@@ -35,24 +35,7 @@ pub(super) fn plan(
     traces: &mut Vec<TransientStoreTrace>,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<CurrentLimit>, SimulationError> {
-    let reads = netlist
-        .measurements
-        .iter()
-        .filter_map(|m| {
-            if !m.analysis.eq_ignore_ascii_case("TRAN") {
-                return None;
-            }
-            match &m.measure_type {
-                MeasureType::Integ { signal, .. }
-                | MeasureType::Avg { signal, .. }
-                | MeasureType::Rms { signal, .. } => {
-                    let signal = canonical_measure_signal_name(signal);
-                    (signal.contains("I(") || signal.contains("V(")).then_some(signal)
-                }
-                _ => None,
-            }
-        })
-        .collect::<Vec<_>>();
+    let reads = crate::analysis::measure_signals::transient_integrand_reads(netlist, abort)?;
     if reads.is_empty() {
         return Ok(Vec::new());
     }
@@ -61,15 +44,15 @@ pub(super) fn plan(
     let mut voltage_reads = rustc_hash::FxHashSet::default();
     let mut current_reads = rustc_hash::FxHashSet::default();
     for read in &reads {
-        for call in read.split("V(").skip(1) {
-            if let Some((arguments, _)) = call.split_once(')') {
-                voltage_reads.extend(arguments.split(','));
-            }
-        }
-        for call in read.split("I(").skip(1) {
-            if let Some((branch, _)) = call.split_once(')') {
+        match read.strip_suffix(')').and_then(|r| r.split_once('(')) {
+            Some(("V", arguments)) => voltage_reads.extend(arguments.split(',')),
+            Some(("I", branch)) => {
                 current_reads.insert(branch);
             }
+            None => {
+                voltage_reads.insert(read.as_str());
+            }
+            _ => {}
         }
     }
     let mut requested = voltage_reads

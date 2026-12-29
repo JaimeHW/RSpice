@@ -433,6 +433,7 @@ impl InterfaceNodeAliasProjection {
                     && let Some(&outgoing) = signals.get(&outgoing_name(&format!("V({target})")))
                 {
                     signals.insert(outgoing_name(&alias_probe), outgoing);
+                    signals.insert(outgoing_name(alias), outgoing);
                 }
                 let waveform = physical.or(target_waveform);
                 if let Some(waveform) = waveform {
@@ -815,6 +816,60 @@ pub(crate) fn retained_transient_signal_map(result: &TransientResult) -> HashMap
     signals
 }
 
+/// The finite columns an integral, average or RMS can read across a jump.
+/// Use the same bound expression as the evaluator so a bare node inside
+/// arithmetic or a function is not mistaken for part of a probe name.
+pub(crate) fn transient_integrand_reads(
+    netlist: &Netlist,
+    abort: &dyn AbortSignal,
+) -> Result<HashSet<String>, SimulationError> {
+    let mut reads = HashSet::new();
+    for m in &netlist.measurements {
+        if !m.analysis.eq_ignore_ascii_case("TRAN") {
+            continue;
+        }
+        let signal = match &m.measure_type {
+            MeasureType::Integ { signal, .. }
+            | MeasureType::Avg { signal, .. }
+            | MeasureType::Rms { signal, .. } => signal,
+            _ => continue,
+        };
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let Some(body) = signal.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+            reads.insert(canonical_measure_signal_name(signal));
+            continue;
+        };
+        // Evaluation reports invalid expressions on their own statement.
+        let Ok(expression) = crate::netlist::expr::parse_expression(body) else {
+            continue;
+        };
+        let prepared =
+            match LivePreparedExpression::compile_with_abort(&expression, &netlist.params, abort) {
+                Ok(prepared) => prepared,
+                Err(LivePreparedExpressionCompileError::Aborted) => {
+                    return Err(SimulationError::Aborted);
+                }
+                Err(LivePreparedExpressionCompileError::Detail(_)) => continue,
+            };
+        reads.extend(
+            prepared
+                .probes
+                .into_values()
+                .map(|probe| probe.canonical_signal),
+        );
+        reads.extend(
+            prepared
+                .parameters
+                .into_values()
+                .filter(|read| !read.is_axis_symbol)
+                .map(|read| read.canonical_signal),
+        );
+    }
+    Ok(reads)
+}
+
 fn insert_current_limits<'a>(
     result: &'a TransientResult,
     signals: &mut HashMap<String, &'a [Value]>,
@@ -824,6 +879,9 @@ fn insert_current_limits<'a>(
             && trace.values.len() == result.time.len()
         {
             signals.insert(outgoing_name(probe), &trace.values);
+            if let Some(node) = probe.strip_prefix("V(").and_then(|p| p.strip_suffix(')')) {
+                signals.insert(outgoing_name(node), &trace.values);
+            }
         }
     }
 }
@@ -8014,10 +8072,7 @@ fn outgoing_expressions(
             MeasureType::Integ { signal, .. }
             | MeasureType::Avg { signal, .. }
             | MeasureType::Rms { signal, .. } => {
-                let canonical = canonical_measure_signal_name(signal);
-                differential_voltage_nodes(signal).is_some()
-                    || (signal.starts_with('{')
-                        && (canonical.contains("I(") || canonical.contains("V(")))
+                differential_voltage_nodes(signal).is_some() || signal.starts_with('{')
             }
             _ => false,
         })
