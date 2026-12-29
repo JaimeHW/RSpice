@@ -548,6 +548,39 @@ fn physical_exp_preserves_finite_decay_when_the_age_overflows() {
 }
 
 #[test]
+fn qspice_relative_exp_return_can_precede_the_finite_time_range() {
+    let make = |v2, tau1| {
+        sources(
+            SourceSpec::Exp {
+                v1: 0.,
+                v2,
+                td1: -1e308,
+                tau1,
+                td2: -1e308,
+                tau2: 1.25e308,
+                timing_rule: crate::netlist::ExpTimingRule::Qspice,
+            },
+            SpiceDialect::BestAvailable,
+        )
+    };
+    let pair = make(1e308, 1e308);
+    for time in [0., 1e308] {
+        let x = time / 1e308_f64;
+        let rise = (-(x + 1.)).exp();
+        let fall = (-(x + 2.) / 1.25).exp();
+        assert!((pair.0.transient_value_at(0, time) / 1e308 - (fall - rise)).abs() < 1e-14);
+        check_slopes(&pair, time, [rise - fall / 1.25; 2]);
+        for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
+            let rate = pair.0.time_derivative_at_on_side(0, time, 2, side).unwrap();
+            assert!((rate * 1e308 - (fall / 1.25_f64.powi(2) - rise)).abs() < 1e-14);
+        }
+    }
+    // At TD1 the other edge can still have a subnormal time constant.
+    let tiny = Value::from_bits(1);
+    check_slopes(&make(tiny, tiny), -1e308, [0., 1.]);
+}
+
+#[test]
 fn physical_exp_keeps_the_small_residual_at_a_slow_return() {
     use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
 

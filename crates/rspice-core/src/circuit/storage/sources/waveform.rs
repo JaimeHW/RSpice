@@ -285,14 +285,19 @@ impl VoltageSources {
                 timing_rule,
                 ..
             } if side != SourceTimeSide::Published => {
-                let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
-                timing_rule.higher_derivative(
+                let (timing, sample, quartered) = Self::exp_sample_clock(spec, context, time);
+                let rate = timing_rule.higher_derivative(
                     [*v1, *v2],
-                    [td1, tau1, td2, tau2],
-                    time,
+                    timing,
+                    sample,
                     side == SourceTimeSide::LeftLimit,
                     order,
-                )
+                )?;
+                Some(if quartered {
+                    rate * 0.25_f64.powf(order as Value)
+                } else {
+                    rate
+                })
             }
             SourceSpec::ExpTrain(train) if side != SourceTimeSide::Published => {
                 train.higher_derivative(time, side == SourceTimeSide::LeftLimit, order)
@@ -304,6 +309,38 @@ impl VoltageSources {
             }
             _ => None,
         }
+    }
+
+    fn exp_sample_clock(
+        spec: &crate::netlist::SourceSpec,
+        context: Option<TransientSourceContext>,
+        time: Value,
+    ) -> ([Value; 4], Value, bool) {
+        use crate::netlist::{ExpTimingRule, SourceSpec};
+        let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
+        if td2 == Value::NEG_INFINITY
+            && let SourceSpec::Exp {
+                td2: relative,
+                timing_rule: ExpTimingRule::Qspice,
+                ..
+            } = spec
+            && relative.is_finite()
+        {
+            // The absolute return clock can overflow into the past even
+            // though its residual is finite. Sample in TD1's coordinates.
+            let age = time - td1;
+            if age.is_finite() {
+                return ([0., tau1, *relative, tau2], age, false);
+            }
+            // Both onsets are now far behind the sample. Quarter the
+            // clocks together and undo that scaling in the derivatives.
+            return (
+                [0., tau1 * 0.25, *relative * 0.25, tau2 * 0.25],
+                time * 0.25 - td1 * 0.25,
+                true,
+            );
+        }
+        ([td1, tau1, td2, tau2], time, false)
     }
 
     /// Detect unresolved analysis defaults through the same parameter
@@ -1030,14 +1067,14 @@ impl VoltageSources {
                 timing_rule,
                 ..
             } => {
-                let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
-                Self::exp_limit::<DERIVATIVE>(
-                    [*v1, *v2],
-                    [td1, tau1, td2, tau2],
-                    *timing_rule,
-                    time,
-                    side,
-                )
+                let (timing, sample, quartered) = Self::exp_sample_clock(spec, context, time);
+                let value =
+                    Self::exp_limit::<DERIVATIVE>([*v1, *v2], timing, *timing_rule, sample, side);
+                if DERIVATIVE && quartered {
+                    value * 0.25
+                } else {
+                    value
+                }
             }
             SourceSpec::ExpTrain(train) => {
                 if !DERIVATIVE && side == SourceTimeSide::Published {
