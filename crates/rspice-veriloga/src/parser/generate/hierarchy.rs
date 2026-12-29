@@ -77,31 +77,40 @@ impl Bindings {
             }
         }
         reserve(module, &mut state.reserved);
+        // An unpacked dimension may be inherited from an unresolved
+        // typedef. Keep the index of a typed object until its complete
+        // shape is known. Index only names used in member paths.
+        let indexed: HashSet<_> = module
+            .hierarchical_names
+            .values()
+            .filter_map(|path| path.segments.first())
+            .filter(|segment| segment.index.is_some())
+            .map(|segment| &segment.name)
+            .collect();
+        let mut data_arrays = HashSet::new();
+        if !indexed.is_empty() {
+            for net in &module.digital_nets {
+                if net.nettype.is_some() {
+                    data_arrays.extend(
+                        net.items
+                            .iter()
+                            .filter(|item| indexed.contains(&item.name))
+                            .map(|item| item.name.clone()),
+                    );
+                }
+            }
+            if let Some(types) = &module.sv_types {
+                data_arrays.extend(
+                    indexed
+                        .into_iter()
+                        .filter(|name| types.objects.contains_key(*name))
+                        .cloned(),
+                );
+            }
+        }
         Self {
             authored: module.hierarchical_names.clone(),
-            data_arrays: module
-                .digital_nets
-                .iter()
-                .flat_map(|d| {
-                    d.items.iter().filter(move |item| {
-                        d.nettype.is_some()
-                            || (!item.dimensions.is_empty()
-                                && module
-                                    .sv_types
-                                    .as_ref()
-                                    .is_some_and(|types| types.objects.contains_key(&item.name)))
-                    })
-                })
-                .chain(module.sv_types.iter().flat_map(|types| {
-                    module
-                        .digital_variables
-                        .iter()
-                        .flat_map(|d| &d.items)
-                        .filter(|item| types.objects.contains_key(&item.name))
-                }))
-                .filter(|item| !item.dimensions.is_empty())
-                .map(|item| item.name.clone())
-                .collect(),
+            data_arrays,
             scopes: HashMap::from([(
                 Vec::new(),
                 Scope {

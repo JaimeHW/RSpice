@@ -85,6 +85,31 @@ fn enum_step_subscriptions_follow_only_evaluated_inputs() {
 }
 
 #[test]
+fn enum_array_steps_use_one_index_and_the_selected_elements_default_state() {
+    let mut h = fixture(
+        "typedef enum logic [2:0] {A=1,B=5,C=2} t;
+         typedef enum bit [2:0] {X=0,Y=7,Z=5} u;
+         typedef t entries[-1:1];
+         entries a; t result; u mem[2];
+         int calls=0;
+         logic [1:0] idx;
+         logic [2:0] outside,unknown,converted;
+         function automatic int pick(); calls++; return -1; endfunction
+         initial begin
+             a[-1]=B; result=a[pick()].next();
+             outside=a[2].prev(); idx='x;
+             unknown=a[idx].next(); converted=mem[idx].prev();
+         end",
+    );
+    assert!(matches!(h.run(), DigitalProcessOutcome::Finished));
+    assert_eq!(h.get("calls"), format!("{:032b}", 1));
+    assert_eq!(h.get("result"), "010");
+    assert_eq!(h.get("outside"), "xxx");
+    assert_eq!(h.get("unknown"), "xxx");
+    assert_eq!(h.get("converted"), "101");
+}
+
+#[test]
 fn enum_step_count_executes_once_except_in_an_unevaluated_query() {
     let mut h = fixture(
         "typedef enum bit [2:0] {A=3,B=7,C=0} t;

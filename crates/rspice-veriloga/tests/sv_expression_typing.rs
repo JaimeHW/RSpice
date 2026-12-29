@@ -496,6 +496,11 @@ fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
         ("initial $display(a.num(1));", "take no arguments"),
         ("initial a=a.prev(1,2);", "at most one argument"),
         ("initial a.next=B;", "not assignable"),
+        ("initial $display(a[0].num());", "individual enum value"),
+        (
+            "e mem[2][2]; initial $display(mem[0].prev());",
+            "individual enum value",
+        ),
         ("initial begin int a; $display(a.num()); end", "hides enum"),
         (
             "if(1) begin : g logic a; initial $display(a.num()); end",

@@ -92,7 +92,7 @@ fn receiver<'a>(
             method.name.as_str(),
             "first" | "last" | "num" | "next" | "prev"
         )
-        || path.source.segments.iter().any(|s| s.index.is_some())
+        || path.source.segments[1..].iter().any(|s| s.index.is_some())
     {
         return None;
     }
@@ -160,6 +160,8 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
             continue;
         };
         let segments = &path.source.segments;
+        let indexed = segments[0].index.is_some();
+        let root_dimensions = ty.unpacked.len();
         for segment in &segments[1..segments.len() - 1] {
             let Some(field) = ty
                 .aggregate
@@ -171,7 +173,7 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
             let SvTypeSpec::Integral(inner) = &field.ty else {
                 continue 'sites;
             };
-            if !field.packed.is_empty() || !ty.unpacked.is_empty() || !ty.inner.is_empty() {
+            if !field.packed.is_empty() || !ty.inner.is_empty() {
                 continue 'sites;
             }
             ty = inner;
@@ -186,11 +188,12 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
                 .flat_map(|d| &d.items)
                 .chain(module.digital_nets.iter().flat_map(|d| &d.items))
                 .filter(|item| !item.dimensions.is_empty())
-                .map(|item| &item.name)
-                .collect::<BTreeSet<_>>()
+                .map(|item| (&item.name, item.dimensions.len()))
+                .collect::<HashMap<_, _>>()
         });
         let span = path.source.span;
-        if unpacked.contains(object) || !ty.unpacked.is_empty() {
+        let dimensions = unpacked.get(object).copied().unwrap_or(root_dimensions);
+        if dimensions != usize::from(indexed) || !ty.inner.is_empty() {
             return Err(error(
                 format!("enum method `{method}` requires an individual enum value"),
                 span,
@@ -221,10 +224,11 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
                 data.span.end
             )
             .into();
-            methods
-                .aliases
-                .entry(name.clone())
-                .or_insert_with(|| ty.clone());
+            methods.aliases.entry(name.clone()).or_insert_with(|| {
+                let mut element = ty.clone();
+                element.unpacked.clear();
+                element
+            });
             let target = IntegralCastTarget::Width(Box::new(Expression::Identifier(Identifier {
                 name,
                 span,
@@ -258,11 +262,28 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
                         entry.insert(Arc::new(table))
                     }
                 };
-                let step = EnumStepExpr {
-                    current: Expression::Identifier(Identifier {
+                // Hierarchy binding has already substituted generate indices.
+                // An indexed struct field is sliced separately after layout.
+                let current = if indexed && segments.len() == 2 {
+                    let [index] = path.index_dependencies.as_slice() else {
+                        return Err(error("missing enum array index".into(), span));
+                    };
+                    Expression::ArrayAccess(ArrayAccessExpr {
+                        normalized: false,
+                        packed: None,
+                        discrete_validity: None,
+                        array: object.clone(),
+                        index: Box::new(index.clone()),
+                        span,
+                    })
+                } else {
+                    Expression::Identifier(Identifier {
                         name: object.clone(),
                         span,
-                    }),
+                    })
+                };
+                let step = EnumStepExpr {
+                    current,
                     count: number(1, span),
                     previous: method == "prev",
                     table: table.clone(),
