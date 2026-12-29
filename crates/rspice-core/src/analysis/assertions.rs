@@ -395,7 +395,7 @@ struct Needs {
     devices: bool,
 }
 
-fn needs(statement: &AssertStatement) -> Needs {
+fn needs(statement: &AssertStatement, params: &ParamContext) -> Needs {
     fn scan(expression: &Expr, needs: &mut Needs) {
         match expression {
             Expr::Param(name) if name.starts_with('@') => needs.devices = true,
@@ -418,12 +418,12 @@ fn needs(statement: &AssertStatement) -> Needs {
     let mut needs = Needs::default();
     match &statement.check {
         AssertCheck::Expression { expression, .. } => {
-            if let Ok(expression) = crate::netlist::expr::parse_expression(expression) {
+            if let Ok(expression) = params.parse_assertion_expression(expression) {
                 scan(&expression, &mut needs);
             }
         }
         AssertCheck::Condition { condition } => {
-            if let Ok(expression) = crate::netlist::expr::parse_expression(condition) {
+            if let Ok(expression) = params.parse_assertion_expression(condition) {
                 scan(&expression, &mut needs);
             }
         }
@@ -444,7 +444,7 @@ pub fn applicable(netlist: &Netlist, analysis: AssertAnalysis) -> Vec<&AssertSta
             if !statement.analyses.is_empty() {
                 return statement.analyses.contains(&analysis);
             }
-            let needs = needs(statement);
+            let needs = needs(statement, &netlist.params);
             match analysis {
                 AssertAnalysis::Tran => true,
                 AssertAnalysis::Op => !needs.events,
@@ -1136,7 +1136,7 @@ fn compile<'p>(source: &Source<'p>, text: &str) -> Result<(Program<'p>, Node), S
     let expression = source
         .netlist
         .params
-        .parse_expression(text)
+        .parse_assertion_expression(text)
         .map_err(|error| format!("'{text}' is not an expression: {error}"))?;
     let mut compiler = Compiler {
         source,

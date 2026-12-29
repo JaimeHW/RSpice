@@ -181,6 +181,8 @@ endmodule
             "* case-sensitive trace names\n.hdl \"{module}\" module=bench\n\
          X1 bench\nV1 p 0 1\nR1 p 0 1k\n.tran 0.1n 4n\n.esave {names}\n\
          .print tran D(X1:State)\n\
+         .assert exact COND='D(X1:State)==1 && D(x1.state)==0 && E(X1.Temp)==.5 && E(x1:temp)==.25'\n\
+         .assert folded COND='D(X1.STATE)==1'\n\
          .meas tran lo FIND D(x1.state) AT=2n\n.meas tran hi FIND D(X1.State) AT=2n\n\
          .meas tran cold FIND E(X1.temp) AT=2n\n.meas tran hot FIND E(x1.Temp) AT=2n\n\
          .meas tran first FIND D(X1.data) AT=2n\n.meas tran second FIND D(X1.Data) AT=2n\n\
@@ -202,6 +204,17 @@ endmodule
         )
         .unwrap();
         assert_eq!(columns[0].2, vec![1.; result.time.len()]);
+        let reports = rspice_core::analysis::evaluate_tran_assertions(
+            &netlist,
+            &result,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+        assert!(
+            reports[0].error.is_none() && reports[0].violations.is_empty(),
+            "{reports:?}"
+        );
+        assert!(reports[1].error.as_deref().unwrap().contains("ambiguous"));
         let measurements = evaluate_tran_measurements(&netlist, &result);
         for (name, expected) in [
             ("lo", 0.0),

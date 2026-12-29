@@ -40,11 +40,15 @@ pub fn digital_output(operand: &str) -> Option<DigitalOutput<'_>> {
     if compact.eq_ignore_ascii_case("alias(*)") {
         return Some(DigitalOutput::OutsideSubcircuits);
     }
-    let named = !argument.is_empty()
+    is_event_name(argument).then_some(DigitalOutput::Node(argument))
+}
+
+/// A single node or bus can be read by an output or assertion operand.
+pub(super) fn is_event_name(argument: &str) -> bool {
+    !argument.is_empty()
         && !argument.contains(|character: char| {
             character.is_whitespace() || "(),'\"{}*?".contains(character)
-        });
-    named.then_some(DigitalOutput::Node(argument))
+        })
 }
 
 /// The `D(name)` spelling of a digital node.

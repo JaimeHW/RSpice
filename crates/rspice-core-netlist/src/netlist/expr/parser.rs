@@ -51,6 +51,7 @@ pub(in crate::netlist::expr) struct ExprParser<'a> {
     aborted: bool,
     parse_depth: usize,
     control_vectors: bool,
+    assertion_events: bool,
     colon_identifiers: bool,
     syntax: OperatorSyntax,
 }
@@ -64,6 +65,7 @@ impl<'a> ExprParser<'a> {
             aborted: false,
             parse_depth: 0,
             control_vectors: false,
+            assertion_events: false,
             colon_identifiers: false,
             syntax: OperatorSyntax::Spice,
         }
@@ -80,6 +82,7 @@ impl<'a> ExprParser<'a> {
             aborted: false,
             parse_depth: 0,
             control_vectors: false,
+            assertion_events: false,
             colon_identifiers: false,
             syntax: OperatorSyntax::Spice,
         }
@@ -100,6 +103,13 @@ impl<'a> ExprParser<'a> {
 
     pub(in crate::netlist::expr) fn was_aborted(&self) -> bool {
         self.aborted
+    }
+
+    /// Only assertion checks reserve D and E for event operands. Ordinary
+    /// expressions can have functions of those names with arithmetic arguments.
+    pub(super) fn parse_assertion(mut self) -> Result<Expr, ExprError> {
+        self.assertion_events = true;
+        self.parse()
     }
 
     /// Parse one expression in a control-command list. Only this entry point
@@ -771,6 +781,17 @@ impl<'a> ExprParser<'a> {
             }
             Identifier::Call(name) => name,
         };
+        // The ordinary expression grammar folds parameter names. Read one
+        // event node directly to retain its HDL spelling and hierarchy.
+        if self.assertion_events
+            && matches!(name.as_str(), "D" | "E")
+            && let Some((raw, _)) = self.input[self.pos..].split_once(')')
+            && crate::netlist::digital_output::is_event_name(raw.trim())
+        {
+            self.pos += raw.len() + 1;
+            let args = vec![Expr::Param(raw.trim().to_owned())];
+            return Ok((Expr::FnCall { name, args }, 2));
+        }
         // Lead current and power probes can also name .FUNCs. Preserve
         // ordinary argument expressions, but accept a device reference
         // such as X1:Q1 when the expression grammar cannot parse it.

@@ -324,7 +324,7 @@ pub(in crate::netlist::parser) fn parse_assert_command(
             }
         }
     }
-    finish(name, keywords, line, origin)
+    finish(name, keywords, line, params, origin)
 }
 
 /// `LEVEL=NOTICE|WARNING|ERROR`; `FATAL` is refused in its own sentence.
@@ -415,6 +415,7 @@ fn finish(
     name: String,
     keywords: Keywords,
     line: usize,
+    params: &ParamContext,
     origin: &NetlistSourceLocation,
 ) -> Result<AssertStatement, ParseError> {
     let Keywords {
@@ -462,7 +463,7 @@ fn finish(
         ));
     }
     let check = if let Some(expression) = expression {
-        check_expression(&name, "EXPR", &expression, line)?;
+        check_expression(&name, "EXPR", &expression, line, params)?;
         if !bounded {
             return Err(syntax(
                 line,
@@ -475,7 +476,7 @@ fn finish(
             max,
         }
     } else if let Some(condition) = condition {
-        check_expression(&name, "COND", &condition, line)?;
+        check_expression(&name, "COND", &condition, line, params)?;
         if bounded {
             return Err(syntax(
                 line,
@@ -533,11 +534,17 @@ fn finish(
 }
 
 /// Refuse an expression the evaluator could never read.
-fn check_expression(name: &str, keyword: &str, text: &str, line: usize) -> Result<(), ParseError> {
+fn check_expression(
+    name: &str,
+    keyword: &str,
+    text: &str,
+    line: usize,
+    params: &ParamContext,
+) -> Result<(), ParseError> {
     if text.trim().is_empty() {
         return Err(syntax(line, format!(".ASSERT {name}: {keyword}= is empty")));
     }
-    crate::netlist::expr::parse_expression(text).map_err(|error| {
+    params.parse_assertion_expression(text).map_err(|error| {
         syntax(
             line,
             format!(".ASSERT {name}: {keyword}='{text}' is not an expression: {error}"),
@@ -565,6 +572,15 @@ mod tests {
             Ok(_) => panic!("{card} parsed"),
             Err(error) => error,
         }
+    }
+
+    #[test]
+    fn event_probe_syntax_is_local_to_assertions() {
+        let deck = parse(
+            ".func D(x) {x + 1}\n.func E(x) {x * 2}\n.ASSERT bit COND='D(X1:bit[3])==E(X1.Q)'",
+        );
+        let normal = crate::netlist::expr::eval_expression("E(D(1+2))", &deck.params).unwrap();
+        assert_eq!(normal, 8.0);
     }
 
     #[test]

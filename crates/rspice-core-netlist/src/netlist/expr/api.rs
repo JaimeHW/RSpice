@@ -23,6 +23,14 @@ impl ParamContext {
         parse_with_syntax(input, self.operator_syntax())
     }
 
+    /// Parse an assertion with D() and E() reading case-sensitive event names.
+    #[doc(hidden)]
+    pub fn parse_assertion_expression(&self, input: &str) -> Result<Expr, ExprError> {
+        ExprParser::new(input)
+            .with_syntax(self.operator_syntax())
+            .parse_assertion()
+    }
+
     /// The cancellable form of [Self::parse_expression].
     /// Output expressions may refer to a device value as device:param.
     /// Preserve the deck's operator syntax and ordinary ternary parsing.
