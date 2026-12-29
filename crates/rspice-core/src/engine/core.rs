@@ -788,6 +788,10 @@ impl Engine {
         )
     }
 
+    pub(super) fn has_fixed_config(&self) -> bool {
+        matches!(self.config_source, ConfigSource::Fixed)
+    }
+
     pub(super) fn config_for_deck(&self, netlist: &Netlist) -> SimulationConfig {
         match &self.config_source {
             ConfigSource::Fixed => self.config.clone(),

@@ -7594,6 +7594,14 @@ impl Engine {
             }
         };
         circuit.parameter_direction = parameter_direction;
+        if let Some(capture) = &mut circuit.parameter_direction
+            && self.has_fixed_config()
+        {
+            // These two shunts come from the fixed configuration. GSHUNT
+            // still comes directly from the deck, even under this policy.
+            capture.rshunt = None;
+            capture.cshunt = None;
+        }
         *instance_cards = flattened.external_instance_origins;
         let instance_bodies =
             crate::netlist::InstanceBodies::expanded(netlist, flattened.instance_choices);

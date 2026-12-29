@@ -1991,6 +1991,28 @@ mod tests {
     }
 
     #[test]
+    fn parameter_sensitivity_includes_only_shunts_that_the_deck_controls() {
+        let deck = Netlist::parse(
+            "Shunt policy\n.param p=1\n.options rshunt={p} cshunt={p} gshunt={p}\n\
+             I1 0 out 1 AC 1\nR1 out 0 1\n.end",
+        )
+        .unwrap();
+        let active = Engine::default().resolved_for_netlist(&deck);
+        let fixed = Engine::new_with_resolved_config(active.config().clone());
+        // Both solve Ydc=3 and Yac=2+j. Only the moving options differ.
+        let ac = |engine: &Engine| {
+            engine
+                .run_sensitivity_ac(&deck, 1, "p", 1., &[1. / std::f64::consts::TAU], None)
+                .unwrap()[0]
+        };
+        let dc = |engine: &Engine| engine.run_sensitivity(&deck, 1, "p", 1., None).unwrap();
+        assert_eq!(dc(&active), 0.);
+        assert!((dc(&fixed) + 1. / 9.).abs() < 1e-13);
+        assert!((ac(&active) - 1. / (5. * 5.0_f64.sqrt())).abs() < 1e-13);
+        assert_eq!(ac(&fixed), 0.);
+    }
+
+    #[test]
     fn parameter_sensitivity_includes_physical_shunt_options() {
         let engine = Engine::default();
         let slope = 1e-8;
