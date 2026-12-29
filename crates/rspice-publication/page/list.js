@@ -12,7 +12,7 @@ const CHUNK = 40;
 const SEARCHED = 20;
 const phone = matchMedia('(max-width: 680px)');
 
-export const LICENCES = {
+const LICENCES = {
   'all-rights-reserved': ['All rights reserved', 'You may look at this page. Ask the author before you use the design.'],
   'CC-BY-4.0': ['CC BY 4.0', 'You may use and change this, also for money. Name the author.'],
   'CC-BY-SA-4.0': ['CC BY-SA 4.0', 'You may use and change this, also for money. Name the author, and share what you make from it under the same licence.'],
@@ -23,7 +23,7 @@ export const LICENCES = {
 };
 
 /** The lines of the tree in front of each sheet: down, across or both. */
-export function rails(depths, i) {
+function rails(depths, i) {
   const out = [];
   for (let level = 1; level <= depths[i]; level++) {
     let more = false;

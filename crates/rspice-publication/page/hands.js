@@ -1,8 +1,7 @@
 // Pointer, wheel, touch and keyboard on graphs that share a horizontal axis.
 
 import { light } from './focus.js';
-
-const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+import { clamp } from './format.js';
 
 /** How much one turn of the wheel, or one pinch on a touch pad, zooms. */
 export function wheelZoom(event) {

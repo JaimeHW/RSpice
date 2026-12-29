@@ -5,7 +5,7 @@ import { middle } from './format.js';
 import { css, ink, shade } from './ink.js';
 
 /** The index of the last change at or before `x`, or -1. */
-export function changeAt(at, x) {
+function changeAt(at, x) {
   let [from, to] = [0, at.length];
   while (from < to) {
     const mid = (from + to) >> 1;

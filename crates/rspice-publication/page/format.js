@@ -6,11 +6,13 @@ const HIGHEST = 4;
 
 /** Units that take a prefix. The others (dB, degrees, per cent) are written plainly. */
 const PREFIXED = /^(V|A|Ω|s|Hz|F|H|W|S|J|C|K|T|N|m|g|Pa|eV|Wb|VA|bit|rad)(\/.*|√.*|·.*)?$/;
-export const takesPrefix = (unit) => PREFIXED.test(unit || '');
+const takesPrefix = (unit) => PREFIXED.test(unit || '');
 
 /** The power of 1000 whose prefix fits a value. */
 const thousands = (value) =>
   Math.max(LOWEST, Math.min(HIGHEST, Math.floor(Math.log10(Math.abs(value)) / 3 + 1e-9)));
+
+export const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 export const minus = (text) => text.replace(/-/g, '−');
 

@@ -7,7 +7,7 @@
 export const BLOCK = 65_536;
 
 /** The first index from `from` to `to` whose x is not before `x`, or `to`. */
-export function firstNotBefore(xs, x, from, to, falling) {
+function firstNotBefore(xs, x, from, to, falling) {
   while (from < to) {
     const mid = (from + to) >> 1;
     if (falling ? xs[mid] > x : xs[mid] < x) from = mid + 1;

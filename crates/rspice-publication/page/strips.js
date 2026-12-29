@@ -3,30 +3,21 @@
 // Curves are drawn on one canvas and the pointer, the cursors and the marks'
 // highlights on another, so reading a value never redraws a curve.
 
-import { $, clear, frames, h, icon, press } from './dom.js';
-import { focus, light, lights, litNet, watch } from './focus.js';
-import { middle, round, short, tickLabels, ticks, withUnit } from './format.js';
+import { AXIS, RIGHT, degrees, fitted, loopExtent, ticksAcross } from './axes.js';
+import { clear, frames, h } from './dom.js';
+import { focus, light, lights, watch } from './focus.js';
+import { clamp, middle, round, tickLabels, ticks, withUnit } from './format.js';
 import { hands, tags } from './hands.js';
 import { css, ink, shade } from './ink.js';
-import { digits, paintLanes, valueAt } from './lanes.js';
-import * as raster from './raster.js';
+import { cursorTable, paintAxis, rowReading, showReadings, written } from './readings.js';
+import { paintRow } from './strip.js';
 import { Series } from './series.js';
-import { extent, spans } from './spans.js';
+import { spans } from './spans.js';
 
 const LEGEND = 27;
-const AXIS = 33;
-/** Room to the right of the graphs. */
-const RIGHT = 16;
-/** More samples than this in one graph are drawn pixel by pixel. */
-const DENSE = 12_000;
-/** With more curves than this in one graph, none stands out by its edges. */
-const CROWD = 60;
 /** So many buttons fit in the widest legend. The list in the panel has the rest. */
 const LEGEND_BUTTONS = 40;
-const SMALL = '400 11.5px Mono, Plex, Signs';
-const LABEL = '500 12.5px Plex, Signs';
 
-const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const inOrder = (a, b) => (a < b ? [a, b] : [b, a]);
 
 export class Strips {
@@ -461,12 +452,12 @@ export class Strips {
     // The labels decide where the graph begins, and that decides the labels, so twice at most.
     for (let turn = 0; turn < 2; turn++) {
       for (const row of this.rows) this.#measure(row, files);
-      across = this.#ticksAcross();
+      across = ticksAcross(this);
       const left = Math.max(54, Math.ceil(Math.max(...this.rows.map((row) => row.labelWidth)) / 8) * 8);
       if (left === this.left) break;
       this.left = left;
     }
-    for (const row of this.rows) this.#paint(row, across);
+    for (const row of this.rows) paintRow(this, row, across);
     this.#paintOverview();
     this.across0 = across;
     this.overlay();
@@ -496,7 +487,7 @@ export class Strips {
           run.parts = run.series.parts(run.column, x0, x1, columns, this.log, files);
           run.count = run.parts.reduce((sum, part) => sum + part.to - part.from + 1, 0);
           run.columns = run.series.free
-            ? this.#loopExtent(run.parts, columns)
+            ? loopExtent(this, run.parts, columns)
             : spans(run.parts, this.x0, columns / (this.x1 - this.x0), columns, trace.style === 'steps');
         }
         row.samples += run.count;
@@ -504,7 +495,7 @@ export class Strips {
       }
     }
     const chosen = this.view.y[row.index] ?? (this.whole && row.range);
-    row.shown = chosen && !(row.log && chosen[0] <= 0) ? chosen : this.#fitted(row, sets);
+    row.shown = chosen && !(row.log && chosen[0] <= 0) ? chosen : fitted(this, row, sets);
     const [a, b] = row.shown;
     const count = clamp(Math.floor(row.height / 34), 2, 9);
     if (row.log && Math.log10(b / a) > 1.3) {
@@ -521,328 +512,6 @@ export class Strips {
       row.decades = false;
     }
     row.labelWidth = Math.max(0, ...row.labels.map((label) => label.length)) * 7 + 18;
-  }
-
-  /** A loop has two values in most columns, so only its range is known by column. */
-  #loopExtent(parts, columns) {
-    const low = new Float64Array(columns).fill(Infinity);
-    const high = new Float64Array(columns).fill(-Infinity);
-    for (const { x, y } of parts) {
-      for (let i = 0; i < x.length; i++) {
-        if (!(x[i] >= this.x0 && x[i] <= this.x1) || !isFinite(y[i])) continue;
-        const c = Math.min(columns - 1, Math.floor(((x[i] - this.x0) / (this.x1 - this.x0)) * columns));
-        low[c] = Math.min(low[c], y[i]);
-        high[c] = Math.max(high[c], y[i]);
-      }
-    }
-    return { low, high };
-  }
-
-  /** The vertical range follows what is in view. */
-  #fitted(row, sets) {
-    let [low, high] = extent(sets, row.log);
-    const take = (v) => {
-      low = Math.min(low, v);
-      high = Math.max(high, v);
-    };
-    for (const [from, to, height] of row.bars?.bars ?? []) {
-      if (this.position(to) > this.x0 && this.position(from) < this.x1) take(height);
-    }
-    if (row.bars) take(0);
-    if (!(low <= high) || (row.log && low <= 0)) [low, high] = row.log ? [1, 10] : [0, 1];
-    const size = high - low;
-    for (const { at } of row.levels) {
-      const near = at > low - size * 0.6 && at < high + size * 0.6;
-      if ((this.whole || near) && (!row.log || at > 0)) take(at);
-    }
-    if (row.fromZero && this.whole && !row.log) take(0);
-    if (row.log) {
-      const [a, b] = [Math.log10(low), Math.log10(high)];
-      const room = Math.max(b - a, 0.05) * 0.07;
-      return [10 ** (a - room), 10 ** (b + room)];
-    }
-    let room = high - low;
-    // A constant with rounding errors is a flat line, not noise that fills the graph.
-    if (room <= Math.max(Math.abs(low), Math.abs(high)) * 1e-9) room = Math.abs(high) * 0.1 || 1;
-    if (row.bars) return [Math.min(0, low), high + room * 0.14];
-    return [low - room * 0.09, high + room * 0.11];
-  }
-
-  /** Ticks of the horizontal axis. */
-  #ticksAcross() {
-    const { x0, x1 } = this;
-    const [low, high] = [this.value(x0), this.value(x1)];
-    let count = Math.max(2, Math.floor(this.plotWidth / 105));
-    if (this.log && x1 - x0 > 0.95) {
-      const major = [];
-      const minor = [];
-      for (let decade = Math.floor(x0); decade <= Math.ceil(x1); decade++) {
-        for (let k = 1; k < 10; k++) {
-          const at = decade + Math.log10(k);
-          if (at < x0 - 1e-9 || at > x1 + 1e-9) continue;
-          const labelled = k === 1 || (x1 - x0 < 2.4 && (k === 2 || k === 5));
-          (labelled ? major : minor).push(k * 10 ** decade);
-        }
-      }
-      return { major, minor, labels: major.map((v) => round(withUnit(v, this.unit, 3))) };
-    }
-    for (;;) {
-      const major = ticks(low, high, count);
-      const { labels, unit } = tickLabels(major, this.unit);
-      const texts = labels.map((label) => (unit ? `${label} ${unit}` : label));
-      const widest = Math.max(...texts.map((text) => text.length)) * 7 + 14;
-      // A deep zoom needs long labels, and then fewer of them.
-      if (count > 1 && widest * major.length > this.plotWidth) {
-        count = Math.min(count - 1, Math.floor(this.plotWidth / widest));
-        if (count >= 1) continue;
-      }
-      const step = major.length > 1 ? (major[1] - major[0]) / 5 : 0;
-      const minor = [];
-      if (step) {
-        for (let k = -5; k < major.length * 5; k++) {
-          const v = major[0] + step * k;
-          if (v >= low && v <= high) minor.push(v);
-        }
-      }
-      return { major, minor, labels: texts };
-    }
-  }
-
-  #paint(row, across) {
-    const { width, left } = this;
-    const { height } = row;
-    const g = clear(row.base, width, height, this.ratio);
-    const end = width - RIGHT;
-    const bottom = height - 3;
-    const y = row.lanes ? null : this.up(row);
-    g.font = SMALL;
-    g.lineWidth = 1;
-    const upright = (values, colour) => {
-      g.strokeStyle = colour;
-      g.beginPath();
-      for (const v of values) {
-        g.moveTo(this.across(v), 3);
-        g.lineTo(this.across(v), bottom);
-      }
-      g.stroke();
-    };
-    const level = (v, colour) => {
-      g.strokeStyle = colour;
-      g.beginPath();
-      g.moveTo(left, y(v));
-      g.lineTo(end, y(v));
-      g.stroke();
-    };
-    upright(across.minor, ink.fine);
-    if (!row.lanes && row.ticks.length > 1 && !row.decades) {
-      const step = (row.ticks[1] - row.ticks[0]) / 5;
-      for (let k = -5; k < row.ticks.length * 5; k++) {
-        const v = row.ticks[0] + step * k;
-        if (k % 5 && v > row.shown[0] && v < row.shown[1]) level(v, ink.fine);
-      }
-    }
-    upright(across.major, ink.grid);
-    row.ticks.forEach((v, i) => {
-      level(v, v === 0 && !row.bars ? ink.frame : ink.grid);
-      g.fillStyle = ink.axis;
-      g.textAlign = 'right';
-      g.fillText(row.labels[i], left - 9, clamp(y(v) + 4, 11, height - 3));
-    });
-    g.strokeStyle = ink.frame;
-    g.strokeRect(left, 3, end - left, height - 6);
-    if (row.lanes) return paintLanes(this, row, g, end);
-
-    g.save();
-    g.beginPath();
-    g.rect(left, 3, end - left, height - 6);
-    g.clip();
-    g.lineJoin = 'round';
-    for (const [from, to, size] of row.bars?.bars ?? []) {
-      g.fillStyle = css(shade(row.bars.colour));
-      const [a, b] = [this.across(from), this.across(to)];
-      g.fillRect(a + 1, y(size), Math.max(1, b - a - 2), y(0) - y(size));
-    }
-    g.setLineDash([5, 4]);
-    g.lineWidth = 1.5;
-    upright((row.bars?.limits ?? []).filter((x) => this.inside(x)), ink.limit);
-    row.levels.forEach(({ at }) => level(at, ink.limit));
-    g.setLineDash([]);
-    this.#curves(row, g, y);
-    g.restore();
-    this.#labels(row, g, y, end);
-  }
-
-  #curves(row, g, y) {
-    const net = litNet();
-    const shown = row.traces.filter((trace) => this.shows(trace));
-    const dim = net && shown.some((trace) => trace.net === net);
-    const dense = row.samples > DENSE;
-    const { ratio } = this;
-    const heights = (v) => (y(v) - 3) * ratio;
-    let open = false;
-    const room = [this.plotWidth * ratio, (row.height - 6) * ratio].map(Math.round);
-    if (room.some((side) => side < 1)) return;
-    if (dense) raster.begin(...room, shown.reduce((sum, trace) => sum + trace.runs.length, 0) > CROWD);
-    // Many runs of one trace make a band, so they lie under the single curves.
-    for (const trace of shown.sort((a, b) => (b.runs.length > 1) - (a.runs.length > 1))) {
-      const family = trace.runs.length > 1;
-      const lit = dim && trace.net === net;
-      const colour = shade(trace.colour);
-      const fade = family ? clamp(24 / trace.runs.length, 0.05, 1) : 1;
-      const alpha = dim && !lit ? 0.25 * fade : fade;
-      const thick = lit ? 2.8 : family ? (trace.runs.length < 20 ? 1.4 : 1) : 1.8;
-      for (const run of trace.runs) {
-        const pairs = run.parts.some((part) => part.pairs);
-        if (!run.series.free && trace.style !== 'dots' && (dense || pairs)) {
-          if (!dense && !open) raster.begin(...room);
-          open = true;
-          const columns = trace.style === 'stems' ? fromBelow(run.columns, row.shown[0]) : run.columns;
-          raster.draw(columns, heights, colour, thick * ratio, alpha, trace.dash?.map((v) => v * ratio));
-          continue;
-        }
-        g.globalAlpha = alpha;
-        g.strokeStyle = g.fillStyle = css(colour);
-        g.lineWidth = thick;
-        g.setLineDash(trace.dash ?? []);
-        this.#stroke(g, trace, run, y, row);
-        g.setLineDash([]);
-        g.globalAlpha = 1;
-      }
-    }
-    if (open) {
-      g.save();
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      raster.finish(g, Math.round(this.left * ratio), Math.round(3 * ratio));
-      g.restore();
-    }
-  }
-
-  /** Draws the samples of one run as lines on a canvas. */
-  #stroke(g, trace, run, y, row) {
-    const scale = this.plotWidth / (this.x1 - this.x0);
-    const at = (x) => this.left + (x - this.x0) * scale;
-    const { style } = trace;
-    const spots = [];
-    const base = row.height;
-    let pen = false;
-    let [lastX, lastY] = [0, 0];
-    let begun = null;
-    g.beginPath();
-    for (const { x, y: ys, from, to } of run.parts) {
-      for (let i = from; i <= to; i++) {
-        const [px, py] = [at(x[i]), y(ys[i])];
-        if (!isFinite(px) || !isFinite(py)) {
-          if (pen && begun) spots.push(begun);
-          pen = false;
-          continue;
-        }
-        if (style === 'dots') {
-          g.moveTo(px + 2.4, py);
-          g.arc(px, py, 2.4, 0, 7);
-          continue;
-        }
-        if (style === 'stems') {
-          g.moveTo(px, base);
-          g.lineTo(px, py);
-          spots.push([px, py]);
-          continue;
-        }
-        if (!pen) {
-          g.moveTo(px, py);
-          begun = [px, py];
-        } else {
-          // A loop can have far more samples than pixels.
-          if (run.series.free && Math.abs(px - lastX) + Math.abs(py - lastY) < 0.4) continue;
-          if (style === 'steps') g.lineTo(px, lastY);
-          g.lineTo(px, py);
-          begun = null;
-        }
-        pen = true;
-        [lastX, lastY] = [px, py];
-      }
-    }
-    if (pen && begun) spots.push(begun);
-    if (style === 'dots') g.fill();
-    else g.stroke();
-    // Zoomed in to single samples, the samples show.
-    if (style === 'line' && run.count < 40 && run.series.length > 60 && !this.whole) {
-      for (const { x, y: ys, from, to } of run.parts) {
-        for (let i = from; i <= to; i++) spots.push([at(x[i]), y(ys[i])]);
-      }
-    }
-    if (!spots.length) return;
-    g.beginPath();
-    const size = style === 'stems' ? 3.6 : 2.6;
-    for (const [px, py] of spots) {
-      if (!isFinite(py)) continue;
-      g.moveTo(px + size, py);
-      g.arc(px, py, size, 0, 7);
-    }
-    g.fill();
-  }
-
-  /** Marks, limits and their texts. A text steps aside for a curve and for another text. */
-  #labels(row, g, y, end) {
-    const placed = [];
-    const curves = row.traces.filter((trace) => this.shows(trace) && trace.runs.length === 1 && !trace.runs[0].series.free && trace.style !== 'stems');
-    const crossed = (x, v, w) => {
-      const from = Math.max(0, Math.floor((x - this.left) * this.ratio));
-      const to = Math.ceil((x + w - this.left) * this.ratio);
-      let count = 0;
-      for (const { runs: [{ columns }] } of curves.slice(0, 12)) {
-        for (let c = from; c <= to && c < columns.low.length; c += 4) {
-          if (columns.low[c] <= columns.high[c] && y(columns.high[c]) < v + 4 && y(columns.low[c]) > v - 12) count++;
-        }
-      }
-      return count;
-    };
-    const clearOf = (x, v, w) =>
-      v > 12 && v < row.height - 4 &&
-      !placed.some(([a, b, c]) => x < a + c + 6 && x + w + 6 > a && Math.abs(v - b) < 17);
-    const place = (options, w) => {
-      let best = [options[0][0], clamp(options[0][1], 13, row.height - 5)];
-      let least = Infinity;
-      for (const [x, v] of options) {
-        const count = clearOf(x, v, w) ? crossed(x, v, w) : Infinity;
-        if (count < least) [best, least] = [[x, v], count];
-      }
-      placed.push([...best, w]);
-      return best;
-    };
-    g.font = LABEL;
-    for (const mark of row.marks) {
-      const [x, value] = mark.at;
-      const [px, py] = [this.across(x), y(value)];
-      if (!this.inside(x) || !(py > -20 && py < row.height + 20)) continue;
-      const w = g.measureText(mark.text).width;
-      const lit = mark.value != null && focus.value === `${this.hooks.result}:${mark.value}`;
-      const sides = [px + 11, px - 11 - w].filter((left) => left > this.left && left + w < end - 4);
-      const heights = [py + 4, py - 8, py + 18, py - 26, py + 36];
-      const options = (sides.length ? sides : [px + 11]).flatMap((left) => heights.map((v) => [left, v]));
-      const [tx, ty] = place(options, w);
-      g.beginPath();
-      g.arc(px, py, lit ? 5.5 : 4, 0, 7);
-      g.fillStyle = ink.back;
-      g.fill();
-      g.strokeStyle = lit ? ink.a : ink.bus;
-      g.lineWidth = 1.6;
-      g.stroke();
-      halo(g, mark.text, tx, ty, lit ? ink.a : ink.text);
-    }
-    for (const { at, text } of row.levels) {
-      const py = y(at);
-      if (!(py >= 0 && py <= row.height)) continue;
-      const w = g.measureText(text).width;
-      const x = end - 8 - w;
-      halo(g, text, ...place([[x, py - 7], [x, py + 16]], w), ink.limit);
-    }
-    (row.bars?.limits ?? []).forEach((v, i) => {
-      if (!this.inside(v)) return;
-      const text = `Limit ${round(withUnit(v, this.unit))}`;
-      const w = g.measureText(text).width;
-      const x = i ? this.across(v) - 8 - w : this.across(v) + 8;
-      halo(g, text, ...place([[x, 18], [x, 34]], w), ink.limit);
-    });
   }
 
   /** The bar under the graphs that shows which part of the whole is in view. */
@@ -894,14 +563,14 @@ export class Strips {
       if (pointer) upright(pointer.x, ink.pointer, [3, 3]);
       cursors?.forEach((x, i) => this.inside(x) && upright(x, i ? ink.b : ink.a));
       if (this.selection) this.#paintSelection(g, row);
-      row.reading.textContent = this.#rowReading(row, g, pointer, files);
-      this.#readings(row, pointer, files);
+      row.reading.textContent = rowReading(this, row, g, pointer, files);
+      showReadings(this, row, pointer, files);
     }
-    this.#paintAxis(pointer);
+    paintAxis(this, pointer);
     const at = cursors?.[0] ?? pointer?.x ?? null;
     this.hooks.at?.(at);
-    this.hooks.readings?.(cursors && this.#table(cursors, files));
-    this.hooks.values?.(at == null ? null : (signal) => this.#written(signal, at, files));
+    this.hooks.readings?.(cursors && cursorTable(this, cursors, files));
+    this.hooks.values?.(at == null ? null : (signal) => written(this, signal, at, files));
     if (!files.size) return;
     // A cursor waits for its numbers. The pointer may be gone before they come.
     clearTimeout(this.pause);
@@ -921,177 +590,6 @@ export class Strips {
     g.lineWidth = 1;
     g.fillRect(a, c, b - a, d - c);
     g.strokeRect(a, c, b - a, d - c);
-  }
-
-  /** The run of a band under the pointer, or the bar of a histogram. */
-  #rowReading(row, g, pointer, files) {
-    if (row.bars && pointer) {
-      const bar = row.bars.bars.find(([from, to]) => pointer.x >= from && pointer.x < to);
-      return bar ? `${bar[2]} from ${withUnit(bar[0], this.unit)} to ${withUnit(bar[1], this.unit)}` : '';
-    }
-    const trace = row.traces.find((each) => each.runs.length > 1 && this.shows(each));
-    if (!trace) return '';
-    const idle = `${trace.runs.length.toLocaleString('en')} runs. Point at one to name it.`;
-    if (pointer?.graph !== this || pointer.row !== row) return idle;
-    const y = this.up(row);
-    let near = null;
-    let distance = 26;
-    for (const run of trace.runs) {
-      for (const value of [this.read(trace, run, pointer.x, files)].flat()) {
-        const away = Math.abs(y(value) - pointer.y);
-        if (away < distance) [near, distance] = [{ run, value }, away];
-      }
-    }
-    if (!near) return idle;
-    g.save();
-    g.beginPath();
-    g.rect(this.left, 3, this.plotWidth, row.height - 6);
-    g.clip();
-    g.strokeStyle = ink.text;
-    g.lineWidth = 2.2;
-    if (near.run.parts.some((part) => part.pairs)) {
-      raster.begin(near.run.columns.low.length, Math.round((row.height - 6) * this.ratio));
-      raster.draw(near.run.columns, (v) => (y(v) - 3) * this.ratio, ink.paper ? [0, 0, 0] : [255, 255, 255], 2.2 * this.ratio);
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      raster.finish(g, Math.round(this.left * this.ratio), Math.round(3 * this.ratio));
-    } else this.#stroke(g, trace, near.run, y, row);
-    g.restore();
-    return `${near.run.name}  ${withUnit(near.value, row.unit)}`;
-  }
-
-  /** A value as it stands in the legend and in the lists. */
-  #written(signal, x, files) {
-    if (signal.events) return digits(valueAt(signal.events, x), this.view.radix[+signal.key.split('.')[0]]);
-    if (signal.runs.length > 1) return '';
-    const row = this.rows[+signal.key.split('.')[0]];
-    return this.#say(this.read(signal, signal.runs[0], x, files), row.unit);
-  }
-
-  #say(value, unit) {
-    if (value === undefined) return '…';
-    if (Array.isArray(value)) return value.map((v) => short(v, unit)).join(' / ') || '–';
-    return short(value, unit);
-  }
-
-  /** The values beside the names in the title row. */
-  #readings(row, pointer, files) {
-    const { cursors } = this.view;
-    const net = litNet();
-    const lit = net && row.buttons.some(({ signal }) => signal.net === net);
-    for (const { signal, button, values } of row.buttons) {
-      const off = !this.shows(signal);
-      button.classList.toggle('off', off);
-      button.setAttribute('aria-pressed', !off);
-      if (button.hidden) continue;
-      button.classList.toggle('dim', !!lit && !off && signal.net !== net);
-      button.classList.toggle('c2', !!cursors);
-      const say = (x) => middle(this.#written(signal, x, files), row.lanes ? 12 : 40);
-      if (cursors) {
-        const [a, b] = cursors;
-        values[0].textContent = say(a);
-        values[1].textContent = say(b);
-        values[2].textContent = this.#difference(signal, row, a, b, files, 'Δ ');
-      } else {
-        values[0].textContent = pointer ? say(pointer.x) : '';
-        values[1].textContent = values[2].textContent = '';
-      }
-    }
-  }
-
-  #difference(signal, row, a, b, files, sign = '') {
-    if (signal.events || signal.runs.length > 1) return '';
-    const [from, to] = [a, b].map((x) => this.read(signal, signal.runs[0], x, files));
-    return typeof from === 'number' && typeof to === 'number' ? sign + short(to - from, row.unit) : '';
-  }
-
-  /** The table of cursor readings in the panel. */
-  #table([a, b], files) {
-    const rows = [];
-    for (const row of this.rows) {
-      for (const signal of row.lanes ?? row.traces) {
-        if (!signal.name || !this.shows(signal) || signal.runs?.length > 1) continue;
-        // Past a few dozen nobody reads the table, and the list of traces has them all.
-        if (rows.length === 40) return { apart: withUnit(b - a, this.unit), rows };
-        rows.push({
-          name: signal.name,
-          unit: row.unit,
-          colour: signal.colour,
-          values: [a, b].map((x) => middle(this.#written(signal, x, files), row.lanes ? 9 : 40)).concat(this.#difference(signal, row, a, b, files)),
-        });
-      }
-    }
-    return { apart: withUnit(b - a, this.unit), rows };
-  }
-
-  /** The numbers under the graphs, with the places of the pointer and the cursors. */
-  #paintAxis(pointer) {
-    const width = this.axis.clientWidth || this.width;
-    const g = clear(this.axisCanvas, width, AXIS - 6, this.ratio);
-    const taken = [];
-    const { cursors } = this.view;
-    this.tags.forEach((tag, i) => {
-      tag.hidden = !cursors;
-      if (!cursors) return;
-      const x = cursors[i];
-      const other = cursors[1 - i];
-      const text = `${'AB'[i]} ${this.precisely(x)}`;
-      const inside = this.inside(x);
-      let w = text.length * 7.3 + 12;
-      const [px, po] = [this.across(x), this.across(other)];
-      const near = inside && this.inside(other) && Math.abs(px - po) < w + 4;
-      const half = (px + po) / 2;
-      let left = px - w / 2;
-      if (near) left = px < po || (px === po && !i) ? half - w - 1 : half + 1;
-      const before = this.position(x) < this.x0;
-      if (!inside) {
-        // Outside the view, a tag waits at the edge and leads back to its cursor.
-        w += 15;
-        const beside = i === 1 && !this.inside(other) && this.position(other) < this.x0 === before;
-        left = before ? this.left + (beside ? w + 11 : 0) : width - RIGHT - w - (beside ? w + 11 : 0);
-      }
-      left = clamp(left, 0, width - w);
-      tag.classList.toggle('gone', !inside);
-      tag.textContent = inside ? text : before ? `◂ ${text}` : `${text} ▸`;
-      tag.style.left = `${left}px`;
-      tag.style.width = `${w}px`;
-      tag.setAttribute('aria-valuenow', x);
-      tag.setAttribute('aria-valuetext', this.precisely(x));
-      taken.push([left, left + w]);
-    });
-    g.textAlign = 'center';
-    if (pointer) {
-      const text = this.precisely(pointer.x);
-      const w = text.length * 7.3 + 12;
-      const left = clamp(this.across(pointer.x) - w / 2, this.left, width - w);
-      g.fillStyle = ink.pointerBack;
-      g.fillRect(left, 3, w, 19);
-      g.font = '500 12px Mono, Plex, Signs';
-      g.fillStyle = ink.text;
-      g.fillText(text, left + w / 2, 17);
-      taken.push([left, left + w]);
-    } else if (cursors?.every((x) => this.inside(x))) {
-      const text = `Δ ${withUnit(cursors[1] - cursors[0], this.unit)}`;
-      const w = text.length * 7;
-      const at = (this.across(cursors[0]) + this.across(cursors[1])) / 2;
-      if (!taken.some(([a, b]) => at - w / 2 - 8 < b && at + w / 2 + 8 > a)) {
-        g.font = SMALL;
-        g.fillStyle = ink.text;
-        g.fillText(text, at, 17);
-        taken.push([at - w / 2, at + w / 2]);
-      }
-    }
-    g.font = SMALL;
-    g.fillStyle = ink.axis;
-    g.textAlign = 'left';
-    let last = -99;
-    this.across0.major.forEach((v, i) => {
-      const text = this.across0.labels[i];
-      const w = text.length * 7;
-      const left = Math.min(this.across(v) - w / 2, width - 2 - w);
-      if (left < last + 14 || left < 0 || taken.some(([a, b]) => left - 7 < b && left + w + 7 > a)) return;
-      last = left + w;
-      g.fillText(text, left, 17);
-    });
   }
 
   // --------------------------------------------------------------- the rest
@@ -1147,30 +645,4 @@ export class Strips {
     this.resize.disconnect();
     if (focus.pointer?.graph === this) light('pointer', null);
   }
-}
-
-/** 90 and 180 degrees divide a circle better than 100. */
-function degrees(low, high, count) {
-  const rough = (high - low) / count;
-  const step = rough > 120 ? 180 : rough > 55 ? 90 : 45;
-  const out = [];
-  for (let v = Math.ceil(low / step) * step; v <= high; v += step) out.push(v);
-  return out;
-}
-
-/** The lines of a spectrum stand on the lower edge. */
-function fromBelow({ low, high }, edge) {
-  return { low: low.map((v, i) => (v <= high[i] ? edge : v)), high };
-}
-
-/** A text with a dark edge, so a line under it does not cut it. */
-export function halo(g, text, x, y, colour, align = 'left') {
-  g.font = LABEL;
-  g.textAlign = align;
-  g.lineJoin = 'round';
-  g.lineWidth = 5;
-  g.strokeStyle = ink.back;
-  g.strokeText(text, x, y);
-  g.fillStyle = colour;
-  g.fillText(text, x, y);
 }

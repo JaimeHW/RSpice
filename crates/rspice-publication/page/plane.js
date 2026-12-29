@@ -2,16 +2,15 @@
 // plots, eye diagrams, one value against another, boxes, and poles and zeros.
 
 import { clear, frames, h } from './dom.js';
-import { focus, lights, litNet, watch } from './focus.js';
-import { minus, round, significant, tickLabels, ticks, withUnit } from './format.js';
+import { focus, lights, watch } from './focus.js';
+import { minus, significant, withUnit } from './format.js';
+import { paintGrid } from './grids.js';
 import { wheelZoom, zoomKeys } from './hands.js';
-import { BLUE, css, ink, shade } from './ink.js';
-import { BLOCK, Series } from './series.js';
-import { halo } from './strips.js';
+import { SMALL, css, halo, ink, shade } from './ink.js';
 import { rootSign } from './roots.js';
+import { BLOCK, Series } from './series.js';
+import { paintShapes } from './shapes.js';
 
-const SMALL = '400 11.5px Mono, Plex, Signs';
-const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 /** Drawing that takes longer than this waits until the reader stops moving, in ms. */
 const SLOW = 12;
 
@@ -19,7 +18,7 @@ const polar = (a, b) =>
   `${significant(Math.hypot(a, b), 4)} ∠ ${minus(((Math.atan2(b, a) * 180) / Math.PI).toFixed(1))}°`;
 
 /** The impedance that belongs to a reflection. */
-export function impedance(a, b, reference) {
+function impedance(a, b, reference) {
   const d = (1 - a) ** 2 + b * b;
   return [(reference * (1 - a * a - b * b)) / d, (2 * reference * b) / d];
 }
@@ -136,7 +135,7 @@ export class Plane {
   // -------------------------------------------------------------- the window
 
   /** All that is shown, or what the author chose to show first. */
-  #whole(everything) {
+  whole(everything) {
     if (this.grid === 'smith') return [-1.12, 1.12, -1.12, 1.12];
     const { range: across } = this.x;
     const { range: up } = this.y;
@@ -178,7 +177,7 @@ export class Plane {
 
   /** The window as it fits the pane, with equal units where the plot asks for them. */
   #settle() {
-    let [a, b, c, d] = this.view.plane ?? this.#whole();
+    let [a, b, c, d] = this.view.plane ?? this.whole();
     const { left, right, top, bottom } = this.margin;
     const w = this.width - left - right;
     const tall = this.height - top - bottom;
@@ -214,7 +213,7 @@ export class Plane {
     const [a, b, c, d] = this.shown;
     const wide = this.boxes.length ? 1 : factor;
     const next = [x - (x - a) * wide, x + (b - x) * wide, y - (y - c) * factor, y + (d - y) * factor];
-    const all = this.#whole(true);
+    const all = this.whole(true);
     if (next[3] - next[2] < (all[3] - all[2]) * 1e-6) return;
     const out = factor > 1 && next[3] - next[2] >= (all[3] - all[2]) * 1.02 && next[1] - next[0] >= (all[1] - all[0]) * 1.02;
     this.look(out ? null : next);
@@ -247,9 +246,7 @@ export class Plane {
     const g = clear(this.base, this.width, this.height, ratio);
     g.font = SMALL;
     g.lineJoin = 'round';
-    if (this.grid === 'smith') this.#smith(g);
-    else if (this.grid === 'polar') this.#polar(g);
-    else this.#square(g);
+    paintGrid(this, g);
     this.#lines(ratio);
     this.overlay();
   }
@@ -282,266 +279,11 @@ export class Plane {
     const g = clear(this.lines, w, tall, ratio);
     this.lines.style.transform = '';
     g.translate(-left, -top);
-    this.#paint(g);
+    paintShapes(this, g);
     // Reading a pixel makes the browser finish, so the time is the whole time.
     if (this.count > 20_000) g.getImageData(0, 0, 1, 1);
     this.cost = performance.now() - began;
     this.drawn = { shown: this.shown, w, tall, ratio, paper: ink.paper, when: performance.now() };
-  }
-
-  #circle(g, x, y, radius, colour, width = 1) {
-    g.beginPath();
-    g.arc(this.across(x), this.up(y), Math.abs(this.across(x + radius) - this.across(x)), 0, 7);
-    g.strokeStyle = colour;
-    g.lineWidth = width;
-    g.stroke();
-  }
-
-  #line(g, x0, y0, x1, y1, colour, width = 1) {
-    g.beginPath();
-    g.moveTo(x0, y0);
-    g.lineTo(x1, y1);
-    g.strokeStyle = colour;
-    g.lineWidth = width;
-    g.stroke();
-  }
-
-  #smith(g) {
-    const reference = this.content.reference ?? 1;
-    const X = (x) => this.across(x);
-    const Y = (y) => this.up(y);
-    g.save();
-    g.beginPath();
-    g.arc(X(0), Y(0), X(1) - X(0), 0, 7);
-    g.clip();
-    for (const r of [0.2, 0.5, 1, 2, 5]) this.#circle(g, r / (1 + r), 0, 1 / (1 + r), ink.grid);
-    for (const x of [0.2, 0.5, 1, 2, 5]) {
-      this.#circle(g, 1, 1 / x, 1 / x, ink.grid);
-      this.#circle(g, 1, -1 / x, 1 / x, ink.grid);
-    }
-    this.#line(g, X(-1), Y(0), X(1), Y(0), ink.frame);
-    g.restore();
-    this.#circle(g, 0, 0, 1, ink.frame, 1.2);
-    g.fillStyle = ink.axis;
-    g.textAlign = 'center';
-    const say = (part) => minus(String(+(part * reference).toPrecision(3)));
-    for (const r of [0, 0.2, 0.5, 1, 2, 5]) g.fillText(say(r), X((r - 1) / (r + 1)) + (r ? 0 : 13), Y(0) + 14);
-    for (const x of [0.5, 1, 2]) {
-      const angle = 2 * Math.atan(1 / x);
-      const [c, s] = [Math.cos(angle), Math.sin(angle)];
-      g.fillText(`+j${say(x)}`, X(c * 1.07), Y(s * 1.06) + 4);
-      g.fillText(`−j${say(x)}`, X(c * 1.07), Y(-s * 1.06) + 4);
-    }
-    this.unitText.textContent = '';
-  }
-
-  #polar(g) {
-    const [a, b, c, d] = this.shown;
-    const [, step = 1] = ticks(0, (Math.min(b - a, d - c) / 2) * 0.95, 4);
-    // The rings end where the curves do, and only those in the window are drawn.
-    const far = Math.floor((this.#whole(true)[3] * 0.95) / step) * step || step;
-    const near = Math.hypot(Math.max(a, 0, -b), Math.max(c, 0, -d));
-    const reach = Math.min(far, Math.hypot(Math.max(-a, b), Math.max(-c, d)));
-    const rings = [];
-    for (let i = Math.max(1, Math.ceil(near / step)); i * step <= reach * 1.000001; i++) rings.push(i * step);
-    const X = (x) => this.across(x);
-    const Y = (y) => this.up(y);
-    rings.forEach((v) => this.#circle(g, 0, 0, v, ink.grid));
-    const { labels } = tickLabels(rings.length ? rings : [1]);
-    for (let angle = 0; angle < 360; angle += 30) {
-      const [c, s] = [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)];
-      this.#line(g, X(0), Y(0), X(far * c), Y(far * s), ink.grid);
-      if (angle === 90) continue;
-      g.fillStyle = ink.axis;
-      g.textAlign = 'center';
-      g.fillText(`${minus(String(angle > 180 ? angle - 360 : angle))}°`, X(far * 1.08 * c), Y(far * 1.07 * s) + 4);
-    }
-    g.fillStyle = ink.axis;
-    g.textAlign = 'left';
-    rings.forEach((v, i) => g.fillText(labels[i], X(v * Math.cos(1.31)) + 4, Y(v * Math.sin(1.31)) + 4));
-    this.unitText.textContent = '';
-  }
-
-  #square(g) {
-    const [a, b, c, d] = this.shown;
-    const { left, right, top, bottom } = this.margin;
-    const [end, floor] = [this.width - right, this.height - bottom];
-    const X = (x) => this.across(x);
-    const Y = (y) => this.up(y);
-    const { scale } = this.content;
-    const across = Math.max(3, Math.floor((end - left) / 92));
-    const upward = Math.max(2, Math.floor((floor - top) / 36));
-    const named = (values, unit) => (scale ? { labels: values.map(scale.label), unit: '' } : tickLabels(values.length ? values : [0], unit));
-    const ys = scale ? scale.ticks(c, d, upward) : ticks(c, d, upward);
-    const yn = named(ys, this.y.unit);
-    this.unitText.textContent = yn.unit;
-    if (scale) {
-      // One pale line for each decade.
-      for (let v = Math.ceil(a); v <= b; v++) this.#line(g, X(v), top, X(v), floor, ink.fine);
-      for (let v = Math.ceil(c); v <= d; v++) this.#line(g, left, Y(v), end, Y(v), ink.fine);
-    }
-    ys.forEach((v, i) => {
-      this.#line(g, left, Y(v), end, Y(v), v === 0 ? ink.frame : ink.grid);
-      g.fillStyle = ink.axis;
-      g.textAlign = 'right';
-      g.fillText(yn.labels[i], left - 9, Math.max(11, Y(v) + 4));
-    });
-    g.textAlign = 'center';
-    if (this.boxes.length) {
-      this.boxes.forEach((box, i) => {
-        g.fillStyle = ink.axis;
-        g.fillText(box.name, X(i), floor + 16);
-      });
-    } else {
-      const xs = scale ? scale.ticks(a, b, across) : ticks(a, b, across);
-      const xn = named(xs, this.x.unit);
-      xs.forEach((v, i) => {
-        this.#line(g, X(v), top, X(v), floor, v === 0 ? ink.frame : ink.grid);
-        const text = xn.labels[i] + (xn.unit ? ` ${xn.unit}` : '');
-        g.fillStyle = ink.axis;
-        g.fillText(text, Math.min(this.width - g.measureText(text).width / 2 - 2, X(v)), floor + 16);
-      });
-    }
-    g.strokeStyle = ink.frame;
-    g.lineWidth = 1;
-    g.strokeRect(left, top, end - left, floor - top);
-    if (this.x.name) {
-      g.font = '400 12px Plex, Signs';
-      g.fillStyle = ink.axis;
-      g.textAlign = 'center';
-      g.fillText(this.x.name, (left + end) / 2, floor + 33);
-      g.font = SMALL;
-    }
-  }
-
-  /** Masks, boxes and curves. */
-  #paint(g) {
-    const X = (x) => this.across(x);
-    const Y = (y) => this.up(y);
-    g.lineJoin = 'round';
-    if (this.grid === 'unit-circle') this.#circle(g, 0, 0, 1, ink.frame, 1.2);
-    for (const mask of this.content.masks ?? []) {
-      g.beginPath();
-      mask.forEach(([x, y]) => g.lineTo(X(x), Y(y)));
-      g.closePath();
-      g.globalAlpha = 0.25;
-      g.fillStyle = ink.limit;
-      g.fill();
-      g.globalAlpha = 1;
-      g.strokeStyle = ink.limit;
-      g.lineWidth = 1.2;
-      g.stroke();
-    }
-    this.boxes.forEach((box, i) => {
-      const half = Math.min(46, (X(1) - X(0)) * 0.32);
-      const x = X(i);
-      const at = box.at.map(Y);
-      const colour = css(shade(BLUE));
-      this.#line(g, x, at[0], x, at[1], colour, 1.4);
-      this.#line(g, x, at[3], x, at[4], colour, 1.4);
-      this.#line(g, x - half / 2, at[0], x + half / 2, at[0], colour, 1.4);
-      this.#line(g, x - half / 2, at[4], x + half / 2, at[4], colour, 1.4);
-      g.fillStyle = ink.box;
-      g.fillRect(x - half, at[3], half * 2, at[1] - at[3]);
-      g.strokeStyle = colour;
-      g.lineWidth = 1.4;
-      g.strokeRect(x - half, at[3], half * 2, at[1] - at[3]);
-      this.#line(g, x - half, at[2], x + half, at[2], ink.text, 2);
-      g.fillStyle = colour;
-      for (const v of box.outside ?? []) {
-        g.beginPath();
-        g.arc(x, Y(v), 2.4, 0, 7);
-        g.fill();
-      }
-    });
-    const net = litNet();
-    const shown = this.curves.filter((curve) => this.shows(curve));
-    const dim = net && shown.some((curve) => curve.net === net);
-    this.count = 0;
-    for (const curve of shown) {
-      const lit = dim && curve.net === net;
-      g.strokeStyle = g.fillStyle = css(shade(curve.colour));
-      g.globalAlpha = curve.opacity * (dim && !lit ? 0.25 : 1);
-      // The many passes of an eye diagram are thinner than a curve of its own.
-      g.lineWidth = lit ? 2.8 : curve.opacity < 1 ? 1.1 : 1.8;
-      if (curve.mark) this.#roots(g, curve);
-      else if (curve.style === 'dots') this.#dots(g, curve);
-      else this.#curve(g, curve);
-      g.globalAlpha = 1;
-    }
-  }
-
-  #curve(g, curve) {
-    const [a, , , d] = this.shown;
-    const [left, top] = [this.margin.left, this.margin.top];
-    const kx = this.across(a + 1) - this.across(a);
-    const ky = this.up(d) - this.up(d - 1);
-    let [px, py] = [NaN, NaN];
-    g.beginPath();
-    for (const { x, y } of curve.points) {
-      this.count += x.length;
-      for (let i = 0; i < x.length; i++) {
-        const [qx, qy] = [left + (x[i] - a) * kx, top + (y[i] - d) * ky];
-        if (!isFinite(qx) || !isFinite(qy)) {
-          // Passes of an eye diagram are drawn one by one, so it is brighter where many meet.
-          if (px === px && curve.opacity < 1) {
-            g.stroke();
-            g.beginPath();
-          }
-          px = NaN;
-          continue;
-        }
-        if (px === px) {
-          if (Math.abs(qx - px) + Math.abs(qy - py) < 0.4) continue;
-          g.lineTo(qx, qy);
-        } else g.moveTo(qx, qy);
-        px = qx;
-        py = qy;
-      }
-    }
-    g.stroke();
-  }
-
-  #dots(g, curve) {
-    const many = this.count > 5_000 || curve.points.reduce((sum, { x }) => sum + x.length, 0) > 5_000;
-    for (const { x, y } of curve.points) {
-      this.count += x.length;
-      if (!many) g.beginPath();
-      for (let i = 0; i < x.length; i++) {
-        const [px, py] = [this.across(x[i]), this.up(y[i])];
-        if (many) g.fillRect(px - 1, py - 1, 2, 2);
-        else if (isFinite(px + py)) {
-          g.moveTo(px + 3, py);
-          g.arc(px, py, 3, 0, 7);
-        }
-      }
-      if (!many) g.fill();
-    }
-  }
-
-  /** Crosses, circles or dots, with how often a root is repeated. */
-  #roots(g, curve) {
-    const [{ x, y }] = curve.points;
-    g.lineWidth = 2;
-    for (let i = 0; i < x.length; i++) {
-      const [px, py] = [this.across(x[i]), this.up(y[i])];
-      g.beginPath();
-      if (curve.mark === 'cross') {
-        g.moveTo(px - 5.5, py - 5.5);
-        g.lineTo(px + 5.5, py + 5.5);
-        g.moveTo(px + 5.5, py - 5.5);
-        g.lineTo(px - 5.5, py + 5.5);
-      } else g.arc(px, py, curve.mark === 'dot' ? 3.5 : 5.5, 0, 7);
-      if (curve.mark === 'dot') g.fill();
-      else g.stroke();
-      if (curve.times[i] < 2) continue;
-      g.font = '500 12px Mono, Plex, Signs';
-      g.textAlign = 'left';
-      const colour = g.fillStyle;
-      g.fillStyle = ink.text;
-      g.fillText(`×${curve.times[i]}`, px + 9, py - 8);
-      g.fillStyle = colour;
-    }
   }
 
   /** The point under the pointer, a box being drawn, and the marks. */

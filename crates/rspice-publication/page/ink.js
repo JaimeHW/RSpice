@@ -68,3 +68,19 @@ export function shade(colour) {
 
 export const css = (colour, alpha = 1) =>
   alpha === 1 ? `rgb(${colour.join(' ')})` : `rgb(${colour.join(' ')} / ${alpha})`;
+
+/** The writing on a graph: numbers, and the names of marks and limits. */
+export const SMALL = '400 11.5px Mono, Plex, Signs';
+export const LABEL = '500 12.5px Plex, Signs';
+
+/** A text with a dark edge, so a line under it does not cut it. */
+export function halo(g, text, x, y, colour, align = 'left') {
+  g.font = LABEL;
+  g.textAlign = align;
+  g.lineJoin = 'round';
+  g.lineWidth = 5;
+  g.strokeStyle = ink.back;
+  g.strokeText(text, x, y);
+  g.fillStyle = colour;
+  g.fillText(text, x, y);
+}

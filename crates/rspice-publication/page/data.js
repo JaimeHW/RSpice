@@ -51,7 +51,7 @@ export function number(value) {
 const withUnit = (name, unit) => (unit ? `${name} (${unit})` : name);
 
 /** The columns that each `data` of a graph shows, with their names. */
-export function columnsOf(content) {
+function columnsOf(content) {
   const out = content.data.map(() => []);
   const add = (data, column, name) => {
     if (!out[data].some((other) => other.column === column && other.name === name)) out[data].push({ column, name });
