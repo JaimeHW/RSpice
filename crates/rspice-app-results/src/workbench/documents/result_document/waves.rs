@@ -825,6 +825,9 @@ fn own_domain(state: ResultsReads<'_>) -> Option<Option<String>> {
             hertz_range_text(span, state.model.preferences.quantity_presentation_policy())
         }),
         ResultViewer::Op | ResultViewer::TransferFunction => None,
+        ResultViewer::Table if super::table::lists_an_operating_point(&state.model.simulation) => {
+            None
+        }
         _ => return None,
     })
 }

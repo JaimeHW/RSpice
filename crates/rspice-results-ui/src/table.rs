@@ -1403,11 +1403,11 @@ fn search_fields(ui: &mut Ui, x_unit: &FieldUnit) {
 /// the bar's dim words, not a control, so nothing about it is lit.
 pub fn operating_point_status(ui: &mut Ui) {
     ui.label(
-        egui::RichText::new("Typed OP")
+        egui::RichText::new("Operating point")
             .font(theme::mono(tokens::FS_0, FontWeight::Regular))
             .color(Tokens::get(ui.ctx()).color.text_dim),
     )
-    .on_hover_text("Virtualized exact operating-point values; right-click a row to copy");
+    .on_hover_text("Right-click a row to copy it");
 }
 
 fn status_line(

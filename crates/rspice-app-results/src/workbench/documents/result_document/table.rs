@@ -293,17 +293,18 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     state.results.session.table_status = Some(response.status);
 }
 
+/// Whether the table is of an operating point's values, which stand along no
+/// axis.
+pub(super) fn lists_an_operating_point(simulation: &crate::state::SimulationState) -> bool {
+    simulation.active_analysis().is_some_and(|analysis| {
+        analysis.analysis_type == AnalysisType::DcOp
+            && viewer::has_operating_point_rows(&analysis.data)
+    })
+}
+
 pub fn inline_actions(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let t = Tokens::get(ui.ctx());
-    if state
-        .model
-        .simulation
-        .active_analysis()
-        .is_some_and(|analysis| {
-            analysis.analysis_type == AnalysisType::DcOp
-                && viewer::has_operating_point_rows(&analysis.data)
-        })
-    {
+    if lists_an_operating_point(&state.model.simulation) {
         viewer::operating_point_status(ui);
         return;
     }
