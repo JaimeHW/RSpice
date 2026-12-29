@@ -406,7 +406,38 @@ impl ExpTrain {
             ExpTrainDialect::Ltspice => self.ltspice_shape(time, left),
         };
         let span = self.v2 - self.v1;
-        (self.v1 + span * shape, span * slope)
+        let value = self.v1 + span * shape;
+        let rate = span * slope;
+        if value.is_finite() & slope.is_finite() {
+            return (value, rate);
+        }
+        self.rescale_response(time, left, shape, value, rate)
+    }
+
+    // The span or the unit response's slope can overflow even when
+    // both the physical level and its derivative fit.
+    #[cold]
+    fn rescale_response(
+        &self,
+        time: Value,
+        left: bool,
+        shape: Value,
+        mut value: Value,
+        mut rate: Value,
+    ) -> (Value, Value) {
+        if self.v1 == self.v2 {
+            return (self.v1, 0.0);
+        }
+        if !value.is_finite() {
+            value = rspice_veriloga_runtime::arithmetic::sum_products(
+                [(self.v1, 1.0), (self.v2, shape), (-self.v1, shape)].into_iter(),
+            )
+            .unwrap_or(value);
+        }
+        if !rate.is_finite() {
+            rate = self.scaled_derivative(time, left, 1).unwrap_or(rate);
+        }
+        (value, rate)
     }
 
     fn repeat_shift(&self, train: u64, index: u64) -> Value {
@@ -1216,6 +1247,27 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn finite_train_levels_and_rates_survive_overflow_of_intermediate_values() {
+        for dialect in [ExpTrainDialect::Qspice, ExpTrainDialect::Ltspice] {
+            let train = |levels, tau| {
+                ExpTrain::new(dialect, levels, [1., tau, 100., 4., 200.], Some(2), None).unwrap()
+            };
+            let big = 1e308;
+            let full = train([-big, big], 2.);
+            assert_eq!(full.value_and_slope(0.5, false), (-big, 0.));
+            assert_eq!(full.value_and_slope(1., false), (-big, big));
+            let (level, rate) = full.value_and_slope(3., false);
+            let decay = (-1f64).exp();
+            assert!((level / big - (1. - 2. * decay)).abs() < 1e-15);
+            assert!((rate / big - decay).abs() < 1e-15);
+
+            let tiny = train([0., 1e-100], 1e-310);
+            assert!((tiny.value_and_slope(1., false).1 / 1e210 - 1.).abs() < 1e-14);
+            assert_eq!(train([1., 1.], 1e-310).value_and_slope(1., false), (1., 0.));
+        }
     }
 
     #[test]

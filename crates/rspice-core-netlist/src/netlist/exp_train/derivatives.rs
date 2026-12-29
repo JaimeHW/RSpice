@@ -101,6 +101,10 @@ impl ExpTrain {
     #[doc(hidden)]
     pub fn higher_derivative(&self, time: Value, left: bool, order: usize) -> Option<Value> {
         let order = u32::try_from(order).ok().filter(|n| *n >= 2)?;
+        self.scaled_derivative(time, left, order)
+    }
+
+    pub(super) fn scaled_derivative(&self, time: Value, left: bool, order: u32) -> Option<Value> {
         let weight = match self.dialect {
             ExpTrainDialect::Qspice => {
                 let active = self.advanced_playback(time);
