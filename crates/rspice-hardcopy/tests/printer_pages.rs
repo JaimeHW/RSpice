@@ -9,8 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata, JobLimits};
 use rspice_hardcopy::sources::{
-    ResolvedHardcopyDocument, ResultsQuickViewPresentation, RetainedQuickViewSource,
-    resolve_results_quick_view_parts,
+    ResolvedHardcopyDocument, ResultsQuickViewPresentation, resolve_results_strips,
 };
 use rspice_hardcopy_contract::{
     BackgroundMode, ColorMapping, DecorationSetup, DuplexMode, FontPolicy, HardcopyPlan,
@@ -20,6 +19,9 @@ use rspice_hardcopy_contract::{
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
+use rspice_results::drawn_strip::{
+    DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnPane, DrawnStrip,
+};
 use rspice_results::run::{SimulationRun, SimulationRunLifecycle};
 use rspice_results::waveform::RetainedWaveform;
 use rspice_vocabulary::product::{ContentDigest, DatasetId, ProjectId, RunId};
@@ -76,6 +78,43 @@ fn reset_peak() -> usize {
 
 const MEGABYTE: usize = 1 << 20;
 
+fn strip(run: &SimulationRun) -> DrawnStrip {
+    let signal = &run.analyses[0].waveforms[0];
+    DrawnStrip {
+        analysis_id: 1,
+        title: "Transient".to_owned(),
+        abscissa: DrawnAbscissa {
+            quantity: "time".to_owned(),
+            unit: "s".to_owned(),
+            logarithmic: false,
+            window: signal.x.ends().expect("the record has points"),
+        },
+        lanes: Vec::new(),
+        panes: vec![DrawnPane {
+            axes: vec![DrawnAxis {
+                key: "V".to_owned(),
+                unit: "V".to_owned(),
+                logarithmic: false,
+                range: None,
+                curves: vec![DrawnCurve {
+                    identity: signal.name.clone(),
+                    label: signal.name.clone(),
+                    family: None,
+                    ink: [0x1f, 0x5f, 0xbf],
+                    dash: None,
+                    join: DrawnJoin::Line,
+                    x: signal.x.clone(),
+                    y: signal.y.clone(),
+                }],
+            }],
+        }],
+        interpolation: Default::default(),
+        cursors: [None; 2],
+        markers: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
 fn resolved_plot() -> ResolvedHardcopyDocument {
     let time = (0..1_000)
         .map(|index| index as f64 * 1.0e-6)
@@ -94,7 +133,6 @@ fn resolved_plot() -> ResolvedHardcopyDocument {
     );
     run.analyses.push(analysis);
     run.lifecycle = SimulationRunLifecycle::Completed;
-    let active = RetainedQuickViewSource::try_new(&run, 1, |_| true).unwrap();
     let presentation: ResultsQuickViewPresentation = serde_json::from_str(
         r#"{
         "viewer": "Waves",
@@ -104,12 +142,13 @@ fn resolved_plot() -> ResolvedHardcopyDocument {
     }"#,
     )
     .expect("the presentation is well formed");
-    resolve_results_quick_view_parts(
+    resolve_results_strips(
         "printer-pages".to_owned(),
         ProjectId::new(),
         HardcopyScope::ActivePlotDocument,
-        &active,
+        &run,
         &presentation,
+        &[strip(&run)],
     )
     .expect("the trace resolves")
 }
