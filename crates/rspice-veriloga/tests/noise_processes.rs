@@ -1291,6 +1291,45 @@ mod runtime {
     }
 
     #[test]
+    fn noise_follows_resolved_mixed_partials_through_intermediate_writes() {
+        for body in [
+            "I(p)<+ddx(ddx(z,V(p)),V(q));",
+            "z=ddx(z,V(q)); z=ddx(z,V(p)); I(p)<+z;",
+        ] {
+            let mut device = device_with_nodes(
+                &format!(
+                    r#"module mixed(p,q); inout p,q; electrical p,q;
+                    real x,y,z; analog begin
+                        x=V(p)+white_noise(4,"n");
+                        y=V(q)+white_noise(9,"m");
+                        z=x*y+x*x*y*y;
+                        {body}
+                    end endmodule"#
+                ),
+                &[1, 2],
+            );
+            // The mixed partial is 1 + 4*x*y. Each independent source
+            // injects the negative of its gain into the current row.
+            for (x, y) in [(-0.375, 0.125), (0.25, 0.5)] {
+                let noise = device
+                    .try_noise_processes_at_frequency(&[x, y], 1e3)
+                    .unwrap();
+                assert_eq!(noise.len(), 2, "{body}");
+                for (process, (name, power, gain)) in noise
+                    .iter()
+                    .zip([("n", 4.0, -4.0 * y), ("m", 9.0, -4.0 * x)])
+                {
+                    assert_eq!(process.name, name);
+                    assert_eq!(process.psd, power);
+                    assert_eq!(process.injections.len(), 1);
+                    let actual = process.injections[0].gain;
+                    assert_eq!((actual.re, actual.im), (gain, 0.0), "{body} {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn real_modulo_preserves_noise_in_either_operand() {
         for (expression, expected) in [
             ("(1.0+process)%3.75", 1.0),

@@ -1246,11 +1246,6 @@ impl DeviceIR {
         // equations and by ddx, including reads through mutable assignments.
         // Check the small primal arena before physical shadows expand it.
         let has_limiters = ir.exprs.has_limiters();
-        let mut shadow_roots = HashSet::new();
-        for &expr in &converted_contribs {
-            autodiff::collect_var_names(&ir.exprs, expr, &mut shadow_roots);
-        }
-        autodiff::collect_ddx_operand_names(&ir.exprs, &ir.assignments, &mut shadow_roots);
         let span = crate::metrics::FineSpan::new("ir.shadow_assignments");
         let mut shadows = autodiff::build_equation_shadows(
             &mut ir,
@@ -1265,6 +1260,50 @@ impl DeviceIR {
             module.name,
             ir.variables.len()
         ));
+        // Resolve ddx() operators now that the shadow context exists
+        let span = crate::metrics::FineSpan::new("ir.resolve_ddx");
+        let mut assignments = std::mem::take(&mut ir.assignments);
+        autodiff::resolve_ddx_in_items(&mut ir.exprs, &mut assignments, &shadows, control)?;
+        ir.assignments = assignments;
+        span.finish(&format!(
+            "module={} assignments={}",
+            module.name,
+            ir.assignments.len()
+        ));
+        let span = crate::metrics::FineSpan::new("ir.resolve_ddx_noise");
+        // Sorted and checked as dense above. A statement may read a
+        // derivative that a later write removes from the final mask.
+        for id in statement_noise {
+            ir.noise_sources[id].resolve_metadata_ddx(&mut ir.exprs, &shadows);
+        }
+        span.finish(&format!(
+            "module={} processes={}",
+            module.name,
+            ir.noise_sources.len()
+        ));
+
+        // Assignment expressions can read any earlier definition. The
+        // contribution pass, including its explicit ddx readbacks, sees
+        // only the last definitions and the snapshots spliced above.
+        shadows.use_final_reads();
+        // Equation snapshot insertion also redirects reads inside noise
+        // operands. Statement readbacks were resolved above and are skipped.
+        for source in &mut ir.noise_sources {
+            source.resolve_metadata_ddx(&mut ir.exprs, &shadows);
+        }
+        for expr in &mut converted_contribs {
+            *expr = autodiff::resolve_ddx(&mut ir.exprs, *expr, &shadows);
+        }
+        // A resolved ddx can read physical derivative shadows which did
+        // not occur in the source expression. Root both auxiliary passes
+        // in the resolved graph so an intermediate variable carries the
+        // same noise and limiter sensitivities as an inline expression.
+        let mut roots = autodiff::ShadowReads::default();
+        if has_limiters || !ir.noise_sources.is_empty() {
+            for &expr in &converted_contribs {
+                roots.collect(&ir.exprs, expr);
+            }
+        }
         let span = crate::metrics::FineSpan::new("ir.noise_shadow_assignments");
         if !ir.noise_sources.is_empty() {
             let noise_process_count = ir.noise_sources.len();
@@ -1275,7 +1314,7 @@ impl DeviceIR {
             let shadowed = autodiff::auxiliary_shadowed_dependencies(
                 &mut ir,
                 autodiff::AuxiliaryAxes::Noise(noise_process_count),
-                &shadow_roots,
+                &roots.names,
                 control,
             )?;
             if shadowed.is_empty() {
@@ -1297,50 +1336,7 @@ impl DeviceIR {
             ir.noise_sources.len()
         ));
 
-        // Resolve ddx() operators now that the shadow context exists
-        let span = crate::metrics::FineSpan::new("ir.resolve_ddx");
-        let mut assignments = std::mem::take(&mut ir.assignments);
-        autodiff::resolve_ddx_in_items(&mut ir.exprs, &mut assignments, &shadows, control)?;
-        ir.assignments = assignments;
-        span.finish(&format!(
-            "module={} assignments={}",
-            module.name,
-            ir.assignments.len()
-        ));
-        let span = crate::metrics::FineSpan::new("ir.resolve_ddx_noise");
-        let mut noise_assignments = std::mem::take(&mut ir.noise_assignments);
-        autodiff::resolve_ddx_in_items(&mut ir.exprs, &mut noise_assignments, &shadows, control)?;
-        ir.noise_assignments = noise_assignments;
-        // Sorted and checked as dense above. A statement may read a
-        // derivative that a later write removes from the final mask.
-        for id in statement_noise {
-            ir.noise_sources[id].resolve_metadata_ddx(&mut ir.exprs, &shadows);
-        }
-        span.finish(&format!(
-            "module={} assignments={}",
-            module.name,
-            ir.noise_assignments.len()
-        ));
-
-        // Assignment expressions can read any earlier definition. The
-        // contribution pass, including its explicit ddx readbacks, sees
-        // only the last definitions and the snapshots spliced above.
-        shadows.use_final_reads();
-        // Equation snapshot insertion also redirects reads inside noise
-        // operands. Statement readbacks were resolved above and are skipped.
-        for source in &mut ir.noise_sources {
-            source.resolve_metadata_ddx(&mut ir.exprs, &shadows);
-        }
-        for expr in &mut converted_contribs {
-            *expr = autodiff::resolve_ddx(&mut ir.exprs, *expr, &shadows);
-        }
-        // A ddx result can read physical derivative shadows. Resolve it first
-        // so the displacement pass roots those variables as well as primals.
         if has_limiters {
-            let mut roots = autodiff::ShadowReads::default();
-            for &expr in &converted_contribs {
-                roots.collect(&ir.exprs, expr);
-            }
             let family = autodiff::AuxiliaryAxes::LimiterCorrection;
             let shadowed =
                 autodiff::auxiliary_shadowed_dependencies(&mut ir, family, &roots.names, control)?;
@@ -2528,44 +2524,6 @@ pub mod autodiff {
                 _ => {}
             }
         });
-    }
-
-    /// Collect variable names appearing inside ddx() operands across an
-    /// assignment tree (their derivative resolution reads shadows)
-    pub(crate) fn collect_ddx_operand_names_in_expr(
-        arena: &ExprArena,
-        expr: NodeId,
-        out: &mut HashSet<SmolStr>,
-    ) {
-        visit(arena, expr, &mut |node| {
-            if let Node::Ddx { expr, .. } = *node {
-                collect_var_names(arena, expr, out);
-            }
-        });
-    }
-
-    pub(crate) fn collect_ddx_operand_names(
-        arena: &ExprArena,
-        items: &[IrAssignmentItem],
-        out: &mut HashSet<SmolStr>,
-    ) {
-        for item in items {
-            match item {
-                IrAssignmentItem::Initialization { .. } => {}
-                IrAssignmentItem::Task(task) => {
-                    for &expression in task.expressions() {
-                        collect_ddx_operand_names_in_expr(arena, expression, out);
-                    }
-                }
-                IrAssignmentItem::Assign(assign) => {
-                    collect_ddx_operand_names_in_expr(arena, assign.expr, out);
-                }
-                IrAssignmentItem::Loop { condition, body } => {
-                    collect_ddx_operand_names_in_expr(arena, *condition, out);
-                    collect_ddx_operand_names(arena, body, out);
-                }
-            }
-        }
     }
 
     /// Check whether an expression can have a nonzero derivative along any
@@ -4685,8 +4643,12 @@ pub mod autodiff {
         span.finish(&format!("shadow_slots={}", shadow_index.len()));
         let span = crate::metrics::FineSpan::new("ir.auxiliary_shadow_interleave");
         let originals = std::mem::take(assignments);
+        // The final selector of a variable may not apply to an earlier
+        // write. Replay only selectors saved at their reaching assignment.
+        let final_selections = std::mem::take(&mut ctx.selections);
         *assignments =
             interleave_auxiliary_shadows(exprs, originals, variables, &shadow_index, ctx, family);
+        ctx.selections = final_selections;
         span.finish(&format!("assignments={}", assignments.len()));
     }
 
