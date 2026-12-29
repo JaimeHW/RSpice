@@ -16,6 +16,7 @@ use crate::badges::Sheets;
 use crate::circuit::Circuit;
 
 mod curves;
+pub(crate) mod listed;
 mod operating_point;
 mod planes;
 mod roots;
@@ -58,6 +59,15 @@ impl Progress {
 
     pub(crate) fn advance(&self, work: u64) {
         self.done.fetch_add(work, Ordering::Relaxed);
+    }
+
+    pub(crate) fn done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    /// Counts up to `done`: a figure can read less than its result holds.
+    pub(crate) fn reach(&self, done: u64) {
+        self.done.fetch_max(done, Ordering::Relaxed);
     }
 
     pub(crate) fn check(&self) -> Result<(), BuildError> {

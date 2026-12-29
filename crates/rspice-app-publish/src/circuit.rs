@@ -126,10 +126,6 @@ impl Circuit {
         self.part_index(engine).map(|index| &self.parts[index])
     }
 
-    pub fn parts(&self) -> &[Part] {
-        &self.parts
-    }
-
     /// The first page of the drawing `key` names.
     pub fn first_page(&self, key: &str) -> Option<usize> {
         self.sheets.iter().position(|sheet| {

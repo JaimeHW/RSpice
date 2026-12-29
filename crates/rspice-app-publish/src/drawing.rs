@@ -123,7 +123,7 @@ pub(crate) fn draw(
     }))
 }
 
-fn is_empty(document: &SchematicDocument) -> bool {
+pub(crate) fn is_empty(document: &SchematicDocument) -> bool {
     document.components.is_empty()
         && document.wires.is_empty()
         && document.buses.is_empty()

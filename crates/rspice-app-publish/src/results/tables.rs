@@ -5,7 +5,7 @@ use rspice_publication::format::{Cell, Content, Data, Row, Rows, Table, TableCol
 use rspice_results::ac_mismatch::AcMismatchEvidence;
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::dc_mismatch::DcMismatchEvidence;
-use rspice_results::number_format::{fmt_column_reading, fmt_si_significant};
+use rspice_results::number_format::fmt_si_significant;
 use rspice_results::sensitivity::SensitivityStudyEvidence;
 use rspice_results_ui::sensitivity::ac_mismatch::band_label;
 use rspice_results_ui::sheet_view::SheetView;
@@ -492,8 +492,4 @@ fn of_parameter(parameter: &str, out: &Writer<'_>) -> (String, String) {
         .and_then(|(engine, _)| part(engine.trim_start_matches('@')));
     let name = owner.map(|part| part.name.clone());
     (name.unwrap_or_default(), String::new())
-}
-
-pub(super) fn plain(value: f64, digits: usize) -> String {
-    fmt_column_reading(value, "", digits)
 }

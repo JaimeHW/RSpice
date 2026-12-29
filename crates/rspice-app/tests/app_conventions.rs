@@ -210,8 +210,8 @@ fn rust_sources(root: &Path) -> Vec<PathBuf> {
 }
 
 /// The application crates every whole-file scan must find: this crate and the
-/// fourteen split out of it so far. Discovery may find more, never fewer.
-const KNOWN_APP_CRATES: [&str; 15] = [
+/// fifteen split out of it so far. Discovery may find more, never fewer.
+const KNOWN_APP_CRATES: [&str; 16] = [
     "rspice-app",
     "rspice-app-cloud",
     "rspice-app-code",
@@ -219,6 +219,7 @@ const KNOWN_APP_CRATES: [&str; 15] = [
     "rspice-app-hardcopy",
     "rspice-app-models",
     "rspice-app-project",
+    "rspice-app-publish",
     "rspice-app-results",
     "rspice-app-runs",
     "rspice-app-services",
@@ -1430,6 +1431,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/tools/project_launcher.rs", "recent_rows"),
         ],
     ),
+    ("rspice-app-publish", &[]),
     (
         "rspice-app-results",
         &[

@@ -17,6 +17,9 @@ rspice-app-runs.workspace = true
 rspice-app-workbench.workspace = true
 rspice-vocabulary.workspace = true
 rspice-project.workspace = true
+rspice-core-netlist.workspace = true
+rspice-formats = { workspace = true, features = ["project-results"] }
+rspice-simulation-contract.workspace = true
 rspice-design-model.workspace = true
 rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-simulation.workspace = true
