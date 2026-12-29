@@ -190,9 +190,10 @@ struct SdfSection {
     requests: Vec<super::sdf::Request>,
 }
 
-/// The specify section, tagged with its own version: each module path's
-/// last counted source change, and each timing check's last reference,
-/// data and trailing edge ticks, in plan order. Version 2 adds whether a
+/// The specify section records each module path's last source change
+/// (per bit for parallel connections sharing the same source and edge)
+/// and each timing check's last reference, data and trailing edge ticks
+/// in plan order. Version 2 adds whether a
 /// `$timeskew` or `$fullskew` is active on its timestamp event, which its
 /// next event and its timer read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2904,6 +2905,106 @@ endmodule"#;
             .restore_checkpoint(&bad, HostCheckpointLimits::default())
             .unwrap_err();
         assert!(error.contains("out of order"), "{error}");
+    }
+
+    /// IEEE 1364-2005 §14.2.5 pairs the bits of a parallel connection
+    /// by significance. Compare opposite declaration directions against
+    /// two independent scalar paths, including cancelled and narrow pulses.
+    #[test]
+    fn parallel_paths_resume_independent_edges_and_pulses() {
+        let outputs = |host: &DigitalHost| {
+            let read = |name| host.read(signal(host, name)).unwrap().spelling();
+            let bus = read("y");
+            assert_eq!(bus, [read("yh"), read("yl")].concat());
+            bus
+        };
+        let drive = |host: &mut DigitalHost, tick, value: u64| {
+            let drives = [("a", 2, value), ("h", 1, value >> 1), ("l", 1, value & 1)].map(
+                |(name, width, bits)| (signal(host, name), FourStateValue::from_u64(width, bits)),
+            );
+            host.force_many(&drives, tick).unwrap();
+        };
+        for style in ["", "pulsestyle_onevent", "pulsestyle_ondetect"] {
+            let pulse = if style.is_empty() {
+                String::new()
+            } else {
+                format!("{style} y,yh,yl; showcancelled y,yh,yl; specparam PATHPULSE$=(1,5);")
+            };
+            let source = format!(
+                "`timescale 1ns/1ns
+                 module p(input [0:1] a, input h,l, output [1:0] y, output yh,yl);
+                   assign y=a; assign yh=h; assign yl=l;
+                   specify
+                     {pulse}
+                     (a => y)=(2,5); (h => yh)=(2,5); (l => yl)=(2,5);
+                   endspecify
+                 endmodule"
+            );
+            let mut original = host(&source);
+            original.start().unwrap();
+            drive(&mut original, 1, 1);
+            original.advance_to(3).unwrap();
+            assert_eq!(
+                outputs(&original),
+                if style.is_empty() { "x1" } else { "xx" }
+            );
+            original.advance_to(6).unwrap();
+            assert_eq!(outputs(&original), "01");
+            drive(&mut original, 8, 2);
+            let saved = transport(&image(&original));
+            let mut restored = original
+                .restored_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            let base = serde_json::to_value(&saved).unwrap();
+            for edit in [
+                |value: &mut Value| value["specify"]["path_changes"] = json!([8, 8, 8]),
+                |value: &mut Value| {
+                    let edge = value["pending_drives"]["updates"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|edge| edge["owner"]["Bit"].is_array())
+                        .unwrap();
+                    edge["owner"]["Bit"][1] = json!(2);
+                },
+            ] {
+                let mut bad = base.clone();
+                edit(&mut bad);
+                let bad = serde_json::from_value(bad).unwrap();
+                assert!(
+                    restored
+                        .restore_checkpoint(&bad, HostCheckpointLimits::default())
+                        .is_err()
+                );
+                assert_eq!(image(&restored), saved);
+            }
+            for tick in 9..=30 {
+                for host in [&mut original, &mut restored] {
+                    match tick {
+                        16 | 23 => drive(host, tick, 0),
+                        17 | 19 | 27 => drive(host, tick, 1),
+                        18 => drive(host, tick, 3),
+                        _ => host.advance_to(tick).unwrap(),
+                    }
+                    let bus = outputs(host);
+                    if tick == 10 {
+                        assert_eq!(bus, "11");
+                    }
+                    if tick == 28 && !style.is_empty() {
+                        assert_eq!(bus, "0x");
+                    }
+                }
+                if tick == 27 {
+                    restored = original
+                        .restored_checkpoint(
+                            &transport(&image(&original)),
+                            HostCheckpointLimits::default(),
+                        )
+                        .unwrap();
+                }
+                assert_eq!(image(&original), image(&restored));
+            }
+        }
     }
 
     #[test]

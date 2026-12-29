@@ -2213,6 +2213,7 @@ impl CanonicalDigitalPlan {
                     !pin.is_empty()
                         && self.delays.paths.get(*index as usize).is_some_and(|path| {
                             !path.delayed_signal
+                                && !path.parallel
                                 && path.source != path.destination
                                 && path.condition.is_none()
                                 && path.edge.is_none()
@@ -2339,6 +2340,20 @@ impl CanonicalDigitalPlan {
                     "digital module path names an undeclared, real or net-delayed destination, \
                      or an undeclared or real source or condition",
                 ));
+            }
+            if path.parallel {
+                let source = &self.signals[usize::from(path.source)];
+                let target = &self.signals[usize::from(path.destination)];
+                if path.delayed_signal
+                    || source.width <= 1
+                    || source.width != target.width
+                    || source.record_layout().is_some()
+                    || target.record_layout().is_some()
+                {
+                    return Err(error(
+                        "parallel module path requires equal-width packed vectors",
+                    ));
+                }
             }
             if path.delay.ticks_at(precision).is_none() {
                 return Err(error(

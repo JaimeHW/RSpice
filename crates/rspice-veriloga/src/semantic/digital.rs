@@ -121,6 +121,8 @@ pub struct AnalyzedSpecifyPath {
     pub source: SmolStr,
     /// An output or inout port of the module.
     pub destination: SmolStr,
+    /// A multi-bit parallel connection pairs bits by significance (§14.2.5).
+    pub parallel: bool,
     pub edge: Option<crate::ast::EdgeKind>,
     /// The one-bit net that holds a state-dependent path's condition.
     pub condition: Option<SmolStr>,
@@ -2165,6 +2167,7 @@ impl SemanticAnalyzer {
                     paths.push(AnalyzedSpecifyPath {
                         source: source.name.clone(),
                         destination: destination.name.clone(),
+                        parallel: !path.full && from > 1,
                         edge: path.edge,
                         condition: path.condition.clone(),
                         condition_pin: path

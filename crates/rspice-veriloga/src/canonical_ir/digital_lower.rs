@@ -1002,6 +1002,7 @@ fn lower_with_analog_variables(
                     paths.push(super::digital::DigitalModulePath {
                         source,
                         destination: local,
+                        parallel: false,
                         edge: None,
                         condition: None,
                         ifnone: false,
@@ -2387,6 +2388,19 @@ fn lower_paths(
         } else {
             written
         };
+        // A variable port may map to a wider or narrower external net.
+        // A parallel delay stage must still pair all bits one-to-one.
+        if path.parallel
+            && signals[usize::from(source)].width != signals[usize::from(destination)].width
+        {
+            return Err(DigitalLoweringDiagnostic::refusal(
+                format!(
+                    "parallel module path destination `{}` must drive a net of the same width",
+                    path.destination
+                ),
+                path.span.into(),
+            ));
+        }
         let condition = path
             .condition
             .as_ref()
@@ -2404,6 +2418,7 @@ fn lower_paths(
         lowered.push(super::digital::DigitalModulePath {
             source,
             destination,
+            parallel: path.parallel,
             edge: path.edge.map(|edge| match edge {
                 EdgeKind::Posedge => DigitalEdge::Posedge,
                 EdgeKind::Negedge => DigitalEdge::Negedge,

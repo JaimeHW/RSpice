@@ -1433,8 +1433,12 @@ pub struct DigitalNetDelay {
 pub struct DigitalModulePath {
     pub source: DigitalSignalId,
     pub destination: DigitalSignalId,
-    /// An edge-sensitive path counts only this edge of its source's least
-    /// significant bit (section 14.2.4.2).
+    /// Each destination bit has its own path from the corresponding source
+    /// bit (IEEE 1364-2005 §14.2.5). Scalar paths need no distinction.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
+    /// An edge-sensitive path counts only this edge of its source bit
+    /// (the least significant bit for a full connection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<DigitalEdge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

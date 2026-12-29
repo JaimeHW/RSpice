@@ -219,6 +219,7 @@ pub(super) fn lower_timing_checks(
         paths.push(DigitalModulePath {
             source: copy.source,
             destination: *net,
+            parallel: false,
             edge: None,
             condition: None,
             ifnone: false,

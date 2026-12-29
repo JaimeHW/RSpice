@@ -50,6 +50,17 @@ pub(super) struct Drops {
 pub(super) enum PendingOwner {
     Driver(rspice_veriloga::canonical_ir::digital::DigitalDriverId),
     Net(DigitalSignalId),
+    /// One independently timed bit of a parallel module path.
+    Bit(DigitalSignalId, u32),
+}
+
+impl PendingOwner {
+    fn signal(self) -> DigitalSignalId {
+        match self {
+            Self::Driver(driver) => driver.signal,
+            Self::Net(signal) | Self::Bit(signal, _) => signal,
+        }
+    }
 }
 
 /// The pending updates, by due tick and by owner, and the module paths that
@@ -117,7 +128,14 @@ impl PendingDrives {
         while self.last(owner).is_some_and(|(at, _)| *at > due) {
             self.pop(owner);
         }
-        let queue = self.slots.entry(owner).or_default();
+        let queue = self.slots.entry(owner).or_insert_with(|| {
+            // Most bit queues hold a single edge, even on wide buses.
+            if matches!(owner, PendingOwner::Bit(..)) {
+                VecDeque::with_capacity(1)
+            } else {
+                VecDeque::new()
+            }
+        });
         match queue.back_mut() {
             Some(last) if last.0 == due => last.1 = value,
             _ => {
@@ -136,6 +154,16 @@ impl PendingDrives {
         }
         self.unindex(last.0, owner);
         Some(last)
+    }
+
+    /// Pop an update after its due bucket has been removed.
+    fn take_due(&mut self, owner: PendingOwner) -> FourStateValue {
+        let queue = self.slots.get_mut(&owner).expect("indexed pending owner");
+        let (_, value) = queue.pop_front().expect("indexed pending update");
+        if queue.is_empty() {
+            self.slots.remove(&owner);
+        }
+        value
     }
 
     fn cancel(&mut self, owner: PendingOwner) {
@@ -161,13 +189,58 @@ impl PendingDrives {
         &mut self,
         store: &mut DigitalSignalStore,
         (signal, value): (DigitalSignalId, FourStateValue),
-        current: FourStateValue,
+        mut current: FourStateValue,
         tick: u64,
     ) -> Result<(), (u64, u64)> {
-        let owner = PendingOwner::Net(signal);
-        let Some(style) = self.paths.as_ref().map(|paths| paths.style(signal)) else {
+        let Some(mode) = self.paths.as_ref().map(|paths| paths.mode(signal)) else {
             return Ok(());
         };
+        if mode.parallel {
+            // A pending edge must still see a return to the published bit.
+            // Collect zero-delay edges before exposing the destination.
+            let mut changed = false;
+            for bit in 0..value.width() {
+                let (old, next) = (current.bit(bit), value.bit(bit));
+                if old == next && !self.slots.contains_key(&PendingOwner::Bit(signal, bit)) {
+                    continue;
+                }
+                if let Some(shown) = self.schedule_path_value(
+                    store,
+                    (signal, Some(bit)),
+                    mode,
+                    FourStateValue::splat(1, old),
+                    FourStateValue::splat(1, next),
+                    tick,
+                )? {
+                    current.set_bit(bit, shown.bit(0));
+                    changed = true;
+                }
+            }
+            if changed {
+                store.apply_net_value(signal, current);
+            }
+        } else if let Some(shown) =
+            self.schedule_path_value(store, (signal, None), mode, current, value, tick)?
+        {
+            store.apply_net_value(signal, shown);
+        }
+        Ok(())
+    }
+
+    /// Schedule one inertial queue and return any immediately visible value.
+    fn schedule_path_value(
+        &mut self,
+        store: &DigitalSignalStore,
+        (signal, bit): (DigitalSignalId, Option<u32>),
+        style: super::paths::PathMode,
+        current: FourStateValue,
+        value: FourStateValue,
+        tick: u64,
+    ) -> Result<Option<FourStateValue>, (u64, u64)> {
+        let owner = bit.map_or(PendingOwner::Net(signal), |bit| {
+            PendingOwner::Bit(signal, bit)
+        });
+        let mut immediate = None;
         loop {
             let mut queue = self.slots.get(&owner).into_iter().flatten().rev();
             let lead = queue.next();
@@ -175,12 +248,12 @@ impl PendingDrives {
             let from = lead.map_or(before, |(_, value)| value);
             if *from == value {
                 // The pending update, or what the destination has, stands.
-                return Ok(());
+                return Ok(immediate);
             }
             let Some(paths) = &self.paths else {
-                return Ok(());
+                return Ok(immediate);
             };
-            let delay = paths.delay(store, signal, (from, &value), tick);
+            let delay = paths.delay(store, signal, bit.unwrap_or(0), (from, &value), tick);
             // Section 14.4 counts from the source change. A distributed
             // delay may already have consumed the entire path delay.
             let due = delay
@@ -190,11 +263,11 @@ impl PendingDrives {
                 .max(tick);
             let Some(&(lead_due, ref lead_value)) = lead else {
                 if due == tick {
-                    apply(store, DelayRequest::Net { signal, value });
+                    immediate = Some(value);
                 } else {
                     self.push(due, owner, value);
                 }
-                return Ok(());
+                return Ok(immediate);
             };
             let width = due.checked_sub(lead_due);
             match (width, delay.limits) {
@@ -203,19 +276,13 @@ impl PendingDrives {
                     let shown = pulse_value(before, lead_value, store.is_two_state(signal));
                     if style.on_detect {
                         self.cancel(owner);
-                        apply(
-                            store,
-                            DelayRequest::Net {
-                                signal,
-                                value: shown,
-                            },
-                        );
+                        immediate = Some(shown);
                     } else {
                         self.pop(owner);
                         self.push(due, owner, shown);
                     }
                     self.push(lead_due, owner, value);
-                    return Ok(());
+                    return Ok(immediate);
                 }
                 (Some(width), Some([reject, error])) if width >= reject => {
                     if width < error {
@@ -223,20 +290,14 @@ impl PendingDrives {
                         let shown = pulse_value(before, lead_value, store.is_two_state(signal));
                         if style.on_detect {
                             self.cancel(owner);
-                            apply(
-                                store,
-                                DelayRequest::Net {
-                                    signal,
-                                    value: shown,
-                                },
-                            );
+                            immediate = Some(shown);
                         } else {
                             self.pop(owner);
                             self.push(lead_due, owner, shown);
                         }
                     }
                     self.push(due, owner, value);
-                    return Ok(());
+                    return Ok(immediate);
                 }
                 // Rejected: the change is measured again from the value
                 // before the leading edge.
@@ -296,21 +357,10 @@ fn owner_of(request: &DelayRequest) -> (PendingOwner, &FourStateValue) {
     }
 }
 
-fn request_of(owner: PendingOwner, value: FourStateValue) -> DelayRequest {
-    match owner {
-        PendingOwner::Driver(driver) => DelayRequest::Drive { driver, value },
-        PendingOwner::Net(signal) => DelayRequest::Net { signal, value },
-    }
-}
-
 impl DigitalHost {
     /// The net a pending update's owner drives, as a refusal names it.
     fn owner_name(&self, owner: PendingOwner) -> String {
-        let signal = match owner {
-            PendingOwner::Net(signal) => signal,
-            PendingOwner::Driver(driver) => driver.signal,
-        };
-        signal_name(&self.plan, signal)
+        signal_name(&self.plan, owner.signal())
     }
 
     /// Run every module path destination undelayed (`.options
@@ -532,29 +582,45 @@ impl DigitalHost {
     /// Apply every update due by `tick`; the wakeup that brought the host
     /// here was the earliest.
     pub(super) fn fire_pending_drives(&mut self, tick: u64) -> Result<(), DigitalRunError> {
-        let Some(pending) = self.pending.as_mut() else {
+        let Some(mut pending) = self.pending.take() else {
             return Ok(());
         };
         let before = pending.next();
-        let mut due = Vec::new();
         while let Some(entry) = pending.due.first_entry()
             && *entry.key() <= tick
         {
-            for owner in entry.remove() {
-                // The owner's first update is the one due now.
-                if let Some(queue) = pending.slots.get_mut(&owner)
-                    && let Some((_, value)) = queue.pop_front()
-                {
-                    if queue.is_empty() {
-                        pending.slots.remove(&owner);
+            let mut owners = entry.remove().into_iter().peekable();
+            while let Some(owner) = owners.next() {
+                let value = pending.take_due(owner);
+                match owner {
+                    PendingOwner::Driver(driver) => {
+                        self.publish_delayed(DelayRequest::Drive { driver, value });
                     }
-                    due.push(request_of(owner, value));
+                    PendingOwner::Net(signal) => self.store.apply_net_value(signal, value),
+                    PendingOwner::Bit(signal, bit) => {
+                        // Bit owners sort by destination, then bit. Expose
+                        // simultaneous changes as a single net transition.
+                        let mut word = self
+                            .store
+                            .value(signal)
+                            .expect("parallel destination")
+                            .clone();
+                        word.set_bit(bit, value.bit(0));
+                        while let Some(&PendingOwner::Bit(next, bit)) = owners.peek()
+                            && next == signal
+                        {
+                            owners.next();
+                            word.set_bit(
+                                bit,
+                                pending.take_due(PendingOwner::Bit(signal, bit)).bit(0),
+                            );
+                        }
+                        self.store.apply_net_value(signal, word);
+                    }
                 }
             }
         }
-        for request in due {
-            self.publish_delayed(request);
-        }
+        self.pending = Some(pending);
         self.rearm_pending(before)
     }
 
@@ -595,24 +661,35 @@ impl DigitalHost {
         })?;
         let mut previous = 0;
         for update in image {
-            let delayed = match update.owner {
-                PendingOwner::Driver(driver) => self.store.delays_driver(driver),
-                PendingOwner::Net(signal) => self.store.delays_net(signal),
+            let signal = update.owner.signal();
+            let Some(net) = self.plan.signal(signal) else {
+                return Err("pending drive names a missing signal".into());
             };
-            let current = self
-                .store
-                .delayed_current(&request_of(update.owner, update.value.clone()));
-            let queues = matches!(update.owner, PendingOwner::Net(signal)
-                if pending.paths.is_some() && self.store.path_destination(signal));
-            let signal = match update.owner {
-                PendingOwner::Net(signal) => signal,
-                PendingOwner::Driver(driver) => driver.signal,
+            let queues = !matches!(update.owner, PendingOwner::Driver(_))
+                && pending.paths.is_some()
+                && self.store.path_destination(signal);
+            let parallel = queues
+                && pending
+                    .paths
+                    .as_ref()
+                    .is_some_and(|paths| paths.mode(signal).parallel);
+            let (delayed, width) = match update.owner {
+                PendingOwner::Driver(driver) => (
+                    self.store.delays_driver(driver),
+                    self.store
+                        .delayed_current(&DelayRequest::Drive {
+                            driver,
+                            value: update.value.clone(),
+                        })
+                        .map(|current| current.width()),
+                ),
+                PendingOwner::Net(signal) => (
+                    !parallel && self.store.delays_net(signal),
+                    self.store.value(signal).map(FourStateValue::width),
+                ),
+                PendingOwner::Bit(_, bit) => (parallel && bit < net.width, Some(1)),
             };
-            if self
-                .plan
-                .signal(signal)
-                .is_some_and(|net| !net.valid_record_value(&update.value))
-            {
+            if !net.valid_record_value(&update.value) {
                 return Err("pending drive has an invalid record field".into());
             }
             if update.value.has_unknown() && self.store.is_two_state(signal) {
@@ -625,7 +702,7 @@ impl DigitalHost {
                 || pending
                     .last(update.owner)
                     .is_some_and(|(due, _)| !queues || *due >= update.due)
-                || current.is_none_or(|current| current.width() != update.value.width())
+                || width != Some(update.value.width())
             {
                 return Err("pending drive names an undelayed owner, twice or out of order".into());
             }
