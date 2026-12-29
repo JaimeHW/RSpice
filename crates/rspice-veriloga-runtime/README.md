@@ -80,9 +80,11 @@ compile and run these models against this crate.
    A missing callback returns an error and retains the accepted queue.
 3. Format `$fdisplay`, `$fwrite`, `$fstrobe` and `$fmonitor` in the host.
    Call `event.files.deliver` with the first argument converted to a `u32`
-   descriptor and the formatted text. Pass `None` for `$fclose`. Report any
+   descriptor and the formatted text. Pass `None` for `$fclose`, and call
+   `event.files.flush` for `$fflush`. Report any
    delivery errors and drain `take_analog_file_warnings` at the same boundary.
-   `$debug`, `$fdebug` and `$fscanf` remain outside this generated path.
+   `$debug`, `$fdebug`, `$fscanf`, `$fgets` and the other calls that read a
+   file or a string remain outside this generated path.
 4. Honor the returned `GeneratedTaskStatus`. Its first termination request
    ends the batch. Retain failures across points. The batch exit code is 3
    for a fatal request even at diagnostic level 0, and for `$error`.

@@ -131,7 +131,7 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 249](src/canonical_ir/metadata.rs) and
+[canonical IR 250](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 28, emitter 101](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
@@ -260,10 +260,11 @@ a host to call `dispatch_accepted_analog_tasks` and honor its returned status.
 See the [host contract](../rspice-veriloga-runtime/README.md#generated-control-and-file-tasks).
 `$stop` requests termination. `$fatal` also fails the batch, even with
 diagnostic level zero. For `$fopen`, `$fwrite`, `$fdisplay`, `$fstrobe`,
-`$fmonitor` and `$fclose`, supply an [`AnalogFileTable`](../rspice-veriloga-runtime/src/analog_files.rs)
+`$fmonitor`, `$fflush` and `$fclose`, supply an [`AnalogFileTable`](../rspice-veriloga-runtime/src/analog_files.rs)
 before initialization or restore. Save file state after accepted delivery.
 Use [runtime execution](../rspice-core/tests/veriloga_system_tasks.rs) for
-`$debug`, `$fdebug`, `$fscanf`, random draws or plusarg queries.
+`$debug`, `$fdebug`, `$fscanf`, `$fgets` and the other calls that read a
+file or a string, random draws or plusarg queries.
 
 ### Building a component
 
