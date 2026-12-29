@@ -28,65 +28,48 @@ use crate::codegen::{BytecodeProgram, Instruction};
 /// carries its slot directly.
 impl CanonicalStateOperator {
     pub(crate) fn bytecode_slot(self, instruction: &Instruction) -> Option<usize> {
-        match (self, instruction) {
-            (Self::Ddt, Instruction::DdtState(slot) | Instruction::DdtDerivativeState(slot))
-            | (Self::Idt, Instruction::IdtState(slot) | Instruction::IdtDerivativeState(slot)) => {
-                Some(*slot)
+        let (operator, slot) = Self::bytecode_state(instruction)?;
+        (self == operator).then_some(slot)
+    }
+
+    /// A state instruction addresses exactly one family. Classify it once
+    /// when scanning a whole program, including the common stateless case.
+    #[inline]
+    pub(crate) fn bytecode_state(instruction: &Instruction) -> Option<(Self, usize)> {
+        use Instruction::*;
+        Some(match instruction {
+            DdtState(slot) | DdtDerivativeState(slot) => (Self::Ddt, *slot),
+            IdtState(slot) | IdtDerivativeState(slot) => (Self::Idt, *slot),
+            IdtModState(slot) | IdtModDerivativeState(slot) => (Self::IdtMod, *slot),
+            TransitionState(slot) | TransitionStateDerivative(slot) => (Self::Transition, *slot),
+            SlewState(slot) | SlewStateDerivative(slot) => (Self::Slew, *slot),
+            AbsDelayState(slot)
+            | AbsDelayStateMax(slot)
+            | AbsDelayStateMixedDerivative(slot)
+            | AbsDelayStateDerivative(slot)
+            | AbsDelayStateMixedDerivativeMax(slot)
+            | AbsDelayStateDerivativeMax(slot) => (Self::Absdelay, *slot),
+            LaplaceState(slot) | LaplaceStateDerivative(slot) => (Self::Laplace, *slot),
+            ZiState(layout) | ZiStateDerivative(layout) => (Self::Zi, layout.filter_id),
+            CrossState(slot) | LastCrossingState(slot) => (Self::Cross, *slot),
+            AboveState(slot) => (Self::Above, *slot),
+            TimerState(slot) => (Self::Timer, *slot),
+            LimitState(slot) | NamedLimiterPrevious(slot) | NamedLimiterStore(slot) => {
+                (Self::Limit, *slot)
             }
-            (
-                Self::IdtMod,
-                Instruction::IdtModState(slot) | Instruction::IdtModDerivativeState(slot),
-            ) => Some(*slot),
-            (
-                Self::Transition,
-                Instruction::TransitionState(slot) | Instruction::TransitionStateDerivative(slot),
-            ) => Some(*slot),
-            (Self::Slew, Instruction::SlewState(slot) | Instruction::SlewStateDerivative(slot)) => {
-                Some(*slot)
-            }
-            (
-                Self::Absdelay,
-                Instruction::AbsDelayState(slot)
-                | Instruction::AbsDelayStateMax(slot)
-                | Instruction::AbsDelayStateMixedDerivative(slot)
-                | Instruction::AbsDelayStateDerivative(slot)
-                | Instruction::AbsDelayStateMixedDerivativeMax(slot)
-                | Instruction::AbsDelayStateDerivativeMax(slot),
-            ) => Some(*slot),
-            (
-                Self::Laplace,
-                Instruction::LaplaceState(slot) | Instruction::LaplaceStateDerivative(slot),
-            ) => Some(*slot),
-            (Self::Zi, Instruction::ZiState(layout) | Instruction::ZiStateDerivative(layout)) => {
-                Some(layout.filter_id)
-            }
-            (Self::Cross, Instruction::CrossState(slot))
-            | (Self::Cross, Instruction::LastCrossingState(slot)) => Some(*slot),
-            (Self::Above, Instruction::AboveState(slot)) => Some(*slot),
-            (Self::Timer, Instruction::TimerState(slot)) => Some(*slot),
-            (Self::Limit, Instruction::LimitState(slot))
-            | (
-                Self::Limit,
-                Instruction::NamedLimiterPrevious(slot) | Instruction::NamedLimiterStore(slot),
-            ) => Some(*slot),
-            (
-                Self::TableLookup,
-                Instruction::TableLookup(slot)
-                | Instruction::TableGrid { slot, .. }
-                | Instruction::TableDerivativeApply(slot)
-                | Instruction::TableHigherDerivativeApply(slot, _),
-            ) => Some(*slot),
-            _ => None,
-        }
+            TableLookup(slot)
+            | TableGrid { slot, .. }
+            | TableDerivativeApply(slot)
+            | TableHigherDerivativeApply(slot, _) => (Self::TableLookup, *slot),
+            _ => return None,
+        })
     }
 
     /// Write a new slot into a state instruction of this operator's kind.
     ///
-    /// The exact mirror of [`Self::bytecode_slot`], and deliberately written as
-    /// the same match rather than as a generic field poke: the two directions
-    /// have to agree about which instruction belongs to which family, and a
-    /// divergence between them would renumber an instruction the reader never
-    /// counted.
+    /// Only the family identified by [`Self::bytecode_state`] may rewrite
+    /// the slot. In particular, a higher table derivative still names the
+    /// original lookup's record.
     ///
     /// Returns whether the instruction was one of this operator's.
     pub(crate) fn rewrite_bytecode_slot(self, instruction: &mut Instruction, slot: usize) -> bool {
@@ -145,11 +128,10 @@ impl CanonicalStateOperator {
 
 /// Whether any instruction of the program addresses a state record.
 pub(crate) fn carries_state(program: &BytecodeProgram) -> bool {
-    program.instructions.iter().any(|instruction| {
-        CanonicalStateOperator::ALL
-            .iter()
-            .any(|operator| operator.bytecode_slot(instruction).is_some())
-    })
+    program
+        .instructions
+        .iter()
+        .any(|instruction| CanonicalStateOperator::bytecode_state(instruction).is_some())
 }
 
 /// Every state-bearing site under one canonical expression, split by the record

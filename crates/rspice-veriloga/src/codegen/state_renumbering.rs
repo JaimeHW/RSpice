@@ -82,9 +82,7 @@ use crate::canonical_ir::{
 use crate::codegen::state_slots::{
     CanonicalStateSiteScan, carries_state, pair_canonical_state_slots,
 };
-use crate::codegen::{
-    AssignmentStep, BytecodeProgram, CompiledModel, CompiledZiPolynomial, Instruction,
-};
+use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, CompiledZiPolynomial};
 use crate::metrics::{PipelineCancelled, PipelineControl, code_generation_checkpoint};
 
 /// Why a compiled model could not be given the canonical per-site state
@@ -344,10 +342,8 @@ impl StateSlotMapping {
     /// Record every slot the program addresses, whether or not it is paired.
     fn note_allocated(&mut self, program: &BytecodeProgram) {
         for instruction in &program.instructions {
-            for operator in CanonicalStateOperator::ALL {
-                if let Some(slot) = operator.bytecode_slot(instruction) {
-                    self.allocated.insert((operator.family(), slot));
-                }
+            if let Some((operator, slot)) = CanonicalStateOperator::bytecode_state(instruction) {
+                self.allocated.insert((operator.family(), slot));
             }
         }
     }
@@ -839,10 +835,26 @@ impl StateSlotMapping {
         steps: &[AssignmentStep],
         control: &dyn PipelineControl,
     ) -> Result<(), PipelineCancelled> {
-        self.note_assignment_pass_programs(steps, control)?;
-        let mut emitted = Vec::new();
-        assignment_pass_state(steps, &mut emitted, control)?;
-        if emitted.is_empty() {
+        let mut emitted: [Vec<usize>; CanonicalStateOperator::ALL.len()] = Default::default();
+        visit_assignment_programs(
+            steps,
+            &mut |program| {
+                self.programs += 1;
+                let mut stateful = false;
+                for (operator, slot) in program
+                    .instructions
+                    .iter()
+                    .filter_map(CanonicalStateOperator::bytecode_state)
+                {
+                    stateful = true;
+                    self.allocated.insert((operator.family(), slot));
+                    emitted[operator.index()].push(slot);
+                }
+                self.state_programs += usize::from(stateful);
+            },
+            control,
+        )?;
+        if emitted.iter().all(Vec::is_empty) {
             return Ok(());
         }
         let mut paired = true;
@@ -855,10 +867,7 @@ impl StateSlotMapping {
                 })
                 .map(|site| site.operator)
                 .collect::<Vec<_>>();
-            let mut slots = emitted
-                .iter()
-                .filter_map(|instruction| operator.bytecode_slot(instruction))
-                .collect::<Vec<_>>();
+            let mut slots = std::mem::take(&mut emitted[operator.index()]);
             let mut seen = HashSet::new();
             slots.retain(|slot| seen.insert(*slot));
             if sites.len() != slots.len() {
@@ -888,97 +897,34 @@ impl StateSlotMapping {
         }
         Ok(())
     }
-
-    /// Count the programs of an assignment pass and record every slot they
-    /// address.
-    fn note_assignment_pass_programs(
-        &mut self,
-        steps: &[AssignmentStep],
-        control: &dyn PipelineControl,
-    ) -> Result<(), PipelineCancelled> {
-        for step in steps {
-            code_generation_checkpoint(control)?;
-            match step {
-                AssignmentStep::Initialization { body, .. } => {
-                    self.note_assignment_pass_programs(body, control)?
-                }
-                AssignmentStep::Task(task) => {
-                    for program in task.expressions() {
-                        self.programs += 1;
-                        self.note_allocated(program);
-                        self.state_programs += usize::from(carries_state(program));
-                    }
-                }
-                AssignmentStep::Assign(assignment) => {
-                    self.programs += 1;
-                    self.note_allocated(&assignment.program);
-                    self.state_programs += usize::from(carries_state(&assignment.program));
-                }
-                AssignmentStep::AssignIndexed { index, value, .. } => {
-                    for program in [value, index] {
-                        self.programs += 1;
-                        self.note_allocated(program);
-                        self.state_programs += usize::from(carries_state(program));
-                    }
-                }
-                AssignmentStep::Loop { condition, body } => {
-                    self.programs += 1;
-                    self.note_allocated(condition);
-                    self.state_programs += usize::from(carries_state(condition));
-                    self.note_assignment_pass_programs(body, control)?;
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
-/// Every state instruction of an assignment pass, in the order the generator
-/// emitted them.
-///
-/// Including the ordering detail that decides the answer:
-/// `compile_assignment_items` binds an indexed assignment's *value* program
-/// before it compiles the index expression.
-fn assignment_pass_state(
+/// Visit programs in emission order. An indexed assignment evaluates the
+/// value program before the index for the purposes of allocating slots.
+fn visit_assignment_programs(
     steps: &[AssignmentStep],
-    out: &mut Vec<Instruction>,
+    visit: &mut impl FnMut(&BytecodeProgram),
     control: &dyn PipelineControl,
 ) -> Result<(), PipelineCancelled> {
     for step in steps {
         code_generation_checkpoint(control)?;
         match step {
             AssignmentStep::Initialization { body, .. } => {
-                assignment_pass_state(body, out, control)?
+                visit_assignment_programs(body, visit, control)?
             }
-            AssignmentStep::Task(task) => task
-                .expressions()
-                .for_each(|program| push_state(program, out)),
-            AssignmentStep::Assign(assignment) => push_state(&assignment.program, out),
+            AssignmentStep::Task(task) => task.expressions().for_each(&mut *visit),
+            AssignmentStep::Assign(assignment) => visit(&assignment.program),
             AssignmentStep::AssignIndexed { index, value, .. } => {
-                push_state(value, out);
-                push_state(index, out);
+                visit(value);
+                visit(index);
             }
             AssignmentStep::Loop { condition, body } => {
-                push_state(condition, out);
-                assignment_pass_state(body, out, control)?;
+                visit(condition);
+                visit_assignment_programs(body, visit, control)?;
             }
         }
     }
     Ok(())
-}
-
-fn push_state(program: &BytecodeProgram, out: &mut Vec<Instruction>) {
-    out.extend(
-        program
-            .instructions
-            .iter()
-            .filter(|instruction| {
-                CanonicalStateOperator::ALL
-                    .iter()
-                    .any(|operator| operator.bytecode_slot(instruction).is_some())
-            })
-            .cloned(),
-    );
 }
 
 /// Rewrite every state slot of a compiled model into its canonical site's
@@ -1030,10 +976,7 @@ pub(crate) fn renumber_state_slots_with_control(
             return;
         }
         for instruction in &mut program.instructions {
-            for operator in CanonicalStateOperator::ALL {
-                let Some(emitted) = operator.bytecode_slot(instruction) else {
-                    continue;
-                };
+            if let Some((operator, emitted)) = CanonicalStateOperator::bytecode_state(instruction) {
                 // `refusal` established that every addressed slot is mapped,
                 // so the lookup cannot miss; leaving the slot alone if it
                 // somehow did would be the one outcome worth avoiding, and the
@@ -1047,7 +990,6 @@ pub(crate) fn renumber_state_slots_with_control(
                         operator.family()
                     );
                 }
-                break;
             }
         }
     };
@@ -1282,6 +1224,7 @@ pub(crate) fn for_each_program_mut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codegen::Instruction;
 
     #[test]
     fn derivative_cannot_borrow_another_equations_history() {

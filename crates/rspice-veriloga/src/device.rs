@@ -6589,21 +6589,23 @@ impl VerilogADevice {
         ];
 
         let mut seen = [false; NAMES.len()];
+        let mut families = [false; Operator::ALL.len()];
         Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
             for instruction in &program.instructions {
                 match instruction {
                     Instruction::LastCrossingState(_) => seen[9] = true,
                     Instruction::PushTime => seen[12] = true,
                     _ => {
-                        for (operator, index) in OPERATORS {
-                            if operator.bytecode_slot(instruction).is_some() {
-                                seen[index] = true;
-                            }
+                        if let Some((kind, _)) = Operator::bytecode_state(instruction) {
+                            families[kind.index()] = true;
                         }
                     }
                 }
             }
         });
+        for (operator, index) in OPERATORS {
+            seen[index] = families[operator.index()];
+        }
         NAMES
             .into_iter()
             .zip(seen)
@@ -7261,17 +7263,18 @@ impl VerilogADevice {
         &self,
         operators: [crate::canonical_ir::state::CanonicalStateOperator; N],
     ) -> [bool; N] {
-        let mut seen = [false; N];
+        use crate::canonical_ir::CanonicalStateOperator as Operator;
+        let mut seen = [false; Operator::ALL.len()];
         Self::for_each_bytecode_program(&self.model, false, &mut |program, _| {
-            for instruction in &program.instructions {
-                for (index, operator) in operators.into_iter().enumerate() {
-                    if !seen[index] && operator.bytecode_slot(instruction).is_some() {
-                        seen[index] = true;
-                    }
-                }
+            for (kind, _) in program
+                .instructions
+                .iter()
+                .filter_map(Operator::bytecode_state)
+            {
+                seen[kind.index()] = true;
             }
         });
-        seen
+        operators.map(|operator| seen[operator.index()])
     }
 
     /// Apply a commit only after all runtime instances in the circuit have

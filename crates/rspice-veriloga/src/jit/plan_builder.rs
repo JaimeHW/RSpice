@@ -4071,11 +4071,7 @@ impl CanonicalExpressionStateSlots {
         expr_id: ExprId,
         bytecode_program: &BytecodeProgram,
     ) -> JitResult<Self> {
-        if !bytecode_program.instructions.iter().any(|instruction| {
-            CanonicalStateOperator::ALL
-                .iter()
-                .any(|operator| operator.bytecode_slot(instruction).is_some())
-        }) {
+        if !crate::codegen::state_slots::carries_state(bytecode_program) {
             return Ok(Self::default());
         }
         // One traversal, thirteen answers. Every canonical expression owns at
