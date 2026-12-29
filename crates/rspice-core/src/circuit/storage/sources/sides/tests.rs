@@ -119,6 +119,39 @@ fn physical_source_sides_agree_at_a_rounded_pulse_fall_endpoint() {
 }
 
 #[test]
+fn published_pulse_corners_match_their_one_sided_clocks() {
+    for (delay, edge, period, cycle) in [
+        (1.0, 3e-16, 2.0, 0.0),
+        (0.0, 1e-14, 0.3, 100.0),
+        (0.13, 1e-10, 0.7, 600_000.0),
+        (-12.13, 1e-10, 0.7, 600_000.0),
+    ] {
+        let start = VoltageSources::first_pulse_event_cycle(delay, period, edge + edge + edge);
+        let base = period.mul_add(cycle, start);
+        let timing = [delay, edge, edge, edge, period];
+        let pair = sources(pulse(timing, 0.0), SpiceDialect::BestAvailable);
+        for (offset, value, slope) in [
+            (0.0, 0.0, 1.0 / edge),
+            (edge, 1.0, 0.0),
+            (edge + edge, 1.0, -1.0 / edge),
+            (edge + edge + edge, 0.0, 0.0),
+        ] {
+            let at = base + offset;
+            check(&pair, at, [value; 2]);
+            assert_eq!(pair.0.transient_value_at(0, at), value);
+            assert_eq!(pair.0.time_derivative_at(0, at, 1), Some(slope));
+            for time in [at.next_down(), at.next_up()] {
+                assert_eq!(
+                    pair.0.transient_value_at(0, time),
+                    pair.0
+                        .transient_value_at_on_side(0, time, SourceTimeSide::RightLimit)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn advanced_pulses_keep_the_first_visible_ramp_below_one_period_ulp() {
     let period = 1024.0_f64;
     let edge = 2.0_f64.powi(-50);

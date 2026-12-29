@@ -687,6 +687,11 @@ impl VoltageSources {
                 } else {
                     t_rel
                 };
+                let t = Self::published_pulse_phase::<DERIVATIVE>(
+                    [delay, rise, fall, width, period],
+                    time,
+                    t,
+                );
                 if DERIVATIVE {
                     // At a corner the initializer needs the outgoing slope.
                     // An instantaneous jump has no finite derivative at the

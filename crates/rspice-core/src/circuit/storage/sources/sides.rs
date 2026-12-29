@@ -118,6 +118,50 @@ impl VoltageSources {
         }
     }
 
+    /// A narrow ramp or a sample sufficiently close to a corner can
+    /// lose its local coordinate when subtracting whole periods. Only
+    /// resolve those samples on the same clocks as the physical sides.
+    #[inline]
+    pub(super) fn published_pulse_phase<const DERIVATIVE: bool>(
+        timing: [Value; 5],
+        time: Value,
+        phase: Value,
+    ) -> Value {
+        let [delay, rise, fall, width, period] = timing;
+        let margin = time.abs() * (4.0 * Value::EPSILON);
+        let narrow = time.abs() * Value::EPSILON.sqrt();
+        if !DERIVATIVE && rise >= narrow && fall >= narrow {
+            // A flat interval already publishes the exact level. On an
+            // ordinary ramp, only a corner can leave a spurious residual.
+            let (start, end) = if phase < rise {
+                (0.0, rise)
+            } else {
+                (rise + width, rise + width + fall)
+            };
+            if phase <= start || phase >= end || (phase - start > margin && end - phase > margin) {
+                return phase;
+            }
+        }
+        if period < 0.0 || (delay == 0.0 && (time < period || period == 0.0)) {
+            return phase;
+        }
+        let plateau = rise + width;
+        if (phase > plateau + fall + margin && (period == 0.0 || phase < period - margin))
+            || (phase > rise + margin && phase < plateau - margin)
+        {
+            return phase;
+        }
+        // The first endpoint retains the last value of that cycle.
+        // Subsequent exact wraps publish the start of the next pulse.
+        if time == delay {
+            return 0.0;
+        }
+        if period > 0.0 && time == delay + period {
+            return period;
+        }
+        Self::pulse_phase(timing, time, SourceTimeSide::Published).unwrap_or(phase)
+    }
+
     fn pulse_phase(timing: [Value; 5], time: Value, side: SourceTimeSide) -> Option<Value> {
         let [delay, rise, fall, width, period] = timing;
         let offsets = [0.0, rise, rise + width, rise + width + fall];
