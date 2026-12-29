@@ -99,14 +99,14 @@ pub fn build_deck_bundle(
 /// written beside the deck, is left as it is, and so is what that file
 /// includes.
 ///
-/// Answers the deck as archived and the includes.
-pub fn bundled_includes(
+/// Answers the deck as archived and the includes, each with the file it is.
+pub fn bundled_includes<'a>(
     deck: &str,
     deck_folder: Option<&Path>,
     deck_path: &str,
     beside: &[BundledFile],
-    includes: &[IncludedFile<'_>],
-) -> Result<(String, Vec<BundledFile>), String> {
+    includes: &[IncludedFile<'a>],
+) -> Result<(String, Vec<(&'a Path, BundledFile)>), String> {
     let included = includes
         .iter()
         .map(|include| include.path)
@@ -195,18 +195,35 @@ pub fn bundled_includes(
         .iter()
         .map(|include| {
             let archived = &placed[include.path];
-            Ok(BundledFile {
+            let file = BundledFile {
                 path: archived.clone(),
                 text: rewrite_directives(
                     include.text,
                     rewrites.get(&Some(include.path)).unwrap_or(&none),
                     archived,
                 )?,
-            })
+            };
+            Ok((include.path, file))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files.sort_by(|(_, left), (_, right)| left.path.cmp(&right.path));
     Ok((deck, files))
+}
+
+/// `source` with the file every include directive names named without its
+/// folder.
+#[must_use]
+pub fn includes_by_file_name(source: &str) -> String {
+    let rewrites = source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let locator = &line[dependency_locator_span(line)?];
+            let (_, name) = locator.rsplit_once(['/', '\\'])?;
+            (!name.is_empty()).then(|| (index + 1, name.to_owned()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    rewrite_directives(source, &rewrites, "").unwrap_or_else(|_| source.to_owned())
 }
 
 /// `relative` as an archive path, `/` between its parts, when every part is
@@ -699,6 +716,17 @@ mod tests {
             text: text.to_owned(),
         };
         assert_eq!(
+            files.iter().map(|(path, _)| *path).collect::<Vec<_>>(),
+            [
+                "/other/corners.lib",
+                "/pdk/a/corners.lib",
+                "/pdk/a/inner.inc",
+                "/work/amp/models/nmos.mod",
+            ]
+            .map(Path::new)
+        );
+        let files: Vec<_> = files.into_iter().map(|(_, file)| file).collect();
+        assert_eq!(
             files,
             [
                 file("corners-2.lib", "* other\n"),
@@ -706,6 +734,18 @@ mod tests {
                 file("inner.inc", "* inner\n"),
                 file("models/nmos.mod", ".model n nmos\n.include ../inner.inc\n"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_published_deck_names_its_includes_without_their_folders() {
+        assert_eq!(
+            includes_by_file_name(
+                "C:\\title\n.lib '/pdk/my kit/n.lib' tt ; /pdk\n.include b.inc\n.lib ff\n\
+                 .veriloga \"amp_veriloga/dev/dev.va\" dev\nR1 a b 1k"
+            ),
+            "C:\\title\n.lib 'n.lib' tt ; /pdk\n.include b.inc\n.lib ff\n\
+             .veriloga \"dev.va\" dev\nR1 a b 1k"
         );
     }
 

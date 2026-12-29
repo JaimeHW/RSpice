@@ -150,7 +150,7 @@ fn generated_bundle(
         .collect::<Vec<_>>();
     let (deck, included) = bundled_includes(&export.netlist, None, &deck_path, &beside, &includes)?;
     let mut members = beside;
-    members.extend(included);
+    members.extend(included.into_iter().map(|(_, file)| file));
     let map = source_map.then(|| {
         serde_json::json!({
             "schema": "rspice-generated-source-map/v1",
@@ -217,6 +217,7 @@ pub fn deck_file_bundle(
     let name = super::netlist_compat::portable_name(&root.name());
     let text = root.line_ending.write(&root.text);
     let (archived, files) = bundled_includes(&text, folder.as_deref(), &name, &[], &includes)?;
+    let files = files.into_iter().map(|(_, file)| file).collect::<Vec<_>>();
     build_deck_bundle(&name, &archived, &files, None)
 }
 
