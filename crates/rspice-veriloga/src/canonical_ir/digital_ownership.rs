@@ -126,6 +126,15 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
             };
             function.widen(&bits(*input)?)?
         }
+        DigitalPure {
+            function: digital_value::DigitalPureFunction::Reduce(op),
+            args,
+        } => {
+            let [input] = args.as_slice() else {
+                return None;
+            };
+            digital_value::reduction(*op, &bits(*input)?)?
+        }
         DigitalConcat { parts } if parts.len() <= width as usize => {
             // All the repeated sign bits use one SSA projection. Charge it
             // once, and limit the scan to one inline word or the old budget.

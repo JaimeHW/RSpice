@@ -7871,100 +7871,33 @@ impl ProcessLowerer<'_> {
         }
     }
 
-    /// Lower a reduction operator, IEEE 1364-2005 section 5.1.10.
-    ///
-    /// # Why this is a desugaring rather than a node
-    ///
-    /// Section 4.1.10 does not define reduction as a new function. It defines
-    /// it as *the section 5.1.9 bitwise operator applied successively across
-    /// the bits of one operand*, and the `nand`/`nor`/`xnor` forms as the
-    /// `and`/`or`/`xor` fold with the single-bit result inverted. So the
-    /// faithful lowering is that iteration written out — one bit select per
-    /// bit, one existing binary node per step — and a `CfgValueKind` of its own
-    /// would be a second place to state a rule the tables already state.
-    ///
-    /// That is not merely cheaper. A new kind is four edits that must land
-    /// together (`leaf_class`, the `is_digital` anchor, the AD guard, and the
-    /// interpreter), and `leaf_class`'s catch-all would cache a reduction at
-    /// module scope if the arm were missed — a defect no type error catches.
-    ///
-    /// # What it does to `x` and `z`
-    ///
-    /// Exactly what the tables do, which is the whole reason to build it out of
-    /// them. `&{1'b0, 1'bx}` is `0`, not `x`, because `0` is AND's controlling
-    /// value; `^{1'b0, 1'bx}` is `x`, because XOR has none. A lowering that
-    /// poisoned the result whenever any operand bit was unknown would get the
-    /// first of those wrong.
-    ///
-    /// A one-bit operand folds against the operator's identity (`1` for AND,
-    /// `0` for OR and XOR), so `0`, `1` and `x` reduce to themselves and `z`
-    /// to `x`: a reduction's result is a bitwise operator's output, and no row
-    /// of those tables yields `z` (IEEE 1364-2005 section 5.1.11). Folding
-    /// nothing would hand the `z` through unchanged.
+    /// A reduction consumes its operand at its own width (IEEE 1364-2005
+    /// section 5.1.10). Keep a single packed operand even on wide buses.
     fn reduce_value(&mut self, block: BlockId, reduction: ReductionOp, input: ValueId) -> ValueId {
-        let width = self.value_width(input);
         let op = match reduction {
             ReductionOp::And | ReductionOp::Nand => BitwiseOp::And,
             ReductionOp::Or | ReductionOp::Nor => BitwiseOp::Or,
-            ReductionOp::Xor | ReductionOp::Xnor => BitwiseOp::Xor,
+            ReductionOp::Xor => BitwiseOp::Xor,
+            ReductionOp::Xnor => BitwiseOp::Xnor,
         };
-
-        let bit = |lowerer: &mut Self, index: u32| {
-            lowerer.builder.push(
-                block,
-                CfgValueType::FourState { width: 1 },
-                CfgValueKind::DigitalPartSelect {
-                    input,
-                    msb: i64::from(index),
-                    lsb: i64::from(index),
-                    resize: false,
-                },
-            )
-        };
-
-        // Least significant bit first, so the fold reads the way the value is
-        // indexed. The operators are associative and commutative over the
-        // section 5.1.9 tables, so the direction is a readability choice.
-        let mut folded = bit(self, 0);
-        if width == 1 {
-            let identity = self.builder.push_leaf(
-                CfgValueType::FourState { width: 1 },
-                CfgValueKind::FourStateConstant(FourStateValue::from_u64(
-                    1,
-                    u64::from(op == BitwiseOp::And),
-                )),
-            );
-            folded = self.builder.push(
-                block,
-                CfgValueType::FourState { width: 1 },
-                CfgValueKind::DigitalBitwise {
-                    op,
-                    left: identity,
-                    right: folded,
-                },
-            );
-        }
-        for index in 1..width {
-            let next = bit(self, index);
-            folded = self.builder.push(
-                block,
-                CfgValueType::FourState { width: 1 },
-                CfgValueKind::DigitalBitwise {
-                    op,
-                    left: folded,
-                    right: next,
-                },
-            );
-        }
-
-        if !reduction.inverts() {
-            return folded;
-        }
-        self.builder.push(
+        let bit = CfgValueType::FourState { width: 1 };
+        let folded = self.builder.push(
             block,
-            CfgValueType::FourState { width: 1 },
-            CfgValueKind::DigitalBitwiseNot { input: folded },
-        )
+            bit,
+            CfgValueKind::DigitalPure {
+                function: super::digital_value::DigitalPureFunction::Reduce(op),
+                args: vec![input],
+            },
+        );
+        if matches!(reduction, ReductionOp::Nand | ReductionOp::Nor) {
+            self.builder.push(
+                block,
+                bit,
+                CfgValueKind::DigitalBitwiseNot { input: folded },
+            )
+        } else {
+            folded
+        }
     }
 
     fn named_value(&mut self, block: BlockId, name: &str, span: Span) -> ValueId {

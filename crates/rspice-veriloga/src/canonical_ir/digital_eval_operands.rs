@@ -1059,6 +1059,15 @@ pub(crate) fn pure<O: DigitalOperands + ?Sized>(
                 .map(DigitalScalar::FourState)
                 .ok_or(DigitalEvalError::InvalidSystemCall(id))
         }
+        digital_value::DigitalPureFunction::Reduce(op) => {
+            let [input] = args else {
+                return Err(DigitalEvalError::InvalidSystemCall(id));
+            };
+            let value = ops.four_state(*input)?;
+            digital_value::reduction(*op, &value)
+                .map(DigitalScalar::FourState)
+                .ok_or(DigitalEvalError::InvalidSystemCall(id))
+        }
         digital_value::DigitalPureFunction::ShortRealArithmetic(op) => {
             let [left, right] = args else {
                 return Err(DigitalEvalError::InvalidSystemCall(id));

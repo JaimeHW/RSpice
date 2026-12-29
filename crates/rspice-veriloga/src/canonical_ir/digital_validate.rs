@@ -1980,6 +1980,12 @@ impl CanonicalDigitalPlan {
                             .and_then(|from| pure.widening_width(from))
                             .is_some_and(|width| value.value_type == CfgValueType::FourState { width }))
                     }
+                    DigitalPureFunction::Reduce(_) => {
+                        value.value_type == (CfgValueType::FourState { width: 1 })
+                            && matches!(args.as_slice(), [input]
+                                if matches!(function.value(*input).value_type,
+                                    CfgValueType::FourState { width: 1..=crate::semantic::MAX_DIGITAL_VECTOR_WIDTH }))
+                    }
                     DigitalPureFunction::ShortRealArithmetic(_) => {
                         args.len() == 2
                             && value.value_type == CfgValueType::Real

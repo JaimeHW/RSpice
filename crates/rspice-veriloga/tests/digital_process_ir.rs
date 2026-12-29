@@ -852,27 +852,41 @@ fn a_replication_repeats_a_self_determined_operand() {
 /// neither the operand nor the result.
 #[test]
 fn a_reduction_folds_its_own_operand_width() {
-    let process = only_process(
-        "    reg [3:0] a;\n\
-         \x20   reg [15:0] p;\n\
-         \x20   initial p = ^a;",
-    );
-    // Four bit selects and three one-bit XOR steps: the fold, at the operand's
-    // width rather than the target's.
-    assert_eq!(
-        widths_where(&process, |kind| matches!(
-            kind,
-            CfgValueKind::DigitalPartSelect { .. }
-        )),
-        vec![Some(1); 4],
-    );
-    assert_eq!(
-        widths_where(&process, |kind| matches!(
-            kind,
-            CfgValueKind::DigitalBitwise { .. }
-        )),
-        vec![Some(1); 3],
-    );
+    for width in [4, 131072] {
+        let mut plan = plan(&format!(
+            "reg [{}:0] a; reg [15:0] p; initial p = ^a;",
+            width - 1
+        ));
+        plan.validate().unwrap();
+        let process = &mut plan.processes[0];
+        let (result, input) = process
+            .function
+            .values
+            .iter_mut()
+            .find_map(|value| match &mut value.kind {
+                CfgValueKind::DigitalPure {
+                    function:
+                        DigitalPureFunction::Reduce(
+                            rspice_veriloga::canonical_ir::digital_value::BitwiseOp::Xor,
+                        ),
+                    args,
+                } => {
+                    assert_eq!(args.len(), 1);
+                    Some((value.id, args.pop().unwrap()))
+                }
+                _ => None,
+            })
+            .expect("one packed reduction");
+        assert_eq!(width_of(process, input), width);
+        assert_eq!(width_of(process, result), 1);
+        let errors = plan.validate().unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("digital pure function")),
+            "{errors:?}"
+        );
+    }
 }
 
 /// Both arms of `?:` are context-determined and the condition is not, so the

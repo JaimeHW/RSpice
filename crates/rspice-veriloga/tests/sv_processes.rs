@@ -359,6 +359,15 @@ fn a_replicated_constant_index_reserves_only_the_selected_bit() {
 }
 
 #[test]
+fn reductions_keep_constant_writer_indices_disjoint() {
+    for index in ["&44'd0", "|64'd0", "^129'd0", "~&(-1)", "~|1", "^~1"] {
+        let write = format!("logic [1:0] target; always_comb target[{index}]=d;");
+        top(&format!("{write} always_comb target[1]=q;")).unwrap();
+        conflict(&format!("{write} always_comb target[0]=q;"));
+    }
+}
+
+#[test]
 fn dynamic_selects_and_system_tasks_reserve_their_complete_prefix() {
     for (decl, statement) in [
         ("logic [3:0] r;", "r[rst] = d;"),

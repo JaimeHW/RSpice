@@ -1731,6 +1731,7 @@ mod bit_queries;
 mod enum_steps;
 pub(super) mod shortreal;
 pub use bit_queries::BitQuery;
+pub(super) use bit_queries::reduction;
 pub use enum_steps::EnumTable;
 
 /// A pure system function, evaluated the same way in a process and in a
@@ -1760,6 +1761,8 @@ pub enum DigitalPureFunction {
     SignExtend { width: u32 },
     /// Repeat an already evaluated bit pattern to the specified total width.
     Replicate { width: u32 },
+    /// One-bit reduction. XNOR is the complement of XOR parity.
+    Reduce(BitwiseOp),
 }
 
 impl DigitalPureFunction {

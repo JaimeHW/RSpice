@@ -59,6 +59,52 @@ impl Lowering<'_> {
         true
     }
 
+    pub(super) fn reduction(
+        &mut self,
+        id: ValueId,
+        kind: &CfgValueKind,
+        op: BitwiseOp,
+        args: &[ValueId],
+    ) -> bool {
+        let [input] = *args else {
+            return false;
+        };
+        let Some(width) = self.narrow(input) else {
+            return false;
+        };
+        if !self.narrow_result(id, 1) {
+            return false;
+        }
+        let (unknown, known) = self.guard_known(&[input]);
+        let join = self.label();
+        self.slow(id, kind, unknown, join);
+        self.start(known);
+        self.load(T0, input, Half::A);
+        match op {
+            BitwiseOp::And | BitwiseOp::Or => {
+                let all = op == BitwiseOp::And;
+                self.imm(T1, if all { mask(width) } else { 0 });
+                self.op(Op::Cmp {
+                    op: if all { CmpOp::Eq } else { CmpOp::Ne },
+                    dst: T0,
+                    a: T0,
+                    b: T1,
+                });
+            }
+            BitwiseOp::Xor | BitwiseOp::Xnor => {
+                self.count_ones();
+                if op == BitwiseOp::Xnor {
+                    self.op(Op::Not { dst: T0, a: T0 });
+                }
+                self.mask(T0, T1, 1);
+            }
+        }
+        self.store_known(id, T0, T1);
+        self.end(Terminator::Jump(join));
+        self.start(join);
+        true
+    }
+
     /// Portable SWAR popcount. Add pairs, nibbles, then bytes and
     /// horizontally sum by multiplication. No CPU-feature requirement.
     fn count_ones(&mut self) {

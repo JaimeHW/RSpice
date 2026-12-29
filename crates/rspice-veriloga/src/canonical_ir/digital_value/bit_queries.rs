@@ -1,7 +1,7 @@
 //! IEEE 1800-2017 20.9. Bit counts operate on the two storage planes in
 //! parallel. Counts of zero are derived by complementing the set so padding
 //! in a partial last word never contributes.
-use super::{FourStateBit, FourStateValue};
+use super::{BitwiseOp, FourStateBit, FourStateValue, one_bit, truth};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -76,6 +76,29 @@ const ZERO: u8 = 1;
 const ONE: u8 = 2;
 const X: u8 = 4;
 const Z: u8 = 8;
+
+/// IEEE 1364-2005 5.1.10. A known zero decides AND, and a known
+/// one decides OR. Any remaining X or Z makes the result unknown.
+pub(crate) fn reduction(op: BitwiseOp, value: &FourStateValue) -> Option<FourStateValue> {
+    use FourStateBit::{One, Unknown, Zero};
+    if !(1..=crate::semantic::MAX_DIGITAL_VECTOR_WIDTH).contains(&value.width()) {
+        return None;
+    }
+    Some(one_bit(match op {
+        BitwiseOp::Or => truth(value),
+        BitwiseOp::And if count_bits(value, ZERO) != 0 => Zero,
+        _ if value.has_unknown() => Unknown,
+        BitwiseOp::And => One,
+        BitwiseOp::Xor | BitwiseOp::Xnor => {
+            let odd = count_bits(value, ONE) & 1 != 0;
+            if odd ^ (op == BitwiseOp::Xnor) {
+                One
+            } else {
+                Zero
+            }
+        }
+    }))
+}
 
 fn count_bits(value: &FourStateValue, controls: u8) -> u32 {
     let complement = controls & ZERO != 0;

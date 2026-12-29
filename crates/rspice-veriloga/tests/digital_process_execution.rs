@@ -2770,6 +2770,51 @@ fn a_one_bit_reduction_is_the_bit_itself_and_z_reads_as_x() {
     }
 }
 
+#[test]
+fn packed_reductions_observe_controlling_bits_and_ignore_padding() {
+    for width in [7, 32, 63, 64, 65, 97, 129] {
+        let mut h = Harness::new(&format!(
+            "reg [{}:0] x; reg [6:0] y; initial y={{&x,~&x,|x,~|x,^x,~^x,^~x}};",
+            width - 1
+        ));
+        for (input, expected) in [
+            ("0".repeat(width), "0101011"),
+            (
+                "1".repeat(width),
+                if width % 2 == 1 { "1010100" } else { "1010011" },
+            ),
+            (format!("x{}", "0".repeat(width - 1)), "01xxxxx"),
+            (format!("z{}", "1".repeat(width - 1)), "xx10xxx"),
+            (format!("01{}", "x".repeat(width - 2)), "0110xxx"),
+        ] {
+            h.set("x", &input);
+            expect_finished(h.run());
+            assert_eq!(h.get("y"), expected, "{input}");
+            #[cfg(all(
+                feature = "native",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                use rspice_veriloga::digital_jit::{DigitalKernelScratch, compile};
+                h.set("y", "zzzzzzz");
+                let program = compile(&h.plan).unwrap();
+                expect_finished(
+                    program
+                        .start(
+                            &h.plan,
+                            &h.plan.processes[0],
+                            &mut h.store,
+                            &mut DigitalKernelScratch::new(),
+                            None,
+                        )
+                        .unwrap(),
+                );
+                assert_eq!(h.get("y"), expected, "{input}");
+            }
+        }
+    }
+}
+
 /// A reduction's operand is in the driver's sensitivity list.
 ///
 /// The read set of a discrete-domain expression form is collected through one

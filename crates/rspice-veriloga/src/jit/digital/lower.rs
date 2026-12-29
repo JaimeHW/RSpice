@@ -978,6 +978,10 @@ impl<'p> Lowering<'p> {
                 function: digital_value::DigitalPureFunction::BitQuery(query),
                 args,
             } => self.bit_query(id, *query, args),
+            CfgValueKind::DigitalPure {
+                function: digital_value::DigitalPureFunction::Reduce(op),
+                args,
+            } => self.reduction(id, kind, *op, args),
             CfgValueKind::DigitalLogicalNot { input } => self.logical_not(id, *input),
             CfgValueKind::DigitalLogical { op, left, right } => {
                 self.logical(id, kind, *op, *left, *right)
