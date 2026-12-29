@@ -21,6 +21,62 @@ fn dc_parallel_leads_keep_the_common_voltage_of_a_weak_return() {
 }
 
 #[test]
+fn parallel_leads_share_one_weak_load_but_held_fanout_does_not() {
+    let engine = Engine::default();
+    let links = (1..=8)
+        .map(|i| format!("R{i} out a 1m\n"))
+        .collect::<String>();
+    for (load, current) in [
+        ("R0 a 0 4.1Meg", 1e-6),
+        ("V1 a 0 4.1", 1e-6),
+        (".options RSHUNT=4.1Meg", 1e-6 / (2. + 1e-3 / (8. * 4.1e6))),
+        (
+            ".options GSHUNT=2.4390243902439024e-7",
+            1e-6 / (2. + 1e-3 / (8. * 4.1e6)),
+        ),
+    ] {
+        let deck =
+            Netlist::parse(&format!("Shared load\nI1 0 out 1u\n{links}{load}\n.end")).unwrap();
+        let op = engine.run_dc_op(&deck).unwrap();
+        let first = op.try_dc_observable_named("I(R1)").unwrap();
+        assert!((first * 8. / current - 1.).abs() < 1e-10, "{load}: {first}");
+    }
+    let separate = (1..=8)
+        .map(|i| format!("R{i} a n{i} 1m\nI{i} n{i} 0 1u\n"))
+        .collect::<String>();
+    for shunt in ["", ".options RSHUNT=4.1Meg"] {
+        let deck = Netlist::parse(&format!(
+            "Separate loads\nV1 a 0 4.1\n{separate}{shunt}\n.end"
+        ))
+        .unwrap();
+        assert!(
+            engine
+                .build_circuit(&deck)
+                .unwrap()
+                .resistor_branches
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn parallel_ac_links_use_their_small_signal_conductance() {
+    let links = (1..=8)
+        .map(|i| format!("R{i} out a 10 AC=1m\n"))
+        .collect::<String>();
+    let deck = Netlist::parse(&format!(
+        "AC sharing\nV1 a 0 0 AC 4.1\nI1 0 out 0 AC 1u\n\
+        Rweak out a 1Meg\n{links}.end"
+    ))
+    .unwrap();
+    let ac = Engine::default().run_ac(&deck, &[1e3]).unwrap().remove(0);
+    let find = |name: &str| ac.branch_names.iter().position(|s| s == name);
+    assert!(find("RWEAK").is_none());
+    let current = ac.currents[find("R1").unwrap()];
+    assert!((current / (1e-6 / (8. + 1e-9)) - 1.).norm() < 1e-10);
+}
+
+#[test]
 fn diagonal_resolution_depends_on_local_ratio_and_hits_both_ends() {
     let engine = Engine::default();
     for (load, link, promoted) in [

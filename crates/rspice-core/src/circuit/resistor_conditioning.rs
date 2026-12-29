@@ -996,9 +996,12 @@ impl CircuitData {
         }
         // At high common mode the net current at a shared terminal
         // can need protection even if each source alone is well resolved.
+        // One current can also divide among several parallel links.
+        // Start with an upper bound, then test the actual diagonal below.
+        let current_bound = max * self.resistors.len().max(1) as Value;
         let combine = currents.len() > 1
             && matches!(excitation, Excitation::Dc { current_abstol, .. }
-                if at_risk(max, load_scale(0., current_abstol) / voltage));
+                if at_risk(current_bound, load_scale(0., current_abstol) / voltage));
         let mut net = rustc_hash::FxHashMap::default();
         for (index, &current) in currents.iter().enumerate() {
             if index.is_multiple_of(4096) && abort.is_aborted() {
@@ -1061,7 +1064,7 @@ impl CircuitData {
                 continue;
             }
             let weak = load / voltage;
-            if !at_risk(max, weak) {
+            if !at_risk(current_bound, weak) {
                 continue;
             }
             if p != n {
@@ -1080,7 +1083,7 @@ impl CircuitData {
             } else {
                 (sum + tail).abs() / voltage
             };
-            if count > 1 && at_risk(max, weak) {
+            if count > 1 && at_risk(current_bound, weak) {
                 weakest.resize(self.num_nodes() + 1, Value::INFINITY);
                 *min = min.min(weak);
                 weakest[node] = weakest[node].min(weak);
@@ -1293,7 +1296,8 @@ impl CircuitData {
             local,
             abort,
         )?;
-        if contacts.is_empty() && !at_risk(max, min) {
+        let shared = r.len() > 1 && at_risk(max * r.len() as Value, min);
+        if contacts.is_empty() && !shared && !at_risk(max, min) {
             return Ok(());
         }
         // Elimination carries a weak load through series branches even
@@ -1307,6 +1311,11 @@ impl CircuitData {
             weak_plates,
         } = bounds;
         weakest.resize(group.len(), Value::INFINITY);
+        let mut incident = if shared {
+            vec![(0., 0usize); group.len()]
+        } else {
+            Vec::new()
+        };
         let mut join = |p: usize, n: usize, resistive: bool| {
             // At a passive leaf the entire signal may be zero. A one-ulp
             // mismatch of its rounded terminal voltages still fabricates
@@ -1336,6 +1345,12 @@ impl CircuitData {
             let g = conductances[i].abs();
             if p != n && g != 0. && g.is_finite() {
                 join(p, n, true);
+                if shared && p != 0 && n != 0 && conductances[i] > 0. {
+                    for node in [p, n] {
+                        incident[node].0 += g;
+                        incident[node].1 += 1;
+                    }
+                }
                 weakest[p] = weakest[p].min(g);
                 weakest[n] = weakest[n].min(g);
             }
@@ -1506,9 +1521,21 @@ impl CircuitData {
                 return Err(SimulationError::Aborted);
             }
             let (p, n) = (stamp.pp.row, stamp.nn.row);
-            if at_risk(conductances[i].abs(), load_at(p, n, weakest[owner(p, n)]))
-                && self.can_promote_link(i)
-            {
+            let g = conductances[i].abs();
+            let mut strong = g;
+            // A held terminal supplies each load independently. At a free
+            // terminal the full diagonal can hide a shared return. Cap
+            // each link's share by its own strength times the fan-out,
+            // keeping unrelated small loads in nodal form.
+            if shared && conductances[i] > 0. {
+                for node in [p, n] {
+                    if group[node] != 0 {
+                        let (total, count) = incident[node];
+                        strong = strong.max(total.min(g * count as Value));
+                    }
+                }
+            }
+            if at_risk(strong, load_at(p, n, weakest[owner(p, n)])) && self.can_promote_link(i) {
                 promote.push(i);
             }
         }
