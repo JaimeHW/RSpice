@@ -709,6 +709,210 @@ fn seedless_draws_are_per_instance_and_global_draws_are_the_designs() {
     }
 }
 
+/// Run the operating point of one instance of `module reader(x)` with the
+/// declarations and the `@(initial_step)` body given, and return what it
+/// printed.
+fn read_at_first_step(directory: &std::path::Path, declarations: &str, body: &str) -> Vec<String> {
+    std::fs::write(
+        directory.join("reader.va"),
+        format!(
+            "`include \"disciplines.vams\"\nmodule reader(x); inout x; electrical x;\n\
+             {declarations}\nanalog begin\n@(initial_step) begin\n{body}\nend\n\
+             I(x) <+ V(x) / 1k;\nend\nendmodule\n"
+        ),
+    )
+    .unwrap();
+    let deck = directory.join("deck.cir");
+    std::fs::write(
+        &deck,
+        "* reads\n.hdl \"reader.va\"\nv1 x 0 1\nxa x reader\n.end\n",
+    )
+    .unwrap();
+    let netlist = Netlist::parse_file(&deck).unwrap();
+    let collector = Arc::new(HdlOutputCollector::new());
+    let mut config = rspice_core::SimulationConfig::default();
+    config.hdl.output = Some(collector.clone());
+    config.hdl.deck_directory = Some(directory.to_path_buf());
+    Engine::new(config).run_dc_op(&netlist).unwrap();
+    stdout(&collector.take())
+}
+
+/// The usual table read: every line once, through `$fgets` and `$sscanf`
+/// into the elements of an array, with comments told apart by the text only
+/// the run knows (LRM 2.4 sections 9.5.4.1 and 9.5.4.2).
+#[test]
+fn a_table_is_read_line_by_line_at_the_first_step() {
+    let directory = scratch("table");
+    std::fs::write(
+        directory.join("table.txt"),
+        "# volts amps\n0.0 0.0\n0.5 2.5u\n1.0 4m\nEND",
+    )
+    .unwrap();
+    let printed = read_at_first_step(
+        &directory,
+        "integer fd, n; real u[0:7], w[0:7]; string line, note;",
+        "fd = $fopen(\"table.txt\", \"r\"); n = 0;\n\
+         while ($fgets(line, fd) > 0) begin\n\
+           if (line.substr(0, 0) == \"#\") begin note = {\"<\", line.substr(2, line.len() - 2), \">\"}; $display(\"%s\", note); end\n\
+           else if ($sscanf(line, \"%r %r\", u[n], w[n]) == 2) n = n + 1;\n\
+           else $display(\"last %s of %0d\", line, line.len());\n\
+         end\n\
+         $display(\"n=%0d eof=%0d %g %g %g\", n, $feof(fd) != 0, u[1], w[1], w[2]); $fclose(fd);",
+    );
+    assert_eq!(
+        printed,
+        [
+            "<volts amps>\n",
+            "last END of 3\n",
+            "n=3 eof=1 0.5 2.5e-06 0.004\n"
+        ]
+    );
+}
+
+/// `$ftell`, `$fseek`, `$rewind` and `$ferror` (LRM 2.4 sections 9.5.5 to
+/// 9.5.7), called as functions and, for the moves, as statements.
+#[test]
+fn a_file_is_searched_and_its_errors_are_named() {
+    let directory = scratch("seek");
+    std::fs::write(directory.join("in.txt"), "alpha 1\nbeta 2\n").unwrap();
+    let printed = read_at_first_step(
+        &directory,
+        "integer fd, r, v, p; string word, why;",
+        "fd = $fopen(\"in.txt\", \"r\"); $fgets(word, fd); p = $ftell(fd);\n\
+         r = $fscanf(fd, \"%s %d\", word, v); $display(\"%0d %0d %s %0d\", p, r, word, v);\n\
+         $rewind(fd); r = $fscanf(fd, \"%s\", word); $display(\"%0d %s\", r, word);\n\
+         r = $fseek(fd, -2, 2); $fscanf(fd, \"%d\", v); $display(\"%0d %0d\", r, v);\n\
+         r = $ferror(fd, why); $display(\"%0d <%s>\", r, why);\n\
+         r = $ferror($fopen(\"absent.txt\", \"r\"), why); $display(\"%0d %s\", r != 0, why == \"\" ? \"none\" : \"named\");",
+    );
+    assert_eq!(
+        printed,
+        ["8 2 beta 2\n", "1 alpha\n", "0 2\n", "0 <>\n", "1 named\n"]
+    );
+}
+
+/// A call made as a statement reads although nothing uses what it returned
+/// or what it read: this skips the header lines of a table.
+#[test]
+fn a_line_nothing_reads_is_still_skipped() {
+    let directory = scratch("skip");
+    std::fs::write(directory.join("in.txt"), "10 title\n20 units\n30 data\n").unwrap();
+    let printed = read_at_first_step(
+        &directory,
+        "integer fd, v; string line;",
+        "fd = $fopen(\"in.txt\", \"r\"); repeat (2) $fgets(line, fd);\n\
+         $fscanf(fd, \"%d\", v); $display(\"%0d\", v);",
+    );
+    assert_eq!(printed, ["30\n"]);
+}
+
+/// An instance finds its own line of a file by its name, spelled as the
+/// deck spells it.
+#[test]
+fn a_name_read_from_a_file_equals_the_instances_own() {
+    let directory = scratch("own_line");
+    std::fs::write(directory.join("in.txt"), "xb 2\nXA 4\nxa 3\n").unwrap();
+    let printed = read_at_first_step(
+        &directory,
+        "integer fd, v, mine; string own, name;",
+        "own = $simparam$str(\"instance\"); fd = $fopen(\"in.txt\", \"r\");\n\
+         while ($fscanf(fd, \"%s %d\", name, v) == 2) if (name == own) mine = v;\n\
+         $display(\"%s %0d\", own, mine);",
+    );
+    assert_eq!(printed, ["xa 3\n"]);
+}
+
+/// LRM 2.4 section 9.5.9: a read outside an event happens once per accepted
+/// point, though each point takes several evaluations.
+#[test]
+fn a_read_outside_an_event_takes_one_line_per_accepted_point() {
+    let directory = scratch("per_point");
+    let lines: String = (1..=5000).map(|line| format!("{line}\n")).collect();
+    std::fs::write(directory.join("in.txt"), lines).unwrap();
+    let (outcome, records) = run_with(
+        &directory,
+        "@(initial_step) fd = $fopen(\"in.txt\", \"r\");\n\
+         rc = $fscanf(fd, \"%d\", n); $strobe(\"%0d\", n);\n\
+         I(x) <+ V(x) * V(x) * V(x) / 1k;",
+        10e-9,
+        |_| {},
+    );
+    let SimulationOutcome::Completed(result) = outcome.unwrap() else {
+        panic!("the run completes");
+    };
+    let expected: Vec<String> = (1..=result.time.len())
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(stdout(&records), expected);
+}
+
+/// A run resumed from a checkpoint reads on from the line the saved one
+/// stopped at, and still holds the text it read before.
+#[test]
+fn a_resumed_run_reads_on_from_the_line_it_stopped_at() {
+    let lines = |name: &str, checkpoint: Option<f64>| {
+        let directory = scratch(name);
+        let text: String = (1..=5000).map(|line| format!("line {line}\n")).collect();
+        std::fs::write(directory.join("in.txt"), text).unwrap();
+        std::fs::write(
+            directory.join("reader.va"),
+            "`include \"disciplines.vams\"\nmodule reader(x); inout x; electrical x;\n\
+             integer fd; string first, line;\nanalog begin\n\
+             @(initial_step) begin fd = $fopen(\"in.txt\", \"r\"); $fgets(first, fd); end\n\
+             @(timer(1n, 1n)) begin $fgets(line, fd); $strobe(\"%s after %s\", line, first); end\n\
+             I(x) <+ V(x) / 1k;\nend\nendmodule\n",
+        )
+        .unwrap();
+        let deck = directory.join("deck.cir");
+        std::fs::write(
+            &deck,
+            "* reads\n.hdl \"reader.va\"\nv1 x 0 1\nxa x reader\n.end\n",
+        )
+        .unwrap();
+        let netlist = Netlist::parse_file(&deck).unwrap();
+        let collector = Arc::new(HdlOutputCollector::new());
+        let mut config = rspice_core::SimulationConfig::default();
+        config.hdl.output = Some(collector.clone());
+        config.hdl.deck_directory = Some(directory);
+        let engine = Engine::new(config);
+        let (stop, step) = (6.5e-9, 1e-10);
+        if let Some(at) = checkpoint {
+            let (_, saved) = engine
+                .run_tran_checkpointed_with_abort(&netlist, at, step, &NoAbort)
+                .unwrap();
+            let saved = saved.into_checkpoint().unwrap().to_text();
+            let saved = rspice_core::engine::TransientCheckpoint::from_text(&saved).unwrap();
+            engine
+                .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
+                .unwrap();
+        } else {
+            engine
+                .run_tran_with_abort(&netlist, stop, step, &NoAbort)
+                .unwrap();
+        }
+        stdout(&collector.take())
+    };
+    let whole = lines("reads_whole", None);
+    let expected: Vec<String> = (2..=7)
+        .map(|line| format!("line {line}\n after line 1\n\n"))
+        .collect();
+    assert_eq!(whole, expected);
+    assert_eq!(lines("reads_resumed", Some(2.5e-9)), whole);
+}
+
+/// The analog context has no `$fgetc`, `$ungetc` or `$fread` (LRM 2.4 table
+/// 9-2).
+#[test]
+fn character_and_binary_reads_stay_refused_in_analog_code() {
+    let directory = scratch("refused");
+    for call in ["$fgetc(fd)", "$ungetc(65, fd)", "$fread(k, fd)"] {
+        let (outcome, _) = run(&directory, &format!("rc = {call};"), 1e-9);
+        let error = outcome.unwrap_err();
+        let name = call.split('(').next().unwrap();
+        assert!(error.contains(name), "{call}: {error}");
+    }
+}
+
 /// A run resumed from a checkpoint draws exactly what the run it continues
 /// would have: the streams and the internal seeds are in the checkpoint.
 #[test]

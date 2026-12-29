@@ -401,7 +401,6 @@ fn radix(scanner: &mut Scanner<'_>, width: &mut usize, bits_per_digit: u32) -> O
     Some(Scanned::Bits(bits))
 }
 
-/// C's floating-point field: sign, digits, a point, digits, an exponent.
 /// The power of ten a Verilog-AMS scale factor stands for (LRM 2.4 section
 /// 2.6.2).
 fn scale_factor(byte: u8) -> Option<&'static str> {
@@ -420,6 +419,8 @@ fn scale_factor(byte: u8) -> Option<&'static str> {
     })
 }
 
+/// C's floating-point field: sign, digits, a point, digits, an exponent, or
+/// a scale factor in the exponent's place when `scaled`.
 fn real(scanner: &mut Scanner<'_>, width: &mut usize, scaled: bool) -> Option<f64> {
     let mut text = String::new();
     let take = |scanner: &mut Scanner<'_>, width: &mut usize, text: &mut String| {

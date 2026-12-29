@@ -622,4 +622,128 @@ mod tests {
             )]
         );
     }
+
+    fn store_text(store: &HdlFileStore, path: std::path::PathBuf, text: &str) {
+        store.apply(vec![
+            crate::xspice::verilog::effects::files::FileOp::Write {
+                path,
+                offset: 0,
+                bytes: text.as_bytes().to_vec(),
+            },
+        ]);
+    }
+
+    fn opened(files: &mut AnalogHdlFiles, name: &str, mode: &str) -> u32 {
+        match files.open(name, Some(mode)) {
+            AnalogFileOpen::Opened(descriptor) => descriptor,
+            AnalogFileOpen::Failed(why) => panic!("{name} opens: {why:?}"),
+        }
+    }
+
+    /// LRM 2.4 section 9.5.9: a rejected evaluation's reads give the position
+    /// back, and the end of the file with it.
+    #[test]
+    fn a_rejected_line_is_read_again() {
+        let directory = &scratch("lines");
+        let (mut files, store) = table(directory);
+        store_text(&store, directory.join("in.txt"), "one\ntwo\n");
+        files.begin_evaluation();
+        let input = opened(&mut files, "in.txt", "r");
+        files.accept();
+        for _ in 0..3 {
+            files.begin_evaluation();
+            assert_eq!(files.read_line(input), "one\n");
+            assert_eq!(files.read_line(input), "two\n");
+            assert_eq!(files.read_line(input), "");
+            assert_eq!(files.end_of_file(input), 1);
+        }
+        files.begin_evaluation();
+        assert_eq!((files.tell(input), files.end_of_file(input)), (0, 0));
+        assert_eq!(files.read_line(input), "one\n");
+        files.accept();
+        files.begin_evaluation();
+        assert_eq!(files.tell(input), 4);
+        assert_eq!(files.seek(input, -1, 0), -1);
+        assert_eq!(files.seek(input, -2, 2), 0);
+        assert_eq!(files.read_line(input), "o\n");
+        assert_eq!(files.last_error(0x8000_0040).0, 9);
+    }
+
+    /// A move between two writes of one evaluation is made between them when
+    /// they are delivered, also when a second point is accepted first.
+    #[test]
+    fn a_move_between_writes_waits_for_the_first() {
+        let directory = &scratch("moves");
+        let (mut files, store) = table(directory);
+        files.begin_evaluation();
+        let out = opened(&mut files, "out.txt", "w+");
+        files.accept();
+        // A rejected evaluation's writes and moves are dropped.
+        files.begin_evaluation();
+        files.queued(AnalogTaskKind::FileWrite, out);
+        assert_eq!(files.seek(out, 2, 0), 0);
+        for _ in 0..2 {
+            files.begin_evaluation();
+            files.queued(AnalogTaskKind::FileWrite, out);
+            assert_eq!(files.seek(out, 0, 0), 0);
+            files.queued(AnalogTaskKind::FileWrite, out);
+            assert_eq!(files.seek(out, 0, 2), 0);
+            files.accept();
+        }
+        for text in ["abcd", "X", "efgh", "Y"] {
+            files.deliver(out, Some(text));
+        }
+        assert_eq!(
+            store.written(&directory.join("out.txt")).as_deref(),
+            Some(&b"Ybcdefgh"[..])
+        );
+    }
+
+    /// Text an evaluation wrote is not in the file yet, so a read of that
+    /// file fails with the reason instead of returning what was there before.
+    #[test]
+    fn a_read_after_a_write_of_the_same_point_says_why_it_fails() {
+        let directory = &scratch("unsettled");
+        let (mut files, _store) = table(directory);
+        files.begin_evaluation();
+        let out = opened(&mut files, "out.txt", "w+");
+        files.queued(AnalogTaskKind::FileWrite, out);
+        assert_eq!(files.tell(out), -1);
+        assert_eq!(files.read_line(out), "");
+        files.queued(AnalogTaskKind::FileClose, out);
+        assert_eq!(files.end_of_file(out), -1);
+        files.accept();
+        let warnings = files.take_warnings();
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].starts_with("$ftell: text written to file descriptor"));
+        assert!(warnings[1].starts_with("$fgets: text written to file descriptor"));
+        assert!(warnings[2].starts_with("$feof: invalid file descriptor"));
+    }
+
+    /// `%r` reads a number with a Verilog-AMS scale factor, and a string
+    /// target takes a `%s` field as it is.
+    #[test]
+    fn a_scan_reads_scale_factors_and_words() {
+        let (mut files, _store) = table(&scratch("scan"));
+        let scan = files.scan_text(
+            "2.2n 1.5K 3 word",
+            "%r %r %r %s",
+            &[
+                AnalogValueType::Real,
+                AnalogValueType::Real,
+                AnalogValueType::Real,
+                AnalogValueType::String,
+            ],
+        );
+        assert_eq!(scan.count, 4);
+        assert_eq!(
+            scan.values,
+            vec![
+                AnalogScanValue::Real(2.2e-9),
+                AnalogScanValue::Real(1500.0),
+                AnalogScanValue::Real(3.0),
+                AnalogScanValue::String("word".into()),
+            ]
+        );
+    }
 }
