@@ -166,8 +166,24 @@ impl WasmBody {
 
 fn encode(locals: &[(u32, ValType)], code: &[Instruction<'static>]) -> Function {
     let mut function = Function::new(locals.iter().copied());
-    for instruction in code {
-        function.instruction(instruction);
+    // Allocation can give both ends of an SSA copy the same slot. Fold
+    // adjacent accesses here, after spill selection and before encoding.
+    // No control-flow edge or helper call can intervene between the pair.
+    let mut remaining = code;
+    while let [first, rest @ ..] = remaining {
+        remaining = match (first, rest) {
+            (Instruction::LocalGet(src), [Instruction::LocalSet(dst), tail @ ..]) if src == dst => {
+                tail
+            }
+            (Instruction::LocalSet(dst), [Instruction::LocalGet(src), tail @ ..]) if src == dst => {
+                function.instruction(&Instruction::LocalTee(*dst));
+                tail
+            }
+            _ => {
+                function.instruction(first);
+                rest
+            }
+        };
     }
     function
 }
@@ -488,6 +504,40 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn only_adjacent_accesses_to_the_same_slot_are_folded() {
+        use Instruction::*;
+        let locals = [(2, ValType::F64)];
+        let code = [
+            LocalGet(1),
+            LocalSet(1),
+            LocalGet(1),
+            LocalSet(2),
+            LocalGet(2),
+            LocalSet(1),
+            Nop,
+            LocalGet(1),
+            Drop,
+            End,
+        ];
+        let mut expected = Function::new(locals);
+        for op in [
+            LocalGet(1),
+            LocalTee(2),
+            LocalSet(1),
+            Nop,
+            LocalGet(1),
+            Drop,
+            End,
+        ] {
+            expected.instruction(&op);
+        }
+        assert_eq!(
+            encode(&locals, &code).into_raw_body(),
+            expected.into_raw_body()
+        );
     }
 
     #[test]

@@ -1266,6 +1266,9 @@ fn emit_variable_range_guard(body: &mut WasmBody, base: u32, len: u32) -> WasmJi
     Ok(())
 }
 
+// A helper's f64 result can stay on the operand stack while checking the
+// shared frame. Success leaves it for the caller. An early return consumes
+// only the i32 status and discards the remaining stack.
 fn emit_return_existing_error(body: &mut WasmBody) {
     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
     body.instruction(&WasmInstruction::I32Load(i32_mem(
@@ -1909,7 +1912,7 @@ fn emit_instruction(
         }
         _ => {
             checked.fill(0);
-            emit_helper_call(body, op, operands, instruction.result())?;
+            emit_helper_call(body, op, operands)?;
         }
     };
     Ok(())
@@ -1958,7 +1961,7 @@ fn emit_spice_call(
         }));
         return Ok(());
     }
-    emit_slice_helper_call(body, descriptor, operands, result)
+    emit_slice_helper_call(body, descriptor, operands)
 }
 
 /// `left op right` in the derivative evaluator's extended-range arithmetic:
@@ -2009,12 +2012,11 @@ fn emit_scaled_arith(
         body.instruction(&WasmInstruction::I32And);
         body.instruction(&WasmInstruction::I32Or);
     }
-    body.instruction(&WasmInstruction::I32Eqz);
-    body.instruction(&WasmInstruction::If(BlockType::Empty));
-    emit_slice_helper_call(body, descriptor, operands, result)?;
-    body.instruction(&WasmInstruction::Drop);
-    body.instruction(&WasmInstruction::End);
+    body.instruction(&WasmInstruction::If(BlockType::Result(ValType::F64)));
     body.instruction(&WasmInstruction::LocalGet(result_local));
+    body.instruction(&WasmInstruction::Else);
+    emit_slice_helper_call(body, descriptor, operands)?;
+    body.instruction(&WasmInstruction::End);
     Ok(())
 }
 
@@ -2228,11 +2230,8 @@ fn emit_helper_call(
     body: &mut WasmBody,
     op: NativeOp,
     operands: &[crate::jit::ssa::ValueId],
-    result: crate::jit::ssa::ValueId,
 ) -> WasmJitResult<()> {
-    // The pure-math path has no early-return branch to navigate, so the result
-    // stays on the stack for the caller's own `local.set` rather than making a
-    // round trip through a local.
+    // Pure math imports have no frame status to check.
     if emit_pure_math_call(body, op, operands)? {
         return Ok(());
     }
@@ -2244,7 +2243,7 @@ fn emit_helper_call(
                 "table grid operand count mismatch".into(),
             ));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     if let NativeOp::SystemCall {
         operands: count, ..
@@ -2255,7 +2254,7 @@ fn emit_helper_call(
                 "system function operand count mismatch".into(),
             ));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     if let NativeOp::AnalogOutput { arguments, .. } = op {
         if arguments != operands.len() {
@@ -2263,7 +2262,7 @@ fn emit_helper_call(
                 "analog output task operand count mismatch".into(),
             ));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     if let NativeOp::TangentProduct(product) = op {
         if crate::jit::tangent_products::from_count(operands.len()) != Some(product) {
@@ -2271,7 +2270,7 @@ fn emit_helper_call(
                 "tangent product operand count mismatch".into(),
             ));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     if let NativeOp::SumProductsDiv(terms) = op {
         if terms.checked_mul(2).and_then(|n| n.checked_add(1)) != Some(operands.len()) {
@@ -2280,7 +2279,7 @@ fn emit_helper_call(
             ));
         }
         if operands.len() > 5 {
-            return emit_slice_helper_call(body, descriptor, operands, result);
+            return emit_slice_helper_call(body, descriptor, operands);
         }
     }
     if let NativeOp::ZiState(layout) | NativeOp::ZiStateDerivative(layout) = op {
@@ -2294,7 +2293,7 @@ fn emit_helper_call(
                 operand_count
             )));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     if let NativeOp::FramedDerivative { operator, .. } = op {
         if operands.len() != operator.operands() + 1 {
@@ -2304,7 +2303,7 @@ fn emit_helper_call(
                 operator.operands() + 1
             )));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     if matches!(
         op,
@@ -2316,7 +2315,7 @@ fn emit_helper_call(
                 operands.len()
             )));
         }
-        return emit_slice_helper_call(body, descriptor, operands, result);
+        return emit_slice_helper_call(body, descriptor, operands);
     }
     body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
     body.instruction(&WasmInstruction::I32Const(descriptor.opcode));
@@ -2331,14 +2330,14 @@ fn emit_helper_call(
         }
     }
     body.instruction(&WasmInstruction::Call(HELPER_FUNCTION_INDEX));
-    emit_checked_helper_result(body, result)
+    emit_return_existing_error(body);
+    Ok(())
 }
 
 fn emit_slice_helper_call(
     body: &mut WasmBody,
     descriptor: HelperDescriptor,
     operands: &[crate::jit::ssa::ValueId],
-    result: crate::jit::ssa::ValueId,
 ) -> WasmJitResult<()> {
     if operands.len() > WASM_JIT_MAX_SLICE_OPERANDS {
         return Err(WasmJitError::Encoding(format!(
@@ -2398,27 +2397,7 @@ fn emit_slice_helper_call(
             .map_err(|_| WasmJitError::Encoding("slice-helper operand count exceeds i32".into()))?,
     ));
     body.instruction(&WasmInstruction::Call(SLICE_HELPER_FUNCTION_INDEX));
-    emit_checked_helper_result(body, result)
-}
-
-fn emit_checked_helper_result(
-    body: &mut WasmBody,
-    result: crate::jit::ssa::ValueId,
-) -> WasmJitResult<()> {
-    let result_local = value_local(result.index())?;
-    body.instruction(&WasmInstruction::LocalSet(result_local));
-    body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
-    body.instruction(&WasmInstruction::I32Load(i32_mem(
-        FRAME_ERROR_STATUS_OFFSET,
-    )));
-    body.instruction(&WasmInstruction::If(BlockType::Empty));
-    body.instruction(&WasmInstruction::LocalGet(FRAME_LOCAL));
-    body.instruction(&WasmInstruction::I32Load(i32_mem(
-        FRAME_ERROR_STATUS_OFFSET,
-    )));
-    body.instruction(&WasmInstruction::Return);
-    body.instruction(&WasmInstruction::End);
-    body.instruction(&WasmInstruction::LocalGet(result_local));
+    emit_return_existing_error(body);
     Ok(())
 }
 
