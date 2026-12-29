@@ -1208,6 +1208,7 @@ pub(in crate::netlist::parser) fn parse_options_command(
                             line_num,
                             params,
                             options,
+                            parameter_direction.as_deref_mut(),
                         )?;
                     } else {
                         let value = expect_value(stream, line_num, params)?;
@@ -1222,6 +1223,7 @@ pub(in crate::netlist::parser) fn parse_options_command(
                             line_num,
                             params,
                             options,
+                            parameter_direction.as_deref_mut(),
                         )?;
                     } else {
                         let value = expect_value(stream, line_num, params)?;

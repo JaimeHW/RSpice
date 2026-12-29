@@ -26,7 +26,7 @@ pub(super) fn parse_command(
     abort: &dyn AbortSignal,
 ) -> Result<(), ParseWithAbortError> {
     let ParseCommandContext {
-        parameter_direction,
+        mut parameter_direction,
         parameter_overrides,
         mut root_redefinitions,
         logical_line,
@@ -67,6 +67,14 @@ pub(super) fn parse_command(
     } = context;
 
     let cmd = expect_ident(stream, line_num)?;
+    // The analysis reader can postpone a .TEMP expression until its scope
+    // closes. Its scalar value then carries no selected parameter direction.
+    if let Some(capture) = parameter_direction.as_deref_mut()
+        && temperature::is_temp_head(&cmd)
+        && temperature::single_literal_temp_card(logical_line, line_num).is_none()
+    {
+        capture.has_uncaptured_dependencies = true;
+    }
     if analysis_cards.parse(
         scopes,
         &cmd,

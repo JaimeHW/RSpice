@@ -215,7 +215,7 @@ pub(super) fn is_temp_head(head: &str) -> bool {
 }
 
 /// The temperature of a `.TEMP` card that names one signed numeric literal.
-fn single_literal_temp_card(line: &str, line_num: usize) -> Option<Value> {
+pub(super) fn single_literal_temp_card(line: &str, line_num: usize) -> Option<Value> {
     let mut stream = TokenStream::new(tokenize(line).ok()?);
     stream.advance();
     stream.consume(&TokenKind::Equals);

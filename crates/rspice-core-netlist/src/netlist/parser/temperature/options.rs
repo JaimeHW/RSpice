@@ -84,6 +84,7 @@ impl TemperatureOptionSink<'_> {
         line: usize,
         params: &ParamContext,
         options: &mut SimulationOptions,
+        capture: Option<&mut ParameterDirectionCapture>,
     ) -> Result<(), ParseError> {
         skip_commas(stream);
         let sign_width = usize::from(matches!(
@@ -138,6 +139,9 @@ impl TemperatureOptionSink<'_> {
         self.plan.ordinal += 1;
         self.plan.last[option.index()] = self.plan.ordinal;
         if let Some((expression, bound_values, sign)) = deferred {
+            if let Some(capture) = capture {
+                capture.has_uncaptured_dependencies = true;
+            }
             self.plan
                 .scopes
                 .resize_with(self.plan.scopes.len().max(self.depth + 1), Vec::new);
@@ -150,7 +154,20 @@ impl TemperatureOptionSink<'_> {
                 origin: self.origin.clone(),
             });
         } else {
-            let value = expect_value(stream, line, params)?;
+            let mut direction = Ok(0.0.into());
+            let value = expect_value_capturing_direction(
+                stream,
+                line,
+                params,
+                capture.as_ref().map(|_| &mut direction),
+            )?;
+            // A temperature pass installs scalar TEMP, TEMPER, VT and TNOM.
+            // Replay a moving option to include every eager and physical use.
+            if let Some(capture) = capture
+                && !direction.is_ok_and(|slope| slope == 0.0)
+            {
+                capture.has_uncaptured_dependencies = true;
+            }
             option.install(options, parse_celsius_option(option.name(), value, line)?);
         }
         Ok(())
@@ -441,6 +458,7 @@ mod tests {
                 2,
                 &params,
                 &mut options,
+                None,
             )
             .unwrap();
         }

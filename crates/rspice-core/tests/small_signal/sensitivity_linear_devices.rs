@@ -784,6 +784,31 @@ fn check_thermal_direction(engine: &Engine, deck: &Netlist, nominal: f64, slope:
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_parameterized_temperature_moves_eager_source_values_and_multipliers() {
+    for (card, source, slope) in [
+        (
+            ".options temp={75*p}",
+            "V1 out 0 {p*TEMP} AC {p*TEMP}",
+            150.,
+        ),
+        (".temp {75*p}", "V1 out 0 {TEMPER} AC {TEMPER}", 75.),
+        (".options tnom={75*p}", "V1 out 0 {TNOM} AC {TNOM}", 75.),
+        (
+            ".options temp={75*p}",
+            "I1 0 out 1m AC 1m\nR1 out 0 1k M={1/TEMP}",
+            75.,
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Thermal direction\n.param p=1\n{card}\n{source}\n.end"
+        ))
+        .unwrap();
+        check_thermal_direction(&Engine::default(), &deck, 75., slope);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_pinned_temperature_removes_only_the_thermal_part_of_a_design_direction() {
     let deck = Netlist::parse(
         "Thermal direction\n.param p=1\n.options temp={75*p}\n.param x={TEMP}\n\
