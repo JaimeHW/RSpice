@@ -48,6 +48,24 @@ use crate::workbench::documents::netlist_document::{
 use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::{MessageCatalog, MessageId};
 
+/// A path as a sentence shows it: without the prefix Windows gives a path
+/// resolved to its full form.
+#[must_use]
+pub fn path_text(path: &Path) -> String {
+    shown(path).to_string_lossy().into_owned()
+}
+
+fn shown(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else {
+        text.strip_prefix(r"\\?\")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| path.to_owned())
+    }
+}
+
 /// The line separators a file was read with, which the inspector shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LineEnding {

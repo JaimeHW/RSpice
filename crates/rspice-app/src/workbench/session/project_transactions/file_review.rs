@@ -514,7 +514,7 @@ impl RSpiceApp {
             let messages = self.state.workbench.messages();
             let files = plan
                 .replacements()
-                .map(deck_files::save_as::path_text)
+                .map(deck_files::path_text)
                 .collect::<Vec<_>>()
                 .join("\n");
             let allowed = !files.is_empty()

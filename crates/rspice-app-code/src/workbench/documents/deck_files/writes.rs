@@ -300,10 +300,7 @@ impl crate::workbench::slots::code::SourceState {
             failed.refusal = Some(error.text(request.messages));
             failed
         });
-        let paths = saved
-            .written_paths()
-            .map(save_as::path_text)
-            .collect::<Vec<_>>();
+        let paths = saved.written_paths().map(path_text).collect::<Vec<_>>();
         let names = saved
             .written_paths()
             .map(file_name)

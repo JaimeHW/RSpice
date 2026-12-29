@@ -346,23 +346,6 @@ fn bytes_at(path: &Path, messages: MessageCatalog) -> Result<Option<[u8; 32]>, S
     }
 }
 
-/// A path as a sentence shows it: without the prefix Windows gives a path
-/// resolved to its full form.
-pub fn path_text(path: &Path) -> String {
-    shown(path).to_string_lossy().into_owned()
-}
-
-fn shown(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else {
-        text.strip_prefix(r"\\?\")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| path.to_owned())
-    }
-}
-
 impl Review {
     /// The plan for saving `deck` as `target`; `own` names the files that
     /// show with it, the deck's own first.
