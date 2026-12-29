@@ -717,6 +717,35 @@ fn pat_cycles_share_one_seam_clock_and_keep_the_finite_endpoint() {
 }
 
 #[test]
+fn native_pulse_before_a_clock_spacing_change_keeps_its_final_step() {
+    for stop in [
+        1.0,
+        1.0 + 3.0 * f64::EPSILON,
+        1.0 + 7.0 * f64::EPSILON,
+        1.25,
+    ] {
+        let delay = f64::from_bits(stop.to_bits() - 8);
+        let width = stop - delay;
+        let deck = Netlist::parse(&format!(
+            "pulse\nI1 0 v PWL(0 0 0 1 .125 1) TD={delay:e}\nC1 v 0 {width:e}\nR1 v 0 1e18\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, stop, 0.125).unwrap();
+        assert!(result.time.contains(&delay));
+        assert_eq!(result.time.last(), Some(&stop));
+        let voltage = *result
+            .try_voltage_waveform_named("v")
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!(
+            (voltage - 1.).abs() < 1e-12,
+            "at {stop:e} got {voltage:e} V"
+        );
+    }
+}
+
+#[test]
 fn native_short_pulse_integrates_the_elapsed_clock_interval() {
     // The midpoint before a breakpoint can round to either side. Use a
     // capacitor and a rectangular pulse of matching duration so that its
@@ -737,7 +766,10 @@ fn native_short_pulse_integrates_the_elapsed_clock_interval() {
             assert_eq!(result.step_sizes[i], result.time[i] - result.time[i - 1]);
         }
         let voltage = result.try_voltage_waveform_named("out").unwrap()[last];
-        assert!((voltage - 1.).abs() < 1e-12, "{ticks} ticks gave {voltage:e}");
+        assert!(
+            (voltage - 1.).abs() < 1e-12,
+            "{ticks} ticks gave {voltage:e}"
+        );
     }
 }
 

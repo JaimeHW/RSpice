@@ -652,6 +652,19 @@ fn hard_min_at_clock(policy_min_dt: Value, model_min_dt: Value, time: Value) -> 
         .max(crate::numerics::integration::clock_resolution(time))
 }
 
+/// The first gap ending at `stop` that the native clock can resolve.
+/// A step starts on the earlier clock. Across a power of two the spacing
+/// there is half the spacing at the stop, even when the stop is a few
+/// ticks past that boundary. Each predecessor contributes at least one
+/// tick of its own size, so the walk is bounded by the resolution in ulps.
+fn native_horizon_resolution(stop: Value) -> Value {
+    let mut earlier = stop.next_down();
+    while stop - earlier < crate::numerics::integration::clock_resolution(earlier) {
+        earlier = earlier.next_down();
+    }
+    stop - earlier
+}
+
 /// Xyce's previous span may have capped the controller at exactly the
 /// previous hard floor. Let the floor grow before applying the new span,
 /// as the controller does when it sets a maximum after setting a minimum.
@@ -6699,17 +6712,15 @@ impl Engine {
             policy_min_dt = policy_min_dt.min(0.1 * breakpoints.merge_tolerance());
         }
         let hard_min_dt = hard_min_at_clock(policy_min_dt, model_min_dt, resume_time);
-        // The floor the stepper will have at the stop time, which is the one
-        // that decides whether a breakpoint just before it is another instant.
-        let stop_floor = hard_min_at_clock(
-            if numerical.timestep == TimestepPolicy::Xyce {
-                xyce_hard_min_timestep(tstop)
-            } else {
-                policy_min_dt
-            },
-            model_min_dt,
-            tstop,
-        );
+        let stop_floor = match numerical.timestep {
+            TimestepPolicy::Native => policy_min_dt
+                .max(model_min_dt)
+                .max(native_horizon_resolution(tstop)),
+            TimestepPolicy::Xyce => {
+                hard_min_at_clock(xyce_hard_min_timestep(tstop), model_min_dt, tstop)
+            }
+            TimestepPolicy::Ngspice => hard_min_at_clock(policy_min_dt, model_min_dt, tstop),
+        };
         breakpoints.reconcile_onto_stop(tstop, stop_floor);
         // A mixed module's discrete half schedules on its own declared
         // precision, which can be far finer than this. Tell it what the analog
