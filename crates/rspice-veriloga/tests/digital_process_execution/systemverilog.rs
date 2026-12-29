@@ -1657,6 +1657,35 @@ fn dynamic_packed_indices_only_claim_the_statically_selected_subarray() {
 }
 
 #[test]
+fn two_state_members_of_mixed_records_only_observe_the_selected_bits() {
+    for (expr, bits) in [
+        ("p.data[1]", Some((9, 17))),
+        ("p.data[1][i]", Some((9, 17))),
+        ("p.data[1][2]", Some((11, 12))),
+        ("p.data[0][7+:3]", Some((8, 9))),
+        ("p.data[1][3'bx]", None),
+    ] {
+        let mut h = fixture(&format!(
+            "typedef struct packed {{logic hi; bit [1:0][7:0] data; logic lo;}} packet_t;
+             packet_t p; int i; logic [7:0] out; always_comb out={expr};"
+        ));
+        let stop = expect_suspended(h.run());
+        let terms = event(&stop);
+        let field = terms.iter().find(|t| t.signal == h.signal("p"));
+        let expected = bits.map(|bits| DigitalSensitivityTerm {
+            signal: h.signal("p"),
+            edge: None,
+            bits: Some(bits),
+        });
+        assert_eq!(field, expected.as_ref(), "{expr}: {terms:?}");
+        assert_eq!(
+            terms.iter().any(|t| t.signal == h.signal("i")),
+            expr.contains("[i]")
+        );
+    }
+}
+
+#[test]
 fn dynamic_packed_members_bound_sensitivity_and_writer_prefixes() {
     let mut h = fixture(
         "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;

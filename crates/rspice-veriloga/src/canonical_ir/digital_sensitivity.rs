@@ -313,6 +313,7 @@ fn merge(ranges: &mut Vec<Interval>) {
 fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>> {
     use super::digital::IndexedOrigin;
     let mut selected = HashMap::new();
+    let mut converted = Vec::new();
     for node in &function.values {
         let (input, positions) = match node.kind {
             Kind::DigitalPartSelect {
@@ -367,6 +368,17 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>>
                         }
                     }
                 };
+                // A two-state member of a mixed packed record is coerced
+                // before selection. The conversion preserves bit positions.
+                if matches!(
+                    origin,
+                    IndexedOrigin::Fixed(_) | IndexedOrigin::Field { .. }
+                ) && let Some(Kind::DigitalToTwoState { input: source }) =
+                    function.values.get(usize::from(input)).map(|v| &v.kind)
+                {
+                    selected.insert(*source, positions.clone());
+                    converted.push((input, *source));
+                }
                 (input, positions)
             }
             _ => continue,
@@ -409,6 +421,12 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>>
                 }
                 _ => {}
             }
+        }
+    }
+    // Both the read and the conversion must have a single selected use.
+    for (conversion, source) in converted {
+        if !selected.contains_key(&conversion) {
+            selected.remove(&source);
         }
     }
     selected
