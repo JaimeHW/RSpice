@@ -21,11 +21,27 @@ impl CircuitData {
         device: &str,
         parameter: &str,
     ) -> Option<(String, Value)> {
-        let key = canonical_symbol(device);
         let parameter = parameter.trim().to_ascii_uppercase();
         let is = |names: &[&str]| names.contains(&parameter.as_str());
-        let position =
-            |names: &[String]| names.iter().position(|name| canonical_symbol(name) == key);
+        // Current and power have their own columns. A probe of every
+        // branch should not scan all the passive banks for each one.
+        if is(&["I", "P"]) {
+            return None;
+        }
+        let key = canonical_symbol(device);
+        let matches = |name: &str| {
+            name.trim()
+                .bytes()
+                .map(|b| {
+                    if b == b':' {
+                        b'.'
+                    } else {
+                        b.to_ascii_uppercase()
+                    }
+                })
+                .eq(key.bytes())
+        };
+        let position = |names: &[String]| names.iter().position(|name| matches(name));
         let named =
             |names: &[String], index: usize, value: Value| Some((names[index].clone(), value));
 
@@ -35,7 +51,7 @@ impl CircuitData {
                 .thermal
                 .get(index)
                 .is_some_and(Option::is_some);
-            return (is(&["R", "RESISTANCE"]) && !moving)
+            return (is(&["R", "RESISTANCE", "VALUE"]) && !moving)
                 .then(|| {
                     named(
                         &self.resistors.names,
@@ -46,7 +62,7 @@ impl CircuitData {
                 .flatten();
         }
         if let Some(index) = position(&self.resistor_branches.names) {
-            return is(&["R", "RESISTANCE"])
+            return is(&["R", "RESISTANCE", "VALUE"])
                 .then(|| {
                     named(
                         &self.resistor_branches.names,
@@ -61,14 +77,14 @@ impl CircuitData {
             .names
             .iter()
             .zip(&self.capacitors.internal)
-            .position(|(name, internal)| !internal && canonical_symbol(name) == key)
+            .position(|(name, internal)| !internal && matches(name))
         {
             let moving = self
                 .capacitors
                 .value_expressions
                 .get(index)
                 .is_some_and(Option::is_some);
-            return (is(&["C", "CAPACITANCE"]) && !moving)
+            return (is(&["C", "CAP", "CAPACITANCE", "VALUE"]) && !moving)
                 .then(|| {
                     named(
                         &self.capacitors.names,
@@ -79,7 +95,7 @@ impl CircuitData {
                 .flatten();
         }
         if let Some(index) = position(&self.inductors.names) {
-            return is(&["L", "INDUCTANCE"])
+            return is(&["L", "IND", "INDUCTANCE", "VALUE"])
                 .then(|| {
                     named(
                         &self.inductors.names,
@@ -112,7 +128,7 @@ impl CircuitData {
                 .flatten();
         }
         let geometry = |name: &String, l: Value, w: Value| {
-            (canonical_symbol(name) == key)
+            matches(name)
                 .then(|| match parameter.as_str() {
                     "L" => Some((name.clone(), l)),
                     "W" => Some((name.clone(), w)),
@@ -136,9 +152,9 @@ impl CircuitData {
             })
     }
 
-    /// The installed values of every static instance parameter an output card
-    /// names, as `(device, parameter, value)` with the parameter spelled as
-    /// authored. A pair no installed device answers is read from the deck
+    /// The installed values of every static instance parameter a save,
+    /// output or measurement names, as `(device, parameter, value)` with
+    /// the parameter spelled as authored. A pair no installed device answers is read from the deck
     /// ([`authored_static_parameter`]).
     pub(crate) fn requested_static_instance_parameters(
         &self,
@@ -251,37 +267,56 @@ fn authored(params: &[(String, Value)], parameter: &str) -> Option<Value> {
 pub(crate) fn requested_instance_parameters(
     netlist: &crate::netlist::Netlist,
 ) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut pairs = Vec::new();
     let mut push = |device: &str, parameter: &str| {
         let (device, parameter) = (device.trim(), parameter.trim());
-        if device.is_empty()
-            || parameter.is_empty()
-            || pairs.iter().any(|(known_device, known_parameter)| {
-                known_device.eq_ignore_ascii_case(device)
-                    && known_parameter.eq_ignore_ascii_case(parameter)
-            })
+        if !device.is_empty()
+            && !parameter.is_empty()
+            && !device.contains(['*', '?'])
+            && !parameter.contains(['*', '?'])
+            && seen.insert((canonical_symbol(device), parameter.to_ascii_uppercase()))
         {
-            return;
+            pairs.push((device.to_owned(), parameter.to_owned()));
         }
-        pairs.push((device.to_owned(), parameter.to_owned()));
     };
+    let mut probe = |signal: &SaveSignal| match signal {
+        SaveSignal::DeviceParam { device, param } => push(device, param),
+        SaveSignal::Raw(raw) => {
+            if let Some((device, parameter)) = raw.rsplit_once(':') {
+                push(device, parameter);
+            }
+        }
+        _ => {}
+    };
+    // Save and measurement cards do not carry a print operand list.
+    for signal in &netlist.saves.signals {
+        probe(signal);
+    }
     for request in &netlist.output_requests {
         for kind in request.operand_kinds() {
-            match kind {
-                OutputOperandKind::Probe(SaveSignal::DeviceParam { device, param }) => {
-                    push(device, param);
-                }
-                OutputOperandKind::Probe(SaveSignal::Raw(raw)) => {
-                    if let Some((device, parameter)) = raw.rsplit_once(':') {
-                        push(device, parameter);
-                    }
-                }
-                OutputOperandKind::Expression { body } => {
-                    for (device, parameter) in expression_instance_parameters(body) {
-                        push(device, parameter);
-                    }
-                }
-                OutputOperandKind::Probe(_) => {}
+            if let OutputOperandKind::Probe(signal) = kind {
+                probe(signal);
+            }
+        }
+    }
+    let expressions = netlist
+        .output_requests
+        .iter()
+        .flat_map(|request| request.operand_kinds())
+        .filter_map(|kind| match kind {
+            OutputOperandKind::Expression { body } => Some(body.as_str()),
+            _ => None,
+        });
+    for body in expressions.chain(
+        netlist
+            .measurements
+            .iter()
+            .flat_map(crate::netlist::measure_texts),
+    ) {
+        if body.contains(['@', ':']) {
+            for (device, parameter) in expression_instance_parameters(body) {
+                push(device, parameter);
             }
         }
     }
@@ -328,6 +363,43 @@ fn expression_instance_parameters(body: &str) -> Vec<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::expression_instance_parameters;
+
+    #[test]
+    fn saves_and_measurements_capture_passive_parameters_without_a_print_card() {
+        use crate::{Engine, Netlist, analysis::evaluate_tran_measurements};
+        let deck = Netlist::parse(
+            "Parameter probes\nV1 in 0 2\nR1 in out 1k\nR2 out 0 1k\nC1 out 0 1p\n\
+             .save V(out) @C1[cap]\n.tran 1n 10n\n\
+             .meas tran resistance FIND @R1[r] AT=5n\n\
+             .meas tran sum AVG {R2:RESISTANCE + @r1[R]}\n.end",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let dc = engine.run_dc_op(&deck).unwrap();
+        assert_eq!(dc.try_dc_observable_named("C1:cap"), Some(1e-12));
+        let result = engine.run_tran(&deck, 1e-8, 1e-9).unwrap();
+        let saved = result.try_device_op_waveform_named("C1", "cap").unwrap();
+        assert_eq!(saved.len(), result.time.len());
+        assert!(saved.iter().all(|&v| v == 1e-12));
+        let values = evaluate_tran_measurements(&deck, &result);
+        assert_eq!(values.len(), 2);
+        for (item, expected) in values.iter().zip([1000., 2000.]) {
+            assert!(
+                item.value
+                    .is_some_and(|value| (value - expected).abs() < 1e-9),
+                "{item:?}"
+            );
+        }
+        assert_eq!(
+            result
+                .device_op_traces
+                .iter()
+                .filter(|tr| tr.device_name.eq_ignore_ascii_case("R1")
+                    && tr.parameter.eq_ignore_ascii_case("r"))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn an_expression_names_its_colon_and_bracket_instance_parameters() {
