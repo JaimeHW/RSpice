@@ -1,14 +1,6 @@
 //! The draft an external result dataset is imported through, before it is
 //! committed to the retained history.
 
-/// Step currently presented by the external-result import transaction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResultImportStage {
-    Detect,
-    Map,
-    Validate,
-}
-
 /// Runtime-only, non-mutating draft for importing an external result dataset.
 ///
 /// Parsed samples remain outside `SimulationState` until the user reaches the
@@ -17,16 +9,14 @@ pub enum ResultImportStage {
 #[derive(Debug, Clone)]
 pub struct ResultImportDialogState {
     pub open: bool,
-    pub stage: ResultImportStage,
     pub source_name: String,
     /// Canonical ID from the result-data interchange contract. This is kept
     /// with the draft so review never has to infer the format a second time.
     pub source_format_id: String,
     pub delimiter: u8,
     pub analysis_type: crate::state::AnalysisType,
-    /// The domain the source read as before the Map step chose one: what
-    /// Detect states, and what says whether a DC sweep was the reader's
-    /// guess or the user's choice.
+    /// The analysis type the source read as before the user chose one, which
+    /// says whether a DC sweep was the reader's guess or the user's choice.
     pub inferred_analysis_type: crate::state::AnalysisType,
     pub coordinate_name: String,
     pub coordinate_unit: Option<String>,
@@ -55,9 +45,9 @@ pub struct ResultImportDialogState {
     pub selected_signals: Vec<bool>,
     pub validation_error: Option<String>,
     /// The work running for the draft, which the dialog shows with its
-    /// progress and Cancel in place of the review pages.
+    /// progress and Cancel over its footer.
     pub job: Option<ResultImportJob>,
-    /// What the review pages show of the parsed samples, read by the job
+    /// What the dialog shows of the parsed samples, read by the job
     /// that parsed them, so no frame of the dialog reads a sample.
     pub sample_facts: std::sync::Arc<ResultImportSampleFacts>,
 }
@@ -98,12 +88,12 @@ impl ResultImportJob {
     }
 }
 
-/// Rows of each parsed signal kept for the review's preview: as many as the
-/// review's whole height holds in a grid's densest rows, so the preview,
-/// which shows the rows its page leaves room for, is never short of them.
+/// Rows of each parsed signal kept for the dialog's preview, which scrolls
+/// through them: as many as the dialog's whole height holds in a grid's
+/// densest rows, so a preview is never shorter than the room it has.
 pub const RESULT_IMPORT_PREVIEW_ROWS: usize = 36;
 
-/// What the review pages need of the parsed samples, read once.
+/// What the dialog needs of the parsed samples, read once.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultImportSampleFacts {
     /// Per parsed signal: whether its coordinate is non-empty, finite,
@@ -192,7 +182,6 @@ impl Default for ResultImportDialogState {
     fn default() -> Self {
         Self {
             open: false,
-            stage: ResultImportStage::Detect,
             source_name: String::new(),
             source_format_id: String::new(),
             delimiter: b',',

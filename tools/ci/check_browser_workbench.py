@@ -856,17 +856,16 @@ def rawfile_import_streams(browser):
         element = next(iter(picker[0].values()))
         browser.call("POST", f"/element/{element}/value",
                      {"text": str((browser.output / IMPORTED_RAWFILE).resolve())})
-        for step in ("Map signals", "Validate import", "Import"):
-            try:
-                wait_for(lambda: any(c["label"] == step and c["role"] == "button"
-                                     for c in controls(browser.snapshot())),
-                         f"the import review's {step}", 120)
-            except AssertionError:
-                # Main's CI stalled here on 11-21 with nothing to read; keep what the page shows.
-                browser.capture("rawfile-import-stalled")
-                browser.console_entries()
-                raise
-            browser.click(step, "button")
+        try:
+            wait_for(lambda: any(c["label"] == "Import" and c["role"] == "button"
+                                 for c in controls(browser.snapshot())),
+                     "the import dialog's Import", 120)
+        except AssertionError:
+            # Main's CI stalled here on 11-21 with nothing to read; keep what the page shows.
+            browser.capture("rawfile-import-stalled")
+            browser.console_entries()
+            raise
+        browser.click("Import", "button")
     finally:
         browser.cdp("Page.setInterceptFileChooserDialog", {"enabled": False})
     # The review stays up, showing the import's progress, until the run is added.

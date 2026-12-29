@@ -3,7 +3,6 @@
 
 use super::result_import_adapters::apply_imported_result_dataset;
 use crate::workbench::app_state::AppState;
-use rspice_app_results::workbench::documents::result_document::import::ResultImportStage;
 use rspice_app_results::workbench::workflows::result_import_workflow::*;
 use rspice_app_state::state::AnalysisResultFamilyMetadata;
 use rspice_app_state::state::AnalysisType;
@@ -654,7 +653,6 @@ fn staging_and_discarding_import_never_mutates_retained_history() {
     .expect("stage succeeds");
 
     assert!(state.results.result_import.open);
-    assert_eq!(state.results.result_import.stage, ResultImportStage::Detect);
     assert_eq!(
         state.model.simulation.retained.runs.len(),
         initial_run_count

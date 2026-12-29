@@ -10,12 +10,11 @@ use crate::state::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisType,
     ResultImportSource, RetainedTrace, SimulationRunLifecycle, SimulationRunProvenance,
 };
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
+use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::documents::result_document::import::{
     RESULT_IMPORT_PREVIEW_ROWS, ResultImportDialogState, ResultImportJob, ResultImportPlots,
-    ResultImportSampleFacts, ResultImportStage,
+    ResultImportSampleFacts,
 };
 use crate::workbench::documents::result_document::{
     ResultsParts, analysis_default_unit, browser_signal_unit,
@@ -28,7 +27,7 @@ use rspice_formats::spice_raw::streamed_import::{
 use rspice_results::number_format::fmt_column_reading;
 use rspice_results::number_format::grouped_count;
 use rspice_results::provenance::AnalysisResultFamilyMember;
-use rspice_ui_kit::panels::{Fact, PANEL_INSET, PANEL_SECTION_H, fact_rows, panel_body};
+use rspice_ui_kit::panels::{Fact, PANEL_INSET, fact_rows, panel_body};
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_width};
 use rspice_ui_kit::widgets::{
     Button, DIALOG_BODY_INSET, Dialog, DialogChoice, DialogHintTone, DialogSize,
@@ -238,29 +237,27 @@ pub(crate) const RESULT_COORDINATE_NAMES: [&str; 5] = ["time", "frequency", "fre
 /// do need a span (Bode, phase noise, the raw frequency curve) already ask for
 /// one themselves and decline to render rather than refusing the dataset.
 const MIN_RESULT_ROWS: usize = 1;
-/// The review's title, which the kit's dialog is known by.
+/// The dialog's title, which the kit's dialog is known by.
 const RESULT_IMPORT_TITLE: &str = "Import result dataset";
-/// What the review is for, said under its title and to assistive technology.
+/// What the dialog is for, said to assistive technology.
 const RESULT_IMPORT_PURPOSE: &str =
     "Check how RSpice read this file before it adds the run to the project.";
-/// Every word the review's primary takes, one per step, which it is held as
-/// wide as, so the footer's buttons stand where they stood on the step before.
-const RESULT_IMPORT_PRIMARIES: [&str; 3] = ["Map signals", "Validate import", "Import"];
-/// The review's height on every step: its pages whole, under the kit's
-/// header and over its footer. Detect and Validate state a source's facts
-/// and a note, Map its two mapping rows and [`RESULT_IMPORT_SIGNAL_ROWS`]
-/// signals, each over the source preview, which takes the rows the page
-/// leaves it. One height, so a step on a screen that holds it scrolls only
-/// for a source with more to say than one analysis, and the footer never
-/// moves from step to step. A screen too short for it holds it to the screen
-/// less the kit's margin, the preview showing fewer rows.
+/// The dialog's height: the file's facts, the two fields, the notes, up to
+/// [`RESULT_IMPORT_SIGNAL_ROWS`] signals and the preview, which takes the
+/// room they leave it. A screen too short for it holds it to the screen less
+/// the kit's margin, the preview showing fewer rows at a time.
 const RESULT_IMPORT_HEIGHT: f32 = 720.0;
-/// How many signals the Map step lists before its list scrolls.
+/// How many signals are listed before their list scrolls.
 const RESULT_IMPORT_SIGNAL_ROWS: f32 = 5.0;
+/// The fewest rows the preview shows at a time, however little room is left.
+const RESULT_IMPORT_LEAST_PREVIEW_ROWS: f32 = 3.0;
+/// How many of a source's further analyses are named before the rest are
+/// counted: a stepped rawfile holds one for each run.
+const RESULT_IMPORT_NAMED_PLOTS: usize = 3;
 /// The densest row a theme sets a grid in, the preview's included.
 const RESULT_IMPORT_DENSEST_ROW: f32 = 20.0;
-// The parsed rows the review keeps for its preview are as many as its whole
-// height holds in the densest rows, so no page is ever short of rows to fill.
+// The parsed rows kept for the preview are as many as the dialog's whole
+// height holds in the densest rows, so it is never short of rows to fill.
 const _: () =
     assert!(RESULT_IMPORT_PREVIEW_ROWS as f32 * RESULT_IMPORT_DENSEST_ROW >= RESULT_IMPORT_HEIGHT);
 /// The first step of a source's read, which the strip names before the job
@@ -729,7 +726,6 @@ fn open_review_draft(state: &mut ResultsParts<'_>, staged: StagedResultImport) {
     let signal_count = parsed.waveforms.len();
     *state.result_import = ResultImportDialogState {
         open: true,
-        stage: ResultImportStage::Detect,
         source_name,
         source_format_id: parsed.source_format.canonical_id().to_owned(),
         delimiter: parsed.delimiter,
@@ -759,7 +755,7 @@ fn parsed_result_from_draft(
     }
     let coordinate_name = draft.coordinate_name.trim();
     if coordinate_name.is_empty() {
-        return Err("Name the coordinate before importing.".to_owned());
+        return Err("Name the X axis before importing.".to_owned());
     }
     rspice_results::result_import::ResultImportCoordinate {
         name: coordinate_name.to_owned(),
@@ -773,7 +769,9 @@ fn parsed_result_from_draft(
             | AnalysisType::DcSweep
             | AnalysisType::SParameter
     ) {
-        return Err("Choose a transient, AC, DC sweep or S-parameter domain.".to_owned());
+        return Err(
+            "Choose transient, AC, DC sweep or S-parameters as the analysis type.".to_owned(),
+        );
     }
     let source_format = ResultImportFormat::from_canonical_id(&draft.source_format_id)
         .ok_or_else(|| "RSpice lost track of this file's format; open it again.".to_owned())?;
@@ -818,7 +816,11 @@ fn parsed_result_from_draft(
             .zip(&draft.selected_signals)
             .any(|(grid, selected)| *selected && !grid);
         if off_grid {
-            return Err("Frequency coordinates must all be greater than zero.".to_owned());
+            return Err(
+                "A frequency axis needs values that are all greater than zero and rise from \
+                 row to row."
+                    .to_owned(),
+            );
         }
     }
     if draft.analysis_type == AnalysisType::SParameter {
@@ -1198,36 +1200,22 @@ pub(crate) fn show_result_import_dialog(ctx: &egui::Context, state: &mut Results
     );
     let staged = !matches!(job, Some(ResultImportJob::Reading(_)));
     let refused = staged
-        .then(|| parsed_result_from_draft(&draft).err())
+        .then(|| {
+            parsed_result_from_draft(&draft)
+                .err()
+                .or_else(|| result_import_block_reason(state.model, state.platform))
+        })
         .flatten();
-    let blocked = result_import_block_reason(state.model, state.platform);
-    let primary_enabled = job.is_none()
-        && match draft.stage {
-            ResultImportStage::Detect => true,
-            ResultImportStage::Map => refused.is_none(),
-            ResultImportStage::Validate => refused.is_none() && blocked.is_none(),
-        };
-    // Why the primary refuses, or why the last attempt did, beside it.
-    let refusal = match draft.stage {
-        ResultImportStage::Detect => draft.validation_error.clone(),
-        ResultImportStage::Map => draft.validation_error.clone().or(refused),
-        ResultImportStage::Validate => draft.validation_error.clone().or(refused).or(blocked),
-    };
-    let primary = match draft.stage {
-        ResultImportStage::Detect => RESULT_IMPORT_PRIMARIES[0],
-        ResultImportStage::Map => RESULT_IMPORT_PRIMARIES[1],
-        ResultImportStage::Validate => RESULT_IMPORT_PRIMARIES[2],
-    };
-    let mut dialog = Dialog::new(RESULT_IMPORT_TITLE, primary)
+    let primary_enabled = job.is_none() && staged && refused.is_none();
+    // Why Import cannot be pressed, or why the last press or log failed.
+    let refusal = refused.or_else(|| draft.validation_error.clone());
+    let mut dialog = Dialog::new(RESULT_IMPORT_TITLE, "Import")
         .description(RESULT_IMPORT_PURPOSE)
         .size(DialogSize::Transaction)
         .fixed_height(RESULT_IMPORT_HEIGHT)
         .flush_body()
         .overlay_scrollbar()
-        .primary_width_of(&RESULT_IMPORT_PRIMARIES)
         .primary_enabled(primary_enabled)
-        .secondary("Back")
-        .secondary_enabled(job.is_none() && draft.stage != ResultImportStage::Detect)
         .ghost("Cancel");
     if let Some(job) = &job {
         let (title, detail) = result_import_progress(&draft.source_name, job);
@@ -1243,35 +1231,15 @@ pub(crate) fn show_result_import_dialog(ctx: &egui::Context, state: &mut Results
     let choice = dialog.show(ctx, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         if job.is_some() {
-            // The job works on what the pages show; they are read, not edited.
+            // The job works on what the page shows; it is read, not edited.
             ui.disable();
         }
-        result_import_inset(ui, |ui| {
-            ui.label(
-                egui::RichText::new(RESULT_IMPORT_PURPOSE)
-                    .color(Tokens::get(ui.ctx()).color.text_dim),
-            );
-            ui.add_space(8.0);
-            result_import_stage_header(ui, draft.stage);
-        });
-        if !staged {
-            band_header(ui, "Detected source", None);
+        if staged {
+            choose_log = result_import_page(ui, &mut draft, digits);
+        } else {
             result_import_block(ui, |ui| {
                 fact_rows(ui, &[Fact::new("File", &draft.source_name)]);
             });
-            return;
-        }
-        // While the run is added the strip says what is happening, and the
-        // page's sentence of what pressing on would do gives way to it.
-        let busy = job.is_some();
-        match draft.stage {
-            ResultImportStage::Detect => {
-                choose_log = result_import_detect_page(ui, &draft, digits, busy);
-            }
-            ResultImportStage::Map => result_import_map_page(ui, &mut draft, digits),
-            ResultImportStage::Validate => {
-                choose_log = result_import_validate_page(ui, &draft, digits, busy);
-            }
         }
     });
 
@@ -1295,45 +1263,24 @@ pub(crate) fn show_result_import_dialog(ctx: &egui::Context, state: &mut Results
     ) != (mapped.0, &mapped.1, &mapped.2)
     {
         // The footer was laid out before the edit; the next frame shows what
-        // the mapping now allows.
+        // the edit now allows, and what failed before it is answered.
+        draft.validation_error = None;
         ctx.request_repaint();
     }
 
-    let (mut go_back, mut advance, mut commit) = (false, false, false);
-    match choice {
-        DialogChoice::Ghost | DialogChoice::Cancelled => {
-            discard_result_import_draft(state);
-            return;
-        }
-        DialogChoice::Secondary => go_back = true,
-        DialogChoice::Primary if primary_enabled => match draft.stage {
-            ResultImportStage::Validate => commit = true,
-            ResultImportStage::Detect | ResultImportStage::Map => advance = true,
-        },
-        DialogChoice::Primary | DialogChoice::None => {}
+    if matches!(choice, DialogChoice::Ghost | DialogChoice::Cancelled) {
+        discard_result_import_draft(state);
+        return;
     }
-    if go_back {
-        draft.stage = match draft.stage {
-            ResultImportStage::Detect | ResultImportStage::Map => ResultImportStage::Detect,
-            ResultImportStage::Validate => ResultImportStage::Map,
-        };
+    let commit = choice == DialogChoice::Primary && primary_enabled;
+    if commit || choose_log {
         draft.validation_error = None;
-    } else if advance {
-        draft.stage = match draft.stage {
-            ResultImportStage::Detect => ResultImportStage::Map,
-            ResultImportStage::Map => ResultImportStage::Validate,
-            ResultImportStage::Validate => ResultImportStage::Validate,
-        };
-        draft.validation_error = parsed_result_from_draft(&draft).err();
     }
-
     if choose_log {
         choose_result_import_log(&mut draft);
     }
     *state.result_import = draft;
-    if let Some(Err(error)) = commit.then(|| start_result_import_commit(state)) {
-        state.result_import.open = true;
-        state.result_import.stage = ResultImportStage::Validate;
+    if commit && let Err(error) = start_result_import_commit(state) {
         state.result_import.validation_error = Some(error);
     }
 }
@@ -1446,52 +1393,6 @@ fn result_import_block<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> 
         .inner
 }
 
-/// Facts on the kit's one band of rows.
-fn result_import_facts(ui: &mut egui::Ui, facts: &[(&str, String)]) {
-    let facts = facts
-        .iter()
-        .map(|(label, value)| Fact::new(label, value))
-        .collect::<Vec<_>>();
-    fact_rows(ui, &facts);
-}
-
-/// A line of words on the panel rhythm, wrapping across the body, in the
-/// face and size the fact rows above it set their values in.
-fn result_import_line(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(text)
-            .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-            .color(Tokens::get(ui.ctx()).color.text),
-    );
-}
-
-fn result_import_stage_header(ui: &mut egui::Ui, active: ResultImportStage) {
-    ui.horizontal(|ui| {
-        for (index, (stage, label)) in [
-            (ResultImportStage::Detect, "1  Detect"),
-            (ResultImportStage::Map, "2  Map"),
-            (ResultImportStage::Validate, "3  Validate"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut label = egui::RichText::new(label);
-            if stage == active {
-                label = label.strong();
-            }
-            if stage == active {
-                ui.label(label.color(Tokens::get(ui.ctx()).color.accent));
-            } else {
-                ui.label(label.color(Tokens::get(ui.ctx()).color.text_dim));
-            }
-            if index < 2 {
-                ui.label(egui::RichText::new("›").color(Tokens::get(ui.ctx()).color.text_dim));
-            }
-        }
-    });
-}
-
 /// The source's format as a reader names it: a delimited file with the
 /// separator it was read with. The canonical id stays the draft's, its
 /// identity and the logs'.
@@ -1526,44 +1427,43 @@ fn result_import_coordinate_unit(draft: &ResultImportDialogState) -> Option<(&st
     }
 }
 
-/// The coordinate's unit as a fact: the unit the import uses, and whether
-/// it was assumed. The note under the facts says why.
-fn result_import_coordinate_unit_fact(draft: &ResultImportDialogState) -> String {
+/// The X axis' unit as its row states it: the one the file gives, or that it
+/// gives none. `None` where the note under the fields says how an axis
+/// without a unit is read, which is all there is to say of it.
+fn result_import_coordinate_unit_fact(draft: &ResultImportDialogState) -> Option<String> {
     match result_import_coordinate_unit(draft) {
-        Some((unit, false)) => unit.to_owned(),
-        Some((unit, true)) => format!("{unit}, assumed"),
-        None => "None".to_owned(),
+        Some((unit, false)) => Some(unit.to_owned()),
+        Some((_, true)) => None,
+        None => result_import_coordinate_note(draft)
+            .is_none()
+            .then(|| "None".to_owned()),
     }
 }
 
-fn result_import_detect_page(
+/// The dialog's one page: what the file is, how it is read, what is to know
+/// of that, which of its signals are imported, and its first rows. True when
+/// the button that asks for a stepped rawfile's log was pressed.
+fn result_import_page(
     ui: &mut egui::Ui,
-    draft: &ResultImportDialogState,
+    draft: &mut ResultImportDialogState,
     digits: usize,
-    busy: bool,
 ) -> bool {
-    band_header(ui, "Detected source", None);
     let mut facts = vec![
         ("File", draft.source_name.clone()),
         ("Format", result_import_format_name(draft)),
-        (
-            "Inferred domain",
-            result_import_domain_name(draft.inferred_analysis_type).to_owned(),
-        ),
-        ("Coordinate", draft.coordinate_name.clone()),
-        ("Coordinate unit", result_import_coordinate_unit_fact(draft)),
-        ("Signals", grouped_count(draft.waveforms.len())),
         ("Samples per signal", grouped_count(draft.sample_count)),
     ];
     result_import_plot_facts(&mut facts, draft);
-    let choose_log = result_import_block(ui, |ui| {
-        result_import_facts(ui, &facts);
-        let choose_log = result_import_notes(ui, draft);
-        if !busy {
-            result_import_line(ui, "Nothing is added until you import.");
-        }
-        choose_log
+    result_import_block(ui, |ui| {
+        let facts = facts
+            .iter()
+            .map(|(label, value)| Fact::new(label, value))
+            .collect::<Vec<_>>();
+        fact_rows(ui, &facts);
     });
+    result_import_inset(ui, |ui| result_import_fields(ui, draft));
+    let choose_log = result_import_block(ui, |ui| result_import_notes(ui, draft));
+    result_import_signals(ui, draft);
     result_import_preview(ui, draft, digits);
     choose_log
 }
@@ -1595,20 +1495,18 @@ fn result_import_draft_notes(draft: &ResultImportDialogState) -> Vec<String> {
         .collect()
 }
 
-/// How a coordinate that states no unit is read, in the domain the review
-/// reads it in now, so the note says what the coordinate unit fact does
-/// whichever domain the Map step chose: time in seconds, frequency in hertz,
-/// or, when a delimited file's first column read as neither by its name and
-/// the review still reads it so, a DC sweep. None for a coordinate that
-/// states its unit.
+/// How an X axis that states no unit is read, as the analysis type chosen
+/// now reads it: time in seconds, frequency in hertz, or, when a delimited
+/// file's first column read as neither by its name and is still read so, a
+/// DC sweep. None for an axis that states its unit.
 fn result_import_coordinate_note(draft: &ResultImportDialogState) -> Option<String> {
     match result_import_coordinate_unit(draft) {
         Some((_, false)) => None,
         Some((unit, true)) => Some(format!(
-            "The {}coordinate states no unit, so it is read as {}.",
+            "The X axis{} states no unit, so it is read as {}.",
             match draft.coordinate_name.trim() {
                 "" => String::new(),
-                name => format!("'{name}' "),
+                name => format!(" '{name}'"),
             },
             if unit == "s" {
                 "time in seconds"
@@ -1629,15 +1527,14 @@ fn result_import_coordinate_note(draft: &ResultImportDialogState) -> Option<Stri
     }
 }
 
-/// The domains a source that states none can be read in, as the Map step
-/// offers them.
+/// The analysis types a source that states none can be read as.
 const RESULT_IMPORT_DOMAINS: [(AnalysisType, &str); 3] = [
     (AnalysisType::Transient, "Transient"),
     (AnalysisType::Ac, "AC"),
     (AnalysisType::DcSweep, "DC sweep"),
 ];
 
-/// A domain as the review names it, in the words the Map step offers it in.
+/// An analysis type in the words the dialog offers it in.
 fn result_import_domain_name(analysis_type: AnalysisType) -> &'static str {
     RESULT_IMPORT_DOMAINS
         .iter()
@@ -1645,61 +1542,52 @@ fn result_import_domain_name(analysis_type: AnalysisType) -> &'static str {
         .map_or_else(|| analysis_domain_label(analysis_type), |(_, label)| label)
 }
 
-fn result_import_map_page(ui: &mut egui::Ui, draft: &mut ResultImportDialogState, digits: usize) {
-    band_header(ui, "Map engineering data", None);
-    result_import_inset(ui, |ui| {
-        if let Some(plots) = draft
-            .plots
-            .as_deref()
-            .filter(|plots| !plots.further.is_empty())
-        {
-            ui.label(
-                egui::RichText::new(format!(
-                    "Mapping {}. The source's other analyses import as written.",
-                    plots.reviewed
-                ))
-                .color(Tokens::get(ui.ctx()).color.text_dim),
-            );
-            ui.add_space(8.0);
-        }
-        let mut rows = FormRows::in_ui(ui);
-        if matches!(
-            draft.source_format_id.as_str(),
-            "touchstone-v1" | "touchstone-v2"
-        ) {
-            // A Touchstone file is a network's parameters over frequency,
-            // and is read as nothing else.
-            rows.value(
-                "Analysis domain",
-                result_import_domain_name(draft.analysis_type),
-            );
-        } else {
-            let options = RESULT_IMPORT_DOMAINS
-                .iter()
-                .map(|(_, label)| (*label).to_owned())
-                .collect::<Vec<_>>();
-            if let Some(index) = rows.select(
-                "Analysis domain",
-                "rspice.result-import.domain",
-                result_import_domain_name(draft.analysis_type),
-                &options,
-            ) {
-                draft.analysis_type = RESULT_IMPORT_DOMAINS[index].0;
-            }
-        }
-        rows.text_sans(
-            "Coordinate name",
-            egui::Id::new("rspice.result-import.coordinate"),
-            &mut draft.coordinate_name,
-            "",
+/// How the file is read: the analysis type, and the X axis' name and unit.
+fn result_import_fields(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
+    let mut rows = FormRows::in_ui(ui);
+    if matches!(
+        draft.source_format_id.as_str(),
+        "touchstone-v1" | "touchstone-v2"
+    ) {
+        // A Touchstone file is a network's parameters over frequency, and is
+        // read as nothing else.
+        rows.value(
+            "Analysis type",
+            result_import_domain_name(draft.analysis_type),
         );
-    });
+    } else {
+        let options = RESULT_IMPORT_DOMAINS
+            .iter()
+            .map(|(_, label)| (*label).to_owned())
+            .collect::<Vec<_>>();
+        if let Some(index) = rows.select(
+            "Analysis type",
+            "rspice.result-import.domain",
+            result_import_domain_name(draft.analysis_type),
+            &options,
+        ) {
+            draft.analysis_type = RESULT_IMPORT_DOMAINS[index].0;
+        }
+    }
+    rows.text_sans(
+        "X axis",
+        egui::Id::new("rspice.result-import.coordinate"),
+        &mut draft.coordinate_name,
+        "",
+    );
+    if let Some(unit) = result_import_coordinate_unit_fact(draft) {
+        rows.value("X axis unit", &unit);
+    }
+}
 
+/// The source's signals, each ticked while it is imported.
+fn result_import_signals(ui: &mut egui::Ui, draft: &mut ResultImportDialogState) {
     let selected = draft
         .selected_signals
         .iter()
         .filter(|selected| **selected)
         .count();
+    ui.add_space(6.0);
     band_header(
         ui,
         "Signals",
@@ -1737,73 +1625,16 @@ fn result_import_map_page(ui: &mut egui::Ui, draft: &mut ResultImportDialogState
     if let Some((row, on)) = response.checked {
         draft.selected_signals[row] = on;
     }
-
-    result_import_preview(ui, draft, digits);
-    draft.validation_error = parsed_result_from_draft(draft).err();
 }
 
-fn result_import_validate_page(
-    ui: &mut egui::Ui,
-    draft: &ResultImportDialogState,
-    digits: usize,
-    busy: bool,
-) -> bool {
-    band_header(ui, "Validate import", None);
-    let selected = draft
-        .selected_signals
-        .iter()
-        .filter(|selected| **selected)
-        .count();
-    let mut facts = vec![
-        ("Source", draft.source_name.clone()),
-        ("Format", result_import_format_name(draft)),
-        (
-            "Domain",
-            result_import_domain_name(draft.analysis_type).to_owned(),
-        ),
-        ("Coordinate", draft.coordinate_name.clone()),
-        ("Coordinate unit", result_import_coordinate_unit_fact(draft)),
-        ("Included signals", grouped_count(selected)),
-        ("Samples per signal", grouped_count(draft.sample_count)),
-    ];
-    result_import_plot_facts(&mut facts, draft);
-    facts.push((
-        "Saved as",
-        "Read-only \u{00b7} imported, not simulated by RSpice".to_owned(),
-    ));
-    let choose_log = result_import_block(ui, |ui| {
-        result_import_facts(ui, &facts);
-        let choose_log = result_import_notes(ui, draft);
-        // A refusal is stated over the Import it holds back. Being
-        // ready is the absence of a problem, said in plain words.
-        if !busy && parsed_result_from_draft(draft).is_ok() {
-            let analyses = draft
-                .plots
-                .as_deref()
-                .map_or(1, |plots| plots.further.len() + 1);
-            result_import_line(
-                ui,
-                &if analyses > 1 {
-                    format!(
-                        "Ready to import: it adds one run of {analyses} analyses and opens it in Results."
-                    )
-                } else {
-                    "Ready to import: it adds one run and opens it in Results.".to_owned()
-                },
-            );
-        }
-        choose_log
-    });
-    result_import_preview(ui, draft, digits);
-    choose_log
-}
-
+/// The source's analyses, when it holds several: the one the fields are for,
+/// and those that come with it.
 fn result_import_plot_facts(facts: &mut Vec<(&str, String)>, draft: &ResultImportDialogState) {
     let Some(plots) = draft.plots.as_deref() else {
         return;
     };
-    facts.push(("Reviewed analysis", plots.reviewed.clone()));
-    for plot in &plots.further {
+    facts.push(("Analysis", plots.reviewed.clone()));
+    for plot in plots.further.iter().take(RESULT_IMPORT_NAMED_PLOTS) {
         facts.push((
             "Also imported",
             format!(
@@ -1812,6 +1643,16 @@ fn result_import_plot_facts(facts: &mut Vec<(&str, String)>, draft: &ResultImpor
                 grouped_count(plot.waveforms.len()),
                 grouped_count(plot.sample_count)
             ),
+        ));
+    }
+    let further = plots
+        .further
+        .len()
+        .saturating_sub(RESULT_IMPORT_NAMED_PLOTS);
+    if further > 0 {
+        facts.push((
+            "",
+            format!("and {} more, as written", grouped_count(further)),
         ));
     }
 }
@@ -1824,17 +1665,15 @@ fn result_import_signal_label(waveform: &RetainedTrace) -> String {
     }
 }
 
-/// The first rows of the coordinate and the included signals under their
-/// band, each value a reading at the reader's significant digits with its
-/// unit's prefix, as every other results table reads them. The band says
-/// how much of the source the rows are.
+/// The first rows of the X axis and the included signals under their band,
+/// each value a reading at the reader's significant digits with its unit's
+/// prefix, as every other results table reads them. The band says how much
+/// of the source the rows are.
 ///
-/// The preview takes the rows that fit between the page above it and the
-/// body's end, so no bare band is left under it and the body does not
-/// scroll. The dialog's height is fixed, so its body ends at one place on
-/// every frame whatever the page holds; the page above is laid out by now,
-/// on this frame. Nothing is taken from a frame before, so the count cannot
-/// chase itself.
+/// The preview takes the room between the page above it and the body's end,
+/// its rows scrolling inside it, so the body itself does not scroll. The
+/// dialog's height is fixed and the page above is laid out by now, on this
+/// frame, so nothing is taken from a frame before.
 fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, digits: usize) {
     const MAX_PREVIEW_SIGNALS: usize = 8;
 
@@ -1847,17 +1686,15 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
         .filter_map(|(waveform, selected)| selected.then_some(waveform))
         .take(MAX_PREVIEW_SIGNALS)
         .collect::<Vec<_>>();
-    if included.is_empty() {
-        band_header(ui, "Source preview", None);
-        result_import_block(ui, |ui| {
-            problem_line(
-                ui,
-                Problem::Warning,
-                "Select at least one signal to preview.",
-            );
-        });
+    // The samples of the X axis: the first included signal's own, or, with
+    // none included, the file's.
+    let Some(axis) = included
+        .first()
+        .map(|(_, rows)| *rows)
+        .or(facts.first_rows.first())
+    else {
         return;
-    }
+    };
 
     let coordinate_unit = result_import_coordinate_unit(draft).map_or("", |(unit, _)| unit);
     let units = included
@@ -1884,19 +1721,7 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
                 .unsortable()
         })
         .collect::<Vec<_>>();
-    // The rows end clear of the level bar columns wider than the page take.
-    let across = heads.iter().map(|(_, width)| width).sum::<f32>();
-    let level_bar = if across > ui.available_width() + 0.5 {
-        rspice_ui_kit::theme::scroll_thumb_room(ui)
-    } else {
-        0.0
-    };
-    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-    let fit = Dialog::body_fill_floor(ui).map_or(usize::MAX, |floor| {
-        let room = floor - ui.cursor().top() - PANEL_SECTION_H - lines.head - level_bar;
-        (room / lines.row + 1e-3).floor().max(1.0) as usize
-    });
-    let rows = included[0].1.len().min(draft.sample_count.max(1)).min(fit);
+    let rows = axis.len().min(draft.sample_count.max(1));
     let selected = draft
         .selected_signals
         .iter()
@@ -1918,14 +1743,18 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
         ));
     }
     let shown = shown.join(" \u{00b7} ");
-    band_header(
-        ui,
-        "Source preview",
-        (!shown.is_empty()).then_some(shown.as_str()),
-    );
-    DataTable::new("rspice.result-import.preview", &columns, rows).show(ui, |row| {
+    band_header(ui, "Preview", (!shown.is_empty()).then_some(shown.as_str()));
+    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
+    let least = lines
+        .row
+        .mul_add(RESULT_IMPORT_LEAST_PREVIEW_ROWS, lines.head);
+    let room = Dialog::body_fill_floor(ui).map_or(least, |floor| {
+        (floor - ui.cursor().top()).floor().max(least)
+    });
+    let table = DataTable::new("rspice.result-import.preview", &columns, rows).max_height(room);
+    table.show(ui, |row| {
         std::iter::once(Cell::quantity(fmt_column_reading(
-            included[0].1[row].0,
+            axis[row].0,
             coordinate_unit,
             digits,
         )))
@@ -2377,20 +2206,6 @@ mod tests {
         nodes.iter().find(|node| node.label() == Some(label))
     }
 
-    /// Draw the import dialog once; where the frame drew each of `labels`,
-    /// enabled or not.
-    fn drawn(
-        ctx: &egui::Context,
-        state: &mut ResultsTestHost,
-        labels: &[&str],
-    ) -> Vec<Option<egui::Rect>> {
-        let nodes = frame_nodes(ctx, state);
-        labels
-            .iter()
-            .map(|label| node(&nodes, label).and_then(node_rect))
-            .collect()
-    }
-
     /// A press and a release at `point`, as two frames.
     fn click_at(ctx: &egui::Context, state: &mut ResultsTestHost, point: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
@@ -2408,17 +2223,18 @@ mod tests {
         frame_with(ctx, state, vec![button(false)], "");
     }
 
-    /// The review is laid out at its final size and place on its first visible
-    /// frame, with its footer on the screen: a click aimed at Map signals as any
+    /// The dialog is laid out at its final size and place on its first visible
+    /// frame, with its footer on the screen: a click aimed at Import as any
     /// frame drew it lands on it, however many frames pass before the press. The
-    /// review was a window that grew by its footer's height for its first eight
+    /// dialog was a window that grew by its footer's height for its first eight
     /// frames, the button moving 21 points a frame, so CI's click, aimed at the
     /// button as one frame drew it and pressed a frame later, landed above it
     /// and was lost.
     #[test]
-    fn a_click_aimed_at_the_review_as_any_frame_drew_it_lands() {
+    fn a_click_aimed_at_import_as_any_frame_drew_it_lands() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, BROWSER_SCREEN);
         let mut first_drawn = None;
+        crate::workbench::results_job::hold_jobs_for_tests(true);
         for seen in 0..12 {
             let mut state = staged_review();
             let ctx = egui::Context::default();
@@ -2426,69 +2242,90 @@ mod tests {
             ctx.enable_accesskit();
             let mut aimed = None;
             for _ in 0..=seen {
-                aimed = frame_with(&ctx, &mut state, Vec::new(), "Map signals");
+                aimed = frame_with(&ctx, &mut state, Vec::new(), "Import");
             }
             // The first frame lays the dialog out unseen, and its button is disabled.
             let Some(aimed) = aimed else {
-                assert_eq!(seen, 0, "every frame after the first draws Map signals");
+                assert_eq!(seen, 0, "every frame after the first draws Import");
                 continue;
             };
             let first = *first_drawn.get_or_insert(aimed);
-            assert_eq!(aimed, first, "Map signals moved by frame {seen}");
+            assert_eq!(aimed, first, "Import moved by frame {seen}");
             assert!(
                 screen.contains_rect(aimed),
-                "Map signals is off the screen: {aimed:?}"
+                "Import is off the screen: {aimed:?}"
             );
             // A frame runs between the drawing the click aims at and the press.
             frame_with(&ctx, &mut state, Vec::new(), "");
             click_at(&ctx, &mut state, aimed.center());
-            assert_eq!(
-                state.results_parts().result_import.stage,
-                ResultImportStage::Map,
-                "a click aimed at Map signals as frame {seen} drew it"
+            let job = state.results_parts().result_import.job.take();
+            assert!(
+                matches!(job, Some(ResultImportJob::Committing(_))),
+                "a click aimed at Import as frame {seen} drew it"
             );
         }
+        crate::workbench::results_job::hold_jobs_for_tests(false);
     }
 
-    /// The review stands still from step to step: the dialog at one place and
-    /// size, and Cancel, Back and the primary (Map signals, Validate import,
-    /// Import) each at one place on Detect, Map and Validate, so a reader
-    /// walking it presses one spot, and nothing moves under the pointer.
+    /// The window is one page: what the file is, how it is read, every signal
+    /// ticked and the first rows, over Cancel and Import alone. What keeps it
+    /// from importing is said at the foot while Import is held back, and one
+    /// press adds the run as the page shows it.
     #[test]
-    fn the_review_and_its_footer_stand_still_from_step_to_step() {
+    fn one_page_shows_the_file_and_imports_what_it_shows() {
         let mut state = staged_review();
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let mut steps = Vec::new();
-        for (stage, primary) in [
-            (ResultImportStage::Detect, "Map signals"),
-            (ResultImportStage::Map, "Validate import"),
-            (ResultImportStage::Validate, "Import"),
-        ] {
-            state.results_parts().result_import.stage = stage;
-            let labels = [RESULT_IMPORT_TITLE, "Cancel", "Back", primary];
-            let mut seen = Vec::new();
-            for _ in 0..3 {
-                seen = drawn(&ctx, &mut state, &labels);
-            }
-            assert_eq!(
-                state.results_parts().result_import.stage,
-                stage,
-                "drawing the review left {stage:?}"
-            );
-            for (label, rect) in labels.iter().zip(&seen) {
-                assert!(rect.is_some(), "{stage:?} drew no {label}");
-            }
-            steps.push((stage, seen));
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            nodes = frame_nodes(&ctx, &mut state);
         }
-        let (_, detect) = &steps[0];
-        for (stage, seen) in &steps[1..] {
-            assert_eq!(
-                seen, detect,
-                "the dialog, Cancel, Back and the primary on {stage:?} against Detect"
-            );
-        }
+        assert!(node(&nodes, "Back").is_none(), "there are no steps");
+        assert!(!node(&nodes, "Import").expect("Import").is_disabled());
+        assert_eq!(
+            state.results_parts().result_import.selected_signals,
+            [true; 2]
+        );
+        assert!(says(&nodes, "Preview, first 36 of 400 rows"));
+
+        let none = "Select at least one signal to import.";
+        state
+            .results_parts()
+            .result_import
+            .selected_signals
+            .fill(false);
+        let nodes = frame_nodes(&ctx, &mut state);
+        assert!(node(&nodes, "Import").expect("Import").is_disabled());
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|node| [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|said| said.contains(none)))
+                .count(),
+            1,
+            "why it is held back is said once"
+        );
+
+        let draft = state.results_parts().result_import;
+        draft.selected_signals[1] = true;
+        draft.analysis_type = AnalysisType::DcSweep;
+        draft.coordinate_name = "bias".to_owned();
+        let import = frame_with(&ctx, &mut state, Vec::new(), "Import").expect("Import is live");
+        click_at(&ctx, &mut state, import.center());
+        finish_result_import_job(&mut state.results_parts());
+        assert!(!state.results_parts().result_import.open);
+        let run = state.model.simulation.active_run().expect("the import");
+        let analysis = &run.analyses[0];
+        assert_eq!(analysis.analysis_type, AnalysisType::DcSweep);
+        assert_eq!(
+            analysis.imported_coordinate().expect("an axis").name,
+            "bias"
+        );
+        let names: Vec<_> = analysis.waveforms.iter().map(|trace| &trace.name).collect();
+        assert_eq!(names, ["I(R1)"]);
     }
 
     /// The import states its work as the analyses it checks, so the strip
@@ -2524,39 +2361,57 @@ mod tests {
         job.cancel();
     }
 
-    /// The source preview takes the rows the body leaves it on every step,
-    /// counted on the frame that draws it from the dialog's fixed height: the
-    /// same count from the review's first frame on, the frame it is laid out
-    /// unseen included, and more rows than the eight it held, which left a
-    /// bare band under it.
+    /// In a window of 1000 by 700 points the whole page stands over the
+    /// footer: the signals and the preview scroll inside their lists, and the
+    /// body does not, from the first frame on.
     #[test]
-    fn the_preview_fills_the_body_from_the_review_s_first_frame() {
-        for stage in [
-            ResultImportStage::Detect,
-            ResultImportStage::Map,
-            ResultImportStage::Validate,
-        ] {
-            let mut state = staged_review();
-            state.results_parts().result_import.stage = stage;
-            let ctx = egui::Context::default();
-            crate::ui::Theme::default().apply(&ctx);
-            ctx.enable_accesskit();
-            let counts = (0..4)
-                .map(|_| {
-                    frame_nodes(&ctx, &mut state).iter().find_map(|node| {
-                        let band = node.label().or(node.value())?;
-                        let rows = band.strip_prefix("Source preview, first ")?;
-                        rows.strip_suffix(" of 400 rows")?.parse::<usize>().ok()
-                    })
-                })
-                .collect::<Vec<_>>();
-            let first = counts[0].unwrap_or_else(|| panic!("{stage:?} drew no preview band"));
-            assert!(
-                counts.iter().all(|count| *count == Some(first)),
-                "{stage:?} counted {counts:?}"
-            );
-            assert!(first > 8, "{stage:?} left the preview {first} rows");
+    fn a_small_window_holds_the_whole_page() {
+        let mut state = staged_review();
+        {
+            let draft = state.results_parts().result_import;
+            let trace = draft.waveforms[0].clone();
+            draft.waveforms = Arc::new(vec![trace; 40]);
+            draft.selected_signals = vec![true; 40];
+            draft.sample_facts = Arc::default();
         }
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let mut bands = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run_headless(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1_000.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| show_result_import_dialog(ctx, &mut state.results_parts()),
+            );
+            let nodes = output
+                .platform_output
+                .accesskit_update
+                .map(|update| update.nodes.into_iter().map(|(_, node)| node).collect())
+                .unwrap_or_else(Vec::new);
+            let footer = node(&nodes, "Cancel").and_then(node_rect).expect("Cancel");
+            let band = nodes
+                .iter()
+                .find(|node| {
+                    node.label()
+                        .or(node.value())
+                        .is_some_and(|said| said.starts_with("Preview, first 36 of 400 rows"))
+                })
+                .and_then(node_rect)
+                .expect("the preview's band");
+            let row = LineHeights::grid(&Tokens::get(&ctx)).row;
+            assert!(
+                band.bottom() + row * (RESULT_IMPORT_LEAST_PREVIEW_ROWS + 1.0) < footer.top(),
+                "the preview has room under its band: {band:?} over {footer:?}"
+            );
+            bands.push(band);
+        }
+        assert_eq!(bands[1], bands[2], "nothing moves");
     }
 
     /// Whether a node the frame published says `text`, as its name or, for
@@ -2567,21 +2422,18 @@ mod tests {
             .any(|node| node.label() == Some(text) || node.value() == Some(text))
     }
 
-    /// While the run is added the review stays up where it stood, the strip
+    /// While the run is added the dialog stays up where it stood, the strip
     /// over its footer saying what it is doing beside a live Cancel, with
     /// nothing else to press; it closes on the frame that adds the run. The
-    /// progress was a window of its own, which replaced the review. The
     /// strip names the import's step from the frame it starts, a share of it
-    /// done, and the page's sentence of what Import would do gives way to it.
+    /// done.
     #[test]
     fn the_review_stays_up_over_the_import_until_the_run_is_added() {
-        const READY: &str = "Ready to import: it adds one run and opens it in Results.";
         let mut state = staged_review();
-        state.results_parts().result_import.stage = ResultImportStage::Validate;
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let labels = [RESULT_IMPORT_TITLE, "Cancel", "Back", "Import"];
+        let labels = [RESULT_IMPORT_TITLE, "Cancel", "Import"];
         let mut nodes = Vec::new();
         for _ in 0..3 {
             nodes = frame_nodes(&ctx, &mut state);
@@ -2590,7 +2442,6 @@ mod tests {
             .iter()
             .map(|label| node(&nodes, label).and_then(node_rect))
             .collect::<Vec<_>>();
-        assert!(says(&nodes, READY), "the review says what Import does");
 
         crate::workbench::results_job::hold_jobs_for_tests(true);
         start_result_import_commit(&mut state.results_parts()).expect("the draft commits");
@@ -2617,16 +2468,13 @@ mod tests {
             .map(|label| node(&nodes, label).and_then(node_rect))
             .collect::<Vec<_>>();
         assert_eq!(placed, reviewed, "the review moved when the import began");
-        assert!(!says(&nodes, READY), "the ready sentence outlived Import");
         let progress = node(&nodes, "Importing browser-import.csv").expect("the progress strip");
         assert_eq!(progress.role(), egui::accesskit::Role::Status);
         assert!(!node(&nodes, "Cancel").expect("Cancel").is_disabled());
-        for held in ["Back", "Import"] {
-            assert!(
-                node(&nodes, held).expect(held).is_disabled(),
-                "{held} is live while the run is added"
-            );
-        }
+        assert!(
+            node(&nodes, "Import").expect("Import").is_disabled(),
+            "Import is live while the run is added"
+        );
         assert!(state.model.simulation.retained.runs.is_empty());
 
         let Some(ResultImportJob::Committing(job)) =
@@ -2818,10 +2666,9 @@ mod tests {
         assert_eq!(by_name.analysis_type, AnalysisType::Transient);
     }
 
-    /// A coordinate that states no unit is read by the domain the review reads
-    /// the file in, and its note says how in the domain chosen now: a domain
-    /// picked on Map says the new reading, as the coordinate unit fact does,
-    /// never the one the file was first read in. A DC sweep is explained only
+    /// An X axis that states no unit is read by the analysis type the file is
+    /// read as, and its note says how as the type chosen now reads it, never as
+    /// the one the file was first read as. A DC sweep is explained only
     /// while it is the reader's guess. The note was written once, as the file
     /// was parsed, and read "time in seconds" over an AC domain.
     #[test]
@@ -2848,10 +2695,10 @@ mod tests {
 
         let mut scope = staged("scope.csv", b"time,V(out)\n1,1\n2,2\n");
         let (fact, note) = reading(&mut scope, AnalysisType::Transient);
-        assert_eq!(fact, "s, assumed");
+        assert_eq!(fact, None, "the note says it");
         assert_eq!(
             note.as_deref(),
-            Some("The 'time' coordinate states no unit, so it is read as time in seconds.")
+            Some("The X axis 'time' states no unit, so it is read as time in seconds.")
         );
         assert_eq!(
             parsed_result_from_draft(scope.results_parts().result_import)
@@ -2860,31 +2707,31 @@ mod tests {
             [note.expect("a note")]
         );
         let (fact, note) = reading(&mut scope, AnalysisType::Ac);
-        assert_eq!(fact, "Hz, assumed");
+        assert_eq!(fact, None);
         assert!(
             note.expect("a note")
                 .ends_with("read as frequency in hertz.")
         );
         assert_eq!(
             reading(&mut scope, AnalysisType::DcSweep),
-            ("None".to_owned(), None),
+            (Some("None".to_owned()), None),
             "a DC sweep the user chose needs no explaining"
         );
 
         let mut sweep = staged("sweep.csv", b"x,V(out)\n1,1\n2,2\n");
         let (fact, note) = reading(&mut sweep, AnalysisType::DcSweep);
-        assert_eq!(fact, "None");
+        assert_eq!(fact, None);
         assert!(
             note.expect("a note")
                 .ends_with("read as a DC sweep over it.")
         );
         let (fact, note) = reading(&mut sweep, AnalysisType::Transient);
-        assert_eq!(fact, "s, assumed");
+        assert_eq!(fact, None, "the note says it");
         assert!(note.expect("a note").ends_with("read as time in seconds."));
 
         let mut stated = staged("stated.csv", b"time (s),V(out)\n1,1\n2,2\n");
         for domain in [AnalysisType::Transient, AnalysisType::Ac] {
-            assert_eq!(reading(&mut stated, domain), ("s".to_owned(), None));
+            assert_eq!(reading(&mut stated, domain), (Some("s".to_owned()), None));
         }
     }
 

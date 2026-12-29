@@ -119,20 +119,8 @@ fn the_import_dialog_draws_flat_frames_through_its_jobs() {
         "the staged samples are kept in segments"
     );
 
-    use crate::workbench::documents::result_document::import::ResultImportStage;
-    for stage in [
-        ResultImportStage::Detect,
-        ResultImportStage::Map,
-        ResultImportStage::Validate,
-    ] {
-        state.results_parts().result_import.stage = stage;
-        draw(&ctx, &mut state, 1);
-        assert_eq!(
-            draw(&ctx, &mut state, FRAMES),
-            ColumnWork::default(),
-            "{stage:?}"
-        );
-    }
+    draw(&ctx, &mut state, 1);
+    assert_eq!(draw(&ctx, &mut state, FRAMES), ColumnWork::default());
 
     start_result_import_commit(&mut state.results_parts()).expect("the draft commits");
     let committing = import_job(&mut state);
