@@ -700,6 +700,11 @@ pub(super) fn evaluate_slice_helper_with_session(
             return Ok(0.0);
         }
         let time = session.context.time;
+        rspice_veriloga_runtime::queue_file_task(
+            session.context.analog_files.as_mut(),
+            kind,
+            operands,
+        );
         return session
             .context
             .analog_effect_journal()

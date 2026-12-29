@@ -50,10 +50,16 @@ const ANALOG_SYSTEM_TASKS: &[&str] = &[
     "$fmonitor",
     "$fdebug",
     "$fclose",
+    "$fflush",
     "$bound_step",
     "$discontinuity",
     "$analog_node_alias",
     "$analog_port_alias",
+];
+
+/// Names analog code accepts that the editor does not explain yet.
+const UNEXPLAINED: &[&str] = &[
+    "$fgets", "$sscanf", "$feof", "$ferror", "$ftell", "$fseek", "$rewind", "$fflush",
 ];
 
 /// The plain-named calls that are analog operators (Verilog-AMS LRM 2.4
@@ -253,6 +259,7 @@ pub fn builtins() -> impl Iterator<Item = (&'static str, BuiltinKind)> {
                 .filter(|name| TokenKind::keyword(name).is_none())
                 .map(|name| (*name, BuiltinKind::Constant)),
         )
+        .filter(|(name, _)| !UNEXPLAINED.contains(name))
 }
 
 /// What `name` is, when it is a built-in name.
@@ -332,8 +339,8 @@ mod tests {
     }
 
     /// A statement calling a standard system task is accepted in analog
-    /// code exactly when the task is listed; every other is refused there by
-    /// name.
+    /// code exactly when the task is listed, or is a function a statement may
+    /// call for what it reads; every other is refused there by name.
     #[test]
     fn analog_code_accepts_exactly_the_listed_system_tasks() {
         fn analyze(call: &str) -> crate::CompileResult<()> {
@@ -384,7 +391,9 @@ mod tests {
             };
             assert_eq!(
                 refused,
-                !ANALOG_SYSTEM_TASKS.contains(&name),
+                !ANALOG_SYSTEM_TASKS.contains(&name)
+                    && !rspice_veriloga_runtime::AnalogSystemFunction::from_name(name)
+                        .is_some_and(|function| function.is_statement()),
                 "{name} as an analog statement"
             );
         }

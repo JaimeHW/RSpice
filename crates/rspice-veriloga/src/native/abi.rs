@@ -355,6 +355,9 @@ unsafe extern "C" fn rspice_output_operands_native(
     } else {
         unsafe { std::slice::from_raw_parts(operands, count) }
     };
+    // SAFETY: the frame's file table lives as long as the frame.
+    let files = unsafe { ctx.analog_files.as_mut() }.and_then(Option::as_mut);
+    rspice_veriloga_runtime::queue_file_task(files, kind, values);
     if let Err(error) = slot
         .get_or_insert_with(Default::default)
         .record_values(kind, site, ctx.time, values)

@@ -1108,6 +1108,7 @@ impl VmContext {
         self.analog_system = (!calls.is_empty()).then(|| {
             Box::new(rspice_veriloga_runtime::AnalogSystemState::new(
                 calls.iter().map(|call| call.site.clone()).collect(),
+                crate::semantic::format_string,
             ))
         });
     }
@@ -1122,6 +1123,15 @@ impl VmContext {
             Some(system) => system.call(self.analog_files.as_mut(), site, operands),
             None => Err(format!("the model has no system-function site {site}")),
         }
+    }
+
+    /// The text a string variable holding `index` names, when the run read or
+    /// built it.
+    pub(crate) fn run_time_string(&self, index: f64) -> Option<String> {
+        self.analog_system
+            .as_deref()?
+            .string(index)
+            .map(|text| text.to_string())
     }
 
     /// Output `index` of the latest system-function call at `site`.

@@ -11,17 +11,25 @@
 //! or read behind. Writes reach the table only when an accepted point's file
 //! tasks are delivered, and the run's store receives them, with the files an
 //! accepted `$fopen` created, at once.
+//!
+//! A `$fseek` of a file the same evaluation wrote to is kept until the
+//! writes before it are delivered, so that each write lands where the source
+//! put it.
+
+use std::collections::VecDeque;
 
 use rspice_veriloga::canonical_ir::digital::DigitalValueClass;
 use rspice_veriloga::canonical_ir::digital_eval::DigitalScalar;
 use rspice_veriloga::device::VerilogADevice;
 use rspice_veriloga_runtime::{
     AnalogFileOpen, AnalogFileTable, AnalogFileWrite, AnalogScan, AnalogScanValue,
-    AnalogSystemFunction,
+    AnalogSystemFunction, AnalogTaskKind, AnalogValueType,
 };
 
-use super::files::scan::{self, ScanContext};
-use super::files::{HandleImage, HdlFileOptions, HdlFiles, OpenFailure, WriteTarget, text_bytes};
+use super::files::scan::{self, ScanContext, ScanOutcome, Scanned, TextSource};
+use super::files::{
+    HandleImage, HdlFileOptions, HdlFiles, OpenFailure, WriteTarget, invalid_descriptor, text_bytes,
+};
 use super::plusargs;
 use crate::config::HdlRunConfig;
 
@@ -46,11 +54,7 @@ pub(crate) fn configure_device(
                 plusargs::test(&config.plusargs, text).then_some(1.0)
             }
             AnalogSystemFunction::ValuePlusargs => {
-                let class = if site.targets.first().copied().unwrap_or(true) {
-                    INTEGER
-                } else {
-                    DigitalValueClass::Real
-                };
+                let class = site.targets.first().map_or(INTEGER, |kind| class(*kind));
                 plusargs::value(&config.plusargs, text, class)
                     .map_err(|error| format!("{}: {error}", site.label()))?
                     .map(|value| match value {
@@ -63,7 +67,7 @@ pub(crate) fn configure_device(
                         DigitalScalar::Effect => 0.0,
                     })
             }
-            AnalogSystemFunction::Fopen | AnalogSystemFunction::Fscanf => {
+            function if function.uses_file_table() => {
                 opens_files = true;
                 None
             }
@@ -90,6 +94,42 @@ const INTEGER: DigitalValueClass = DigitalValueClass::FourState {
     signed: true,
 };
 
+fn class(kind: AnalogValueType) -> DigitalValueClass {
+    match kind {
+        AnalogValueType::Real => DigitalValueClass::Real,
+        // A string takes the characters of a `%s` field as they are.
+        AnalogValueType::Integer | AnalogValueType::String => INTEGER,
+    }
+}
+
+/// Bytes a file holds as text, one character each, the way the digital
+/// kernel's strings and [`text_bytes`] read them.
+fn bytes_text(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+/// A `$fseek` that waits for the writes before it.
+#[derive(Debug, Clone, Copy)]
+struct Move {
+    /// How many file tasks are delivered before it.
+    after: u64,
+    descriptor: u32,
+    offset: i32,
+    whence: i32,
+}
+
+/// What an evaluation's file tasks leave for their delivery.
+#[derive(Debug, Clone, Default)]
+struct Queue {
+    /// How many ran, without the `$fdebug` ones, which are delivered on their
+    /// own.
+    tasks: u64,
+    written: Vec<u32>,
+    debugged: Vec<u32>,
+    closed: Vec<u32>,
+    moves: Vec<Move>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct AnalogHdlFiles {
     options: HdlFileOptions,
@@ -97,6 +137,12 @@ pub(crate) struct AnalogHdlFiles {
     scope: String,
     accepted: HdlFiles,
     candidate: HdlFiles,
+    queue: Queue,
+    /// Moves of accepted points that wait for a delivery.
+    moves: VecDeque<Move>,
+    /// How many tasks accepted points ran, and how many were delivered.
+    accepted_tasks: u64,
+    delivered_tasks: u64,
     /// Warnings the candidate raised.
     raised: Vec<String>,
     /// Warnings accepted points raised, not yet reported.
@@ -110,6 +156,10 @@ impl AnalogHdlFiles {
             scope: scope.to_owned(),
             accepted: HdlFiles::for_instance(scope),
             candidate: HdlFiles::for_instance(scope),
+            queue: Queue::default(),
+            moves: VecDeque::new(),
+            accepted_tasks: 0,
+            delivered_tasks: 0,
             raised: Vec::new(),
             warnings: Vec::new(),
         }
@@ -118,6 +168,137 @@ impl AnalogHdlFiles {
     /// Hand the accepted table's journal to the run's store.
     fn release(&mut self) -> Vec<String> {
         self.accepted.release(&self.options)
+    }
+
+    fn warn(&mut self, function: &str, message: &str) {
+        self.raised.push(format!("{function}: {message}"));
+    }
+
+    /// Why a call cannot use `descriptor` any more in this evaluation: it
+    /// closed the file, or, for a call `after_write` cannot answer, wrote to
+    /// it.
+    fn unsettled(&self, descriptor: u32, after_write: bool) -> Option<String> {
+        if self.queue.closed.contains(&descriptor) {
+            return Some(invalid_descriptor(descriptor));
+        }
+        let written = self.queue.debugged.contains(&descriptor)
+            || (!after_write && self.queue.written.contains(&descriptor));
+        written.then(|| {
+            format!(
+                "text written to file descriptor 0x{descriptor:08x} at this time point reaches \
+                 the file once the point is accepted; make this call before the write, or at a \
+                 later time point"
+            )
+        })
+    }
+
+    /// The file `descriptor` is open on, for a read when `reads`; `None` with
+    /// a warning from `function` when it cannot be used.
+    fn file(
+        &mut self,
+        function: &str,
+        descriptor: u32,
+        reads: bool,
+        after_write: bool,
+    ) -> Option<&mut super::files::OpenFile> {
+        let problem = self.unsettled(descriptor, after_write).or_else(|| {
+            if reads {
+                self.candidate.reader(descriptor).err()
+            } else {
+                self.candidate.file_mut(descriptor).err()
+            }
+        });
+        if let Some(problem) = problem {
+            self.warn(function, &problem);
+            return None;
+        }
+        self.candidate.file_mut(descriptor).ok()
+    }
+
+    /// What the variables of the types `targets` are assigned.
+    fn scanned(outcome: &ScanOutcome, targets: &[AnalogValueType]) -> AnalogScan {
+        // Conversions assign their targets in order, so the assigned ones are
+        // a prefix.
+        let values = outcome
+            .values
+            .iter()
+            .zip(targets)
+            .map_while(|(scanned, kind)| {
+                let scanned = scanned.as_ref()?;
+                if let (Scanned::Text(bytes), AnalogValueType::String) = (scanned, kind) {
+                    return Some(AnalogScanValue::String(bytes_text(bytes)));
+                }
+                let value = match scan::fit(scanned, class(*kind)) {
+                    DigitalScalar::Real(value) => return Some(AnalogScanValue::Real(value)),
+                    // An analog integer has no unknown bits: an `x` or `z`
+                    // field reads as zero.
+                    DigitalScalar::FourState(bits) => bits.to_u64().map_or(0, |bits| bits as u32),
+                    DigitalScalar::Integer(value) => value as u32,
+                    DigitalScalar::Effect => 0,
+                };
+                Some(if *kind == AnalogValueType::String {
+                    let bytes = value.to_be_bytes();
+                    let first = bytes.iter().position(|byte| *byte != 0).unwrap_or(4);
+                    AnalogScanValue::String(bytes_text(&bytes[first..]))
+                } else {
+                    AnalogScanValue::Integer(value as i32)
+                })
+            })
+            .collect();
+        AnalogScan {
+            count: outcome.count,
+            values,
+        }
+    }
+
+    /// Write `text` to the targets of `descriptor`.
+    fn write(&mut self, descriptor: u32, text: &str) -> Vec<AnalogFileWrite> {
+        let targets = match self.accepted.write_targets(&self.options, descriptor) {
+            Ok(targets) => targets,
+            Err(message) => return vec![AnalogFileWrite::Warning(message)],
+        };
+        let bytes = text_bytes(text);
+        let mut writes = Vec::with_capacity(targets.len());
+        for target in targets {
+            writes.push(match target {
+                WriteTarget::Stdout => AnalogFileWrite::Stdout(text.to_owned()),
+                WriteTarget::Stderr => AnalogFileWrite::Stderr(text.to_owned()),
+                file => {
+                    let Some((handle, name)) = self.accepted.write_file(&file, &bytes) else {
+                        continue;
+                    };
+                    AnalogFileWrite::File {
+                        handle,
+                        name: name.to_string(),
+                        text: text.to_owned(),
+                    }
+                }
+            });
+        }
+        writes
+    }
+
+    /// A delivery is done: release what it wrote to the run's store.
+    fn delivered(&mut self, mut writes: Vec<AnalogFileWrite>) -> Vec<AnalogFileWrite> {
+        writes.extend(self.release().into_iter().map(AnalogFileWrite::Warning));
+        self.candidate.clone_from(&self.accepted);
+        writes
+    }
+
+    /// One more file task is delivered: make the moves that waited for it.
+    fn task_delivered(&mut self) {
+        self.delivered_tasks += 1;
+        while let Some(moved) = self
+            .moves
+            .front()
+            .copied()
+            .filter(|moved| moved.after <= self.delivered_tasks)
+        {
+            self.moves.pop_front();
+            if let Ok(file) = self.accepted.file_mut(moved.descriptor) {
+                file.seek(i64::from(moved.offset), i64::from(moved.whence));
+            }
+        }
     }
 }
 
@@ -128,6 +309,7 @@ impl AnalogFileTable for AnalogHdlFiles {
 
     fn begin_evaluation(&mut self) {
         self.candidate.clone_from(&self.accepted);
+        self.queue = Queue::default();
         self.raised.clear();
     }
 
@@ -135,18 +317,40 @@ impl AnalogFileTable for AnalogHdlFiles {
         self.accepted.clone_from(&self.candidate);
         let failures = self.release();
         self.candidate.clone_from(&self.accepted);
+        let queue = std::mem::take(&mut self.queue);
+        self.moves.extend(queue.moves.into_iter().map(|moved| Move {
+            after: self.accepted_tasks + moved.after,
+            ..moved
+        }));
+        self.accepted_tasks += queue.tasks;
         self.warnings.append(&mut self.raised);
         self.warnings.extend(failures);
     }
 
     fn reset_analysis(&mut self) {
-        self.candidate.clone_from(&self.accepted);
-        self.raised.clear();
+        self.begin_evaluation();
+        self.moves.clear();
+        self.delivered_tasks = self.accepted_tasks;
     }
 
     fn open(&mut self, name: &str, mode: Option<&str>) -> AnalogFileOpen {
         match self.candidate.open(&self.options, name, mode) {
-            Ok(descriptor) => AnalogFileOpen::Opened(descriptor),
+            Ok(descriptor) => {
+                let opened = self.candidate.path(descriptor);
+                let unwritten = self
+                    .queue
+                    .written
+                    .iter()
+                    .any(|written| self.candidate.path(*written) == opened);
+                if unwritten && self.candidate.reader(descriptor).is_ok() {
+                    self.raised.push(format!(
+                        "$fopen(\"{name}\"): the text written to this file at this time point \
+                         reaches it once the point is accepted, so it is not read here; open the \
+                         file at a later time point"
+                    ));
+                }
+                AnalogFileOpen::Opened(descriptor)
+            }
             Err(OpenFailure::Quiet) => AnalogFileOpen::Failed(None),
             Err(OpenFailure::Warn(message)) => {
                 let message = format!("$fopen(\"{name}\"): {message}");
@@ -156,100 +360,116 @@ impl AnalogFileTable for AnalogHdlFiles {
         }
     }
 
-    fn scan(&mut self, descriptor: u32, format: &str, targets: &[bool]) -> AnalogScan {
-        let file = match self.candidate.reader(descriptor) {
-            Ok(file) => file,
-            Err(message) => {
-                let message = format!("$fscanf: {message}");
-                self.raised.push(message.clone());
-                return AnalogScan {
-                    count: -1,
-                    values: Vec::new(),
-                    warning: Some(message),
-                };
+    fn scan(&mut self, descriptor: u32, format: &str, targets: &[AnalogValueType]) -> AnalogScan {
+        let scope = self.scope.clone();
+        let Some(file) = self.file("$fscanf", descriptor, true, false) else {
+            return AnalogScan {
+                count: -1,
+                values: Vec::new(),
+            };
+        };
+        let classes: Vec<_> = targets.iter().map(|kind| class(*kind)).collect();
+        let outcome = scan::scan(file, &text_bytes(format), &classes, &scan_context(&scope));
+        Self::scanned(&outcome, targets)
+    }
+
+    fn scan_text(&mut self, text: &str, format: &str, targets: &[AnalogValueType]) -> AnalogScan {
+        let classes: Vec<_> = targets.iter().map(|kind| class(*kind)).collect();
+        let outcome = scan::scan(
+            &mut TextSource::new(&text_bytes(text)),
+            &text_bytes(format),
+            &classes,
+            &scan_context(&self.scope),
+        );
+        Self::scanned(&outcome, targets)
+    }
+
+    fn read_line(&mut self, descriptor: u32) -> String {
+        self.file("$fgets", descriptor, true, false)
+            .map(|file| bytes_text(&file.read_line(usize::MAX)))
+            .unwrap_or_default()
+    }
+
+    fn end_of_file(&mut self, descriptor: u32) -> i32 {
+        self.file("$feof", descriptor, false, true)
+            .map_or(-1, |file| i32::from(file.at_eof()))
+    }
+
+    fn tell(&mut self, descriptor: u32) -> i32 {
+        self.file("$ftell", descriptor, false, false)
+            .map_or(-1, |file| file.offset())
+    }
+
+    fn seek(&mut self, descriptor: u32, offset: i32, whence: i32) -> i32 {
+        if self.queue.written.contains(&descriptor)
+            && self
+                .file("$fseek or $rewind", descriptor, false, true)
+                .is_some()
+        {
+            // Only its place from the start is known before the write is.
+            if !(0..=2).contains(&whence) || (whence == 0 && offset < 0) {
+                return -1;
             }
+            self.queue.moves.push(Move {
+                after: self.queue.tasks,
+                descriptor,
+                offset,
+                whence,
+            });
+            return 0;
+        }
+        let moved = self
+            .file("$fseek or $rewind", descriptor, false, true)
+            .is_some_and(|file| file.seek(i64::from(offset), i64::from(whence)));
+        if moved { 0 } else { -1 }
+    }
+
+    fn last_error(&mut self, descriptor: u32) -> (i32, String) {
+        let descriptor = (!self.queue.closed.contains(&descriptor)).then_some(descriptor);
+        let (code, message) = self.candidate.last_error(descriptor);
+        (code, message.to_owned())
+    }
+
+    fn queued(&mut self, kind: AnalogTaskKind, descriptor: u32) {
+        let descriptors = match kind {
+            AnalogTaskKind::FileDebug => &mut self.queue.debugged,
+            AnalogTaskKind::FileClose => &mut self.queue.closed,
+            _ => &mut self.queue.written,
         };
-        let classes: Vec<DigitalValueClass> = targets
-            .iter()
-            .map(|integer| {
-                if *integer {
-                    INTEGER
-                } else {
-                    DigitalValueClass::Real
-                }
-            })
-            .collect();
-        let context = ScanContext {
-            scope: &self.scope,
-            time_shift: 0,
-            time_precision: 0,
-        };
-        let outcome = scan::scan(file, &text_bytes(format), &classes, &context);
-        // Conversions assign their targets in order, so the assigned ones are
-        // a prefix.
-        let values = outcome
-            .values
-            .iter()
-            .zip(&classes)
-            .map_while(|(scanned, class)| {
-                Some(match scan::fit(scanned.as_ref()?, *class) {
-                    DigitalScalar::Real(value) => AnalogScanValue::Real(value),
-                    // An analog integer has no unknown bits: an `x` or `z`
-                    // field reads as zero.
-                    DigitalScalar::FourState(bits) => {
-                        AnalogScanValue::Integer(bits.to_u64().map_or(0, |bits| bits as u32 as i32))
-                    }
-                    DigitalScalar::Integer(value) => AnalogScanValue::Integer(value),
-                    DigitalScalar::Effect => AnalogScanValue::Integer(0),
-                })
-            })
-            .collect();
-        AnalogScan {
-            count: outcome.count,
-            values,
-            warning: None,
+        if kind != AnalogTaskKind::FileFlush && !descriptors.contains(&descriptor) {
+            descriptors.push(descriptor);
+        }
+        if kind != AnalogTaskKind::FileDebug {
+            self.queue.tasks += 1;
         }
     }
 
     fn deliver(&mut self, descriptor: u32, text: Option<&str>) -> Vec<AnalogFileWrite> {
-        let mut writes = Vec::new();
-        match text {
-            None => {
-                if let Err(message) = self.accepted.close(descriptor) {
-                    writes.push(AnalogFileWrite::Warning(message));
-                }
-            }
-            Some(text) => match self.accepted.write_targets(&self.options, descriptor) {
-                Err(message) => writes.push(AnalogFileWrite::Warning(message)),
-                Ok(targets) => {
-                    let bytes = text_bytes(text);
-                    for target in targets {
-                        match target {
-                            WriteTarget::Stdout => {
-                                writes.push(AnalogFileWrite::Stdout(text.to_owned()));
-                            }
-                            WriteTarget::Stderr => {
-                                writes.push(AnalogFileWrite::Stderr(text.to_owned()));
-                            }
-                            file => {
-                                let Some((handle, name)) = self.accepted.write_file(&file, &bytes)
-                                else {
-                                    continue;
-                                };
-                                writes.push(AnalogFileWrite::File {
-                                    handle,
-                                    name: name.to_string(),
-                                    text: text.to_owned(),
-                                });
-                            }
-                        }
-                    }
-                }
+        let writes = match text {
+            Some(text) => self.write(descriptor, text),
+            None => match self.accepted.close(descriptor) {
+                Ok(()) => Vec::new(),
+                Err(message) => vec![AnalogFileWrite::Warning(message)],
             },
-        }
-        writes.extend(self.release().into_iter().map(AnalogFileWrite::Warning));
-        self.candidate.clone_from(&self.accepted);
-        writes
+        };
+        self.task_delivered();
+        self.delivered(writes)
+    }
+
+    fn deliver_debug(&mut self, descriptor: u32, text: &str) -> Vec<AnalogFileWrite> {
+        let writes = self.write(descriptor, text);
+        self.delivered(writes)
+    }
+
+    fn flush(&mut self, descriptor: u32) -> Vec<AnalogFileWrite> {
+        // Every write reaches its file when it is delivered, so only a bad
+        // descriptor is left to report.
+        let writes = match self.accepted.write_targets(&self.options, descriptor) {
+            Ok(_) => Vec::new(),
+            Err(message) => vec![AnalogFileWrite::Warning(message)],
+        };
+        self.task_delivered();
+        self.delivered(writes)
     }
 
     fn take_warnings(&mut self) -> Vec<String> {
@@ -269,10 +489,17 @@ impl AnalogFileTable for AnalogHdlFiles {
         if let Some(failure) = failures.into_iter().next() {
             return Err(failure);
         }
-        self.candidate.clone_from(&self.accepted);
-        self.raised.clear();
+        self.reset_analysis();
         self.warnings.clear();
         Ok(())
+    }
+}
+
+fn scan_context(scope: &str) -> ScanContext<'_> {
+    ScanContext {
+        scope,
+        time_shift: 0,
+        time_precision: 0,
     }
 }
 
@@ -317,7 +544,11 @@ mod tests {
         // A rejected point reads a line; the retry reads the same one.
         for _ in 0..2 {
             files.begin_evaluation();
-            let scan = files.scan(input, "%d %g", &[true, false]);
+            let scan = files.scan(
+                input,
+                "%d %g",
+                &[AnalogValueType::Integer, AnalogValueType::Real],
+            );
             assert_eq!(scan.count, 2);
             assert_eq!(
                 scan.values,
@@ -329,10 +560,23 @@ mod tests {
             assert_eq!(rejected, input + 1);
         }
         files.begin_evaluation();
-        assert_eq!(files.scan(input, "%d %g", &[true, false]).count, 2);
+        assert_eq!(
+            files
+                .scan(
+                    input,
+                    "%d %g",
+                    &[AnalogValueType::Integer, AnalogValueType::Real]
+                )
+                .count,
+            2
+        );
         files.accept();
         files.begin_evaluation();
-        let scan = files.scan(input, "%d %g", &[true, false]);
+        let scan = files.scan(
+            input,
+            "%d %g",
+            &[AnalogValueType::Integer, AnalogValueType::Real],
+        );
         assert_eq!(
             scan.values,
             vec![AnalogScanValue::Integer(3), AnalogScanValue::Real(4.5)]

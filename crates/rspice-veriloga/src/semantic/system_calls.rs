@@ -1,10 +1,12 @@
 //! The value-returning system functions of analog code: `$random`,
 //! `$arandom`, the `$dist_*` and `$rdist_*` distributions, `$realtobits`
 //! (and `$bitstoreal` of it), `$test$plusargs`, `$value$plusargs`, `$fopen`
-//! and `$fscanf` (LRM 2.4 sections 9.5, 9.10 and 9.13).
+//! and the functions that read a file or a string: `$fgets`, `$fscanf`,
+//! `$sscanf`, `$feof`, `$ferror`, `$ftell`, `$fseek` and `$rewind` (LRM 2.4
+//! sections 9.5, 9.10 and 9.13).
 //!
-//! A call returns a value and may assign variables: a seed variable, the
-//! targets of `$fscanf` or `$value$plusargs`. An expression cannot assign, so
+//! A call returns a value and may assign variables: a seed variable, what
+//! `$fgets`, `$fscanf` or `$value$plusargs` read. An expression cannot assign, so
 //! each call is materialized at its statement boundary, the way a call of an
 //! analog function with output arguments is: the call is assigned to a
 //! private temporary, each variable it assigns is assigned from a read of the
@@ -12,22 +14,23 @@
 //! evaluates the call, with its source order and its guard, as a statement.
 //!
 //! The call's site holds what is not a number: the function, where its seed
-//! lives, and its strings. `$fopen`'s file name and `$fscanf`'s format may be
-//! a string literal, a string parameter or a string variable; a mode, a
+//! lives, and its strings. `$fopen`'s file name, `$fscanf`'s format and
+//! `$sscanf`'s input and format may be a string literal, a string parameter or
+//! a string variable; a mode, a
 //! plusarg name and a `$value$plusargs` format, a literal or a string
 //! parameter (see `string_variables`). The module keeps one site per call.
 
 use rspice_veriloga_runtime::{
-    AnalogDrawScope, AnalogSeed, AnalogSystemFunction, AnalogSystemSite,
+    AnalogDrawScope, AnalogSeed, AnalogSystemFunction, AnalogSystemSite, AnalogValueType,
 };
 use smol_str::SmolStr;
 
 use super::string_variables::StringArgument;
-use super::{AnalyzedModule, AnalyzedStatement, SemanticAnalyzer, SymbolKind};
+use super::{AnalyzedModule, AnalyzedStatement, SemanticAnalyzer, SymbolKind, visit_expression};
 use crate::analog_tasks::{AnalogSystemCall, SYSTEM_CALL, SYSTEM_OUTPUT};
 use crate::ast::{
-    AssignmentStmt, Expression, Identifier, LValue, NumberLit, SystemFunction, UnaryExpr, UnaryOp,
-    VarType,
+    AssignmentStmt, DigitalExpr, Expression, Identifier, LValue, NumberLit, SystemFunction,
+    UnaryExpr, UnaryOp, VarType,
 };
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
@@ -69,11 +72,36 @@ enum Seed {
     Constant(Expression),
 }
 
-/// A variable a call assigns.
-struct Target {
-    name: SmolStr,
-    integer: bool,
+/// A variable a call assigns, or an element of an array of them.
+pub(super) struct Target {
+    place: LValue,
+    kind: AnalogValueType,
+    /// The value it keeps when the call does not assign it.
+    current: Expression,
     span: Span,
+}
+
+impl Target {
+    fn variable(name: SmolStr, kind: AnalogValueType, span: Span) -> Self {
+        Self {
+            place: LValue::Variable {
+                name: name.clone(),
+                span,
+            },
+            kind,
+            current: Expression::Identifier(Identifier { name, span }),
+            span,
+        }
+    }
+}
+
+/// A call's text arguments as its site keeps them.
+#[derive(Default)]
+struct Texts {
+    text: Vec<String>,
+    /// The entries a string variable supplies, and what each one reads.
+    variables: Vec<usize>,
+    operands: Vec<Expression>,
 }
 
 impl SemanticAnalyzer {
@@ -127,10 +155,9 @@ impl SemanticAnalyzer {
         let args = function.args.as_slice();
         let mut operands = Vec::new();
         let mut outputs = Vec::new();
-        let mut text = Vec::new();
+        let mut texts = Texts::default();
         let mut seed = AnalogSeed::Stream;
         let mut scope = AnalogDrawScope::Unscoped;
-        let mut text_variable = None;
         match kind {
             _ if kind.is_random() => {
                 let parameters = kind.distribution_parameters();
@@ -177,11 +204,11 @@ impl SemanticAnalyzer {
                                 name: variable.clone(),
                                 span: argument.span(),
                             }));
-                            outputs.push(Target {
-                                name: variable,
-                                integer: true,
-                                span: argument.span(),
-                            });
+                            outputs.push(Target::variable(
+                                variable,
+                                AnalogValueType::Integer,
+                                argument.span(),
+                            ));
                         }
                         Some(Seed::Constant(value)) if constant_allowed => {
                             seed = AnalogSeed::Internal;
@@ -216,14 +243,16 @@ impl SemanticAnalyzer {
                 let [argument] = args else {
                     return Err(arity(name, "1", args.len(), span));
                 };
-                text.push(self.fixed_string_argument(name, argument, "the plusarg name")?);
+                texts
+                    .text
+                    .push(self.fixed_string_argument(name, argument, "the plusarg name")?);
             }
             AnalogSystemFunction::ValuePlusargs => {
                 let [format, target] = args else {
                     return Err(arity(name, "2", args.len(), span));
                 };
                 let format_text = self.fixed_string_argument(name, format, "the format")?;
-                let target = self.assigned_variable(name, target)?;
+                let target = self.assigned_number(name, target, module, sink)?;
                 let conversion = format_text
                     .split_once('%')
                     .and_then(|(_, rest)| rest.chars().find(|c| !c.is_ascii_digit()))
@@ -241,7 +270,7 @@ impl SemanticAnalyzer {
                         format.span(),
                     ));
                 }
-                text.push(format_text);
+                texts.text.push(format_text);
                 outputs.push(target);
             }
             AnalogSystemFunction::Fopen => {
@@ -250,14 +279,7 @@ impl SemanticAnalyzer {
                     [file, mode] => (file, Some(mode)),
                     _ => return Err(arity(name, "1..2", args.len(), span)),
                 };
-                match self.string_argument(name, file, "the file name")? {
-                    StringArgument::Fixed(file) => text.push(file),
-                    StringArgument::Variable => {
-                        text.push(String::new());
-                        text_variable = Some(0);
-                        operands.push(self.materialize_output_function_calls(file, module, sink)?);
-                    }
-                }
+                self.text_argument(name, file, "the file name", &mut texts, module, sink)?;
                 if let Some(mode) = mode {
                     let mode_text = self.fixed_string_argument(name, mode, "the mode")?;
                     if !FILE_MODES.contains(&mode_text.as_str()) {
@@ -270,59 +292,145 @@ impl SemanticAnalyzer {
                             mode.span(),
                         ));
                     }
-                    text.push(mode_text);
+                    texts.text.push(mode_text);
                 }
             }
-            AnalogSystemFunction::Fscanf => {
-                let [descriptor, format, targets @ ..] = args else {
+            AnalogSystemFunction::Fscanf | AnalogSystemFunction::Sscanf => {
+                let [input, format, targets @ ..] = args else {
                     return Err(arity(name, "2+", args.len(), span));
                 };
-                operands.push(self.materialize_output_function_calls(descriptor, module, sink)?);
-                match self.string_argument(name, format, "the format")? {
-                    StringArgument::Fixed(format) => text.push(format),
-                    StringArgument::Variable => {
-                        text.push(String::new());
-                        text_variable = Some(0);
-                        operands
-                            .push(self.materialize_output_function_calls(format, module, sink)?);
-                    }
+                if kind == AnalogSystemFunction::Fscanf {
+                    operands.push(self.descriptor(name, input, module, sink)?);
+                } else {
+                    self.text_argument(name, input, "the input", &mut texts, module, sink)?;
                 }
+                self.text_argument(name, format, "the format", &mut texts, module, sink)?;
+                let mut assigned = Vec::new();
                 for target in targets {
-                    outputs.push(self.assigned_variable(name, target)?);
+                    let target =
+                        self.assigned_variable(name, target, &mut assigned, module, sink)?;
+                    outputs.push(target);
+                }
+            }
+            AnalogSystemFunction::Fgets => {
+                let [line, descriptor] = args else {
+                    return Err(arity(name, "2", args.len(), span));
+                };
+                operands.push(self.descriptor(name, descriptor, module, sink)?);
+                outputs.push(self.assigned_string(name, line, "the line it reads")?);
+            }
+            AnalogSystemFunction::Ferror => {
+                let [descriptor, message] = args else {
+                    return Err(arity(name, "2", args.len(), span));
+                };
+                operands.push(self.descriptor(name, descriptor, module, sink)?);
+                outputs.push(self.assigned_string(name, message, "the error's description")?);
+            }
+            AnalogSystemFunction::Feof
+            | AnalogSystemFunction::Ftell
+            | AnalogSystemFunction::Rewind => {
+                let [descriptor] = args else {
+                    return Err(arity(name, "1", args.len(), span));
+                };
+                operands.push(self.descriptor(name, descriptor, module, sink)?);
+            }
+            AnalogSystemFunction::Fseek => {
+                let [descriptor, offset, whence] = args else {
+                    return Err(arity(name, "3", args.len(), span));
+                };
+                if let Some(whence_value) = self.eval_const_invariant(whence)
+                    && ![0.0, 1.0, 2.0].contains(&whence_value)
+                {
+                    return Err(refuse(
+                        name,
+                        format!(
+                            "the third argument is 0 (from the start of the file), 1 (from the \
+                             present position) or 2 (from the end), not {whence_value}"
+                        ),
+                        whence.span(),
+                    ));
+                }
+                operands.push(self.descriptor(name, descriptor, module, sink)?);
+                for argument in [offset, whence] {
+                    operands.push(self.materialize_output_function_calls(argument, module, sink)?);
                 }
             }
             _ => unreachable!("every analog system function is matched"),
         }
+        operands.append(&mut texts.operands);
         let targets = match kind {
-            AnalogSystemFunction::Fscanf | AnalogSystemFunction::ValuePlusargs => {
-                outputs.iter().map(|target| target.integer).collect()
+            AnalogSystemFunction::Fscanf
+            | AnalogSystemFunction::Sscanf
+            | AnalogSystemFunction::ValuePlusargs => {
+                outputs.iter().map(|target| target.kind).collect()
             }
             _ => Vec::new(),
         };
-        let site = u32::try_from(module.analog_system_calls.len())
+        let site = AnalogSystemSite {
+            function: kind,
+            seed,
+            scope,
+            text: texts.text,
+            text_variables: texts.variables,
+            strings: Vec::new(),
+            targets,
+            file: String::new(),
+            line: 0,
+        };
+        self.push_system_call(site, operands, outputs, span, module, sink)
+            .map(Some)
+    }
+
+    /// An operation on strings only the run knows, as the variable its result
+    /// is assigned to; `targets` are the types of the values it formats.
+    pub(super) fn push_string_operation(
+        &mut self,
+        function: AnalogSystemFunction,
+        targets: Vec<AnalogValueType>,
+        operands: Vec<Expression>,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        let site = AnalogSystemSite {
+            function,
+            seed: AnalogSeed::Stream,
+            scope: AnalogDrawScope::Unscoped,
+            text: Vec::new(),
+            text_variables: Vec::new(),
+            strings: Vec::new(),
+            targets,
+            file: String::new(),
+            line: 0,
+        };
+        self.push_system_call(site, operands, Vec::new(), span, module, sink)
+    }
+
+    /// Assign the call `site` describes to a variable of its own and each of
+    /// `outputs` from what the call gave it, and return the read of the
+    /// call's value.
+    fn push_system_call(
+        &mut self,
+        site: AnalogSystemSite,
+        operands: Vec<Expression>,
+        outputs: Vec<Target>,
+        span: Span,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        let var_type = match site.function.result() {
+            AnalogValueType::Integer => VarType::Integer,
+            AnalogValueType::Real => VarType::Real,
+            AnalogValueType::String => VarType::String,
+        };
+        let index = u32::try_from(module.analog_system_calls.len())
             .expect("system-function sites are fewer than u32::MAX");
-        module.analog_system_calls.push(AnalogSystemCall {
-            site: AnalogSystemSite {
-                function: kind,
-                seed,
-                scope,
-                text,
-                text_variable,
-                strings: Vec::new(),
-                targets,
-                file: String::new(),
-                line: 0,
-            },
-            span,
-        });
+        module
+            .analog_system_calls
+            .push(AnalogSystemCall { site, span });
 
         self.local_counter += 1;
         let result: SmolStr = format!("__sys{} @result", self.local_counter).into();
-        let var_type = if kind.returns_integer() {
-            VarType::Integer
-        } else {
-            VarType::Real
-        };
         self.register_function_temp(module, result.clone(), var_type, span)?;
         let number = |value: f64| {
             Expression::Number(NumberLit {
@@ -331,7 +439,7 @@ impl SemanticAnalyzer {
                 span,
             })
         };
-        let mut call_args = vec![number(f64::from(site))];
+        let mut call_args = vec![number(f64::from(index))];
         call_args.extend(operands);
         let call = AssignmentStmt {
             target: LValue::Variable {
@@ -346,21 +454,15 @@ impl SemanticAnalyzer {
             span,
         };
         self.analyze_assignment(&call, module, sink)?;
-        for (index, target) in outputs.into_iter().enumerate() {
+        for (position, target) in outputs.into_iter().enumerate() {
             let read = AssignmentStmt {
-                target: LValue::Variable {
-                    name: target.name.clone(),
-                    span: target.span,
-                },
+                target: target.place,
                 value: Expression::SystemFunction(SystemFunction {
                     name: SYSTEM_OUTPUT.into(),
                     args: vec![
-                        number(f64::from(site)),
-                        number(index as f64),
-                        Expression::Identifier(Identifier {
-                            name: target.name,
-                            span: target.span,
-                        }),
+                        number(f64::from(index)),
+                        number(position as f64),
+                        target.current,
                     ],
                     span,
                 }),
@@ -368,10 +470,48 @@ impl SemanticAnalyzer {
             };
             self.analyze_assignment(&read, module, sink)?;
         }
-        Ok(Some(Expression::Identifier(Identifier {
-            name: result,
-            span,
-        })))
+        Ok(Expression::Identifier(Identifier { name: result, span }))
+    }
+
+    /// A string argument that a string variable may supply when the call runs.
+    fn text_argument(
+        &mut self,
+        name: &str,
+        argument: &Expression,
+        what: &str,
+        texts: &mut Texts,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<()> {
+        match self.string_argument(name, argument, what)? {
+            StringArgument::Fixed(text) => texts.text.push(text),
+            StringArgument::Variable => {
+                texts.variables.push(texts.text.len());
+                texts.text.push(String::new());
+                texts
+                    .operands
+                    .push(self.materialize_output_function_calls(argument, module, sink)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The file descriptor a call reads through.
+    fn descriptor(
+        &mut self,
+        name: &str,
+        argument: &Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        if self.is_string_operand(argument) {
+            return Err(refuse(
+                name,
+                "the file descriptor must be the integer `$fopen` returned, not a string",
+                argument.span(),
+            ));
+        }
+        self.materialize_output_function_calls(argument, module, sink)
     }
 
     /// What a seed argument names, after the enclosing function's formals are
@@ -410,24 +550,168 @@ impl SemanticAnalyzer {
         }
     }
 
-    /// A variable a call assigns: an integer or real variable, named.
-    fn assigned_variable(&self, name: &str, argument: &Expression) -> CompileResult<Target> {
+    /// The integer, real or string variable, or the element of an array, a
+    /// call assigns. `assigned` holds the names the call assigns before this
+    /// one: an index that reads one of them is evaluated before the call.
+    fn assigned_variable(
+        &mut self,
+        name: &str,
+        argument: &Expression,
+        assigned: &mut Vec<SmolStr>,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Target> {
+        let not_assignable = || {
+            refuse(
+                name,
+                "the argument it assigns must be an integer, real or string variable, or an \
+                 element of an array of them",
+                argument.span(),
+            )
+        };
+        let (array, indices, span) = match argument {
+            Expression::Identifier(identifier) => {
+                let resolved = self.resolve_substituted_name(&identifier.name);
+                if self.arrays.contains_key(&resolved) {
+                    return Err(refuse(
+                        name,
+                        format!(
+                            "'{}' is a whole array; the call assigns one element at a time, such \
+                             as {}[0]",
+                            identifier.name, identifier.name
+                        ),
+                        identifier.span,
+                    ));
+                }
+                let kind = self.assigned_kind(&resolved).ok_or_else(not_assignable)?;
+                assigned.push(resolved.clone());
+                return Ok(Target::variable(resolved, kind, identifier.span));
+            }
+            Expression::ArrayAccess(access) if access.packed.is_none() => (
+                &access.array,
+                vec![access.index.as_ref().clone()],
+                access.span,
+            ),
+            Expression::Digital(DigitalExpr::ArraySelect(select)) => {
+                let resolved = self.resolve_substituted_name(&select.name);
+                let dimensions = self
+                    .arrays
+                    .get(&resolved)
+                    .map_or(0, |array| array.dimensions.len());
+                match select.split(dimensions) {
+                    Some((indices, None)) if dimensions > 0 => (
+                        &select.name,
+                        indices.into_iter().cloned().collect(),
+                        select.span,
+                    ),
+                    _ => return Err(not_assignable()),
+                }
+            }
+            _ => return Err(not_assignable()),
+        };
+        let resolved = self.resolve_substituted_name(array);
+        if !self.arrays.contains_key(&resolved) {
+            return Err(not_assignable());
+        }
+        let kind = self.assigned_kind(&resolved).ok_or_else(not_assignable)?;
+        let mut held = Vec::with_capacity(indices.len());
+        for index in indices {
+            let mut early = self.expression_contains_output_function_call(&index);
+            visit_expression(&index, &mut |expression| {
+                if let Expression::Identifier(identifier) = expression {
+                    early |= assigned.contains(&self.resolve_substituted_name(&identifier.name));
+                }
+            });
+            held.push(if early {
+                let span = index.span();
+                let name = self.evaluate_once(index, VarType::Integer, span, module, sink)?;
+                Expression::Identifier(Identifier { name, span })
+            } else {
+                index
+            });
+        }
+        let current = match argument {
+            Expression::ArrayAccess(access) => {
+                let mut access = access.clone();
+                *access.index = held[0].clone();
+                Expression::ArrayAccess(access)
+            }
+            Expression::Digital(DigitalExpr::ArraySelect(select)) => {
+                let mut select = select.clone();
+                for (index, held) in select.children_mut().into_iter().zip(&held) {
+                    index.clone_from(held);
+                }
+                Expression::Digital(DigitalExpr::ArraySelect(select))
+            }
+            _ => unreachable!("only an element reaches here"),
+        };
+        let mut held = held.into_iter();
+        Ok(Target {
+            place: LValue::ArrayAccess {
+                normalized: false,
+                name: resolved,
+                index: Box::new(held.next().expect("an element has an index")),
+                additional_indices: held.collect(),
+                span,
+            },
+            kind,
+            current,
+            span,
+        })
+    }
+
+    fn assigned_kind(&self, resolved: &SmolStr) -> Option<AnalogValueType> {
+        let symbol = self.symbols.lookup(resolved)?;
+        if symbol.kind != SymbolKind::Variable {
+            return None;
+        }
+        match symbol.value_type {
+            ValueType::Integer => Some(AnalogValueType::Integer),
+            ValueType::Real => Some(AnalogValueType::Real),
+            ValueType::String => Some(AnalogValueType::String),
+            _ => None,
+        }
+    }
+
+    /// An integer or real variable a call assigns.
+    fn assigned_number(
+        &mut self,
+        name: &str,
+        argument: &Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Target> {
+        let target = self.assigned_variable(name, argument, &mut Vec::new(), module, sink)?;
+        if target.kind == AnalogValueType::String {
+            return Err(refuse(
+                name,
+                "the argument it assigns must be an integer or real variable",
+                argument.span(),
+            ));
+        }
+        Ok(target)
+    }
+
+    /// The string variable a call assigns `what` to.
+    fn assigned_string(
+        &self,
+        name: &str,
+        argument: &Expression,
+        what: &str,
+    ) -> CompileResult<Target> {
         if let Expression::Identifier(identifier) = argument {
             let resolved = self.resolve_substituted_name(&identifier.name);
-            if let Some(symbol) = self.symbols.lookup(&resolved)
-                && symbol.kind == SymbolKind::Variable
-                && matches!(symbol.value_type, ValueType::Integer | ValueType::Real)
-            {
-                return Ok(Target {
-                    name: resolved,
-                    integer: symbol.value_type == ValueType::Integer,
-                    span: identifier.span,
-                });
+            if self.assigned_kind(&resolved) == Some(AnalogValueType::String) {
+                return Ok(Target::variable(
+                    resolved,
+                    AnalogValueType::String,
+                    identifier.span,
+                ));
             }
         }
         Err(refuse(
             name,
-            "the argument it assigns must be an integer or real variable",
+            format!("{what} goes into a string variable, declared with `string`"),
             argument.span(),
         ))
     }

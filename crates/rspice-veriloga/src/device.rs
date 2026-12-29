@@ -8015,6 +8015,7 @@ impl VerilogADevice {
                         values
                             .get(*value as usize)
                             .map(ToString::to_string)
+                            .or_else(|| self.context.run_time_string(*value))
                             .unwrap_or_default()
                     };
                     AnalogTaskArgument::String(text)

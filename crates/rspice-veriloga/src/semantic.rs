@@ -17,10 +17,11 @@ use crate::integer_runtime::{IntegerBinaryOperation, integer_binary, real_to_int
 use crate::numeric_literal::parse_integer_literal;
 use crate::source::Span;
 use crate::types::{FunctionRegistry, ParameterRange as TypedParameterRange, ValueType};
-use rspice_veriloga_runtime::PortableMath as _;
+use rspice_veriloga_runtime::{AnalogSystemFunction, PortableMath as _};
 use smol_str::SmolStr;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+pub(crate) use string_values::format_string;
 
 /// Only this compiler-created limiter starts an uninitialized site at
 /// zero. A named `$limit` from the source starts at its proposal.
@@ -751,6 +752,8 @@ pub struct SemanticAnalyzer {
     string_texts: string_values::StringTexts,
     /// The string variables that can hold the name of the instance.
     instance_named_strings: std::collections::BTreeSet<SmolStr>,
+    /// The string variables that can hold a text only the run knows.
+    run_time_strings: std::collections::BTreeSet<SmolStr>,
     /// Every string the module's string variables can hold. A string
     /// variable's slot holds the index of its string here, so a variable that
     /// was never assigned holds the empty string.
@@ -933,6 +936,7 @@ impl SemanticAnalyzer {
             noise_file_error: None,
             string_texts: Default::default(),
             instance_named_strings: Default::default(),
+            run_time_strings: Default::default(),
             string_table: vec![SmolStr::default()],
             instance_string_slot: None,
             external_parameter_names: HashMap::new(),
@@ -4652,7 +4656,9 @@ impl SemanticAnalyzer {
                     (None, true)
                 } else {
                     let selector = if compares_strings {
-                        self.string_comparison_operand(&case_stmt.expr)?
+                        let selector =
+                            self.settle_run_time_string(&case_stmt.expr, module, sink)?;
+                        self.string_comparison_operand(&selector)?
                     } else {
                         let sized = numeric.as_mut().and_then(Iterator::next);
                         self.lower_expression_with_side_effects(
@@ -4699,7 +4705,8 @@ impl SemanticAnalyzer {
                                         label.span(),
                                     )));
                                 }
-                                self.string_comparison_operand(label)?
+                                let label = self.settle_run_time_string(label, module, sink)?;
+                                self.string_comparison_operand(&label)?
                             } else {
                                 numeric
                                     .as_mut()
@@ -5123,6 +5130,20 @@ impl SemanticAnalyzer {
                         this.analyze_output_task(call, module, sink)
                     })?;
                 }
+                // Such a call is made for what it reads into its variables
+                // or where it moves in the file; its value is discarded.
+                name if AnalogSystemFunction::from_name(name)
+                    .is_some_and(AnalogSystemFunction::is_statement) =>
+                {
+                    let function = SystemFunction {
+                        name: call.name.clone(),
+                        args: call.args.clone(),
+                        span: call.span,
+                    };
+                    self.ordinary_effect(call.span, module, sink, |this, module, sink| {
+                        this.materialize_system_value_call(&function, module, sink)
+                    })?;
+                }
                 _ => return Err(Self::unknown_system_task_error(call)),
             },
             AnalogStatement::Disable(_) | AnalogStatement::Null(_) => {}
@@ -5188,13 +5209,13 @@ impl SemanticAnalyzer {
     fn is_descriptor_task(name: &str) -> bool {
         matches!(
             name,
-            "$fdisplay" | "$fwrite" | "$fstrobe" | "$fmonitor" | "$fdebug" | "$fclose"
+            "$fdisplay" | "$fwrite" | "$fstrobe" | "$fmonitor" | "$fdebug" | "$fclose" | "$fflush"
         )
     }
 
     /// `$strobe`, `$display`, `$write`, `$monitor`, `$debug`, `$info`,
     /// `$warning`, `$error` and `$fatal`, and the file tasks `$fdisplay`,
-    /// `$fwrite`, `$fstrobe`, `$fmonitor`, `$fdebug` and `$fclose`. Fixed strings
+    /// `$fwrite`, `$fstrobe`, `$fmonitor`, `$fdebug`, `$fclose` and `$fflush`. Fixed strings
     /// stay in the task table. A string variable supplies its text index
     /// when the call runs or when a registered monitor observes a change.
     fn analyze_output_task(
@@ -5225,10 +5246,15 @@ impl SemanticAnalyzer {
             "$fmonitor" => AnalogTaskKind::FileMonitor,
             "$fdebug" => AnalogTaskKind::FileDebug,
             "$fclose" => AnalogTaskKind::FileClose,
+            // A write reaches its file when its point is accepted, so
+            // flushing every file has nothing left to do.
+            "$fflush" if call.args.is_empty() => return Ok(()),
+            "$fflush" => AnalogTaskKind::FileFlush,
             _ => return Err(Self::unknown_system_task_error(call)),
         };
         if kind.writes_file() {
-            let most = (kind == AnalogTaskKind::FileClose).then_some(1);
+            let most =
+                matches!(kind, AnalogTaskKind::FileClose | AnalogTaskKind::FileFlush).then_some(1);
             self.validate_system_task_arity(call, 1, most)?;
         }
         let mut arguments = Vec::with_capacity(call.args.len() + 1);
@@ -5264,7 +5290,8 @@ impl SemanticAnalyzer {
             }
             if !descriptor && self.is_string_operand(argument) {
                 self.has_output_strings = true;
-                let selector = self.string_variable_value(argument)?;
+                let argument = self.settle_run_time_string(argument, module, &mut lowered)?;
+                let selector = self.string_variable_value(&argument)?;
                 let index =
                     self.lower_expression_with_side_effects(&selector, module, &mut lowered)?;
                 arguments.push(AnalogTaskOperand::StringIndex {
@@ -7858,9 +7885,12 @@ impl SemanticAnalyzer {
             .symbols
             .lookup(&symbol_name)
             .map_or(ValueType::Unknown, |symbol| symbol.value_type);
-        let held_string = (target_type == ValueType::String)
-            .then(|| self.string_variable_value(&assign.value))
-            .transpose()?;
+        let held_string = if target_type == ValueType::String {
+            let value = self.settle_run_time_string(&assign.value, module, sink)?;
+            Some(self.string_variable_value(&value)?)
+        } else {
+            None
+        };
         let assigned = held_string.as_ref().unwrap_or(&assign.value);
         let expression = self.lower_typed_expression(assigned, target_type, module, sink)?;
         let (expression, value_type) = self.coerce_storage_assignment(expression, target_type)?;
@@ -8685,6 +8715,9 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<Expression> {
+        if self.is_run_time_string_operation(expr) {
+            return self.run_time_string(expr, module, sink);
+        }
         Ok(match expr {
             Expression::Number(_)
             | Expression::StringLit(_)
@@ -9089,6 +9122,9 @@ impl SemanticAnalyzer {
     }
 
     fn non_operator_contains_output_function_call(&self, expr: &Expression) -> bool {
+        if self.is_run_time_string_operation(expr) {
+            return true;
+        }
         match expr {
             Expression::Digital(digital) => {
                 analog_bitwise::binds_operands(digital)

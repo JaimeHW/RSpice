@@ -5767,7 +5767,7 @@ fn canonical_model_cache_intern(
 {pad}    let (name, mode) = match site {{"
                 );
                 for (site, call) in &artifact.hir.file_opens {
-                    let name = if call.text_variable.is_some() {
+                    let name = if !call.text_variables.is_empty() {
                         format!(
                             "if index.is_finite() && index>=0. {{ {:?}.get(index as usize).copied() }} else {{None}}",
                             call.strings
@@ -7355,6 +7355,7 @@ fn analog_task_spelling(kind: crate::analog_tasks::AnalogTaskKind) -> &'static s
         AnalogTaskKind::FileStrobe => "$fstrobe",
         AnalogTaskKind::FileMonitor => "$fmonitor",
         AnalogTaskKind::FileClose => "$fclose",
+        AnalogTaskKind::FileFlush => "$fflush",
         AnalogTaskKind::FileDebug => "$fdebug",
         AnalogTaskKind::Finish => "$finish",
         AnalogTaskKind::Error => "$error",

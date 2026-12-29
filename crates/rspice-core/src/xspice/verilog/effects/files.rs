@@ -791,7 +791,25 @@ impl OpenFile {
         self.eof = false;
     }
 
-    /// `$ftell`: the position a read would continue from.
+    /// `$fgets`: the bytes through the next line break, at most `capacity`.
+    pub(crate) fn read_line(&mut self, capacity: usize) -> Vec<u8> {
+        let mut line = Vec::new();
+        while line.len() < capacity {
+            let Some(byte) = self.next_byte() else { break };
+            line.push(byte);
+            if byte == b'\n' {
+                break;
+            }
+        }
+        line
+    }
+
+    /// `$ftell`'s value, the most a 32-bit integer holds past that.
+    pub(crate) fn offset(&self) -> i32 {
+        i32::try_from(self.tell()).unwrap_or(i32::MAX)
+    }
+
+    /// The position a read would continue from.
     pub(crate) fn tell(&self) -> u64 {
         self.position.saturating_sub(self.pushback.len() as u64)
     }
@@ -969,12 +987,7 @@ impl HdlFiles {
 
     /// Whether the table holds `number` open.
     fn holds(&self, number: u32) -> bool {
-        let slot = if number & FD_FLAG != 0 {
-            self.descriptors.get((number & !FD_FLAG) as usize)
-        } else {
-            self.channels.get(number.trailing_zeros() as usize)
-        };
-        slot.is_some_and(Option::is_some)
+        self.path(number).is_some()
     }
 
     pub(crate) fn has_pending(&self) -> bool {
@@ -1282,6 +1295,25 @@ impl HdlFiles {
             .ok_or_else(|| invalid_descriptor(descriptor))
     }
 
+    /// `$ferror`: the code and the description of the last error on
+    /// `descriptor`; one that is not open is the error.
+    pub(crate) fn last_error(&mut self, descriptor: Option<u32>) -> (i32, &'static str) {
+        let code = descriptor
+            .and_then(|descriptor| self.file_mut(descriptor).ok())
+            .map_or(EBADF, |file| file.error());
+        (code, error_message(code))
+    }
+
+    /// The path of the file `number` is open on.
+    pub(crate) fn path(&self, number: u32) -> Option<&Path> {
+        let slot = if number & FD_FLAG != 0 {
+            self.descriptors.get((number & !FD_FLAG) as usize)
+        } else {
+            self.channels.get(number.trailing_zeros() as usize)
+        };
+        slot?.as_ref().map(|file| file.path.as_path())
+    }
+
     /// A readable open file.
     pub(crate) fn reader(&mut self, descriptor: u32) -> Result<&mut OpenFile, String> {
         let file = self.file_mut(descriptor)?;
@@ -1292,6 +1324,19 @@ impl HdlFiles {
             ));
         }
         Ok(file)
+    }
+}
+
+/// The text `$ferror` gives a C `errno` (section 17.2.7).
+fn error_message(code: i32) -> &'static str {
+    match code {
+        0 => "",
+        ENOENT => "No such file or directory",
+        EIO => "Input/output error",
+        EBADF => "Bad file descriptor",
+        EACCES => "Permission denied",
+        EINVAL => "Invalid argument",
+        _ => "Unknown error",
     }
 }
 

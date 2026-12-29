@@ -41,10 +41,12 @@ pub enum AnalogTaskKind {
     /// `$fdebug`: `$debug` to the descriptor its first operand names, written
     /// even for a rejected point (LRM 2.4 section 9.5.9).
     FileDebug,
+    /// `$fflush(descriptor)`.
+    FileFlush,
 }
 
 impl AnalogTaskKind {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 18] = [
         Self::Finish,
         Self::Stop,
         Self::Fatal,
@@ -62,6 +64,7 @@ impl AnalogTaskKind {
         Self::FileMonitor,
         Self::FileClose,
         Self::FileDebug,
+        Self::FileFlush,
     ];
 
     /// A stable small code, for machine-code descriptors that carry the kind.
@@ -95,7 +98,8 @@ impl AnalogTaskKind {
         )
     }
 
-    /// Whether the task writes to a descriptor its first operand names.
+    /// Whether the task writes to, closes or flushes a descriptor its first
+    /// operand names.
     pub fn writes_file(self) -> bool {
         matches!(
             self,
@@ -105,6 +109,7 @@ impl AnalogTaskKind {
                 | Self::FileMonitor
                 | Self::FileClose
                 | Self::FileDebug
+                | Self::FileFlush
         )
     }
 

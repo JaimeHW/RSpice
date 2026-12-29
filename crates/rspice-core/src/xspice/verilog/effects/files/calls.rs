@@ -18,7 +18,7 @@ use super::super::{
 };
 use super::readmem::{self, Readmem};
 use super::scan::{self, ScanContext, TextSource};
-use super::{EBADF, OpenFailure, WriteTarget, missing_for_reading, text_bytes};
+use super::{OpenFailure, WriteTarget, missing_for_reading, text_bytes};
 use crate::xspice::verilog::store::DigitalSignalStore;
 
 /// C's `EOF`.
@@ -361,16 +361,10 @@ impl HdlEffects {
                     DigitalValueClass::FourState { width, .. } => (width / 8).max(1) as usize,
                     DigitalValueClass::Real => 8,
                 };
-                let mut line = Vec::new();
-                if let Some(file) = self.reader(plan, site, args, clock, 1) {
-                    while line.len() < capacity {
-                        let Some(byte) = file.next_byte() else { break };
-                        line.push(byte);
-                        if byte == b'\n' {
-                            break;
-                        }
-                    }
-                }
+                let line = self
+                    .reader(plan, site, args, clock, 1)
+                    .map(|file| file.read_line(capacity))
+                    .unwrap_or_default();
                 let output = if line.is_empty() {
                     output_current(site, args, 0).unwrap_or_else(|| string_value(class, b""))
                 } else {
@@ -385,7 +379,7 @@ impl HdlEffects {
             Kind::Fread => self.fread(plan, site, args, clock, store),
             Kind::Ftell => Ok(value(
                 self.file(plan, site, args, clock, 0)
-                    .map_or(EOF, |file| i32::try_from(file.tell()).unwrap_or(i32::MAX)),
+                    .map_or(EOF, |file| file.offset()),
             )),
             Kind::Fseek | Kind::Rewind => {
                 let (offset, whence) = if site.kind == Kind::Rewind {
@@ -407,14 +401,7 @@ impl HdlEffects {
             Kind::Ferror => {
                 let class = output_class(site, 1)
                     .ok_or_else(|| failed(site, "the second argument must name a variable"))?;
-                let code = match descriptor_at(site, args, 0) {
-                    Some(descriptor) => match self.files.file_mut(descriptor) {
-                        Ok(file) => file.error(),
-                        Err(_) => EBADF,
-                    },
-                    None => EBADF,
-                };
-                let message = error_message(code);
+                let (code, message) = self.files.last_error(descriptor_at(site, args, 0));
                 Ok(DigitalFunctionOutcome {
                     value: word(code),
                     outputs: vec![string_value(class, message.as_bytes())],
@@ -857,18 +844,5 @@ fn closes(closed: u32, written: u32) -> bool {
         closed == written
     } else {
         closed & written & !1 != 0
-    }
-}
-
-/// The text `$ferror` gives a C `errno` (section 17.2.7).
-fn error_message(code: i32) -> &'static str {
-    match code {
-        0 => "",
-        super::ENOENT => "No such file or directory",
-        super::EIO => "Input/output error",
-        EBADF => "Bad file descriptor",
-        super::EACCES => "Permission denied",
-        super::EINVAL => "Invalid argument",
-        _ => "Unknown error",
     }
 }

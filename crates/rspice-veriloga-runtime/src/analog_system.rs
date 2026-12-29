@@ -1,7 +1,8 @@
 //! The value-returning system functions of analog code: the random and
 //! distribution functions (LRM 2.4 section 9.13, IEEE 1364-2005 section
-//! 17.9), `$realtobits` (section 17.8), the plusarg queries (section 17.10)
-//! and `$fopen` and `$fscanf` (LRM 2.4 section 9.5).
+//! 17.9), `$realtobits` (section 17.8), the plusarg queries (section 17.10),
+//! `$fopen` and the functions that read a file or a string (LRM 2.4 section
+//! 9.5), and the operations on strings only the run knows.
 //!
 //! Every analog route evaluates a call through [`AnalogSystemState::call`],
 //! so the interpreter, the native code and the browser's WebAssembly give
@@ -38,7 +39,11 @@
 
 use std::sync::Arc;
 
-use crate::analog_files::{AnalogFileOpen, AnalogFileTable, AnalogScanValue};
+use crate::AnalogTaskArgument;
+use crate::analog_files::{
+    AnalogFileOpen, AnalogFileTable, AnalogScan, AnalogScanValue, AnalogValueType,
+};
+use crate::analog_strings::{AnalogStrings, substring};
 use crate::random;
 
 /// One value-returning system function analog code can call.
@@ -68,10 +73,27 @@ pub enum AnalogSystemFunction {
     ValuePlusargs,
     Fopen,
     Fscanf,
+    Fgets,
+    Sscanf,
+    Feof,
+    Ferror,
+    Ftell,
+    Fseek,
+    Rewind,
+    /// `{a, {n{b}}}`: each string's index and how often it is repeated.
+    JoinStrings,
+    /// `s.len()`.
+    StringLength,
+    /// `s.substr(first, last)`.
+    Substring,
+    /// `$sformatf` and its kin; the site's `targets` are the arguments' types.
+    FormatString,
 }
 
 impl AnalogSystemFunction {
-    pub const ALL: [Self; 21] = [
+    /// The functions a source calls by name. The compiler itself writes the
+    /// others, for a string built from one only the run knows.
+    pub const ALL: [Self; 28] = [
         Self::Random,
         Self::Arandom,
         Self::DistUniform,
@@ -93,6 +115,13 @@ impl AnalogSystemFunction {
         Self::ValuePlusargs,
         Self::Fopen,
         Self::Fscanf,
+        Self::Fgets,
+        Self::Sscanf,
+        Self::Feof,
+        Self::Ferror,
+        Self::Ftell,
+        Self::Fseek,
+        Self::Rewind,
     ];
 
     /// The source spelling.
@@ -119,6 +148,17 @@ impl AnalogSystemFunction {
             Self::ValuePlusargs => "$value$plusargs",
             Self::Fopen => "$fopen",
             Self::Fscanf => "$fscanf",
+            Self::Fgets => "$fgets",
+            Self::Sscanf => "$sscanf",
+            Self::Feof => "$feof",
+            Self::Ferror => "$ferror",
+            Self::Ftell => "$ftell",
+            Self::Fseek => "$fseek",
+            Self::Rewind => "$rewind",
+            Self::JoinStrings => "string concatenation",
+            Self::StringLength => "len",
+            Self::Substring => "substr",
+            Self::FormatString => "$sformatf",
         }
     }
 
@@ -166,9 +206,43 @@ impl AnalogSystemFunction {
         )
     }
 
-    /// Whether the result is an integer; every other function returns a real.
-    pub const fn returns_integer(self) -> bool {
-        !self.is_real_distribution()
+    /// The type of the result.
+    pub const fn result(self) -> AnalogValueType {
+        match self {
+            Self::JoinStrings | Self::Substring | Self::FormatString => AnalogValueType::String,
+            _ if self.is_real_distribution() => AnalogValueType::Real,
+            _ => AnalogValueType::Integer,
+        }
+    }
+
+    /// Whether the call reaches the host's file table: it opens, reads or
+    /// moves in a file, or reads a string with the host's scanner.
+    pub const fn uses_file_table(self) -> bool {
+        matches!(
+            self,
+            Self::Fopen
+                | Self::Fscanf
+                | Self::Fgets
+                | Self::Sscanf
+                | Self::Feof
+                | Self::Ferror
+                | Self::Ftell
+                | Self::Fseek
+                | Self::Rewind
+        )
+    }
+
+    /// Whether the call stores a string the run read or built.
+    pub const fn stores_string(self) -> bool {
+        matches!(self, Self::Fgets | Self::Ferror)
+            || matches!(self.result(), AnalogValueType::String)
+    }
+
+    /// Whether a source may call the function as a statement of its own,
+    /// which discards the value: what it reads into its variables, or where
+    /// it moves in the file, is the point of the call.
+    pub const fn is_statement(self) -> bool {
+        self.uses_file_table() && !matches!(self, Self::Fopen)
     }
 
     /// How many distribution parameters follow the seed.
@@ -247,19 +321,19 @@ pub struct AnalogSystemSite {
     pub seed: AnalogSeed,
     /// A random call's type string.
     pub scope: AnalogDrawScope,
-    /// `$fopen`'s name and mode, `$fscanf`'s format, or the plusarg name or
-    /// format: a string literal, or a string parameter's value, which is
-    /// fixed when the module is elaborated.
+    /// `$fopen`'s name and mode, `$fscanf`'s format, `$sscanf`'s input and
+    /// format, or the plusarg name or format: a string literal, or a string
+    /// parameter's value, which is fixed when the module is elaborated.
     pub text: Vec<String>,
-    /// The entry of `text` a string variable supplies instead, when one does:
-    /// the call's last operand then holds the index into `strings` of the
-    /// string the variable holds when the call runs.
-    pub text_variable: Option<usize>,
-    /// Every string the module's string variables can hold, by the index
-    /// their slots hold; empty unless `text_variable` is set.
+    /// The entries of `text` string variables supply instead, in order: the
+    /// call's last operands hold what those variables hold when it runs.
+    pub text_variables: Vec<usize>,
+    /// The module's string table, by the index a string variable holds;
+    /// empty for a call that neither reads nor stores a string variable.
     pub strings: Vec<String>,
-    /// `$fscanf` and `$value$plusargs` targets, `true` for an integer one.
-    pub targets: Vec<bool>,
+    /// The types of the variables `$fscanf`, `$sscanf` and `$value$plusargs`
+    /// assign, or of the values `$sformatf` formats.
+    pub targets: Vec<AnalogValueType>,
     /// Where the call was written, for messages.
     pub file: String,
     /// One-based.
@@ -272,29 +346,18 @@ impl AnalogSystemSite {
         format!("{}:{}: {}", self.file, self.line, self.function.name())
     }
 
-    /// Entry `slot` of the call's text: the string written there, or the
-    /// one the string variable there holds, which the last of `operands`
-    /// indexes.
-    fn text<'a>(&'a self, slot: usize, operands: &[f64]) -> Result<&'a str, String> {
-        if self.text_variable != Some(slot) {
-            return Ok(self.text.get(slot).map(String::as_str).unwrap_or_default());
-        }
-        let index = operands
-            .last()
-            .copied()
-            .filter(|index| index.is_finite() && *index >= 0.0)
-            .ok_or_else(|| format!("{} has no string operand", self.label()))?;
-        self.strings
-            .get(index as usize)
-            .map(String::as_str)
-            .ok_or_else(|| {
-                format!(
-                    "{} reads string {index}, which the module never holds",
-                    self.label()
-                )
-            })
+    /// Whether the call reads or stores a string variable, so that its site
+    /// carries the module's string table.
+    pub fn holds_strings(&self) -> bool {
+        !self.text_variables.is_empty()
+            || self.targets.contains(&AnalogValueType::String)
+            || self.function.stores_string()
+            || matches!(self.function, AnalogSystemFunction::StringLength)
     }
 }
+
+/// Formats a `$sformatf` call's arguments the way the output tasks do.
+pub type AnalogStringFormatter = fn(&[AnalogTaskArgument]) -> Result<String, String>;
 
 /// What a call keeps between calls besides seed variables.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -358,15 +421,24 @@ pub struct AnalogSystemState {
     /// The outputs of the latest call, which the assignments after it read.
     output_site: Option<u32>,
     outputs: Vec<Option<f64>>,
+    strings: AnalogStrings,
+    formatter: AnalogStringFormatter,
 }
 
 /// The checkpoint image's version.
-const CHECKPOINT_VERSION: u64 = 2;
+const CHECKPOINT_VERSION: u64 = 3;
 
 impl AnalogSystemState {
-    pub fn new(sites: Arc<[AnalogSystemSite]>) -> Self {
+    pub fn new(sites: Arc<[AnalogSystemSite]>, formatter: AnalogStringFormatter) -> Self {
         let seeds = Seeds::new(0, 0, sites.len());
+        // Every site that holds strings carries the same table.
+        let strings: Arc<[String]> = sites
+            .iter()
+            .find(|site| !site.strings.is_empty())
+            .map_or_else(|| Arc::from([]), |site| site.strings.as_slice().into());
         Self {
+            strings: AnalogStrings::new(strings),
+            formatter,
             plusargs: vec![None; sites.len()].into(),
             keys: ScopeKeys::default(),
             sites,
@@ -381,6 +453,11 @@ impl AnalogSystemState {
 
     pub fn sites(&self) -> &[AnalogSystemSite] {
         &self.sites
+    }
+
+    /// The text a string variable holding `index` names.
+    pub fn string(&self, index: f64) -> Option<Arc<str>> {
+        self.strings.text(index)
     }
 
     /// The seeds the streams start from (see the module documentation): the
@@ -488,35 +565,173 @@ impl AnalogSystemState {
                 Ok(if value.is_some() { 1.0 } else { 0.0 })
             }
             AnalogSystemFunction::Fopen => {
-                let name = call.text(0, operands)?;
+                let name = self.text(call, 0, operands)?;
                 let Some(table) = self.files(files) else {
                     return Ok(0.0);
                 };
                 let mode = call.text.get(1).map(String::as_str);
-                Ok(match table.open(name, mode) {
+                Ok(match table.open(&name, mode) {
                     AnalogFileOpen::Opened(descriptor) => f64::from(descriptor as i32),
                     AnalogFileOpen::Failed(_) => 0.0,
                 })
             }
             AnalogSystemFunction::Fscanf => {
                 let descriptor = integer(operand(0)?) as u32;
-                let format = call.text(0, operands)?;
-                let Some(table) = self.files(files) else {
-                    self.outputs.resize(call.targets.len(), None);
-                    return Ok(-1.0);
+                let format = self.text(call, 0, operands)?;
+                let scan = self
+                    .files(files)
+                    .map(|table| table.scan(descriptor, &format, &call.targets));
+                Ok(self.scanned(call, scan))
+            }
+            AnalogSystemFunction::Sscanf => {
+                let input = self.text(call, 0, operands)?;
+                let format = self.text(call, 1, operands)?;
+                let scan = self
+                    .files(files)
+                    .map(|table| table.scan_text(&input, &format, &call.targets));
+                Ok(self.scanned(call, scan))
+            }
+            AnalogSystemFunction::Fgets => {
+                let descriptor = integer(operand(0)?) as u32;
+                let line = self
+                    .files(files)
+                    .map(|table| table.read_line(descriptor))
+                    .unwrap_or_default();
+                // Nothing read leaves the variable as it was.
+                self.outputs
+                    .push((!line.is_empty()).then(|| self.strings.index(&line)));
+                Ok(line.chars().count() as f64)
+            }
+            AnalogSystemFunction::Feof => {
+                let descriptor = integer(operand(0)?) as u32;
+                Ok(self
+                    .files(files)
+                    .map_or(-1.0, |table| f64::from(table.end_of_file(descriptor))))
+            }
+            AnalogSystemFunction::Ferror => {
+                let descriptor = integer(operand(0)?) as u32;
+                let (code, message) = self
+                    .files(files)
+                    .map_or_else(Default::default, |table| table.last_error(descriptor));
+                self.outputs.push(Some(self.strings.index(&message)));
+                Ok(f64::from(code))
+            }
+            AnalogSystemFunction::Ftell => {
+                let descriptor = integer(operand(0)?) as u32;
+                Ok(self
+                    .files(files)
+                    .map_or(-1.0, |table| f64::from(table.tell(descriptor))))
+            }
+            AnalogSystemFunction::Fseek | AnalogSystemFunction::Rewind => {
+                let descriptor = integer(operand(0)?) as u32;
+                let (offset, whence) = if function == AnalogSystemFunction::Rewind {
+                    (0, 0)
+                } else {
+                    (integer(operand(1)?), integer(operand(2)?))
                 };
-                let scan = table.scan(descriptor, format, &call.targets);
-                self.outputs.extend(scan.values.iter().map(|value| {
-                    Some(match *value {
-                        AnalogScanValue::Integer(value) => f64::from(value),
-                        AnalogScanValue::Real(value) => value,
-                    })
-                }));
-                self.outputs.resize(call.targets.len(), None);
-                Ok(f64::from(scan.count))
+                Ok(self.files(files).map_or(-1.0, |table| {
+                    f64::from(table.seek(descriptor, offset, whence))
+                }))
+            }
+            AnalogSystemFunction::JoinStrings => {
+                let mut joined = String::new();
+                for part in operands.chunks_exact(2) {
+                    let text = self.held(call, part[0])?;
+                    let count = integer(part[1]).max(0) as usize;
+                    if text.is_empty() {
+                        continue;
+                    }
+                    text.len()
+                        .checked_mul(count)
+                        .and_then(|bytes| joined.try_reserve(bytes).ok())
+                        .ok_or_else(|| {
+                            format!(
+                                "{} is longer than this computer's memory holds",
+                                call.label()
+                            )
+                        })?;
+                    joined.extend(std::iter::repeat_n(&*text, count));
+                }
+                Ok(self.strings.index(&joined))
+            }
+            AnalogSystemFunction::StringLength => {
+                Ok(self.held(call, operand(0)?)?.chars().count() as f64)
+            }
+            AnalogSystemFunction::Substring => {
+                let text = self.held(call, operand(0)?)?;
+                let (first, last) = (integer(operand(1)?), integer(operand(2)?));
+                let part = substring(&text, f64::from(first), f64::from(last));
+                Ok(self.strings.index(&part))
+            }
+            AnalogSystemFunction::FormatString => {
+                let mut arguments = Vec::with_capacity(call.targets.len());
+                for (position, kind) in call.targets.iter().enumerate() {
+                    let value = operand(position)?;
+                    arguments.push(match kind {
+                        AnalogValueType::Integer => {
+                            AnalogTaskArgument::Integer(i64::from(integer(value)))
+                        }
+                        AnalogValueType::Real => AnalogTaskArgument::Real(value),
+                        AnalogValueType::String => {
+                            AnalogTaskArgument::String(self.held(call, value)?.to_string())
+                        }
+                    });
+                }
+                let text = (self.formatter)(&arguments)
+                    .map_err(|message| format!("{}: {message}", call.label()))?;
+                Ok(self.strings.index(&text))
             }
             _ => unreachable!("every function other than a random one is matched"),
         }
+    }
+
+    /// Entry `slot` of `call`'s text: the string written there, or the one
+    /// the string variable there holds.
+    fn text(
+        &self,
+        call: &AnalogSystemSite,
+        slot: usize,
+        operands: &[f64],
+    ) -> Result<Arc<str>, String> {
+        let variables = &call.text_variables;
+        let Some(position) = variables.iter().position(|variable| *variable == slot) else {
+            return Ok(call.text.get(slot).map_or("", String::as_str).into());
+        };
+        let index = operands
+            .len()
+            .checked_sub(variables.len())
+            .and_then(|first| operands.get(first + position))
+            .ok_or_else(|| format!("{} has no string operand", call.label()))?;
+        self.held(call, *index)
+    }
+
+    /// The text a string variable `call` reads holds.
+    fn held(&self, call: &AnalogSystemSite, index: f64) -> Result<Arc<str>, String> {
+        self.strings.text(index).ok_or_else(|| {
+            format!(
+                "{} reads string {index}, which the module never holds",
+                call.label()
+            )
+        })
+    }
+
+    /// The outputs and the value of a `$fscanf` or `$sscanf`; without a host
+    /// to scan, the input is at its end.
+    fn scanned(&mut self, call: &AnalogSystemSite, scan: Option<AnalogScan>) -> f64 {
+        let scan = scan.unwrap_or(AnalogScan {
+            count: -1,
+            values: Vec::new(),
+        });
+        let strings = &self.strings;
+        self.outputs.extend(scan.values.iter().map(|value| {
+            Some(match value {
+                AnalogScanValue::Integer(value) => f64::from(*value),
+                AnalogScanValue::Real(value) => *value,
+                AnalogScanValue::String(text) => strings.index(text),
+            })
+        }));
+        self.outputs.resize(call.targets.len(), None);
+        f64::from(scan.count)
     }
 
     /// Output `index` of the latest call at `site`, or `fallback` (the
@@ -648,8 +863,8 @@ impl AnalogSystemState {
         Ok(value)
     }
 
-    /// The accepted state, for a checkpoint: the two streams and each
-    /// started internal seed.
+    /// The accepted state, for a checkpoint: the two streams, each started
+    /// internal seed and the strings the run read.
     pub fn checkpoint_words(&self) -> Vec<u64> {
         let mut words = vec![
             CHECKPOINT_VERSION,
@@ -663,12 +878,13 @@ impl AnalogSystemState {
                 None => 0,
             });
         }
+        self.strings.append_words(&mut words);
         words
     }
 
     /// Reopen a checkpoint's accepted state; the candidate restarts from it.
     pub fn restore_checkpoint_words(&mut self, words: &[u64]) -> Result<(), String> {
-        let [version, stream, global, count, internal @ ..] = words else {
+        let [version, stream, global, count, rest @ ..] = words else {
             return Err("system-function checkpoint is truncated".into());
         };
         if *version != CHECKPOINT_VERSION {
@@ -676,12 +892,15 @@ impl AnalogSystemState {
                 "system-function checkpoint version {version} is not {CHECKPOINT_VERSION}"
             ));
         }
-        if *count as usize != self.sites.len() || internal.len() != self.sites.len() {
+        let Some((internal, strings)) = rest
+            .split_at_checked(self.sites.len())
+            .filter(|_| *count == self.sites.len() as u64)
+        else {
             return Err(format!(
                 "system-function checkpoint has {count} sites for a model with {}",
                 self.sites.len()
             ));
-        }
+        };
         let mut seeds = Seeds::new(
             *stream as u32 as i32,
             *global as u32 as i32,
@@ -694,6 +913,7 @@ impl AnalogSystemState {
                 _ => return Err("system-function checkpoint seed is malformed".into()),
             };
         }
+        self.strings = self.strings.restored(strings)?;
         self.accepted = seeds.clone();
         self.candidate = seeds;
         self.observation = None;
@@ -721,7 +941,7 @@ mod tests {
             seed,
             scope: AnalogDrawScope::Unscoped,
             text: Vec::new(),
-            text_variable: None,
+            text_variables: Vec::new(),
             strings: Vec::new(),
             targets: Vec::new(),
             file: "t.va".into(),
@@ -729,11 +949,14 @@ mod tests {
         }
     }
 
+    fn fresh(sites: Arc<[AnalogSystemSite]>) -> AnalogSystemState {
+        AnalogSystemState::new(sites, |_| Ok(String::new()))
+    }
+
     #[test]
     fn a_seed_variable_draws_the_ieee_stream_and_returns_its_new_seed() {
-        let mut state = AnalogSystemState::new(
-            vec![site(AnalogSystemFunction::Random, AnalogSeed::Variable)].into(),
-        );
+        let mut state =
+            state(vec![site(AnalogSystemFunction::Random, AnalogSeed::Variable)].into());
         state.begin_evaluation();
         let mut seed = 42;
         let expected = random::random(&mut seed);
@@ -743,7 +966,7 @@ mod tests {
 
     #[test]
     fn an_internal_seed_advances_per_call_and_a_rejected_point_leaves_no_draw() {
-        let mut state = AnalogSystemState::new(
+        let mut state = fresh(
             vec![site(
                 AnalogSystemFunction::RdistNormal,
                 AnalogSeed::Internal,
@@ -779,7 +1002,7 @@ mod tests {
             site(AnalogSystemFunction::Arandom, AnalogSeed::Internal),
         ]
         .into();
-        let mut state = AnalogSystemState::new(Arc::clone(&sites));
+        let mut state = fresh(Arc::clone(&sites));
         state.set_stream_seeds(instance_stream_seed(5, "xa"), 5);
         state.begin_evaluation();
         state.call(None, 0, &[]).unwrap();
@@ -788,7 +1011,7 @@ mod tests {
         let words = state.checkpoint_words();
         state.begin_evaluation();
         let next = (state.call(None, 0, &[]), state.call(None, 1, &[3.0]));
-        let mut restored = AnalogSystemState::new(sites);
+        let mut restored = fresh(sites);
         restored.restore_checkpoint_words(&words).unwrap();
         restored.begin_evaluation();
         assert_eq!(
@@ -827,7 +1050,7 @@ mod tests {
         ]
         .into();
         let draws = |name: &str| {
-            let mut state = AnalogSystemState::new(Arc::clone(&sites));
+            let mut state = fresh(Arc::clone(&sites));
             state.set_stream_seeds(instance_stream_seed(3, name), 3);
             (0..3)
                 .map(|_| {
@@ -860,7 +1083,7 @@ mod tests {
 
     #[test]
     fn a_distribution_parameter_outside_its_domain_is_an_error_naming_the_call() {
-        let mut state = AnalogSystemState::new(
+        let mut state = fresh(
             vec![site(
                 AnalogSystemFunction::RdistExponential,
                 AnalogSeed::Internal,
@@ -874,9 +1097,8 @@ mod tests {
 
     #[test]
     fn realtobits_keeps_the_low_word_as_icarus_assigns_it_to_an_integer() {
-        let mut state = AnalogSystemState::new(
-            vec![site(AnalogSystemFunction::RealToBits, AnalogSeed::Stream)].into(),
-        );
+        let mut state =
+            state(vec![site(AnalogSystemFunction::RealToBits, AnalogSeed::Stream)].into());
         state.begin_evaluation();
         // Icarus 12: `j = $realtobits(-2.75e-3)` displays 34359738.
         assert_eq!(state.call(None, 0, &[-2.75e-3]), Ok(34_359_738.0));

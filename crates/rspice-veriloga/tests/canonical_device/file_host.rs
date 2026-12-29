@@ -28,7 +28,32 @@ impl AnalogFileTable for Files {
         self.opens.push(format!("{} {name}", mode.unwrap_or("mcd")));
         AnalogFileOpen::Opened(0x8000_0002 + self.accepted + self.opens.len() as u32)
     }
-    fn scan(&mut self, _: u32, _: &str, _: &[bool]) -> AnalogScan {
+    fn scan(&mut self, _: u32, _: &str, _: &[AnalogValueType]) -> AnalogScan {
+        unreachable!()
+    }
+    fn scan_text(&mut self, _: &str, _: &str, _: &[AnalogValueType]) -> AnalogScan {
+        unreachable!()
+    }
+    fn read_line(&mut self, _: u32) -> std::string::String {
+        unreachable!()
+    }
+    fn end_of_file(&mut self, _: u32) -> i32 {
+        unreachable!()
+    }
+    fn tell(&mut self, _: u32) -> i32 {
+        unreachable!()
+    }
+    fn seek(&mut self, _: u32, _: i32, _: i32) -> i32 {
+        unreachable!()
+    }
+    fn last_error(&mut self, _: u32) -> (i32, std::string::String) {
+        unreachable!()
+    }
+    fn queued(&mut self, _: AnalogTaskKind, _: u32) {}
+    fn deliver_debug(&mut self, _: u32, _: &str) -> Vec<AnalogFileWrite> {
+        unreachable!()
+    }
+    fn flush(&mut self, _: u32) -> Vec<AnalogFileWrite> {
         unreachable!()
     }
     fn deliver(&mut self, fd: u32, text: Option<&str>) -> Vec<AnalogFileWrite> {

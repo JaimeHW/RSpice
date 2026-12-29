@@ -22,6 +22,7 @@ pub mod absdelta;
 mod analog_effects;
 mod analog_files;
 mod analog_lifecycle;
+mod analog_strings;
 mod analog_system;
 pub mod arithmetic;
 pub mod array_index;
@@ -88,15 +89,17 @@ pub use analog_effects::{
     GeneratedTermination,
 };
 pub use analog_files::{
-    AnalogFileOpen, AnalogFileTable, AnalogFileWrite, AnalogScan, AnalogScanValue,
+    AnalogFileOpen, AnalogFileTable, AnalogFileWrite, AnalogScan, AnalogScanValue, AnalogValueType,
+    queue_file_task,
 };
 pub use analog_lifecycle::{
     ANALYSIS_QUERY_COUNT, AnalogAnalysisPhase, AnalogEvaluationPhase, active_analysis_query_names,
     analysis_query_id, analysis_query_mask, analysis_query_name,
 };
+pub use analog_strings::substring;
 pub use analog_system::{
-    AnalogDrawScope, AnalogSeed, AnalogSystemFunction, AnalogSystemSite, AnalogSystemState,
-    instance_stream_seed,
+    AnalogDrawScope, AnalogSeed, AnalogStringFormatter, AnalogSystemFunction, AnalogSystemSite,
+    AnalogSystemState, instance_stream_seed,
 };
 
 pub use charge_balance::{ChargeBalance, SolvedCharges};

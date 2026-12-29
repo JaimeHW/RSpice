@@ -11,11 +11,21 @@
 //! carries the table, and reads the index the variable holds when the call
 //! runs (LRM 2.4 section 9.5.1 takes a string expression for the name).
 //!
+//! A text only the run knows, such as a line `$fgets` reads, takes an index
+//! after the table's when the run first meets it (the runtime's
+//! `analog_strings`), so the variable's slot, its comparisons and the calls
+//! that read it stay the same numeric operations.
+//!
 //! A string parameter has no slot: its value is fixed when the module is
 //! elaborated (`string_parameters`), so where a call takes a string it reads
 //! as the literal it closed to.
 
-use super::{AnalyzedModule, AnalyzedRegion, AnalyzedStatement, SemanticAnalyzer, SymbolKind};
+use super::source_warnings::{each_statement, statement_expressions};
+use super::system_calls::is_internal_system_name;
+use super::{
+    AnalyzedModule, AnalyzedRegion, AnalyzedStatement, SemanticAnalyzer, SymbolKind,
+    visit_expression,
+};
 use crate::analog_tasks::{AnalogSystemCall, AnalogTaskCall, AnalogTaskOperand};
 use crate::ast::{
     AnalogStatement, ConditionalExpr, Expression, Identifier, LValue, Module, NumberLit, VarType,
@@ -24,7 +34,9 @@ use crate::ast::{
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
 use crate::source::Span;
 use crate::types::ValueType;
+use rspice_veriloga_runtime::AnalogSystemFunction;
 use smol_str::SmolStr;
+use std::collections::BTreeSet;
 
 /// What a string argument of a call names.
 pub(super) enum StringArgument {
@@ -46,6 +58,31 @@ pub(super) fn instance_query(expression: &Expression) -> bool {
     matches!(expression, Expression::SystemFunction(function)
         if function.name == "$simparam$str"
         && matches!(function.args.as_slice(), [Expression::StringLit(query)] if query.value == "instance"))
+}
+
+/// Call `assigned` with each variable a call of the system function `name`
+/// may read text into.
+fn call_targets(name: &str, args: &[Expression], assigned: &mut impl FnMut(&SmolStr)) {
+    let targets = match AnalogSystemFunction::from_name(name) {
+        Some(AnalogSystemFunction::Fgets) => args.get(..1),
+        Some(AnalogSystemFunction::Ferror) => args.get(1..),
+        Some(AnalogSystemFunction::Fscanf | AnalogSystemFunction::Sscanf) => args.get(2..),
+        _ => None,
+    };
+    for target in targets.unwrap_or_default() {
+        if let Expression::Identifier(identifier) = target {
+            assigned(&identifier.name);
+        }
+    }
+}
+
+/// [`call_targets`] of every call `expression` makes.
+fn assigned_by_calls(expression: &Expression, assigned: &mut impl FnMut(&SmolStr)) {
+    visit_expression(expression, &mut |expression| {
+        if let Expression::SystemFunction(call) = expression {
+            call_targets(&call.name, &call.args, assigned);
+        }
+    });
 }
 
 impl SemanticAnalyzer {
@@ -121,6 +158,10 @@ impl SemanticAnalyzer {
                 else_expr: Box::new(self.string_variable_value(&conditional.else_expr)?),
                 span: conditional.span,
             })),
+            // The index a system-function call gave.
+            Expression::SystemFunction(call) if is_internal_system_name(&call.name) => {
+                Ok(expression.clone())
+            }
             other if self.is_built_string(other) => self.built_string_index(other, true),
             other => Err(refuse(
                 "a string variable is assigned a string literal, a string parameter or another \
@@ -242,6 +283,7 @@ impl SemanticAnalyzer {
         let mut names = Vec::new();
         declared(&module.variables, &mut names);
         let mut found = Vec::new();
+        let mut read = BTreeSet::new();
         for block in [
             &module.analog_initial,
             &module.analog_block,
@@ -253,8 +295,24 @@ impl SemanticAnalyzer {
             for statement in &block.statements {
                 walk(statement, &mut names, &mut found);
             }
+            each_statement(&block.statements, &mut |statement| {
+                statement_expressions(statement, &mut |expression| {
+                    assigned_by_calls(expression, &mut |name| {
+                        if names.contains(name) {
+                            read.insert(name.clone());
+                        }
+                    });
+                });
+                if let AnalogStatement::Call(call) = statement {
+                    call_targets(&call.name, &call.args, &mut |name| {
+                        if names.contains(name) {
+                            read.insert(name.clone());
+                        }
+                    });
+                }
+            });
         }
-        self.close_string_texts(&found, &names)
+        self.close_string_texts(&found, &names, read)
     }
 
     /// Complete the string table after lowering the whole module. An output
@@ -376,7 +434,7 @@ impl SemanticAnalyzer {
     /// table, now that every assignment has added its strings.
     pub(super) fn close_system_call_strings<S>(&self, calls: &mut [AnalogSystemCall<S>]) {
         for call in calls {
-            if call.site.text_variable.is_some() {
+            if call.site.holds_strings() {
                 call.site.strings = self.string_table.iter().map(ToString::to_string).collect();
             }
         }

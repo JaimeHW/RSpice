@@ -15,19 +15,26 @@
 //!
 //! The text of `$sformatf` and `$swrite` is the one `$strobe` and `$write`
 //! print: both use the formatter of the output tasks (`digital_format`).
+//!
+//! A variable that `$fgets`, `$fscanf`, `$sscanf` or `$ferror` assigns, or
+//! that is built from one, holds a text only the run knows. A string built
+//! from such a variable is built by a call the run makes, which gives the
+//! index of its text, and the expression reads the call's result.
 
 use super::SemanticAnalyzer;
 use super::string_variables::instance_query;
 use crate::ast::{
     ArrayLiteralElement, AssignmentStmt, BinaryExpr, BinaryOp, CallStmt, ConditionalExpr,
-    Expression, Identifier, LValue, NumberLit, STRING_METHOD, StringLit, SystemFunction,
+    Expression, Identifier, LValue, NumberLit, STRING_METHOD, StringLit, SystemFunction, VarType,
 };
 use crate::canonical_ir::digital_format;
 use crate::error::{CompileError, CompileResult, SemanticError, SemanticErrorKind};
+use crate::semantic::{AnalyzedModule, AnalyzedStatement};
 use crate::source::Span;
 use crate::types::ValueType;
-use rspice_veriloga_runtime::AnalogTaskArgument;
+use rspice_veriloga_runtime::{AnalogSystemFunction, AnalogTaskArgument, AnalogValueType};
 use smol_str::SmolStr;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The texts each string variable can hold.
@@ -344,7 +351,7 @@ impl SemanticAnalyzer {
                 let (first, last) = (position(first)?, position(last)?);
                 Ok(self
                     .fixed_text(target)?
-                    .map(|text| substring(&text, first, last)))
+                    .map(|text| rspice_veriloga_runtime::substring(&text, first, last).into()))
             }
             Expression::SystemFunction(call)
                 if matches!(call.name.as_str(), "$sformatf" | "$rspice_swrite") =>
@@ -360,54 +367,66 @@ impl SemanticAnalyzer {
         }
     }
 
+    /// The task or function a source wrote for the format `call`.
+    fn format_task(&self, call: &SystemFunction) -> Result<&'static str, (String, Span)> {
+        if call.name == "$rspice_swrite" {
+            return Ok("$swrite");
+        }
+        match call.args.first() {
+            None => Err(("`$sformatf` needs a format string.".to_owned(), call.span)),
+            Some(format) if !self.is_text(format) => Err((
+                "The first argument of $sformatf must be a string: the format.".to_owned(),
+                format.span(),
+            )),
+            Some(_) => Ok("$sformatf"),
+        }
+    }
+
+    /// A number `task` formats, and whether it is an integer.
+    fn formatted_number(
+        &self,
+        task: &str,
+        argument: &Expression,
+    ) -> Result<(f64, bool), (String, Span)> {
+        let value = self.eval_const_invariant(argument).ok_or_else(|| {
+            (
+                format!(
+                    "{task} can format only constants, such as numbers and the localparams \
+                     made of them. Print a parameter an instance can change, or a value \
+                     known only during the run, with $strobe or $display instead."
+                ),
+                argument.span(),
+            )
+        })?;
+        let integer = matches!(
+            self.infer_type(argument),
+            Ok(ValueType::Integer | ValueType::Boolean)
+        );
+        Ok((value, integer))
+    }
+
     /// The text of `$sformatf(format, values...)` or `$swrite(s, values...)`.
     fn formatted_text(&self, call: &SystemFunction) -> Result<Option<SmolStr>, (String, Span)> {
-        let task = if call.name == "$rspice_swrite" {
-            "$swrite"
-        } else {
-            match call.args.first() {
-                None => return Err(("`$sformatf` needs a format string.".to_owned(), call.span)),
-                Some(format) if !self.is_text(format) => {
-                    return Err((
-                        "The first argument of $sformatf must be a string: the format.".to_owned(),
-                        format.span(),
-                    ));
-                }
-                Some(_) => "$sformatf",
-            }
-        };
+        let task = self.format_task(call)?;
         let mut arguments = Vec::with_capacity(call.args.len());
-        // How many of the next arguments the last format takes as values: a
-        // text among them is printed as it is, not read as a format.
-        let mut values = 0usize;
+        let mut values = FormatValues::default();
         for argument in &call.args {
-            let is_value = values > 0;
-            values = values.saturating_sub(1);
             if self.is_text(argument) {
                 let Some(text) = self.fixed_text(argument)? else {
                     return Ok(None);
                 };
-                if !is_value {
-                    values = check_format(&text).map_err(|message| (message, argument.span()))?;
-                }
+                values
+                    .text(&text)
+                    .map_err(|message| (message, argument.span()))?;
                 arguments.push(AnalogTaskArgument::String(text.as_str().into()));
                 continue;
             }
-            let value = self.eval_const_invariant(argument).ok_or_else(|| {
-                (
-                    format!(
-                        "{task} can format only constants, such as numbers and the localparams \
-                         made of them. Print a parameter an instance can change, or a value \
-                         known only during the run, with $strobe or $display instead."
-                    ),
-                    argument.span(),
-                )
-            })?;
-            arguments.push(match self.infer_type(argument) {
-                Ok(ValueType::Integer | ValueType::Boolean) => {
-                    AnalogTaskArgument::Integer(value as i64)
-                }
-                _ => AnalogTaskArgument::Real(value),
+            values.number();
+            let (value, integer) = self.formatted_number(task, argument)?;
+            arguments.push(if integer {
+                AnalogTaskArgument::Integer(value as i64)
+            } else {
+                AnalogTaskArgument::Real(value)
             });
         }
         Ok(Some(
@@ -417,16 +436,27 @@ impl SemanticAnalyzer {
 
     /// Find every text each string variable of the module can hold, given
     /// `assignments` (each a variable and the value it is assigned), and
-    /// add them to the string table.
+    /// add them to the string table. The variables `read` holds, and those
+    /// assigned from them, hold texts only the run knows.
     pub(super) fn close_string_texts(
         &mut self,
         assignments: &[(SmolStr, Expression)],
         variables: &[SmolStr],
+        read: BTreeSet<SmolStr>,
     ) -> CompileResult<()> {
         self.string_texts = variables
             .iter()
             .map(|name| (name.clone(), BTreeSet::from([SmolStr::default()])))
             .collect();
+        self.run_time_strings = read;
+        if !self.run_time_strings.is_empty() {
+            while let Some((target, _)) = assignments.iter().find(|(target, value)| {
+                !self.run_time_strings.contains(target) && self.reads_run_time_string(value)
+            }) {
+                self.run_time_strings.insert(target.clone());
+            }
+        }
+        let known = |analyzer: &Self, target: &SmolStr| !analyzer.run_time_strings.contains(target);
         // A variable built from its own value through a concatenation or a
         // format could hold endlessly many texts.
         let mut reads: BTreeMap<SmolStr, Vec<(SmolStr, bool)>> = BTreeMap::new();
@@ -440,7 +470,7 @@ impl SemanticAnalyzer {
                 .extend(found.into_iter().map(|read| (read, grows)));
         }
         for (target, value) in assignments {
-            if !self.is_built_string(value) {
+            if !self.is_built_string(value) || !known(self, target) {
                 continue;
             }
             let mut found = Vec::new();
@@ -462,6 +492,9 @@ impl SemanticAnalyzer {
         loop {
             let mut grew = false;
             for (target, value) in assignments {
+                if !known(self, target) {
+                    continue;
+                }
                 let found = match self.texts_of(value, &texts) {
                     Ok(found) => found,
                     Err((message, span)) if self.is_built_string(value) => {
@@ -487,6 +520,198 @@ impl SemanticAnalyzer {
         self.string_texts = texts;
         self.instance_named_strings = instance_named(assignments, &reads);
         Ok(())
+    }
+
+    /// Whether `expression` reads a string variable whose text only the run
+    /// knows.
+    fn reads_run_time_string(&self, expression: &Expression) -> bool {
+        if self.run_time_strings.is_empty() {
+            return false;
+        }
+        let mut read = Vec::new();
+        self.read_string_variables(expression, &mut read);
+        read.iter().any(|name| self.run_time_strings.contains(name))
+    }
+
+    /// Whether `expression` builds or measures a string only the run knows,
+    /// so that a call the run makes has to do it.
+    pub(super) fn is_run_time_string_operation(&self, expression: &Expression) -> bool {
+        if self.run_time_strings.is_empty() {
+            return false;
+        }
+        match expression {
+            Expression::Conditional(conditional) => {
+                self.is_run_time_string_operation(&conditional.then_expr)
+                    || self.is_run_time_string_operation(&conditional.else_expr)
+            }
+            Expression::SystemFunction(call) if call.name == STRING_METHOD => {
+                self.reads_run_time_string(expression)
+            }
+            _ => self.is_built_string(expression) && self.reads_run_time_string(expression),
+        }
+    }
+
+    /// `expression` with a string only the run can build replaced by the
+    /// variable a call assigns it to.
+    pub(super) fn settle_run_time_string<'e>(
+        &mut self,
+        expression: &'e Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Cow<'e, Expression>> {
+        Ok(
+            if self.is_text(expression) && self.is_run_time_string_operation(expression) {
+                Cow::Owned(self.run_time_string(expression, module, sink)?)
+            } else {
+                Cow::Borrowed(expression)
+            },
+        )
+    }
+
+    /// The result of a string operation for the run, `len` included.
+    pub(super) fn run_time_string(
+        &mut self,
+        expression: &Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        let span = expression.span();
+        let one = || {
+            Expression::Number(NumberLit {
+                value: 1.0,
+                raw: "1".into(),
+                span,
+            })
+        };
+        let (function, targets, operands) = match expression {
+            _ if instance_query(expression) => {
+                return Err(refuse(INSTANCE_NAME_BUILT.into(), span));
+            }
+            Expression::Identifier(identifier)
+                if self
+                    .string_variable_name(identifier)
+                    .is_some_and(|name| self.instance_named_strings.contains(&name)) =>
+            {
+                return Err(refuse(INSTANCE_NAME_BUILT.into(), span));
+            }
+            Expression::Identifier(identifier)
+                if self.string_variable_name(identifier).is_some() =>
+            {
+                return Ok(expression.clone());
+            }
+            Expression::Conditional(conditional) => {
+                let chosen = Expression::Conditional(ConditionalExpr {
+                    condition: conditional.condition.clone(),
+                    then_expr: Box::new(self.run_time_string(
+                        &conditional.then_expr,
+                        module,
+                        sink,
+                    )?),
+                    else_expr: Box::new(self.run_time_string(
+                        &conditional.else_expr,
+                        module,
+                        sink,
+                    )?),
+                    span,
+                });
+                let name = self.evaluate_once(chosen, VarType::String, span, module, sink)?;
+                return Ok(Expression::Identifier(Identifier { name, span }));
+            }
+            _ if !self.reads_run_time_string(expression) => {
+                let text = self
+                    .fixed_text(expression)
+                    .map_err(|(message, span)| refuse(message, span))?
+                    .ok_or_else(|| refuse(INSTANCE_NAME_BUILT.into(), span))?;
+                return Ok(Expression::StringLit(StringLit { value: text, span }));
+            }
+            Expression::ArrayLiteral(literal) => {
+                let mut operands = Vec::with_capacity(2 * literal.elements.len());
+                for element in &literal.elements {
+                    let (part, count) = match element {
+                        ArrayLiteralElement::Value(value) => (Cow::Borrowed(value), one()),
+                        ArrayLiteralElement::Replication(replication) => {
+                            let mut body = literal.clone();
+                            body.elements.clone_from(&replication.elements);
+                            body.span = replication.span;
+                            let count = self.materialize_output_function_calls(
+                                &replication.count,
+                                module,
+                                sink,
+                            )?;
+                            (Cow::Owned(Expression::ArrayLiteral(body)), count)
+                        }
+                    };
+                    operands.push(self.string_operand(&part, module, sink)?);
+                    operands.push(count);
+                }
+                (AnalogSystemFunction::JoinStrings, Vec::new(), operands)
+            }
+            Expression::SystemFunction(call) if call.name == STRING_METHOD => {
+                let function = match (method_name(call), call.args.len()) {
+                    (Some("len"), 2) => AnalogSystemFunction::StringLength,
+                    (Some("len"), _) => {
+                        return Err(refuse("`len` takes no arguments.".into(), call.span));
+                    }
+                    (_, 4) => AnalogSystemFunction::Substring,
+                    _ => {
+                        return Err(refuse(
+                            "`substr` takes two arguments: the first and the last position.".into(),
+                            call.span,
+                        ));
+                    }
+                };
+                let mut operands = vec![self.string_operand(&call.args[0], module, sink)?];
+                for position in &call.args[2..] {
+                    operands.push(self.materialize_output_function_calls(position, module, sink)?);
+                }
+                (function, Vec::new(), operands)
+            }
+            Expression::SystemFunction(call) => {
+                let task = self
+                    .format_task(call)
+                    .map_err(|(message, span)| refuse(message, span))?;
+                let mut targets = Vec::with_capacity(call.args.len());
+                let mut operands = Vec::with_capacity(call.args.len());
+                for argument in &call.args {
+                    if self.is_text(argument) {
+                        targets.push(AnalogValueType::String);
+                        operands.push(self.string_operand(argument, module, sink)?);
+                        continue;
+                    }
+                    let (value, integer) = self
+                        .formatted_number(task, argument)
+                        .map_err(|(message, span)| refuse(message, span))?;
+                    targets.push(if integer {
+                        AnalogValueType::Integer
+                    } else {
+                        AnalogValueType::Real
+                    });
+                    operands.push(Expression::Number(NumberLit {
+                        value,
+                        raw: value.to_string().into(),
+                        span: argument.span(),
+                    }));
+                }
+                (AnalogSystemFunction::FormatString, targets, operands)
+            }
+            other => {
+                return Err(refuse("This is not a string.".into(), other.span()));
+            }
+        };
+        self.push_string_operation(function, targets, operands, span, module, sink)
+    }
+
+    /// A string as the number a call reads it by: the index of its text.
+    fn string_operand(
+        &mut self,
+        expression: &Expression,
+        module: &mut AnalyzedModule,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) -> CompileResult<Expression> {
+        Ok(match self.run_time_string(expression, module, sink)? {
+            Expression::StringLit(literal) => self.intern_string(&literal.value, literal.span),
+            variable => variable,
+        })
     }
 
     /// A string built from others, as the index of its text in the string
@@ -716,21 +941,6 @@ fn replace_variable(expression: &Expression, name: &SmolStr, text: &SmolStr) -> 
     }
 }
 
-/// SystemVerilog `str.substr(i, j)`: characters `i` through `j`, or the
-/// empty string when the positions do not fit the text (IEEE 1800-2017
-/// section 6.16.8).
-fn substring(text: &str, first: f64, last: f64) -> SmolStr {
-    let length = text.chars().count() as f64;
-    if first < 0.0 || last < first || last >= length {
-        return SmolStr::default();
-    }
-    text.chars()
-        .skip(first as usize)
-        .take((last - first) as usize + 1)
-        .collect::<String>()
-        .into()
-}
-
 /// Add `text` to `joined` `count` times, unless that is more text than this
 /// computer's memory holds.
 fn push_text(
@@ -753,6 +963,38 @@ fn push_text(
         joined.extend(std::iter::repeat_n(text, count));
     }
     Ok(())
+}
+
+/// How many of the next arguments the last format takes as values: a text
+/// among them is printed as it is, not read as a format.
+#[derive(Default)]
+struct FormatValues(usize);
+
+impl FormatValues {
+    fn number(&mut self) {
+        self.0 = self.0.saturating_sub(1);
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), String> {
+        if self.0 > 0 {
+            self.number();
+        } else {
+            self.0 = check_format(text)?;
+        }
+        Ok(())
+    }
+}
+
+/// The text of a `$sformatf` the run makes.
+pub(crate) fn format_string(arguments: &[AnalogTaskArgument]) -> Result<String, String> {
+    let mut values = FormatValues::default();
+    for argument in arguments {
+        match argument {
+            AnalogTaskArgument::String(text) => values.text(text)?,
+            _ => values.number(),
+        }
+    }
+    Ok(digital_format::format_analog(arguments, "", ""))
 }
 
 /// How many values `format` takes, refusing in it what the compiler cannot

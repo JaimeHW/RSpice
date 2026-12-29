@@ -85,6 +85,35 @@ pub(super) fn each_statement(
     }
 }
 
+/// Call `visit` on each expression `statement` itself evaluates, without the
+/// statements nested in it.
+pub(super) fn statement_expressions(
+    statement: &AnalogStatement,
+    visit: &mut impl FnMut(&Expression),
+) {
+    match statement {
+        AnalogStatement::Assignment(assignment) => visit(&assignment.value),
+        AnalogStatement::Contribution(contribution) => visit(&contribution.value),
+        AnalogStatement::Conditional(conditional) => visit(&conditional.condition),
+        AnalogStatement::Case(case) => {
+            visit(&case.expr);
+            case.items
+                .iter()
+                .flat_map(|item| &item.matches)
+                .for_each(visit);
+        }
+        AnalogStatement::For(statement) => {
+            visit(&statement.init);
+            visit(&statement.condition);
+            visit(&statement.update.value);
+        }
+        AnalogStatement::While(statement) => visit(&statement.condition),
+        AnalogStatement::Repeat(statement) => visit(&statement.count),
+        AnalogStatement::Call(call) => call.args.iter().for_each(visit),
+        _ => {}
+    }
+}
+
 /// The names `statements` may write: assignment targets, loop variables,
 /// and every name passed to a call, which an output argument or a task such
 /// as `$fscanf` can write. A list passed to one of `functions` that sets its
@@ -114,18 +143,19 @@ pub(super) fn written_names(
             _ => {}
         });
     };
-    each_statement(statements, &mut |statement| match statement {
-        AnalogStatement::Assignment(assignment) => {
-            written.insert(target_name(&assignment.target).clone());
-            passed(&assignment.value, written);
+    each_statement(statements, &mut |statement| {
+        match statement {
+            AnalogStatement::Assignment(assignment) => {
+                written.insert(target_name(&assignment.target).clone());
+            }
+            AnalogStatement::For(statement) => {
+                written.insert(statement.var.clone());
+                written.insert(target_name(&statement.update.target).clone());
+            }
+            AnalogStatement::Call(call) => written.extend(call.args.iter().filter_map(named)),
+            _ => {}
         }
-        AnalogStatement::For(statement) => {
-            written.insert(statement.var.clone());
-            written.insert(target_name(&statement.update.target).clone());
-        }
-        AnalogStatement::Call(call) => written.extend(call.args.iter().filter_map(named)),
-        AnalogStatement::Contribution(contribution) => passed(&contribution.value, written),
-        _ => {}
+        statement_expressions(statement, &mut |expression| passed(expression, written));
     });
 }
 

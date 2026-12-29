@@ -193,7 +193,9 @@ fn analog_file_records(
     let Some(descriptor) = task_descriptor(event) else {
         return vec![warning("the descriptor is not an integer".into())];
     };
-    let text = (event.call.kind != AnalogTaskKind::FileClose).then(|| {
+    let kind = event.call.kind;
+    let writes = !matches!(kind, AnalogTaskKind::FileClose | AnalogTaskKind::FileFlush);
+    let text = writes.then(|| {
         let mut text =
             format_analog_arguments(&event.call.arguments[1..], event.instance, event.model);
         if event.call.kind != AnalogTaskKind::FileWrite {
@@ -202,24 +204,32 @@ fn analog_file_records(
         text
     });
     match files {
-        Some(files) => files
-            .deliver(descriptor, text.as_deref())
-            .into_iter()
-            .map(|written| match written {
-                rspice_veriloga_runtime::AnalogFileWrite::Stdout(text) => {
-                    record(HdlStream::Stdout, text)
-                }
-                rspice_veriloga_runtime::AnalogFileWrite::Stderr(text) => {
-                    record(HdlStream::Stderr, text)
-                }
-                rspice_veriloga_runtime::AnalogFileWrite::File { handle, name, text } => {
-                    record(HdlStream::File { handle, path: name }, text)
-                }
-                rspice_veriloga_runtime::AnalogFileWrite::Warning(text) => warning(text),
-            })
-            .collect(),
+        Some(files) => match (kind, text.as_deref()) {
+            (AnalogTaskKind::FileFlush, _) => files.flush(descriptor),
+            (AnalogTaskKind::FileDebug, Some(text)) => files.deliver_debug(descriptor, text),
+            (_, text) => files.deliver(descriptor, text),
+        }
+        .into_iter()
+        .map(|written| match written {
+            rspice_veriloga_runtime::AnalogFileWrite::Stdout(text) => {
+                record(HdlStream::Stdout, text)
+            }
+            rspice_veriloga_runtime::AnalogFileWrite::Stderr(text) => {
+                record(HdlStream::Stderr, text)
+            }
+            rspice_veriloga_runtime::AnalogFileWrite::File { handle, name, text } => {
+                record(HdlStream::File { handle, path: name }, text)
+            }
+            rspice_veriloga_runtime::AnalogFileWrite::Warning(text) => warning(text),
+        })
+        .collect(),
         None => {
             let Some(text) = text else {
+                if kind == AnalogTaskKind::FileFlush
+                    && matches!(descriptor, 0x8000_0001 | 0x8000_0002 | 1)
+                {
+                    return Vec::new();
+                }
                 return vec![warning(format!(
                     "invalid file descriptor (0x{descriptor:08x})"
                 ))];
@@ -242,6 +252,7 @@ fn analog_file_task_name(kind: AnalogTaskKind) -> &'static str {
         AnalogTaskKind::FileStrobe => "$fstrobe",
         AnalogTaskKind::FileMonitor => "$fmonitor",
         AnalogTaskKind::FileDebug => "$fdebug",
+        AnalogTaskKind::FileFlush => "$fflush",
         _ => "$fclose",
     }
 }

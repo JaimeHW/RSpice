@@ -3717,8 +3717,8 @@ impl<'a> CfgLowerer<'a> {
         {
             if call.function != rspice_veriloga_runtime::AnalogSystemFunction::Fopen
                 || !(1..=2).contains(&call.text.len())
-                || !matches!(call.text_variable, None | Some(0))
-                || operands.len() != usize::from(call.text_variable.is_some())
+                || !matches!(call.text_variables.as_slice(), [] | [0])
+                || operands.len() != call.text_variables.len()
             {
                 self.unsupported(span, "malformed $fopen arguments".to_owned());
                 return self.real_constant(0.);

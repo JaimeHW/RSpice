@@ -283,6 +283,11 @@ impl<'a> Vm<'a> {
                 values.push(self.execute(program)?);
             }
             let time = self.context.time;
+            rspice_veriloga_runtime::queue_file_task(
+                self.context.analog_files.as_mut(),
+                task.kind,
+                &values,
+            );
             return self
                 .context
                 .analog_effect_journal()

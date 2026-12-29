@@ -14,6 +14,8 @@
 //!   `?`; a leading `x` or `z` extends to the target's width, as a literal's
 //!   does (section 3.5.1).
 //! - `_` may separate digits, but not start a number.
+//! - `%r`, which Verilog-AMS adds (LRM 2.4 section 9.5.4.2), reads a real
+//!   number that may end with one of its scale factors: `2.2n` is 2.2e-9.
 //! - The call returns -1 (EOF) only when the input is exhausted before
 //!   anything is read; otherwise it returns the number of targets assigned,
 //!   `%m` included.
@@ -290,8 +292,9 @@ pub(crate) fn scan(
                     b'b' => radix(&mut scanner, &mut width, 1),
                     b'o' => radix(&mut scanner, &mut width, 3),
                     b'h' | b'x' => radix(&mut scanner, &mut width, 4),
-                    b'e' | b'f' | b'g' => real(&mut scanner, &mut width).map(Scanned::Real),
-                    b't' => real(&mut scanner, &mut width)
+                    b'e' | b'f' | b'g' => real(&mut scanner, &mut width, false).map(Scanned::Real),
+                    b'r' => real(&mut scanner, &mut width, true).map(Scanned::Real),
+                    b't' => real(&mut scanner, &mut width, false)
                         .map(|value| Scanned::Real(scan_time(value, context))),
                     b's' => {
                         let mut text = Vec::new();
@@ -399,7 +402,25 @@ fn radix(scanner: &mut Scanner<'_>, width: &mut usize, bits_per_digit: u32) -> O
 }
 
 /// C's floating-point field: sign, digits, a point, digits, an exponent.
-fn real(scanner: &mut Scanner<'_>, width: &mut usize) -> Option<f64> {
+/// The power of ten a Verilog-AMS scale factor stands for (LRM 2.4 section
+/// 2.6.2).
+fn scale_factor(byte: u8) -> Option<&'static str> {
+    Some(match byte {
+        b'T' => "e12",
+        b'G' => "e9",
+        b'M' => "e6",
+        b'K' | b'k' => "e3",
+        b'm' => "e-3",
+        b'u' => "e-6",
+        b'n' => "e-9",
+        b'p' => "e-12",
+        b'f' => "e-15",
+        b'a' => "e-18",
+        _ => return None,
+    })
+}
+
+fn real(scanner: &mut Scanner<'_>, width: &mut usize, scaled: bool) -> Option<f64> {
     let mut text = String::new();
     let take = |scanner: &mut Scanner<'_>, width: &mut usize, text: &mut String| {
         if *width == 0 {
@@ -446,6 +467,12 @@ fn real(scanner: &mut Scanner<'_>, width: &mut usize) -> Option<f64> {
         if exponent == 0 {
             return None;
         }
+    } else if scaled
+        && *width > 0
+        && let Some(factor) = scanner.peek().and_then(scale_factor)
+    {
+        scanner.take();
+        text.push_str(factor);
     }
     text.parse().ok()
 }
