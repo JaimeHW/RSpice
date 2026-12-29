@@ -948,6 +948,36 @@ fn complex_gain_preserves_a_single_series_noise_source() {
 }
 
 #[test]
+fn sp_noise_includes_controlled_sources_driven_by_a_port_current() {
+    // Shorting both ports leaves Rin's Norton noise at the input. F or H
+    // copies it to the output, where Ro adds independent current noise.
+    for (source, output, devices, gain) in [
+        ("V1", "V2 c b", "F1 c b V1 2\nRo c b 83", -2.),
+        ("P1", "P2 b c", "F1 c b P1 2\nRo c b 83", 2.),
+        ("V1", "V2 c d", "H1 x d V1 166\nRo c x 83\nRh d 0 55", 2.),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "Port current control\n{output} 0 portnum=2 z0=83\n{source} a b 0 portnum=1 z0=50\n\
+             Rin a b 31\nRg b 0 31\n{devices}\n.end"
+        ))
+        .unwrap();
+        let run = Engine::default()
+            .run_sp_over_grid_with_abort(&netlist, &[1.], true, &NoAbort)
+            .unwrap();
+        let s21 = -gain * (50_f64 * 83.).sqrt() / 81.;
+        assert!((run.scattering.data[0].s21() - s21).norm() < 1e-12);
+        let noise = run.port_noise.unwrap();
+        let cy = &noise.points[0].current_correlation;
+        let kt4 = 4. * rspice_core::constants::K_BOLTZMANN * 300.15;
+        assert!((cy[0][0] / kt4 - 1. / 31.).norm() < 1e-12);
+        assert!((cy[0][1] / kt4 - gain / 31.).norm() < 1e-12);
+        assert!((cy[1][1] / kt4 - (4. / 31. + 1. / 83.)).norm() < 1e-12);
+        let factor = 1. + 31. / 50. + 81_f64.powi(2) / (4. * 83. * 50.);
+        assert!((noise.two_port.unwrap()[0].noise_factor - factor).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn sp_noise_rejects_a_shorted_reference_plane_without_a_norton_representation() {
     let netlist = Netlist::parse("* Shorted port\nP1 0 0 PORT=1 Z0=50\n.end\n").unwrap();
     let error = Engine::default()

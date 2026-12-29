@@ -243,20 +243,18 @@ impl Engine {
                     .iter()
                     .map(|port| port.source_name.clone())
                     .collect::<Vec<_>>();
-                let mut prepared = engine.prepare_port_noise_circuit(
+                let PreparedPortNoise {
+                    circuit,
+                    matrix,
+                    linearization,
+                } = engine.prepare_port_noise_circuit(
                     netlist,
-                    Some(circuit),
+                    Some((circuit, &rf_ports)),
                     &names,
                     frequencies,
                     temperature,
                     abort,
                 )?;
-                prepared.use_sp_reference_planes(netlist, &rf_ports, abort)?;
-                let PreparedPortNoise {
-                    circuit,
-                    matrix,
-                    linearization,
-                } = prepared;
                 (Some(circuit), Some(matrix), Some(linearization))
             } else {
                 (None, None, None)

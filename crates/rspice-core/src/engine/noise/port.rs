@@ -23,7 +23,7 @@ pub(in crate::engine) struct PortNoiseLinearization {
     port_rhs: Vec<Complex64>,
     selector_rows: Vec<usize>,
     num_ports: usize,
-    norton_nodes: Vec<(usize, usize)>,
+    norton_planes: Vec<NortonPlane>,
     termination_devices: HashSet<String>,
 }
 
@@ -33,38 +33,85 @@ pub(in crate::engine) struct PortNoiseWorkspace {
     adjoint_column: Vec<Complex64>,
 }
 
-impl PreparedPortNoise {
-    /// Refer SP noise to the DUT while retaining the physical port's DC bias.
-    /// Standalone source-current noise deliberately keeps its original probes.
-    pub(in crate::engine) fn use_sp_reference_planes(
-        &mut self,
+struct NortonPlane {
+    nodes: [usize; 2],
+    generator: [usize; 2],
+    column: usize,
+}
+
+impl NortonPlane {
+    fn resolve(
         netlist: &Netlist,
-        ports: &[MaterializedRfPort],
-        abort: &dyn AbortSignal,
-    ) -> Result<(), SimulationError> {
+        circuit: &CircuitData,
+        resolved: &MaterializedRfPort,
+        source: usize,
+        column: usize,
+    ) -> Result<Self, SimulationError> {
         let ground = netlist.ground_policy();
         let node_id = |name: &str| {
             let name = ground.canonical_node(name);
             if name == "0" {
                 return Ok(0);
             }
-            self.circuit.get_node_by_name(name).ok_or_else(|| {
+            circuit.get_node_by_name(name).ok_or_else(|| {
                 SimulationError::Circuit(format!(
                     "SP noise reference-plane node '{name}' was not found"
                 ))
             })
         };
-        for resolved in ports {
+        let port = &resolved.port;
+        let sources = &circuit.voltage_sources;
+        Ok(Self {
+            nodes: [node_id(&port.node_pos)?, node_id(&port.node_neg)?],
+            generator: [sources.node_pos[source], sources.node_neg[source]],
+            column,
+        })
+    }
+
+    // Replacing a generator current by a Norton injection must also
+    // drive every device controlled by that current. Its column contains
+    // these terms in addition to the two ordinary KCL incidences.
+    fn add_controls(
+        &self,
+        workspace: &PortNoiseWorkspace,
+        size: usize,
+        drive: usize,
+        transfer: &mut [Vec<Complex64>],
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let matrix = &workspace.ac_matrix;
+        let [p, n] = self.generator;
+        let controls = matrix
+            .column_entries(self.column)
+            .map_err(SimulationError::Solver)?
+            .filter_map(|(row, mut x)| {
+                if row + 1 == p {
+                    x.re -= 1.;
+                }
+                if row + 1 == n {
+                    x.re += 1.;
+                }
+                x += matrix.stamp_remainder(row, self.column);
+                (x != Complex64::ZERO).then_some((row, x))
+            });
+        if controls.clone().next().is_none() {
+            return Ok(());
+        }
+        for (row, adjoint) in transfer
+            .iter_mut()
+            .zip(workspace.port_adjoint.chunks_exact(size))
+        {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let port = &resolved.port;
-            self.linearization
-                .norton_nodes
-                .push((node_id(&port.node_pos)?, node_id(&port.node_neg)?));
-            self.linearization
-                .termination_devices
-                .insert(resolved.termination.clone());
+            let mut sum = row[drive];
+            let mut correction = Complex64::ZERO;
+            for (i, coefficient) in controls.clone() {
+                let term = coefficient * adjoint[i];
+                crate::numerics::compensated_add(&mut sum.re, &mut correction.re, term.re);
+                crate::numerics::compensated_add(&mut sum.im, &mut correction.im, term.im);
+            }
+            row[drive] = sum + correction;
         }
         Ok(())
     }
@@ -167,7 +214,7 @@ impl Engine {
     pub(in crate::engine) fn prepare_port_noise_circuit(
         &self,
         netlist: &Netlist,
-        circuit: Option<CircuitData>,
+        sp: Option<(CircuitData, &[MaterializedRfPort])>,
         port_sources: &[String],
         frequencies: &[Value],
         temperature: Value,
@@ -200,9 +247,9 @@ impl Engine {
             }
         }
         Self::ensure_model_run_active(abort)?;
-        let circuit = match circuit {
-            Some(circuit) => circuit,
-            None => self.build_circuit_with_abort(netlist, abort)?,
+        let (circuit, planes) = match sp {
+            Some((circuit, planes)) => (circuit, planes),
+            None => (self.build_circuit_with_abort(netlist, abort)?, &[][..]),
         };
         Self::warn_noiseless_code_models(&circuit, "S-parameter noise");
         Self::ensure_device_noise_implemented(&circuit, crate::engine::CapabilityAnalysis::Sp)?;
@@ -235,7 +282,9 @@ impl Engine {
             self.noise_sweep_bias(),
         )?;
         let mut branch_matrix_indices = Vec::with_capacity(port_sources.len());
-        for source_name in port_sources {
+        let mut norton_planes = Vec::with_capacity(planes.len());
+        let mut termination_devices = HashSet::with_capacity(planes.len());
+        for (index, source_name) in port_sources.iter().enumerate() {
             let source_index = circuit
                 .voltage_sources
                 .names
@@ -254,8 +303,20 @@ impl Engine {
                 )));
             }
             branch_matrix_indices.push(matrix_index - 1);
+            if let Some(plane) = planes.get(index) {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                norton_planes.push(NortonPlane::resolve(
+                    netlist,
+                    &circuit,
+                    plane,
+                    source_index,
+                    matrix_index - 1,
+                )?);
+                termination_devices.insert(plane.termination.clone());
+            }
         }
-
         let size = circuit.matrix_size();
         let num_ports = branch_matrix_indices.len();
         self.ensure_result_shape(
@@ -289,8 +350,8 @@ impl Engine {
                 port_rhs,
                 selector_rows: branch_matrix_indices,
                 num_ports,
-                norton_nodes: Vec::new(),
-                termination_devices: HashSet::new(),
+                norton_planes,
+                termination_devices,
             },
         })
     }
@@ -374,7 +435,7 @@ impl PortNoiseLinearization {
         frequency: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
-        if self.norton_nodes.is_empty() {
+        if self.norton_planes.is_empty() {
             return Ok(());
         }
         // L observes currents through the loaded port generators. Injecting a
@@ -389,9 +450,10 @@ impl PortNoiseLinearization {
                 return Err(SimulationError::Aborted);
             }
             transfer.push(
-                self.norton_nodes
+                self.norton_planes
                     .iter()
-                    .map(|&(positive, negative)| {
+                    .map(|plane| {
+                        let [positive, negative] = plane.nodes;
                         self.norton_transfer(
                             circuit,
                             &workspace.ac_matrix,
@@ -402,6 +464,9 @@ impl PortNoiseLinearization {
                     })
                     .collect(),
             );
+        }
+        for (drive, plane) in self.norton_planes.iter().enumerate() {
+            plane.add_controls(workspace, size, drive, &mut transfer, abort)?;
         }
         let inverse = invert_complex_matrix_with_abort(&transfer, abort)
             .map_err(|error| match error {
@@ -536,7 +601,7 @@ impl PortNoiseLinearization {
             }
         }
         let mut residual =
-            (self.num_ports == 2 && !self.norton_nodes.is_empty()).then_some((0.0, 0.0));
+            (self.num_ports == 2 && !self.norton_planes.is_empty()).then_some((0.0, 0.0));
         let mut accumulate = |amplitude: &[Complex64]| {
             if let Some((sum, correction)) = &mut residual {
                 let power = input_residual_power(
