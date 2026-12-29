@@ -32,6 +32,33 @@ fn case_uses_shortreal_precision_until_a_full_real_operand_participates() {
 }
 
 #[test]
+fn shortreal_membership_converts_array_entries_like_individual_elements() {
+    let source = r#"module m;
+        int values[1];
+        logic [5:0] result;
+        function automatic logic local_match();
+            int words[1];
+            words[0] = -16777217;
+            return $bitstoshortreal(32'hcb800000) inside {words};
+        endfunction
+        initial begin
+            values[0] = 16777217;
+            result = '0;
+            result[0] = $bitstoshortreal(32'h4b800000) inside {values};
+            result[1] = $bitstoshortreal(32'h4b800000) inside {values[0]};
+            result[2] = $bitstoshortreal(32'h4b800000) inside {values, 0.0};
+            result[3] = 16777217.0 inside {values};
+            case ($bitstoshortreal(32'h4b800000)) inside
+                values: result[4] = 1;
+                default: result[4] = 0;
+            endcase
+            result[5] = local_match();
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["111011"]);
+}
+
+#[test]
 fn shortreal_patterns_have_fixed_width_and_are_not_integer_casts() {
     let source = r#"module m;
         logic [10:0] result;

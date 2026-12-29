@@ -2081,6 +2081,33 @@ fn part_read(
     )
 }
 
+fn shortreal_to_bits(
+    lowerer: &mut ProcessLowerer<'_>,
+    block: BlockId,
+    input: ValueId,
+    integer_signed: Option<bool>,
+) -> ValueId {
+    lowerer.builder.push(
+        block,
+        CfgValueType::FourState { width: 32 },
+        CfgValueKind::DigitalPure {
+            function: DigitalPureFunction::ShortRealToBits { integer_signed },
+            args: vec![input],
+        },
+    )
+}
+
+fn bits_to_shortreal(lowerer: &mut ProcessLowerer<'_>, block: BlockId, input: ValueId) -> ValueId {
+    lowerer.builder.push(
+        block,
+        CfgValueType::Real,
+        CfgValueKind::DigitalPure {
+            function: DigitalPureFunction::BitsToShortReal,
+            args: vec![input],
+        },
+    )
+}
+
 fn apply(
     lowerer: &mut ProcessLowerer<'_>,
     block: BlockId,
@@ -2382,20 +2409,10 @@ fn apply(
                 },
             )
         }
-        Operation::ShortRealToBits(integer_signed) => (
-            bits(32),
-            CfgValueKind::DigitalPure {
-                function: DigitalPureFunction::ShortRealToBits { integer_signed },
-                args: vec![right],
-            },
-        ),
-        Operation::BitsToShortReal => (
-            CfgValueType::Real,
-            CfgValueKind::DigitalPure {
-                function: DigitalPureFunction::BitsToShortReal,
-                args: vec![right],
-            },
-        ),
+        Operation::ShortRealToBits(signed) => {
+            return shortreal_to_bits(lowerer, block, right, signed);
+        }
+        Operation::BitsToShortReal => return bits_to_shortreal(lowerer, block, right),
         Operation::BitsToReal => (
             CfgValueType::Real,
             CfgValueKind::DigitalBitsToReal { input: right },

@@ -64,7 +64,12 @@ impl ProcessLowerer<'_> {
         } else {
             self.digital_array_read_value(head, name, index, true)
         };
-        let item = if shape.real && !real {
+        let item = if shape.short && !real {
+            // A flattened array contributes the same values as its individual
+            // elements (11.4.13), including integer-to-shortreal rounding.
+            let bits = shortreal_to_bits(self, head, item, Some(signed));
+            bits_to_shortreal(self, head, bits)
+        } else if shape.real && !real {
             self.builder.push(
                 head,
                 CfgValueType::Real,
