@@ -795,7 +795,18 @@ mode used for each group.
   `s.first()` gives `IDLE`, `s.last()` gives `DONE` and `s.num()` gives 3.
   These calls work on scalar enum objects even before assignment.
   `logic flags[s.num()];` has indices 0 through 2. An encoding such as
-  `IDLE` can fall outside that range.
+  `IDLE` can fall outside that range. With `s = RUN;`, `s.next()` returns
+  `DONE` and `s.prev(2)` wraps to `DONE`. Neither changes `s`. Assign
+  `s = s.next();` to advance it. An unlisted encoding gives the type's
+  default value (X for four-state, zero for two-state).
+  Receivers include packed struct fields and individually indexed
+  elements of one-dimensional fixed arrays. Call each method on a
+  named value. Chaining calls and the string-valued `name()` are unsupported.
+* [Nested packed declarations](tests/sv_expression_typing/records.rs)
+  can be anonymous. In `struct packed {logic tag; struct packed {byte a; byte b;} data;} word;`,
+  `word.tag` occupies bit 16, `word.data.a` occupies bits 15 through 8,
+  and `word.data.b` occupies bits 7 through 0. Packed union views must
+  have equal widths.
 * [Real casts](tests/sv_expression_typing.rs) convert an expression at
   its own width and signedness. For example, `real'(32'hffffffff)` gives
   4294967295.0, `real'(3)/2` gives 1.5 and `real'(3/2)` gives 1.0.
