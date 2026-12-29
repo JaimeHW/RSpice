@@ -7,6 +7,41 @@ impl Parser<'_> {
         self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("typedef")
     }
 
+    pub(super) fn parse_anonymous_declaration(
+        &mut self,
+        module: &mut Module,
+    ) -> Result<(), ParseError> {
+        let start = self.current_span();
+        let (kind, data) = if self.at_enum() {
+            ("enum", self.parse_enum_type(&mut module.localparams)?)
+        } else {
+            ("aggregate", self.parse_packed_aggregate()?)
+        };
+        let span = start.extend(self.previous_span());
+        let name: SmolStr = format!("$rspice {kind} {}", start.start).into();
+        module.typedefs.push(SvTypedef {
+            dimensions: Vec::new(),
+            name: name.clone(),
+            data,
+            span,
+        });
+        let items = self.parse_digital_decl_items()?;
+        // Defer the choice of storage exactly as for a named typedef.
+        module.digital_nets.push(DigitalNetDecl {
+            kind: DigitalNetKind::UNBOUND_NETTYPE,
+            signedness: Signedness::Unsigned,
+            range: None,
+            nettype: Some(TypeRef {
+                package: None,
+                name,
+                span,
+            }),
+            items,
+            span: start.extend(self.previous_span()),
+        });
+        Ok(())
+    }
+
     pub(super) fn parse_typedef(
         &mut self,
         parameters: &mut Vec<ParameterDecl>,

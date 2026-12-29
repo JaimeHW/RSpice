@@ -119,9 +119,26 @@ impl<'u> Parameters<'u> {
 
 impl SvTypes {
     pub(super) fn resolve_local_fields(&self, ty: &mut SvPackedType) -> Result<(), SemanticError> {
+        let mut remaining = MAX_FIELDS;
+        self.resolve_inline_fields(ty, 0, &mut remaining)
+    }
+
+    fn resolve_inline_fields(
+        &self,
+        ty: &mut SvPackedType,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> Result<(), SemanticError> {
         let Some(aggregate) = &mut ty.aggregate else {
             return Ok(());
         };
+        if depth >= 32 || aggregate.fields.len() > *remaining {
+            return Err(error(
+                "packed aggregate layout exceeds the expansion limit".into(),
+                aggregate.span,
+            ));
+        }
+        *remaining -= aggregate.fields.len();
         let mut bits = true;
         for field in &mut Arc::make_mut(aggregate).fields {
             if let SvTypeSpec::Alias(target) = &field.ty {
@@ -129,7 +146,10 @@ impl SvTypes {
                     .aliases
                     .get(target.written().as_str())
                     .ok_or_else(|| unresolved(target))?;
+                // The named type was resolved at its own declaration.
                 field.ty = SvTypeSpec::Integral(Box::new(data.clone()));
+            } else if let SvTypeSpec::Integral(member) = &mut field.ty {
+                self.resolve_inline_fields(member, depth + 1, remaining)?;
             }
             let SvTypeSpec::Integral(data) = &field.ty else {
                 unreachable!()

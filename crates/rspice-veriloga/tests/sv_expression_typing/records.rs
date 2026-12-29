@@ -777,3 +777,45 @@ fn packed_part_queries_retain_the_sliced_axis_and_unevaluated_indices() {
     endmodule"#;
     assert_eq!(execute(source, ["checks"]), ["111111111111"]);
 }
+
+#[test]
+fn anonymous_packed_structs_and_unions_resolve_nested_named_members() {
+    let source = r#"module m;
+        typedef enum bit [15:0] {IDLE,RUN} state_t;
+        struct packed {
+            struct packed {
+                union packed {logic [31:0] word; logic [7:0][3:0] lanes;} data;
+                state_t state;
+            } payload;
+            int counter;
+        } packet, copy;
+        logic [6:0] checks;
+        initial begin
+            packet='0; copy='x;
+            packet.payload.data.lanes[2]=4'bz1x0;
+            packet.payload.state=RUN;
+            copy.payload=packet.payload;
+            checks={
+                $bits(packet)==80, $bits(packet.payload)==48,
+                $bits(packet.payload.data)==32, $bits(packet.payload.state)==16,
+                $bits(packet.payload.data.lanes[1:0])==8,
+                copy.payload.state==RUN, copy.payload.data.word[11:8]===4'bz1x0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["1111111"]);
+}
+
+#[test]
+fn excessive_inline_packed_nesting_stops_in_the_parser() {
+    let src = format!(
+        "module m; {} logic bit_value; {} endmodule",
+        "struct packed {".repeat(64),
+        "} inner;".repeat(64),
+    );
+    let err = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("deep.sv".into(), src)], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("aggregate nesting"), "{err}");
+}

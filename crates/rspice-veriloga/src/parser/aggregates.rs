@@ -11,6 +11,15 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_packed_aggregate(&mut self) -> Result<SvTypeSpec, ParseError> {
+        self.parse_aggregate_at_depth(0)
+    }
+
+    fn parse_aggregate_at_depth(&mut self, depth: usize) -> Result<SvTypeSpec, ParseError> {
+        if depth >= 32 {
+            return Err(self.error(ParseErrorKind::SvRefused(
+                "packed aggregate nesting exceeds the layout limit".into(),
+            )));
+        }
         let start = self.current_span();
         let union = self.advance().text.as_deref() == Some("union");
         if self.current().text.as_deref() != Some("packed") {
@@ -29,9 +38,14 @@ impl Parser<'_> {
                     "real members require unpacked struct data".into(),
                 )));
             }
-            let ty = self.parse_packed_data_type()?;
+            let inline = self.at_aggregate();
+            let ty = if inline {
+                self.parse_aggregate_at_depth(depth + 1)?
+            } else {
+                self.parse_packed_data_type()?
+            };
             let mut packed = Vec::new();
-            if matches!(ty, SvTypeSpec::Alias(_)) {
+            if inline || matches!(ty, SvTypeSpec::Alias(_)) {
                 while let Some(axis) = self.parse_optional_vector_range()? {
                     packed.push(axis);
                 }

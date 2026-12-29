@@ -1469,7 +1469,9 @@ impl<'a> Parser<'a> {
             _ if self.at_typedef() => module
                 .typedefs
                 .push(self.parse_typedef(&mut module.localparams)?),
-            _ if self.at_enum() => self.parse_enum_declaration(module)?,
+            _ if self.at_enum() || self.at_aggregate() => {
+                self.parse_anonymous_declaration(module)?;
+            }
             TokenKind::Nettype => {
                 let nettype = self.parse_nettype_declaration()?;
                 module.nettypes.push(nettype);
