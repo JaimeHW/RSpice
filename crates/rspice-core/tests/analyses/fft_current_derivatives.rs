@@ -87,6 +87,24 @@ fn fft_stream_checks_the_same_budget_and_cards_through_finalization() {
         assert!(pass.finish(&changed, &NoAbort).is_err());
     }
 
+    for (freq, min, max) in [(0.1, 0., 4.), (5., 0., 4.), (1., 0., 1.), (1., 0., 5.)] {
+        let mut invalid = deck.clone();
+        let card = &mut invalid.fft_analyses[0];
+        card.fundamental_frequency = Some(freq);
+        card.minimum_frequency = Some(min);
+        card.maximum_frequency = Some(max);
+        assert!(
+            engine
+                .transient_fft_stream(&invalid, &rows, 1., (0., 1.))
+                .is_err()
+        );
+        assert!(
+            engine
+                .evaluate_transient_fft_results(&invalid, &rows, &NoAbort)
+                .is_err()
+        );
+    }
+
     // Eight samples already fill the FFT. The ninth retained row must
     // still be delivered and must be valid before publishing a result.
     let mut partial = rows.clone();

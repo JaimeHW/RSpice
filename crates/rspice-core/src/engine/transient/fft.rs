@@ -71,6 +71,7 @@ pub(super) fn preflight(
         // the excluded right endpoint, after qualifying the point count.
         let start = analysis.start.unwrap_or(0.0);
         let stop = analysis.stop.unwrap_or(transient_stop);
+        metric_bins(index, analysis, (stop - start).recip())?;
         let interval = (stop - start) / analysis.points as Value;
         if interval <= 2.0 * (stop - stop.next_down()) {
             let mut next = stop;
@@ -933,43 +934,8 @@ fn transform(
         }
     }
 
-    let nyquist_bin = point_count / 2;
-    let fundamental_bin = rounded_frequency_bin(
-        index,
-        "FREQ",
-        analysis.fundamental_frequency,
-        1,
-        frequency_resolution,
-        nyquist_bin,
-    )?;
-    let maximum_metric_bin = rounded_frequency_bin(
-        index,
-        "FMAX",
-        analysis.maximum_frequency,
-        nyquist_bin,
-        frequency_resolution,
-        nyquist_bin,
-    )?;
-    let minimum_metric_bin = rounded_frequency_bin(
-        index,
-        "FMIN",
-        analysis.minimum_frequency,
-        1,
-        frequency_resolution,
-        nyquist_bin,
-    )?;
-    if maximum_metric_bin < minimum_metric_bin
-        || (fundamental_bin == 1 && maximum_metric_bin < 2)
-        || (fundamental_bin > 1 && maximum_metric_bin < 1)
-    {
-        return Err(request_error(
-            index,
-            format!(
-                "rounded FREQ/FMIN/FMAX bins are inconsistent ({fundamental_bin}/{minimum_metric_bin}/{maximum_metric_bin})"
-            ),
-        ));
-    }
-
+    let (fundamental_bin, minimum_metric_bin, maximum_metric_bin) =
+        metric_bins(index, analysis, frequency_resolution)?;
     let mut bins = Vec::new();
     bins.try_reserve_exact(if status.is_complete() { bin_count } else { 0 })
         .map_err(|_| allocation_error("one-sided spectrum"))?;
@@ -1314,6 +1280,53 @@ pub fn transient_fft_window_coherent_gain_with_alpha(
         )));
     }
     Ok(coherent_gain)
+}
+
+/// Resolve the same frequency band when admitting a request and
+/// publishing its results. An impossible frequency must fail before
+/// collecting a transient history or planning a transform.
+fn metric_bins(
+    index: usize,
+    analysis: &FftAnalysis,
+    frequency_resolution: Value,
+) -> Result<(usize, usize, usize), SimulationError> {
+    let nyquist_bin = analysis.points / 2;
+    let fundamental_bin = rounded_frequency_bin(
+        index,
+        "FREQ",
+        analysis.fundamental_frequency,
+        1,
+        frequency_resolution,
+        nyquist_bin,
+    )?;
+    let maximum_metric_bin = rounded_frequency_bin(
+        index,
+        "FMAX",
+        analysis.maximum_frequency,
+        nyquist_bin,
+        frequency_resolution,
+        nyquist_bin,
+    )?;
+    let minimum_metric_bin = rounded_frequency_bin(
+        index,
+        "FMIN",
+        analysis.minimum_frequency,
+        1,
+        frequency_resolution,
+        nyquist_bin,
+    )?;
+    if maximum_metric_bin < minimum_metric_bin
+        || (fundamental_bin == 1 && maximum_metric_bin < 2)
+        || (fundamental_bin > 1 && maximum_metric_bin < 1)
+    {
+        return Err(request_error(
+            index,
+            format!(
+                "rounded FREQ/FMIN/FMAX bins are inconsistent ({fundamental_bin}/{minimum_metric_bin}/{maximum_metric_bin})"
+            ),
+        ));
+    }
+    Ok((fundamental_bin, minimum_metric_bin, maximum_metric_bin))
 }
 
 fn rounded_frequency_bin(
