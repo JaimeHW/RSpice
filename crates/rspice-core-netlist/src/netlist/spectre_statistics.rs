@@ -1519,18 +1519,7 @@ fn hash_bytes(mut state: u64, bytes: &[u8]) -> u64 {
 }
 
 pub(super) fn standard_normal_cdf(value: Value) -> Value {
-    // Abramowitz and Stegun 7.1.26.  The maximum absolute error is below
-    // 7.5e-8, ample for transforming a 53-bit latent draw without distorting
-    // statistical-property tolerances.
-    let x = value.abs();
-    let t = 1.0 / (1.0 + 0.231_641_9 * x);
-    let density = libm::exp(-0.5 * x * x) / libm::sqrt(2.0 * std::f64::consts::PI);
-    let tail = density
-        * t
-        * (0.319_381_530
-            + t * (-0.356_563_782
-                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
-    if value >= 0.0 { 1.0 - tail } else { tail }
+    0.5 * libm::erfc(-value / std::f64::consts::SQRT_2)
 }
 
 pub(super) fn inverse_standard_normal_cdf(probability: Value) -> Value {
@@ -1860,7 +1849,7 @@ mod tests {
         assert_eq!(samples, plan.sample_process(&params, &reordered).unwrap());
         // This pins the cross-platform counter/substream contract.
         assert_eq!(samples["A"].to_bits(), 4_622_626_497_987_086_581);
-        assert_eq!(samples["B"].to_bits(), 4_626_002_768_258_348_166);
+        assert_eq!(samples["B"].to_bits(), 4_626_002_768_264_130_305);
         assert_eq!(samples["C"].to_bits(), 4_617_388_684_598_768_948);
         let next_run = SpectreStatisticalCoordinate {
             monte_carlo_run: first.monte_carlo_run + 1,

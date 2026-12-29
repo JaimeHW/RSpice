@@ -113,14 +113,14 @@ fn bounded_moments_match_mixed_copula_density_integrals_and_singular_constraints
     params.set("L", 2.0);
     let rho = 0.4_f64;
     let sigma = 0.3_f64;
-    let target = 3.0_f64.sqrt() * (2.0 * cdf(rho * sigma / 2.0_f64.sqrt()) - 1.0)
+    let target = 3.0_f64.sqrt() * (2.0 * standard_normal_cdf(rho * sigma / 2.0_f64.sqrt()) - 1.0)
         / libm::expm1(sigma * sigma).sqrt();
     let plan = SpectreStatisticsPlan {
         variations: vec![
             bounded(
                 variation("U", SpectreDistribution::Uniform, 1.0),
-                1.0 + 2.0 * cdf(-0.5),
-                1.0 + 2.0 * cdf(1.0),
+                1.0 + 2.0 * standard_normal_cdf(-0.5),
+                1.0 + 2.0 * standard_normal_cdf(1.0),
             ),
             bounded(
                 variation("L", SpectreDistribution::Lognormal, sigma),
@@ -155,7 +155,7 @@ fn bounded_moments_match_mixed_copula_density_integrals_and_singular_constraints
             let weight = wi
                 * wj
                 * libm::exp(-(x * x - 2.0 * rho * x * y + y * y) / (2.0 * (1.0 - rho * rho)));
-            let u = 1.0 + 2.0 * cdf(x);
+            let u = 1.0 + 2.0 * standard_normal_cdf(x);
             let l = 2.0 * libm::exp(sigma * y);
             for (sum, value) in raw.iter_mut().zip([1.0, u, l, u * u, l * l, u * l]) {
                 *sum += weight * value;

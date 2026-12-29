@@ -260,20 +260,11 @@ fn score_bounds(variation: &ResolvedVariation<'_>) -> (Value, Value) {
 }
 
 // Use survival probabilities in the positive tail to avoid subtracting from1.
-fn cdf(value: Value) -> Value {
-    0.5 * libm::erfc(-value / std::f64::consts::SQRT_2)
-}
 fn quantile(probability: Value) -> Value {
     if probability > 0.5 {
         return -quantile(1.0 - probability);
     }
-    let mut score = inverse_standard_normal_cdf(probability);
-    for _ in 0..2 {
-        let density = libm::exp(-0.5 * score * score) / libm::sqrt(2.0 * std::f64::consts::PI);
-        let error = cdf(score) - probability;
-        score -= error / (density + 0.5 * score * error);
-    }
-    score
+    inverse_standard_normal_cdf(probability)
 }
 fn interval(lower: Value, upper: Value, unit: Value) -> Option<(Value, Value)> {
     if lower >= upper {
@@ -281,9 +272,9 @@ fn interval(lower: Value, upper: Value, unit: Value) -> Option<(Value, Value)> {
     }
     let positive = lower > 0.0;
     let (low, high) = if positive {
-        (cdf(-upper), cdf(-lower))
+        (standard_normal_cdf(-upper), standard_normal_cdf(-lower))
     } else {
-        (cdf(lower), cdf(upper))
+        (standard_normal_cdf(lower), standard_normal_cdf(upper))
     };
     let mass = high - low;
     if mass <= 0.0 {
