@@ -475,6 +475,40 @@ impl BreakpointManager {
         if !time.is_finite() || self.neighbour_within_tolerance(time, 0).is_some() {
             return false;
         }
+        self.insert_distinct(time);
+        true
+    }
+
+    /// Keep distinct independent-source clocks on the native schedule.
+    /// A long quiet run can make a tolerance scaled from its maximum step
+    /// wider than a whole pulse. Tighten it only when an actual clock would
+    /// be merged with its neighbour or either end of the run. Leave room
+    /// for a restart step inside the gap, preserving adjacent roundoff as
+    /// a single clock.
+    #[doc(hidden)]
+    pub fn add_native_source_clock(&mut self, time: Value, stop: Value) {
+        if !time.is_finite() || time < 0.0 || time > stop {
+            return;
+        }
+        self.restart_at_samples_near(time);
+        let [prior, next] = self.neighbours(time, 0);
+        let mut tolerance = self.tolerance;
+        for (clock, boundary) in [(prior, 0.0), (next, stop)] {
+            let other = clock.unwrap_or(boundary);
+            let gap = (time - other).abs();
+            if gap < clock_resolution(time.max(other)) {
+                if clock.is_some() {
+                    return;
+                }
+            } else if time.min(other) + self.tolerance >= time.max(other) {
+                tolerance = tolerance.min(gap * 0.125);
+            }
+        }
+        self.tolerance = tolerance;
+        self.insert_distinct(time);
+    }
+
+    fn insert_distinct(&mut self, time: Value) {
         if self.pending.is_empty()
             && self
                 .breakpoints
@@ -482,13 +516,12 @@ impl BreakpointManager {
                 .is_none_or(|last| last.total_cmp(&time).is_lt())
         {
             self.breakpoints.push(time);
-            return true;
+            return;
         }
         self.pending.insert(BreakpointTimeKey(time));
         if self.pending.len() >= self.breakpoints.len().saturating_sub(self.current_index) {
             self.settle();
         }
-        true
     }
 
     /// Merge the pending adds into the part of the sorted table not yet
@@ -529,6 +562,19 @@ impl BreakpointManager {
     /// These are the two neighbours `time` would have in the merged table,
     /// and they are checked in that order, as a lookup in the table is.
     fn neighbour_within_tolerance(&self, time: Value, from: usize) -> Option<Value> {
+        self.neighbours(time, from)
+            .into_iter()
+            .flatten()
+            .find(|neighbour| {
+                Self::difference_within_tolerance(
+                    (time - neighbour).abs(),
+                    self.tolerance,
+                    self.inclusive_tolerance,
+                )
+            })
+    }
+
+    fn neighbours(&self, time: Value, from: usize) -> [Option<Value>; 2] {
         let remaining = self.breakpoints.get(from..).unwrap_or(&[]);
         let position = Self::sorted_insert_position(remaining, time);
         let key = BreakpointTimeKey(time);
@@ -549,13 +595,7 @@ impl BreakpointManager {
         .into_iter()
         .flatten()
         .min_by(Value::total_cmp);
-        [below, above].into_iter().flatten().find(|neighbour| {
-            Self::difference_within_tolerance(
-                (time - neighbour).abs(),
-                self.tolerance,
-                self.inclusive_tolerance,
-            )
-        })
+        [below, above]
     }
 
     /// Deliver every permanent breakpoint less than one `floor` before `stop`
@@ -2348,6 +2388,28 @@ mod breakpoint_manager_tests {
 
         assert!((dt - 5.0e-16).abs() <= 1.0e-25, "dt={dt:.17e}");
         assert!(lands_on_breakpoint);
+    }
+
+    #[test]
+    fn native_sources_keep_small_steps_between_resolvable_clocks() {
+        let mut schedule = BreakpointManager::new_with_tolerance(1e-10);
+        let width = 2.0_f64.powi(-40);
+        let stop = 2.0;
+        schedule.add_native_source_clock(1., stop);
+        schedule.add_native_source_clock(1.0_f64.next_up(), stop);
+        assert_eq!(schedule.merge_tolerance(), 1e-10);
+        for time in [1. + 2. * width, 1. + width, width, stop - width] {
+            schedule.add_native_source_clock(time, stop);
+        }
+        assert!(schedule.merge_tolerance() < width);
+        schedule.add(stop);
+        let mut clock = 0.;
+        for expected in [width, 1., 1. + width, 1. + 2. * width, stop - width, stop] {
+            assert_eq!(schedule.next_after(clock), Some(expected));
+            schedule.mark_breakpoint_solved(expected);
+            clock = expected;
+        }
+        assert_eq!(schedule.next_after(clock), None);
     }
 
     #[test]

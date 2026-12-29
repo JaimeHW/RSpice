@@ -717,6 +717,70 @@ fn pat_cycles_share_one_seam_clock_and_keep_the_finite_endpoint() {
 }
 
 #[test]
+fn native_steps_resolve_a_short_burst_after_a_long_idle_interval() {
+    use rspice_core::engine::TransientStartupMode;
+
+    // The maximum step through the idle second would merge a whole pulse.
+    // Each period delivers one volt to the capacitor. PAT starts with a
+    // half-bit hold in place of its first half-ramp.
+    let width = 2.0_f64.powi(-40);
+    let period = 2. * width;
+    let stop = 1. + 4. * period;
+    let step = 0.125;
+    let cap = 0.01 * width;
+    for (source, expected) in [
+        (
+            format!("PWL(0 0 0 10m {width:e} 10m {width:e} 0 {period:e} 0) R=0 TD=1"),
+            4.,
+        ),
+        (
+            format!("PULSE(0 10m 1 {width:e} {width:e} 0 {period:e})"),
+            4.,
+        ),
+        (
+            format!("PAT(10m 0 1 {width:e} {width:e} {width:e} b01) R=-1"),
+            3.875,
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "short burst\nI1 0 out {source}\nR1 out 0 1e18\nC1 out 0 {cap:e}\n.tran 0 {stop:e} 0 {step:e}\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let clocks = engine
+            .transient_source_event_times_with_abort(&deck, stop, step, &[], &NoAbort)
+            .unwrap();
+        let whole = engine.run_tran(&deck, stop, step).unwrap();
+        for time in clocks {
+            assert!(whole.time.contains(&time), "{source} missed {time:e}");
+        }
+        let voltage = whole.try_voltage_waveform_named("out").unwrap();
+        let end = voltage.last().unwrap();
+        assert!((end - expected).abs() < 0.01, "{source} ended at {end:e}");
+
+        let (_, state) = engine
+            .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                &deck,
+                (stop, step),
+                1. + 2. * period,
+                TransientStartupMode::OperatingPoint,
+                &NoAbort,
+            )
+            .unwrap();
+        let checkpoint = state.into_checkpoint().unwrap();
+        let (tail, _) = engine
+            .run_tran_resume_with_abort(&deck, &checkpoint, stop, step, &NoAbort)
+            .unwrap();
+        let offset = whole.time.len() - tail.time.len();
+        assert_eq!(tail.time, whole.time[offset..]);
+        assert_eq!(
+            tail.try_voltage_waveform_named("out").unwrap(),
+            &voltage[offset..]
+        );
+    }
+}
+
+#[test]
 fn pat_schedules_only_the_cycles_that_touch_the_window() {
     let sample = 2.0_f64.powi(-39);
     let edge = sample / 4.;

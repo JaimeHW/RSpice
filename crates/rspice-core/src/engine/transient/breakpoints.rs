@@ -34,7 +34,7 @@ pub(super) struct SourceBreakpointContext {
 
 /// Clock extraction can feed either the ordinary tolerant controller or a
 /// bounded exact event owner. The waveform geometry is shared.
-pub(super) trait SourceClockSink {
+pub(in crate::engine) trait SourceClockSink {
     fn insert_clock(&mut self, time: Value);
     fn clock_count(&self) -> usize;
     fn minimum_clock(&self) -> Value {
@@ -53,6 +53,27 @@ impl SourceClockSink for BreakpointManager {
     }
     fn clock_count(&self) -> usize {
         self.scheduled_len()
+    }
+}
+
+/// Only native integration may refine the clock tolerance. Exact event
+/// lists, periodic meshes and reference timestep policies keep their rules.
+struct SourceSchedule<'a> {
+    manager: &'a mut BreakpointManager,
+    native_stop: Option<Value>,
+}
+
+impl SourceClockSink for SourceSchedule<'_> {
+    fn insert_clock(&mut self, time: Value) {
+        if let Some(stop) = self.native_stop {
+            self.manager.add_native_source_clock(time, stop);
+        } else {
+            self.manager.add(time);
+        }
+    }
+
+    fn clock_count(&self) -> usize {
+        self.manager.scheduled_len()
     }
 }
 
@@ -1776,7 +1797,10 @@ impl Engine {
             circuit,
             window,
             None,
-            breakpoints,
+            &mut SourceSchedule {
+                manager: breakpoints,
+                native_stop: (timestep == TimestepPolicy::Native).then_some(tstop),
+            },
             abort,
             max_points,
             SourceBreakpointGeometry::Authored,
@@ -1848,7 +1872,7 @@ impl Engine {
         circuit: &crate::circuit::CircuitData,
         window: BreakpointWindow,
         selected_sources: Option<&std::collections::HashSet<String>>,
-        breakpoints: &mut BreakpointManager,
+        breakpoints: &mut impl SourceClockSink,
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
         geometry: SourceBreakpointGeometry,

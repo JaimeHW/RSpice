@@ -6690,6 +6690,14 @@ impl Engine {
         } else {
             Self::ngspice_hard_min_timestep(hinted_max_step, preferred_min_dt)
         };
+        // A short burst may have narrowed the native source schedule. Keep
+        // the floor at most one tenth of that merge interval as for TMAX,
+        // without shortening the steps through a long quiet prefix.
+        if numerical.timestep == TimestepPolicy::Native
+            && breakpoints.merge_tolerance() < Self::ngspice_breakpoint_tolerance(hinted_max_step)
+        {
+            policy_min_dt = policy_min_dt.min(0.1 * breakpoints.merge_tolerance());
+        }
         let hard_min_dt = hard_min_at_clock(policy_min_dt, model_min_dt, resume_time);
         // The floor the stepper will have at the stop time, which is the one
         // that decides whether a breakpoint just before it is another instant.
