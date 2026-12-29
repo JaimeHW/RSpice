@@ -106,6 +106,13 @@ fn controlled_observations_keep_the_metered_path_gain_and_polarity() {
         ("out nz", "0", "F1 y 0 Vsen 1", 1., -current * 1e4),
         ("out nz", "r", "E1 y r out ref 1\nRy r 0 71", 1., drop),
         ("out nz", "ref", "E1 y ref out ref 1", 1., drop),
+        (
+            "out nz",
+            "ref",
+            "E1 y ref out ref -100\nCy y ref 100u",
+            1.,
+            -100. * drop,
+        ),
         ("out nz", "ref", "G2 ref y out ref 1k", 1., 1e7 * drop),
         ("nz out", "ref", "H1 y ref Vsen 10k", -1., -current * 1e4),
     ] {
@@ -122,11 +129,15 @@ fn controlled_observations_keep_the_metered_path_gain_and_polarity() {
                     name,
                     (!branch && reference != "0").then_some(reference),
                     branch,
-                    &[1e3],
+                    &[1e3, 1e6],
                     &NoAbort,
                 )
                 .unwrap();
-            relative(result.sources[0].transfer[0].re, expected);
+            assert_eq!(result.sources[0].transfer.len(), 2);
+            for transfer in &result.sources[0].transfer {
+                relative(transfer.re, expected);
+                assert!(transfer.im.abs() <= 1e-9 * expected.abs());
+            }
         }
         for point in noise(&engine, &deck, "V1") {
             relative(point.input_gain_magnitude, drop);

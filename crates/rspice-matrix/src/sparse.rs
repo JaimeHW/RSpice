@@ -7976,14 +7976,15 @@ fn driven_branch_component(
             count_load(j, x);
         }
         if load >= 32. * Value::EPSILON.sqrt() * strong {
-            // A transconductance into the shared reference contributes
-            // opposing terms, one merged into the diagonal. Only their
-            // net value loads the common voltage in the adjoint.
+            // A control or a floating output load on the shared reference
+            // contributes opposing terms. For a reciprocal load, verify
+            // its opposite diagonal too before using only the net load.
             let (j, x) = cross?;
             if !adjoint
                 || terms != 2
                 || complex_abs1(net) >= 32. * Value::EPSILON.sqrt() * strong
-                || find_csc_offset(csc, node, j).is_some_and(|k| values[k] == x)
+                || (find_csc_offset(csc, node, j).is_some_and(|k| values[k] == x)
+                    && diagonal(j) != -x)
             {
                 return None;
             }
