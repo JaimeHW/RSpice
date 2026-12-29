@@ -314,7 +314,7 @@ impl ProcessLowerer<'_> {
         required: &mut BTreeSet<DigitalLocalId>,
     ) {
         match statement {
-            DigitalStatement::Block(block) => {
+            DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
                 let Some(scope) = self.static_scopes.get(&block.span).cloned() else {
                     return;
                 };
@@ -385,11 +385,6 @@ impl ProcessLowerer<'_> {
                 }
                 self.mark_names(&names, required);
             }
-            DigitalStatement::Fork(block) => {
-                for statement in &block.statements {
-                    self.storage_dependencies(statement, required);
-                }
-            }
             DigitalStatement::Wait(wait) => {
                 // The condition is an event expression the thread waits on.
                 let mut names = BTreeSet::new();
@@ -429,11 +424,28 @@ impl ProcessLowerer<'_> {
         locals: &mut BTreeSet<DigitalLocalId>,
         module: &mut BTreeSet<String>,
     ) {
-        if let DigitalStatement::Block(block) = statement {
+        if let DigitalStatement::Block(block) | DigitalStatement::Fork(block) = statement {
             let Some(scope) = self.static_scopes.get(&block.span).cloned() else {
                 return;
             };
             self.scopes.push(scope);
+            // A declaration assignment on entry reads its initializer as
+            // part of the guarded statement. Static startup does not.
+            let automatic = self
+                .calls
+                .threads
+                .routine
+                .as_ref()
+                .is_some_and(|r| r.automatic_blocks);
+            let lifetime = (!automatic).then_some(crate::ast::ConstLifetime::Automatic);
+            for (offset, _, init) in Self::block_initializers(block, lifetime) {
+                let saved = self.sv_visible_through;
+                self.sv_visible_through = saved.map(|_| offset);
+                let mut names = BTreeSet::new();
+                self.event_expression_reads(init, &mut names);
+                self.bind_event_reads(names, locals, module);
+                self.sv_visible_through = saved;
+            }
             for statement in &block.statements {
                 self.scoped_reads(statement, locals, module);
             }
@@ -491,7 +503,7 @@ impl ProcessLowerer<'_> {
                     self.event_expression_reads(argument, &mut names);
                 }
             }
-            DigitalStatement::Fork(block) => children.extend(&block.statements),
+            DigitalStatement::Fork(_) => unreachable!("fork handled above"),
             DigitalStatement::Wait(wait) => {
                 // IEEE 1364-2005 §9.7.5 excludes the wait condition from
                 // an outer @*. The wait has its own storage dependency above.
@@ -512,15 +524,30 @@ impl ProcessLowerer<'_> {
             | DigitalStatement::Null(_) => {}
             DigitalStatement::Block(_) => unreachable!("block handled above"),
         }
+        self.bind_event_reads(names, locals, module);
+        for child in children {
+            self.scoped_reads(child, locals, module);
+        }
+    }
+
+    fn bind_event_reads(
+        &self,
+        names: BTreeSet<String>,
+        locals: &mut BTreeSet<DigitalLocalId>,
+        module: &mut BTreeSet<String>,
+    ) {
         for name in names {
             if let Some(local) = self.lookup_local(&name) {
-                locals.insert(local);
+                // An automatic const cannot change during a wait. When
+                // declared inside @*, its initializer provides the reads.
+                if self.locals[usize::from(local)].const_lifetime
+                    != Some(crate::ast::ConstLifetime::Automatic)
+                {
+                    locals.insert(local);
+                }
             } else {
                 module.insert(name);
             }
-        }
-        for child in children {
-            self.scoped_reads(child, locals, module);
         }
     }
 
@@ -545,13 +572,7 @@ impl ProcessLowerer<'_> {
         self.event_expression_reads(&statement.condition, &mut names);
         let mut loop_locals = BTreeSet::new();
         let mut loop_module = BTreeSet::new();
-        for name in names {
-            if let Some(local) = self.lookup_local(&name) {
-                loop_locals.insert(local);
-            } else {
-                loop_module.insert(name);
-            }
-        }
+        self.bind_event_reads(names, &mut loop_locals, &mut loop_module);
         self.scoped_reads(&statement.body, &mut loop_locals, &mut loop_module);
         for assign in &statement.init {
             let DigitalLValue::Identifier { name, .. } = &assign.target else {

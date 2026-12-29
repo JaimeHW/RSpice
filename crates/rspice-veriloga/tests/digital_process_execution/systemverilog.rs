@@ -496,6 +496,68 @@ fn bits_builtin_types_and_expressions_are_self_determined() {
 }
 
 #[test]
+fn implicit_events_observe_automatic_initializers_in_declaration_scope() {
+    let mut h = fixture(
+        "logic x, y, q, fixed, forked;
+         always @* begin : choose
+             const automatic logic tmp=x;
+             const automatic logic x=y;
+             q=tmp^x;
+         end
+         always @* begin const automatic int width=$bits(x); fixed=width; end
+         always @* fork : parallel
+             const automatic logic tmp=x;
+             forked=tmp;
+         join",
+    );
+    let first = expect_suspended(h.start(0));
+    assert_eq!(
+        event(&first),
+        [
+            DigitalSensitivityTerm::whole(h.signal("x"), None),
+            DigitalSensitivityTerm::whole(h.signal("y"), None),
+        ]
+    );
+    h.set("x", "1");
+    h.set("y", "0");
+    let next = expect_suspended(h.resume(0, first.resume_state()));
+    assert_eq!(h.get("q"), "1");
+    h.set("y", "1");
+    expect_suspended(h.resume(0, next.resume_state()));
+    assert_eq!(h.get("q"), "0");
+    let fixed = expect_suspended(h.start(1));
+    assert!(event(&fixed).is_empty());
+    let forked = expect_suspended(h.start(2));
+    assert_eq!(
+        event(&forked),
+        [DigitalSensitivityTerm::whole(h.signal("x"), None)]
+    );
+}
+
+#[test]
+fn implicit_task_wait_observes_block_initializers_at_entry() {
+    let mut h = fixture(
+        "logic x, y, q;
+         task automatic run();
+             @* begin integer a=x; logic b=y; q=a^b; end
+         endtask
+         initial run();",
+    );
+    let stop = expect_suspended(h.run());
+    assert_eq!(
+        event(&stop),
+        [
+            DigitalSensitivityTerm::whole(h.signal("x"), None),
+            DigitalSensitivityTerm::whole(h.signal("y"), None),
+        ]
+    );
+    h.set("x", "1");
+    h.set("y", "0");
+    expect_finished(h.resume(0, stop.resume_state()));
+    assert_eq!(h.get("q"), "1");
+}
+
+#[test]
 fn implicit_events_skip_query_operands_but_read_dynamic_dimensions() {
     let mut h = fixture(
         "logic [3:0] a; logic x; integer axis=1;

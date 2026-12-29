@@ -4339,6 +4339,34 @@ impl ProcessLowerer<'_> {
         block
     }
 
+    // A process splits static startup from automatic block entry. In
+    // routines the selected slot or signal determines the lifetime.
+    fn block_initializers(
+        inner: &crate::ast::DigitalBlock,
+        lifetime: Option<crate::ast::ConstLifetime>,
+    ) -> impl Iterator<Item = (u32, &SmolStr, &Expression)> {
+        use crate::ast::ConstLifetime::{Automatic, Static};
+        let numeric = if lifetime == Some(Automatic) {
+            &[][..]
+        } else {
+            &inner.variables
+        };
+        numeric
+            .iter()
+            .flat_map(|d| &d.items)
+            .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?)))
+            .chain(
+                inner
+                    .digital_variables
+                    .iter()
+                    .filter(move |d| {
+                        lifetime.is_none_or(|kind| d.const_lifetime.unwrap_or(Static) == kind)
+                    })
+                    .flat_map(|d| &d.items)
+                    .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?))),
+            )
+    }
+
     /// A routine has to install its slots (including arguments) or shared
     /// storage before evaluating any declaration assignments.
     fn initialize_block_locals(
@@ -4347,28 +4375,15 @@ impl ProcessLowerer<'_> {
         inner: &crate::ast::DigitalBlock,
         entering: bool,
     ) {
-        let automatic_only = entering && self.process.is_some();
-        let automatic = |d: &crate::ast::DigitalVariableDecl| {
-            d.const_lifetime == Some(crate::ast::ConstLifetime::Automatic)
-        };
-        if automatic_only && !inner.digital_variables.iter().any(automatic) {
+        use crate::ast::ConstLifetime::{Automatic, Static};
+        let lifetime = self
+            .process
+            .is_some()
+            .then_some(if entering { Automatic } else { Static });
+        let mut initializers: Vec<_> = Self::block_initializers(inner, lifetime).collect();
+        if initializers.is_empty() {
             return;
         }
-        let mut initializers: Vec<_> = inner
-            .variables
-            .iter()
-            .filter(|_| !automatic_only)
-            .flat_map(|d| &d.items)
-            .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?)))
-            .chain(
-                inner
-                    .digital_variables
-                    .iter()
-                    .filter(|d| self.process.is_none() || automatic(d) == entering)
-                    .flat_map(|d| &d.items)
-                    .filter_map(|item| Some((item.span.start, &item.name, item.init.as_ref()?))),
-            )
-            .collect();
         // These offsets belong to the same preprocessed source stream. Keep
         // the authored order even though the AST separates declaration kinds.
         initializers.sort_by_key(|(offset, ..)| *offset);
