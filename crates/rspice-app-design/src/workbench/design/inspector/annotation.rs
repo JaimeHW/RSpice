@@ -5,12 +5,14 @@
 //! in a symbol are styled alike. Each change is one undo step.
 
 use super::*;
+use crate::schematic::view::sheet_visibility::off_active_sheet;
 use rspice_design::schematic::design_note::{
     DESIGN_NOTE_SIZE_CHOICES, DesignNote, SymbolTextAlign, design_note_size_label,
 };
 use rspice_design::schematic::documentation_shape::{
     DocumentationShape, SymbolDash, SymbolFill, SymbolStroke,
 };
+use rspice_design::schematic::label_side::placed_label_side;
 use rspice_design::schematic::net_label::{
     NetLabel, NetLabelKind, NetLabelSide, SupplyDirection, SupplyGlyph,
 };
@@ -204,6 +206,14 @@ const SIDES: [NetLabelSide; 9] = [
     NetLabelSide::RisingBeside,
 ];
 
+/// The ways an off-sheet connector's flag runs from its point.
+const FLAG_SIDES: [NetLabelSide; 4] = [
+    NetLabelSide::Right,
+    NetLabelSide::Left,
+    NetLabelSide::Above,
+    NetLabelSide::Below,
+];
+
 /// A selected net label's kind and the side its name stands on: a local
 /// label can become an off-sheet connector or a supply and back, as KiCad's
 /// "Change to" turns a label into another kind, keeping its name and place.
@@ -291,15 +301,28 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         }
         NetLabelKind::Local => {}
     }
+    if kind.is_off_sheet() && !label.kind.is_off_sheet() {
+        side = flag_side(cx.model, &label, kind);
+    }
     // A supply's name follows its symbol, so it has no side to choose.
+    let sides: &[_] = if kind.is_off_sheet() {
+        &FLAG_SIDES
+    } else {
+        &SIDES
+    };
+    let stands = if kind.is_off_sheet() {
+        side.along_wire()
+    } else {
+        side
+    };
     if !matches!(kind, NetLabelKind::Supply { .. })
         && let Some(next) = choice_row(
             ui,
             "Side",
             ("label-side", label.id),
-            &SIDES,
+            sides,
             side_label,
-            side,
+            stands,
             writable,
         )
     {
@@ -339,6 +362,22 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         return;
     }
     change_label(cx, label, kind, side, offset);
+}
+
+/// The side the flag of `label`, made a connector of `kind`, stands on: away
+/// from its pin or wire end, and off a wire that runs on both ways.
+fn flag_side(model: &mut Model, label: &NetLabel, kind: NetLabelKind) -> NetLabelSide {
+    let connector = NetLabel {
+        kind,
+        ..label.clone()
+    };
+    let symbols = model.frame_symbol_context();
+    placed_label_side(
+        model.schematic.document(),
+        &connector,
+        off_active_sheet(&model.workspace),
+        |part| symbols.resolved_symbol(part),
+    )
 }
 
 fn change_label(

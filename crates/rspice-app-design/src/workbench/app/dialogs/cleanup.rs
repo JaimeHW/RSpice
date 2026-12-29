@@ -9,7 +9,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_design::schematic::{
     label_side::{LabelGround, arranged_label_sides},
-    net_label::NetLabelSide,
+    net_label::{NetLabel, NetLabelSide},
 };
 use rspice_schematic_editor::requests::EditorRequestSource;
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, Group, TableState};
@@ -30,7 +30,16 @@ pub struct CleanupDialogState {
     table: TableState,
 }
 
-fn side(side: NetLabelSide) -> &'static str {
+/// Where `label`'s name stands on `side`, or which way its flag runs there.
+fn side(label: &NetLabel, side: NetLabelSide) -> &'static str {
+    if label.kind.is_off_sheet() {
+        return match side.along_wire() {
+            NetLabelSide::Left => "Left",
+            NetLabelSide::Above => "Up",
+            NetLabelSide::Below => "Down",
+            _ => "Right",
+        };
+    }
     match side {
         NetLabelSide::Right => "Upper right",
         NetLabelSide::Left => "Upper left",
@@ -67,7 +76,7 @@ impl CleanupDialogState {
                 rows.push(Row {
                     object: label.name.clone(),
                     location: format!("{}, {}", label.pos.x, label.pos.y),
-                    change: format!("{} → {}", side(label.side), side(to)),
+                    change: format!("{} → {}", side(label, label.side), side(label, to)),
                 });
                 label.side = to;
             }
