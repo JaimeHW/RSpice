@@ -4164,16 +4164,33 @@ impl ProcessLowerer<'_> {
     /// assignments then run in source order, interleaving numeric and
     /// packed declarations. Visibility during assignment follows the dialect.
     fn declare_block_locals(&mut self, block: BlockId, inner: &crate::ast::DigitalBlock) {
-        let names: BTreeSet<_> =
-            inner
-                .variables
-                .iter()
-                .flat_map(|declaration| declaration.items.iter().map(|item| item.name.to_string()))
-                .chain(inner.digital_variables.iter().flat_map(|declaration| {
-                    declaration.items.iter().map(|item| item.name.to_string())
-                }))
-                .collect();
+        let sv = self.sv_visible_through.is_some();
+        let mut names = BTreeSet::new();
+        if !sv {
+            names.extend(
+                inner
+                    .variables
+                    .iter()
+                    .flat_map(|d| d.items.iter().map(|item| item.name.to_string())),
+            );
+            names.extend(
+                inner
+                    .digital_variables
+                    .iter()
+                    .flat_map(|d| d.items.iter().map(|item| item.name.to_string())),
+            );
+        }
+        // SV bounds see declarations preceding the item being sized. The
+        // parser retains source order within each list, so merge the lists
+        // as we go. Other dialects retain their whole-scope array checks.
+        let mut packed = inner.digital_variables.iter().peekable();
         for declaration in &inner.variables {
+            if sv {
+                while let Some(earlier) = packed.next_if(|d| d.span.start < declaration.span.start)
+                {
+                    self.declare_packed_locals(block, earlier, &names);
+                }
+            }
             // A `real` is not a narrow four-state value and does not go through
             // the width machinery at all: it is declared, initialized and read
             // in the real domain, which is what lets a process hold what a
@@ -4221,41 +4238,50 @@ impl ProcessLowerer<'_> {
             }
         }
 
-        for declaration in &inner.digital_variables {
-            let signed = declaration.signedness.is_signed();
-            let bounds = match &declaration.range {
-                None => Some(VectorBounds::SCALAR),
-                Some(range) => match (self.constant(&range.msb), self.constant(&range.lsb)) {
-                    (Some(msb), Some(lsb)) => Some(VectorBounds { msb, lsb }),
-                    _ => {
-                        self.error(
-                            "the bounds of a process-local `reg` must be literal in this wave",
-                            range.span,
-                        );
-                        None
-                    }
-                },
-            };
-            let Some(bounds) = bounds else { continue };
-            if bounds.width() > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
-                self.error(
-                    "the process-local vector exceeds the supported width",
-                    declaration.span,
-                );
-                continue;
-            }
-            for item in &declaration.items {
-                let local = self.declare_local(
-                    block,
-                    Some(item.name.clone()),
-                    routines::RoutineShape::bits(bounds, signed, declaration.kind.is_two_state()),
-                    item.span,
-                    None,
-                );
-                self.locals[usize::from(local)].packed = declaration.range.is_some();
-                self.locals[usize::from(local)].const_lifetime = declaration.const_lifetime;
-                self.declare_local_array(block, local, &item.dimensions, &names);
-            }
+        for declaration in packed {
+            self.declare_packed_locals(block, declaration, &names);
+        }
+    }
+
+    fn declare_packed_locals(
+        &mut self,
+        block: BlockId,
+        declaration: &crate::ast::DigitalVariableDecl,
+        names: &BTreeSet<String>,
+    ) {
+        let signed = declaration.signedness.is_signed();
+        let bounds = match &declaration.range {
+            None => Some(VectorBounds::SCALAR),
+            Some(range) => match (self.constant(&range.msb), self.constant(&range.lsb)) {
+                (Some(msb), Some(lsb)) => Some(VectorBounds { msb, lsb }),
+                _ => {
+                    self.error(
+                        "the bounds of a process-local `reg` must be literal in this wave",
+                        range.span,
+                    );
+                    None
+                }
+            },
+        };
+        let Some(bounds) = bounds else { return };
+        if bounds.width() > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+            self.error(
+                "the process-local vector exceeds the supported width",
+                declaration.span,
+            );
+            return;
+        }
+        for item in &declaration.items {
+            let local = self.declare_local(
+                block,
+                Some(item.name.clone()),
+                routines::RoutineShape::bits(bounds, signed, declaration.kind.is_two_state()),
+                item.span,
+                None,
+            );
+            self.locals[usize::from(local)].packed = declaration.range.is_some();
+            self.locals[usize::from(local)].const_lifetime = declaration.const_lifetime;
+            self.declare_local_array(block, local, &item.dimensions, names);
         }
     }
 

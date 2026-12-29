@@ -167,8 +167,14 @@ impl ProcessLowerer<'_> {
         let mut axes = Vec::with_capacity(dimensions.len());
         for dimension in dimensions {
             let mut reads = BTreeSet::new();
-            collect_expression_reads(&dimension.start, &mut reads);
-            collect_expression_reads(&dimension.end, &mut reads);
+            if !scope_names.is_empty() {
+                collect_expression_reads(&dimension.start, &mut reads);
+                collect_expression_reads(&dimension.end, &mut reads);
+            }
+            // The new name is visible in its initializer, after its dimensions.
+            let saved = self.sv_visible_through;
+            self.sv_visible_through =
+                saved.map(|_| self.locals[usize::from(local)].span.start.saturating_sub(1));
             let bounds = if reads.iter().any(|name| scope_names.contains(name)) {
                 None
             } else if dimension.by_size {
@@ -178,6 +184,7 @@ impl ProcessLowerer<'_> {
                 self.constant(&dimension.start)
                     .zip(self.constant(&dimension.end))
             };
+            self.sv_visible_through = saved;
             let Some(bounds) = bounds else {
                 self.error(
                     if dimension.by_size {

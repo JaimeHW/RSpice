@@ -282,6 +282,40 @@ fn constant_bounds_query_the_visible_local_type() {
 }
 
 #[test]
+fn later_locals_do_not_hide_parameters_in_declaration_bounds() {
+    let src = r#"module m;
+        parameter integer W=4;
+        function automatic integer widths();
+            logic [W-1:0] word;
+            integer a[W];
+            integer W;
+            return $bits(word)*16+$size(a);
+        endfunction
+        function automatic integer query();
+            logic [2:0] W;
+            integer a[$bits(W)];
+            return $size(a);
+        endfunction
+        localparam integer FOLDED=widths();
+        logic [7:0] live, folded, block_size, queried;
+        initial begin : scope
+            integer b[0:W-1];
+            logic W;
+            live=widths(); folded=FOLDED; block_size=$size(b); queried=query();
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["live", "folded", "block_size", "queried"]),
+        ["01000100", "01000100", "00000100", "00000011"]
+    );
+    refused(
+        "module m; parameter W=4; initial begin : scope logic W; integer a[W]; end endmodule",
+        "positive integral constant",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;
