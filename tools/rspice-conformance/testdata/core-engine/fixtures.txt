@@ -176,28 +176,35 @@ D1 out 0 dmodel temp=27
 @@ dnbainactive.cir
 * Same-slot nonblocking ordering
 .va "dnbainactive.vams" module=dnba
-X1 a y z dnba
+X1 a y z rev seen dnba
 Va a 0 0
 R1 y 0 1k
 R2 z 0 1k
+R3 rev 0 1k
+R4 seen 0 1k
 .tran 0.1n 4n 0 0.1n
 .end
 @@ dnbainactive.vams
 `timescale 1ns/1ps
-module dnba(a,y,z);
-inout a,y,z; electrical a,y,z;
-reg trig=0, q=0, r=0;
+module dnba(a,y,z,rev,seen);
+inout a,y,z,rev,seen; electrical a,y,z,rev,seen;
+reg trig=0, q=0, r=0, s=0, hit=0;
 initial begin
  #1;
  q <= #2 1;
  q <= @(posedge trig) 0;
  r <= #2 1;
  r <= #2 0;
+ s <= @(posedge trig) 0;
+ s <= #2 1;
+ hit <= @(posedge trig) 1;
  #2; #0 trig=1;
 end
 analog begin
  V(y)<+q;
  V(z)<+r;
+ V(rev)<+s;
+ V(seen)<+hit;
 end
 endmodule
 @@ fft_dist.cir

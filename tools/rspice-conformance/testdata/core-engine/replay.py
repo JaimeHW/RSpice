@@ -316,7 +316,12 @@ def evaluate(checks, tables, logs, errors, reports, codes):
 
     # ngspice 46 inserts its RQ/VQ drain branch only for RD > 0.
     check(-1, lambda: [op(k, "I(V1)") for k in ("quasi", "quasird")], [-2.5, -.7426573862])
-    check(-2, lambda: yz("dnbainactive"), [1, 0])  # Icarus 13.0, digital-only reduction
+    # IEEE 1800-2017 4.6 and 10.4.2 preserve execution order for NBAs
+    # in one process updating in one time slot. Check both statement
+    # orders and the event itself. Icarus 13 gives the timed write
+    # priority in both orders, which hides a lost event on Y.
+    check(-2, lambda: [v("dnbainactive", f"V({name})", -1)
+                       for name in ("Y", "Z", "REV", "SEEN")], [0, 0, 1, 1])
     for i, k, names in ((-3, "meas_const", ["DIST"]), (-4, "meas_zeroonly", ["DIST"]),
                         (-5, "fft_zero", ["SNDR1", "ENOB1", "THD1", "SFDR1", "SNR1"])):
         check(i, lambda: unavailable(reports[k], names, codes[k], "fundamental", logs[k]), 1)
