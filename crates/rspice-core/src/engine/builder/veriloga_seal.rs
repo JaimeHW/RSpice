@@ -186,9 +186,24 @@ fn with_insertions(
 mod tests {
     use super::*;
 
-    /// `shaped` reads a noise process, so the noise pass is the ordinary pass
-    /// with the shadows' steps inserted.
+    /// The product's noise gain reads both factors, so both ordinary
+    /// writes stay live beside the noise shadow of each factor.
     const NOISE_SHADOWED: &str = r#"
+module noise_ddx(p, n);
+    inout p, n;
+    electrical p, n;
+    real gain, process, shaped;
+    analog begin
+        gain = 2.0;
+        process = 1.0 + white_noise(1.0, "shared");
+        shaped = gain * process;
+        I(p, n) <+ process * shaped;
+    end
+endmodule
+"#;
+
+    // Only the voltage derivative used by the gain survives on replay.
+    const NOISE_PRUNED: &str = r#"
 module noise_ddx(p, n);
     inout p, n;
     electrical p, n;
@@ -228,7 +243,7 @@ endmodule
     #[test]
     fn a_sealed_artifact_opens_to_exactly_the_pair_it_sealed() {
         let report = compiled(NOISE_SHADOWED, "noise_ddx");
-        let (model, canonical_ir) = (&report.model, &report.canonical_ir);
+        let model = &report.model;
         assert!(
             model.noise_assignment_steps.len() > model.assignment_steps.len(),
             "the fixture's noise pass inserts the shadows' steps"
@@ -241,6 +256,21 @@ endmodule
             model.noise_assignment_steps.len() - model.assignment_steps.len()
         );
 
+        assert_roundtrip(&report);
+    }
+
+    #[test]
+    fn a_pruned_noise_pass_round_trips_independently() {
+        let report = compiled(NOISE_PRUNED, "noise_ddx");
+        let model = &report.model;
+        assert!(!model.noise_assignment_steps.is_empty());
+        assert!(model.noise_assignment_steps.len() < model.assignment_steps.len());
+        assert!(noise_pass_insertions(model).unwrap().is_none());
+        assert_roundtrip(&report);
+    }
+
+    fn assert_roundtrip(report: &rspice_veriloga::RuntimeCompileReport) {
+        let (model, canonical_ir) = (&report.model, &report.canonical_ir);
         let sealed = seal_veriloga_artifact(model, canonical_ir).expect("the pair seals");
         assert!(
             sealed.bytes.len() < encoded(&(model, canonical_ir)).len(),
