@@ -4942,26 +4942,40 @@ endmodule
 
     #[test]
     fn wasm_nested_widths_advance_once_in_both_plans() {
-        use super::abi::FRAME_RESULT_OFFSET;
         let source = "module widths(p,n); inout p,n; electrical p,n; genvar i;
             analog for(i=0;i<2;i=i+1)
                 I(p,n)<+transition(V(p,n),0,transition(1+i+V(p,n),0,1,1,0.125));
             endmodule";
+        check_transition_steps(source, "widths", [0., 0., 0.75, 1.5, 2.]);
+    }
+
+    #[test]
+    fn wasm_indexed_transition_histories_in_both_plans() {
+        let source = "module indexed(p,n); inout p,n; electrical p,n; real a[0:1];
+            analog begin
+                a[0]=0; a[1]=0;
+                a[transition(V(p,n),0,1,1,0.125)>0.5]=transition(2*V(p,n),0,2,2,0.25);
+                I(p,n)<+a[0]+2*a[1];
+            end endmodule";
+        check_transition_steps(source, "indexed", [0., 0., 0.5, 2., 4.]);
+    }
+
+    fn check_transition_steps(source: &str, module: &str, expected: [f64; 5]) {
+        use super::abi::FRAME_RESULT_OFFSET;
         for postfix in [false, true] {
-            let mut h = FusedKernelHarness::for_source_with_plan(source, "widths", postfix);
+            let mut h = FusedKernelHarness::for_source_with_plan(source, module, postfix);
             h.reset();
             let value = h.stamp_value_export(0);
-            for (time, input, expected) in [
-                (0., 0., 0.),
-                (1., 1., 0.),
-                (1.5, 1., 0.75),
-                (2., 1., 1.5),
-                (3., 1., 2.),
-            ] {
+            let mut previous = 0.;
+            for ((time, input), expected) in [(0., 0.), (1., 1.), (1.5, 1.), (2., 1.), (3., 1.)]
+                .into_iter()
+                .zip(expected)
+            {
                 let ctx = h.store.data_mut().context_mut();
                 ctx.analysis_type = 2;
                 ctx.time = time;
-                ctx.set_timestep(0.5);
+                ctx.set_timestep(time - previous);
+                previous = time;
                 ctx.begin_stateful_evaluation();
                 h.write_f64(FusedKernelHarness::VOLTAGES as usize, input);
                 h.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.);

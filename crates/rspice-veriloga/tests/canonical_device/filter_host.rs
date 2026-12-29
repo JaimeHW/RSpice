@@ -711,6 +711,7 @@ fn compare_runtime() {
     compare!(limited);
     compare!(delayed_step);
     compare!(nested_widths);
+    compare!(indexed_steps);
     compare!(guarded_sample);
     compare!(znd);
     compare!(zchain);

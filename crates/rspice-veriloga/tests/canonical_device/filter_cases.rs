@@ -12,6 +12,7 @@ fn runtime_reference(name: &str, source: &str) -> String {
             | "limited"
             | "delayed_step"
             | "nested_widths"
+            | "indexed_steps"
             | "guarded_sample"
             | "znd"
             | "zchain"
@@ -86,6 +87,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         "parameter real beta=1;"
     } else if name == "delayed_step" {
         "parameter real tt=0.02;"
+    } else if name == "indexed_steps" {
+        "real a[0:1];"
     } else if name == "nested_widths" {
         "genvar k;"
     } else if name == "selected_delay" {
@@ -120,6 +123,10 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
         (
             "nested_widths",
             "for(k=0;k<2;k=k+1) I(y)<+transition(V(x),0,transition(1+k+abs(V(x)),0,0.25,0.25,0.125));",
+        ),
+        (
+            "indexed_steps",
+            "a[0]=0; a[1]=0; a[transition(V(x),0,0.25,0.25,0.125)>0.5]=transition(2*V(x),0,0.5,0.5,0.25); I(y)<+a[0]+2*a[1];",
         ),
         (
             "guarded_sample",
