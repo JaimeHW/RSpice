@@ -10032,12 +10032,20 @@ impl ComplexMatrix {
     /// Whether a complex coefficient has a retained rounding remainder
     /// beyond the values exposed by row and column iteration.
     pub fn has_stamp_remainder(&self, row: usize, column: usize) -> bool {
+        self.stamp_remainder(row, column) != Complex64::ZERO
+    }
+
+    /// Retained low part of this coefficient, or zero for an absent entry.
+    /// Add it after subtracting known stamps from the row or column value.
+    pub fn stamp_remainder(&self, row: usize, column: usize) -> Complex64 {
         if self.real_lo.is_empty() && self.imag_lo.is_empty() {
-            return false;
+            return Complex64::ZERO;
         }
-        find_csc_offset(&self.csc, row, column).is_some_and(|k| {
-            self.real_lo.get(k).is_some_and(|&x| x != 0.0)
-                || self.imag_lo.get(k).is_some_and(|&x| x != 0.0)
+        find_csc_offset(&self.csc, row, column).map_or(Complex64::ZERO, |k| {
+            Complex64::new(
+                self.real_lo.get(k).copied().unwrap_or_default(),
+                self.imag_lo.get(k).copied().unwrap_or_default(),
+            )
         })
     }
 
@@ -13673,6 +13681,8 @@ mod tests {
                     matrix.add(0, 0, large);
                     matrix.add_real(0, 0, weak.re);
                     assert!(matrix.has_stamp_remainder(0, 0));
+                    assert_eq!(matrix.stamp_remainder(0, 0), Complex64::new(weak.re, 0.));
+                    assert_eq!(matrix.stamp_remainder(0, 1), Complex64::ZERO);
                     matrix.add_imag(0, 0, weak.im);
                     matrix.try_add(0, 0, -large).unwrap();
                 }
