@@ -238,28 +238,7 @@ pub fn s_column_from_port_voltages(
             if row == excited {
                 voltages[row] * 2.0 - Complex64::new(1.0, 0.0)
             } else {
-                let source_scale = excited_z0.sqrt();
-                let port_scale = reference_impedances[row].sqrt();
-                let ratio = source_scale / port_scale;
-                let scale = |value: Value| {
-                    if value == 0.0 {
-                        return value;
-                    }
-                    let result = value * 2.0 * ratio;
-                    if ratio.is_normal() && result.is_normal() {
-                        return result;
-                    }
-                    // Preserve finite waves when an intermediate ratio or
-                    // product overflows/underflows. Keep the common path cheap.
-                    let (value, value_exp) = libm::frexp(value);
-                    let (source, source_exp) = libm::frexp(source_scale);
-                    let (port, port_exp) = libm::frexp(port_scale);
-                    libm::scalbn(
-                        value * (source / port),
-                        value_exp + source_exp - port_exp + 1,
-                    )
-                };
-                Complex64::new(scale(voltages[row].re), scale(voltages[row].im))
+                transmitted_wave(voltages[row], excited_z0, reference_impedances[row])
             }
         })
         .collect::<Vec<_>>();
@@ -273,6 +252,31 @@ pub fn s_column_from_port_voltages(
         )));
     }
     Ok(column)
+}
+
+fn transmitted_wave(voltage: Complex64, excited_z0: Value, port_z0: Value) -> Complex64 {
+    let source_scale = excited_z0.sqrt();
+    let port_scale = port_z0.sqrt();
+    let ratio = source_scale / port_scale;
+    let scale = |value: Value| {
+        if value == 0.0 {
+            return value;
+        }
+        let result = value * 2.0 * ratio;
+        if ratio.is_normal() && result.is_normal() {
+            return result;
+        }
+        // Preserve finite waves when an intermediate ratio or
+        // product overflows/underflows. Keep the common path cheap.
+        let (value, value_exp) = libm::frexp(value);
+        let (source, source_exp) = libm::frexp(source_scale);
+        let (port, port_exp) = libm::frexp(port_scale);
+        libm::scalbn(
+            value * (source / port),
+            value_exp + source_exp - port_exp + 1,
+        )
+    };
+    Complex64::new(scale(voltage.re), scale(voltage.im))
 }
 
 /// Renormalize real power waves directly, including ideal open/short circuits.
@@ -378,6 +382,27 @@ pub fn y_from_s(
     scattering: &[Vec<Complex64>],
     reference_impedances: &[Value],
 ) -> Result<Vec<Vec<Complex64>>, NetworkError> {
+    immittance_from_s(scattering, reference_impedances, Immittance::Admittance)
+}
+
+/// Z = D (I - S)^-1 (I + S) D, with the same power-wave convention as Y.
+pub(crate) fn z_from_s(
+    scattering: &[Vec<Complex64>],
+    reference_impedances: &[Value],
+) -> Result<Vec<Vec<Complex64>>, NetworkError> {
+    immittance_from_s(scattering, reference_impedances, Immittance::Impedance)
+}
+
+enum Immittance {
+    Admittance,
+    Impedance,
+}
+
+fn immittance_from_s(
+    scattering: &[Vec<Complex64>],
+    reference_impedances: &[Value],
+    kind: Immittance,
+) -> Result<Vec<Vec<Complex64>>, NetworkError> {
     let size = scattering.len();
     if size == 0
         || reference_impedances.len() != size
@@ -394,42 +419,67 @@ pub fn y_from_s(
         }
     }
 
-    let one = Complex64::new(1.0, 0.0);
-    let mut sum = scattering.to_vec();
-    let mut difference = vec![vec![Complex64::new(0.0, 0.0); size]; size];
-    for row in 0..size {
-        for column in 0..size {
-            difference[row][column] = -scattering[row][column];
+    let sign = match kind {
+        Immittance::Admittance => 1.0,
+        Immittance::Impedance => -1.0,
+    };
+    let mut result = scattering.to_vec();
+    for (row, values) in result.iter_mut().enumerate() {
+        for entry in values.iter_mut() {
+            *entry *= sign;
         }
-        sum[row][row] += one;
-        difference[row][row] += one;
+        values[row] += Complex64::ONE;
     }
-
-    let inverse = invert_complex_matrix_with_abort(&sum, &NoAbort)?
+    let inverse = invert_complex_matrix_with_abort(&result, &NoAbort)?
         .ok_or(NetworkError::SingularNormalization)?;
-    let inverse_scale = reference_impedances
+    let scale = reference_impedances
         .iter()
-        .map(|z0| 1.0 / z0.sqrt())
+        .map(|z0| match kind {
+            Immittance::Admittance => 1.0 / z0.sqrt(),
+            Immittance::Impedance => z0.sqrt(),
+        })
         .collect::<Vec<_>>();
 
-    let mut admittance = vec![vec![Complex64::new(0.0, 0.0); size]; size];
-    for row in 0..size {
-        for column in 0..size {
-            let product: Complex64 = (0..size)
-                .map(|k| inverse[row][k] * difference[k][column])
-                .sum();
-            let value = product * inverse_scale[row] * inverse_scale[column];
-            if !value.re.is_finite() || !value.im.is_finite() {
+    for (row, entries) in result.iter_mut().enumerate() {
+        for (column, entry) in entries.iter_mut().enumerate() {
+            // (I + A)^-1 (I - A) = 2 (I + A)^-1 - I. Off-diagonal
+            // products can otherwise lose a small transmission entirely.
+            // Keep the direct diagonal product near a perfect open or short.
+            let (product, row_scale) = if row == column {
+                let diagonal: Complex64 = (0..size)
+                    .map(|k| {
+                        let identity = if k == row {
+                            Complex64::ONE
+                        } else {
+                            Complex64::ZERO
+                        };
+                        inverse[row][k] * (identity - sign * scattering[k][row])
+                    })
+                    .sum();
+                (diagonal, scale[row])
+            } else {
+                (inverse[row][column], 2.0 * scale[row])
+            };
+            let factor = row_scale * scale[column];
+            *entry = if factor.is_normal() {
+                product * factor
+            } else {
+                product * row_scale * scale[column]
+            };
+            if !entry.re.is_finite() || !entry.im.is_finite() {
+                let name = match kind {
+                    Immittance::Admittance => "admittance",
+                    Immittance::Impedance => "impedance",
+                };
                 return Err(NetworkError::NumericalFailure(format!(
-                    "admittance conversion overflowed at ({}, {})",
+                    "{name} conversion overflowed at ({}, {})",
                     row + 1,
                     column + 1
                 )));
             }
-            admittance[row][column] = value;
         }
     }
-    Ok(admittance)
+    Ok(result)
 }
 
 /// Convert an N-port admittance matrix to scattering parameters,
@@ -458,32 +508,43 @@ pub fn s_from_y_with_abort(
         }
     }
 
-    let zero = Complex64::new(0.0, 0.0);
-    let one = Complex64::new(1.0, 0.0);
-    let mut plus = vec![vec![zero; size]; size];
-    let mut minus = vec![vec![zero; size]; size];
-    for row in 0..size {
-        for column in 0..size {
-            let identity = if row == column { one } else { zero };
-            let normalized = reference_impedances[row] * admittance[row][column];
-            plus[row][column] = identity + normalized;
-            minus[row][column] = identity - normalized;
+    let mut scattering = admittance.to_vec();
+    for (row, entries) in scattering.iter_mut().enumerate() {
+        for value in entries.iter_mut() {
+            *value *= reference_impedances[row];
         }
+        entries[row] += Complex64::ONE;
     }
-    let inverse = invert_complex_matrix_with_abort(&plus, abort)?
+    let inverse = invert_complex_matrix_with_abort(&scattering, abort)?
         .ok_or(NetworkError::SingularNormalization)?;
-    let mut scattering = vec![vec![zero; size]; size];
-    for row in 0..size {
+    for (row, entries) in scattering.iter_mut().enumerate() {
         if row % ABORT_POLL_STRIDE == 0 && abort.is_aborted() {
             return Err(NetworkError::Aborted);
         }
-        for column in 0..size {
-            for inner in 0..size {
-                scattering[row][column] += minus[row][inner] * inverse[inner][column];
-            }
-            scattering[row][column] *=
-                (reference_impedances[column] / reference_impedances[row]).sqrt();
-            if !scattering[row][column].re.is_finite() || !scattering[row][column].im.is_finite() {
+        for (column, entry) in entries.iter_mut().enumerate() {
+            // A column of (I + ZY)^-1 is the port voltage from a unit
+            // Thevenin drive. Read the transmitted wave directly, retaining
+            // the reflection numerator for nearly matched ports.
+            *entry = if row == column {
+                (0..size)
+                    .map(|k| {
+                        let identity = if k == row {
+                            Complex64::ONE
+                        } else {
+                            Complex64::ZERO
+                        };
+                        (identity - reference_impedances[row] * admittance[row][k])
+                            * inverse[k][row]
+                    })
+                    .sum()
+            } else {
+                transmitted_wave(
+                    inverse[row][column],
+                    reference_impedances[column],
+                    reference_impedances[row],
+                )
+            };
+            if !entry.re.is_finite() || !entry.im.is_finite() {
                 return Err(NetworkError::NumericalFailure(format!(
                     "scattering conversion overflowed at ({}, {})",
                     row + 1,
@@ -748,6 +809,55 @@ mod tests {
         ];
         let s = s_from_y_with_abort(&y, &[50.0, 75.0], &NoAbort).expect("conversion succeeds");
         assert!((s[0][1] - s[1][0]).norm() < 1e-14);
+    }
+
+    #[test]
+    fn unilateral_conversions_preserve_weak_complex_transmission() {
+        let g = Complex64::new(0.02, -0.13);
+        let large = 1e16;
+        let z0: [Value; 2] = [31.0, 83.0];
+        let scale = (z0[0] * z0[1]).sqrt();
+        let network = |input, output| {
+            [
+                vec![Complex64::new(input, 0.0), Complex64::ZERO],
+                vec![g, Complex64::new(output, 0.0)],
+            ]
+        };
+        let check = |matrix: Vec<Vec<Complex64>>, expected: Complex64| {
+            assert_eq!(matrix[0][1], Complex64::ZERO);
+            assert!((matrix[1][0] - expected).norm() < 1e-13 * expected.norm());
+        };
+        // Triangular matrices have a closed form even with a large shunt
+        // or an active input reflection.
+        let y = network(1.0 / z0[0], large);
+        check(
+            s_from_y_with_abort(&y, &z0, &NoAbort).unwrap(),
+            -g * (scale / (1.0 + z0[1] * large)),
+        );
+        check(
+            y_from_s(&network(large, 0.0), &z0).unwrap(),
+            -g * (2.0 / (1.0 + large) / scale),
+        );
+        check(
+            z_from_s(&network(-large, 0.0), &z0).unwrap(),
+            g * (2.0 / (1.0 + large) * scale),
+        );
+    }
+
+    #[test]
+    fn matched_unilateral_ports_need_no_representable_impedance_ratio() {
+        let g = Complex64::new(-0.2, 0.3);
+        for z0 in [[1e-200, 1e200], [1e200, 1e-200]] {
+            let y = [
+                vec![Complex64::new(1.0 / z0[0], 0.0), Complex64::ZERO],
+                vec![g, Complex64::new(1.0 / z0[1], 0.0)],
+            ];
+            let s = s_from_y_with_abort(&y, &z0, &NoAbort).unwrap();
+            assert!(s[0][0].norm() < 1e-14 && s[1][1].norm() < 1e-14);
+            assert!((s[1][0] + g * 0.5).norm() < 1e-14);
+            let recovered = y_from_s(&s, &z0).unwrap();
+            assert!((recovered[1][0] - g).norm() < 1e-14);
+        }
     }
 
     #[test]

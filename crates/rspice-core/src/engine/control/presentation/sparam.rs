@@ -2,7 +2,7 @@
 //! `sp` analysis leaves in its plot (spicelib/analysis/cktspdum.c), one
 //! `S_i_j`, `Y_i_j` and `Z_i_j` per port pair, over the frequency scale.
 use super::*;
-use crate::analysis::s_param::{invert_complex_matrix, y_from_s};
+use crate::analysis::s_param::{y_from_s, z_from_s};
 use crate::engine::SParameterRun;
 use crate::engine::control::shell::{percent_e, percent_g_with};
 
@@ -73,7 +73,7 @@ impl SParameterColumn {
         let z0 = reference_impedances(run);
         let matrix = match self.matrix {
             PortMatrix::Admittance => y_from_s(&s, &z0).ok(),
-            _ => z_from_s(&s, &z0),
+            _ => z_from_s(&s, &z0).ok(),
         };
         // ngspice inverts through the determinant (maths/dense/dense.c
         // cinverse); a matrix with no inverse leaves no finite entry.
@@ -91,36 +91,6 @@ fn reference_impedances(run: &SParameterRun) -> Vec<f64> {
     } else {
         vec![run.scattering.z0; ports]
     }
-}
-
-/// `Z = sqrt(z0) (I - S)^-1 (I + S) sqrt(z0)`, as cktspdum.c's
-/// CKTspCalcSMatrix forms it with `Gn = 1/sqrt(z0)`.
-fn z_from_s(s: &[Vec<ComplexValue>], z0: &[f64]) -> Option<Vec<Vec<ComplexValue>>> {
-    let size = s.len();
-    let identity = |row: usize, col: usize| if row == col { 1.0 } else { 0.0 };
-    let difference = (0..size)
-        .map(|row| {
-            (0..size)
-                .map(|col| ComplexValue::new(identity(row, col), 0.0) - s[row][col])
-                .collect()
-        })
-        .collect::<Vec<Vec<_>>>();
-    let inverse = invert_complex_matrix(&difference)?;
-    let scale = z0.iter().map(|z0| z0.sqrt()).collect::<Vec<_>>();
-    Some(
-        (0..size)
-            .map(|row| {
-                (0..size)
-                    .map(|col| {
-                        let product: ComplexValue = (0..size)
-                            .map(|k| inverse[row][k] * (s[k][col] + identity(k, col)))
-                            .sum();
-                        product * scale[row] * scale[col]
-                    })
-                    .collect()
-            })
-            .collect(),
-    )
 }
 
 impl ControlCircuit {
