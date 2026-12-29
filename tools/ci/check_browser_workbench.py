@@ -76,10 +76,9 @@ def saved_project_round_trip(browser):
     # point on one schematic unit, so the offsets below keep their spacing.
     choose_command(browser, "Zoom 100%")
     # At 100% zoom, construct a closed 5 V / 1 kohm circuit through normal
-    # placement and routing. Ground's terminal is 10 units above its origin;
-    # the resistor and source terminals are 20 apart from their origins. The
-    # runs further down simulate this circuit.
-    for command, offset in (("Place ground", (120, 100)),
+    # placement and routing. Ground is held at its pin. The source and
+    # resistor are held at their centres, 20 units from their terminals.
+    for command, offset in (("Place ground", (120, 90)),
                             ("Place resistor", (140, 90)),
                             ("Place voltage source", (120, 70))):
         choose_command(browser, command)
