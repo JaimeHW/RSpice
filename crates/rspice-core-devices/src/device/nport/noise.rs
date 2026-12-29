@@ -40,26 +40,45 @@ pub fn thermal(s: &[Complex64], reference_ohms: &[f64], temperature_k: f64) -> V
     thermal_sample(s, reference_ohms, temperature_k, false, |_| false)
 }
 
-/// Recover 1 - Σ |S_k|² when forming the sum first would round away
-/// a small loss. An exact polar unit wave contributes one even when its
-/// rounded Cartesian components would imply a small positive resistance.
-fn row_loss(row: &[Complex64], unit: impl Fn(usize) -> bool) -> f64 {
-    let mut loss = 1.0;
-    let mut correction = 0.0;
-    for (k, value) in row.iter().enumerate() {
-        if unit(k) {
-            compensated_add(&mut loss, &mut correction, -1.0);
-            continue;
-        }
-        for x in [value.re, value.im] {
-            if x != 0.0 {
-                let square = x * x;
-                compensated_add(&mut loss, &mut correction, -square);
-                correction += (-x).mul_add(x, square);
-            }
+/// Recover the residual I - S·Sᴴ when a small loss or nearly orthogonal
+/// rows require retaining the rounding errors of the products too.
+fn wave_residual(
+    left: &[Complex64],
+    right: &[Complex64],
+    diagonal: bool,
+    unit: impl Fn(usize) -> bool,
+) -> Complex64 {
+    fn add_product(sum: &mut f64, correction: &mut f64, a: f64, b: f64) {
+        if a != 0.0 && b != 0.0 {
+            let product = a * b;
+            compensated_add(sum, correction, product);
+            *correction += a.mul_add(b, -product);
         }
     }
-    loss + correction
+    let mut sum = if diagonal {
+        Complex64::ONE
+    } else {
+        Complex64::ZERO
+    };
+    let mut correction = Complex64::ZERO;
+    for (k, (&x, &y)) in left.iter().zip(right).enumerate() {
+        if x == Complex64::ZERO || y == Complex64::ZERO {
+            continue;
+        }
+        if diagonal && unit(k) {
+            // An exact polar unit wave contributes one, even when its
+            // rounded Cartesian components imply a small resistance.
+            compensated_add(&mut sum.re, &mut correction.re, -1.0);
+            continue;
+        }
+        add_product(&mut sum.re, &mut correction.re, -x.re, y.re);
+        add_product(&mut sum.re, &mut correction.re, -x.im, y.im);
+        if !diagonal {
+            add_product(&mut sum.im, &mut correction.im, x.re, y.im);
+            add_product(&mut sum.im, &mut correction.im, -x.im, y.re);
+        }
+    }
+    sum + correction
 }
 
 pub(super) fn thermal_sample(
@@ -79,21 +98,36 @@ pub(super) fn thermal_sample(
     };
     let kt = BOLTZMANN * temperature_k.max(0.0);
     let mut out = vec![Complex64::new(0.0, 0.0); n * n];
+    let threshold = 4.0 * n as f64 * f64::EPSILON.sqrt();
     for i in 0..n {
-        for j in 0..n {
-            let product: Complex64 = (0..n)
-                .map(|k| passive[i * n + k] * passive[j * n + k].conj())
-                .sum();
+        let start = i * n;
+        let left = &passive[start..start + n];
+        for j in i..n {
+            let right = &passive[j * n..(j + 1) * n];
+            let mut product = Complex64::ZERO;
+            let mut overlap = false;
+            for (&x, &y) in left.iter().zip(right) {
+                if x != Complex64::ZERO && y != Complex64::ZERO {
+                    product += x * y.conj();
+                    overlap = true;
+                }
+            }
+            if !overlap && i != j {
+                continue;
+            }
             let identity = if i == j { 1.0 } else { 0.0 };
             let mut residual = Complex64::new(identity, 0.0) - product;
-            if i == j && residual.re.abs() < 4.0 * n as f64 * f64::EPSILON.sqrt() {
-                let start = i * n;
-                residual.re = row_loss(&passive[start..start + n], |k| {
+            if residual.re.abs() < threshold && residual.im.abs() < threshold {
+                residual = wave_residual(left, right, i == j, |k| {
                     unit(start + k) && s[start + k] == passive[start + k]
                 });
             }
             let waves = residual * kt;
-            out[i * n + j] = waves * 4.0 * (reference_ohms[i] * reference_ohms[j]).sqrt();
+            let value = waves * 4.0 * (reference_ohms[i] * reference_ohms[j]).sqrt();
+            out[i * n + j] = value;
+            if i != j {
+                out[j * n + i] = value.conj();
+            }
         }
     }
     out
@@ -364,6 +398,21 @@ mod tests {
             assert_eq!(columns.len(), rank);
             let power: f64 = columns.iter().map(|l| l[2].norm_sqr()).sum();
             assert!((power / matrix[8].re - 1.).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn almost_orthogonal_rows_retain_cross_power_and_phase() {
+        let a = 0.384_615_384_615_384_5;
+        let b = 0.923_076_923_076_923;
+        for d in [-a, -0.384_615_384_615_384_25] {
+            for phase in [Complex64::ONE, -Complex64::ONE, Complex64::I, -Complex64::I] {
+                let s = [a.into(), b.into(), phase * b, phase * d];
+                let matrix = thermal(&s, &[25.0, 100.0], 300.0);
+                let expected = -phase.conj() * (b * (a + d) * 4.0 * BOLTZMANN * 300.0 * 50.0);
+                assert!((matrix[1] - expected).norm() <= 1e-14 * expected.norm());
+                assert_eq!(matrix[2], matrix[1].conj());
+            }
         }
     }
 

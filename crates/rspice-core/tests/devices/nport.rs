@@ -327,6 +327,52 @@ fn lightly_loaded_port_noise(file: &DataFile) -> rspice_core::analysis::NoiseRes
 }
 
 #[test]
+fn nearly_orthogonal_ports_keep_cross_noise_through_the_sum_of_two_taps() {
+    let a = 0.384_615_384_615_384_5;
+    let b = 0.923_076_923_076_923;
+    let d = -0.384_615_384_615_384_25;
+    let row = format!("{a} 0 {b} 0 {b} 0 {d} 0");
+    // Matched, equally weighted noise waves dissipate 2 - (a+b)² - (b+d)².
+    // All three coefficients are exact multiples of 2⁻⁵⁴.
+    let scale = 1_i128 << 54;
+    let [x, y, z] = [a, b, d].map(|v| (v * scale as f64) as i128);
+    let loss =
+        (2 * scale * scale - (x + y).pow(2) - (y + z).pow(2)) as f64 / (scale * scale) as f64;
+    for (r1, r2, gain) in [(50.0, 50.0, 1e9), (25.0, 100.0, 5e8)] {
+        let file = DataFile::new(
+            "nport-cross.s2p",
+            &format!(
+                "[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 2\n\
+                 [Two-Port Data Order] 21_12\n[Number of Frequencies] 2\n\
+                 [Reference] {r1} {r2}\n[Network Data]\n1 {row}\n3 {row}\n[End]\n"
+            ),
+        );
+        let deck = Netlist::parse(&format!(
+            "matched taps\nS1 p1 p2 0 dut\n.model dut S TSTONEFILE={}\n\
+             R1 p1 0 {r1} noiseless\nR2 p2 0 {r2} noiseless\nI1 0 p1 AC 1\n\
+             E1 a 0 p1 0 1e9\nE2 out a p2 0 {gain}\n.end",
+            file.0
+        ))
+        .unwrap();
+        let points = engine()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "I1",
+                &[1.0, 2.0, 3.0],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let expected = 1.380_649e-23 * 300.15 * r1 * loss * 1e18;
+        for point in points {
+            assert!((point.output_noise_density / expected - 1.0).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
 fn thermal_loss_survives_a_scattered_row_power_that_rounds_to_one() {
     // The rows are orthogonal, and the matched first port returns no wave.
     // The second port's high impedance makes its small loss observable.
