@@ -968,11 +968,17 @@ pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<R
         } => {
             rows.push((
                 "Reference",
-                of_run(format!("{} points", reference.points), reference_run),
+                of_run(
+                    format!("{} points", grouped_count(reference.points)),
+                    reference_run,
+                ),
             ));
             rows.push((
                 "Current",
-                of_run(format!("{} points", current.points), current_run),
+                of_run(
+                    format!("{} points", grouped_count(current.points)),
+                    current_run,
+                ),
             ));
             if let Some(found) = row.found() {
                 if let Some(largest) = found.envelope.largest {

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification::MonteCarloSpecificationGate;
 use rspice_results::verification::{Row, Sheet};
 
@@ -49,7 +50,7 @@ pub(in super::super) fn distribution_cell(
     (inks, mark): (Inks, Option<f64>),
     trials: usize,
 ) -> Cell {
-    let words = format!("Histogram of {trials} trials");
+    let words = format!("Histogram of {} trials", grouped_count(trials));
     match model {
         Some(model) => {
             let model = Arc::clone(model);
@@ -78,8 +79,8 @@ pub(in super::super) fn yield_meter(
     .sort_by(SortKey::Number(count.percent()))
     .hint(format!(
         "{} of {} trials pass{}",
-        count.passing,
-        count.total,
+        grouped_count(count.passing),
+        grouped_count(count.total),
         count
             .interval
             .map(|interval| format!(" \u{00b7} {} (Wilson)", interval_text(interval)))

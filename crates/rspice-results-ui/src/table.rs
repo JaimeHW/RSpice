@@ -19,6 +19,7 @@ use crate::{
     waves::StripModel,
 };
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 use rspice_results::{
     analysis_payload::AnalysisResultPayload,
     number_format::typed::FieldUnit,
@@ -1415,7 +1416,11 @@ fn status_line(
     cursor: Option<f64>,
     left_out: Option<&str>,
 ) -> String {
-    let mut parts = vec![format!("{} of {} rows", rows.len(), rows.retained)];
+    let mut parts = vec![format!(
+        "{} of {} rows",
+        grouped_count(rows.len()),
+        grouped_count(rows.retained)
+    )];
     if view.stride > 1 {
         parts.push(format!("stride {}", view.stride));
     }
@@ -2004,7 +2009,7 @@ mod tests {
             ..TableView::default()
         };
         let line = status_line(&rows(200, 24_019), &view, None, None);
-        assert!(line.contains("200 of 24019 rows"), "{line}");
+        assert!(line.contains("200 of 24,019 rows"), "{line}");
         assert!(line.contains("stride 10"), "{line}");
     }
 

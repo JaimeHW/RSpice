@@ -43,6 +43,7 @@ use crate::workbench::documents::result_document::view_context::ResolvedResultVi
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 use crate::workbench::workflows::result_import_workflow::exported_waveform_limits;
+use rspice_results::number_format::grouped_count;
 
 use rspice_formats::numpy::result::{NumpyFacts, check_npy, check_npz, write_npy, write_npz};
 
@@ -216,8 +217,8 @@ fn completion_detail(export: &NumpyFacts, kind: NumpyKind, member: Option<&str>)
         NumpyKind::Array => format!(
             "one {dtype} array, {} rows x {} columns; {}. An .npy file carries no names, so this \
              order is the only key to its columns.",
-            export.rows,
-            export.columns(),
+            grouped_count(export.rows),
+            grouped_count(export.columns()),
             column_order(export)
         ),
         NumpyKind::Archive if export.members > 1 => format!(
@@ -230,7 +231,9 @@ fn completion_detail(export: &NumpyFacts, kind: NumpyKind, member: Option<&str>)
             "{} arrays of {} samples: '{}' plus one per signal, named. {dtype} values. Units, the \
              analysis domain and the producing version are not carried — an .npz member is an \
              array and nothing else.",
-            export.arrays, export.rows, export.coordinate_name,
+            grouped_count(export.arrays),
+            grouped_count(export.rows),
+            export.coordinate_name,
         ),
     };
     if let Some(member) = member {

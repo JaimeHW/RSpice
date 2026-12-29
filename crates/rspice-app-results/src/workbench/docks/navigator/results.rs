@@ -2,6 +2,7 @@
 //! the dataset rows, and the row model the quantity list is built from.
 
 use egui::{Response, ScrollArea, Ui};
+use rspice_results::number_format::grouped_count;
 use rspice_ui_kit::arranged::Noted as _;
 
 use crate::product::DatasetId;
@@ -596,7 +597,9 @@ pub(in crate::workbench) fn results(
                 if !ticked.is_empty() && !clipboard_exact_available {
                     copy_exact.clone().on_disabled_hover_text(
                         exact_validation_error.clone().unwrap_or_else(|| format!(
-                            "The waveform portion holds {clipboard_sample_count} samples; clipboard copy is limited to {RESULT_BROWSER_CLIPBOARD_SAMPLE_LIMIT}. Export it instead."
+                            "The waveform portion holds {} samples; clipboard copy is limited to {}. Export it instead.",
+                            grouped_count(clipboard_sample_count),
+                            grouped_count(RESULT_BROWSER_CLIPBOARD_SAMPLE_LIMIT)
                         )),
                     );
                 }

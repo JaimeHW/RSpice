@@ -5,6 +5,7 @@
 //! Display menu, so nothing runs under the mask verdict or the export button.
 
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens;
@@ -157,7 +158,8 @@ pub fn outputs(ui: &mut Ui, eye: &EyeDiagramState, significant_digits: usize) {
     )
     .on_hover_text(format!(
         "{} of {} samples fall inside the mask; it clears the eye by {clearance}",
-        mask.violation_count, mask.total_samples
+        grouped_count(mask.violation_count),
+        grouped_count(mask.total_samples)
     ));
 }
 

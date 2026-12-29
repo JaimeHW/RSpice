@@ -9,6 +9,7 @@
 //! the campaign.
 
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
+use rspice_results::number_format::grouped_count;
 use rspice_results::verification::{Row, Sheet, Trial};
 use rspice_simulation::monte_carlo::auto_stop::YieldKnown;
 use rspice_simulation_contract::run_set::MonteCarloSample;
@@ -649,9 +650,10 @@ fn specification(
                 &format!("{verdict} (r = {:.3})", test.correlation),
             )
             .on_hover_text(format!(
-                "Probability-plot correlation test at 5 %: r above {:.3} for {count} trials \
+                "Probability-plot correlation test at 5 %: r above {:.3} for {} trials \
                  reads as {shape}.",
-                test.critical
+                test.critical,
+                grouped_count(count)
             ));
         }
     }
@@ -687,7 +689,10 @@ fn specification(
             .iter()
             .map(|other: &Partner| match other.trials {
                 1 => "Worked out over 1 trial with both values.".to_owned(),
-                trials => format!("Worked out over {trials} trials with both values."),
+                trials => format!(
+                    "Worked out over {} trials with both values.",
+                    grouped_count(trials)
+                ),
             })
             .collect::<Vec<_>>();
         let selected = partner.and_then(|partner| {
@@ -850,10 +855,16 @@ fn against_trial_count(
             let percent = format!("{}\u{a0}%", figure_trimmed(asked_for));
             match known {
                 Some((YieldKnown::Above, after)) => {
-                    format!("The yield is known to be above {percent} after {after} trials.")
+                    format!(
+                        "The yield is known to be above {percent} after {} trials.",
+                        grouped_count(after)
+                    )
                 }
                 Some((YieldKnown::Below, after)) => {
-                    format!("The yield is known to be below {percent} after {after} trials.")
+                    format!(
+                        "The yield is known to be below {percent} after {} trials.",
+                        grouped_count(after)
+                    )
                 }
                 None => "Not known yet: run more trials.".to_owned(),
             }
@@ -870,7 +881,7 @@ fn against_trial_count(
                     format!(
                         "After {} trials the {what} lies between {low} and {high} at {level} \
                          confidence.",
-                        last.trials
+                        grouped_count(last.trials)
                     )
                 }
                 None => "Not known yet: run more trials.".to_owned(),

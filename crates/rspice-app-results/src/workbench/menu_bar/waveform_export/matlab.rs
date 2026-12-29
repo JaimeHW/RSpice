@@ -35,6 +35,7 @@
 //! there with an ellipsis when it does not fit and said to be.
 
 use rspice_formats::matlab as writer;
+use rspice_results::number_format::grouped_count;
 
 use super::job::ResultExportJob;
 use super::members::{
@@ -137,9 +138,12 @@ fn completion_detail(export: &MatlabFacts) -> String {
     } else {
         let signals = export.variables - 1;
         format!(
-            "'{}' and {signals} signals as double column vectors, {} samples each. MAT v5 has no \
+            "'{}' and {} signals as double column vectors, {} samples each. MAT v5 has no \
              unit slot and accepts only MATLAB identifiers as names, so both are stated here: {}.",
-            export.coordinate, export.rows, export.note
+            export.coordinate,
+            grouped_count(signals),
+            grouped_count(export.rows),
+            export.note
         )
     };
     detail.push_str(if export.note_truncated {

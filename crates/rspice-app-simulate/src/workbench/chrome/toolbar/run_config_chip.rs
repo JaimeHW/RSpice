@@ -24,6 +24,7 @@ use rspice_simulation_contract::run_set::{
 };
 
 use rspice_app_state::workbench::app_state::sim_setup::ReferencePvtPoint;
+use rspice_results::number_format::grouped_count;
 use rspice_vocabulary::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 
 use super::{pvt_temperature_label, sections_label};
@@ -258,7 +259,13 @@ fn run_config_chip_copy(
                         "{} \u{00b7} {}",
                         known_after.map_or_else(
                             || counted(*tasks, "task", "tasks"),
-                            |(ran, trials)| format!("Yield known after {ran} of {trials} trials"),
+                            |(ran, trials)| {
+                                format!(
+                                    "Yield known after {} of {} trials",
+                                    grouped_count(ran),
+                                    grouped_count(trials as usize)
+                                )
+                            },
                         ),
                         rspice_vocabulary::quantity::format_elapsed(*seconds)
                     )
@@ -341,7 +348,7 @@ fn counted(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
-        format!("{count} {many}")
+        format!("{} {many}", grouped_count(count))
     }
 }
 

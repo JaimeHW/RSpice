@@ -8,6 +8,7 @@
 //! read as every plot in the application does.
 
 use egui::{Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use rspice_results::number_format::grouped_count;
 use rspice_results::population_statistics::normal_quantile;
 use rspice_results::verification::{Row, format_value};
 
@@ -112,7 +113,9 @@ pub(super) fn paint_histogram(
     let failing = bins.failing.iter().sum::<usize>();
     let name = format!("{} histogram", row.name);
     let detail = format!(
-        "{total} trials, {failing} failing; limit {}; bin counts {}",
+        "{} trials, {} failing; limit {}; bin counts {}",
+        grouped_count(total),
+        grouped_count(failing),
         limits_words(model, &row.unit),
         bins.counts
             .iter()
@@ -255,7 +258,9 @@ pub(super) fn paint_quantile(
     let failing = placed.iter().filter(|(_, _, passing)| !passing).count();
     let name = format!("{} quantile plot", row.name);
     let detail = format!(
-        "{count} trials against a normal population's quantiles, {failing} failing; limit {}",
+        "{} trials against a normal population's quantiles, {} failing; limit {}",
+        grouped_count(count),
+        grouped_count(failing),
         limits_words(model, &row.unit)
     );
     let (x_axis, scale) = value_axis(model, &row.unit);
@@ -403,7 +408,7 @@ pub(super) fn paint_trend(
     let detail = format!(
         "{} after {} trials: {}",
         spec.name,
-        last.trials,
+        grouped_count(last.trials),
         format_value(last.value, spec.unit)
     );
     let x_axis = Axis::linear_with(first, end, "", 5).with_label("Trials");
@@ -666,7 +671,11 @@ pub(super) fn paint_scatter_sides(
     let x_value = move |at: f64| if x_log { 10f64.powf(at) } else { at };
     let name = format!("{} against {}", y.name, x.name);
     let failing = pairs.iter().filter(|(_, _, failing)| *failing).count();
-    let detail = format!("{} trials, {failing} failing", pairs.len());
+    let detail = format!(
+        "{} trials, {} failing",
+        grouped_count(pairs.len()),
+        grouped_count(failing)
+    );
     let scale = if x_log { XScale::Log10 } else { XScale::Linear };
     let mut plot = PlotSpec::new(x_axis.clone(), scale, y_axis.clone())
         .accessible_name(&name)

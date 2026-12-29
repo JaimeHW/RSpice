@@ -23,6 +23,7 @@
 
 use egui::{Key, Modifiers, Ui};
 use rspice_results::family_measurements::FamilyMemberId;
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification::SpecificationComparison;
 use rspice_results::verification::{
     Cell as SheetCell, CellStatus, Evidence, LimitsSinceRun, Row, RowStatus, Sheet,
@@ -1499,7 +1500,8 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
                 match count.interval {
                     Some((low, high)) => cell.hint(format!(
                         "{} of {} trials hold \u{b7} 95 % interval {low:.1} % \u{2026} {high:.1} %",
-                        count.passing, count.total
+                        grouped_count(count.passing),
+                        grouped_count(count.total)
                     )),
                     None => cell,
                 }

@@ -27,6 +27,7 @@
 mod executed_deck;
 
 use egui::{Context, Ui};
+use rspice_results::number_format::grouped_count;
 
 use super::super::super::design_system::{
     FACT_MARK_ROOM, Fact, fact_label_width, fact_rows_on, panel_bleed, panel_body,
@@ -1173,7 +1174,7 @@ fn inventory_table(
                 Cell::code(&waveform.name).indent(1).leaf(),
                 Cell::text(format!(
                     "{} samples",
-                    waveform.x.len().min(waveform.y.len())
+                    grouped_count(waveform.x.len().min(waveform.y.len()))
                 )),
                 Cell::empty(),
             ]

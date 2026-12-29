@@ -8,7 +8,7 @@
 
 use super::job::ResultExportJob;
 use super::members::{ExportFile, OwnedMembers, publish_members};
-use super::{ExportedSignals, TabularExportFormat, displayed_member};
+use super::{ExportedSignals, TabularExportFormat, displayed_member, signals_and_points};
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
@@ -82,7 +82,7 @@ pub(super) fn export_delimited_as_read(
         owned,
         move |members, out| {
             write_delimited_waveforms(members[0].analysis, &members[0].waveforms, delimiter, out)
-                .map(|table| format!("{} signals, {} points", table.signals, table.points))
+                .map(|table| signals_and_points(table.signals, table.points))
                 .map_err(|error| error.to_string())
         },
     )

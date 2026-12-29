@@ -10,6 +10,7 @@
 use super::{MarkerKind, TracePresentationKey};
 #[cfg(test)]
 use crate::ui::plot::{CursorPair, SampleInterpolation};
+use rspice_results::number_format::grouped_count;
 use rspice_results_ui::derived::DerivedSeries;
 use rspice_results_ui::presentation::well_hint;
 use rspice_results_ui::waves::cursor_interpolation;
@@ -797,13 +798,13 @@ fn own_domain(state: ResultsReads<'_>) -> Option<Option<String>> {
     use super::ResultViewer;
     Some(match state.results.session.viewer {
         ResultViewer::Hist => super::hist::active_histogram(state)
-            .map(|histogram| format!("{} samples", histogram.total_count)),
+            .map(|histogram| format!("{} samples", grouped_count(histogram.total_count))),
         ResultViewer::Scatter | ResultViewer::BoxViolin => super::population::shown(
             &state.model.simulation,
             &state.model.workspace,
             state.results,
         )
-        .map(|plan| format!("{} trials", plan.trial_count())),
+        .map(|plan| format!("{} trials", grouped_count(plan.trial_count()))),
         ResultViewer::Polar => super::polar::frequency_span(state).map(|span| {
             hertz_range_text(span, state.model.preferences.quantity_presentation_policy())
         }),

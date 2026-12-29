@@ -10,6 +10,7 @@
 //! one derived quantity, and both spellings of it are stated in the head.
 
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, InteractionMode, PlotSpec, XScale, fmt_column_reading};
@@ -467,7 +468,7 @@ pub fn show(
             "{} measurement{} \u{b7} {} trials \u{b7} {} \u{b7} whiskers {}",
             columns.len(),
             if columns.len() == 1 { "" } else { "s" },
-            plan.trial_count(),
+            grouped_count(plan.trial_count()),
             match sheet.scale {
                 MarginScale::Sigma => "margin to limit in sample \u{3c3}",
                 MarginScale::Percent => "margin as % of the requirement",
@@ -477,7 +478,7 @@ pub fn show(
         BoxGrouping::OneMeasurement => format!(
             "{} \u{b7} {} trials \u{b7} {} \u{b7} whiskers {}",
             columns[0].name,
-            plan.trial_count(),
+            grouped_count(plan.trial_count()),
             columns[0].limit_text(),
             whisker_note(sheet.whiskers)
         ),

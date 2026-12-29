@@ -9,6 +9,7 @@
 
 use egui::Ui;
 use rspice_results::family_measurements::trial_number;
+use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::ResultIdentity;
 
 use rspice_ui_kit::panels::section_header;
@@ -298,7 +299,7 @@ pub fn domain_bar(
         egui::Label::new(
             egui::RichText::new(format!(
                 "{} trials \u{b7} {variables} sampled \u{b7} {} measured",
-                plan.trial_count(),
+                grouped_count(plan.trial_count()),
                 plan.columns.len() - variables
             ))
             .font(theme::mono(tokens::FS_0, FontWeight::Regular))
@@ -365,17 +366,18 @@ pub fn show(
         .count();
     let subtitle = if members.is_empty() {
         format!(
-            "{} vs {} \u{b7} {} trials \u{b7} {failing} failing",
+            "{} vs {} \u{b7} {} trials \u{b7} {} failing",
             y_column.name,
             x_column.name,
-            points.len()
+            grouped_count(points.len()),
+            grouped_count(failing)
         )
     } else {
         format!(
             "{} vs {} \u{b7} {} trials selected \u{b7} Esc clears",
             y_column.name,
             x_column.name,
-            members.len()
+            grouped_count(members.len())
         )
     };
     // A trial in the first trace hue and a failing one in the error ink, so
@@ -419,11 +421,12 @@ pub fn show(
     let (y0, y1) = view.y.unwrap_or(y_range);
 
     let accessible = format!(
-        "{} against {}; {} trials, {failing} failing. \
+        "{} against {}; {} trials, {} failing. \
          Drag to brush a rectangle of trials, click to select one, Escape clears.",
         y_column.name,
         x_column.name,
-        points.len()
+        grouped_count(points.len()),
+        grouped_count(failing)
     );
     let mut spec = PlotSpec::new(
         Axis::linear(x0, x1, x_column.unit.clone()).with_label(x_column.name.clone()),

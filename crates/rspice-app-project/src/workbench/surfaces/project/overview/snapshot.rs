@@ -465,7 +465,7 @@ fn latest_run(cx: &Cx<'_, ProjectFeature>, netlist_first: bool) -> Vec<SummaryFa
 }
 
 /// An analysis in a few words: its kind, where it swept, and over how many
-/// points. "Transient to 1 ms · 1001 points", "Corner sweep · 7 corners".
+/// points. "Transient to 1 ms · 1,001 points", "Corner sweep · 7 corners".
 fn analysis_words(analysis: &AnalysisResult) -> String {
     let mut words = sentence_case(analysis.analysis_type.display_name());
     if let Some(family) = family_words(analysis) {
@@ -475,7 +475,9 @@ fn analysis_words(analysis: &AnalysisResult) -> String {
         words = format!("{words} {sweep}");
     }
     match points(analysis) {
-        Some(points) if points > 1 => format!("{words} \u{b7} {points} points"),
+        Some(points) if points > 1 => {
+            format!("{words} \u{b7} {}", counted(points, "point", "points"))
+        }
         _ => words,
     }
 }

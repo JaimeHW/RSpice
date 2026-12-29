@@ -12,6 +12,7 @@ use egui::Ui;
 use rspice_results::histogram::display::{HistogramDisplay, hist_axis};
 use rspice_results::histogram::{Histogram, HistogramDisplayMode, SampleMoments};
 use rspice_results::monte_carlo::{MonteCarloMeanConfidence, MonteCarloMeanInterval};
+use rspice_results::number_format::grouped_count;
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::population::{self, ProbabilityPlot};
 use rspice_results::result_presentation::ResultIdentity;
@@ -482,7 +483,7 @@ fn show_bars(
     };
     let (y0, y1) = view.y.unwrap_or((0.0, y_top));
 
-    let subtitle = format!("{} samples", histogram.total_count);
+    let subtitle = format!("{} samples", grouped_count(histogram.total_count));
     let mut legend = vec![LegendChip {
         name: mode.label(),
         color: c.traces[0],
@@ -589,7 +590,7 @@ fn show_bars(
             color: c.accent,
             label: format!(
                 "all {} samples at {}",
-                histogram.total_count,
+                grouped_count(histogram.total_count),
                 said(value, unit, digits)
             ),
             drop_line: false,
@@ -822,8 +823,12 @@ fn show_probability(
         });
 
     let subtitle = match probability.correlation {
-        Some(r) => format!("{} samples \u{b7} r {}", samples.len(), said(r, "", digits)),
-        None => format!("{} samples", samples.len()),
+        Some(r) => format!(
+            "{} samples \u{b7} r {}",
+            grouped_count(samples.len()),
+            said(r, "", digits)
+        ),
+        None => format!("{} samples", grouped_count(samples.len())),
     };
     let mut legend = vec![LegendChip {
         name: "samples",

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Stroke, Ui, pos2, vec2};
 use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
+use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results::verification::format_value;
 use rspice_results::waveform::BEING_READ;
@@ -404,8 +405,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
     };
     let name = format!(
         "Waveform {name}: reference {} samples, current {} samples",
-        picture.reference.held.y.len(),
-        picture.current.held.y.len()
+        grouped_count(picture.reference.held.y.len()),
+        grouped_count(picture.current.held.y.len())
     );
     let mut spec = PlotSpec::new(x_axis, picture.x_scale, Axis::linear(y0, y1, units.1))
         .accessible_name(&name)

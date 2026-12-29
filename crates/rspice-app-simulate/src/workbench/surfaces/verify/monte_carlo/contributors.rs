@@ -30,6 +30,7 @@ use rspice_results::monte_carlo_draws::contributions::{
 use rspice_results::monte_carlo_draws::{
     DrawnQuantity, MonteCarloDraws, QuantityOwner, VariationKind,
 };
+use rspice_results::number_format::grouped_count;
 
 use super::model::{Campaign, Digest, sheet_columns};
 use super::*;
@@ -890,7 +891,7 @@ fn progress_line(ui: &mut Ui, inputs: &Inputs, done: Option<f32>) {
     };
     let trials = match inputs.trials.len() {
         1 => "1 trial".to_owned(),
-        count => format!("{count} trials"),
+        count => format!("{} trials", grouped_count(count)),
     };
     let line = Cell::text(format!(
         "Finding each varied parameter's share of {specifications} over {trials}."

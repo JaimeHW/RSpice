@@ -8,6 +8,7 @@
 //! restroking a transient's worth of segments.
 
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 
 use super::EyeDiagramState;
 use super::state::EyeSignal;
@@ -690,7 +691,11 @@ pub fn right_panel(
         let rows = [
             (
                 "Violations".to_owned(),
-                format!("{} of {} samples", mask.violation_count, mask.total_samples),
+                format!(
+                    "{} of {} samples",
+                    grouped_count(mask.violation_count),
+                    grouped_count(mask.total_samples)
+                ),
             ),
             (
                 "Clearance".to_owned(),

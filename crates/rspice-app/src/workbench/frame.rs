@@ -1111,10 +1111,7 @@ fn campaign_notice(
 /// What running some of a run's tasks again in it did: `1 point run again ·
 /// 0.046 s`.
 fn rerun_detail(points: usize, elapsed_seconds: f64) -> String {
-    let points = match points {
-        1 => "1 point".to_owned(),
-        points => format!("{points} points"),
-    };
+    let points = rspice_app_workbench::ui::accessibility::counted(points, "point", "points");
     format!(
         "{points} run again \u{b7} {}",
         rspice_app_state::quantity::format_elapsed(elapsed_seconds)
@@ -1986,7 +1983,7 @@ mod tests {
         assert_eq!(
             activity[0].message(),
             "Stopped at t = 2.31ms: the volume holding /Volumes/X/rspice-results/7-1-0 \
-             filled; 2310004 points kept (1 GiB), 84 MiB free"
+             filled; 2,310,004 points kept (1 GiB), 84 MiB free"
         );
     }
 

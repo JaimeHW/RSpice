@@ -26,6 +26,7 @@ use rspice_formats::spice_raw::streamed_import::{
     RawImportPolicy, RawImported, imported_analysis_type,
 };
 use rspice_results::number_format::fmt_column_reading;
+use rspice_results::number_format::grouped_count;
 use rspice_results::provenance::AnalysisResultFamilyMember;
 use rspice_ui_kit::panels::{Fact, PANEL_INSET, PANEL_SECTION_H, fact_rows, panel_body};
 use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, LineHeights, fitted_width};
@@ -1055,8 +1056,10 @@ fn insert_kept_import(state: &mut ResultsParts<'_>, kept: KeptResultImport) -> R
         LogSeverity::Info,
         LogSource::Studio,
         format!(
-            "Imported {source_name} as Run {run_sequence}: {signal_count} signals \u{00d7} \
-             {sample_count} samples ({}){}{}. It was not simulated by RSpice.",
+            "Imported {source_name} as Run {run_sequence}: {} signals \u{00d7} \
+             {} samples ({}){}{}. It was not simulated by RSpice.",
+            grouped_count(signal_count),
+            grouped_count(sample_count),
             analysis_domain_label(analysis_type),
             match bus_count {
                 0 => String::new(),
@@ -1806,8 +1809,8 @@ fn result_import_plot_facts(facts: &mut Vec<(&str, String)>, draft: &ResultImpor
             format!(
                 "{} · {} signals \u{00d7} {} samples, as written",
                 plot.name,
-                plot.waveforms.len(),
-                plot.sample_count
+                grouped_count(plot.waveforms.len()),
+                grouped_count(plot.sample_count)
             ),
         ));
     }
@@ -1901,10 +1904,18 @@ fn result_import_preview(ui: &mut egui::Ui, draft: &ResultImportDialogState, dig
         .count();
     let mut shown = Vec::new();
     if rows < draft.sample_count {
-        shown.push(format!("first {rows} of {} rows", draft.sample_count));
+        shown.push(format!(
+            "first {} of {} rows",
+            grouped_count(rows),
+            grouped_count(draft.sample_count)
+        ));
     }
     if included.len() < selected {
-        shown.push(format!("first {} of {selected} signals", included.len()));
+        shown.push(format!(
+            "first {} of {} signals",
+            grouped_count(included.len()),
+            grouped_count(selected)
+        ));
     }
     let shown = shown.join(" \u{00b7} ");
     band_header(

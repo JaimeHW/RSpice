@@ -12,6 +12,7 @@ use egui::{
     text::{LayoutJob, TextFormat},
 };
 use rspice_results::engine_evidence::{DeviceOpEntry, DeviceOpReport};
+use rspice_results::number_format::grouped_count;
 use rspice_results::operating_point::{
     DcOpResult, OperatingPointDeviceDetailEvidence, OperatingPointValue, PowerBalance,
     report::{
@@ -1799,7 +1800,7 @@ impl<M: SchematicMapping> SheetPainter<'_, M> {
             &format!(
                 "{}, {} rows, {}",
                 section.title,
-                section.count,
+                grouped_count(section.count),
                 if section.collapsed {
                     "collapsed"
                 } else {

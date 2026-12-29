@@ -24,6 +24,7 @@
 //! every view judges against, and the run is judged against it again the
 //! frame it changes, with no run.
 
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification::{MonteCarloSpecificationGate, SpecificationComparison};
 use rspice_results::verification::{
     Evidence, JointYield, Row, Sheet, Statistics, Trial, YieldCount,
@@ -248,9 +249,9 @@ pub(super) fn monte_carlo_summary(
             let figures = |noun: &str| {
                 let mut count = vec![
                     words(" ("),
-                    figure(joint.passing.to_string()),
+                    figure(grouped_count(joint.passing)),
                     words(" of "),
-                    figure(joint.total.to_string()),
+                    figure(grouped_count(joint.total)),
                 ];
                 if !noun.is_empty() {
                     count.push(words(noun));

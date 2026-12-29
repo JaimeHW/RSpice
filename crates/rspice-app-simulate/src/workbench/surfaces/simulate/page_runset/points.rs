@@ -6,6 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 use rspice_simulation_contract::run_set::{self, RunSetAction};
 
 use crate::ui::widgets::table::{RowKey, TableState};
@@ -181,7 +182,7 @@ pub(super) fn switch_points(cx: &mut Cx<'_, SimulateFeature>, keys: &[String], o
         let state = if on { "on" } else { "off" };
         Ok(match changed.len() {
             1 => format!("Point {label} switched {state}"),
-            count => format!("{count} points switched {state}"),
+            count => format!("{} points switched {state}", grouped_count(count)),
         })
     });
 }

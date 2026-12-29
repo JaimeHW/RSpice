@@ -430,7 +430,9 @@ pub fn retained_result_artifacts(
                 spectrum.bin_count(),
                 Some(format!(
                     "{} · {} points · {}",
-                    spectrum.output, spectrum.point_count, spectrum.window
+                    spectrum.output,
+                    grouped_count(spectrum.point_count),
+                    spectrum.window
                 )),
                 ResultViewer::HarmonicBalance,
             ),

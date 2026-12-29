@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification::MonteCarloSpecificationGate;
 use rspice_results::verification::{JointYield, Row, Sheet, YieldCount};
 
@@ -507,7 +508,7 @@ pub(crate) fn unfinished_words(count: usize) -> String {
     if count == 1 {
         "1 trial did not finish".to_owned()
     } else {
-        format!("{count} trials did not finish")
+        format!("{} trials did not finish", grouped_count(count))
     }
 }
 

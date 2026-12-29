@@ -6,6 +6,7 @@ use egui::Ui;
 use rspice_results::engine_evidence::{
     MAX_NETWORK_DIAGNOSTIC_PORTS, NoAbort, SampledPassivity, network_quality_with_abort,
 };
+use rspice_results::number_format::grouped_count;
 use rspice_results::number_format::{SharedReading, typed::FieldUnit};
 use rspice_results::waveform::{HeldColumn, RetainedTrace, WaveformValues};
 use rspice_results::{
@@ -657,7 +658,8 @@ fn frequency_stepper(
                 )
                 .on_hover_text(format!(
                     "Frequency: drag to scrub, or click and type one (2.4G, 900 MHz); \
-                     it lands on the nearest of the {count} samples"
+                     it lands on the nearest of the {} samples",
+                    grouped_count(count)
                 ));
             if response.clicked() || response.has_focus() {
                 ui.data_mut(|data| data.insert_temp(typing_id, Typing::Opens));

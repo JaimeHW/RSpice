@@ -20,6 +20,7 @@ use crate::workbench::EngineeringExportFormat;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
 use rspice_formats::waveform_io::result::project_waveforms as prepare_single_analysis_dataset;
+use rspice_results::number_format::grouped_count;
 use sheet_table::{CapturedTable, shown_table, signals_refusal};
 
 pub use format_picker::{
@@ -828,12 +829,12 @@ fn export_native_result_bundle(
                 .map(|facts| {
                     if facts.members > 1 {
                         format!(
-                            "{} members, each a dataset naming its parameter values; the first \
-                             {} signals, {} points",
-                            facts.members, facts.signals, facts.points
+                            "{} members, each a dataset naming its parameter values; the first {}",
+                            grouped_count(facts.members),
+                            signals_and_points(facts.signals, facts.points)
                         )
                     } else {
-                        format!("{} signals, {} points", facts.signals, facts.points)
+                        signals_and_points(facts.signals, facts.points)
                     }
                 })
                 .map_err(|error| error.to_string())
@@ -860,11 +861,7 @@ fn export_csv(
                 .and_then(|destination| io.write_waveform_csv_observed(dataset, &destination));
             match export {
                 Ok(()) => {
-                    let detail = format!(
-                        "{} signals, {} points",
-                        dataset.signal_count(),
-                        dataset.point_count()
-                    );
+                    let detail = signals_and_points(dataset.signal_count(), dataset.point_count());
                     note_result_export_success(
                         state,
                         crate::workbench::workflows::export_workflow::export_completion_message(
@@ -915,11 +912,7 @@ fn export_tsv(
                 .and_then(|destination| io.write_text_file_observed(&destination, &contents));
             match export {
                 Ok(()) => {
-                    let detail = format!(
-                        "{} signals, {} points",
-                        dataset.signal_count(),
-                        dataset.point_count()
-                    );
+                    let detail = signals_and_points(dataset.signal_count(), dataset.point_count());
                     note_result_export_success(
                         state,
                         crate::workbench::workflows::export_workflow::export_completion_message(
@@ -1141,8 +1134,17 @@ impl std::ops::Deref for TouchstoneText {
 
 fn text_detail(ports: usize, text: &TouchstoneText) -> String {
     format!(
-        "{ports}-port matrix, {} signals, {} points",
-        text.signals, text.points
+        "{ports}-port matrix, {}",
+        signals_and_points(text.signals, text.points)
+    )
+}
+
+/// What a file holds, as its notice says it.
+fn signals_and_points(signals: usize, points: usize) -> String {
+    format!(
+        "{} signals, {} points",
+        grouped_count(signals),
+        grouped_count(points)
     )
 }
 

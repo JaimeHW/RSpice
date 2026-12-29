@@ -12,6 +12,7 @@ use crate::{
 };
 use egui::Ui;
 use rspice_results::ac_mismatch::{AcMismatchContributorEvidence, AcMismatchEvidence};
+use rspice_results::number_format::grouped_count;
 use rspice_ui_kit::{
     panels::section_header,
     plot::{self, Axis, PlotSpec, Trace, XScale, fmt_column_reading},
@@ -217,7 +218,7 @@ pub fn band_label(
             "{} to {} \u{b7} {} points",
             frequency_readout(quantity_policy, *first, 4),
             frequency_readout(quantity_policy, *last, 4),
-            evidence.frequencies.len()
+            grouped_count(evidence.frequencies.len())
         ),
     }
 }

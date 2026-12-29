@@ -24,6 +24,7 @@ use rspice_core::notice::{
     overlapping_corners_message,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
+use rspice_results::number_format::grouped_count;
 use rspice_simulation_contract::design_configuration::PlanDesign;
 
 use crate::quantity::engineering::{EngineeringPrecision, format_engineering_display_with};
@@ -1233,7 +1234,7 @@ fn aid_name(aid: ContinuationAid) -> &'static str {
 }
 
 /// `Stopped at t = 2.31ms: the volume holding /tmp/rspice-results/… filled;
-/// 2310004 points kept (1.1 GiB), 84 MiB free`; `Not kept: …; 0 points kept` when the store
+/// 2,310,004 points kept (1.1 GiB), 84 MiB free`; `Not kept: …; 0 points kept` when the store
 /// kept none of the run; or, when the plan's
 /// storage limit stopped it, `Stopped at t = 2.31ms: results reached the
 /// run's 1 GiB storage limit; 1 GiB written, Run Set point TT · 27 °C`.
@@ -1277,7 +1278,7 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
     }
     format!(
         "Stopped{at}: {filled}; {} points kept ({}){free}",
-        stop.rows,
+        grouped_count(usize::try_from(stop.rows).unwrap_or(usize::MAX)),
         format_bytes(stop.bytes)
     )
 }

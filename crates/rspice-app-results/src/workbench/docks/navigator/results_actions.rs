@@ -19,6 +19,7 @@ use crate::workbench::framework::feature::{Execute, held_back};
 use crate::workbench::framework::requests::ExportResultQuantities;
 use crate::workbench::results::commands::ResultsCommand;
 use rspice_results::calculator::signal_name::signal_formula;
+use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::{
     ResultArtifactPresentationKey, ResultViewer, SourceWaveformPresentationKey,
 };
@@ -650,7 +651,9 @@ pub(super) fn result_signal_context_menu(
         if !may_copy_samples {
             copy_samples.clone().on_disabled_hover_text(
                 exact_error.clone().unwrap_or_else(|| format!(
-                    "This quantity holds {retained_samples} samples; clipboard copy is limited to {RESULT_BROWSER_CLIPBOARD_SAMPLE_LIMIT}. Export it as CSV instead."
+                    "This quantity holds {} samples; clipboard copy is limited to {}. Export it as CSV instead.",
+                    grouped_count(retained_samples),
+                    grouped_count(RESULT_BROWSER_CLIPBOARD_SAMPLE_LIMIT)
                 )),
             );
         }

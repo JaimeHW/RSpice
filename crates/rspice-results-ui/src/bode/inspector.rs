@@ -8,6 +8,7 @@ use rspice_results::bode::AcBodeMetrics;
 use rspice_results::engine_evidence::{
     QpacAnalysisResult, QpacOutput, QpxfAnalysisResult, QpxfGroupDelay, QpxfOutput,
 };
+use rspice_results::number_format::grouped_count;
 use rspice_results::waveform::HeldColumn;
 use rspice_ui_kit::panels::{panel_inset, section_header};
 use rspice_ui_kit::plot::fmt_column_reading;
@@ -229,7 +230,7 @@ pub fn right_panel(
                     if undefined > 0 {
                         rows.push((
                             "Group delay",
-                            format!("{undefined} points undefined"),
+                            format!("{} points undefined", grouped_count(undefined)),
                             false,
                         ));
                     }

@@ -32,6 +32,7 @@ use crate::workbench::documents::result_document::view_context::ResolvedResultVi
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 use crate::workbench::workflows::result_import_workflow::exported_waveform_limits;
+use rspice_results::number_format::grouped_count;
 
 use rspice_formats::hdf5::result::{Hdf5Facts, check_hdf5, write_hdf5};
 
@@ -99,12 +100,18 @@ fn completion_detail(export: &Hdf5Facts) -> String {
         format!(
             "{} groups, one per member, named by its parameter values and stating them as \
              attributes; the first: {} rows x {} signals on '{}'",
-            export.members, export.rows, export.columns, export.coordinate_name
+            grouped_count(export.members),
+            grouped_count(export.rows),
+            grouped_count(export.columns),
+            export.coordinate_name
         )
     } else {
         format!(
             "group /{}: {} rows x {} signals on '{}'",
-            export.section, export.rows, export.columns, export.coordinate_name
+            export.section,
+            grouped_count(export.rows),
+            grouped_count(export.columns),
+            export.coordinate_name
         )
     };
     let names = export.names.iter().map(String::as_str).collect::<Vec<_>>();

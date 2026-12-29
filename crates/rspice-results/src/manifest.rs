@@ -1,4 +1,5 @@
 //! Dataset manifest facts projected from retained run authority and exact data inventory.
+use crate::number_format::grouped_count;
 use crate::{
     analysis_payload::AnalysisResultPayload,
     analysis_result::AnalysisResult,
@@ -377,9 +378,10 @@ fn stored_values_label<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>)
             .map(|waveform| waveform.x.len().min(waveform.y.len()))
             .sum();
         parts.push(format!(
-            "{} waveform{} / {samples} samples",
-            analysis.waveforms.len(),
-            plural_suffix(analysis.waveforms.len())
+            "{} waveform{} / {} samples",
+            grouped_count(analysis.waveforms.len()),
+            plural_suffix(analysis.waveforms.len()),
+            grouped_count(samples)
         ));
     }
     if let Some(op) = &analysis.dc_op {
@@ -443,7 +445,11 @@ fn family_values_label(family: &AnalysisResultFamilyMetadata) -> String {
             runs_completed,
             variables,
             ..
-        } => format!("{runs_completed} samples / {} variables", variables.len()),
+        } => format!(
+            "{} samples / {} variables",
+            grouped_count(*runs_completed),
+            variables.len()
+        ),
         AnalysisResultFamilyMetadata::Optimization { iterations, .. } => {
             format!("{} iterations", iterations.len())
         }
@@ -626,9 +632,9 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
         ),
         AnalysisResultPayload::FftSpectrum { spectrum } => format!(
             "{} one-sided coefficients / {} window / {} points",
-            spectrum.bin_count(),
+            grouped_count(spectrum.bin_count()),
             spectrum.window,
-            spectrum.point_count
+            grouped_count(spectrum.point_count)
         ),
         AnalysisResultPayload::TransientEvents {
             digital_traces,

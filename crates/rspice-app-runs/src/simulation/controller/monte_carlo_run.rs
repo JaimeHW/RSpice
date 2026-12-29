@@ -16,6 +16,7 @@
 //! member rather than solve it again, and the yield it stops on counts the
 //! adopted trials; any change to the identity starts afresh.
 
+use rspice_results::number_format::grouped_count;
 use rspice_results::specification::{
     MonteCarloSpecificationGate, PreparedSpecification, SpecPointScope,
 };
@@ -234,12 +235,16 @@ impl SimulationController {
                 let count = adopted.points.iter().flatten().count();
                 Some(match resumes_at {
                     Some(at) => format!(
-                        "Monte Carlo resumed at trial {at} of {trials}: the {count} trials Run \
-                         {from} kept for this campaign are adopted, not solved again."
+                        "Monte Carlo resumed at trial {} of {}: the {} trials Run \
+                         {from} kept for this campaign are adopted, not solved again.",
+                        grouped_count(at as usize),
+                        grouped_count(trials),
+                        grouped_count(count)
                     ),
                     None => format!(
-                        "Monte Carlo solves no trial again: Run {from} kept all {trials} of this \
-                         campaign's trials."
+                        "Monte Carlo solves no trial again: Run {from} kept all {} of this \
+                         campaign's trials.",
+                        grouped_count(trials)
                     ),
                 })
             }
@@ -443,8 +448,10 @@ impl SimulationController {
                 state.model_mut(),
                 LogSeverity::Info,
                 format!(
-                    "Monte Carlo stopped after {after} of {trials} trials: each specification's \
+                    "Monte Carlo stopped after {} of {} trials: each specification's \
                      yield is known, at {} confidence, to lie above or below {target}.",
+                    grouped_count(after),
+                    grouped_count(trials as usize),
                     percent(confidence),
                 ),
             );
@@ -455,8 +462,9 @@ impl SimulationController {
                 state.model_mut(),
                 LogSeverity::Info,
                 format!(
-                    "Monte Carlo ran all {trials} trials: at {} confidence, {unknown} {} \
+                    "Monte Carlo ran all {} trials: at {} confidence, {unknown} {} \
                      still not known to lie above or below {target}.",
+                    grouped_count(trials as usize),
                     percent(confidence),
                     if unknown == 1 {
                         "specification's yield is"

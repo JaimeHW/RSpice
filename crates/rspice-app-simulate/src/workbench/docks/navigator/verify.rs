@@ -529,7 +529,7 @@ fn monte_carlo_flow(
             .map_or_else(
                 || VerificationFlowPresentation::nothing(label, "No trials"),
                 |trials| {
-                    let trials = format!("{trials} trials");
+                    let trials = format!("{} trials", grouped_count(trials));
                     VerificationFlowPresentation::found(
                         label,
                         trials.clone(),

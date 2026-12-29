@@ -2,6 +2,7 @@
 //! trace with harmonic markers, its phase on a strip of its own when asked;
 //! the figures, the harmonics and the peaks live in the right panel.
 
+use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::ResultIdentity;
 use std::sync::Arc;
 
@@ -217,7 +218,7 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
 /// screen: a 1024-sample transform plots 513 bins. Calling it "points" beside
 /// a plotted spectrum invited exactly the reading it is not.
 fn record_length(fft_size: usize) -> String {
-    format!("{fft_size} samples")
+    format!("{} samples", grouped_count(fft_size))
 }
 
 // ---------------------------------------------------------------------------
@@ -962,7 +963,7 @@ mod tests {
     #[test]
     fn the_transform_length_is_never_called_a_count_of_plotted_points() {
         let record = record_length(1024);
-        assert_eq!(record, "1024 samples");
+        assert_eq!(record, "1,024 samples");
         assert!(
             !record.contains("point"),
             "the record calls the transform length a count of plotted points: {record}"

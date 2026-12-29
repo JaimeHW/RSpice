@@ -438,13 +438,7 @@ fn count(
     if let Some(refusal) = run_set::space_refusal(trial, &targets.machine) {
         return Err(refusal);
     }
-    let points = |count: usize| {
-        if count == 1 {
-            "1 point".to_owned()
-        } else {
-            format!("{count} points")
-        }
-    };
+    let points = |count: usize| crate::ui::accessibility::counted(count, "point", "points");
     let others: Vec<(usize, String)> = trial
         .dimensions
         .iter()

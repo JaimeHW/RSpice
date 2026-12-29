@@ -12,6 +12,7 @@ use crate::{
     virtual_rows::RowOffsets,
 };
 use egui::{Sense, Ui};
+use rspice_results::number_format::grouped_count;
 use rspice_results::sensitivity::{
     SensitivityBasisEvidence, SensitivityStudyEvidence, SensitivityStudyRow, SensitivityValue,
 };
@@ -290,7 +291,7 @@ pub(super) fn basis_label(
                 "AC sweep {} to {} · {} points",
                 frequency_label(*first, quantity_policy),
                 frequency_label(*last, quantity_policy),
-                frequencies_hz.len()
+                grouped_count(frequencies_hz.len())
             ),
         },
     }

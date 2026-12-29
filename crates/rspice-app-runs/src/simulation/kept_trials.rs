@@ -10,6 +10,7 @@
 
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_formats::kept_trials;
+use rspice_results::number_format::grouped_count;
 use rspice_results::provenance::{AnalysisResultProvenance, AnalysisResultSourceDomain};
 use rspice_results::run::SimulationRunLifecycle;
 use rspice_results::run_receipt::SimulationRunProvenance;
@@ -118,7 +119,7 @@ pub fn import(model: &mut Model, name: &str, text: &str) -> Result<String, Strin
             message: format!(
                 "Imported from {name}: the {} trials {} kept for its Monte Carlo campaign. They \
                  were not simulated in this project.",
-                trials.len(),
+                grouped_count(trials.len()),
                 kept.name()
             ),
         });

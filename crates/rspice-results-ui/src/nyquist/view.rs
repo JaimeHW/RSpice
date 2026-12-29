@@ -1,6 +1,7 @@
 //! Nyquist locus rendering and stability readout over explicit retained data.
 
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_column_reading};
@@ -254,7 +255,8 @@ pub fn show(
             glyph: strip::LegendGlyph::Line,
         },
     ];
-    strip::StripHeader::new(kind_tag, &format!("{point_count} points"), &legend).show(ui);
+    let points = format!("{} points", grouped_count(point_count));
+    strip::StripHeader::new(kind_tag, &points, &legend).show(ui);
 
     // Opened on the critical point; the reader's zoom, or the bar's whole
     // locus, replaces it until a double-click brings it back.

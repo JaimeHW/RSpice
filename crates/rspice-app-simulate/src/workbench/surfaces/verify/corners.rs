@@ -1218,7 +1218,10 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         return;
     };
     if sheet.rows.is_empty() {
-        let text = format!("No specification to verify across these {points} points.");
+        let text = format!(
+            "No specification to verify across these {} points.",
+            grouped_count(points)
+        );
         if empty_line(ui, &text, Some("Open specifications")) {
             cx.execute(SimulateCommand::Verify(VerificationPage::Specifications).key());
         }
@@ -1232,7 +1235,10 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if shown.is_empty() {
         let _ = empty_line(
             ui,
-            &format!("Nothing fails across these {points} points."),
+            &format!(
+                "Nothing fails across these {} points.",
+                grouped_count(points)
+            ),
             None,
         );
         return;

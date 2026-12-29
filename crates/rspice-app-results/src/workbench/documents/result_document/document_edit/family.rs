@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use rspice_results::family_projection::{FamilyManifest, FamilyValueKind, SourceSampleSelection};
+use rspice_results::number_format::grouped_count;
 use rspice_results_ui::document_dialogs::family::{FamilyChoices, FamilyDraft};
 
 use super::*;
@@ -136,9 +137,16 @@ pub fn choices(state: ResultsReads<'_>, draft: &FamilyDraft) -> FamilyChoices {
     let points = manifest
         .matching_source_indices(&draft.filter)
         .map(|indices| {
-            let mut points = format!("{} of {} points", indices.len(), manifest.points.len());
+            let mut points = format!(
+                "{} of {} points",
+                grouped_count(indices.len()),
+                grouped_count(manifest.points.len())
+            );
             if manifest.omitted_points > 0 {
-                points.push_str(&format!(" · {} not run", manifest.omitted_points));
+                points.push_str(&format!(
+                    " · {} not run",
+                    grouped_count(manifest.omitted_points)
+                ));
             }
             points
         });

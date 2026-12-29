@@ -4,6 +4,7 @@ use crate::state::{AnalysisResult, AnalysisResultPayload};
 use crate::workbench::documents::result_document::{ResultSheetCsv, export_noise_contribution_csv};
 use rspice_formats::result_csv::encode_typed_result_csv;
 use rspice_formats::table::CsvTableMerger;
+use rspice_results::number_format::grouped_count;
 
 pub(super) fn prepare(analyses: &[AnalysisResult]) -> Result<ResultSheetCsv, String> {
     let mut merger = CsvTableMerger::new();
@@ -28,7 +29,11 @@ pub(super) fn prepare(analyses: &[AnalysisResult]) -> Result<ResultSheetCsv, Str
     let (contents, count) = merger.finish().map_err(|error| error.to_string())?;
     Ok(ResultSheetCsv {
         contents,
-        detail: format!("{count} noise rows across {} analyses", analyses.len()),
+        detail: format!(
+            "{} noise rows across {} analyses",
+            grouped_count(count),
+            grouped_count(analyses.len())
+        ),
     })
 }
 

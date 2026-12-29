@@ -15,6 +15,7 @@ use crate::ui::widgets::table::{
 use crate::workbench::app_state::Model;
 use crate::workbench::surfaces::axis_values;
 use egui::Ui;
+use rspice_results::number_format::grouped_count;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 use rspice_simulation_contract::run_set::{
     self, RangeSpacing, RunSetDimension, RunSetDimensionKind, RunSetPoint, RunSetState,
@@ -318,7 +319,7 @@ impl PointTable {
                 } else if trials == 1 {
                     "1 trial".to_owned()
                 } else {
-                    format!("{trials} trials")
+                    format!("{} trials", grouped_count(trials as usize))
                 });
             }
             table.fingerprint = table.fold();

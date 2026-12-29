@@ -279,7 +279,7 @@ pub(super) fn result_dc_sweep(ui: &mut Ui, analysis: &crate::state::AnalysisResu
         if count == 1 {
             "1 point".to_owned()
         } else {
-            format!("{count} points")
+            format!("{} points", grouped_count(count))
         }
     };
     // Every member of the sweep shares the first source's axis.

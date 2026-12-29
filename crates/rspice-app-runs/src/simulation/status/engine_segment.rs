@@ -2,6 +2,7 @@
 //! preflight has got while it prepares a run.
 
 use crate::simulation::status::EngineAvailability;
+use rspice_results::number_format::grouped_count;
 
 pub fn simulation_progress_percent(progress: f64) -> u8 {
     (progress.clamp(0.0, 1.0) * 100.0).round() as u8
@@ -79,7 +80,8 @@ pub fn preflight_status(stage: crate::simulation::controller::PreflightStage) ->
         PreflightStage::Checking => "Checking the design".to_owned(),
         PreflightStage::Preparing(progress) if progress.total > 1 => format!(
             "Preparing · {} of {} points",
-            progress.prepared, progress.total
+            grouped_count(progress.prepared),
+            grouped_count(progress.total)
         ),
         PreflightStage::Preparing(_) => "Preparing".to_owned(),
         PreflightStage::EngineChecking(progress) if progress.total > 0 => format!(

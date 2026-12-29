@@ -31,6 +31,7 @@ use crate::workbench::documents::result_document::view_context::ResolvedResultVi
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 use crate::workbench::workflows::result_import_workflow::exported_waveform_limits;
+use rspice_results::number_format::grouped_count;
 
 use rspice_core::io::RawFormat;
 use rspice_formats::spice_raw::result::{RawPlotFacts, check_result_raw, write_result_raw};
@@ -178,8 +179,8 @@ fn completion_detail(export: &RawPlotFacts) -> String {
     let mut detail = format!(
         "plot '{}': {} points x {} variables on '{}'{}",
         export.plot_name,
-        export.points,
-        export.variables,
+        grouped_count(export.points),
+        grouped_count(export.variables),
         export.scale_name,
         if export.complex { ", complex" } else { "" }
     );
