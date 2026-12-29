@@ -1494,6 +1494,10 @@ impl Unroller<'_> {
                 self.substitute(&mut equality.right);
             }
             DigitalExpr::Reduction(reduction) => self.substitute(&mut reduction.operand),
+            DigitalExpr::EnumStep(step) => {
+                self.substitute(&mut step.current);
+                self.substitute(&mut step.count);
+            }
             DigitalExpr::IntegralCast(cast) => {
                 if let Some(access) = self.aggregates {
                     access.typed_pattern(cast);

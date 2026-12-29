@@ -1953,6 +1953,12 @@ impl CanonicalDigitalPlan {
                 args,
             } => {
                 let valid = match pure {
+                    DigitalPureFunction::EnumStep { table, .. } => {
+                        matches!(args.as_slice(), [value_id, count]
+                            if function.value(*value_id).value_type == value.value_type
+                            && function.value(*count).value_type == (CfgValueType::FourState { width: 32 })
+                            && matches!(value.value_type, CfgValueType::FourState {width} if table.valid(width)))
+                    }
                     DigitalPureFunction::BitQuery(query) => {
                         query.accepts(args.len())
                             && value.value_type

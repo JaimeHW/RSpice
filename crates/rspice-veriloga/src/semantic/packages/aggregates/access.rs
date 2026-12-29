@@ -204,22 +204,39 @@ impl<'a> Access<'a> {
         })
     }
 
+    pub(super) fn enum_field(
+        &self,
+        reference: &ScopedHierarchicalReference,
+        rows: &HashMap<SmolStr, (VectorBounds, VectorBounds)>,
+    ) -> Result<Expression, SemanticError> {
+        let span = reference.source.span;
+        let field = self
+            .resolve(reference, rows)?
+            .ok_or_else(|| error("unresolved packed enum field".into(), span))?;
+        Ok(field
+            .target(&self.shapes, Select::Whole, span)?
+            .read_expression())
+    }
+
     pub(crate) fn has_enum_methods(&self) -> bool {
         !self.methods.is_empty()
     }
 
     pub(crate) fn read(&self, expr: &mut Expression, scope: &HashMap<SmolStr, SmolStr>) {
         if !self.methods.is_empty() {
+            let span = expr.span();
             let site = match expr {
                 Expression::Call(call) => self
                     .methods
                     .get(&call.name)
-                    .map(|m| (m, call.args.is_empty())),
-                Expression::Identifier(id) => self.methods.get(&id.name).map(|m| (m, true)),
+                    .map(|m| (m, call.args.as_slice())),
+                Expression::Identifier(id) => {
+                    self.methods.get(&id.name).map(|m| (m, [].as_slice()))
+                }
                 _ => None,
             };
-            if let Some((method, no_args)) = site {
-                if let Some(value) = self.check(method.read(scope, no_args, expr.span())) {
+            if let Some((method, args)) = site {
+                if let Some(value) = self.check(method.read(scope, args, span)) {
                     *expr = value;
                 }
                 return;
@@ -269,6 +286,13 @@ impl<'a> Access<'a> {
             DigitalLValue::IndexedPartSelect(s) => (&s.name, Select::Indexed(s)),
             _ => return,
         };
+        if !self.methods.is_empty() && self.methods.contains_key(name) {
+            self.check::<()>(Err(error(
+                "an enum method result is not assignable".into(),
+                span,
+            )));
+            return;
+        }
         if let Some(field) = self.fields.get(name) {
             // A whole union view needs no read-modify-write.
             if field.whole && matches!(select, Select::Whole) {

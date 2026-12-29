@@ -1,6 +1,7 @@
-//! IEEE 1800-2017 6.19.5. These queries depend on the enum declaration.
-//! They read no signals and introduce no runtime subscriptions.
+//! IEEE 1800-2017 6.19.5. Only next and prev depend on the current value.
+//! Share their lookup table across call sites of the same specialization.
 use super::*;
+use crate::canonical_ir::{FourStateValue, digital_value::EnumTable};
 
 #[derive(Default)]
 pub(super) struct Methods {
@@ -9,15 +10,30 @@ pub(super) struct Methods {
 }
 
 pub(super) struct Method {
-    object: SmolStr,
-    value: Expression,
+    pub(super) object: SmolStr,
+    value: Value,
+}
+
+enum Value {
+    Static(Expression),
+    Step {
+        target: IntegralCastTarget,
+        step: Box<EnumStepExpr>,
+    },
 }
 
 impl Method {
+    pub(super) fn receiver_mut(&mut self) -> Option<&mut Expression> {
+        match &mut self.value {
+            Value::Step { step, .. } => Some(&mut step.current),
+            Value::Static(_) => None,
+        }
+    }
+
     pub(super) fn read(
         &self,
         scope: &HashMap<SmolStr, SmolStr>,
-        no_args: bool,
+        args: &[Expression],
         span: Span,
     ) -> Result<Expression, SemanticError> {
         if scope.contains_key(&self.object) {
@@ -26,13 +42,38 @@ impl Method {
                 span,
             ));
         }
-        if !no_args {
-            return Err(error(
-                "enum first, last and num methods take no arguments".into(),
-                span,
-            ));
+        match &self.value {
+            Value::Static(value) => {
+                if !args.is_empty() {
+                    return Err(error(
+                        "enum first, last and num methods take no arguments".into(),
+                        span,
+                    ));
+                }
+                Ok(value.clone())
+            }
+            Value::Step { target, step } => {
+                let mut step = step.clone();
+                match args {
+                    [] => (),
+                    [count] => {
+                        // The formal is int unsigned. Only the resulting 32
+                        // bits are consumed, including for negative counts.
+                        step.count =
+                            IntegralCastTarget::Integral(SvIntegralType::Int).apply(count.clone());
+                    }
+                    _ => {
+                        return Err(error(
+                            "enum next and prev take at most one argument".into(),
+                            span,
+                        ));
+                    }
+                }
+                Ok(target
+                    .clone()
+                    .apply(Expression::Digital(DigitalExpr::EnumStep(step))))
+            }
         }
-        Ok(self.value.clone())
     }
 }
 
@@ -42,14 +83,16 @@ fn receiver<'a>(
     module: &'a Module,
     path: &'a ScopedHierarchicalReference,
 ) -> Option<(&'a SmolStr, &'a str)> {
-    let [object, method] = path.source.segments.as_slice() else {
+    let [object, .., method] = path.source.segments.as_slice() else {
         return None;
     };
     if path.source.absolute
         || path.source.branch.is_some()
-        || object.index.is_some()
-        || method.index.is_some()
-        || !matches!(method.name.as_str(), "first" | "last" | "num")
+        || !matches!(
+            method.name.as_str(),
+            "first" | "last" | "num" | "next" | "prev"
+        )
+        || path.source.segments.iter().any(|s| s.index.is_some())
     {
         return None;
     }
@@ -75,7 +118,8 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
     let mut arrays = None;
     let mut params = None;
     let mut members = None;
-    for (symbol, path) in &module.pending_hierarchical_references {
+    let mut tables = HashMap::new();
+    'sites: for (symbol, path) in &module.pending_hierarchical_references {
         let Some((object, method)) = receiver(module, path) else {
             continue;
         };
@@ -112,9 +156,26 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
             };
             key
         };
-        let Some(ty) = types.aliases.get(key) else {
+        let Some(mut ty) = types.aliases.get(key) else {
             continue;
         };
+        let segments = &path.source.segments;
+        for segment in &segments[1..segments.len() - 1] {
+            let Some(field) = ty
+                .aggregate
+                .as_ref()
+                .and_then(|a| a.fields.iter().find(|f| f.name == segment.name))
+            else {
+                continue 'sites;
+            };
+            let SvTypeSpec::Integral(inner) = &field.ty else {
+                continue 'sites;
+            };
+            if !field.packed.is_empty() || !ty.unpacked.is_empty() || !ty.inner.is_empty() {
+                continue 'sites;
+            }
+            ty = inner;
+        }
         let Some(data) = &ty.enumeration else {
             continue;
         };
@@ -136,7 +197,7 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
             ));
         }
         let value = if method == "num" {
-            number(data.members.len() as i64, span)
+            Value::Static(number(data.members.len() as i64, span))
         } else {
             // Use the actual encoding. A local can hide a member, and importing
             // an enum type does not bring the labels into scope.
@@ -151,31 +212,67 @@ pub(super) fn bind(module: &Module) -> Result<Methods, SemanticError> {
                     .and_then(|map| map.get(&data.span))
                     .ok_or_else(|| error("unresolved enum encoding".into(), span))?
             };
-            let member = if method == "first" {
-                labels.first()
-            } else {
-                labels.last()
-            }
-            .ok_or_else(|| error("an enumeration must contain a member".into(), span))?;
-            let bits = &member.bits;
-            let value = crate::four_state::decode(&format!("{}'b{bits}", bits.len()))
-                .map_err(|message| error(message, span))?;
-            // Preserve nominal identity even when the type name is hidden.
-            let name: SmolStr = format!("$rspice enum method {key}").into();
+            // Distinct enum fields on the same object must keep their own
+            // nominal identity even if both types have the same width.
+            let name: SmolStr = format!(
+                "$rspice enum method {} {} {}",
+                data.span.source.raw(),
+                data.span.start,
+                data.span.end
+            )
+            .into();
             methods
                 .aliases
                 .entry(name.clone())
                 .or_insert_with(|| ty.clone());
-            let target = Expression::Identifier(Identifier { name, span });
-            Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-                target: IntegralCastTarget::Width(Box::new(target)),
-                signing: None,
-                operand: Box::new(Expression::Digital(DigitalExpr::FourState(FourStateLit {
-                    value,
-                    span,
-                }))),
+            let target = IntegralCastTarget::Width(Box::new(Expression::Identifier(Identifier {
+                name,
                 span,
-            }))
+            })));
+            let decode = |bits: &str| {
+                crate::four_state::decode(&format!("{}'b{bits}", bits.len()))
+                    .map_err(|message| error(message, span))
+            };
+            if matches!(method, "first" | "last") {
+                let label = if method == "first" {
+                    labels.first()
+                } else {
+                    labels.last()
+                }
+                .ok_or_else(|| error("an enumeration must contain a member".into(), span))?;
+                let lit = FourStateLit {
+                    value: decode(&label.bits)?,
+                    span,
+                };
+                Value::Static(target.apply(Expression::Digital(DigitalExpr::FourState(lit))))
+            } else {
+                let table = match tables.entry(data.span) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let values = labels
+                            .iter()
+                            .map(|v| decode(&v.bits).map(|lit| FourStateValue::from_literal(&lit)))
+                            .collect::<Result<Box<[_]>, _>>()?;
+                        let table = EnumTable::new(values, ty.integral.is_two_state())
+                            .ok_or_else(|| error("invalid enum table size".into(), span))?;
+                        entry.insert(Arc::new(table))
+                    }
+                };
+                let step = EnumStepExpr {
+                    current: Expression::Identifier(Identifier {
+                        name: object.clone(),
+                        span,
+                    }),
+                    count: number(1, span),
+                    previous: method == "prev",
+                    table: table.clone(),
+                    span,
+                };
+                Value::Step {
+                    target,
+                    step: Box::new(step),
+                }
+            }
         };
         methods.sites.insert(
             symbol.clone(),

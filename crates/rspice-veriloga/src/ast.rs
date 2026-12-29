@@ -1953,6 +1953,7 @@ pub enum DigitalExpr {
     Reduction(ReductionExpr),
     /// SystemVerilog integral type, size, or signing cast (IEEE 1800 section 6.24.1).
     IntegralCast(IntegralCastExpr),
+    EnumStep(Box<EnumStepExpr>),
     /// Arithmetic right shift: `a >>> b` (section 5.1.12).
     ///
     /// Here rather than as a [`BinaryOp`] for the reason [`Self::Xnor`] gives.
@@ -1978,6 +1979,7 @@ impl DigitalExpr {
             Self::ValueRange(range) => range.span,
             Self::Reduction(reduction) => reduction.span,
             Self::IntegralCast(cast) => cast.span,
+            Self::EnumStep(step) => step.span,
             Self::ArithmeticShiftRight(shift) => shift.span,
         }
     }
@@ -1996,6 +1998,7 @@ impl DigitalExpr {
             Self::ValueRange(_) => "inside value range",
             Self::Reduction(_) => "reduction operator",
             Self::IntegralCast(_) => "integral cast",
+            Self::EnumStep(_) => "enum step",
             Self::ArithmeticShiftRight(_) => "arithmetic right shift operator",
         }
     }
@@ -2033,6 +2036,7 @@ impl DigitalExpr {
                 .chain(range.upper.as_deref())
                 .collect(),
             Self::Reduction(reduction) => vec![&reduction.operand],
+            Self::EnumStep(step) => vec![&step.current, &step.count],
             Self::IntegralCast(cast) => match &cast.target {
                 IntegralCastTarget::Width(width) => vec![width, &cast.operand],
                 _ => vec![&cast.operand],
@@ -2056,6 +2060,7 @@ impl DigitalExpr {
             | Self::ValueRange(_)
             | Self::Reduction(_)
             | Self::IntegralCast(_)
+            | Self::EnumStep(_)
             | Self::ArithmeticShiftRight(_) => None,
             Self::PartSelect(select) => Some(&select.name),
             Self::IndexedPartSelect(select) => Some(&select.name),
@@ -3421,6 +3426,17 @@ impl SvIntegralType {
             Self::LongInt => Some(64),
         }
     }
+}
+
+/// A bound next or prev call. The surrounding cast retains the nominal
+/// enum type. The two expression operands are evaluated just once.
+#[derive(Debug, Clone)]
+pub struct EnumStepExpr {
+    pub current: Expression,
+    pub count: Expression,
+    pub previous: bool,
+    pub table: std::sync::Arc<crate::canonical_ir::digital_value::EnumTable>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

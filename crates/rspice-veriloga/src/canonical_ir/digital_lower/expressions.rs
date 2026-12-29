@@ -35,7 +35,9 @@ fn children(expression: &Expression) -> Vec<&Expression> {
             digital.children()
         }
         Expression::Digital(DigitalExpr::Reduction(value)) => vec![&value.operand],
-        Expression::Digital(digital @ DigitalExpr::IntegralCast(_)) => digital.children(),
+        Expression::Digital(
+            digital @ (DigitalExpr::IntegralCast(_) | DigitalExpr::EnumStep(_)),
+        ) => digital.children(),
         Expression::ArrayAccess(value) => vec![&value.index],
         Expression::Digital(DigitalExpr::PartSelect(value)) => vec![&value.msb, &value.lsb],
         Expression::Digital(DigitalExpr::IndexedPartSelect(value)) => value.children(),
@@ -359,6 +361,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     real: driver.real,
                 }
             }
+            Expression::Digital(DigitalExpr::EnumStep(step)) => get(&step.current),
             Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
                 let operand = get(&cast.operand);
                 let (width, signed) = match &cast.target {
@@ -609,6 +612,7 @@ enum Work<'a> {
     Expression(BlockId, &'a Expression, Mode),
     Apply(BlockId, Operation),
     BitQuery(BlockId, BitQuery, usize),
+    EnumStep(BlockId, &'a crate::ast::EnumStepExpr, usize),
     Dimension(BlockId, &'a crate::ast::SystemFunction, ArrayQuery),
     Elements(BlockId, &'a [ArrayLiteralElement], u32),
     Element(BlockId, &'a ArrayLiteralElement),
@@ -693,6 +697,23 @@ pub(super) fn lower_prepared(
                     call,
                     query,
                     Some(index),
+                ));
+                continue;
+            }
+            Work::EnumStep(block, step, start) => {
+                let args = values.split_off(start);
+                values.push(lowerer.builder.push(
+                    block,
+                    CfgValueType::FourState {
+                        width: shapes.get(&step.current).width,
+                    },
+                    CfgValueKind::DigitalPure {
+                        function: DigitalPureFunction::EnumStep {
+                            table: step.table.clone(),
+                            previous: step.previous,
+                        },
+                        args,
+                    },
                 ));
                 continue;
             }
@@ -1751,6 +1772,16 @@ pub(super) fn lower_prepared(
                     Mode::Operand(context),
                 ));
                 pending.push(Work::Expression(block, &value.left, Mode::Operand(context)));
+            }
+            Expression::Digital(DigitalExpr::EnumStep(step)) => {
+                pending.push(Work::EnumStep(block, step, values.len()));
+                for arg in [&step.count, &step.current] {
+                    pending.push(Work::Expression(
+                        block,
+                        arg,
+                        Mode::Bits(Context::SELF_DETERMINED),
+                    ));
+                }
             }
             Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
                 if matches!(cast.target, IntegralCastTarget::RealMember) {

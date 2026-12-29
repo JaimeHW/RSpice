@@ -1983,9 +1983,9 @@ impl<'p> Lowering<'p> {
                 }
                 Ok(DigitalScalar::Effect)
             }),
-            CfgValueKind::DigitalPure { function, args } => {
-                self.node(id, move |cx| operands::pure(&cx.ops(), id, function, &args))
-            }
+            CfgValueKind::DigitalPure { function, args } => self.node(id, move |cx| {
+                operands::pure(&cx.ops(), id, &function, &args)
+            }),
             CfgValueKind::DigitalRealToBits { input } => self.node(id, move |cx| {
                 let value = cx.ops().real(input)?;
                 Ok(DigitalScalar::FourState(FourStateValue::from_u64(

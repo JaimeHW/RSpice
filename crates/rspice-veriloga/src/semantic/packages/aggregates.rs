@@ -417,7 +417,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         .iter()
         .chain(&module.localparams)
         .any(|p| p.sv_type.is_some());
-    let methods = enum_methods::bind(module)?;
+    let mut methods = enum_methods::bind(module)?;
     let mut needs_layout = has_named_params || module.named_patterns || !methods.sites.is_empty();
     if let Some(types) = &module.sv_types {
         let mut arrays = None;
@@ -552,16 +552,26 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         }
     }
     types.aliases.extend(methods.aliases);
-    for name in methods.sites.keys() {
-        module.pending_hierarchical_references.remove(name);
-    }
-    bindings.methods = methods.sites;
     for (object, ty) in &types.objects {
         let Some(layout) = layouts.get(ty) else {
             continue;
         };
         bindings.objects.insert(object.clone(), layout);
     }
+    for (name, method) in &mut methods.sites {
+        if let Some(mut reference) = module.pending_hierarchical_references.remove(name)
+            && reference.source.segments.len() > 2
+        {
+            // Only a step method reads the field. Reuse the normal slice
+            // calculation, including mixed two-state/four-state coercion.
+            reference.source.segments.pop();
+            reference.source.segments[0].name = method.object.clone();
+            if let Some(current) = method.receiver_mut() {
+                *current = bindings.enum_field(&reference, &rows)?;
+            }
+        }
+    }
+    bindings.methods = methods.sites;
     let mut seen = Vec::new();
     for (symbol, reference) in &module.pending_hierarchical_references {
         if let Some(field) = bindings.resolve(reference, &rows)? {

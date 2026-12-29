@@ -62,6 +62,43 @@ fn constant_body_runs_once_then_parks_and_remains_parked_after_transport() {
 }
 
 #[test]
+fn enum_step_subscriptions_follow_only_evaluated_inputs() {
+    let mut h = fixture(
+        "typedef enum logic [2:0] {A=1,B=5,C=2} t;
+         t a,b,q; logic [1:0] n,unused; logic [3:0] width;
+         always_comb begin q = a.next(n); width = $bits(b.prev(unused)); end",
+    );
+    h.set("a", "101");
+    h.set("n", "01");
+    let first = expect_suspended(h.run());
+    assert_eq!(h.get("q"), "010");
+    assert_eq!(h.get("width"), "0011");
+    let subscriptions = event(&first);
+    assert_eq!(subscriptions.len(), 2);
+    for name in ["a", "n"] {
+        assert!(subscriptions.contains(&DigitalSensitivityTerm::whole(h.signal(name), None)));
+    }
+    h.set("n", "10");
+    let again = expect_suspended(h.resume(0, first.resume_state()));
+    assert_eq!(event(&first), event(&again));
+    assert_eq!(h.get("q"), "001");
+}
+
+#[test]
+fn enum_step_count_executes_once_except_in_an_unevaluated_query() {
+    let mut h = fixture(
+        "typedef enum bit [2:0] {A=3,B=7,C=0} t;
+         t a,b; int calls=0; logic [3:0] width;
+         function automatic int n(); calls=calls+1; return 2; endfunction
+         initial begin a=C; b=a.next(n()); width=$bits(a.prev(n())); end",
+    );
+    assert!(matches!(h.run(), DigitalProcessOutcome::Finished));
+    assert_eq!(h.get("b"), "111");
+    assert_eq!(h.get("width"), "0011");
+    assert_eq!(h.get("calls"), format!("{:032b}", 1));
+}
+
+#[test]
 fn writes_are_excluded_even_before_the_first_assignment() {
     let mut h = fixture("logic a,b,c; always_comb begin c=b; b=a; end");
     h.set("a", "1");

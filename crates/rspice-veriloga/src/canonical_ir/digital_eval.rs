@@ -3762,7 +3762,7 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 Ok(DigitalScalar::Effect)
             }
             CfgValueKind::DigitalPure { function, args } => {
-                operands::pure(&self.ops(), id, *function, args)
+                operands::pure(&self.ops(), id, function, args)
             }
             // IEEE 754 bit-pattern operations are separate from numeric conversion.
             CfgValueKind::DigitalRealToBits { input } => {

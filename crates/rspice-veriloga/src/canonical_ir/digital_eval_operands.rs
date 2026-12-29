@@ -1041,10 +1041,24 @@ pub(crate) fn real_to_integer<O: DigitalOperands + ?Sized>(
 pub(crate) fn pure<O: DigitalOperands + ?Sized>(
     ops: &O,
     id: ValueId,
-    function: digital_value::DigitalPureFunction,
+    function: &digital_value::DigitalPureFunction,
     args: &[ValueId],
 ) -> Result<DigitalScalar, DigitalEvalError> {
     match function {
+        digital_value::DigitalPureFunction::EnumStep { table, previous } => {
+            let [current, steps] = args else {
+                return Err(DigitalEvalError::InvalidSystemCall(id));
+            };
+            let count = ops
+                .four_state(*steps)?
+                .to_u64()
+                .ok_or(DigitalEvalError::InvalidSystemCall(id))? as u32;
+            Ok(DigitalScalar::FourState(table.step(
+                ops.four_state(*current)?.as_ref(),
+                count,
+                *previous,
+            )))
+        }
         digital_value::DigitalPureFunction::BitQuery(query) => {
             if !query.accepts(args.len()) {
                 return Err(DigitalEvalError::InvalidSystemCall(id));

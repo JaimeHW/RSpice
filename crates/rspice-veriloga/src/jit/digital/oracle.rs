@@ -665,6 +665,46 @@ mod typed {
     }
 
     #[test]
+    fn digital_oracle_enum_step_replays_sparse_encodings() {
+        let source = "`begin_keywords \"1800-2017\"\nmodule dut;
+            typedef enum logic [2:0] {A=5,B=1,C=7} t;
+            t a, q;
+            always_comb q = a.prev(2);
+        endmodule\n`end_keywords\n";
+        let plan = crate::VerilogACompiler::default()
+            .compile_canonical_ir_module(source, None)
+            .unwrap()
+            .digital;
+        let program = super::super::compile(&plan).unwrap();
+        let mut kernel = DigitalKernelScratch::default();
+        let before = COMPARISONS.get();
+        for (input, expected) in [(5, 1), (1, 7), (7, 5)] {
+            let mut store = Replay {
+                journal: vec![
+                    Call::ReadSignal(plan.signals[0].id, Some(FourStateValue::from_u64(3, input))),
+                    Call::WriteSignal(plan.signals[1].id, FourStateValue::from_u64(3, expected)),
+                ],
+                next: Cell::new(0),
+                process: "enum step".into(),
+            };
+            let outcome = run(
+                &program,
+                &plan,
+                &plan.processes[0],
+                Begin::Entry,
+                &mut store,
+                &mut kernel,
+                &mut DigitalEvalScratch::new(),
+                None,
+            )
+            .unwrap();
+            assert!(matches!(outcome, DigitalProcessOutcome::Suspended(_)));
+            assert_eq!(store.next.get(), store.journal.len());
+        }
+        assert_eq!(COMPARISONS.get() - before, 3);
+    }
+
+    #[test]
     #[should_panic(expected = "bad typed result: call 1 differs")]
     fn digital_oracle_detects_a_corrupted_compiled_sign_bit() {
         let plan = fixture();

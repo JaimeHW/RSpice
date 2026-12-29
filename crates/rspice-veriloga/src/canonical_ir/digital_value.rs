@@ -1634,12 +1634,14 @@ pub fn real_compare(op: RealCompareOp, left: f64, right: f64) -> FourStateValue 
 // ============================================================================
 
 mod bit_queries;
+mod enum_steps;
 pub use bit_queries::BitQuery;
+pub use enum_steps::EnumTable;
 
 /// A pure system function, evaluated the same way in a process and in a
 /// constant expression (design P2 section 5.1). The impure ones — `$random`,
 /// `$test$plusargs`, file I/O — are host calls instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DigitalPureFunction {
     /// A real-valued function of IEEE 1364-2005 section 17.11.2.
     Math(DigitalMathFunction),
@@ -1647,6 +1649,12 @@ pub enum DigitalPureFunction {
     Clog2,
     /// SystemVerilog bit-vector functions, IEEE 1800-2017 section 20.9.
     BitQuery(BitQuery),
+    /// IEEE 1800-2017 §6.19.5.3–4. Operands are the current encoding and
+    /// the unsigned 32-bit step count.
+    EnumStep {
+        table: std::sync::Arc<EnumTable>,
+        previous: bool,
+    },
 }
 
 /// The real math functions of IEEE 1364-2005 section 17.11.2, plus the

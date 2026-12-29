@@ -402,6 +402,66 @@ endmodule"#;
 }
 
 #[test]
+fn enum_steps_wrap_in_declaration_order_and_return_the_same_enum_type() {
+    let source = r#"module m;
+        typedef enum logic [2:0] {A=1,B=2,C=3} dense;
+        typedef enum logic signed [3:0] {P=-5,Q=6,R=-2,S=0} sparse;
+        dense a,b;
+        sparse p,q;
+        logic [12:0] result;
+        initial begin
+            a=A; b=a.next(); p=P; q=p.prev(2);
+            result={b==B,b.prev(2)==C,a.prev==C,C.next==A,
+                    a.next(0)==A,a.next(-1)==A,a.next(64'h1_00000001)==B,
+                    q==R,q.prev()==Q,q.next(2)==P,q.next(2)<0,
+                    p.next(32'hxxxxxxx2)==R,$bits(p.prev())==4};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111111111111"]);
+}
+
+#[test]
+fn enum_steps_match_x_and_z_exactly_and_invalid_values_use_the_type_default() {
+    let source = r#"package pkg;
+        typedef enum logic [2:0] {A=3'bxz1,B=3'bzzz,C=3'bx10} t;
+    endpackage
+    module m;
+        typedef enum bit [2:0] {P=1,Q=2} u;
+        pkg::t a,b; u x;
+        logic [6:0] result;
+        initial begin
+            a=pkg::A; b=a.next();
+            x=u'(7);
+            result={b===3'bzzz,b.next===3'bx10,b.prev(2)===3'bx10,
+                    a.prev()===3'bx10,x.next()==0,x.prev(0)==0,
+                    b.next(0)===3'bzzz};
+            a=pkg::t'(7);
+            result[0] = result[0] && a.next()===3'bxxx;
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111111"]);
+}
+
+#[test]
+fn nested_packed_enum_methods_preserve_field_types_and_ignore_neighbor_bits() {
+    let source = r#"module m;
+        typedef enum logic [3:0] {A=4,B=1,C=7} t;
+        typedef enum bit [2:0] {Y=5,Z=2} u;
+        struct packed {logic next; struct packed {t e; u f;} s; logic z;} r;
+        t a; u b;
+        logic [7:0] result;
+        initial begin
+            r='1; r.s.e=A; r.s.f=Z;
+            a=r.s.e.prev; b=r.s.f.next();
+            result={a==C,b==Y,r.s.e.first==A,r.s.f.last()==Z,
+                $bits(r.s.e.next)==4,$bits(r.s.f.prev())==3,$bits(r.s.f.num)==32,
+                r.next && r.z};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111111"]);
+}
+
+#[test]
 fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
     let reject = |source: &str, expected: &str| {
         let error = VerilogACompiler::default()
@@ -434,6 +494,8 @@ fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
     }
     for (body, message) in [
         ("initial $display(a.num(1));", "take no arguments"),
+        ("initial a=a.prev(1,2);", "at most one argument"),
+        ("initial a.next=B;", "not assignable"),
         ("initial begin int a; $display(a.num()); end", "hides enum"),
         (
             "if(1) begin : g logic a; initial $display(a.num()); end",
@@ -454,6 +516,7 @@ fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
         "initial a=C;",
         "initial a<=b;",
         "initial a=b.first();",
+        "initial a=b.next();",
         "e x=b.last();",
         "assign a=b;",
         "initial a=1?A:C;",

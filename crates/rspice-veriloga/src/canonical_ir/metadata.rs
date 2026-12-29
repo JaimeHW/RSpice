@@ -355,7 +355,8 @@ use smol_str::SmolStr;
 /// Version 242 records clocking events and the skew of each sampled input.
 /// Version 243 records typed synchronous drives and their resolved output skew.
 /// Version 244 bounds dynamic row origins relative to their containing packed field.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 244;
+/// Version 245 represents declaration-ordered next and prev on enumerated data.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 245;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
