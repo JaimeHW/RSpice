@@ -1,7 +1,7 @@
 //! Source specification parsing for independent, voltage, and current sources.
 
 use super::*;
-use crate::netlist::{ElementProvenance, SourceDistortionTone};
+use crate::netlist::{ElementProvenance, PatData, SourceDistortionTone};
 
 mod lfsr;
 mod multi_tone;
@@ -1846,11 +1846,11 @@ fn parse_pat_spec(
     })
 }
 
-fn parse_pat_data(stream: &mut TokenStream, line_num: usize) -> Result<String, ParseError> {
+fn parse_pat_data(stream: &mut TokenStream, line_num: usize) -> Result<PatData, ParseError> {
     skip_commas(stream);
     match &stream.peek().kind {
         TokenKind::Ident(data) | TokenKind::StringLit(data) => {
-            let data = data.to_ascii_uppercase();
+            let data = PatData::from_card(data);
             stream.advance();
             Ok(data)
         }
@@ -1955,7 +1955,7 @@ fn validate_pat_spec(
     vhi: Value,
     vlo: Value,
     timing: PatTiming,
-    data: &str,
+    data: &PatData,
 ) -> Result<(), ParseError> {
     let PatTiming {
         delay,
@@ -1984,8 +1984,7 @@ fn validate_pat_spec(
             message: "PAT TR, TF, and TSAMPLE must be positive".to_string(),
         });
     }
-    let mut chars = data.chars();
-    if chars.next() != Some('B') || data.len() < 2 || !chars.all(|ch| matches!(ch, '0' | '1')) {
+    if data.bits().is_none() {
         return Err(ParseError::Syntax {
             line: line_num,
             message: "PAT DATA must be a B-prefixed bit string".to_string(),

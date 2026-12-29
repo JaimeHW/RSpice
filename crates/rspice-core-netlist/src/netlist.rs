@@ -59,6 +59,7 @@ mod output_symbols;
 mod output_wildcards;
 pub mod param_scope;
 mod parser;
+mod pat;
 mod prbs;
 mod pwl;
 pub use parser::simulation_options_with_overrides;
@@ -173,6 +174,7 @@ pub use param_scope::ParamResolver;
 pub(crate) use parser::read_subckt_optional_ports;
 pub(crate) use parser::strip_semicolon_comment;
 pub use parser::*;
+pub use pat::PatData;
 pub use prbs::{
     Jitter as PrbsJitter, JitterShape as PrbsJitterShape, JitterTone as PrbsJitterTone,
     MAX_LENGTH as PRBS_MAX_LENGTH, MIN_LENGTH as PRBS_MIN_LENGTH, Prbs, PrbsTiming,

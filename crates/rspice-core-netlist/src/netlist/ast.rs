@@ -2972,7 +2972,7 @@ pub enum SourceSpec {
         /// Bit sample interval.
         sample: Value,
         /// Pattern bits including the leading B marker, e.g. B1010.
-        data: String,
+        data: super::PatData,
         /// Number of repeated cycles after the first pattern. -1 repeats forever.
         repeat_count: i32,
     },
