@@ -5077,6 +5077,21 @@ impl ProcessLowerer<'_> {
     /// signed one. So only the signed half is emitted here; stating the
     /// unsigned half as well would put a node where the rule already applies.
     fn assigned_value(&mut self, block: BlockId, value: &Expression, width: u32) -> ValueId {
+        // Module vectors and aggregates have already been sized at binding.
+        // Remaining assignment patterns need the local destination and
+        // replication counts in the current lexical scope.
+        if crate::parser::assignment_pattern(value) {
+            let mut pattern = value.clone();
+            if let Err(error) =
+                crate::parser::PackedShape::size_vector_pattern(&mut pattern, width, |count| {
+                    self.constant(count)
+                })
+            {
+                self.error(error.to_string(), error.span);
+                return self.unknown(width.max(1));
+            }
+            return self.assigned_value(block, &pattern, width);
+        }
         // Resolve each operand once, then propagate the destination context
         // through that same table for both constant and live assignments.
         use expressions::{Mode, lower_prepared};

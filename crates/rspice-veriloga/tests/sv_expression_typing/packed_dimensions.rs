@@ -35,6 +35,8 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "localparam [1:0][3:0] short_table='{8'h12};",
         "logic [1:0][3:0] x; initial x='{3{1}};",
         "logic [7:0] v; initial v='{1,0};",
+        "initial begin logic [3:0] v; v='{3{1,0}}; end",
+        "if (1) begin : row logic [3:0] v='{1,0}; end",
         "logic scalar; initial scalar='{1};",
         "logic [0:1][1:0][3:0] v; initial v='{default:'{1,0}};",
         "localparam logic scalar='{1};",
@@ -439,6 +441,38 @@ fn repeated_pattern_elements_run_individually_but_concatenation_evaluates_once()
     assert_eq!(
         execute(source, ["copies", "fill", "concat"]),
         ["0000001000000001", "0000001000000001", "0000000100000000"]
+    );
+}
+
+#[test]
+fn generated_vectors_and_procedural_locals_size_each_pattern_bit() {
+    let source = r#"module m;
+        logic [7:0] both, repeated, selected, result;
+        generate for(genvar g=4; g<5; g++) begin: row
+            logic [g-1:0] data='{1,0,1,1};
+            function automatic int f();
+                logic [g-1:0] v='{g/2{1,0}};
+                int g=2;
+                return v;
+            endfunction
+            initial begin
+                logic [g-1:0] x;
+                int i;
+                x='{1,0,1,1};
+                both={x,data};
+                i=0;
+                x='{$bits(x){i++}};
+                repeated={i[3:0],x};
+                x=0;
+                x[2:1]='{1,0};
+                selected=x;
+                result=f();
+            end
+        end endgenerate
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["both", "repeated", "selected", "result"]),
+        ["10111011", "01000101", "00000100", "00001010"]
     );
 }
 

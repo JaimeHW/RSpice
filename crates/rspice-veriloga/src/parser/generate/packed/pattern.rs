@@ -186,6 +186,46 @@ impl Unroller<'_> {
         width: Option<u32>,
         two_state: bool,
     ) -> Result<(), ParseError> {
+        let count = |source: &Expression| {
+            let mut count = source.clone();
+            self.substitute(&mut count);
+            self.packed_bound(&count)
+        };
+        PatternSizer { count: &count }.pattern(value, axes, width, two_state)
+    }
+}
+
+impl Shape {
+    /// A procedural local or a generated vector may first have a concrete
+    /// width during lowering. Its element type is one packed bit.
+    pub(crate) fn size_vector_pattern(
+        value: &mut Expression,
+        width: u32,
+        resolve: impl Fn(&Expression) -> Option<i64>,
+    ) -> Result<(), ParseError> {
+        let count = |e: &Expression| {
+            resolve(e).ok_or_else(|| error(e.span(), "expected a constant replication count"))
+        };
+        let axis = Axis {
+            range: VectorBounds::SCALAR,
+            stride: 1,
+        };
+        PatternSizer { count: &count }.pattern(value, &[axis], Some(width), false)
+    }
+}
+
+struct PatternSizer<'a> {
+    count: &'a dyn Fn(&Expression) -> Result<i64, ParseError>,
+}
+
+impl PatternSizer<'_> {
+    fn pattern(
+        &self,
+        value: &mut Expression,
+        axes: &[Axis],
+        width: Option<u32>,
+        two_state: bool,
+    ) -> Result<(), ParseError> {
         let literal = match value {
             Expression::Conditional(branch) => {
                 self.pattern(&mut branch.then_expr, axes, width, two_state)?;
@@ -281,9 +321,7 @@ impl Unroller<'_> {
                             "packed assignment pattern replication nesting limit exceeded",
                         ));
                     }
-                    let mut count = (*rep.count).clone();
-                    self.substitute(&mut count);
-                    let copies = u32::try_from(self.packed_bound(&count)?)
+                    let copies = u32::try_from((self.count)(&rep.count)?)
                         .ok()
                         .filter(|&n| n > 0)
                         .ok_or_else(|| error(rep.span, "expected a positive replication count"))?;
