@@ -67,6 +67,60 @@ fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn dc_fet_sensitivity_includes_the_operating_point_shunts_omitted_from_ac() {
+    let engine = Engine::default();
+    let forward = "VD d 0 3\nJ1 d out 0 fm\n.model fm NJF(VTO=-2 IS=1e-30)";
+    let reverse = "VD d 0 -3\nJ1 0 out d fm\n.model fm PJF(VTO=-2 IS=1e-30)";
+    let gate = "VD d 0 0\nM1 d out 0 fm\n.model fm VDMOS(VTO=3 IS=0 RG=1meg)";
+    let drain = "M1 out 0 0 fm\n.model fm VDMOS(VTO=3 IS=0)";
+    let body = "M1 out 0 0 fm\n.model fm VDMOS(VTO=3 IS=0 CJO=1f)";
+    for (device, drive, r, gmin, gain) in [
+        // A level-1 gate sees GMIN/10 to the acting source.
+        (forward, -1., 1e6, 1e-5, 0.5),
+        (reverse, 1., 1e6, 1e-5, 0.5),
+        // Each VDMOS gate shunt lies behind RG. A built body diode
+        // adds another GMIN to the 2.02 GMIN seen at an off drain.
+        (gate, 1., 25e6, 1e-6, 26. / 51.),
+        (drain, 1., 1e6, 1e-6, 1. / 3.02),
+        (body, 1., 1e6, 1e-6, 1. / 4.02),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "DC shunt slopes\nV1 in 0 {drive} AC 1\nR1 in out {r}\n{device}\n.options gmin={gmin}\n.end\n"
+        )).unwrap();
+        let node = engine
+            .build_circuit(&netlist)
+            .unwrap()
+            .get_node_by_name("out")
+            .unwrap();
+        let output = AcSensitivityOutput::Voltage {
+            positive: node,
+            negative: None,
+        };
+        let complete = engine
+            .run_sensitivity_dc_complete_with_abort(
+                &netlist,
+                output,
+                &["V1".into(), "R1".into()],
+                &NoAbort,
+            )
+            .unwrap();
+        let adjoint = engine
+            .run_sensitivity_linearized(&netlist, node, None)
+            .unwrap();
+        for result in [complete, adjoint] {
+            close(result.get("V1").unwrap().absolute.into(), gain.into());
+            close(
+                result.get("R1").unwrap().absolute.into(),
+                (-drive * gain * (1. - gain) / r).into(),
+            );
+        }
+        let ac = engine.run_ac(&netlist, &[1.]).unwrap();
+        close(ac[0].voltages[node - 1], 1.0.into());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn classic_mos_dc_sensitivity_tracks_gate_and_bulk_bias() {
     let engine = Engine::default();
     for (device, gate, drain, bulk, ac_gm) in [

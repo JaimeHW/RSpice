@@ -396,12 +396,12 @@ impl Jfet {
         igs *= pol;
         igd *= pol;
         if leak > 0.0 {
-            if pol * vds >= 0.0 {
-                igs += pol * leak * vgs_int;
-                ggs += leak;
-            } else {
+            if self.drain_acts_as_source(vds) {
                 igd += pol * leak * vgd_int;
                 ggd += leak;
+            } else {
+                igs += pol * leak * vgs_int;
+                ggs += leak;
             }
         }
         (igs, igd, ggs, ggd)

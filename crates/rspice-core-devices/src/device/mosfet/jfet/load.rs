@@ -178,7 +178,7 @@ impl Jfet {
         let at = [p * vgs, p * vgd];
         let mut junctions = at.map(|voltage| card.gate.at(voltage));
         if card.leak > 0.0 {
-            let acting = usize::from(p * vds < 0.);
+            let acting = usize::from(self.drain_acts_as_source(vds));
             junctions[acting].0 += card.leak * at[acting];
             junctions[acting].1 += card.leak;
         }

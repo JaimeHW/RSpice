@@ -298,6 +298,27 @@ impl Jfet {
     }
 
     #[inline]
+    pub(super) fn drain_acts_as_source(&self, vds: Value) -> bool {
+        self.jfet_type.polarity() * vds < 0.0
+    }
+
+    /// Gate shunt in the operating-point Jacobian that AC omits.
+    #[doc(hidden)]
+    pub fn dc_only_gate_shunt(&self, solution: &[Value]) -> Option<(NodeId, NodeId, Value)> {
+        let leak = self.qspice_gate_gmin();
+        if leak <= 0.0 {
+            return None;
+        }
+        let [vd, _, vs] = self.bias_terminals_at(solution);
+        let other = if self.drain_acts_as_source(vd - vs) {
+            self.drain
+        } else {
+            self.source
+        };
+        (other != self.gate).then_some((self.gate, other, leak))
+    }
+
+    #[inline]
     pub(super) fn junction_scale(&self) -> Value {
         self.area * self.m
     }

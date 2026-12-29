@@ -1141,7 +1141,7 @@ impl Engine {
     }
 
     #[inline]
-    fn stamp_xspice_ac_current_self_conductance(
+    pub(super) fn stamp_real_two_terminal(
         ac_matrix: &mut ComplexMatrix,
         pos: usize,
         neg: usize,
@@ -1348,7 +1348,7 @@ impl Engine {
                 frequency_hz,
                 Complex64::new(self_conductance, 0.0),
             )?;
-            Self::stamp_xspice_ac_current_self_conductance(ac_matrix, pos, neg, self_conductance);
+            Self::stamp_real_two_terminal(ac_matrix, pos, neg, self_conductance);
             Self::stamp_xspice_ac_vector_current_controls(
                 ac_matrix,
                 instance,
@@ -1528,12 +1528,7 @@ impl Engine {
                             frequency_hz,
                             Complex64::new(self_conductance, 0.0),
                         )?;
-                        Self::stamp_xspice_ac_current_self_conductance(
-                            ac_matrix,
-                            *pos,
-                            *neg,
-                            self_conductance,
-                        );
+                        Self::stamp_real_two_terminal(ac_matrix, *pos, *neg, self_conductance);
                     }
                     for (control_port, partial) in
                         instance.output_input_ac_partials(&port.name, frequency_hz)
@@ -1721,7 +1716,7 @@ impl Engine {
                             )?;
                             match connection {
                                 crate::xspice::PortConnection::Analog(node) => {
-                                    Self::stamp_xspice_ac_current_self_conductance(
+                                    Self::stamp_real_two_terminal(
                                         ac_matrix,
                                         *node,
                                         0,
@@ -1731,7 +1726,7 @@ impl Engine {
                                 crate::xspice::PortConnection::Differential(pos, neg)
                                 | crate::xspice::PortConnection::VoltageOutput { pos, neg }
                                 | crate::xspice::PortConnection::CurrentOutput { pos, neg } => {
-                                    Self::stamp_xspice_ac_current_self_conductance(
+                                    Self::stamp_real_two_terminal(
                                         ac_matrix,
                                         *pos,
                                         *neg,

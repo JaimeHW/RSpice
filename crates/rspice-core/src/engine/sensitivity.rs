@@ -445,6 +445,20 @@ impl Engine {
 
         let mut small_signal =
             Self::try_build_small_signal_ac_matrix(&circuit, &matrix, &dc_solution, 0.0)?;
+        // DC tangents carry the same junction shunts as the bias solve.
+        // Restore only the branches excluded from the AC operator.
+        for jfet in &circuit.jfets {
+            if let Some((p, n, g)) = jfet.dc_only_gate_shunt(&dc_solution) {
+                Self::stamp_real_two_terminal(&mut small_signal, p, n, g);
+            }
+        }
+        for vdmos in &circuit.vdmoses.devices {
+            if let Some(branches) = vdmos.dc_only_gmin_branches() {
+                for (p, n, g) in branches {
+                    Self::stamp_real_two_terminal(&mut small_signal, p, n, g);
+                }
+            }
+        }
         for mos in &circuit.mosfets.devices {
             mos.stamp_dc_channel_correction(&dc_solution, |row, col, v| {
                 small_signal.add_real(row, col, v)

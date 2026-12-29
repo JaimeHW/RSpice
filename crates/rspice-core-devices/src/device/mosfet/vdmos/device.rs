@@ -745,6 +745,24 @@ impl Vdmos {
         }
     }
 
+    fn gmin_branches(&self) -> [(NodeId, NodeId, Value); 4] {
+        let (diode, drain_source, gate) = self.gmin_conductances();
+        let (d, s, g) = (self.drain, self.source, self.gate_prime());
+        [
+            (d, self.d1_prime_node(), diode),
+            (d, s, drain_source),
+            (g, d, gate),
+            (g, s, gate),
+        ]
+    }
+
+    /// Shunts in the operating-point Jacobian that AC omits.
+    #[doc(hidden)]
+    pub fn dc_only_gmin_branches(&self) -> Option<[(NodeId, NodeId, Value); 4]> {
+        (self.gmin_loading.loads_in(true) && !self.gmin_loading.loads_in(false))
+            .then(|| self.gmin_branches())
+    }
+
     /// Apply Xyce's global `DEVICE VOLTLIM` policy: `voltageLimiterFlag` gates
     /// the VDMOS fetlim/limvds/pnjlim pinning (N_DEV_VDMOS.C:2836) and its
     /// initJct seed (:2765). An `OFF` instance opens at zero bias either way.
@@ -4103,13 +4121,7 @@ impl Vdmos {
             matrix.stamp(s, s, shunt);
         }
         if self.gmin_loading.loads_in(large_signal) {
-            let (diode, drain_source, gate) = self.gmin_conductances();
-            for (pos, neg, conductance) in [
-                (d, self.d1_prime_node(), diode),
-                (d, s, drain_source),
-                (g, d, gate),
-                (g, s, gate),
-            ] {
+            for (pos, neg, conductance) in self.gmin_branches() {
                 matrix.stamp(pos, pos, conductance);
                 matrix.stamp(pos, neg, -conductance);
                 matrix.stamp(neg, pos, -conductance);
