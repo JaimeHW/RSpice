@@ -338,6 +338,9 @@ impl<'a> Vm<'a> {
         mut pc: usize,
     ) -> Result<f64, VmError> {
         rspice_veriloga_runtime::vm_census!("Verilog-A bytecode VM");
+        // Locals belong to this program, even after a failed evaluation.
+        // Parameter-only prefixes cannot contain a local definition.
+        self.locals.clear();
         let mut until_poll = rspice_veriloga_runtime::loop_abort::POLL_INTERVAL;
         while let Some(instruction) = program.instructions.get(pc) {
             pc += 1;
@@ -811,10 +814,16 @@ impl<'a> Vm<'a> {
             }
             Instruction::StoreLocal(local) => {
                 let value = self.pop()?;
-                if self.locals.len() <= *local {
-                    self.locals.resize(*local + 1, 0.0);
+                if let Some(slot) = self.locals.get_mut(*local) {
+                    *slot = value;
+                } else {
+                    // Definitions normally arrive in order. A skipped
+                    // conditional arm can leave gaps in the numbering.
+                    if *local > self.locals.len() {
+                        self.locals.resize(*local, 0.0);
+                    }
+                    self.locals.push(value);
                 }
-                self.locals[*local] = value;
             }
             Instruction::LoadLocal(local) => {
                 let value = self
@@ -2227,6 +2236,30 @@ impl<'a> Vm<'a> {
 mod tests {
     use super::*;
     use crate::vm::IntegrationCoefficients;
+
+    #[test]
+    fn locals_do_not_survive_a_previous_program_or_failed_trial() {
+        use Instruction::*;
+        let mut context = VmContext::default();
+        let mut vm = Vm::new(&mut context);
+        let read = BytecodeProgram {
+            instructions: vec![LoadLocal(0)],
+        };
+        let mut program = BytecodeProgram {
+            instructions: vec![PushConst(3.0), StoreLocal(0), LoadLocal(0)],
+        };
+        assert_eq!(vm.execute(&program).unwrap(), 3.0);
+        assert!(matches!(
+            vm.execute(&read),
+            Err(VmError::InvalidInstruction(_))
+        ));
+        program.instructions.push(Add);
+        assert!(vm.execute(&program).is_err());
+        assert!(matches!(
+            vm.execute(&read),
+            Err(VmError::InvalidInstruction(_))
+        ));
+    }
 
     fn execute(instructions: Vec<Instruction>) -> Result<f64, VmError> {
         let mut context = VmContext::default();
