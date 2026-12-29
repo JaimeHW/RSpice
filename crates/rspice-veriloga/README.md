@@ -768,6 +768,12 @@ mode used for each group.
   `always @(posedge clk) q <= d;`. The two kinds of writes cannot overlap.
   Use `wire logic` or `output wire logic` to resolve multiple drivers.
   Two-state `bit` and explicit `input var` ports are also supported.
+* [`always_comb` and `always_latch`](tests/digital_process_execution/systemverilog.rs)
+  run once at time zero and then on changes to their inferred inputs.
+  Use [`always_ff`](tests/sv_processes.rs) with one event control, such as
+  `@(posedge clk or negedge reset_n)`. Keep writes to each destination
+  in one process. A declaration initializer precedes the processes.
+  An `initial` block writing the same bits counts as another writer.
 * An [integral `const` variable](tests/sv_processes.rs) takes its value
   from its declaration. A package, compilation unit or module can declare
   `const logic [7:0] mask = 8'hf0;`. Use `P::mask` or `import P::mask;`
@@ -789,9 +795,9 @@ mode used for each group.
   converted to four bits. `P[0]` is 3, `P[1]` is 5 and `P` is `8'h35`.
   The concatenation `{2'h3, 6'h15}` keeps the two original widths and
   gives `8'hd5`. In an instance override the child sets the row widths
-  and the parent supplies the values. Module-level packed vectors and
-  arrays accept positional patterns, replication and a single `default`
-  key. Numeric index keys are unsupported.
+  and the parent supplies the values. Packed vectors and arrays in modules,
+  procedural blocks and routines accept positional patterns, replication
+  and a single `default` key. Numeric index keys are unsupported.
   A typedef or a [type parameter](tests/sv_ports/type_parameters.rs)
   can supply the dimensions. With `typedef logic [3:0] nibble_t;`,
   both `nibble_t'{1,0,1,1}` and `nibble_t'('{1,0,1,1})` yield `4'hb`,
@@ -839,6 +845,17 @@ mode used for each group.
   `bank` contains three rows of two nibbles. `$bits(bank)` is 24 and
   `$bits(bank[i +: 2])` is 16. Fixed-size slice queries need no runtime
   read of `i` or `bank`. Use individual elements to read slice values.
+* [Fixed integral array parameters](tests/sv_expression_typing/packed_dimensions.rs)
+  can supply a whole memory. With `localparam logic [3:0] P[2:1]='{3,5};`
+  and `logic [3:0] data[2]=P;`, `data[0]` starts at 3. Later writes to
+  `data` leave `P` unchanged. A child can take `.TABLE(P)` when each
+  unpacked extent, element width, signedness and state domain matches.
+  Index directions may differ. Use `'{default:'0}` to fill every element.
+* In a fixed array assignment `data = pick ? a : b;`, RSpice evaluates
+  `pick` once. If its truth value is unknown, each equal outer element
+  survives. A difference or an indeterminate comparison defaults the whole
+  element to X for four-state data or zero for two-state or real data.
+  For a two-dimensional array, that element is an entire row.
 * A continuous assignment such as `assign dst = src;` copies fixed
   unpacked arrays in declaration order. With `logic src[1:0]; wire dst[0:1];`,
   `src[1]` drives `dst[0]`. Use equal extents and equivalent

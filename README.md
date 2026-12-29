@@ -408,8 +408,11 @@ explains header search, bridge supplies, analysis limits, monitor behavior and
 the exit statuses of analog control tasks.
 
 The digital subset includes four-state logic, gate primitives, vectors,
-hierarchy, library maps and configurations. The [SystemVerilog subset](crates/rspice-veriloga/tests/sv_grammar.rs)
-adds packages, imports and real nettypes. For real signals, choose a
+hierarchy, library maps and configurations. Use `.sv` for the
+[SystemVerilog-2017 subset](crates/rspice-veriloga/README.md#digital-declarations-and-timing).
+It includes typed RTL, packages, fixed arrays, static interfaces and modports,
+user-defined nettypes, bounded assertions and selected clocking block features.
+For real signals, choose a
 [numeric or four-state net](crates/rspice-veriloga/README.md#four-state-real-nets)
 according to how drivers can contend or release the line.
 An analog block can observe a bit edge such as `@(posedge clk[0])`
