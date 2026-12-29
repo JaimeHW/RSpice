@@ -20,6 +20,23 @@ fn history(samples: Vec<(f64, f64)>, delay: f64, bounded: bool) -> DelayBuffer {
 }
 
 #[test]
+fn nearly_flat_interpolation_stays_between_the_endpoints() {
+    for (t, delay, left, right) in [
+        (7., 4., 1_f64.next_down(), 1.),
+        (10., 7., 0.1, 0.1_f64.next_up()),
+        (13., 12., 0.7, 0.7_f64.next_down()),
+    ] {
+        for sign in [-1., 1.] {
+            let mut b = history(vec![(0., sign * left)], delay, false);
+            // The nearer endpoint is less than half an ulp away.
+            assert_eq!(b.eval(t, sign * right, delay, None).unwrap(), sign * left);
+            let mut b = history(vec![(0., sign * right)], t - delay, false);
+            assert_eq!(b.eval(t, sign * left, t - delay, None).unwrap(), sign * left);
+        }
+    }
+}
+
+#[test]
 fn tiny_delay_retains_a_finite_signal_below_absolute_time_resolution() {
     for delay in [2.0_f64.powi(-80), 2.0_f64.powi(-1022), f64::from_bits(1)] {
         for bounded in [false, true] {

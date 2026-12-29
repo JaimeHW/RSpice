@@ -955,10 +955,17 @@ impl DelayBuffer {
                         .mul_add(left_value, product_div(from_left, right_value, interval))
                 } else if !one_minus_alpha.is_normal() && from_right != 0.0 {
                     alpha.mul_add(right_value, product_div(from_right, left_value, interval))
+                } else if from_left <= from_right {
+                    // Interpolate from the nearer endpoint. Independently
+                    // rounded weights can move a nearly flat signal outside
+                    // the bracket, creating a spurious threshold crossing.
+                    alpha.mul_add(right_value - left_value, left_value)
                 } else {
-                    alpha.mul_add(right_value, one_minus_alpha * left_value)
+                    one_minus_alpha.mul_add(left_value - right_value, right_value)
                 };
-                let input_coefficient = alpha.mul_add(right_input, one_minus_alpha * left_input);
+                // At most one endpoint is the current input. The endpoint
+                // markers are exactly zero or one.
+                let input_coefficient = alpha * right_input + one_minus_alpha * left_input;
                 let delay_coefficient = if target_delay_derivative == 0.0 {
                     // A fixed/saturated delay has no delay-operand action.
                     // Its unused slope need not fit in binary64.
