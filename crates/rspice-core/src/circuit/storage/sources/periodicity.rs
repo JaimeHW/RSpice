@@ -262,21 +262,33 @@ impl VoltageSources {
                 vhi,
                 vlo,
                 delay,
+                rise,
+                fall,
                 sample,
                 data,
                 repeat_count,
-                ..
             } => {
-                let Some((_, _, count)) = Self::pat_data_shape(data) else {
+                let Some((first, last, count)) = Self::pat_data_shape(data) else {
                     return SteadyDrive::Aperiodic;
                 };
-                let bits = data.as_bytes().get(1..).unwrap_or_default();
-                if vhi == vlo || bits.iter().all(|&bit| Some(&bit) == bits.first()) {
+                if Self::pat_is_constant(*vhi, *vlo, data, *repeat_count) {
                     return SteadyDrive::Constant;
                 }
                 let period = count as Value * sample;
                 if *repeat_count < 0 {
-                    SteadyDrive::periodic([period], *delay)
+                    // The initial hold replaces the ramp out of the seam
+                    // until the first plateau of the first pattern.
+                    let (value, edge) = if first == b'1' {
+                        (*vhi, *rise)
+                    } else {
+                        (*vlo, *fall)
+                    };
+                    let from = if Self::pat_seam_value(*vhi, *vlo, first, last) == value {
+                        *delay
+                    } else {
+                        delay + 0.5 * edge
+                    };
+                    SteadyDrive::periodic([period], from)
                 } else {
                     SteadyDrive::Settles {
                         at: delay + (Value::from(*repeat_count) + 1.0) * period,
@@ -351,6 +363,23 @@ impl VoltageSources {
                     Self::am_frequencies(*modulating_freq, *carrier_freq, context);
                 SteadyDrive::periodic([1.0 / modulating.abs(), 1.0 / carrier.abs()], *delay)
             }
+        }
+    }
+
+    /// A PAT whose bits differ at the seam uses half the difference
+    /// between its levels there. Even equal nonzero levels can therefore
+    /// leave a dip, unless the train ends before its first repeat.
+    fn pat_is_constant(high: Value, low: Value, data: &str, repeat_count: i32) -> bool {
+        let Some(bits) = data.as_bytes().get(1..) else {
+            return false;
+        };
+        let Some((&first, &last)) = bits.first().zip(bits.last()) else {
+            return false;
+        };
+        if high == low {
+            repeat_count == 0 || Self::pat_seam_value(high, low, first, last) == high
+        } else {
+            bits.iter().all(|&bit| bit == first)
         }
     }
 
@@ -438,12 +467,9 @@ impl VoltageSources {
                 fall,
                 sample,
                 data,
+                repeat_count,
                 ..
-            } if vhi != vlo => {
-                let (first, _, _) = Self::pat_data_shape(data)?;
-                if data.as_bytes()[1..].iter().all(|&bit| bit == first) {
-                    return None;
-                }
+            } if !Self::pat_is_constant(*vhi, *vlo, data, *repeat_count) => {
                 let mut previous: Option<Value> = None;
                 let mut interval: Option<Value> = None;
                 Self::visit_pat_points(*vhi, *vlo, *rise, *fall, *sample, data, |time, _| {
@@ -658,8 +684,13 @@ impl VoltageSources {
                 quiet_until > period
             }),
             SourceSpec::Pat {
-                vhi, vlo, delay, ..
-            } => vhi == vlo || *delay > period,
+                vhi,
+                vlo,
+                delay,
+                data,
+                repeat_count,
+                ..
+            } => *delay > period || Self::pat_is_constant(*vhi, *vlo, data, *repeat_count),
             SourceSpec::Sffm {
                 offset,
                 amplitude,
@@ -909,13 +940,10 @@ impl VoltageSources {
                 data,
                 repeat_count,
             } => {
-                if vhi == vlo {
-                    return true;
-                }
                 let Some((first, last, count)) = Self::pat_data_shape(data) else {
                     return false;
                 };
-                if data.as_bytes()[1..].iter().all(|&bit| bit == first) {
+                if Self::pat_is_constant(*vhi, *vlo, data, *repeat_count) {
                     return true;
                 }
                 let mut points = Vec::new();
@@ -1177,6 +1205,52 @@ mod tests {
                     .abs()
                     < 1e-14
             );
+        }
+    }
+
+    #[test]
+    fn equal_pat_levels_can_have_a_nonconstant_repeat_seam() {
+        let drive = |value, data: &str, repeat_count, delay| crate::netlist::SourceSpec::Pat {
+            vhi: value,
+            vlo: value,
+            delay,
+            rise: 1.0,
+            fall: 2.0,
+            sample: 4.0,
+            data: data.into(),
+            repeat_count,
+        };
+        let snapshot = PwlSnapshot::default();
+        let pat = drive(0.5, "B10", -1, 0.0);
+        assert_eq!(
+            VoltageSources::steady_drive(&pat, None, snapshot),
+            SteadyDrive::periodic([8.0], 0.5)
+        );
+        assert_eq!(
+            VoltageSources::minimum_pss_interval(&pat, None, snapshot),
+            Some(0.5)
+        );
+        assert!(!VoltageSources::constant_waveform_over_orbit(
+            &pat, 8.0, None, snapshot
+        ));
+        let rejected = |spec: &crate::netlist::SourceSpec, period, start| {
+            VoltageSources::unrepeated_drive(spec, period, start, None, snapshot).is_some()
+        };
+        assert!(rejected(&pat, 10.0, 100.0));
+        assert!(rejected(&pat, 8.0, 0.0));
+        assert!(!rejected(&pat, 8.0, 0.5));
+        assert!(!rejected(&drive(0.5, "B01", -1, -1.0), 8.0, 0.0));
+        assert!(rejected(&drive(0.5, "B10", 50, 0.0), 8.0, 24.0));
+        for constant in [
+            drive(0.0, "B10", -1, 0.0),
+            drive(0.5, "B10", 0, 0.0),
+            drive(0.5, "B101", -1, 0.0),
+        ] {
+            assert_eq!(
+                VoltageSources::steady_drive(&constant, None, snapshot),
+                SteadyDrive::Constant
+            );
+            assert!(!rejected(&constant, 10.0, 0.0));
         }
     }
 
