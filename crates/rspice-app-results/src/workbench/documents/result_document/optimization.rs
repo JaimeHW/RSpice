@@ -465,7 +465,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         ui,
         presentation::OptimizationPlot {
             result,
-            label: &analysis.label,
             selected: state
                 .results
                 .session
@@ -506,6 +505,11 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
 }
 
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+    let digits = significant_digits(state.results_reads());
+    let plan = optimization_plan(state.results_reads());
+    if let Some((_, view)) = active_optimization(&state.model.simulation, plan.as_deref()) {
+        presentation::run_facts(ui, &view, digits);
+    }
     // Every way of losing the selection ends the same way: the selection is
     // cleared and the reader picks another row. Five sentences for one state
     // were five ways of saying "Select an iteration."

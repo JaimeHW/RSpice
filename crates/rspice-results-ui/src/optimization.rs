@@ -18,7 +18,6 @@ use std::collections::BTreeMap;
 /// History and display inputs qualified for the host's active analysis.
 pub struct OptimizationPlot<'a> {
     pub result: ResultIdentity,
-    pub label: &'a str,
     pub history: OptimizationView<'a>,
     pub selected: Option<usize>,
     pub plot_view: PlotView,
@@ -221,7 +220,6 @@ pub fn show(
 ) -> OptimizationResponse {
     let OptimizationPlot {
         result,
-        label,
         history: view,
         selected,
         plot_view,
@@ -239,25 +237,7 @@ pub fn show(
         values.fetch_whole().ready().unwrap_or_default()
     };
     let cost = held(&view.cost.y);
-    let outcome = if view.converged {
-        "converged"
-    } else {
-        "stopped"
-    };
     let best_index = view.best_index;
-
-    StripHeader::new(
-        "OPTIMIZATION",
-        &format!(
-            "{} · {} iterations · {} · best cost {}",
-            label,
-            view.iterations.len(),
-            outcome,
-            value_text(view.best_cost, "", digits)
-        ),
-        &[],
-    )
-    .show(ui);
 
     let table = table.held(&view);
     let area = ui.available_rect_before_wrap();
@@ -388,19 +368,20 @@ pub fn show(
                 .max_rect(rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        if let Some(role) = strip.role.words() {
-            // The cost strip stands under the sheet's own header; each other
-            // strip names its variable or goal and its value at the best
-            // candidate.
-            let best = strip.values.get(best_index).copied().unwrap_or(f64::NAN);
-            StripHeader::new(
-                strip.name,
-                &format!("{role} · best {}", value_text(best, strip.unit, digits)),
-                &[],
-            )
-            .maximizable(false)
-            .show(&mut strip_ui);
-        }
+        // Each strip names its quantity and that quantity's value at the best
+        // candidate; the first one's header carries the sheet's Maximize.
+        let best = strip.values.get(best_index).copied().unwrap_or(f64::NAN);
+        StripHeader::new(
+            strip.name,
+            &format!(
+                "{} · best {}",
+                strip.role.words(),
+                value_text(best, strip.unit, digits)
+            ),
+            &[],
+        )
+        .maximizable(index == 0)
+        .show(&mut strip_ui);
         let response = history_strip(&mut strip_ui, strip, gutter, last, cache);
         if index == 0 {
             drawn = Some(DrawnPlot::of(&response));
@@ -469,12 +450,14 @@ enum Role {
 }
 
 impl Role {
-    /// What a strip's header calls it; the cost strip has the sheet's.
-    const fn words(self) -> Option<&'static str> {
+    /// What a strip's header says its quantity is. The cost is no distance
+    /// from the goals: a measurement to minimize or maximize adds its own
+    /// value, so the cost has no best value to name and may be below zero.
+    const fn words(self) -> &'static str {
         match self {
-            Self::Cost => None,
-            Self::Variable => Some("design variable"),
-            Self::Goal => Some("goal"),
+            Self::Cost => "weighted sum of the goals, lower is better",
+            Self::Variable => "design variable",
+            Self::Goal => "goal",
         }
     }
 }
@@ -530,6 +513,8 @@ fn history_spec<'s>(ui: &Ui, strip: &HistoryStrip<'s>, accessible_name: &'s str)
     )
     .accessible_name(accessible_name)
     .accessible_detail("Exact value at each evaluated candidate.")
+    // An axis without a unit is headed by its quantity's name.
+    .with_y_without_unit(strip.name)
     .with_x_bounds(strip.x_bounds);
     if strip.values.len() == strip.iterations.len() {
         spec.traces
@@ -821,6 +806,35 @@ fn constraints_table(
     });
 }
 
+/// What the run as a whole did, for the details panel: how many candidates
+/// it tried, how it ended and its best.
+pub fn run_facts(ui: &mut Ui, view: &OptimizationView<'_>, digits: usize) {
+    section_header(ui, "Optimization", None);
+    let best = view
+        .iterations
+        .get(view.best_index)
+        .copied()
+        .unwrap_or(f64::NAN);
+    stat_table(
+        ui,
+        &[
+            ("Iterations", view.iterations.len().to_string(), true),
+            (
+                "Outcome",
+                if view.converged {
+                    "Converged"
+                } else {
+                    "Stopped"
+                }
+                .to_owned(),
+                false,
+            ),
+            ("Best cost", value_text(view.best_cost, "", digits), true),
+            ("Best iteration", iteration_text(best, digits), true),
+        ],
+    );
+}
+
 pub fn right_panel(ui: &mut Ui, input: CandidateView<'_>) {
     let CandidateView {
         analysis,
@@ -887,8 +901,8 @@ pub fn right_panel(ui: &mut Ui, input: CandidateView<'_>) {
         );
         (name, value, false)
     }));
-    // The run converged or stopped once, not once per candidate; the sheet's
-    // own header states it.
+    // The run converged or stopped once, not once per candidate; the run's
+    // own facts state it.
     rows.push((
         "Best candidate",
         if candidate_matches_best(analysis, index, *best_cost, best_variables) {
