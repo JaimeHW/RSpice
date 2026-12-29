@@ -34,6 +34,16 @@ pub fn extract_dc_value_with_limits(
         SourceSpec::DcAc { dc_value, .. } => *dc_value,
         SourceSpec::DcTransient { dc_value, .. } => *dc_value,
         SourceSpec::DcAcTransient { dc_value, .. } => *dc_value,
+        // An advanced source in an explicit LTspice or QSPICE profile
+        // has already evolved at the operating point. Its own card rules
+        // survive a library scope with a different enclosing dialect.
+        _ if spec.uses_advanced_dc_bias() => {
+            crate::circuit::VoltageSources::value_at_transient_start(
+                spec,
+                crate::config::SpiceDialect::BestAvailable,
+                resource_limits,
+            )
+        }
         SourceSpec::Pulse { v1, .. } => *v1, // Use initial value
         // ngspice's TRANOP evaluates the waveform at t=0, where SIN holds
         // VO + VA*sin(PHASE) (vsrcload.c); phase is stored in radians.

@@ -706,6 +706,9 @@ fn independent_current_is_zero_at_dc(spec: &super::SourceSpec) -> bool {
         | super::SourceSpec::DcAcTransient {
             dc_value: value, ..
         } => *value == 0.0,
+        // The initial level cannot prove inactivity after a time advance.
+        // The circuit build checks the actual DC current across components.
+        _ if spec.uses_advanced_dc_bias() => false,
         super::SourceSpec::Pulse { v1, .. } | super::SourceSpec::Exp { v1, .. } => *v1 == 0.0,
         super::SourceSpec::ExpTrain(train) => train.v1 == 0.0,
         super::SourceSpec::Prbs(prbs) => prbs.value_and_slope(0.0, false).0 == 0.0,

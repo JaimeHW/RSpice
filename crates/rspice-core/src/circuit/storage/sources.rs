@@ -3192,18 +3192,45 @@ impl VoltageSources {
         Self::pwl_is_zero_before_delay(Self::source_rules(context).dialect)
     }
 
-    /// What a source's transient waveform reads at t = 0 under `dialect`, by
-    /// the transient's own evaluator: the operating point of a source whose
-    /// operating point is its waveform's start. No transient is named, so the
-    /// waveform must have no field that resolves against TSTEP or TSTOP.
+    /// The waveform at zero for a standalone operating point. Without a
+    /// transient, LTspice's automatic EXP step and QSPICE's automatic
+    /// PULSE edges are zero. A transient uses its own timing at startup.
     pub(crate) fn value_at_transient_start(
         spec: &crate::netlist::SourceSpec,
         dialect: crate::config::SpiceDialect,
         resource_limits: crate::resource::ResourceLimits,
     ) -> Value {
+        use crate::netlist::{PulseTimingRule, SourceSpec};
+        if let SourceSpec::Pulse {
+            v1,
+            v2,
+            pulse_count,
+            timing_rule: PulseTimingRule::Qspice,
+            ..
+        } = spec
+        {
+            let (td, tr, tf, pw, per) =
+                Self::resolve_source_pulse_timing_with_defaults(spec, 0.0, 0.0, dialect)
+                    .expect("PULSE source");
+            if Self::pulse_holds_v2(spec) && td + tr <= 0.0 {
+                return *v2;
+            }
+            // A cycle starting exactly at zero still publishes V1.
+            if tr == 0.0 && per > 0.0 && (-td) % per == 0.0 {
+                return *v1;
+            }
+            return Self::pulse_limit::<false>(
+                [*v1, *v2],
+                [td, tr, tf, pw, per],
+                Self::pulse_train_end(td, per, *pulse_count, PulseTimingRule::Qspice),
+                0.0,
+                SourceTimeSide::RightLimit,
+            );
+        }
         let mut context = Self::stateless_preview_context(0.0, 0.0, dialect.into());
         context.resource_limits = resource_limits;
-        Self::evaluate_source_at_time_with_context(spec, 0.0, Some(context))
+        context.ltspice_exp_step = Some(0.0);
+        Self::evaluate_source_at_time_with_context(&preview_spec(spec, context), 0.0, Some(context))
     }
 
     /// `sorted` is the source's build-time record that the table's times

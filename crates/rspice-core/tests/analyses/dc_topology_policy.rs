@@ -949,6 +949,23 @@ fn non_uic_transient_uses_dc_policy_while_uic_deliberately_bypasses_it() {
 }
 
 #[test]
+fn advanced_source_bias_rejects_only_active_floating_current_drives() {
+    let solve = |delay| {
+        let deck = parse(&format!(
+            "floating\n.options rspice_dialect=qspice\n\
+             I1 0 out PULSE(0 1m {delay} 1m 1m 4m 10m 1)\nC1 out 0 1u\n.op\n.end"
+        ));
+        engine().run_dc_op(&deck)
+    };
+    let error = solve("-2m").expect_err("the high pulse drives the floating capacitor");
+    assert!(
+        error.to_string().contains("no DC path to ground"),
+        "{error}"
+    );
+    solve("-12m").expect("an expired pulse injects no DC current");
+}
+
+#[test]
 fn transient_bias_audit_uses_the_t0_waveform_instead_of_the_dc_source_value() {
     let floating = parse(
         "t0 waveform drives a floating transient operating point\n\

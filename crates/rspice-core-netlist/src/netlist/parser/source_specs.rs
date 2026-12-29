@@ -2408,7 +2408,14 @@ fn parse_exp_spec(
             pulses,
             burst,
         )
-        .map(SourceSpec::ExpTrain)
+        .map(|mut train| {
+            train.advanced_dc = matches!(
+                params.source_profile,
+                Some(SourceSimulator::Ltspice | SourceSimulator::Qspice)
+            ) && (td1 < 0.0
+                || (dialect == ExpTrainDialect::Qspice && td1 == 0.0 && td2 < 0.0));
+            SourceSpec::ExpTrain(train)
+        })
         .map_err(|message| ParseError::Syntax {
             line: line_num,
             message,

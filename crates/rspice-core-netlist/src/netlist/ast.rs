@@ -3072,6 +3072,42 @@ pub enum SourceSpec {
 }
 
 impl SourceSpec {
+    /// Whether this unwrapped source has already advanced from its
+    /// initial level in the operating point of its own input profile.
+    #[doc(hidden)]
+    pub fn uses_advanced_dc_bias(&self) -> bool {
+        match self {
+            Self::Sin {
+                amplitude,
+                delay,
+                timing_rule,
+                ..
+            } => *timing_rule != SinTimingRule::Dialect && *delay < 0.0 && *amplitude != 0.0,
+            Self::Pulse {
+                v1,
+                v2,
+                delay,
+                timing_rule: PulseTimingRule::Qspice,
+                ..
+            } => *delay < 0.0 && v1 != v2,
+            Self::Exp {
+                v1,
+                v2,
+                td1,
+                td2,
+                timing_rule,
+                ..
+            } => {
+                v1 != v2
+                    && *timing_rule != ExpTimingRule::Dialect
+                    && (*td1 < 0.0
+                        || (*timing_rule == ExpTimingRule::Qspice && *td1 == 0.0 && *td2 < 0.0))
+            }
+            Self::ExpTrain(train) => train.advanced_dc && train.v1 != train.v2,
+            _ => false,
+        }
+    }
+
     /// Apply a current source's multiplier to a newly supplied waveform.
     /// Delays, phases and other non-current fields are unchanged.
     pub fn scale_amplitudes(&mut self, multiplier: Value) {

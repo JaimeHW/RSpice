@@ -13,6 +13,86 @@ use rspice_core::netlist::{Netlist, SourceSpec};
 
 const TOL: f64 = 1e-9;
 
+#[test]
+fn advanced_source_bias_reaches_ac_and_dc_sweeps_without_replacing_an_authored_dc() {
+    // LTspice 26.1.1 and QSPICE64. The AC gain of s²/2 at unit excitation
+    // directly measures the bias used in the small-signal linearization.
+    for (profile, age, train, pulse) in [
+        ("ltspice", 0.25_f64, 1.999_999_999_721_053, 0.0),
+        ("qspice", 0.4_f64, 1.864_994_035_178_936, 2.0),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "advanced sources\n.options rspice_dialect={profile}\n\
+             .param d=-2m\n.subckt wave p c\n\
+             V1 p 0 AC 1 SIN(1 2 1k {{d}} 200 0 1.25)\n\
+             V2 c 0 DC 7 AC 1 SIN(1 2 1k {{d}} 200 0 1.25)\n\
+             .ends\nX1 s w wave\nB1 b 0 V=V(s)*V(s)/2\nB2 y 0 V=V(w)*V(w)/2\n\
+             VX x 0 0\nRX x 0 1k\nIE 0 e EXP(1 2 -.2m 1m 1m 1m)\nRE e 0 1\n\
+             VT t 0 EXP(1 2 -2.2m .1m .4m .1m 1m 10)\n\
+             VP p 0 PULSE(0 2 -2m 1m 1m 4m 10m)\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let op = engine.run_dc_op(&deck).unwrap();
+        let sweep = engine.run_dc_sweep(&deck, "VX", 0., 1., 0.5).unwrap();
+        let tran = engine.run_tran(&deck, 2e-6, 1e-7).unwrap();
+        let sine = 1.0 + 2.0 * (-age).exp();
+        for (node, expected) in [
+            ("s", sine),
+            ("w", 7.0),
+            ("e", 2.0 - (-0.2_f64).exp()),
+            ("t", train),
+            ("p", pulse),
+        ] {
+            for result in std::iter::once(&op).chain(sweep.iter().map(|(_, result)| result)) {
+                let value = result.try_voltage_named(node).unwrap();
+                assert!((value - expected).abs() < 1e-10, "{profile} {node} {value}");
+            }
+            let initial = tran.try_voltage_waveform_named(node).unwrap()[0];
+            let waveform = if node == "w" { sine } else { expected };
+            assert!((initial - waveform).abs() < 1e-10);
+        }
+        let ac = &engine.run_ac(&deck, &[1e3]).unwrap()[0];
+        for (node, bias) in [("b", sine), ("y", 7.0)] {
+            let index = ac
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(node))
+                .unwrap();
+            assert!((ac.voltages[index].norm() - bias).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn advanced_source_bias_uses_standalone_defaults_only_in_explicit_profiles() {
+    for (profile, card, expected) in [
+        ("rspice_dialect=qspice", "PULSE(0 2 -1p 0 0 4m 10m)", 2.0),
+        ("rspice_dialect=qspice", "PULSE(0 2 -10m 0 0 4m 10m)", 0.0),
+        (
+            "rspice_dialect=qspice",
+            "EXP(1 2 -0 1m -1m 1m)",
+            (-1.0_f64).exp(),
+        ),
+        (
+            "rspice_dialect=ltspice",
+            "EXP(1 2 -1p 1p)",
+            -(-1.0_f64).exp_m1(),
+        ),
+        ("rspice_dialect=ltspice", "EXP(1 2 -1p 1p 0 1p 1m)", 1.0),
+        ("rspice_dialect=ltspice", "SIN(1 2 -1k -0 200 30 1.25)", 2.0),
+        ("rspice_dialect=rspice", "SIN(1 2 1k -.2m 200)", 1.0),
+        ("rspice_source=qspice", "PULSE(0 2 -2m 1m 1m 4m 10m)", 0.0),
+        ("rspice_source=ltspice", "EXP(1 2 -.2m 1m 1m 1m 10m)", 1.0),
+    ] {
+        let deck =
+            Netlist::parse(&format!("bias\n.options {profile}\nV1 n 0 {card}\n.end")).unwrap();
+        let op = Engine::default().run_dc_op(&deck).unwrap();
+        let value = op.try_voltage_named("n").unwrap();
+        assert!((value - expected).abs() < 1e-12, "{profile} {card} {value}");
+    }
+}
+
 fn sffm_reference(t: f64, vo: f64, va: f64, fc: f64, mdi: f64, fm: f64, td: f64) -> f64 {
     let tp = t - td;
     if tp <= 0.0 {

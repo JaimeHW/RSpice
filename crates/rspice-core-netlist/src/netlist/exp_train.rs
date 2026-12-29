@@ -41,6 +41,9 @@ pub struct ExpTrain {
     /// Spacing of the trains.
     burst: Option<Value>,
     dialect: ExpTrainDialect,
+    /// Only explicit input profiles use an advanced train's value at
+    /// zero for DC. The repeat dialect alone also applies to native decks.
+    pub(super) advanced_dc: bool,
     /// How far along the first pulse's curve a repeated pulse starts, and
     /// how much further the first pulse of a later train does (QSPICE).
     pulse_shift: Value,
@@ -51,7 +54,7 @@ pub struct ExpTrain {
 }
 
 // Parsed specifications participate in checkpoint identities. Keep their
-// representation unchanged when no analysis has prepared the train.
+// representation unchanged unless their bias or timing differs.
 impl std::fmt::Debug for ExpTrain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut fields = f.debug_struct("ExpTrain");
@@ -68,6 +71,9 @@ impl std::fmt::Debug for ExpTrain {
             .field("dialect", &self.dialect)
             .field("pulse_shift", &self.pulse_shift)
             .field("burst_shift", &self.burst_shift);
+        if self.advanced_dc {
+            fields.field("advanced_dc", &true);
+        }
         if let Some(automatic) = self.automatic {
             fields.field("automatic", &automatic);
         }
@@ -184,6 +190,7 @@ impl ExpTrain {
             pulses,
             burst,
             dialect,
+            advanced_dc: false,
             pulse_shift: 0.0,
             burst_shift: 0.0,
             automatic: None,
