@@ -2342,13 +2342,23 @@ fn the_default_route_refuses_a_jumping_winding_current_and_a_vanishing_pulse() {
         "V1 in 0 PULSE(0 1 0.5 {interval:e} {interval:e} {interval:e} 1)\nR1 in out 1\n\
          C1 out 0 {interval:e}\n"
     );
+    let switch = "S1 x 0 ctl 0 swm\nRX x 0 1k\nVCTL ctl 0 PULSE(0 1 0.1 1m 1m 0.4 1)\n\
+         .model swm sw vt=0.5 ron=1 roff=1meg\n";
+    // A pulse of the same width that ends before time zero has no
+    // edges for event shooting to resolve.
+    engine
+        .run_pss(
+            &Netlist::parse(&format!(
+                "expired pulse\nV1 in 0 PULSE(0 1 -0.5 {interval:e} {interval:e} {interval:e} 1 1)\n\
+                 R1 in out 1\nC1 out 0 0.1\n{switch}.end\n"
+            ))
+            .unwrap(),
+            PssConfig::new(1.0).with_tstab_periods(0),
+        )
+        .unwrap();
     for (beside, says) in [
         ("", "alternate-method waveform error"),
-        (
-            "S1 x 0 ctl 0 swm\nRX x 0 1k\nVCTL ctl 0 PULSE(0 1 0.1 1m 1m 0.4 1)\n\
-             .model swm sw vt=0.5 ron=1 roff=1meg\n",
-            "comes and goes",
-        ),
+        (switch, "comes and goes"),
     ] {
         let error = engine
             .run_pss(

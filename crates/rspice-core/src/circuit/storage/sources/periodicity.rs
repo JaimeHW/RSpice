@@ -1056,8 +1056,8 @@ impl VoltageSources {
         }
     }
 
-    /// How long `spec`'s pulse takes to leave its initial value and come
-    /// back: its rise, width and fall. `None` for any other waveform.
+    /// Rise, width and fall of a pulse the transient must resolve.
+    /// A bounded pulse that ended before the origin has no edges left.
     pub(super) fn pulse_span(
         spec: &crate::netlist::SourceSpec,
         context: Option<TransientSourceContext>,
@@ -1075,7 +1075,11 @@ impl VoltageSources {
                 transient: inner, ..
             }
             | SourceSpec::RfPort { inner, .. } => Self::pulse_span(inner, context),
-            SourceSpec::Pulse { v1, v2, .. } if v1 != v2 && !Self::pulse_holds_v2(spec) => {
+            SourceSpec::Pulse { v1, v2, .. }
+                if v1 != v2
+                    && !Self::pulse_holds_v2(spec)
+                    && !Self::burst_in_prehistory(spec, context) =>
+            {
                 let (_, rise, fall, width, _) = Self::resolve_pulse_timing(spec, context);
                 Some(rise + width + fall)
             }
