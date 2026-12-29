@@ -499,3 +499,21 @@ fn record_inputs_keep_their_implicit_storage_but_cannot_use_an_explicit_wire() {
     compile(source).unwrap();
     assert!(compile(&source.replace("input sample_t", "input wire sample_t")).is_err());
 }
+
+#[test]
+fn type_overrides_supply_the_context_for_value_patterns() {
+    for instance in [
+        "leaf #(.T(logic [3:0])) u()",
+        "leaf #(.V('{1,0,1,1}),.T(logic [3:0])) u()",
+    ] {
+        let src = format!(
+            "module leaf #(type T=logic[7:0],parameter T V='{{1,0,1,1}})();
+                 logic [3:0] result=V;
+             endmodule
+             module top; {instance}; endmodule"
+        );
+        assert_eq!(initial(&compile(&src).unwrap(), "u.result"), "1011");
+        let wrong = src.replace(".T(logic [3:0])", ".T(logic [2:0])");
+        assert!(compile(&wrong).is_err());
+    }
+}

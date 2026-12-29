@@ -543,3 +543,36 @@ fn nested_defaults_use_the_innermost_vector_even_with_three_axes() {
         ["1011101110111011", "1010101010101010"]
     );
 }
+
+#[test]
+fn alias_parameters_and_their_rows_are_sized_before_generate() {
+    let source = r#"package p;
+        typedef logic [3:0] nib;
+    endpackage
+    module m;
+        localparam p::nib V='{1,0,1,1};
+        localparam p::nib [0:1] A='{1,5};
+        localparam p::nib [0:1] B='{A[1],A[0]};
+        logic [7:0] a,b,c,d,e;
+        if (V==11 && A==21 && A[0]==1 && A[1]==5) initial begin
+            a={V,V}; b=A; c=B;
+            d={A[0][2:1],A[1][3:2],A[0]};
+            e={4'($size(A)),4'($bits(A))};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["a", "b", "c", "d", "e"]),
+        ["10111011", "00010101", "01010001", "00010001", "00101000"]
+    );
+}
+
+#[test]
+fn alias_row_overrides_see_the_specialized_length() {
+    let source = r#"package p; typedef logic [3:0] nib; endpackage
+    module leaf #(parameter W=2, parameter p::nib [0:W-1] V=0)();
+        logic[4*W-1:0] result;
+        initial result=V;
+    endmodule
+    module m; leaf #(.V('{1,5,4}), .W(3)) u(); endmodule"#;
+    assert_eq!(execute(source, ["u.result"]), ["000101010100"]);
+}
