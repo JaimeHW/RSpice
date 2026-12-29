@@ -118,7 +118,12 @@ impl GeneratedDelay {
     }
 
     fn refusal(&self, ctx: &GeneratedEvalContext<'_>) -> f64 {
-        ctx.report_operator_error("absdelay",self.slot,"invalid delay history, timing or interpolation action. Supply a nonnegative delay and an accepted time-zero sample",true)
+        ctx.report_operator_error(
+            "absdelay",
+            self.slot,
+            "invalid history, timing or interpolation. Supply a finite, strictly positive delay and an accepted time-zero sample",
+            true,
+        )
     }
     /// In an equilibrium linearization the time-shift perturbation multiplies
     /// a zero slope. Only the input transfer carries a frequency factor.
