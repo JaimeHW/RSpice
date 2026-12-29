@@ -540,6 +540,46 @@ impl VoltageSources {
         }
     }
 
+    /// Only a completed, finite burst can be dropped from the PSS clocks.
+    /// Reuse the played cutoff, including QSPICE one-shots and the SIN
+    /// profile's rule for an envelope that can outlive its phase.
+    fn burst_in_prehistory(
+        spec: &crate::netlist::SourceSpec,
+        context: Option<TransientSourceContext>,
+    ) -> bool {
+        use crate::netlist::{PulseTimingRule, SourceSpec};
+        let bounded = match spec {
+            SourceSpec::Sin { delay, cycles, .. } => {
+                *delay < 0.0 && cycles.is_some_and(|count| count > 0.0)
+            }
+            SourceSpec::Pat {
+                delay,
+                repeat_count,
+                ..
+            } => *delay < 0.0 && *repeat_count >= 0,
+            SourceSpec::Pulse {
+                delay,
+                pulse_count,
+                timing_rule,
+                period,
+                ..
+            } => {
+                *delay < 0.0
+                    && (*pulse_count > 0.0
+                        || (*timing_rule == PulseTimingRule::Qspice && period.is_nan())
+                        || (*period == 0.0
+                            && Self::pulse_dialect(context) == crate::config::SpiceDialect::Xyce))
+            }
+            _ => false,
+        };
+        if !bounded {
+            return false;
+        }
+        // A cutoff exactly on the origin can still carry a jump.
+        let drive = Self::steady_drive(spec, context, PwlSnapshot::default());
+        matches!(drive, SteadyDrive::Settles { at } if at < 0.0)
+    }
+
     /// Shortest authored waveform interval after timing defaults and scaling.
     /// A fixed grid must resolve these intervals before sampled convergence
     /// can reveal a pulse that would otherwise fall between both trial meshes.
@@ -549,6 +589,9 @@ impl VoltageSources {
         pwl: PwlSnapshot<'_>,
     ) -> Option<Value> {
         use crate::netlist::SourceSpec;
+        if Self::burst_in_prehistory(spec, context) {
+            return None;
+        }
         let minimum = |intervals: &[Value]| {
             intervals
                 .iter()
@@ -646,7 +689,7 @@ impl VoltageSources {
                 frequency,
                 ..
             } => {
-                if *amplitude == 0.0 {
+                if *amplitude == 0.0 || Self::burst_in_prehistory(spec, context) {
                     0.0
                 } else {
                     Self::resolve_sin_frequency(*frequency, context).abs() * period
@@ -721,6 +764,9 @@ impl VoltageSources {
         pwl: PwlSnapshot<'_>,
     ) -> bool {
         use crate::netlist::SourceSpec;
+        if period >= 0.0 && Self::burst_in_prehistory(spec, context) {
+            return true;
+        }
         let activation = |delay: Value| {
             if Self::pwl_zero_before_delay_in(context) {
                 delay.max(0.0)
@@ -956,6 +1002,9 @@ impl VoltageSources {
         require_continuity: bool,
     ) -> bool {
         use crate::netlist::SourceSpec;
+        if Self::burst_in_prehistory(spec, context) {
+            return true;
+        }
         match spec {
             SourceSpec::Distortion { inner, .. }
             | SourceSpec::DcTransient {
@@ -1590,6 +1639,49 @@ mod tests {
                     .abs()
                     < 1e-14
             );
+        }
+    }
+
+    #[test]
+    fn finished_bursts_drop_their_pss_clocks_only_after_the_final_change() {
+        for (profile, card, quiet) in [
+            ("rspice", "PULSE(0 1 -3u .1u .1u .5u 1u 1)", true),
+            ("rspice", "PULSE(0 1 -.3u .1u .1u .5u 1u 1)", false),
+            ("rspice", "PULSE(0 1 -.5 .1 .1 .5 1 .5)", false),
+            ("ltspice", "PULSE(0 1 -3u .1u .1u .5u 1u 1)", false),
+            ("qspice", "PULSE(0 1 -3u .1u)", true),
+            ("qspice", "PULSE(0 1 -3u .1u .1u .5u)", true),
+            ("rspice", "SIN(0 1 1G -3n 0 30 1)", true),
+            ("ltspice", "SIN(0 1 1G -3n 1Meg 30 1)", true),
+            ("qspice", "SIN(0 1 1G -3n 1Meg 30 1)", false),
+            ("rspice", "PAT(1 0 -3u .1u .1u .5u b10) R=1", true),
+            ("rspice", "PAT(1 0 -1u .1u .1u .5u b10) R=1", false),
+        ] {
+            let deck = crate::netlist::Netlist::parse(&format!(
+                "advanced drive\n.options rspice_dialect={profile}\nI1 0 a {card}\n.end"
+            ))
+            .unwrap();
+            let crate::netlist::ElementKind::CurrentSource(spec) = &deck.elements[0].kind else {
+                panic!("unresolved waveform {card}");
+            };
+            let pwl = PwlSnapshot::default();
+            assert_eq!(
+                VoltageSources::periodic_waveform(spec, 1e-6, None, pwl, true),
+                quiet,
+                "{profile} {card}"
+            );
+            assert_eq!(
+                VoltageSources::constant_waveform_over_orbit(spec, 1e-6, None, pwl),
+                quiet,
+                "{profile} {card}"
+            );
+            if quiet {
+                assert_eq!(
+                    VoltageSources::max_authored_tone_cycles(spec, 1e-6, None),
+                    0.0
+                );
+                assert_eq!(VoltageSources::minimum_pss_interval(spec, None, pwl), None);
+            }
         }
     }
 
