@@ -2917,7 +2917,6 @@ impl VoltageSources {
         let second_last_value = if last_bit == b'1' { vhi } else { vlo };
         let last_value = Self::pat_seam_value(vhi, vlo, first_bit, last_bit);
 
-        let mut source_time = time - delay;
         let first_clock = delay + first_plateau_time;
         if time < first_clock || (!DERIVATIVE && time == first_clock) {
             return if DERIVATIVE { 0.0 } else { first_value };
@@ -2928,23 +2927,31 @@ impl VoltageSources {
             return if DERIVATIVE { 0.0 } else { second_last_value };
         }
 
-        if time >= 0.0 && origin != delay {
-            source_time = time - origin;
-        }
-        if source_time >= pattern_duration {
-            source_time -= pattern_duration;
-            source_time -= pattern_duration * (source_time / pattern_duration).floor();
-        }
-
-        // A subtraction and the period reduction can put a scheduled
-        // edge on either side of its authored point. Only use this bound
-        // to choose the physical-clock evaluator. It never snaps the time.
-        let uncertainty = if delay == 0.0 && time == source_time {
+        let base = if time < 0.0 { delay } else { origin };
+        let elapsed = time - base;
+        // This bounds the error in the physical event clock. It only
+        // selects an evaluator and never moves the sample to a knot.
+        let uncertainty = if base == 0.0 && elapsed < pattern_duration {
             0.0
         } else {
-            let base = if time < 0.0 { delay } else { origin };
             time.abs().max(base.abs()) * (4.0 * Value::EPSILON)
         };
+        let mut source_time = elapsed;
+        if elapsed >= pattern_duration {
+            let cycle = (elapsed / pattern_duration).floor();
+            source_time = if !DERIVATIVE {
+                // Recover the low part of time - base (FastTwoSum). A fused
+                // reduction retains it even millions of patterns later.
+                let error = if time.abs() >= base.abs() {
+                    (time - elapsed) - base
+                } else {
+                    time - (elapsed + base)
+                };
+                (-cycle).mul_add(pattern_duration, elapsed) + error
+            } else {
+                elapsed - cycle * pattern_duration
+            };
+        }
         let (raw, near_clock) = Self::interpolate_pat_points::<DERIVATIVE>(
             vhi,
             vlo,
@@ -3001,8 +3008,16 @@ impl VoltageSources {
                 }
                 if time < point_time {
                     result = if let Some((time1, value1)) = previous {
-                        near_clock = time - time1 < uncertainty || point_time - time < uncertainty;
                         let dt = point_time - time1;
+                        // A narrow ramp can lose more than 20 of the 52
+                        // fraction bits even in a single cycle's local time.
+                        // Evaluate that ramp from the physical clock too.
+                        near_clock = time - time1 < uncertainty
+                            || point_time - time < uncertainty
+                            || (!DERIVATIVE
+                                && uncertainty > 0.0
+                                && value1 != point_value
+                                && dt * 2_f64.powi(20) < point_time);
                         if DERIVATIVE {
                             if dt == 0.0 {
                                 Value::NAN
@@ -5514,6 +5529,44 @@ mod tests {
                 1.3, 0.2, 0.1e-9, 20e-15, 20e-15, 10e-9, data, -1, seam,
             );
             assert_eq!(value, 0.5 * (1.3 - 0.2));
+        }
+    }
+
+    #[test]
+    fn repeated_pat_keeps_narrow_ramps_inside_their_scheduled_levels() {
+        for (delay, sample, width, time, rising) in [
+            (0.13, 0.7, 0.07, 1400000.83, 6.000000018665564),
+            // At cycle 197 the ideal numerator is time - origin - 197 *
+            // (2 * sample) - (sample - width / 2), with all operands kept
+            // as exact binary rationals through the ramp interpolation.
+            (
+                -1000.0,
+                1e-5,
+                1e-17,
+                0.003930000000081804,
+                6.356489325652321,
+            ),
+            // One tick inside a late edge. The inverse projection lies
+            // outside its authored segment and must not create a new peak.
+            (-0.13, 0.7, 7e-10, 1400000.5700000003, 10.0),
+        ] {
+            for (data, expected) in [("B01", rising), ("B10", 12.0 - rising)] {
+                let published = VoltageSources::pat_time_component::<false>(
+                    10.0, 2.0, delay, width, width, sample, data, -1, time,
+                );
+                assert!((published - expected).abs() < 1e-13);
+                for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
+                    let value = VoltageSources::pat_limit::<false>(
+                        [10.0, 2.0],
+                        [delay, width, width, sample],
+                        data,
+                        -1,
+                        time,
+                        side,
+                    );
+                    assert!((value - expected).abs() < 1e-13);
+                }
+            }
         }
     }
 
