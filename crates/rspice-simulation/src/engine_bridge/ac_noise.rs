@@ -284,7 +284,13 @@ impl EngineBridge {
             let measurements = rspice_core::analysis::evaluate_noise_table_measurements_with_abort(
                 netlist, &table, abort,
             )?;
-            return Self::noise_result(config, table.points, measurements, abort);
+            return Self::noise_result(
+                config,
+                &table.points,
+                measurements,
+                table.supports_band_integration(),
+                abort,
+            );
         }
         let noise_results = {
             let frequencies = config.generate_frequencies();
@@ -324,13 +330,14 @@ impl EngineBridge {
             &noise_results,
             abort,
         )?;
-        Self::noise_result(config, noise_results, measurements, abort)
+        Self::noise_result(config, &noise_results, measurements, true, abort)
     }
 
     fn noise_result(
         config: &NoiseAnalysisConfig,
-        noise_results: Vec<NoiseResult>,
+        noise_results: &[NoiseResult],
         measurements: Vec<rspice_core::MeasureResult>,
+        integrate: bool,
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         // The named API above validates the selected independent source and
@@ -341,22 +348,27 @@ impl EngineBridge {
             .map(|result| result.frequency)
             .collect::<Vec<_>>();
         let (output_noise, input_noise, contributors) =
-            collect_noise_series(&noise_results, true, abort)?;
+            collect_noise_series(noise_results, true, abort)?;
 
-        // Ranked band-integrated contributor summary — the table the noise
-        // viewer's right panel shows. Consumes the per-frequency results
-        // last; everything above only borrowed them.
         let band = frequencies.iter().copied().fold(
             (f64::INFINITY, f64::NEG_INFINITY),
             |(minimum, maximum), frequency| (minimum.min(frequency), maximum.max(frequency)),
         );
         ensure_not_aborted(abort)?;
         let input_quantity = noise_results.first().and_then(|point| point.input_quantity);
-        let mut integration_results = noise_results;
-        integration_results.sort_by(|left, right| left.frequency.total_cmp(&right.frequency));
-        let integrated = rspice_core::analysis::IntegratedNoise::new(integration_results);
-        ensure_not_aborted(abort)?;
-        let (contribution_summary, output_rms) = integrated.contribution_summary_with_total();
+        // Preserve the authored order. Sorting unrelated rows by frequency
+        // would manufacture an integral across different operating points.
+        let integrated = rspice_core::analysis::IntegratedNoise::from_slice(noise_results);
+        let mode = if integrate {
+            config.integration_mode
+        } else {
+            NoiseIntegrationMode::Disabled
+        };
+        let (contribution_summary, output_rms) = if integrate {
+            integrated.contribution_summary_with_total()
+        } else {
+            (Vec::new(), 0.)
+        };
         ensure_not_aborted(abort)?;
         let mut rows = Vec::with_capacity(contribution_summary.len());
         for contribution in contribution_summary {
@@ -374,9 +386,9 @@ impl EngineBridge {
             output_rms,
             input_noise
                 .as_ref()
-                .filter(|_| config.integration_mode == NoiseIntegrationMode::Enabled)
+                .filter(|_| mode == NoiseIntegrationMode::Enabled)
                 .map(|_| integrated.total_input_referred_noise()),
-            config.integration_mode,
+            mode,
         );
         let summary = rspice_results::noise::NoiseSummary {
             input_quantity,
@@ -708,7 +720,9 @@ fn retain_contribution_evidence(
     rows.truncate(retain_count);
     if detail == NoiseContributionDetail::SummaryOnly {
         contributors.clear();
-    } else {
+    } else if detail != NoiseContributionDetail::AllContributors
+        && contributors.len() > retain_count
+    {
         let retained = rows
             .iter()
             .map(|row| contributor_key(&row.device, &row.mechanism))
@@ -847,6 +861,41 @@ R3 n 0 3k
         };
         assert_eq!(frequencies, axis);
         assert_eq!(measurements[0].value, Some(10.));
+    }
+
+    #[test]
+    fn only_a_rising_noise_table_at_one_operating_point_has_a_band() {
+        let bridge = EngineBridge::new();
+        for (frequency, resistance, integrates) in
+            [(20, 1, true), (20, 2, false), (10, 1, false), (5, 1, false)]
+        {
+            let deck = rspice_core::Netlist::parse(&format!(
+                "noise table\n.param r=1\nV1 in 0 AC 1\nR1 in out {{r*1k}}\nR2 out 0 2k\n\
+                 .data sweep FREQ r\n10 1\n{frequency} {resistance}\n.enddata\n.end\n"
+            ))
+            .unwrap();
+            let noise = NoiseAnalysisConfig {
+                input_source: "V1".into(),
+                output_node: "out".into(),
+                data_table_name: Some("sweep".into()),
+                explicit_frequencies: Some(vec![10., f64::from(frequency)]),
+                ..NoiseAnalysisConfig::default()
+            };
+            let SimulationResult::Noise {
+                frequencies,
+                contributors,
+                summary: Some(summary),
+                ..
+            } = bridge.run_noise(&deck, &noise, &NoAbort).unwrap()
+            else {
+                panic!("noise result expected")
+            };
+            assert_eq!(frequencies, [10., f64::from(frequency)]);
+            assert_eq!(contributors.len(), 2);
+            assert_eq!(summary.total_rms.is_some(), integrates);
+            assert_eq!(summary.input_rms.is_some(), integrates);
+            assert_eq!(!summary.rows.is_empty(), integrates);
+        }
     }
 
     #[test]

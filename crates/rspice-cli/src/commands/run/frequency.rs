@@ -1616,22 +1616,13 @@ pub(super) fn finish_noise_table(
     input_source: &str,
     table: &rspice_core::engine::FrequencyDataResult<rspice_core::analysis::NoiseResult>,
 ) -> Result<(), CliError> {
-    let integrate = table.points.len() >= 2
-        && table
-            .points
-            .windows(2)
-            .all(|pair| pair[1].frequency > pair[0].frequency)
-        && table.columns.iter().all(|column| {
-            column.target == rspice_core::engine::FrequencyDataTarget::Frequency
-                || column.values.windows(2).all(|pair| pair[0] == pair[1])
-        });
     finish_noise_projected(
         ctx,
         output_node,
         reference_node,
         input_source,
         &table.points,
-        integrate,
+        table.supports_band_integration(),
         Some(table),
         &[],
         false,
