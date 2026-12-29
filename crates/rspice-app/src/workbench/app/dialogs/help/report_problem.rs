@@ -144,7 +144,7 @@ impl RSpiceApp {
                 rows.note(
                     "The bundle is a JSON file of the facts above, the open workspace, document \
                      counts and file-format versions. It never holds project files, models, \
-                     results, license keys or credentials.",
+                     results or credentials.",
                 );
             });
         });

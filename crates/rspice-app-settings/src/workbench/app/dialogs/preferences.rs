@@ -21,7 +21,6 @@ use crate::workbench::app_state::session::shortcut_library::{
 };
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::framework::command_registry::Registry;
-use crate::workbench::framework::feature::CloudPort;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_services::workbench::slots::platform::trim_recent_files;
 
@@ -60,8 +59,8 @@ pub struct PreferencePageActions {
 
 /// What Preferences and the windows it opens read and write: the settings
 /// feature's dialogs and its stores, the model whose preferences they edit,
-/// the session, the platform services' state, whose autosave interval and
-/// recent files a page keeps, and what the cloud shows.
+/// the session, and the platform services' state, whose autosave interval
+/// and recent files a page keeps.
 pub struct PreferencesDialogs<'a> {
     pub preferences_open: &'a mut bool,
     pub workspace_layout_manager: &'a mut workspace_layout_manager::WorkspaceLayoutManagerState,
@@ -75,7 +74,6 @@ pub struct PreferencesDialogs<'a> {
     pub model: &'a mut Model,
     pub workbench: &'a mut WorkbenchSession,
     pub platform: &'a mut PlatformState,
-    pub cloud: &'a dyn CloudPort,
     /// Every command the application registers: what a shortcut profile is
     /// checked against and a command is labelled by.
     pub commands: &'static Registry,
@@ -180,8 +178,7 @@ impl PreferencesDialogs<'_> {
         let mut actions = PreferencePageActions::default();
         // Preferences does not consume Escape while one of its own child
         // executors is open above it.
-        let nested_modal_open = self.cloud.license_dialog_open()
-            || self.shortcut_editor.open
+        let nested_modal_open = self.shortcut_editor.open
             || self.workspace_layout_manager.open
             || pending_restore(ctx).is_some();
         let shell_response = {

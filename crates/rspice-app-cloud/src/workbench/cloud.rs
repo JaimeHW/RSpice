@@ -1,5 +1,5 @@
-//! The cloud feature: live sessions and web publication, the account window,
-//! the license and the update check.
+//! The cloud feature: live sessions and web publication, the account window
+//! and the update check.
 //!
 //! Its commands are answered and carried out in a [`Cx`] over the feature's
 //! own slot, the model, the session and the platform services' state, and
@@ -12,11 +12,7 @@ pub mod commands;
 use crate::services::cloud_account::{
     CLOUD_PUBLISHING_FEATURE, CloudAccountAvailability, LIVE_COLLABORATION_FEATURE,
 };
-use crate::services::license::keys_are_issued;
 use crate::workbench::account_organization::{self, AccountConsoleParts};
-use crate::workbench::app::dialogs::license::{
-    LicenseParts, open_license_dialog, render_license_dialog,
-};
 use crate::workbench::app::dialogs::live_session::{
     LiveSessionParts, open_live_session_dialog, render_live_session_dialog,
 };
@@ -129,14 +125,9 @@ fn open_sign_in_page(_ctx: &egui::Context, model: &mut Model, url: String) {
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by: the license, update-check, publish, live-session and
-/// unpublish dialogs, and the account console.
+/// order lists them by: the update-check, publish, live-session and unpublish
+/// dialogs, and the account console.
 const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
-    FeatureDialog {
-        key: DialogKey("cloud.license"),
-        is_open: |cloud| cloud.license_dialog.open,
-        render: |cx, ctx| render_license_dialog(&mut license_parts(cx), ctx),
-    },
     FeatureDialog {
         key: DialogKey("cloud.check_for_updates"),
         is_open: |cloud| cloud.update_check.open,
@@ -166,18 +157,6 @@ const DIALOGS: &[FeatureDialog<CloudFeature>] = &[
         render: render_account_console,
     },
 ];
-
-/// What the license dialog reads and writes, borrowed from the feature's
-/// context.
-fn license_parts<'a>(cx: &'a mut Cx<'_, CloudFeature>) -> LicenseParts<'a> {
-    let cloud = &mut *cx.state;
-    LicenseParts {
-        dialog: &mut cloud.license_dialog,
-        license_key: &mut cloud.license_key,
-        license: &mut cloud.license,
-        model: cx.model,
-    }
-}
 
 /// What the publish dialog reads and writes, borrowed from the feature's
 /// context.
@@ -241,23 +220,20 @@ impl CommandSet for CloudCommand {
 
     /// A build with no cloud endpoints can never host a session, publish or
     /// sign in, whatever the reader does, so it offers none of them rather
-    /// than showing rows that are grey for good. The license dialog enters a
-    /// key, so it waits until there are keys to enter. Only the desktop
-    /// application checks for updates.
+    /// than showing rows that are grey for good. Only the desktop application
+    /// checks for updates.
     fn offered(self, reads: &Reads<'_, CloudFeature>) -> bool {
         match self {
             Self::LiveSession | Self::PublishToWeb | Self::AccountOrganization => {
                 reads.own.account.availability() != CloudAccountAvailability::UnconfiguredBuild
             }
-            Self::License => keys_are_issued(),
             Self::CheckForUpdates => checks_for_updates(),
         }
     }
 
     /// Publishing needs the desktop application and a plan that includes it;
     /// a live session needs a seat licensed for live collaboration, from the
-    /// desktop or the browser. The account window and the license open from
-    /// anywhere.
+    /// desktop or the browser. The account window opens from anywhere.
     fn availability(self, reads: &Reads<'_, CloudFeature>) -> CommandAvailability {
         let account = &reads.own.account;
         match self {
@@ -306,9 +282,7 @@ impl CommandSet for CloudCommand {
                     CommandAvailability::Disabled("sign in to RSpice Cloud from the Account window")
                 }
             },
-            Self::AccountOrganization | Self::License | Self::CheckForUpdates => {
-                CommandAvailability::Available
-            }
+            Self::AccountOrganization | Self::CheckForUpdates => CommandAvailability::Available,
         }
     }
 
@@ -333,10 +307,6 @@ impl CommandSet for CloudCommand {
                     SurfaceRoute::surface(SurfaceId::AccountOrganization),
                     RouteTransitionSource::User,
                 );
-            }
-            Self::License => {
-                let cloud = &mut *cx.state;
-                open_license_dialog(&mut cloud.license_dialog, cloud.license.as_ref());
             }
             Self::CheckForUpdates => open_update_check(&mut cx.state.update_check),
         }

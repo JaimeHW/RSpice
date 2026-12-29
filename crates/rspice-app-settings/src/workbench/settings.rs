@@ -64,7 +64,6 @@ fn render_preferences(cx: &mut Cx<'_, SettingsFeature>, ctx: &egui::Context) {
         model: cx.model,
         workbench: cx.wb,
         platform: cx.platform,
-        cloud: cx.peers.cloud(),
         commands: cx.commands,
     }
     .render(ctx);

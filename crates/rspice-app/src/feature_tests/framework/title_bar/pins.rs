@@ -715,7 +715,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Release notes | release-notes |  | on",
             "---",
             "Report a problem… | system-diagnostics |  | on",
-            "License… | license-activation |  | hidden",
             "Check for updates… | check-for-updates |  | on",
             "---",
             "Legal and privacy | legal-privacy-center |  | on",

@@ -5,7 +5,6 @@ use egui::{Context, RichText};
 
 use crate::workbench::app::{HelpCenterPage, RSpiceApp};
 use crate::workbench::commands::vocabulary::{CommandRegistry, ShellCommand, command_registry};
-use rspice_app_cloud::services::license::LicenseInfo;
 use rspice_app_services::workbench::workflows::export_workflow::SaveDialogConfig;
 use rspice_app_state::state::command_catalog::{CommandKey, CommandPlatform};
 use rspice_app_state::state::shortcuts::ShortcutPreferences;
@@ -95,17 +94,13 @@ fn shortcut_help_row(
     )
 }
 
-/// The license RSpice is used under here, in words: the free one it ships
-/// with unless a commercial key is held. It names no holder, so that copied
-/// diagnostics do not either.
-fn license_state(license: Option<&LicenseInfo>) -> String {
-    match license {
-        None => "Free license".to_owned(),
-        Some(info) if info.updates_expired => {
-            format!("Commercial license, updates ended {}", info.updates_until)
-        }
-        Some(info) => format!("Commercial license, updates until {}", info.updates_until),
-    }
+/// The license RSpice ships under, by the version the shipped license states.
+fn product_license() -> String {
+    let version = PRODUCT_LICENSE
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Version "))
+        .expect("the shipped license states its version");
+    format!("RSpice License {version}")
 }
 
 /// Who holds the copyright, as the shipped license states it.
@@ -178,13 +173,13 @@ impl RSpiceApp {
             return;
         }
 
-        let license = license_state(self.state.cloud.license.as_ref());
+        let license = product_license();
         let copyright = format!("\u{a9} {}", copyright_holder());
         let mut notices = false;
         let choice = Dialog::new("About RSpice", "Close")
             .description(
-                "The RSpice version and build, its simulation engine, this machine's license, and \
-                 the notices it ships with.",
+                "The RSpice version and build, its simulation engine, its license, and the \
+                 notices it ships with.",
             )
             .size(DialogSize::CommandForm)
             .overlay_scrollbar()
@@ -375,8 +370,8 @@ fn render_legal_privacy(ui: &mut egui::Ui) {
         "A support bundle is made only when you create one from Report a problem, and saved \
          where you choose. You decide whether it carries the session log, with your home \
          folder removed.",
-        "Project content, models, results, credentials, license keys, and recovery checkpoints \
-         are excluded from the support artifact.",
+        "Project content, models, results, credentials, and recovery checkpoints are excluded \
+         from the support artifact.",
     ] {
         ui.add(
             egui::Label::new(

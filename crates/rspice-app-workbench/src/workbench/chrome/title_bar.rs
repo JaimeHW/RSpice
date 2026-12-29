@@ -1016,8 +1016,7 @@ fn icon_action(ui: &mut Ui, icon: WorkbenchIcon, label: &str, large_target: bool
 }
 
 /// The initials the account button shows, or `None` when no one is signed
-/// in and no license names a holder: the button then shows a generic
-/// person, not letters that name no one.
+/// in: the button then shows a generic person, not letters that name no one.
 pub fn account_initials(app: &impl WorkbenchHost) -> Option<String> {
     let name = app.account_holder()?;
     let words = name

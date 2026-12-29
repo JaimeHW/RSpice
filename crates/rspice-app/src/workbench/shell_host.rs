@@ -783,7 +783,7 @@ impl Host for RSpiceApp {
     }
 
     fn account_holder(&self) -> Option<String> {
-        CloudSessionPort::account_holder(&self.cloud, &*self.state.cloud)
+        CloudSessionPort::account_holder(&self.cloud)
     }
 
     fn rail_entry(&self, workspace: Workspace) -> RailEntry<RSpiceApp> {

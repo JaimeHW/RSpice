@@ -61,7 +61,6 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
             .open(rspice_app_state::workbench::preferences::WorkspacePreset::Engineering);
     });
     assert_blocks_shortcuts(|dialogs| dialogs.settings.shortcut_editor.open = true);
-    assert_blocks_shortcuts(|dialogs| dialogs.cloud.license_dialog.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.publish_web.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.live_session.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.cloud.unpublish_web.open = true);
@@ -266,9 +265,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     }),
     ("shortcut_editor", |dialogs| {
         dialogs.settings.shortcut_editor.open = true
-    }),
-    ("license_dialog", |dialogs| {
-        dialogs.cloud.license_dialog.open = true
     }),
     ("new_project", |dialogs| {
         dialogs.project.new_project.open = true

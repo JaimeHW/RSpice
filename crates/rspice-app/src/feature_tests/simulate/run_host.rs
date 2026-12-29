@@ -31,7 +31,6 @@ fn frozen_from(app: &mut RSpiceApp) -> FrozenRun {
         handles,
         Peers::new(
             Some(&mut *state.design),
-            Some(&*state.cloud),
             Some(&*state.hardcopy),
             Some(&mut *state.results),
             Some(&*state.code),

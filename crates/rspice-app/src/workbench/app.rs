@@ -337,10 +337,6 @@ impl RSpiceApp {
         #[cfg(target_arch = "wasm32")]
         initialize_browser_surface_navigation(&mut state, &cc.egui_ctx);
 
-        // A license file on disk backfills a session that holds none.
-        #[cfg(not(target_arch = "wasm32"))]
-        state.cloud.restore_stored_license();
-
         // Load symbol library
         let symbol_library =
             match rspice_app_design::schematic::symbols::SymbolLibrary::load_embedded() {

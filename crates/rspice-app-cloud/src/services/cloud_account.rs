@@ -2,8 +2,7 @@
 //!
 //! This service owns everything the typed cloud client deliberately does not:
 //! the OIDC authorization-code + PKCE sign-in, token refresh, protected
-//! at-rest storage of the refresh token and native license lease, and the
-//! startup/bootstrap sequence from `docs/client-integration.md` in
+//! at-rest storage of the refresh token, and the startup/bootstrap sequence from `docs/client-integration.md` in
 //! RSpice-Cloud. All network work runs on one background executor thread; the
 //! UI reads an owned [`CloudSessionSnapshot`] and never sees a token, a cloud
 //! crate type, or a partially validated response.
@@ -12,8 +11,7 @@
 //! - a build without release-pinned cloud endpoints reports
 //!   [`CloudAccountAvailability::UnconfiguredBuild`] and exposes no actions;
 //! - configured browser builds use authorization-code + PKCE, memory-only
-//!   tokens, bounded Fetch, and the authenticated v2 WebSocket relay. Native
-//!   offline license leases remain desktop-only.
+//!   tokens, bounded Fetch, and the authenticated v2 WebSocket relay.
 
 #[cfg(target_arch = "wasm32")]
 mod browser_executor;
@@ -49,8 +47,7 @@ pub(crate) const LIVE_COLLABORATION_FEATURE: &str = "live_collaboration";
 /// Whether this build can operate a cloud account session at all.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CloudAccountAvailability {
-    /// Native build with release-configured endpoints: full sign-in, refresh,
-    /// entitlements, and offline license leases.
+    /// Native build with release-configured endpoints.
     Native,
     /// Browser build with release-pinned endpoints and callback URI. Account
     /// state is online-only and tokens live only in WebAssembly memory.
@@ -78,21 +75,19 @@ pub enum CloudSessionPhase {
     WaitingForBrowser,
     /// The authorization code arrived; tokens are being exchanged.
     ExchangingTokens,
-    /// Tokens are held; principal, entitlements, workspaces, and the native
-    /// license lease are being fetched.
+    /// Tokens are held; principal, entitlements and workspaces are being
+    /// fetched.
     Bootstrapping,
     /// Fully established server-verified session.
     Active,
-    /// The stored native license lease verified offline, but the service has
-    /// not yet reached the server in this run.
-    OfflineLicensed,
+    /// Signed in, but the server cannot be reached right now.
+    Offline,
 }
 
 impl CloudSessionPhase {
-    /// Whether a session is held: verified by the server, or by the stored
-    /// license lease while the server is out of reach.
+    /// Whether a session is held, in reach of the server or not.
     pub(crate) const fn is_held(&self) -> bool {
-        matches!(self, Self::Active | Self::OfflineLicensed)
+        matches!(self, Self::Active | Self::Offline)
     }
 
     /// Why a session that was held ended without the reader asking: expired,
@@ -113,7 +108,7 @@ impl CloudSessionPhase {
 ///
 /// Carries exactly what the console renders; richer projections arrive with
 /// the surfaces that prove them.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct PrincipalSummary {
     pub email: Option<String>,
     pub display_name: Option<String>,
@@ -126,29 +121,6 @@ pub struct EntitlementSummary {
     /// Explicit Boolean feature grants (`true` values only, fail closed).
     pub granted_features: Vec<String>,
     pub valid_until: Option<String>,
-}
-
-/// The verified native license lease bound to this device.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct NativeLicenseSummary {
-    pub plan: String,
-    pub product: String,
-    /// Feature names granted `true` in the authenticated feature policy.
-    pub granted_features: Vec<String>,
-    pub expires_at_unix_seconds: i64,
-    pub lease_id: String,
-}
-
-/// One issued license lease (a signed-in device) from the server's history.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LeaseSummary {
-    pub id: String,
-    pub plan: String,
-    pub issued_at: String,
-    pub expires_at: String,
-    pub revoked_at: Option<String>,
-    /// Whether this row is the lease this installation currently holds.
-    pub this_device: bool,
 }
 
 /// A workspace the principal can publish into.
@@ -344,8 +316,6 @@ pub struct CloudSessionSnapshot {
     pub principal: Option<PrincipalSummary>,
     pub entitlements: Vec<EntitlementSummary>,
     pub workspaces: Vec<WorkspaceSummary>,
-    pub native_license: Option<NativeLicenseSummary>,
-    pub device_leases: Vec<LeaseSummary>,
     /// The publish currently in flight or just finished, dialog-rendered.
     pub publish: Option<PublishState>,
     /// Publications of the project's bound circuit (Published band).
@@ -366,8 +336,6 @@ impl Default for CloudSessionSnapshot {
             principal: None,
             entitlements: Vec::new(),
             workspaces: Vec::new(),
-            native_license: None,
-            device_leases: Vec::new(),
             publish: None,
             publications: Vec::new(),
             live_session: None,
@@ -378,9 +346,8 @@ impl Default for CloudSessionSnapshot {
 }
 
 impl CloudSessionSnapshot {
-    /// Whether the active entitlements grant `feature` explicitly. Checks
-    /// the server projection first, then the verified native lease (the
-    /// offline authority). Absence is denial.
+    /// Whether the active entitlements grant `feature` explicitly. Absence is
+    /// denial.
     pub(crate) fn cloud_feature_enabled(&self, feature: &str) -> bool {
         if !self.signed_in() {
             return false;
@@ -388,27 +355,15 @@ impl CloudSessionSnapshot {
         let now_active = |summary: &EntitlementSummary| {
             summary.status == "active" || summary.status == "grace_period"
         };
-        if self
-            .entitlements
+        self.entitlements
             .iter()
             .filter(|summary| now_active(summary))
             .any(|summary| summary.granted_features.iter().any(|name| name == feature))
-        {
-            return true;
-        }
-        self.native_license
-            .as_ref()
-            .is_some_and(|license| license.granted_features.iter().any(|name| name == feature))
     }
-}
 
-impl CloudSessionSnapshot {
-    /// Whether any server-verified or offline-verified session exists.
+    /// Whether a session is held, in reach of the server or not.
     pub fn signed_in(&self) -> bool {
-        matches!(
-            self.phase,
-            CloudSessionPhase::Active | CloudSessionPhase::OfflineLicensed
-        )
+        self.phase.is_held()
     }
 }
 
@@ -423,8 +378,6 @@ pub(crate) enum CloudAccountCommand {
     SignOut,
     /// Re-run the bootstrap reads against the server.
     Refresh,
-    /// Revoke one license lease (a device session) by its public ID.
-    RevokeLease { lease_id: String },
     /// Publish a snapshot to a `/c/` page (dialog-confirmed).
     PublishSnapshot { request: Box<PublishRequest> },
     /// Re-read the bound circuit's publications (page status, band rows).
@@ -853,10 +806,6 @@ impl CloudAccountService {
         self.send(CloudAccountCommand::Refresh);
     }
 
-    pub(crate) fn revoke_lease(&mut self, lease_id: String) {
-        self.send(CloudAccountCommand::RevokeLease { lease_id });
-    }
-
     /// Publish a snapshot to a `/c/` page; progress arrives via the snapshot.
     pub(crate) fn publish_snapshot(&mut self, request: PublishRequest) {
         self.send(CloudAccountCommand::PublishSnapshot {
@@ -1093,10 +1042,7 @@ mod tests {
         let expired = CloudSessionPhase::SignedOut {
             last_error: Some("Your session has expired; sign in again to reconnect.".to_owned()),
         };
-        for held in [
-            CloudSessionPhase::Active,
-            CloudSessionPhase::OfflineLicensed,
-        ] {
+        for held in [CloudSessionPhase::Active, CloudSessionPhase::Offline] {
             assert_eq!(
                 expired.lost_session_reason(held.is_held()),
                 Some("Your session has expired; sign in again to reconnect."),
@@ -1253,7 +1199,7 @@ mod tests {
         assert!(!snapshot.signed_in());
         snapshot.phase = CloudSessionPhase::Active;
         assert!(snapshot.signed_in());
-        snapshot.phase = CloudSessionPhase::OfflineLicensed;
+        snapshot.phase = CloudSessionPhase::Offline;
         assert!(snapshot.signed_in());
     }
 

@@ -1,6 +1,6 @@
 //! The commands the cloud feature declares, as the registry lists them: the
-//! live session and web publication, the account window, the license and
-//! the update check.
+//! live session and web publication, the account window and the update
+//! check.
 //!
 //! What each command does is the feature's own; what it declares here is all
 //! the shell's order, menus, palette and shortcut profile read of it.
@@ -14,17 +14,15 @@ pub enum CloudCommand {
     LiveSession,
     PublishToWeb,
     AccountOrganization,
-    License,
     CheckForUpdates,
 }
 
 impl CloudCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::LiveSession,
         Self::PublishToWeb,
         Self::AccountOrganization,
-        Self::License,
         Self::CheckForUpdates,
     ];
 
@@ -34,7 +32,6 @@ impl CloudCommand {
             Self::LiveSession => CommandKey::new("live-session"),
             Self::PublishToWeb => CommandKey::new("publish-web"),
             Self::AccountOrganization => ids::ACCOUNT_ORGANIZATION,
-            Self::License => CommandKey::new("license-activation"),
             Self::CheckForUpdates => CommandKey::new("check-for-updates"),
         }
     }
@@ -52,7 +49,6 @@ impl CloudCommand {
                 CommandFlags::PALETTE_VISIBLE.with(CommandFlags::REQUIRES_OPEN_PROJECT, true),
             ),
             Self::AccountOrganization => ("Account…", "Account", CommandFlags::PALETTE_VISIBLE),
-            Self::License => ("License…", "Help", CommandFlags::PALETTE_VISIBLE),
             Self::CheckForUpdates => ("Check for updates…", "Help", CommandFlags::PALETTE_VISIBLE),
         };
         CommandSpec {

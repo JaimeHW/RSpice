@@ -2,13 +2,10 @@
 //!
 //! The client-integration contract requires fixed release-configured API and
 //! object-storage origins — never values discovered from a server, document,
-//! or user-controlled string — and the native license verifier's issuer,
-//! audience, and product are release policy in the same sense. All of it is
-//! injected at compile time (`RSPICE_CLOUD_*` build environment), so a
-//! shipped binary cannot be pointed at another service. A build without the
-//! full set has no cloud account surface at all: this resolver fails closed,
-//! exactly like the empty production license verifying-key set in
-//! `services::license`.
+//! or user-controlled string. All of it is injected at compile time
+//! (`RSPICE_CLOUD_*` build environment), so a shipped binary cannot be pointed
+//! at another service. A build without the full set has no cloud account
+//! surface at all: this resolver fails closed.
 //!
 //! Development builds (`rspice_development_build`) may instead take the same
 //! variables from the runtime environment to reach a local loopback stack.
@@ -24,13 +21,6 @@ pub(crate) struct CloudAccountConfig {
     pub oidc_issuer: String,
     /// Public OIDC client this application authenticates as.
     pub oidc_client_id: String,
-    /// Release-pinned native license policy for `NativeLicenseVerifier`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub license_issuer: String,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub license_audience: String,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub license_product: String,
     /// Loopback ports registered as OAuth redirect URIs, tried in order.
     #[cfg(not(target_arch = "wasm32"))]
     pub loopback_ports: Vec<u16>,
@@ -68,9 +58,6 @@ impl CloudAccountConfig {
             option_env!("RSPICE_CLOUD_OBJECT_STORAGE_ORIGIN")?,
             option_env!("RSPICE_CLOUD_OIDC_ISSUER")?,
             option_env!("RSPICE_CLOUD_OIDC_CLIENT_ID")?,
-            option_env!("RSPICE_CLOUD_LICENSE_ISSUER")?,
-            option_env!("RSPICE_CLOUD_LICENSE_AUDIENCE")?,
-            option_env!("RSPICE_CLOUD_LICENSE_PRODUCT")?,
             option_env!("RSPICE_CLOUD_LOOPBACK_PORTS"),
         )
     }
@@ -95,9 +82,6 @@ impl CloudAccountConfig {
             &variable("RSPICE_CLOUD_OBJECT_STORAGE_ORIGIN")?,
             &variable("RSPICE_CLOUD_OIDC_ISSUER")?,
             &variable("RSPICE_CLOUD_OIDC_CLIENT_ID")?,
-            &variable("RSPICE_CLOUD_LICENSE_ISSUER")?,
-            &variable("RSPICE_CLOUD_LICENSE_AUDIENCE")?,
-            &variable("RSPICE_CLOUD_LICENSE_PRODUCT")?,
             variable("RSPICE_CLOUD_LOOPBACK_PORTS").as_deref(),
         )
     }
@@ -108,9 +92,6 @@ impl CloudAccountConfig {
         object_storage_origin: &str,
         oidc_issuer: &str,
         oidc_client_id: &str,
-        license_issuer: &str,
-        license_audience: &str,
-        license_product: &str,
         loopback_ports: Option<&str>,
     ) -> Option<Self> {
         let required = [
@@ -118,9 +99,6 @@ impl CloudAccountConfig {
             object_storage_origin,
             oidc_issuer,
             oidc_client_id,
-            license_issuer,
-            license_audience,
-            license_product,
         ];
         if required.iter().any(|value| value.trim().is_empty()) {
             return None;
@@ -135,9 +113,6 @@ impl CloudAccountConfig {
             object_storage_origin: object_storage_origin.trim_end_matches('/').to_owned(),
             oidc_issuer: oidc_issuer.to_owned(),
             oidc_client_id: oidc_client_id.to_owned(),
-            license_issuer: license_issuer.to_owned(),
-            license_audience: license_audience.to_owned(),
-            license_product: license_product.to_owned(),
             loopback_ports,
             development,
         })
@@ -231,9 +206,6 @@ mod tests {
             "https://objects.rspice.app",
             "https://id.rspice.app/realms/rspice",
             "rspice-desktop",
-            "https://licenses.rspice.app/",
-            "rspice-native",
-            "rspice",
             None,
         )
         .expect("full parts must resolve");
@@ -252,10 +224,7 @@ mod tests {
                 "https://api.rspice.app",
                 "https://objects.rspice.app",
                 "https://id.rspice.app/realms/rspice",
-                "rspice-desktop",
-                "https://licenses.rspice.app/",
                 " ",
-                "rspice",
                 None,
             ),
             None
@@ -269,9 +238,6 @@ mod tests {
             "http://127.0.0.1:9000",
             "http://127.0.0.1:8180/realms/rspice",
             "rspice-local",
-            "https://licenses.rspice.local/",
-            "rspice-native",
-            "rspice",
             Some("3000"),
         )
         .expect("loopback parts must resolve");

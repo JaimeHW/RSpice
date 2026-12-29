@@ -789,11 +789,10 @@ fn corrupted_evidence_closes_the_gates_that_read_the_memo() {
 /// ```
 // The crate denies `print_stdout` because the desktop build detaches from its
 // console and the browser build has no stderr, so a stray diagnostic reaches
-// nobody. This is the same exception `services::license` already carries: an
-// `#[ignore]`d operator entry point whose entire output *is* the printed
-// table, read through `--nocapture`. Routing it through `log` would put the
-// table behind a logger no test installs. The allow is per-function so the
-// rule keeps holding for every other test in the crate.
+// nobody. This is an `#[ignore]`d operator entry point whose entire output
+// *is* the printed table, read through `--nocapture`. Routing it through `log`
+// would put the table behind a logger no test installs. The allow is
+// per-function so the rule keeps holding for every other test in the crate.
 /// The second gate: a steady frame reads no retained sample.
 ///
 /// The walk gate above cannot see this. Nothing here walks a *complete*

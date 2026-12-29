@@ -140,7 +140,6 @@ pub(super) fn populated_session() -> AppState {
             pinned: true,
             missing: false,
         });
-    state.cloud.license_key = Some("RSPICE-SESSION-FIXTURE".to_owned());
 
     populate_ui_session(&mut state);
     populate_workbench(&mut state, operating_point);

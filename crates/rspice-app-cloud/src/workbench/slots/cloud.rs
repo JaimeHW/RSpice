@@ -1,17 +1,13 @@
-//! The cloud feature's dialogs: license activation, the update check, web
-//! publication and live sessions; and what the cloud shows other features,
-//! from this state and from the sessions it runs.
+//! The cloud feature's dialogs: the update check, web publication and live
+//! sessions; and what the sessions it runs show other features.
 
 use crate::services::live_protocol::CursorLocus;
-use crate::workbench::framework::feature::{CloudPort, CloudSessionPort, LiveCursor};
+use crate::workbench::framework::feature::{CloudSessionPort, LiveCursor};
 use crate::workbench::live_session::CloudHandles;
 
 /// What the cloud feature keeps open between frames.
 #[derive(Debug, Clone, Default)]
 pub struct CloudState {
-    /// License activation dialog state
-    pub license_dialog: crate::workbench::app::dialogs::license::LicenseDialogState,
-
     /// Check for updates, and the check in flight.
     pub update_check: crate::workbench::app::dialogs::update_check::UpdateCheckDialogState,
 
@@ -23,45 +19,17 @@ pub struct CloudState {
 
     /// Owner-confirmed publication tombstone transaction.
     pub unpublish_web: crate::workbench::app::dialogs::unpublish_web::UnpublishWebDialogState,
-
-    /// The activated license key as pasted (persisted; re-verified on load).
-    pub license_key: Option<String>,
-    /// The verified grant behind `license_key` (derived, never persisted).
-    pub license: Option<crate::services::license::LicenseInfo>,
-}
-
-impl CloudState {
-    /// Take the license kept on this computer when the session holds none:
-    /// its key and the grant it verifies to.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn restore_stored_license(&mut self) {
-        if self.license.is_none()
-            && let Some((key, info)) = crate::services::license::load_stored()
-        {
-            self.license_key = Some(key);
-            self.license = Some(info);
-        }
-    }
-}
-
-impl CloudPort for CloudState {
-    fn license_dialog_open(&self) -> bool {
-        self.license_dialog.open
-    }
-
-    fn license_holder(&self) -> Option<&str> {
-        self.license
-            .as_ref()
-            .map(|license| license.licensed_to.as_str())
-    }
 }
 
 impl CloudSessionPort for CloudHandles {
-    fn account_holder(&self, cloud: &dyn CloudPort) -> Option<String> {
-        crate::workbench::user_identity::account_holder(
-            self.account.snapshot(),
-            cloud.license_holder(),
-        )
+    fn account_holder(&self) -> Option<String> {
+        let cloud = self.account.snapshot();
+        let principal = cloud.principal.as_ref().filter(|_| cloud.signed_in())?;
+        principal
+            .display_name
+            .clone()
+            .or_else(|| principal.email.clone())
+            .filter(|name| !name.is_empty())
     }
 
     /// A peer's cursor counts when it sits on `doc` at a finite point.

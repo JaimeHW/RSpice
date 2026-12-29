@@ -158,17 +158,6 @@ macro_rules! results_peer {
     };
 }
 
-/// The cloud peer a context over `state` holds for the feature whose slot is
-/// `slot`: none for the cloud feature itself, whose slot it is.
-macro_rules! cloud_peer {
-    (cloud, $state:ident) => {
-        None
-    };
-    ($slot:ident, $state:ident) => {
-        Some(&*$state.cloud)
-    };
-}
-
 /// `peers` with the cloud's sessions lent beside them for the feature whose
 /// slot is `slot`: none for the cloud feature itself, whose own handles they
 /// are.
@@ -290,7 +279,6 @@ macro_rules! features {
                             app,
                             Peers::new(
                                 design_peer!($slot, state),
-                                cloud_peer!($slot, state),
                                 hardcopy_peer!($slot, state),
                                 results_peer!($slot, state),
                                 code_peer!($slot, state),
@@ -695,12 +683,9 @@ mod tests {
     #[test]
     fn a_feature_context_reads_the_cloud_sessions_as_a_peer() {
         let mut app = RSpiceApp::test_instance();
-        let expected = app.cloud.account_holder(&*app.state.cloud);
+        let expected = app.cloud.account_holder();
         let cx = cx::<DesignFeature>(&mut app);
-        assert_eq!(
-            cx.peers.cloud_session().account_holder(cx.peers.cloud()),
-            expected
-        );
+        assert_eq!(cx.peers.cloud_session().account_holder(), expected);
     }
 
     /// The cloud feature holds its sessions as its own handles, never as a

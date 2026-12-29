@@ -170,7 +170,7 @@ pub(super) fn entitlement_summary(entitlement: &Entitlement) -> EntitlementSumma
 }
 
 /// Explicit `true` grants only; everything else is denial.
-pub(super) fn granted_features(features: &serde_json::Value) -> Vec<String> {
+fn granted_features(features: &serde_json::Value) -> Vec<String> {
     let Some(map) = features.as_object() else {
         return Vec::new();
     };
@@ -193,7 +193,7 @@ mod tests {
             "cloud_publishing": true,
             "live_collaboration": false,
             "max_devices": 3,
-            "native_license": "true",
+            "cloud_simulation": "true",
         });
         assert_eq!(granted_features(&features), vec!["cloud_publishing"]);
         assert!(granted_features(&serde_json::json!([])).is_empty());

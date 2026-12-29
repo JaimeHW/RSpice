@@ -1,67 +1,22 @@
 //! Protected at-rest storage for the cloud session (native).
 //!
-//! One JSON record holds the refresh token, the stable device-binding secret
-//! behind the lease fingerprint, the verified lease's compact token, and the
-//! admitted license JWKS — everything offline startup needs. On Windows the
-//! whole record is DPAPI-wrapped for the signed-in OS user; on Unix it is a
-//! `0o600` file published through the owner-only durable-file path. This
-//! mirrors the offline license key's storage in `services::license`, and the
-//! record never reaches eframe's general app-state persistence.
+//! One JSON record holds the refresh token and whom it signs in, everything a
+//! start with no network needs. On Windows the whole record is DPAPI-wrapped
+//! for the signed-in OS user; on Unix it is a `0o600` file published through
+//! the owner-only durable-file path. The record never reaches eframe's
+//! general app-state persistence, and it exists only while someone is signed
+//! in.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use sha2::Digest as _;
+use super::PrincipalSummary;
 
-/// Version-tagged persisted session record.
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+/// The persisted session record.
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(super) struct CloudSessionRecord {
-    pub version: u32,
-    /// OIDC refresh token, present while a session is signed in.
-    pub refresh_token: Option<String>,
-    /// 32 random bytes (base64url, unpadded): the stable, privacy-reviewed
-    /// device-binding material behind the lease fingerprint. Per-install,
-    /// never derived from hardware serials.
-    pub device_binding_secret: String,
-    /// The lease request UUID, retained so a retried issuance reuses it.
-    pub lease_request_id: Option<String>,
-    /// Verified compact lease token for offline startup.
-    pub lease_token: Option<String>,
-    /// Admitted license JWKS (serialized), verified before storage.
-    pub license_jwks: Option<String>,
-    /// Identity cache so the console can name the account while offline.
-    pub principal_email: Option<String>,
-    pub principal_display_name: Option<String>,
-}
-
-pub(super) const RECORD_VERSION: u32 = 1;
-
-impl CloudSessionRecord {
-    /// A fresh record with a newly generated device-binding secret.
-    pub(super) fn new_with_binding_secret() -> std::io::Result<Self> {
-        let mut secret = [0_u8; 32];
-        getrandom::fill(&mut secret)
-            .map_err(|_| std::io::Error::other("no entropy source for device binding"))?;
-        Ok(Self {
-            version: RECORD_VERSION,
-            refresh_token: None,
-            device_binding_secret: URL_SAFE_NO_PAD.encode(secret),
-            lease_request_id: None,
-            lease_token: None,
-            license_jwks: None,
-            principal_email: None,
-            principal_display_name: None,
-        })
-    }
-
-    /// Unpadded base64url SHA-256 digest of the binding secret — the exact
-    /// `device_fingerprint_sha256` the lease contract requires.
-    pub(super) fn device_fingerprint_sha256(&self) -> Option<String> {
-        let secret = URL_SAFE_NO_PAD.decode(&self.device_binding_secret).ok()?;
-        if secret.len() != 32 {
-            return None;
-        }
-        Some(URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&secret)))
-    }
+    /// OIDC refresh token.
+    pub refresh_token: String,
+    /// Whom the session signs in, so the console can name the account while
+    /// offline.
+    pub principal: PrincipalSummary,
 }
 
 /// Where the record lives: `<config>/rspice/cloud-session.dat`.
@@ -69,18 +24,7 @@ pub(super) fn record_path() -> Option<std::path::PathBuf> {
     Some(dirs::config_dir()?.join("rspice").join("cloud-session.dat"))
 }
 
-pub(super) fn load() -> Option<CloudSessionRecord> {
-    load_from_path(&record_path()?)
-}
-
-pub(super) fn save(record: &CloudSessionRecord) -> std::io::Result<()> {
-    let Some(path) = record_path() else {
-        return Err(std::io::Error::other("no config directory"));
-    };
-    save_to_path(&path, record)
-}
-
-pub(super) fn load_from_path(path: &std::path::Path) -> Option<CloudSessionRecord> {
+pub(super) fn load(path: &std::path::Path) -> Option<CloudSessionRecord> {
     #[cfg(unix)]
     {
         tighten_permissions(path).ok()?;
@@ -88,17 +32,18 @@ pub(super) fn load_from_path(path: &std::path::Path) -> Option<CloudSessionRecor
     }
     let stored = std::fs::read(path).ok()?;
     let plaintext = decode_record_bytes(&stored).ok()?;
-    let record: CloudSessionRecord = serde_json::from_slice(&plaintext).ok()?;
-    if record.version != RECORD_VERSION {
-        return None;
-    }
-    Some(record)
+    serde_json::from_slice(&plaintext).ok()
 }
 
-pub(super) fn save_to_path(
-    path: &std::path::Path,
-    record: &CloudSessionRecord,
-) -> std::io::Result<()> {
+/// Forget the record: nobody is signed in on this device any more.
+pub(super) fn clear(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn save(path: &std::path::Path, record: &CloudSessionRecord) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -138,8 +83,6 @@ fn encode_record_bytes(plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
 #[cfg(windows)]
 fn decode_record_bytes(stored: &[u8]) -> std::io::Result<Vec<u8>> {
     let Some(ciphertext) = stored.strip_prefix(WINDOWS_DPAPI_PREFIX) else {
-        // Unlike the license key there is no legacy plaintext generation to
-        // migrate: an unwrapped record is not ours.
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "cloud session record is not DPAPI-wrapped",
@@ -194,14 +137,15 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("rspice-cloud-store-{}", uuid::Uuid::new_v4()));
         let path = directory.join("cloud-session.dat");
-        let mut record = CloudSessionRecord::new_with_binding_secret().expect("entropy");
-        record.refresh_token = Some("refresh-secret".to_owned());
-        record.principal_email = Some("engineer@example.com".to_owned());
-        save_to_path(&path, &record).expect("save");
-
-        let loaded = load_from_path(&path).expect("load");
-        assert_eq!(loaded.refresh_token.as_deref(), Some("refresh-secret"));
-        assert_eq!(loaded.device_binding_secret, record.device_binding_secret);
+        let record = CloudSessionRecord {
+            refresh_token: "refresh-secret".to_owned(),
+            principal: PrincipalSummary {
+                email: Some("engineer@example.com".to_owned()),
+                display_name: Some("Example Engineer".to_owned()),
+            },
+        };
+        save(&path, &record).expect("save");
+        assert_eq!(load(&path), Some(record));
 
         #[cfg(windows)]
         {
@@ -213,33 +157,9 @@ mod tests {
                 "the refresh token must never reach disk as plaintext"
             );
         }
-        let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
-    fn device_fingerprint_is_unpadded_base64url_sha256_of_the_secret() {
-        let record = CloudSessionRecord::new_with_binding_secret().expect("entropy");
-        let fingerprint = record.device_fingerprint_sha256().expect("fingerprint");
-        let secret = URL_SAFE_NO_PAD
-            .decode(&record.device_binding_secret)
-            .unwrap();
-        assert_eq!(
-            fingerprint,
-            URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&secret))
-        );
-        let decoded = URL_SAFE_NO_PAD.decode(&fingerprint).unwrap();
-        assert_eq!(decoded.len(), 32);
-    }
-
-    #[test]
-    fn a_version_bump_invalidates_the_record() {
-        let directory =
-            std::env::temp_dir().join(format!("rspice-cloud-store-{}", uuid::Uuid::new_v4()));
-        let path = directory.join("cloud-session.dat");
-        let mut record = CloudSessionRecord::new_with_binding_secret().expect("entropy");
-        record.version = RECORD_VERSION + 1;
-        save_to_path(&path, &record).expect("save");
-        assert!(load_from_path(&path).is_none());
+        clear(&path).expect("clear");
+        assert_eq!(load(&path), None);
+        clear(&path).expect("clearing twice is no failure");
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

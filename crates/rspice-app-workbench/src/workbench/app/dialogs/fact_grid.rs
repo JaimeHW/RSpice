@@ -1,4 +1,4 @@
-//! The label/value grid the Help and license dialogs state their facts on.
+//! The label/value grid the Help dialogs state their facts on.
 //!
 //! One label column, every value from one x, every row a control tall with
 //! one gap between rows, so a dialog's facts read down two edges whatever a

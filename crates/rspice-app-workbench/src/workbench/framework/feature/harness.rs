@@ -42,9 +42,9 @@ use rspice_app_services::workbench::workflows::export_workflow::{
 };
 
 use super::{
-    CanvasGesturePort, CloudPort, CloudSessionPort, CodePort, Cx, DesignPort, Feature,
-    FeatureCommand, FeatureRegistry, HardcopyPort, LiveCursor, LowerHandles, ModelsPort, Peers,
-    PublicationDraft, Reads,
+    CanvasGesturePort, CloudSessionPort, CodePort, Cx, DesignPort, Feature, FeatureCommand,
+    FeatureRegistry, HardcopyPort, LiveCursor, LowerHandles, ModelsPort, Peers, PublicationDraft,
+    Reads,
 };
 use crate::workbench::framework::ports::{
     CapturedViewport, DisplayedDatasetView, ResultsPeer, ResultsPort, RunEventPort,
@@ -101,21 +101,10 @@ impl CanvasGesturePort for NullPorts {
     fn let_go_of_canvas_gesture(&mut self, _model: &mut Model) {}
 }
 
-impl CloudPort for NullPorts {
-    fn license_dialog_open(&self) -> bool {
-        false
-    }
-
-    fn license_holder(&self) -> Option<&str> {
-        None
-    }
-}
-
-/// Signed out, with no live session: the names fall back to the license
-/// holder the cloud shows, and no peer points anywhere.
+/// Signed out, with no live session: no name, and no peer points anywhere.
 impl CloudSessionPort for NullPorts {
-    fn account_holder(&self, cloud: &dyn CloudPort) -> Option<String> {
-        cloud.license_holder().map(str::to_owned)
+    fn account_holder(&self) -> Option<String> {
+        None
     }
 
     fn live_cursors(&self, _doc: &str) -> Vec<LiveCursor> {
@@ -396,7 +385,6 @@ where
             },
             Peers::new(
                 Some(&mut self.ports),
-                Some(&NullPorts),
                 Some(&NullPorts),
                 Some(&mut self.results_peer),
                 Some(&NullPorts),

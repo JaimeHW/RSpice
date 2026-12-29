@@ -4,8 +4,7 @@
 
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_cloud::services::cloud_account::{
-    CloudAccountAvailability, CloudSessionPhase, CloudSessionSnapshot, EntitlementSummary,
-    LeaseSummary, NativeLicenseSummary, PrincipalSummary,
+    CloudAccountAvailability, CloudSessionPhase, CloudSessionSnapshot, PrincipalSummary,
 };
 use rspice_app_cloud::workbench::account_organization::*;
 use rspice_app_workbench::workbench::routing::{
@@ -41,50 +40,8 @@ fn active_cloud_snapshot() -> CloudSessionSnapshot {
             email: Some("engineer@example.com".to_owned()),
             display_name: Some("Example Engineer".to_owned()),
         }),
-        entitlements: vec![EntitlementSummary {
-            status: "active".to_owned(),
-            granted_features: vec!["cloud_publishing".to_owned(), "native_license".to_owned()],
-            valid_until: Some("2027-07-01T00:00:00Z".to_owned()),
-        }],
-        native_license: Some(NativeLicenseSummary {
-            plan: "professional".to_owned(),
-            product: "rspice".to_owned(),
-            granted_features: vec!["native_license".to_owned()],
-            expires_at_unix_seconds: 1_785_604_800,
-            lease_id: "lease-a".to_owned(),
-        }),
-        device_leases: vec![
-            LeaseSummary {
-                id: "lease-a".to_owned(),
-                plan: "professional".to_owned(),
-                issued_at: "2026-08-01T00:00:00Z".to_owned(),
-                expires_at: "2026-08-08T00:00:00Z".to_owned(),
-                revoked_at: None,
-                this_device: true,
-            },
-            LeaseSummary {
-                id: "lease-b".to_owned(),
-                plan: "professional".to_owned(),
-                issued_at: "2026-07-20T00:00:00Z".to_owned(),
-                expires_at: "2026-08-05T00:00:00Z".to_owned(),
-                revoked_at: None,
-                this_device: false,
-            },
-            LeaseSummary {
-                id: "lease-revoked".to_owned(),
-                plan: "professional".to_owned(),
-                issued_at: "2026-07-01T00:00:00Z".to_owned(),
-                expires_at: "2026-07-08T00:00:00Z".to_owned(),
-                revoked_at: Some("2026-07-02T00:00:00Z".to_owned()),
-                this_device: false,
-            },
-        ],
-        publish: None,
-        publications: Vec::new(),
-        live_session: None,
-        workspaces: Vec::new(),
         verified_at: Some("2026-08-06T13:41:00Z".to_owned()),
-        authorization_url: None,
+        ..CloudSessionSnapshot::default()
     }
 }
 
@@ -136,7 +93,6 @@ fn every_exposed_action_has_a_real_executor() {
         AccountAction::ReopenSignInPage,
         AccountAction::CancelSignIn,
         AccountAction::RefreshSession,
-        AccountAction::RevokeLease("lease".to_owned()),
         AccountAction::SignOut,
     ] {
         execute_action(&mut cloud_app.cloud.account, action);
@@ -214,10 +170,10 @@ fn signed_in_app_with(snapshot: CloudSessionSnapshot) -> RSpiceApp {
     app
 }
 
-/// Every section reaches the reader, on the desktop and on a phone.
+/// The whole account reaches the reader, on the desktop and on a phone.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn every_section_of_a_signed_in_console_is_painted() {
+fn the_whole_of_a_signed_in_console_is_painted() {
     for size in [egui::vec2(1_440.0, 1_400.0), egui::vec2(390.0, 2_400.0)] {
         let mut app = signed_in_app();
         let text = painted_console(&mut app, size);
@@ -228,10 +184,6 @@ fn every_section_of_a_signed_in_console_is_painted() {
             "Signed in",
             "Refresh",
             "Sign out",
-            "Devices",
-            "This device",
-            "Device lease-b",
-            "Revoke",
             "Close",
         ] {
             assert!(

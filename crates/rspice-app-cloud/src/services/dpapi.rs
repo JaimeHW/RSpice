@@ -1,11 +1,10 @@
-//! Windows DPAPI at-rest protection shared by the credential stores.
+//! Windows DPAPI at-rest protection of the cloud session record.
 //!
-//! Both the offline license key and the cloud session record are secrets that
-//! must never reach disk as plaintext on Windows. DPAPI binds the ciphertext
-//! to the signed-in OS user, which matches how those files are scoped
-//! (`%APPDATA%\rspice\...`). Unix builds instead rely on `0o600` files
-//! published through the owner-only durable-file path, so this module is
-//! Windows-only by design rather than by omission.
+//! The record is a secret that must never reach disk as plaintext on Windows.
+//! DPAPI binds the ciphertext to the signed-in OS user, which matches how the
+//! file is scoped (`%APPDATA%\rspice\...`). Unix builds instead rely on a
+//! `0o600` file published through the owner-only durable-file path, so this
+//! module is Windows-only by design rather than by omission.
 
 #![cfg(windows)]
 

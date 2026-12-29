@@ -363,7 +363,6 @@ pub enum ChoicePreference {
     EngineSelection,
     RandomSeedPolicy,
     IncrementalResultReuse,
-    LicenseWaitBehavior,
     LiveResultStreaming,
     DiagnosticArtifact,
     CursorInterpolation,
@@ -407,7 +406,7 @@ pub enum ChoicePreference {
 }
 
 impl ChoicePreference {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 46] = [
         Self::InterfaceScale,
         Self::EditorFontSize,
         Self::EngineeringSuffixes,
@@ -427,7 +426,6 @@ impl ChoicePreference {
         Self::EngineSelection,
         Self::RandomSeedPolicy,
         Self::IncrementalResultReuse,
-        Self::LicenseWaitBehavior,
         Self::LiveResultStreaming,
         Self::DiagnosticArtifact,
         Self::CursorInterpolation,
@@ -478,7 +476,6 @@ impl ChoicePreference {
             Self::EngineSelection => "engine-selection",
             Self::RandomSeedPolicy => "random-seed-policy",
             Self::IncrementalResultReuse => "incremental-result-reuse",
-            Self::LicenseWaitBehavior => "license-wait-behavior",
             Self::LiveResultStreaming => "live-result-streaming",
             Self::DiagnosticArtifact => "diagnostic-artifact",
             Self::CursorInterpolation => "cursor-interpolation",
@@ -518,7 +515,6 @@ impl ChoicePreference {
             | Self::CheckpointPolicy
             | Self::EngineSelection
             | Self::RandomSeedPolicy
-            | Self::LicenseWaitBehavior
             | Self::DiagnosticArtifact
             | Self::CursorInterpolation
             | Self::ComplexNumberDisplay

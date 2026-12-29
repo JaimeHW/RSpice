@@ -95,23 +95,6 @@ eframe's Web Speech event feedback. That spoken-event fallback is not a
 substitute for a browser accessibility tree, so real screen-reader and device
 qualification remains a release gate.
 
-## License key contract
-
-Keys are verified offline, in `services/license.rs`. The wire format is
-`RSPICE-K1.<base32(payload)>.<base32(signature)>` in Crockford base32
-(uppercase, unpadded; grouping dashes and whitespace are cosmetic) over a
-little-endian binary payload with TLV extensions, signed with Ed25519 over
-`SIGNING_DOMAIN || payload`. Verification selects a compiled-in public key by
-the payload's key id, then checks a denylist. `expires` is an updates-until
-date, not a kill switch, and is compared against the compiled-in
-`RELEASE_UNIX_DAYS` rather than the wall clock. Only the `debug` profile
-compiles in the development signer and its sample key; release and custom
-profiles accept production ceremony keys alone.
-
-Issuance is the signing half of the same spec and lives in that file's test
-module, where `cfg(test)` keeps signing code out of every shipped binary.
-Production issuance belongs to the platform backend's cold-key flow.
-
 ## Building and testing
 
 ```bash

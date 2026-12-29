@@ -1306,8 +1306,7 @@ fn a_grey_run_row_says_the_last_run_is_still_starting() {
 
 /// A build with no cloud endpoints can never host a live session, publish or
 /// sign in, so the File menu leaves the first two out instead of showing them
-/// grey for good, and the rule that framed them goes with them. No keys are
-/// issued yet, so there is no license to enter either.
+/// grey for good, and the rule that framed them goes with them.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_build_without_cloud_endpoints_leaves_out_what_needs_one() {
@@ -1321,7 +1320,6 @@ fn a_build_without_cloud_endpoints_leaves_out_what_needs_one() {
         CloudCommand::LiveSession,
         CloudCommand::PublishToWeb,
         CloudCommand::AccountOrganization,
-        CloudCommand::License,
     ] {
         assert_eq!(
             app.command_availability(command.key()),

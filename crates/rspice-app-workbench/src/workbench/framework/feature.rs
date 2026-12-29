@@ -191,21 +191,12 @@ pub trait CodePort {
     }
 }
 
-/// What the cloud shows that another feature reads.
-pub trait CloudPort {
-    /// Whether the license dialog is open, above whatever opened it.
-    fn license_dialog_open(&self) -> bool;
-    /// Whom this machine's license names, when it holds one.
-    fn license_holder(&self) -> Option<&str>;
-}
-
 /// What the sessions the cloud runs show that another feature reads: the
 /// signed-in account and the live session's peers.
 pub trait CloudSessionPort {
     /// Whom the account button names: the signed-in account's display name
-    /// or email, else the license holder `cloud` shows; `None` when neither
-    /// names anyone.
-    fn account_holder(&self, cloud: &dyn CloudPort) -> Option<String>;
+    /// or email; `None` when signed out.
+    fn account_holder(&self) -> Option<String>;
     /// Where the live session's peers point on the canvas of `doc`, the
     /// document a cursor names.
     fn live_cursors(&self, doc: &str) -> Vec<LiveCursor>;
@@ -332,9 +323,6 @@ pub struct Peers<'a> {
     /// `None` in design's own context, as `results` is in the results
     /// feature's.
     design: Option<&'a mut dyn DesignPeer>,
-    /// `None` in the cloud feature's own context, as `results` is in the
-    /// results feature's.
-    cloud: Option<&'a dyn CloudPort>,
     /// `None` in the hardcopy feature's own context, as `results` is in the
     /// results feature's.
     hardcopy: Option<&'a dyn HardcopyPort>,
@@ -357,7 +345,6 @@ pub struct Peers<'a> {
 impl<'a> Peers<'a> {
     pub fn new(
         design: Option<&'a mut dyn DesignPeer>,
-        cloud: Option<&'a dyn CloudPort>,
         hardcopy: Option<&'a dyn HardcopyPort>,
         results: Option<&'a mut dyn ResultsPeer>,
         code: Option<&'a dyn CodePort>,
@@ -365,7 +352,6 @@ impl<'a> Peers<'a> {
     ) -> Self {
         Self {
             design,
-            cloud,
             hardcopy,
             results,
             code,
@@ -395,14 +381,6 @@ impl<'a> Peers<'a> {
         self.design
             .as_deref()
             .expect("design reads its own state, never itself as a peer")
-    }
-
-    /// What the cloud shows. The cloud feature's own context holds no such
-    /// peer, because the feature reads its own state; its code asking for one
-    /// is a fault in that code.
-    pub fn cloud(&self) -> &'a dyn CloudPort {
-        self.cloud
-            .expect("the cloud feature reads its own state, never itself as a peer")
     }
 
     /// What the hardcopy feature builds. The hardcopy feature's own context

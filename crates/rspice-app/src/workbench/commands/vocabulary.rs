@@ -809,7 +809,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ShellCommand::CommandPalette.key(),
     ShellCommand::KeyboardShortcuts.key(),
     CloudCommand::AccountOrganization.key(),
-    CloudCommand::License.key(),
     CloudCommand::CheckForUpdates.key(),
     ResultsCommand::AddVisualizationPane.key(),
     ResultsCommand::VisualizationDocumentProperties.key(),

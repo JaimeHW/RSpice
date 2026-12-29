@@ -322,8 +322,8 @@ pub trait Host: 'static {
     /// What the title bar names while `workspace` shows an open project.
     fn title_cell(&self, workspace: Self::WorkspaceKey) -> String;
 
-    /// Whom the title bar's account button names: the signed-in account,
-    /// else the license holder; `None` for no one.
+    /// Whom the title bar's account button names: the signed-in account, or
+    /// `None` for no one.
     fn account_holder(&self) -> Option<String>;
 
     /// What `workspace`'s owner furnishes its activity-rail button with.

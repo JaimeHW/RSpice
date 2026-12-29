@@ -39,7 +39,6 @@ pub(crate) fn preferences_dialogs(state: &mut AppState) -> PreferencesDialogs<'_
         model: &mut state.model,
         workbench: &mut state.workbench,
         platform: &mut state.platform,
-        cloud: &*state.cloud,
         commands: command_registry(),
     }
 }

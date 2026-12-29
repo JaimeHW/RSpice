@@ -2,8 +2,8 @@
 //!
 //! One thread owns every credential and network interaction: the OIDC tokens,
 //! the typed cloud client, the protected session record, and the
-//! client-integration startup sequence (principal → entitlements → workspaces
-//! → native license lease). The UI thread only ever receives owned
+//! client-integration startup sequence (principal → entitlements →
+//! workspaces). The UI thread only ever receives owned
 //! [`CloudSessionSnapshot`] values, so no token or cloud DTO can leak into
 //! rendered or persisted application state.
 
@@ -12,38 +12,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 
 use rspice_cloud_client::contract::{
-    Entitlement, IssueLicenseLeaseRequest, LicenseLease, LiveSession, LiveSessionAdmission,
-    LiveSessionCapability, LiveSessionTicketProtocol, UpdateLiveSessionParticipantRequest,
+    Entitlement, LiveSession, LiveSessionAdmission, LiveSessionCapability,
+    LiveSessionTicketProtocol, UpdateLiveSessionParticipantRequest,
 };
-use rspice_cloud_client::{
-    BearerToken, ClientConfig, CloudClient, NativeLicenseVerifier, PageRequest,
-    VerifiedNativeLicense,
-};
+use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient, PageRequest};
 
 use super::config::CloudAccountConfig;
 use super::contract_mapping::{
     LIVE_SESSION_UNREACHABLE, LiveSessionReadFailure, contract_policy, create_live_session,
-    entitlement_summary, granted_features, issue_live_session_ticket, join_live_session,
-    live_session_error_message, live_session_summary, read_live_session,
+    entitlement_summary, issue_live_session_ticket, join_live_session, live_session_error_message,
+    live_session_summary, read_live_session,
 };
 use super::{
     CloudAccountCommand, CloudAccountEvent, CloudAccountEventReceiver, CloudAccountEventSender,
     CloudSessionPhase, CloudSessionSnapshot, EntitlementSummary, LIVE_RELAY_INBOUND_QUEUE_CAPACITY,
-    LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY, LeaseSummary, LiveRelayClosure, LiveRelayPort,
-    LiveRelayPortReceiver, LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState,
-    NativeLicenseSummary, PrincipalSummary, PublicationSummary, PublishState, WorkspaceSummary,
-    client_retry_delay, cloud_account_event_mailbox, live_relay, live_relay_port_mailbox,
-    native_login, oidc, publish, store,
+    LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY, LiveRelayClosure, LiveRelayPort, LiveRelayPortReceiver,
+    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, PrincipalSummary,
+    PublicationSummary, PublishState, WorkspaceSummary, client_retry_delay,
+    cloud_account_event_mailbox, live_relay, live_relay_port_mailbox, native_login, oidc, publish,
+    store,
 };
 
 /// Collection page size for bootstrap reads.
 const PAGE_LIMIT: usize = 100;
-/// Allowed verifier clock skew, release policy per the integration contract.
-const LEASE_CLOCK_SKEW: std::time::Duration = std::time::Duration::from_secs(60);
-/// A fresh lease must be usable at least this long after verification.
-const LEASE_MINIMUM_VALIDITY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// Renew the lease once less than this much validity remains.
-const LEASE_RENEWAL_WINDOW_SECONDS: i64 = 3 * 24 * 60 * 60;
 /// Idle loop period when nothing is scheduled.
 const IDLE_PERIOD: std::time::Duration = std::time::Duration::from_secs(3600);
 /// Retry period after an unreachable-network refresh failure.
@@ -121,13 +112,15 @@ fn run(
     let Ok(http) = oidc::identity_http_client() else {
         return;
     };
+    let record_path = store::record_path();
 
     let mut executor = Executor {
         configuration,
         http,
         cloud,
         endpoints: None,
-        record: store::load(),
+        record: record_path.as_deref().and_then(store::load),
+        record_path,
         access: None,
         pending_sign_in: None,
         page_poll: None,
@@ -219,7 +212,9 @@ struct Executor {
     http: oidc::IdentityHttpClient,
     cloud: CloudClient,
     endpoints: Option<oidc::ProviderEndpoints>,
+    /// The stored sign-in, while someone is signed in.
     record: Option<store::CloudSessionRecord>,
+    record_path: Option<std::path::PathBuf>,
     access: Option<AccessToken>,
     pending_sign_in: Option<PendingSignIn>,
     /// A published page whose render is still preparing: (circuit, url_path).
@@ -267,7 +262,31 @@ impl Executor {
         }
     }
 
+    /// Keep the sign-in on this device, or say that it could not be kept.
+    fn save_record(&self) {
+        let (Some(path), Some(record)) = (&self.record_path, &self.record) else {
+            return;
+        };
+        if let Err(error) = store::save(path, record) {
+            let _ = self.events.send(storage_failure(
+                "Your cloud sign-in could not be saved on this device, so the next session \
+                 asks you to sign in again",
+                &error,
+            ));
+        }
+    }
+
+    /// End the session, on this device too.
     fn set_signed_out(&mut self, error: Option<String>) {
+        if self.record.take().is_some()
+            && let Some(path) = &self.record_path
+            && let Err(error) = store::clear(path)
+        {
+            let _ = self.events.send(storage_failure(
+                "Your cloud sign-in could not be cleared from this device",
+                &error,
+            ));
+        }
         self.access = None;
         self.principal_id = None;
         self.stop_live_relay();
@@ -284,58 +303,17 @@ impl Executor {
     // -- startup -----------------------------------------------------------
 
     fn restore(&mut self) {
-        // Offline lease first: it needs no network and settles what this
-        // installation may do before the first server contact.
-        if let Some(license) = self.verify_stored_lease() {
-            let record = self.record.as_ref().expect("lease implies a record");
-            self.snapshot = CloudSessionSnapshot {
-                phase: CloudSessionPhase::OfflineLicensed,
-                principal: Some(PrincipalSummary {
-                    email: record.principal_email.clone(),
-                    display_name: record.principal_display_name.clone(),
-                }),
-                native_license: Some(native_license_summary(&license)),
-                ..CloudSessionSnapshot::default()
-            };
+        let Some(record) = &self.record else {
             self.publish();
-        }
-        let has_refresh_token = self
-            .record
-            .as_ref()
-            .is_some_and(|record| record.refresh_token.is_some());
-        if has_refresh_token {
-            self.establish_online();
-        } else if self.snapshot.phase == (CloudSessionPhase::SignedOut { last_error: None }) {
-            self.publish();
-        }
-    }
-
-    fn verify_stored_lease(&mut self) -> Option<VerifiedNativeLicense> {
-        let record = self.record.as_ref()?;
-        let token = record.lease_token.clone()?;
-        let jwks_json = record.license_jwks.clone()?;
-        let fingerprint = record.device_fingerprint_sha256()?;
-        let jwks = serde_json::from_str(&jwks_json).ok()?;
-        let verifier = NativeLicenseVerifier::new(
-            &jwks,
-            &self.configuration.license_issuer,
-            &self.configuration.license_audience,
-            &self.configuration.license_product,
-            LEASE_CLOCK_SKEW,
-        )
-        .ok()?;
-        match verifier.verify_token(&token, &fingerprint, std::time::Duration::ZERO) {
-            Ok(license) => Some(license),
-            Err(_) => {
-                // An unverifiable stored lease is dead weight; drop it so the
-                // next online bootstrap issues a fresh one.
-                if let Some(record) = self.record.as_mut() {
-                    record.lease_token = None;
-                    let _ = store::save(record);
-                }
-                None
-            }
-        }
+            return;
+        };
+        self.snapshot = CloudSessionSnapshot {
+            phase: CloudSessionPhase::Offline,
+            principal: Some(record.principal.clone()),
+            ..CloudSessionSnapshot::default()
+        };
+        self.publish();
+        self.establish_online();
     }
 
     // -- sign-in -----------------------------------------------------------
@@ -346,7 +324,6 @@ impl Executor {
             CloudAccountCommand::CancelSignIn => self.cancel_sign_in(),
             CloudAccountCommand::SignOut => self.sign_out(),
             CloudAccountCommand::Refresh => self.establish_online(),
-            CloudAccountCommand::RevokeLease { lease_id } => self.revoke_lease(&lease_id),
             CloudAccountCommand::PublishSnapshot { request } => self.publish_snapshot(&request),
             CloudAccountCommand::RefreshPublications { circuit_id } => {
                 if let Ok(parsed) = circuit_id.parse() {
@@ -548,18 +525,8 @@ impl Executor {
             refresh_at: std::time::Instant::now() + lifetime.mul_f32(0.6),
         });
         if let Some(refresh_token) = grant.refresh_token {
-            let record = self.record.get_or_insert_with(|| {
-                store::CloudSessionRecord::new_with_binding_secret()
-                    .expect("entropy for the device binding secret")
-            });
-            record.refresh_token = Some(refresh_token);
-            if let Err(error) = store::save(record) {
-                let _ = self.events.send(storage_failure(
-                    "Your cloud sign-in could not be saved on this device, so the next session \
-                     asks you to sign in again",
-                    &error,
-                ));
-            }
+            self.record.get_or_insert_default().refresh_token = refresh_token;
+            self.save_record();
         }
         self.next_deadline = self.access.as_ref().map(|access| access.refresh_at);
     }
@@ -570,7 +537,7 @@ impl Executor {
         let Some(refresh_token) = self
             .record
             .as_ref()
-            .and_then(|record| record.refresh_token.clone())
+            .map(|record| record.refresh_token.clone())
         else {
             return;
         };
@@ -597,25 +564,15 @@ impl Executor {
                 self.bootstrap();
             }
             Err(oidc::IdentityError::Unreachable) => self.schedule_offline_retry(),
-            Err(oidc::IdentityError::Rejected) => {
-                // The provider revoked the session: wipe tokens, keep the
-                // device binding secret so this install's identity is stable.
-                if let Some(record) = self.record.as_mut() {
-                    record.refresh_token = None;
-                    record.lease_token = None;
-                    let _ = store::save(record);
-                }
-                self.set_signed_out(Some(
-                    "Your session has expired; sign in again to reconnect.".to_owned(),
-                ));
-            }
+            Err(oidc::IdentityError::Rejected) => self.set_signed_out(Some(
+                "Your session has expired; sign in again to reconnect.".to_owned(),
+            )),
             Err(error) => self.set_signed_out(Some(error.to_string())),
         }
     }
 
     fn schedule_offline_retry(&mut self) {
         self.next_deadline = Some(std::time::Instant::now() + OFFLINE_RETRY_PERIOD);
-        // OfflineLicensed (or a prior Active snapshot) stays presented as-is.
     }
 
     fn on_deadline(&mut self) {
@@ -1346,73 +1303,15 @@ impl Executor {
         // A hosted session dies with the account session that owns it.
         self.end_live_session();
         // Best-effort server-side cleanup before wiping local state.
-        if let Some(lease_id) = self
-            .snapshot
-            .native_license
-            .as_ref()
-            .and_then(|license| license.lease_id.parse().ok())
-            && let Some(access) = self.access.as_ref()
-            && let Ok(token) = BearerToken::new(&access.token)
-        {
-            let _ = self
-                .runtime
-                .block_on(self.cloud.revoke_license_lease(&token, lease_id));
-        }
-        if let (Some(endpoints), Some(refresh_token)) = (
-            self.endpoints.clone(),
-            self.record
-                .as_ref()
-                .and_then(|record| record.refresh_token.clone()),
-        ) {
+        if let (Some(endpoints), Some(record)) = (&self.endpoints, &self.record) {
             let _ = self.runtime.block_on(oidc::revoke_refresh_token(
                 &self.http,
-                &endpoints,
+                endpoints,
                 &self.configuration.oidc_client_id,
-                &refresh_token,
+                &record.refresh_token,
             ));
         }
-        if let Some(record) = self.record.as_mut() {
-            record.refresh_token = None;
-            record.lease_token = None;
-            record.lease_request_id = None;
-            record.principal_email = None;
-            record.principal_display_name = None;
-            if let Err(error) = store::save(record) {
-                let _ = self.events.send(storage_failure(
-                    "Your cloud sign-in could not be cleared from this device",
-                    &error,
-                ));
-            }
-        }
         self.set_signed_out(None);
-    }
-
-    fn revoke_lease(&mut self, lease_id: &str) {
-        let Some(access) = self.access.as_ref() else {
-            return;
-        };
-        let Ok(parsed) = lease_id.parse() else {
-            return;
-        };
-        let Ok(token) = BearerToken::new(&access.token) else {
-            return;
-        };
-        let revoked = self
-            .runtime
-            .block_on(self.cloud.revoke_license_lease(&token, parsed));
-        if revoked.is_ok() {
-            let revoked_own_lease = self
-                .snapshot
-                .native_license
-                .as_ref()
-                .is_some_and(|license| license.lease_id == lease_id);
-            if revoked_own_lease && let Some(record) = self.record.as_mut() {
-                record.lease_token = None;
-                record.lease_request_id = None;
-                let _ = store::save(record);
-            }
-        }
-        self.bootstrap();
     }
 
     // -- bootstrap ---------------------------------------------------------
@@ -1429,10 +1328,6 @@ impl Executor {
         let reads = match outcome {
             Ok(reads) => reads,
             Err(BootstrapError::SessionRejected) => {
-                if let Some(record) = self.record.as_mut() {
-                    record.refresh_token = None;
-                    let _ = store::save(record);
-                }
                 self.set_signed_out(Some(
                     "The cloud service no longer accepts this session; sign in again.".to_owned(),
                 ));
@@ -1452,19 +1347,9 @@ impl Executor {
 
         // Identity cache lets the console name the account while offline.
         if let Some(record) = self.record.as_mut() {
-            record.principal_email = reads.principal.email.clone();
-            record.principal_display_name = reads.principal.display_name.clone();
-            let _ = store::save(record);
+            record.principal = reads.principal.clone();
+            self.save_record();
         }
-
-        let native_license = self.ensure_native_lease(&access);
-        let device_leases = self
-            .runtime
-            .block_on(read_leases(&self.cloud, &access))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|lease| lease_summary(&lease, native_license.as_ref()))
-            .collect();
 
         self.principal_id = Some(reads.principal_id);
         self.snapshot = CloudSessionSnapshot {
@@ -1472,8 +1357,6 @@ impl Executor {
             principal: Some(reads.principal),
             entitlements: reads.entitlements,
             workspaces: reads.workspaces,
-            native_license,
-            device_leases,
             publish: self.snapshot.publish.clone(),
             publications: std::mem::take(&mut self.snapshot.publications),
             live_session: self.snapshot.live_session.clone(),
@@ -1482,97 +1365,6 @@ impl Executor {
         };
         self.next_deadline = self.access.as_ref().map(|access| access.refresh_at);
         self.publish();
-    }
-
-    /// Verify the stored lease or issue a fresh one. Soft-fails to `None`:
-    /// server-side entitlement checks still govern every online operation,
-    /// and the console reports the missing offline license explicitly.
-    fn ensure_native_lease(&mut self, access: &str) -> Option<NativeLicenseSummary> {
-        let jwks = match self.runtime.block_on(self.cloud.get_license_jwks()) {
-            Ok(response) => response.into_body(),
-            Err(error) => {
-                log::warn!("license JWKS unavailable: {error:?}");
-                return self
-                    .verify_stored_lease()
-                    .map(|l| native_license_summary(&l));
-            }
-        };
-        let verifier = NativeLicenseVerifier::new(
-            &jwks,
-            &self.configuration.license_issuer,
-            &self.configuration.license_audience,
-            &self.configuration.license_product,
-            LEASE_CLOCK_SKEW,
-        )
-        .ok()?;
-
-        let record = self.record.get_or_insert_with(|| {
-            store::CloudSessionRecord::new_with_binding_secret()
-                .expect("entropy for the device binding secret")
-        });
-        let fingerprint = record.device_fingerprint_sha256()?;
-
-        // A stored lease that verifies against the *current* keys and is not
-        // near expiry needs no round trip.
-        if let Some(token) = record.lease_token.clone()
-            && let Ok(license) =
-                verifier.verify_token(&token, &fingerprint, std::time::Duration::ZERO)
-            && license.expires_at_unix_seconds() - now_unix_seconds() > LEASE_RENEWAL_WINDOW_SECONDS
-        {
-            return Some(native_license_summary(&license));
-        }
-
-        // Persist the request UUID before issuing so a lost response retries
-        // with the same identity.
-        let request_id = record
-            .lease_request_id
-            .as_deref()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_else(uuid::Uuid::new_v4);
-        record.lease_request_id = Some(request_id.to_string());
-        if let Err(error) = store::save(record) {
-            let _ = self.events.send(storage_failure(
-                "The license request could not be saved on this device",
-                &error,
-            ));
-        }
-        let request = IssueLicenseLeaseRequest {
-            request_id,
-            device_fingerprint_sha256: fingerprint,
-            workspace_id: None,
-        };
-        let issued = match self.runtime.block_on(async {
-            let token = BearerToken::new(access).map_err(|_| ())?;
-            self.cloud
-                .issue_license_lease(&token, &request)
-                .await
-                .map_err(|_| ())
-        }) {
-            Ok(response) => response.into_body(),
-            Err(()) => {
-                log::warn!("license lease issuance failed");
-                return None;
-            }
-        };
-        let license = match verifier.verify_issued(&issued, &request, LEASE_MINIMUM_VALIDITY) {
-            Ok(license) => license,
-            Err(error) => {
-                log::warn!("license lease verification failed: {error}");
-                return None;
-            }
-        };
-        let record = self.record.as_mut().expect("record created above");
-        record.lease_token = Some(issued.lease_token.clone());
-        record.lease_request_id = None;
-        record.license_jwks = serde_json::to_string(&jwks).ok();
-        if let Err(error) = store::save(record) {
-            let _ = self.events.send(storage_failure(
-                "The license lease could not be saved on this device, so the next session \
-                 requests it again",
-                &error,
-            ));
-        }
-        Some(native_license_summary(&license))
     }
 }
 
@@ -1711,29 +1503,6 @@ async fn read_publications(
     Some(publications)
 }
 
-async fn read_leases(cloud: &CloudClient, access: &str) -> Option<Vec<LicenseLease>> {
-    let token = BearerToken::new(access).ok()?;
-    let mut leases: Vec<LicenseLease> = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let request = match cursor.as_deref() {
-            Some(value) => PageRequest::after(PAGE_LIMIT, value).ok()?,
-            None => PageRequest::first(PAGE_LIMIT).ok()?,
-        };
-        let list = cloud
-            .list_license_leases(&token, request)
-            .await
-            .ok()?
-            .into_body();
-        leases.extend(list.items);
-        match list.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    Some(leases)
-}
-
 // -- live sessions -------------------------------------------------------------
 
 enum LiveParticipantAction {
@@ -1742,66 +1511,8 @@ enum LiveParticipantAction {
     Remove,
 }
 
-// -- mapping -----------------------------------------------------------------
-
-fn native_license_summary(license: &VerifiedNativeLicense) -> NativeLicenseSummary {
-    NativeLicenseSummary {
-        plan: license.plan().to_owned(),
-        product: license.product().to_owned(),
-        granted_features: granted_features(license.features()),
-        expires_at_unix_seconds: license.expires_at_unix_seconds(),
-        lease_id: license.lease_id().to_string(),
-    }
-}
-
-fn lease_summary(lease: &LicenseLease, own: Option<&NativeLicenseSummary>) -> LeaseSummary {
-    let id = lease.id.to_string();
-    LeaseSummary {
-        this_device: own.is_some_and(|license| license.lease_id == id),
-        id,
-        plan: lease.plan.clone(),
-        issued_at: lease.issued_at.clone(),
-        expires_at: lease.expires_at.clone(),
-        revoked_at: lease.revoked_at.clone(),
-    }
-}
-
 fn now_rfc3339() -> Option<String> {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .ok()
-}
-
-fn now_unix_seconds() -> i64 {
-    time::OffsetDateTime::now_utc().unix_timestamp()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lease_rows_mark_this_device_by_lease_id() {
-        let lease = LicenseLease {
-            id: uuid::Uuid::nil(),
-            entitlement_id: uuid::Uuid::nil(),
-            workspace_id: None,
-            product: "rspice".to_owned(),
-            plan: "professional".to_owned(),
-            issued_at: "2026-08-01T00:00:00Z".to_owned(),
-            expires_at: "2026-08-08T00:00:00Z".to_owned(),
-            revoked_at: None,
-            revocation_reason: None,
-            signing_key_id: "test-key".to_owned(),
-        };
-        let own = NativeLicenseSummary {
-            plan: "professional".to_owned(),
-            product: "rspice".to_owned(),
-            granted_features: Vec::new(),
-            expires_at_unix_seconds: 0,
-            lease_id: uuid::Uuid::nil().to_string(),
-        };
-        assert!(lease_summary(&lease, Some(&own)).this_device);
-        assert!(!lease_summary(&lease, None).this_device);
-    }
 }

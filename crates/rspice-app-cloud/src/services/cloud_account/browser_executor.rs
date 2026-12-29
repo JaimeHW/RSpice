@@ -230,7 +230,6 @@ impl BrowserExecutor {
             }
             CloudAccountCommand::SignOut => self.sign_out().await,
             CloudAccountCommand::Refresh => self.refresh_online().await,
-            CloudAccountCommand::RevokeLease { .. } => {}
             CloudAccountCommand::PublishSnapshot { .. } => {
                 self.snapshot.publish = Some(PublishState::Failed {
                     message: "Browser publishing is not enabled in this release.".to_owned(),
@@ -507,8 +506,6 @@ impl BrowserExecutor {
             principal: Some(reads.principal),
             entitlements: reads.entitlements,
             workspaces: reads.workspaces,
-            native_license: None,
-            device_leases: Vec::new(),
             publish: self.snapshot.publish.clone(),
             publications: std::mem::take(&mut self.snapshot.publications),
             live_session: self.snapshot.live_session.clone(),

@@ -1,7 +1,6 @@
 //! The application's cloud feature.
 //!
-//! The RSpice Cloud account (sign-in, the stored session and the licence),
-//! web publication, and the live session with its presence, together with the
+//! The RSpice Cloud account (sign-in and the stored session), web publication, and the live session with its presence, together with the
 //! feature's commands, its state slot and its registration. It works on the
 //! shared model in `rspice-app-state`, uses the platform services of
 //! `rspice-app-services` and the run tier of `rspice-app-runs`, and registers
@@ -47,7 +46,6 @@ pub mod services {
     pub mod cloud_account;
     #[cfg(windows)]
     pub mod dpapi;
-    pub mod license;
     pub(crate) use rspice_app_services::services::live_protocol;
     pub mod update_check;
 }
@@ -64,11 +62,8 @@ pub mod workbench {
     pub mod account_organization;
     pub mod app {
         pub mod dialogs {
-            pub(crate) use rspice_app_workbench::workbench::app::dialogs::{
-                fact_grid, review_primitives,
-            };
+            pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
 
-            pub mod license;
             pub mod live_session;
             pub mod publish_web;
             pub mod unpublish_web;
@@ -93,16 +88,14 @@ pub mod workbench {
 
         pub mod cloud;
     }
-    pub mod user_identity;
 }
 
 #[cfg(test)]
 mod build_profile_tests {
-    /// Development license material and the local-stack endpoints compile in
-    /// exactly when Cargo builds the debug profile, whatever else the profile
-    /// turns on.
+    /// The local-stack endpoints compile in exactly when Cargo builds the debug
+    /// profile, whatever else the profile turns on.
     #[test]
-    fn development_material_follows_the_build_profile() {
+    fn local_stack_endpoints_follow_the_build_profile() {
         assert_eq!(
             cfg!(rspice_development_build),
             env!("RSPICE_BUILD_PROFILE") == "debug"

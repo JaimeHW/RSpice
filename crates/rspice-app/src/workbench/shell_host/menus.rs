@@ -1085,8 +1085,7 @@ const LAYOUT_MENU: &[MenuEntry] = &[
 ];
 
 /// Help: reading about RSpice and learning it from examples, getting help
-/// with a problem, the license key once keys are issued and updates, then the
-/// legal texts and the version.
+/// with a problem and updates, then the legal texts and the version.
 const HELP_MENU: &[MenuEntry] = &[
     command(ShellCommand::HelpCenter).access('H'),
     command(ShellCommand::KeyboardShortcuts).access('K'),
@@ -1094,7 +1093,6 @@ const HELP_MENU: &[MenuEntry] = &[
     command(ShellCommand::ReleaseNotes).access('N'),
     Separator,
     command(ShellCommand::SystemDiagnostics).access('R'),
-    cloud(CloudCommand::License).access('L'),
     // On macOS the RSpice menu checks for updates.
     MenuEntry::Only(
         MenuContext::UpdatesInHelpMenu,

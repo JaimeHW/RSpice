@@ -320,8 +320,8 @@ impl AppState {
 
 impl AppState {
     /// The session's fields around the project: its layout and selections,
-    /// recent files, licence, the bindings to the project's saved home, and
-    /// whether a project is open.
+    /// recent files, the bindings to the project's saved home, and whether a
+    /// project is open.
     fn serialize_shell<S>(&self, state: &mut S) -> Result<(), S::Error>
     where
         S: serde::ser::SerializeStruct,
@@ -338,7 +338,6 @@ impl AppState {
         } else {
             state.serialize_field("recent_files", &self.platform.recent_files)?;
         }
-        state.serialize_field("license_key", &self.cloud.license_key)?;
         state.serialize_field(
             "native_project_binding_receipt",
             &self.platform.native_project_binding_receipt,
@@ -378,8 +377,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
             workbench: Box<WorkbenchWire>,
             #[serde(default)]
             recent_files: Vec<rspice_app_services::services::recent_files::RecentFile>,
-            #[serde(default)]
-            license_key: Option<String>,
             #[serde(default)]
             simulation_results: Box<ProjectSimulationResults>,
             #[serde(default)]
@@ -432,11 +429,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
             .active_context_schematic()
             .map(|source| source.clone_editor())
             .unwrap_or_default();
-        // Re-verify the stored key; the grant itself is never trusted from disk.
-        let license = de
-            .license_key
-            .as_deref()
-            .and_then(|key| rspice_app_cloud::services::license::parse_and_verify(key).ok());
         let (native_project_binding_receipt, native_receipt_warning) = decode_session_authority(
             de.native_project_binding_receipt,
             "native project binding receipt",
@@ -447,8 +439,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
         );
         let mut state = Self::default();
         state.platform.recent_files = de.recent_files;
-        state.cloud.license_key = de.license_key;
-        state.cloud.license = license;
         state.platform.native_project_binding_receipt = native_project_binding_receipt;
         state.platform.browser_project_binding_receipt = browser_project_binding_receipt;
         // The source editing state `Default` prepared belongs to the bootstrapped
