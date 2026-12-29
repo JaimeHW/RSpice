@@ -8140,13 +8140,16 @@ fn evaluate_tran_measurements_with_signals_directed(
             Ok(signals) => signals,
             Err(error) => return Ok(failed_measurements(&statements, &error)),
         };
-    for (name, waveform) in &differential_signals {
-        insert_case_variants(&mut signals, name, waveform);
-    }
     if let Some(result) = current_result {
         insert_current_limits(result, &mut signals);
     }
+    // Derive outgoing operands before publishing incoming V(p,n) aliases.
+    // Otherwise both direct probes and expressions can reuse the incoming
+    // subtraction on the far side of a discontinuity.
     let outgoing = outgoing_expressions(netlist, &statements, time, &signals, limits, abort)?;
+    for (name, waveform) in &differential_signals {
+        insert_case_variants(&mut signals, name, waveform);
+    }
     for (name, waveform) in &outgoing {
         signals.insert(outgoing_name(name), waveform.as_slice());
     }

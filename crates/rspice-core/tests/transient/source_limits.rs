@@ -484,6 +484,29 @@ fn a_measurement_needs_no_source_time_basis_in_a_passive_circuit() {
 }
 
 #[test]
+fn differential_averages_and_expressions_share_outgoing_node_values() {
+    let deck = Netlist::parse(
+        "coincident jumps\n\
+         V1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)\n\
+         V2 b 0 PWL(0 0 1n 0 1n -1 1001p -1 1001p 0)\n\
+         R1 a b 1k\n.tran 100p 10n 0 100p\n\
+         .meas tran av AVG V(b,a)\n.meas tran rms RMS V(a,b)\n\
+         .meas tran vs INTEG {V(a,b)*V(0,a)}\n.meas tran pos INTEG V(a,0)\n\
+         .meas tran neg INTEG V(0,a)\n.end",
+    )
+    .unwrap();
+    let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+    let measures = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+    // A 2 V difference for 1 ps out of 10 ns. Requesting individual
+    // differences must not change the product in the third measurement.
+    let expected = [-2e-4, 2e-2, -2e-12, 1e-12, -1e-12];
+    assert_eq!(measures.len(), expected.len());
+    for (item, want) in measures.iter().zip(expected) {
+        assert!((item.value.unwrap() / want - 1.).abs() < 1e-6, "{item:?}");
+    }
+}
+
+#[test]
 fn mixed_energy_and_voltage_integrals_use_the_same_side_as_the_load() {
     use rspice_core::analysis::evaluate_tran_measurements;
     let mut ladder = String::new();
