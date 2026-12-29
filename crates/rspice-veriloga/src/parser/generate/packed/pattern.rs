@@ -426,12 +426,23 @@ pub(crate) fn size_packed_override(
         // The record layout pass owns named fields.
         return Ok(());
     };
-    let mut id = 0;
-    let mut caller = Unroller::for_bindings(&mut id);
-    // Only explicit replication counts need constant lookup in the caller.
-    if !matches!(value, Expression::ArrayLiteral(a) if a.first_replication().is_none()) {
-        caller.constants = parent.clone();
+    shape.size_pattern(value, parent, time)
+}
+
+impl Shape {
+    pub(crate) fn size_pattern(
+        &self,
+        value: &mut Expression,
+        constants: &DigitalConstants,
+        time: crate::time_scale::ModuleTimeScale,
+    ) -> Result<(), ParseError> {
+        let mut id = 0;
+        let mut caller = Unroller::for_bindings(&mut id);
+        // Only explicit replication counts need constant lookup in the caller.
+        if !matches!(value, Expression::ArrayLiteral(a) if a.first_replication().is_none()) {
+            caller.constants = constants.clone();
+        }
+        caller.time_scale = time;
+        caller.pattern(value, &self.axes, None, self.two_state)
     }
-    caller.time_scale = time;
-    caller.pattern(value, &shape.axes, None, shape.two_state)
 }

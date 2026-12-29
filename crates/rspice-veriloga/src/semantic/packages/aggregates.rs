@@ -262,6 +262,7 @@ impl Shapes {
 struct Layout {
     key: SmolStr,
     packed: Option<crate::parser::PackedShape>,
+    has_range: bool,
     bounds: VectorBounds,
     signed: bool,
     two_state: bool,
@@ -394,6 +395,7 @@ impl Shapes {
         Ok(Layout {
             key,
             packed: None,
+            has_range: ty.range.is_some() && ty.enumeration.is_none(),
             bounds,
             signed: ty.signedness.is_signed(),
             two_state: ty.integral.is_two_state(),
@@ -512,7 +514,7 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         if let Some(layout) = layouts.get(&key)
             && let Some(expr) = &mut parameter.default
         {
-            layout.pattern(expr, extra)?;
+            layout.pattern(expr, extra, &shapes)?;
         }
     }
     if layouts.is_empty() && rows.is_empty() && !module.named_patterns && methods.sites.is_empty() {

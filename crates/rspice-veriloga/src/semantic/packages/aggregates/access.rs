@@ -152,12 +152,12 @@ impl<'a> Access<'a> {
     }
     pub(crate) fn initializer(&self, name: &SmolStr, value: &mut Expression) {
         if let Some(field) = self.fields.get(name) {
-            self.check(field.layout.pattern(value, None));
+            self.check(field.layout.pattern(value, None, &self.shapes));
             if field.coerce {
                 *value = field.layout.cast(value.clone());
             }
         } else if let Some(layout) = self.objects.get(name) {
-            self.check(layout.pattern(value, None));
+            self.check(layout.pattern(value, None, &self.shapes));
         }
     }
 
@@ -166,7 +166,7 @@ impl<'a> Access<'a> {
             && let Expression::Identifier(id) = t.as_ref()
             && let Some(layout) = self.layouts.get(&id.name)
         {
-            self.check(layout.pattern(&mut cast.operand, None));
+            self.check(layout.pattern(&mut cast.operand, None, &self.shapes));
         }
     }
     /// A member's declared type has its original bounds, whereas a slice of

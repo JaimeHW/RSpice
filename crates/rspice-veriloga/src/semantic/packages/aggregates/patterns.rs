@@ -1,5 +1,17 @@
 use super::*;
 
+impl Shapes {
+    fn size_pattern(
+        &self,
+        shape: &crate::parser::PackedShape,
+        value: &mut Expression,
+    ) -> Result<(), SemanticError> {
+        shape
+            .size_pattern(value, &self.constants, self.time)
+            .map_err(|e| error(e.to_string(), e.span))
+    }
+}
+
 impl Layout {
     pub(super) fn cast(&self, expr: Expression) -> Expression {
         let span = expr.span();
@@ -20,7 +32,31 @@ impl Layout {
         &self,
         value: &mut Expression,
         rows: Option<VectorBounds>,
+        shapes: &Shapes,
     ) -> Result<(), SemanticError> {
+        if let Expression::Conditional(branch) = value {
+            self.pattern(&mut branch.then_expr, rows, shapes)?;
+            return self.pattern(&mut branch.else_expr, rows, shapes);
+        }
+        if self.members.is_empty()
+            && !self.union
+            && rows.is_none()
+            && matches!(value, Expression::ArrayLiteral(a) if a.assignment_pattern)
+        {
+            // A scalar and an explicit [0:0] field both have width one.
+            // Only the latter has an axis for a nested pattern to consume.
+            let single;
+            let shape = if let Some(shape) = &self.packed {
+                shape
+            } else {
+                let ranges = self.has_range.then_some(self.bounds).into_iter().collect();
+                single = crate::parser::PackedShape::member(ranges, self.two_state, None)
+                    .expect("field width checked during layout")
+                    .0;
+                &single
+            };
+            return shapes.size_pattern(shape, value);
+        }
         let Expression::ArrayLiteral(literal) = value else {
             return Ok(());
         };
@@ -56,7 +92,7 @@ impl Layout {
                 ));
             }
             for mut elem in values {
-                self.pattern(&mut elem, None)?;
+                self.pattern(&mut elem, None, shapes)?;
                 packed.push(ArrayLiteralElement::Value(self.cast(elem)));
             }
         } else {
@@ -93,7 +129,7 @@ impl Layout {
                     positional.next()
                 }
                 .ok_or_else(|| error(format!("missing packed field `{}`", field.name), span))?;
-                field.data.pattern(&mut expr, None)?;
+                field.data.pattern(&mut expr, None, shapes)?;
                 packed.push(ArrayLiteralElement::Value(field.data.cast(expr)));
             }
             if let Some((key, value)) = by_name.first_key_value() {

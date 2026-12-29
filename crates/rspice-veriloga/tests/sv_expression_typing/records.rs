@@ -110,6 +110,41 @@ endmodule"#;
     );
 }
 #[test]
+fn nested_packed_field_patterns_keep_each_axis_and_coerce_binary_bits() {
+    let source = r#"module m;
+        typedef struct packed {
+            logic [0:1][3:0] data;
+            bit [1:3] code;
+            logic [0:0] flag;
+        } stamp;
+        stamp r;
+        logic [11:0] named, direct, partial, conditional;
+        initial begin
+            r='{data:'{1,5},code:'{1,'x,'z},flag:'{1}};
+            named=r;
+            r.data='{default:9};
+            r.code='{1,0,1};
+            r.flag='{0};
+            direct=r;
+            r.data[1]='{0,1,1,0};
+            r.data[0]='{default:1};
+            partial=r;
+            r=1 ? '{'{1,5},'{0,1,0},1} : '0;
+            conditional=r;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["named", "direct", "partial", "conditional"]),
+        [
+            "000101011001",
+            "100110011010",
+            "111101101010",
+            "000101010101"
+        ]
+    );
+}
+
+#[test]
 fn packed_union_members_are_views_of_one_four_state_object() {
     let source = r#"package bus;
     typedef struct packed {
@@ -193,6 +228,14 @@ fn malformed_record_declarations_and_patterns_are_rejected() {
         ("localparam logic[3:0] X='{y:1};", "struct destination"),
         ("logic [7:0] plain='{field:1};", "struct destination"),
         ("typedef struct packed {logic a,a;} t;", "duplicate"),
+        (
+            "typedef struct packed {logic a;} t; t r='{a:'{1}};",
+            "single bit",
+        ),
+        (
+            "typedef struct packed {logic [1:0][3:0] a;} t; t r; initial r.a='{4};",
+            "needs 2 elements",
+        ),
         ("typedef union packed {int a; logic b;} t;", "width"),
         (
             "typedef struct packed {bit a,b;} t; t r='{a:1,a:2};",
