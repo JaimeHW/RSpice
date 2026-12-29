@@ -52,6 +52,42 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn parallel_feeds_keep_the_grounded_voltage_under_a_differential_drive() {
+    // The net drive into the grounded load is zero. The three parallel
+    // paths drop one millivolt and their combined resistance still adds
+    // to the thermal resistance seen at the output.
+    for g in [1e-6, 1e-15] {
+        let deck = Netlist::parse(&format!(
+            "parallel feeds\nI1 a out AC 1\nC1 a 0 1f\nR1 a 0 {r}\n\
+             R2 out m1 1.5m\nR3 m1 a 1.5m\nR4 out m2 1.5m\nR5 m2 a 1.5m\n\
+             R6 out m3 1.5m\nR7 m3 a 1.5m\n.end",
+            r = 1. / g
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "I1",
+                &[1.],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let point = &result[0];
+        relative(point.input_gain_magnitude, 1e-3);
+        let b = std::f64::consts::TAU * 1e-15;
+        let real = 1e-3 + g / (g * g + b * b);
+        relative(
+            point.output_noise_density,
+            4. * PhysicalConstants::CODATA_2018.boltzmann * 300.15 * real,
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_resistive_feed_preserves_the_grounded_rc_load_and_its_noise() {
     let engine = Engine::default();
     for (feed, resistance) in [("R1 out a 10", 10.), ("R1 out b 10\nR2 b a 10", 20.)] {

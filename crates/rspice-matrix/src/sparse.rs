@@ -5720,6 +5720,7 @@ impl StaticMatrix {
             rhs,
             operation.into(),
             (low, &[]),
+            None,
         )?;
         let candidate = solution.into_iter().map(|x| x.re).collect::<Vec<_>>();
         let error = componentwise_backward_error_with_layout(
@@ -7641,6 +7642,7 @@ fn solve_folded<T: Copy + Into<Complex64>>(
     rhs: &[T],
     operation: ComplexSolveOp,
     (real_lo, imag_lo): (&[Value], &[Value]),
+    weak_reference: Option<CommonVoltage>,
 ) -> Option<Vec<Complex64>> {
     let n = rhs.len();
     let entries = |j| system_column(csc, layout, operation, j);
@@ -7721,14 +7723,34 @@ fn solve_folded<T: Copy + Into<Complex64>>(
             pairs.push((j, a));
         }
     }
-    if pairs.is_empty() {
-        return None;
-    }
+    // A resistive network with only weak grounded loads can lose its
+    // common voltage across every lead at once. Use a single reference
+    // column for the whole network, retaining each shunt remainder.
+    let common = if pairs.is_empty() {
+        Some(weak_reference?)
+    } else {
+        None
+    };
     // Solve for (Va - Vb, Vb). If the source delivers a differential
     // current, sum its two KCL rows to cancel the drive exactly as well.
     let mut drive: Vec<Complex64> = rhs.iter().copied().map(Into::into).collect();
     let mut add_row = vec![None; n];
     let mut add_column = vec![None; n];
+    if let Some(CommonVoltage { root, nodes }) = common {
+        let mut re = LongSum::default();
+        let mut im = LongSum::default();
+        for (i, x) in drive[..nodes].iter().enumerate() {
+            re.add(x.re);
+            im.add(x.im);
+            if i != root {
+                add_row[i] = Some(root);
+            }
+        }
+        drive[root] = Complex64::new(
+            re.combined(LongSum::default()),
+            im.combined(LongSum::default()),
+        );
+    }
     for &(a, b) in &pairs {
         add_column[b] = Some(a);
         if drive[a] != Complex64::default() && drive[a] == -drive[b] {
@@ -7743,7 +7765,12 @@ fn solve_folded<T: Copy + Into<Complex64>>(
     col_ptr.push(0);
     for (j, &extra) in add_column.iter().enumerate() {
         terms.clear();
-        for (i, k) in entries(j).chain(extra.into_iter().flat_map(entries)) {
+        let cols = if let Some(r) = common.filter(|r| r.root == j) {
+            0..r.nodes
+        } else {
+            j..j + 1
+        };
+        for (i, k) in cols.chain(extra).flat_map(entries) {
             terms.push((i, k));
             if let Some(b) = add_row[i] {
                 terms.push((b, k));
@@ -7815,7 +7842,99 @@ fn solve_folded<T: Copy + Into<Complex64>>(
         let common = candidate[b];
         candidate[a] += common;
     }
+    if let Some(CommonVoltage { root, nodes }) = common {
+        let base = candidate[root];
+        for (j, x) in candidate[..nodes].iter_mut().enumerate() {
+            if j != root {
+                *x += base;
+            }
+        }
+    }
     Some(candidate)
+}
+
+#[derive(Clone, Copy)]
+struct CommonVoltage {
+    root: usize,
+    nodes: usize,
+}
+
+// Accept one weak grounded RC load in a symmetric resistive network.
+// A metered resistor has a trailing -R diagonal and two opposite unit
+// incidences. Its unknown is a current, outside the common voltage shift.
+fn grounded_rc_reference(
+    csc: &SymbolicSparseColMat<usize>,
+    layout: &ResidualLayout,
+    values: &[Complex64],
+) -> Option<CommonVoltage> {
+    let n = csc.ncols();
+    if n < 3 {
+        return None;
+    }
+    let diagonal = |i| {
+        find_csc_offset(csc, i, i)
+            .map(|k| values[k])
+            .unwrap_or_default()
+    };
+    let nodes = (0..n).rev().find(|&i| diagonal(i).re >= 0.0)? + 1;
+    let mut root = None;
+    for j in 0..n {
+        let entries = |op| {
+            system_column(csc, layout, op, j)
+                .map(|(i, k)| (i, values[k]))
+                .filter(|&(_, x)| x != Complex64::default())
+        };
+        let mut mirror = entries(ComplexSolveOp::Transpose);
+        let mut diag = Complex64::default();
+        let mut sum = 0.0;
+        let mut series: Value = 0.0;
+        let mut incidences = 0;
+        for (i, x) in entries(ComplexSolveOp::Normal) {
+            if mirror.next() != Some((i, x)) {
+                return None;
+            }
+            if i == j {
+                diag = x;
+                continue;
+            }
+            if x.im != 0.0 {
+                return None;
+            }
+            if i >= nodes {
+                if j >= nodes {
+                    return None;
+                }
+                series = series.max(-diagonal(i).re.recip());
+                continue;
+            }
+            if j >= nodes {
+                if x.re.abs() != 1.0 {
+                    return None;
+                }
+                incidences += 1;
+            } else if x.re > 0.0 {
+                return None;
+            }
+            sum += x.re;
+        }
+        if mirror.next().is_some() {
+            return None;
+        }
+        if j >= nodes {
+            if incidences != 2 || sum != 0.0 || diag.im != 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let guard = 32.0 * Value::EPSILON.sqrt() * diag.re.max(series);
+        if (sum + diag.re).abs().max(diag.im.abs()) >= guard {
+            return None;
+        }
+        if diag.im != 0.0 && root.replace(j).is_some() {
+            return None;
+        }
+    }
+    Some(CommonVoltage { root: root?, nodes })
 }
 
 fn solve_in_differences(
@@ -7823,8 +7942,15 @@ fn solve_in_differences(
     rhs: &[Complex64],
     operation: ComplexSolveOp,
     (real_lo, imag_lo): (&[Value], &[Value]),
+    weak_reference: Option<CommonVoltage>,
 ) -> Option<Vec<Complex64>> {
-    let candidate = solve_folded((csc, layout, values), rhs, operation, (real_lo, imag_lo))?;
+    let candidate = solve_folded(
+        (csc, layout, values),
+        rhs,
+        operation,
+        (real_lo, imag_lo),
+        weak_reference,
+    )?;
     let error = complex_componentwise_backward_error(
         csc,
         values,
@@ -7940,6 +8066,7 @@ struct ComplexLuWorkspace {
     factors: ComplexFactors,
     /// Columns at risk of losing a small in-phase or quadrature term.
     reactive_columns: Vec<usize>,
+    weak_reference: Option<CommonVoltage>,
     rhs: Mat<Complex64>,
     branch_correction: Mat<Complex64>,
     scaled_values: Vec<Complex64>,
@@ -8085,6 +8212,7 @@ impl ComplexLuWorkspace {
         // multiplying the resulting current by the reactance. Guard
         // the squared ratio to the usual sqrt(epsilon) threshold.
         if !weak
+            && self.weak_reference.is_none()
             && !self.reactive_columns.iter().any(|&j| {
                 let guard = Value::EPSILON.sqrt().sqrt();
                 let drive = complex_abs1(solution[j]);
@@ -8117,7 +8245,13 @@ impl ComplexLuWorkspace {
 
         // The certified solve in voltage differences depends only on the
         // stamped system and drive. Skip same-factor corrections when it succeeds.
-        if let Some(candidate) = solve_in_differences((csc, layout, values), rhs, operation, low) {
+        if let Some(candidate) = solve_in_differences(
+            (csc, layout, values),
+            rhs,
+            operation,
+            low,
+            self.weak_reference,
+        ) {
             solution.copy_from_slice(&candidate);
             return;
         }
@@ -8371,12 +8505,13 @@ fn grounded_series_load(
 /// range for sparse pivoting.
 fn equilibrate_complex_matrix(
     csc: &SymbolicSparseColMat<usize>,
+    layout: &ResidualLayout,
     values: &[Complex64],
     scaled_values: &mut Vec<Complex64>,
     row_scale: &mut Vec<Value>,
     col_scale: &mut Vec<Value>,
     reactive_columns: &mut Vec<usize>,
-) -> Result<(), SolverError> {
+) -> Result<Option<CommonVoltage>, SolverError> {
     let nrows = csc.nrows();
     let ncols = csc.ncols();
     if values.len() != csc.row_idx().len() {
@@ -8387,6 +8522,7 @@ fn equilibrate_complex_matrix(
 
     scaled_values.resize(values.len(), Complex64::new(0.0, 0.0));
     reactive_columns.clear();
+    let mut reactive_count = 0;
     row_scale.resize(nrows, 1.0);
     col_scale.resize(ncols, 1.0);
 
@@ -8401,6 +8537,7 @@ fn equilibrate_complex_matrix(
                 // mixed diagonals with both real and reactive links
                 // to other nodes, or with a weak grounded load.
                 let (g, b) = (value.re.abs(), value.im.abs());
+                reactive_count += 1;
                 let opposed =
                     |a: Value, z: Value| z != 0.0 && a.is_sign_negative() != z.is_sign_negative();
                 let entries = &values[span.clone()];
@@ -8445,7 +8582,11 @@ fn equilibrate_complex_matrix(
             return Err(SolverError::Overflow);
         }
     }
-    Ok(())
+    Ok(if reactive_count == 1 {
+        grounded_rc_reference(csc, layout, values)
+    } else {
+        None
+    })
 }
 
 fn scale_complex_rhs(
@@ -9217,6 +9358,7 @@ impl ComplexMatrix {
         self.lu = Some(ComplexLuWorkspace {
             factors,
             reactive_columns: Vec::new(),
+            weak_reference: None,
             rhs: Mat::zeros(self.nrows, 1),
             branch_correction: Mat::zeros(0, 1),
             scaled_values: Vec::new(),
@@ -9826,8 +9968,9 @@ impl ComplexMatrix {
                 return Err(SolverError::SingularMatrix);
             };
             if !*factorization_valid {
-                equilibrate_complex_matrix(
+                ws.weak_reference = equilibrate_complex_matrix(
                     csc,
+                    &self.residual_layout,
                     values,
                     &mut ws.scaled_values,
                     &mut ws.row_scale,
@@ -9951,6 +10094,7 @@ impl ComplexMatrix {
                 rhs,
                 operation,
                 (&self.real_lo, &self.imag_lo),
+                grounded_rc_reference(&self.csc, &self.residual_layout, &self.values),
             )
         {
             *solution = candidate;
@@ -10164,8 +10308,9 @@ impl ComplexMatrix {
         };
 
         if !*factorization_valid {
-            equilibrate_complex_matrix(
+            ws.weak_reference = equilibrate_complex_matrix(
                 csc,
+                residual_layout,
                 values,
                 &mut ws.scaled_values,
                 &mut ws.row_scale,
@@ -14743,6 +14888,39 @@ mod tests {
         let answer = matrix.solve(&rhs).unwrap();
         assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
         assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
+    }
+
+    #[test]
+    fn a_grounded_rc_reference_rejects_controlled_or_reactive_links() {
+        let entries = [
+            (0, 2, 1.),
+            (1, 2, -1.),
+            (2, 0, 1.),
+            (2, 1, -1.),
+            (2, 2, -1e-3),
+            (1, 1, 1e-15),
+            (0, 1, 0.),
+        ];
+        let pattern = StaticMatrix::from_triplets(3, 3, &entries).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&pattern);
+        for (i, j, g) in entries {
+            matrix.add_real(i, j, g);
+        }
+        let selected = |m: &ComplexMatrix| {
+            grounded_rc_reference(&m.csc, &m.residual_layout, &m.values).map(|v| (v.root, v.nodes))
+        };
+        assert_eq!(selected(&matrix), None);
+        matrix.add_imag(1, 1, 1e-14);
+        assert_eq!(selected(&matrix), Some((1, 2)));
+        for (i, j, x) in [
+            (0, 1, Complex64::from(-1e-9)),
+            (0, 2, Complex64::from(0.5)),
+            (2, 2, Complex64::I * 1e-12),
+        ] {
+            matrix.add(i, j, x);
+            assert_eq!(selected(&matrix), None);
+            matrix.add(i, j, -x);
+        }
     }
 
     #[test]
