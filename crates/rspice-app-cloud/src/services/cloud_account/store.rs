@@ -1,13 +1,13 @@
 //! Protected at-rest storage for the cloud session (native).
 //!
 //! One JSON record holds the refresh token and the account it signs in,
-//! everything a start with no network needs. On Windows the whole record is DPAPI-wrapped
-//! for the signed-in OS user; on Unix it is a `0o600` file published through
-//! the owner-only durable-file path. The record never reaches eframe's
-//! general app-state persistence, and it exists only while someone is signed
-//! in.
+//! everything a start with no network needs. It exists only while someone is
+//! signed in. On Windows the whole record is DPAPI-wrapped for the signed-in
+//! OS user; on Unix it is a `0o600` file published through the owner-only
+//! durable-file path. The record never reaches eframe's general app-state
+//! persistence.
 
-use super::{EntitlementSummary, PrincipalSummary};
+use super::PrincipalSummary;
 
 /// The persisted session record.
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -16,7 +16,7 @@ pub(super) struct CloudSessionRecord {
     pub refresh_token: String,
     /// The account as the server last stated it, for a start with no network.
     pub principal: PrincipalSummary,
-    pub entitlements: Vec<EntitlementSummary>,
+    pub features: Vec<String>,
 }
 
 /// Where the record lives: `<config>/rspice/cloud-session.dat`.
@@ -143,11 +143,7 @@ mod tests {
                 email: Some("engineer@example.com".to_owned()),
                 display_name: Some("Example Engineer".to_owned()),
             },
-            entitlements: vec![EntitlementSummary {
-                status: "active".to_owned(),
-                granted_features: vec!["cloud_publishing".to_owned()],
-                valid_until: None,
-            }],
+            features: vec!["cloud_publishing".to_owned()],
         };
         save(&path, &record).expect("save");
         assert_eq!(load(&path), Some(record));

@@ -1,11 +1,10 @@
 //! Background executor for the cloud account session (native).
 //!
 //! One thread owns every credential and network interaction: the OIDC tokens,
-//! the typed cloud client, the protected session record, and the
-//! client-integration startup sequence (principal → entitlements →
-//! workspaces). The UI thread only ever receives owned
-//! [`CloudSessionSnapshot`] values, so no token or cloud DTO can leak into
-//! rendered or persisted application state.
+//! the typed cloud client, the protected session record, and the account
+//! reads. The UI thread only ever receives owned [`CloudSessionSnapshot`]
+//! values, so no token or cloud DTO can leak into rendered or persisted
+//! application state.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +18,7 @@ use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient, PageRequest};
 
 use super::config::CloudAccountConfig;
 use super::contract_mapping::{
-    LIVE_SESSION_UNREACHABLE, LiveSessionReadFailure, PAGE_LIMIT, SESSION_EXPIRED, SessionFailure,
+    LIVE_SESSION_UNREACHABLE, LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure,
     contract_policy, create_live_session, issue_live_session_ticket, join_live_session,
     live_session_error_message, live_session_summary, read_account, read_live_session,
 };
@@ -323,7 +322,7 @@ impl Executor {
         self.snapshot = CloudSessionSnapshot {
             phase: CloudSessionPhase::Bootstrapping,
             principal: Some(record.principal.clone()),
-            entitlements: record.entitlements.clone(),
+            features: record.features.clone(),
             ..CloudSessionSnapshot::default()
         };
         self.publish();
@@ -581,7 +580,7 @@ impl Executor {
             Ok(account) => {
                 if let Some(record) = self.record.as_mut() {
                     record.principal = account.principal.clone();
-                    record.entitlements = account.entitlements.clone();
+                    record.features = account.features.clone();
                     self.save_record();
                 }
                 self.principal_id = Some(account.principal_id);
@@ -1382,8 +1381,8 @@ async fn read_publications(
     let mut cursor: Option<String> = None;
     loop {
         let request = match cursor.as_deref() {
-            Some(value) => PageRequest::after(PAGE_LIMIT, value).ok()?,
-            None => PageRequest::first(PAGE_LIMIT).ok()?,
+            Some(value) => PageRequest::after(100, value).ok()?,
+            None => PageRequest::first(100).ok()?,
         };
         let page = cloud
             .list_circuit_publications(&token, circuit_id, request)
@@ -1439,7 +1438,6 @@ mod tests {
         "",
         r#"{"id":"00000000-0000-0000-0000-000000000001","email":"engineer@example.com","display_name":"Example Engineer","created_at":"2026-08-01T00:00:00Z","updated_at":"2026-08-01T00:00:00Z"}"#,
     );
-    const ENTITLEMENTS: &str = r#"{"items":[{"id":"00000000-0000-0000-0000-000000000002","principal_id":"00000000-0000-0000-0000-000000000001","workspace_id":null,"product":"rspice","plan":"professional","status":"active","features":{"cloud_publishing":true},"valid_from":"2026-08-01T00:00:00Z","valid_until":null,"created_at":"2026-08-01T00:00:00Z"}],"next_cursor":null}"#;
 
     /// An executor with a stored sign-in, against a stand-in for the identity
     /// provider and the API.
@@ -1493,8 +1491,11 @@ mod tests {
                             "/.well-known/openid-configuration" => (200, "", discovery.as_str()),
                             "/token" => token,
                             "/api/v1/me" => principal,
-                            "/api/v1/entitlements" => (200, "", ENTITLEMENTS),
-                            _ => (200, "", r#"{"items":[],"next_cursor":null}"#),
+                            _ => (
+                                200,
+                                "",
+                                r#"{"features":["cloud_publishing"],"valid_until":null}"#,
+                            ),
                         };
                         if status != 0 {
                             write!(
@@ -1527,11 +1528,7 @@ mod tests {
                         email: None,
                         display_name: Some("Stored Name".to_owned()),
                     },
-                    entitlements: vec![super::super::EntitlementSummary {
-                        status: "active".to_owned(),
-                        granted_features: vec!["cloud_publishing".to_owned()],
-                        valid_until: None,
-                    }],
+                    features: vec!["cloud_publishing".to_owned()],
                 },
             )
             .expect("stored sign-in");
@@ -1703,7 +1700,7 @@ mod tests {
             assert_eq!(session.record_path.exists(), after.signed_in(), "{case}");
             if after.signed_in() {
                 assert_eq!(after.principal, before.principal, "{case}");
-                assert_eq!(after.entitlements, before.entitlements, "{case}");
+                assert_eq!(after.features, before.features, "{case}");
                 assert!(session.asks_again_after(pause), "{case}");
             } else {
                 assert_eq!(session.executor.refresh_at, None, "{case}");

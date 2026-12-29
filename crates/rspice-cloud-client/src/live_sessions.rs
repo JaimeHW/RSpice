@@ -1,14 +1,14 @@
-//! Live-session response validation (ADR 0082).
+//! Live-session response validation.
 //!
 //! The relay connect credential is a bearer capability: these checks pin the
 //! exact session-bound endpoint, the canonical ticket protocol, and the
 //! caller's client-instance echo before the credential is ever offered to a
-//! WebSocket, mirroring the collaboration ticket discipline.
+//! WebSocket.
 
 use rspice_cloud_contract::{
-    CAPABILITY_TOKEN_LENGTH, COLLABORATION_TICKET_PROTOCOL_PREFIX, JoinedLiveSession,
-    LIVE_SESSION_PROTOCOL, LiveSession, LiveSessionAdmission, LiveSessionTicketProtocol, Uuid,
-    is_canonical_capability_token,
+    CAPABILITY_TOKEN_LENGTH, JoinedLiveSession, LIVE_SESSION_PROTOCOL,
+    LIVE_SESSION_TICKET_PROTOCOL_PREFIX, LiveSession, LiveSessionAdmission,
+    LiveSessionTicketProtocol, Uuid, is_canonical_capability_token,
 };
 use time::{Duration, OffsetDateTime};
 
@@ -53,7 +53,7 @@ fn validated_ticket_expiry(
 
     let valid_credential = ticket
         .ticket_protocol
-        .strip_prefix(COLLABORATION_TICKET_PROTOCOL_PREFIX)
+        .strip_prefix(LIVE_SESSION_TICKET_PROTOCOL_PREFIX)
         .is_some_and(|token| {
             token.len() == CAPABILITY_TOKEN_LENGTH && is_canonical_capability_token(token)
         });
@@ -120,7 +120,7 @@ mod tests {
             protocol: LIVE_SESSION_PROTOCOL.to_owned(),
             websocket_endpoint: format!("/api/v1/live-sessions/{session_id}/connect"),
             ticket_protocol: format!(
-                "{COLLABORATION_TICKET_PROTOCOL_PREFIX}{}",
+                "{LIVE_SESSION_TICKET_PROTOCOL_PREFIX}{}",
                 "A".repeat(CAPABILITY_TOKEN_LENGTH)
             ),
             client_instance_id,
@@ -188,7 +188,7 @@ mod tests {
         );
 
         response = ticket(session_id, client_instance_id);
-        response.protocol = "rspice.automerge.v1".to_owned();
+        response.protocol = "rspice.live-session.v1".to_owned();
         assert_eq!(
             validated_ticket_expiry(&response, session_id, client_instance_id),
             Err(LiveSessionTicketFailure::Invalid)
@@ -196,7 +196,7 @@ mod tests {
 
         response = ticket(session_id, client_instance_id);
         response.ticket_protocol = format!(
-            "{COLLABORATION_TICKET_PROTOCOL_PREFIX}{}",
+            "{LIVE_SESSION_TICKET_PROTOCOL_PREFIX}{}",
             "!".repeat(CAPABILITY_TOKEN_LENGTH)
         );
         assert_eq!(

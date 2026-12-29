@@ -10,21 +10,16 @@
 use std::time::Duration;
 
 use rspice_cloud_client::contract::{
-    CreatedLiveSession, Entitlement, JoinedLiveSession, LiveSession, LiveSessionAdmission,
+    CreatedLiveSession, JoinedLiveSession, LiveSession, LiveSessionAdmission,
     LiveSessionCapability, LiveSessionPolicy, LiveSessionTicketProtocol,
 };
-use rspice_cloud_client::{
-    BearerToken, CloudClient, CloudError, IdempotencyKey, PageRequest, ResponseMetadata,
-};
+use rspice_cloud_client::{BearerToken, CloudClient, CloudError, IdempotencyKey, ResponseMetadata};
 
 use super::oidc::{IdentityError, is_no_answer};
 use super::{
-    CloudSessionPhase, CloudSessionSnapshot, EntitlementSummary, LiveParticipantSummary,
-    LiveSessionPolicySummary, LiveSessionSummary, PrincipalSummary, WorkspaceSummary,
+    CloudSessionPhase, CloudSessionSnapshot, LiveParticipantSummary, LiveSessionPolicySummary,
+    LiveSessionSummary, PrincipalSummary,
 };
-
-/// Collection page size.
-pub(super) const PAGE_LIMIT: usize = 100;
 
 /// Why a session ended that the identity provider no longer refreshes.
 pub(super) const SESSION_EXPIRED: &str = "Your session has expired; sign in again to reconnect.";
@@ -85,8 +80,7 @@ impl SessionFailure {
 pub(super) struct Account {
     pub principal_id: uuid::Uuid,
     pub principal: PrincipalSummary,
-    pub entitlements: Vec<EntitlementSummary>,
-    pub workspaces: Vec<WorkspaceSummary>,
+    pub features: Vec<String>,
 }
 
 /// Read the signed-in account with a fresh access token.
@@ -97,51 +91,15 @@ pub(super) async fn read_account(
     let token =
         BearerToken::new(access).map_err(|error| SessionFailure::Unusable(error.to_string()))?;
     let principal = cloud.get_current_principal(&token).await?.into_body();
-    let mut entitlements = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = cloud
-            .list_entitlements(&token, page_request(cursor.as_deref())?)
-            .await?
-            .into_body();
-        entitlements.extend(page.items.iter().map(entitlement_summary));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    let mut workspaces = Vec::new();
-    loop {
-        let page = cloud
-            .list_workspaces(&token, page_request(cursor.as_deref())?)
-            .await?
-            .into_body();
-        workspaces.extend(page.items.into_iter().map(|workspace| WorkspaceSummary {
-            id: workspace.id.to_string(),
-            name: workspace.name,
-        }));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
+    let features = cloud.get_entitlements(&token).await?.into_body().features;
     Ok(Account {
         principal_id: principal.id,
         principal: PrincipalSummary {
             email: principal.email,
             display_name: principal.display_name,
         },
-        entitlements,
-        workspaces,
+        features,
     })
-}
-
-fn page_request(cursor: Option<&str>) -> Result<PageRequest<'_>, SessionFailure> {
-    match cursor {
-        Some(cursor) => PageRequest::after(PAGE_LIMIT, cursor),
-        None => PageRequest::first(PAGE_LIMIT),
-    }
-    .map_err(|error| SessionFailure::Unusable(error.to_string()))
 }
 
 impl CloudSessionSnapshot {
@@ -150,8 +108,7 @@ impl CloudSessionSnapshot {
     pub(super) fn show_account(&mut self, account: Account) {
         self.phase = CloudSessionPhase::Active;
         self.principal = Some(account.principal);
-        self.entitlements = account.entitlements;
-        self.workspaces = account.workspaces;
+        self.features = account.features;
         self.verified_at = now_rfc3339();
     }
 }
@@ -308,43 +265,9 @@ pub(super) fn session_over_message(reason: &str) -> String {
     .to_owned()
 }
 
-fn entitlement_summary(entitlement: &Entitlement) -> EntitlementSummary {
-    EntitlementSummary {
-        status: entitlement.status.as_str().to_owned(),
-        granted_features: granted_features(&entitlement.features),
-        valid_until: entitlement.valid_until.clone(),
-    }
-}
-
-/// Explicit `true` grants only; everything else is denial.
-fn granted_features(features: &serde_json::Value) -> Vec<String> {
-    let Some(map) = features.as_object() else {
-        return Vec::new();
-    };
-    let mut granted: Vec<String> = map
-        .iter()
-        .filter(|(_, value)| value.as_bool() == Some(true))
-        .map(|(name, _)| name.clone())
-        .collect();
-    granted.sort();
-    granted
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn granted_features_admits_only_explicit_true() {
-        let features = serde_json::json!({
-            "cloud_publishing": true,
-            "live_collaboration": false,
-            "max_devices": 3,
-            "cloud_simulation": "true",
-        });
-        assert_eq!(granted_features(&features), vec!["cloud_publishing"]);
-        assert!(granted_features(&serde_json::json!([])).is_empty());
-    }
 
     #[test]
     fn live_session_summaries_mark_host_self_pending_and_editors() {

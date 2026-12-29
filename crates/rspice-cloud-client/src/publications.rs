@@ -7,7 +7,7 @@ use crate::validation::{
 use rspice_cloud_contract::{
     API_VERSION, ArtifactKind, CURRENT_SIMULATION_REQUEST_DIGEST_VERSION, CreatePublicationRequest,
     PublicPublication, Publication, PublicationArtifactCategory, PublishedArtifact,
-    PublishedSimulation, SharedCircuitRevision, Uuid, is_valid_simulation_execution_manifest,
+    PublishedRevision, PublishedSimulation, Uuid, is_valid_simulation_execution_manifest,
 };
 
 const PUBLICATION_SLUG_LENGTH: usize = 20;
@@ -136,7 +136,9 @@ pub(crate) fn publication_matches_request(
             .revision_id
             .is_some_and(|revision_id| publication.revision_id != revision_id)
         || publication.simulation_run_id != request.simulation_run_id
-        || (!replayed && publication.unpublished_at.is_some())
+        || (!replayed
+            && (publication.unpublished_at.is_some()
+                || publication.visibility != request.visibility))
         || !valid_requested_artifacts(&request.input_artifact_ids)
     {
         return false;
@@ -258,7 +260,7 @@ fn valid_sorted_artifact_ids(ids: &[Uuid]) -> bool {
         && ids.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn valid_published_revision(revision: &SharedCircuitRevision) -> bool {
+fn valid_published_revision(revision: &PublishedRevision) -> bool {
     valid_revision_snapshot(
         revision.id,
         revision.schema_version,
@@ -282,7 +284,7 @@ fn valid_published_simulation(simulation: &PublishedSimulation) -> bool {
 }
 
 fn valid_downloadable_artifacts(
-    revision: &SharedCircuitRevision,
+    revision: &PublishedRevision,
     simulation: Option<&PublishedSimulation>,
     artifacts: &[PublishedArtifact],
 ) -> bool {
@@ -375,7 +377,7 @@ fn unique_ids(ids: &[Uuid]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rspice_cloud_contract::PublicationPageStatus;
+    use rspice_cloud_contract::{PublicationPageStatus, PublicationVisibility};
     use serde_json::json;
 
     use super::*;
@@ -414,6 +416,7 @@ mod tests {
             input_artifact_ids: vec![Uuid::from_u128(5)],
             title: "Precision amplifier".to_owned(),
             description: Some("Verified result".to_owned()),
+            visibility: PublicationVisibility::Unlisted,
             page_status: PublicationPageStatus::Preparing,
             published_at: "2026-07-19T00:00:00Z".to_owned(),
             sealed_at: "2026-07-19T00:00:01Z".to_owned(),
@@ -431,6 +434,7 @@ mod tests {
             simulation_run_id: Some(Uuid::from_u128(4)),
             title: Some("  Precision amplifier  ".to_owned()),
             description: Some("  Verified result  ".to_owned()),
+            visibility: PublicationVisibility::Unlisted,
             input_artifact_ids: vec![Uuid::from_u128(5)],
         };
         let mut response = publication();
@@ -462,6 +466,15 @@ mod tests {
             Uuid::from_u128(2),
             &request,
             true,
+        ));
+
+        response = publication();
+        response.visibility = PublicationVisibility::Public;
+        assert!(!publication_matches_request(
+            &response,
+            Uuid::from_u128(2),
+            &request,
+            false,
         ));
 
         response = publication();
@@ -504,7 +517,7 @@ mod tests {
             title: "Precision amplifier".to_owned(),
             description: None,
             circuit_id: Uuid::from_u128(2),
-            revision: SharedCircuitRevision {
+            revision: PublishedRevision {
                 id: Uuid::from_u128(3),
                 schema_version: 1,
                 content_digest_version: 2,

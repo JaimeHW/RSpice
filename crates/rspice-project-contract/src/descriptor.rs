@@ -48,15 +48,13 @@ impl PreparedProjectLibraryMutation {
 #[serde(deny_unknown_fields)]
 pub struct ProjectCloudPublicationBinding {
     pub(super) schema_version: u16,
-    pub(super) workspace_id: String,
     pub(super) circuit_id: String,
 }
 
 impl ProjectCloudPublicationBinding {
-    pub fn new(workspace_id: String, circuit_id: String) -> Result<Self, ProjectDescriptorError> {
+    pub fn new(circuit_id: String) -> Result<Self, ProjectDescriptorError> {
         let binding = Self {
             schema_version: PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION,
-            workspace_id,
             circuit_id,
         };
         binding.validate()?;
@@ -70,25 +68,13 @@ impl ProjectCloudPublicationBinding {
                 supported: PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION,
             });
         }
-        for (field, value) in [
-            ("workspace_id", &self.workspace_id),
-            ("circuit_id", &self.circuit_id),
-        ] {
-            if value.is_empty()
-                || value.len() > 128
-                || !value.chars().all(|ch| ch.is_ascii_graphic())
-            {
-                return Err(ProjectDescriptorError::InvalidCloudPublicationBinding(
-                    field,
-                ));
-            }
+        if self.circuit_id.is_empty()
+            || self.circuit_id.len() > 128
+            || !self.circuit_id.chars().all(|ch| ch.is_ascii_graphic())
+        {
+            return Err(ProjectDescriptorError::InvalidCloudPublicationBinding);
         }
         Ok(())
-    }
-
-    #[must_use]
-    pub fn workspace_id(&self) -> &str {
-        &self.workspace_id
     }
 
     #[must_use]
@@ -616,8 +602,8 @@ pub enum ProjectDescriptorError {
         "cloud publication binding schema {found} is unsupported; this build supports {supported}"
     )]
     UnsupportedCloudPublicationSchema { found: u16, supported: u16 },
-    #[error("cloud publication binding field {0} is not a valid service identifier")]
-    InvalidCloudPublicationBinding(&'static str),
+    #[error("the cloud publication's circuit is not a valid service identifier")]
+    InvalidCloudPublicationBinding,
     #[error("project properties are identical to the current ones")]
     NoOpPropertiesChange,
     #[error("project library content revision is exhausted")]

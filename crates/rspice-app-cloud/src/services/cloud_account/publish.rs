@@ -13,9 +13,9 @@
 
 use rspice_cloud_client::contract::{
     ClientUploadArtifactKind, CreateArtifactUploadRequest, CreateCircuitRequest,
-    CreateCircuitRevisionRequest, CreatePublicationRequest, Publication,
+    CreateCircuitRevisionRequest, CreatePublicationRequest, Publication, PublicationVisibility,
 };
-use rspice_cloud_client::{BearerToken, CloudClient, IdempotencyKey};
+use rspice_cloud_client::{BearerToken, CloudClient, IdempotencyKey, PageRequest};
 use sha2::Digest as _;
 
 use super::{PublishReceipt, PublishRequest, PublishTarget};
@@ -99,42 +99,41 @@ pub(super) async fn publish(
     let sha_hex = hex_lower(&snapshot_sha256);
 
     // 1. Resolve or create the circuit that owns this page's lineage.
-    let (workspace_id, circuit_id, revision_id) = match &request.target {
-        PublishTarget::NewCircuit {
-            workspace_id,
-            public,
-        } => {
+    let (circuit_id, revision_id, visibility) = match request.target {
+        PublishTarget::NewCircuit { public } => {
             let command = CreateCircuitRequest {
                 title: request.title.clone(),
-                visibility: Some(if *public {
-                    rspice_cloud_client::contract::CircuitVisibility::Public
-                } else {
-                    rspice_cloud_client::contract::CircuitVisibility::Unlisted
-                }),
                 schema_version: PUBLICATION_SOURCE_SCHEMA_VERSION,
                 document: provenance_document(&request.title, &sha_hex),
                 artifact_ids: None,
             };
             let key_value = idempotency_value("publish-circuit", &sha_hex);
             let circuit = cloud
-                .create_circuit_idempotent(
-                    &token,
-                    &idempotency_key(&key_value)?,
-                    *workspace_id,
-                    &command,
-                )
+                .create_circuit_idempotent(&token, &idempotency_key(&key_value)?, &command)
                 .await
                 .map_err(|error| classify(&error))?
                 .into_body();
             let head = circuit.head_revision_id.ok_or(PublishError::Contract)?;
-            (*workspace_id, circuit.id, head)
+            let visibility = if public {
+                PublicationVisibility::Public
+            } else {
+                PublicationVisibility::Unlisted
+            };
+            (circuit.id, head, visibility)
         }
-        PublishTarget::ExistingCircuit {
-            workspace_id,
-            circuit_id,
-        } => {
+        PublishTarget::ExistingCircuit(circuit_id) => {
+            // A further version is listed or not as the newest one is.
+            let newest = PageRequest::first(1).map_err(|_| PublishError::Contract)?;
+            let visibility = cloud
+                .list_circuit_publications(&token, circuit_id, newest)
+                .await
+                .map_err(|error| classify(&error))?
+                .into_body()
+                .items
+                .first()
+                .map_or(PublicationVisibility::Unlisted, |newest| newest.visibility);
             let circuit = cloud
-                .get_circuit(&token, *circuit_id)
+                .get_circuit(&token, circuit_id)
                 .await
                 .map_err(|error| classify(&error))?
                 .into_body();
@@ -152,13 +151,13 @@ pub(super) async fn publish(
                 .create_circuit_revision_idempotent(
                     &token,
                     &idempotency_key(&key_value)?,
-                    *circuit_id,
+                    circuit_id,
                     &command,
                 )
                 .await
                 .map_err(|error| classify(&error))?
                 .into_body();
-            (*workspace_id, *circuit_id, created.revision_id())
+            (circuit_id, created.revision_id(), visibility)
         }
     };
 
@@ -168,7 +167,6 @@ pub(super) async fn publish(
         .create_artifact_upload_idempotent(
             &token,
             &idempotency_key(&upload_key_value)?,
-            workspace_id,
             &CreateArtifactUploadRequest {
                 kind: ClientUploadArtifactKind::PublicationSnapshot,
                 file_name: Some("snapshot.rspicepub".to_owned()),
@@ -216,6 +214,7 @@ pub(super) async fn publish(
                 } else {
                     Some(request.description.clone())
                 },
+                visibility,
                 input_artifact_ids: Vec::new(),
             },
         )
@@ -224,7 +223,6 @@ pub(super) async fn publish(
         .into_body();
 
     Ok(PublishReceipt {
-        workspace_id: workspace_id.to_string(),
         circuit_id: circuit_id.to_string(),
         publication_id: publication.id.to_string(),
         slug: publication.slug,

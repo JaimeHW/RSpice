@@ -1,11 +1,12 @@
-use rspice_cloud_contract::{API_VERSION, BuildInfo, CurrentPrincipal, SERVICE_NAME};
+use rspice_cloud_contract::{API_VERSION, BuildInfo, CurrentPrincipal, Entitlements, SERVICE_NAME};
 
-use crate::validation::parse_timestamp_text;
+use crate::validation::{parse_timestamp_text, valid_timestamp_text};
 
 const MAX_VERSION_BYTES: usize = 64;
 const MAX_SOURCE_SHA_BYTES: usize = 128;
 const MAX_EMAIL_BYTES: usize = 320;
 const MAX_DISPLAY_NAME_BYTES: usize = 256;
+const MAX_FEATURE_NAME_BYTES: usize = 80;
 
 pub(crate) fn valid_build_info(build: &BuildInfo) -> bool {
     build.service == SERVICE_NAME
@@ -29,6 +30,17 @@ pub(crate) fn valid_current_principal(principal: &CurrentPrincipal) -> bool {
         return false;
     };
     parse_timestamp_text(&principal.updated_at).is_some_and(|updated_at| updated_at >= created_at)
+}
+
+pub(crate) fn valid_entitlements(entitlements: &Entitlements) -> bool {
+    entitlements
+        .features
+        .iter()
+        .all(|feature| valid_profile_text(feature, MAX_FEATURE_NAME_BYTES))
+        && entitlements
+            .valid_until
+            .as_deref()
+            .is_none_or(valid_timestamp_text)
 }
 
 fn valid_build_identifier(value: &str, maximum_bytes: usize) -> bool {

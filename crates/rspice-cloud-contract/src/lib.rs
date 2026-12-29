@@ -6,21 +6,16 @@
 //! types. This crate deliberately contains no HTTP client, database, async
 //! runtime, platform bindings, credentials, or secret storage.
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    fmt,
-};
+use std::collections::BTreeMap;
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use rspice_cloud_domain::{
     CURRENT_SIMULATION_EXECUTION_MANIFEST_VERSION, CURRENT_SIMULATION_REQUEST_DIGEST_VERSION,
-    CircuitVisibility, EntitlementStatus, LEGACY_SIMULATION_EXECUTION_MANIFEST_VERSION,
-    MAX_SIMULATION_ATTEMPTS, MAX_SIMULATION_EXECUTION_ARTIFACT_BYTES,
-    MAX_SIMULATION_EXECUTION_ARTIFACTS, MAX_SIMULATION_EXECUTION_MANIFEST_BYTES, SharePermission,
-    SimulationExecutionArtifact, SimulationExecutionEngine, SimulationExecutionManifest,
-    SimulationExecutionRequest, SimulationExecutionRevision, SimulationExecutionRuntimeMode,
-    SimulationRunStatus, VERIFIED_ADAPTER_SIMULATION_EXECUTION_MANIFEST_VERSION, WorkspaceRole,
-    is_valid_simulation_execution_manifest,
+    CloudFeature, LEGACY_SIMULATION_EXECUTION_MANIFEST_VERSION, MAX_SIMULATION_ATTEMPTS,
+    MAX_SIMULATION_EXECUTION_ARTIFACT_BYTES, MAX_SIMULATION_EXECUTION_ARTIFACTS,
+    MAX_SIMULATION_EXECUTION_MANIFEST_BYTES, PublicationVisibility, SimulationExecutionArtifact,
+    SimulationExecutionEngine, SimulationExecutionManifest, SimulationExecutionRequest,
+    SimulationExecutionRevision, SimulationExecutionRuntimeMode, SimulationRunStatus,
+    VERIFIED_ADAPTER_SIMULATION_EXECUTION_MANIFEST_VERSION, is_valid_simulation_execution_manifest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,11 +23,9 @@ pub use uuid::Uuid;
 
 pub const API_VERSION: &str = "v1";
 pub const SERVICE_NAME: &str = "rspice-cloud-api";
-/// Selected WebSocket subprotocol for compatible RSpice Automerge sessions.
-pub const COLLABORATION_PROTOCOL: &str = "rspice.automerge.v1";
-/// Prefix for the client-offered, never-selected collaboration ticket protocol.
-pub const COLLABORATION_TICKET_PROTOCOL_PREFIX: &str = "rspice.ticket.";
-/// Selected WebSocket subprotocol for ephemeral live-session relays (ADR 0082).
+/// Prefix for the client-offered, never-selected live-session ticket protocol.
+pub const LIVE_SESSION_TICKET_PROTOCOL_PREFIX: &str = "rspice.ticket.";
+/// Selected WebSocket subprotocol for ephemeral live-session relays.
 pub const LIVE_SESSION_PROTOCOL: &str = "rspice.live-session.v2";
 
 /// Class byte prefixing every live-session relay frame. The relay enforces
@@ -68,12 +61,6 @@ pub const CAPABILITY_TOKEN_BYTES: usize = 32;
 /// Canonical unpadded base64url length of a 256-bit capability token.
 pub const CAPABILITY_TOKEN_LENGTH: usize = 43;
 const CAPABILITY_TOKEN_FINAL_CHARACTERS: &[u8; 16] = b"AEIMQUYcgkosw048";
-/// Minimum RSA modulus accepted for PS256 native-license signing keys.
-pub const MIN_LICENSE_RSA_MODULUS_BITS: usize = 2048;
-/// Maximum RSA modulus accepted by the bounded native-license wire contract.
-pub const MAX_LICENSE_RSA_MODULUS_BITS: usize = 8192;
-/// Required RSA public exponent encoded as a canonical JWK Base64urlUInt.
-pub const LICENSE_RSA_PUBLIC_EXPONENT: &str = "AQAB";
 
 /// Returns whether a value is the exact canonical unpadded base64url
 /// representation of a 256-bit RSpice capability token.
@@ -85,71 +72,6 @@ pub fn is_canonical_capability_token(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         && CAPABILITY_TOKEN_FINAL_CHARACTERS
             .contains(&value.as_bytes()[CAPABILITY_TOKEN_LENGTH - 1])
-}
-
-/// Returns whether a public native-license JWKS is bounded, canonical, and
-/// suitable for the service's pinned PS256 policy.
-///
-/// This validates public-key representation and strength only. Native clients
-/// must still cryptographically verify every lease token and pin the expected
-/// issuer and audience before granting authority.
-#[must_use]
-pub fn is_valid_license_jwk_set(value: &LicenseJwkSet) -> bool {
-    (1..=16).contains(&value.keys.len())
-        && value.keys.iter().all(is_valid_license_jwk)
-        && value
-            .keys
-            .iter()
-            .map(|key| key.kid.as_str())
-            .collect::<HashSet<_>>()
-            .len()
-            == value.keys.len()
-}
-
-/// Returns whether one native-license RSA JWK uses the product's canonical
-/// identifier, modulus, and public-exponent policy.
-#[must_use]
-pub fn is_valid_license_jwk(value: &LicenseJwk) -> bool {
-    is_valid_license_key_id(&value.kid) && is_valid_license_rsa_public_key(&value.n, &value.e)
-}
-
-/// Returns whether a native-license signing key ID is canonical on the wire.
-#[must_use]
-pub fn is_valid_license_key_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-/// Returns whether RSA public parameters are canonical Base64urlUInt values
-/// with a 2048-8192-bit modulus and the fixed exponent 65537 (`AQAB`).
-#[must_use]
-pub fn is_valid_license_rsa_public_key(modulus: &str, exponent: &str) -> bool {
-    let Some(modulus) = decode_base64url_uint(modulus, MAX_LICENSE_RSA_MODULUS_BITS / 8) else {
-        return false;
-    };
-    let modulus_bits = modulus
-        .len()
-        .checked_mul(8)
-        .and_then(|bits| bits.checked_sub(modulus[0].leading_zeros() as usize));
-    modulus_bits.is_some_and(|bits| {
-        (MIN_LICENSE_RSA_MODULUS_BITS..=MAX_LICENSE_RSA_MODULUS_BITS).contains(&bits)
-    }) && exponent == LICENSE_RSA_PUBLIC_EXPONENT
-        && decode_base64url_uint(exponent, 8).as_deref() == Some([1_u8, 0, 1].as_slice())
-}
-
-fn decode_base64url_uint(value: &str, maximum_bytes: usize) -> Option<Vec<u8>> {
-    if value.is_empty() || value.len() > maximum_bytes.saturating_mul(4).div_ceil(3) {
-        return None;
-    }
-    let decoded = URL_SAFE_NO_PAD.decode(value).ok()?;
-    (!decoded.is_empty()
-        && decoded.len() <= maximum_bytes
-        && (decoded.len() == 1 || decoded[0] != 0)
-        && URL_SAFE_NO_PAD.encode(&decoded) == value)
-        .then_some(decoded)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -198,109 +120,20 @@ pub struct CurrentPrincipal {
     pub updated_at: String,
 }
 
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct Entitlement {
-    pub id: Uuid,
-    pub principal_id: Option<Uuid>,
-    pub workspace_id: Option<Uuid>,
-    pub product: String,
-    pub plan: String,
-    pub status: EntitlementStatus,
-    pub features: Value,
-    pub valid_from: String,
+/// The paid cloud features the signed-in account holds right now.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Entitlements {
+    /// [`CloudFeature`] names. An older client ignores names it does not know.
+    pub features: Vec<String>,
+    /// When the grant ends; absent for an open-ended grant or no grant.
     pub valid_until: Option<String>,
-    /// Immutable creation time used by the newest-first pagination contract.
-    pub created_at: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct LicenseJwkSet {
-    pub keys: Vec<LicenseJwk>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct LicenseJwk {
-    pub kty: LicenseKeyType,
-    pub n: String,
-    pub e: String,
-    pub kid: String,
-    #[serde(rename = "use")]
-    pub key_use: LicenseKeyUse,
-    pub alg: LicenseKeyAlgorithm,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum LicenseKeyType {
-    #[serde(rename = "RSA")]
-    Rsa,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum LicenseKeyUse {
-    #[serde(rename = "sig")]
-    Signature,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum LicenseKeyAlgorithm {
-    #[serde(rename = "PS256")]
-    Ps256,
-}
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateWorkspaceRequest {
-    pub slug: String,
-    pub name: String,
-}
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateWorkspaceRequest {
-    pub expected_row_version: i64,
-    pub name: String,
-}
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct Workspace {
-    pub id: Uuid,
-    pub slug: String,
-    pub name: String,
-    pub role: WorkspaceRole,
-    pub row_version: i64,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-/// Immutable administrator-visible evidence for one workspace mutation.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct AuditEvent {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub actor_principal_id: Option<Uuid>,
-    pub action: String,
-    pub target_type: String,
-    pub target_id: Option<Uuid>,
-    pub metadata: Value,
-    pub occurred_at: String,
-}
-
-/// One principal's current membership in a workspace.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct WorkspaceMember {
-    pub workspace_id: Uuid,
-    pub principal_id: Uuid,
-    pub email: Option<String>,
-    pub display_name: Option<String>,
-    pub role: WorkspaceRole,
-    pub joined_at: String,
-}
-
-/// Adds an existing principal or changes one workspace member's role.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateWorkspaceMemberRequest {
-    pub role: WorkspaceRole,
+impl Entitlements {
+    #[must_use]
+    pub fn includes(&self, feature: CloudFeature) -> bool {
+        self.features.iter().any(|name| name == feature.as_str())
+    }
 }
 
 /// Creates a circuit and its initial immutable revision.
@@ -308,8 +141,6 @@ pub struct UpdateWorkspaceMemberRequest {
 #[serde(deny_unknown_fields)]
 pub struct CreateCircuitRequest {
     pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<CircuitVisibility>,
     pub schema_version: u32,
     pub document: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -323,8 +154,6 @@ pub struct UpdateCircuitRequest {
     pub expected_row_version: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub visibility: Option<CircuitVisibility>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
 }
@@ -346,9 +175,7 @@ pub struct CreateCircuitRevisionRequest {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub struct Circuit {
     pub id: Uuid,
-    pub workspace_id: Uuid,
     pub title: String,
-    pub visibility: CircuitVisibility,
     pub head_revision_id: Option<Uuid>,
     pub row_version: i64,
     pub archived_at: Option<String>,
@@ -369,37 +196,7 @@ pub struct CircuitRevision {
     pub created_at: String,
 }
 
-/// Requests a one-time live-collaboration ticket for one client instance.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateCollaborationTicketRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_instance_id: Option<Uuid>,
-}
-
-/// Durable live-document position associated with an issued ticket.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CollaborationDocument {
-    pub base_revision_id: Uuid,
-    pub schema_version: i32,
-    pub latest_sequence: i64,
-}
-
-/// Preferred request-target-safe live-collaboration ticket handoff.
-///
-/// `ticket_protocol` is a short-lived bearer credential for the WebSocket
-/// protocol offer. It must never be selected, echoed, persisted, or logged.
-#[derive(Deserialize, Eq, PartialEq, Serialize)]
-pub struct CollaborationTicketProtocol {
-    pub protocol: String,
-    pub websocket_endpoint: String,
-    pub ticket_protocol: String,
-    pub client_instance_id: Uuid,
-    pub expires_at: String,
-    pub document: CollaborationDocument,
-}
-
-/// A live session's guest capability vocabulary (ADR 0082).
+/// A live session's guest capability vocabulary.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveSessionCapability {
@@ -633,7 +430,6 @@ pub struct CreateArtifactUploadRequest {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Artifact {
     pub id: Uuid,
-    pub workspace_id: Uuid,
     pub kind: ArtifactKind,
     pub state: ArtifactState,
     pub file_name: Option<String>,
@@ -709,9 +505,20 @@ pub struct CreatePublicationRequest {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Omit for an unlisted page: reachable by its address, kept out of search
+    /// engines.
+    #[serde(default)]
+    pub visibility: PublicationVisibility,
     /// Revision inputs explicitly authorized for unauthenticated download.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_artifact_ids: Vec<Uuid>,
+}
+
+/// Lists or unlists a published page without changing its address or content.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePublicationRequest {
+    pub visibility: PublicationVisibility,
 }
 
 /// Lifecycle of one publication's rendered public page.
@@ -740,6 +547,7 @@ pub struct Publication {
     pub input_artifact_ids: Vec<Uuid>,
     pub title: String,
     pub description: Option<String>,
+    pub visibility: PublicationVisibility,
     pub page_status: PublicationPageStatus,
     pub published_at: String,
     pub sealed_at: String,
@@ -786,46 +594,16 @@ pub struct PublicPublication {
     pub title: String,
     pub description: Option<String>,
     pub circuit_id: Uuid,
-    pub revision: SharedCircuitRevision,
+    pub revision: PublishedRevision,
     pub simulation: Option<PublishedSimulation>,
     pub downloadable_artifacts: Vec<PublishedArtifact>,
     pub published_at: String,
     pub sealed_at: String,
 }
 
-/// Non-secret management metadata for one immutable bearer share.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CircuitShare {
-    pub id: Uuid,
-    pub circuit_id: Uuid,
-    pub permission: SharePermission,
-    pub revision_id: Uuid,
-    pub expires_at: Option<String>,
-    pub sealed_at: String,
-    pub revoked_at: Option<String>,
-    pub created_at: String,
-}
-
-/// Bearer-share metadata returned after creation or an exact replay.
-///
-/// `token` is null for preferred client-committed creation. It is populated
-/// exactly once only by the compatibility keyless endpoint behavior.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CreatedCircuitShare {
-    pub id: Uuid,
-    pub circuit_id: Uuid,
-    pub token: Option<String>,
-    pub permission: SharePermission,
-    pub revision_id: Uuid,
-    pub expires_at: Option<String>,
-    pub sealed_at: String,
-    pub revoked_at: Option<String>,
-    pub created_at: String,
-}
-
-/// Immutable revision projection disclosed by a read-only circuit snapshot.
+/// Immutable revision projection disclosed by a publication.
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct SharedCircuitRevision {
+pub struct PublishedRevision {
     pub id: Uuid,
     pub schema_version: i32,
     pub content_digest_version: i16,
@@ -833,15 +611,6 @@ pub struct SharedCircuitRevision {
     pub artifact_ids: Vec<Uuid>,
     pub content_sha256: String,
     pub created_at: String,
-}
-
-/// Read-only circuit projection disclosed by a bearer share or public discovery view.
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-pub struct SharedCircuit {
-    pub circuit_id: Uuid,
-    pub title: String,
-    pub permission: SharePermission,
-    pub revision: SharedCircuitRevision,
 }
 
 /// Short-lived, self-verifying object-storage download handoff.
@@ -863,147 +632,11 @@ pub struct ArtifactDownload {
     pub download_expires_at: String,
 }
 
-/// Invitation metadata returned after retry-safe workspace invitation creation.
-///
-/// `token` is null for preferred client-committed issuance. It is populated
-/// exactly once only by the compatibility keyless endpoint behavior.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CreatedWorkspaceInvitation {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub token: Option<String>,
-    pub email: String,
-    pub role: WorkspaceInvitationRole,
-    pub expires_at: String,
-    pub accepted_at: Option<String>,
-    pub revoked_at: Option<String>,
-    pub created_at: String,
-}
-
-/// Role that may be assigned by a workspace invitation.
-///
-/// Ownership is deliberately absent because it requires an explicit transfer
-/// after the recipient has accepted a non-owner invitation.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceInvitationRole {
-    Administrator,
-    Editor,
-    Viewer,
-}
-
-/// Non-secret lifecycle metadata for one email-bound workspace invitation.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct WorkspaceInvitation {
-    pub id: Uuid,
-    pub workspace_id: Uuid,
-    pub email: String,
-    pub role: WorkspaceInvitationRole,
-    pub expires_at: String,
-    pub accepted_at: Option<String>,
-    pub revoked_at: Option<String>,
-    pub created_at: String,
-}
-
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct IssueLicenseLeaseRequest {
-    /// Client-generated UUID used to make retries safe after a lost response.
-    pub request_id: Uuid,
-    /// Base64url SHA-256 digest of stable device-binding material. Treat this
-    /// persistent identifier as sensitive even though it is not a secret.
-    pub device_fingerprint_sha256: String,
-    /// Omit for a personal entitlement; set for a workspace entitlement.
-    pub workspace_id: Option<Uuid>,
-}
-
-/// Returns whether a native-license issuance command has non-nil identities
-/// and an exact canonical unpadded base64url SHA-256 device binding.
-#[must_use]
-pub fn is_valid_issue_license_lease_request(value: &IssueLicenseLeaseRequest) -> bool {
-    !value.request_id.is_nil()
-        && value.workspace_id.is_none_or(|id| !id.is_nil())
-        && URL_SAFE_NO_PAD
-            .decode(&value.device_fingerprint_sha256)
-            .is_ok_and(|decoded| {
-                decoded.len() == 32
-                    && URL_SAFE_NO_PAD.encode(decoded) == value.device_fingerprint_sha256
-            })
-}
-
-impl fmt::Debug for IssueLicenseLeaseRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("IssueLicenseLeaseRequest")
-            .field("request_id", &self.request_id)
-            .field("device_fingerprint_sha256", &"[REDACTED]")
-            .field("workspace_id", &self.workspace_id)
-            .finish()
-    }
-}
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct LicenseLease {
-    pub id: Uuid,
-    pub entitlement_id: Uuid,
-    pub workspace_id: Option<Uuid>,
-    pub product: String,
-    pub plan: String,
-    pub issued_at: String,
-    pub expires_at: String,
-    pub revoked_at: Option<String>,
-    pub revocation_reason: Option<String>,
-    pub signing_key_id: String,
-}
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct LicenseLeaseList {
-    pub items: Vec<LicenseLease>,
-    pub next_cursor: Option<String>,
-}
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-pub struct IssuedLicenseLease {
-    #[serde(flatten)]
-    pub lease: LicenseLease,
-    /// Caller-generated retry identity echoed to bind this success to the
-    /// exact durable issuance command.
-    pub request_id: Uuid,
-    /// Compact PS256 JWS returned only to the authenticated native client.
-    pub lease_token: String,
-}
-
-impl fmt::Debug for IssuedLicenseLease {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("IssuedLicenseLease")
-            .field("lease_id", &self.lease.id)
-            .field("request_id", &self.request_id)
-            .field("lease_token", &"[REDACTED]")
-            .finish()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-
-    fn lease() -> LicenseLease {
-        LicenseLease {
-            id: Uuid::from_u128(1),
-            entitlement_id: Uuid::from_u128(2),
-            workspace_id: Some(Uuid::from_u128(3)),
-            product: "rspice".to_owned(),
-            plan: "team".to_owned(),
-            issued_at: "2026-07-18T00:00:00Z".to_owned(),
-            expires_at: "2026-07-19T00:00:00Z".to_owned(),
-            revoked_at: None,
-            revocation_reason: None,
-            signing_key_id: "lease-2026-01".to_owned(),
-        }
-    }
 
     #[test]
     fn problem_details_uses_the_rfc_type_field() {
@@ -1012,7 +645,7 @@ mod tests {
             title: "Conflicting change".to_owned(),
             status: 409,
             detail: "The request conflicts with durable state.".to_owned(),
-            instance: "/api/v1/workspaces".to_owned(),
+            instance: "/api/v1/circuits".to_owned(),
         };
         let value = serde_json::to_value(problem).expect("serialize problem");
         assert_eq!(value["type"], "https://rspice.app/problems/conflict");
@@ -1020,56 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn issued_license_lease_flattens_durable_fields_and_redacts_debug() {
-        let issued = IssuedLicenseLease {
-            lease: lease(),
-            request_id: Uuid::from_u128(4),
-            lease_token: "secret.compact.jws".to_owned(),
-        };
-        let value = serde_json::to_value(&issued).expect("serialize lease");
-        assert_eq!(value["id"], Uuid::from_u128(1).to_string());
-        assert_eq!(value["request_id"], Uuid::from_u128(4).to_string());
-        assert_eq!(value["lease_token"], "secret.compact.jws");
-        assert!(value.get("lease").is_none());
-        let debug = format!("{issued:?}");
-        assert!(debug.contains("[REDACTED]"));
-        assert!(!debug.contains("secret.compact.jws"));
-    }
-
-    #[test]
-    fn native_license_issuance_commands_require_canonical_nonnil_bindings() {
-        let mut request = IssueLicenseLeaseRequest {
-            request_id: Uuid::from_u128(1),
-            device_fingerprint_sha256: URL_SAFE_NO_PAD.encode([7_u8; 32]),
-            workspace_id: Some(Uuid::from_u128(2)),
-        };
-        assert!(is_valid_issue_license_lease_request(&request));
-
-        request.request_id = Uuid::nil();
-        assert!(!is_valid_issue_license_lease_request(&request));
-        request.request_id = Uuid::from_u128(1);
-        request.workspace_id = Some(Uuid::nil());
-        assert!(!is_valid_issue_license_lease_request(&request));
-        request.workspace_id = None;
-        request.device_fingerprint_sha256.push('=');
-        assert!(!is_valid_issue_license_lease_request(&request));
-    }
-
-    #[test]
     fn mutation_requests_reject_unknown_fields() {
-        let unknown_workspace = serde_json::from_value::<CreateWorkspaceRequest>(json!({
-            "slug": "engineering",
-            "name": "Engineering",
-            "unexpected": true
-        }));
-        assert!(unknown_workspace.is_err());
-
-        let unknown_member_update = serde_json::from_value::<UpdateWorkspaceMemberRequest>(json!({
-            "role": "editor",
-            "unexpected": true
-        }));
-        assert!(unknown_member_update.is_err());
-
         let unknown_circuit = serde_json::from_value::<CreateCircuitRequest>(json!({
             "title": "Precision amplifier",
             "schema_version": 1,
@@ -1115,24 +699,28 @@ mod tests {
                 simulation_run_id: None,
                 title: None,
                 description: None,
+                visibility: PublicationVisibility::Unlisted,
                 input_artifact_ids: Vec::new(),
             })
             .expect("serialize publication command"),
-            json!({"snapshot_artifact_id": Uuid::from_u128(11)})
+            json!({
+                "snapshot_artifact_id": Uuid::from_u128(11),
+                "visibility": "unlisted"
+            })
         );
 
-        let unknown_ticket = serde_json::from_value::<CreateCollaborationTicketRequest>(json!({
-            "client_instance_id": Uuid::from_u128(13),
-            "unexpected": true
-        }));
-        assert!(unknown_ticket.is_err());
         assert_eq!(
-            serde_json::to_value(CreateCollaborationTicketRequest {
-                client_instance_id: Some(Uuid::from_u128(13)),
-            })
-            .expect("serialize collaboration ticket command"),
-            json!({"client_instance_id": Uuid::from_u128(13)})
+            serde_json::from_value::<CreatePublicationRequest>(json!({
+                "snapshot_artifact_id": Uuid::from_u128(11),
+            }))
+            .expect("a publication without a visibility")
+            .visibility,
+            PublicationVisibility::Unlisted
         );
+        let unknown_visibility = serde_json::from_value::<UpdatePublicationRequest>(json!({
+            "visibility": "private"
+        }));
+        assert!(unknown_visibility.is_err());
 
         let artifact = CreateArtifactUploadRequest {
             kind: ClientUploadArtifactKind::ModelLibrary,
@@ -1154,7 +742,6 @@ mod tests {
 
         let circuit = CreateCircuitRequest {
             title: "Precision amplifier".to_owned(),
-            visibility: None,
             schema_version: 1,
             document: json!({"components": []}),
             artifact_ids: None,
@@ -1187,25 +774,15 @@ mod tests {
         let update = UpdateCircuitRequest {
             expected_row_version: 3,
             title: None,
-            visibility: Some(CircuitVisibility::Private),
-            archived: None,
+            archived: Some(true),
         };
         assert_eq!(
             serde_json::to_value(update).expect("serialize circuit update"),
             json!({
                 "expected_row_version": 3,
-                "visibility": "private"
+                "archived": true
             })
         );
-
-        let request = IssueLicenseLeaseRequest {
-            request_id: Uuid::from_u128(4),
-            device_fingerprint_sha256: "device-evidence".to_owned(),
-            workspace_id: None,
-        };
-        let debug = format!("{request:?}");
-        assert!(debug.contains("[REDACTED]"));
-        assert!(!debug.contains("device-evidence"));
     }
 
     #[test]
@@ -1221,71 +798,9 @@ mod tests {
         .expect("additive response field remains compatible");
         assert_eq!(principal.id, Uuid::from_u128(5));
 
-        let invitation = serde_json::from_value::<CreatedWorkspaceInvitation>(json!({
-            "id": Uuid::from_u128(6),
-            "workspace_id": Uuid::from_u128(1),
-            "token": null,
-            "email": "engineer@rspice.test",
-            "role": "viewer",
-            "expires_at": "2026-08-01T00:00:00Z",
-            "accepted_at": null,
-            "revoked_at": null,
-            "created_at": "2026-07-19T00:00:00Z",
-            "future_delivery_state": "queued"
-        }))
-        .expect("additive invitation response field remains compatible");
-        assert_eq!(invitation.id, Uuid::from_u128(6));
-        assert!(invitation.token.is_none());
-
-        let member = serde_json::from_value::<WorkspaceMember>(json!({
-            "workspace_id": Uuid::from_u128(1),
-            "principal_id": Uuid::from_u128(7),
-            "email": "engineer@rspice.test",
-            "display_name": "Engineer",
-            "role": "editor",
-            "joined_at": "2026-07-19T00:00:00Z",
-            "future_presence": "online"
-        }))
-        .expect("additive workspace-member response field remains compatible");
-        assert_eq!(member.principal_id, Uuid::from_u128(7));
-        assert_eq!(member.role, WorkspaceRole::Editor);
-
-        let audit_event = serde_json::from_value::<AuditEvent>(json!({
-            "id": Uuid::from_u128(12),
-            "workspace_id": Uuid::from_u128(1),
-            "actor_principal_id": Uuid::from_u128(7),
-            "action": "workspace.member_added",
-            "target_type": "workspace_member",
-            "target_id": Uuid::from_u128(7),
-            "metadata": {"role": "editor"},
-            "occurred_at": "2026-07-19T00:00:00Z",
-            "future_evidence_version": 2
-        }))
-        .expect("additive audit-event response fields remain compatible");
-        assert_eq!(audit_event.workspace_id, Uuid::from_u128(1));
-
-        let invitation_record = serde_json::from_value::<WorkspaceInvitation>(json!({
-            "id": Uuid::from_u128(13),
-            "workspace_id": Uuid::from_u128(1),
-            "email": "reviewer@rspice.test",
-            "role": "administrator",
-            "expires_at": "2026-08-01T00:00:00Z",
-            "accepted_at": null,
-            "revoked_at": null,
-            "created_at": "2026-07-19T00:00:00Z",
-            "future_delivery_state": "sent"
-        }))
-        .expect("additive invitation-record response fields remain compatible");
-        assert_eq!(
-            invitation_record.role,
-            WorkspaceInvitationRole::Administrator
-        );
-
         let circuit = serde_json::from_value::<Circuit>(json!({
             "id": Uuid::from_u128(8),
-            "workspace_id": Uuid::from_u128(9),
             "title": "Precision amplifier",
-            "visibility": "private",
             "head_revision_id": Uuid::from_u128(10),
             "row_version": 3,
             "archived_at": null,
@@ -1295,7 +810,6 @@ mod tests {
         }))
         .expect("additive circuit response field remains compatible");
         assert_eq!(circuit.id, Uuid::from_u128(8));
-        assert_eq!(circuit.visibility, CircuitVisibility::Private);
 
         let revision = serde_json::from_value::<CircuitRevision>(json!({
             "id": Uuid::from_u128(10),
@@ -1311,30 +825,6 @@ mod tests {
         .expect("additive circuit-revision response field remains compatible");
         assert_eq!(revision.id, Uuid::from_u128(10));
         assert_eq!(revision.content_digest_version, 2);
-
-        let collaboration = serde_json::from_value::<CollaborationTicketProtocol>(json!({
-            "protocol": COLLABORATION_PROTOCOL,
-            "websocket_endpoint": format!(
-                "/api/v1/collaboration/{}/connect",
-                Uuid::from_u128(8)
-            ),
-            "ticket_protocol": format!(
-                "{COLLABORATION_TICKET_PROTOCOL_PREFIX}{}",
-                "A".repeat(CAPABILITY_TOKEN_LENGTH)
-            ),
-            "client_instance_id": Uuid::from_u128(13),
-            "expires_at": "2026-07-19T00:05:00Z",
-            "document": {
-                "base_revision_id": Uuid::from_u128(10),
-                "schema_version": 1,
-                "latest_sequence": 0,
-                "future_compaction_sequence": 0
-            },
-            "future_replica": "central-1"
-        }))
-        .expect("additive collaboration-ticket response fields remain compatible");
-        assert_eq!(collaboration.client_instance_id, Uuid::from_u128(13));
-        assert_eq!(collaboration.document.base_revision_id, Uuid::from_u128(10));
 
         let simulation = serde_json::from_value::<SimulationRun>(json!({
             "id": Uuid::from_u128(14),
@@ -1389,6 +879,7 @@ mod tests {
             "input_artifact_ids": [],
             "title": "Precision amplifier",
             "description": "Verified response",
+            "visibility": "public",
             "page_status": "live",
             "published_at": "2026-07-19T00:00:00Z",
             "sealed_at": "2026-07-19T00:00:01Z",
@@ -1398,6 +889,7 @@ mod tests {
         .expect("additive publication management fields remain compatible");
         assert_eq!(publication.id, Uuid::from_u128(16));
         assert_eq!(publication.page_status, PublicationPageStatus::Live);
+        assert_eq!(publication.visibility, PublicationVisibility::Public);
 
         let public_publication = serde_json::from_value::<PublicPublication>(json!({
             "id": Uuid::from_u128(16),
@@ -1428,7 +920,6 @@ mod tests {
         let artifact = serde_json::from_value::<ArtifactUpload>(json!({
             "artifact": {
                 "id": Uuid::from_u128(12),
-                "workspace_id": Uuid::from_u128(9),
                 "kind": "model_library",
                 "state": "uploading",
                 "file_name": "models.lib",
@@ -1465,43 +956,6 @@ mod tests {
         );
         assert_eq!(ArtifactState::from_wire_name("future_state"), None);
 
-        let share = serde_json::from_value::<CreatedCircuitShare>(json!({
-            "id": Uuid::from_u128(11),
-            "circuit_id": Uuid::from_u128(8),
-            "token": null,
-            "permission": "view",
-            "revision_id": Uuid::from_u128(10),
-            "expires_at": null,
-            "revoked_at": null,
-            "created_at": "2026-07-19T00:00:00Z",
-            "sealed_at": "2026-07-19T00:00:00Z",
-            "future_delivery_count": 1
-        }))
-        .expect("additive bearer-share response field remains compatible");
-        assert_eq!(share.id, Uuid::from_u128(11));
-        assert!(share.token.is_none());
-        assert_eq!(share.permission, SharePermission::View);
-
-        let shared = serde_json::from_value::<SharedCircuit>(json!({
-            "circuit_id": Uuid::from_u128(8),
-            "title": "Precision amplifier",
-            "permission": "view",
-            "revision": {
-                "id": Uuid::from_u128(10),
-                "schema_version": 1,
-                "content_digest_version": 2,
-                "document": {"components": []},
-                "artifact_ids": [],
-                "content_sha256": "00".repeat(32),
-                "created_at": "2026-07-19T00:00:00Z",
-                "future_integrity_version": 3
-            },
-            "future_comment_count": 0
-        }))
-        .expect("additive shared-circuit response fields remain compatible");
-        assert_eq!(shared.circuit_id, Uuid::from_u128(8));
-        assert_eq!(shared.revision.id, Uuid::from_u128(10));
-
         let download = serde_json::from_value::<ArtifactDownload>(json!({
             "artifact_id": Uuid::from_u128(12),
             "kind": "model_library",
@@ -1516,62 +970,6 @@ mod tests {
         .expect("additive artifact-download response field remains compatible");
         assert_eq!(download.artifact_id, Uuid::from_u128(12));
         assert_eq!(download.download_expires_at, "2026-07-19T00:05:00Z");
-
-        assert!(
-            serde_json::from_value::<CircuitShare>(json!({
-                "id": Uuid::from_u128(11),
-                "permission": "edit",
-                "revision_id": Uuid::from_u128(10),
-                "expires_at": null,
-                "revoked_at": null,
-                "created_at": "2026-07-19T00:00:00Z"
-            }))
-            .is_err()
-        );
-
-        let invalid_owner_invitation =
-            serde_json::from_value::<CreatedWorkspaceInvitation>(json!({
-                "id": Uuid::from_u128(6),
-                "workspace_id": Uuid::from_u128(1),
-                "token": null,
-                "email": "engineer@rspice.test",
-                "role": "owner",
-                "expires_at": "2026-08-01T00:00:00Z",
-                "accepted_at": null,
-                "revoked_at": null,
-                "created_at": "2026-07-19T00:00:00Z"
-            }));
-        assert!(
-            invalid_owner_invitation.is_err(),
-            "invitation responses cannot silently broaden into ownership"
-        );
-
-        let jwks = serde_json::from_value::<LicenseJwkSet>(json!({
-            "keys": [{
-                "kty": "RSA",
-                "n": "modulus",
-                "e": "AQAB",
-                "kid": "lease-2026-01",
-                "use": "sig",
-                "alg": "PS256",
-                "future_thumbprint": "ignored"
-            }],
-            "future_set_metadata": true
-        }))
-        .expect("additive JWK fields remain compatible");
-        assert_eq!(jwks.keys[0].alg, LicenseKeyAlgorithm::Ps256);
-
-        let wrong_algorithm = serde_json::from_value::<LicenseJwkSet>(json!({
-            "keys": [{
-                "kty": "RSA",
-                "n": "modulus",
-                "e": "AQAB",
-                "kid": "lease-2026-01",
-                "use": "sig",
-                "alg": "RS256"
-            }]
-        }));
-        assert!(wrong_algorithm.is_err());
     }
 
     #[test]
@@ -1593,61 +991,6 @@ mod tests {
                 char::from(*final_character)
             );
             assert!(is_canonical_capability_token(&token));
-        }
-    }
-
-    #[test]
-    fn native_license_jwks_require_strong_canonical_rsa_keys() {
-        let modulus = URL_SAFE_NO_PAD.encode(
-            std::iter::once(0x80_u8)
-                .chain(std::iter::repeat_n(0x5a, 255))
-                .collect::<Vec<_>>(),
-        );
-        let key = LicenseJwk {
-            kty: LicenseKeyType::Rsa,
-            n: modulus,
-            e: LICENSE_RSA_PUBLIC_EXPONENT.to_owned(),
-            kid: "lease-2026-01".to_owned(),
-            key_use: LicenseKeyUse::Signature,
-            alg: LicenseKeyAlgorithm::Ps256,
-        };
-        assert!(is_valid_license_jwk(&key));
-        assert!(is_valid_license_jwk_set(&LicenseJwkSet {
-            keys: vec![key.clone()],
-        }));
-
-        let mut weak = key.clone();
-        weak.n = URL_SAFE_NO_PAD.encode(
-            std::iter::once(0x80_u8)
-                .chain(std::iter::repeat_n(0x5a, 254))
-                .collect::<Vec<_>>(),
-        );
-        assert!(!is_valid_license_jwk(&weak));
-
-        let mut noncanonical = key.clone();
-        noncanonical.n = URL_SAFE_NO_PAD.encode(
-            std::iter::once(0_u8)
-                .chain(URL_SAFE_NO_PAD.decode(&key.n).expect("test modulus"))
-                .collect::<Vec<_>>(),
-        );
-        assert!(!is_valid_license_jwk(&noncanonical));
-
-        let mut wrong_exponent = key.clone();
-        wrong_exponent.e = "Aw".to_owned();
-        assert!(!is_valid_license_jwk(&wrong_exponent));
-        assert!(!is_valid_license_jwk_set(&LicenseJwkSet {
-            keys: vec![key.clone(), key],
-        }));
-    }
-
-    #[test]
-    fn collaboration_protocol_constants_are_distinct_http_tokens() {
-        assert_eq!(COLLABORATION_PROTOCOL, "rspice.automerge.v1");
-        assert_eq!(COLLABORATION_TICKET_PROTOCOL_PREFIX, "rspice.ticket.");
-        for value in [COLLABORATION_PROTOCOL, COLLABORATION_TICKET_PROTOCOL_PREFIX] {
-            assert!(value.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_')
-            }));
         }
     }
 }

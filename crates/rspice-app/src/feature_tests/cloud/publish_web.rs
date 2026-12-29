@@ -186,8 +186,7 @@ fn retained_import_disclosure_only_applies_when_the_netlist_is_included() {
 #[test]
 fn publish_to_web_opens_its_dialog_over_a_review_build_of_the_project() {
     use rspice_app_cloud::services::cloud_account::{
-        CloudAccountService, CloudSessionPhase, CloudSessionSnapshot, EntitlementSummary,
-        PrincipalSummary,
+        CloudAccountService, CloudSessionPhase, CloudSessionSnapshot, PrincipalSummary,
     };
     use rspice_app_cloud::workbench::cloud::commands::CloudCommand;
 
@@ -200,11 +199,7 @@ fn publish_to_web_opens_its_dialog_over_a_review_build_of_the_project() {
                 email: Some("ada@example.com".to_owned()),
                 display_name: Some("Ada".to_owned()),
             }),
-            entitlements: vec![EntitlementSummary {
-                status: "active".to_owned(),
-                granted_features: vec![CLOUD_PUBLISHING_FEATURE.to_owned()],
-                valid_until: None,
-            }],
+            features: vec![CLOUD_PUBLISHING_FEATURE.to_owned()],
             ..CloudSessionSnapshot::default()
         },
     );

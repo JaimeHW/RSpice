@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use rspice_cloud_contract::{
-    API_VERSION, Circuit, CircuitRevision, CircuitVisibility, CreateCircuitRequest,
-    CreateCircuitRevisionRequest, UpdateCircuitRequest, Uuid,
+    API_VERSION, Circuit, CircuitRevision, CreateCircuitRequest, CreateCircuitRevisionRequest,
+    UpdateCircuitRequest, Uuid,
 };
 
 use crate::validation::{
@@ -50,15 +50,9 @@ pub(crate) fn revision_id_from_location(location: &str, circuit_id: Uuid) -> Opt
     (revision_id.to_string() == raw_revision_id).then_some(revision_id)
 }
 
-pub(crate) fn valid_circuit(
-    circuit: &Circuit,
-    expected_id: Option<Uuid>,
-    expected_workspace_id: Option<Uuid>,
-) -> bool {
+pub(crate) fn valid_circuit(circuit: &Circuit, expected_id: Option<Uuid>) -> bool {
     if circuit.id.is_nil()
-        || circuit.workspace_id.is_nil()
         || expected_id.is_some_and(|expected| circuit.id != expected)
-        || expected_workspace_id.is_some_and(|expected| circuit.workspace_id != expected)
         || !valid_clean_circuit_title(&circuit.title)
         || circuit.head_revision_id.is_none_or(|id| id.is_nil())
         || circuit.row_version < 1
@@ -81,15 +75,16 @@ pub(crate) fn valid_circuit(
     })
 }
 
-pub(crate) fn valid_circuit_list(circuits: &[Circuit], workspace_id: Uuid) -> bool {
-    if circuits.iter().any(|circuit| {
-        !valid_circuit(circuit, None, Some(workspace_id)) || circuit.archived_at.is_some()
-    }) || circuits
+pub(crate) fn valid_circuit_list(circuits: &[Circuit]) -> bool {
+    if circuits
         .iter()
-        .map(|circuit| circuit.id)
-        .collect::<HashSet<_>>()
-        .len()
-        != circuits.len()
+        .any(|circuit| !valid_circuit(circuit, None) || circuit.archived_at.is_some())
+        || circuits
+            .iter()
+            .map(|circuit| circuit.id)
+            .collect::<HashSet<_>>()
+            .len()
+            != circuits.len()
     {
         return false;
     }
@@ -103,11 +98,10 @@ pub(crate) fn valid_circuit_list(circuits: &[Circuit], workspace_id: Uuid) -> bo
 
 pub(crate) fn circuit_matches_create_request(
     circuit: &Circuit,
-    workspace_id: Uuid,
     request: &CreateCircuitRequest,
     replayed: bool,
 ) -> bool {
-    if !valid_circuit(circuit, None, Some(workspace_id))
+    if !valid_circuit(circuit, None)
         || !valid_revision_input(
             request.schema_version,
             &request.document,
@@ -123,7 +117,6 @@ pub(crate) fn circuit_matches_create_request(
     let title = request.title.trim();
     valid_clean_circuit_title(title)
         && circuit.title == title
-        && circuit.visibility == request.visibility.unwrap_or(CircuitVisibility::Private)
         && circuit.head_revision_id.is_some()
         && circuit.row_version == 1
         && circuit.archived_at.is_none()
@@ -137,13 +130,10 @@ pub(crate) fn circuit_matches_update_request(
     let Some(expected_row_version) = request.expected_row_version.checked_add(1) else {
         return false;
     };
-    if !valid_circuit(circuit, Some(circuit_id), None)
+    if !valid_circuit(circuit, Some(circuit_id))
         || request.expected_row_version < 0
-        || (request.title.is_none() && request.visibility.is_none() && request.archived.is_none())
+        || (request.title.is_none() && request.archived.is_none())
         || circuit.row_version != expected_row_version
-        || request
-            .visibility
-            .is_some_and(|visibility| circuit.visibility != visibility)
         || request
             .archived
             .is_some_and(|archived| archived != circuit.archived_at.is_some())
@@ -207,7 +197,7 @@ pub(crate) fn circuit_matches_revision_request(
     let Some(minimum_row_version) = request.expected_row_version.checked_add(1) else {
         return false;
     };
-    valid_circuit(circuit, Some(circuit_id), None)
+    valid_circuit(circuit, Some(circuit_id))
         && request.expected_row_version >= 0
         && request
             .parent_revision_id
@@ -235,9 +225,7 @@ mod tests {
     fn circuit(id: u128, row_version: i64, updated_at: &str) -> Circuit {
         Circuit {
             id: Uuid::from_u128(id),
-            workspace_id: Uuid::from_u128(10),
             title: "Precision amplifier".to_owned(),
-            visibility: CircuitVisibility::Private,
             head_revision_id: Some(Uuid::from_u128(20)),
             row_version,
             archived_at: None,
@@ -276,32 +264,22 @@ mod tests {
     }
 
     #[test]
-    fn circuit_and_revision_pages_are_clean_scoped_unique_and_newest_first() {
+    fn circuit_and_revision_pages_are_clean_unique_and_newest_first() {
         let newer = circuit(2, 4, "2026-07-19T00:02:00Z");
         let older = circuit(1, 3, "2026-07-19T00:01:00Z");
-        assert!(valid_circuit(
-            &newer,
-            Some(newer.id),
-            Some(newer.workspace_id)
-        ));
-        assert!(valid_circuit_list(
-            &[newer.clone(), older.clone()],
-            newer.workspace_id
-        ));
-        assert!(!valid_circuit_list(
-            &[older, newer.clone()],
-            newer.workspace_id
-        ));
+        assert!(valid_circuit(&newer, Some(newer.id)));
+        assert!(valid_circuit_list(&[newer.clone(), older.clone()]));
+        assert!(!valid_circuit_list(&[older, newer.clone()]));
 
         let mut invalid = newer;
         invalid.updated_at = "2026-07-18T23:59:59Z".to_owned();
-        assert!(!valid_circuit(&invalid, None, None));
+        assert!(!valid_circuit(&invalid, None));
         invalid.updated_at = "2026-07-19T00:02:00Z".to_owned();
         invalid.head_revision_id = None;
-        assert!(!valid_circuit(&invalid, None, None));
+        assert!(!valid_circuit(&invalid, None));
         invalid.head_revision_id = Some(Uuid::from_u128(20));
         invalid.row_version = 0;
-        assert!(!valid_circuit(&invalid, None, None));
+        assert!(!valid_circuit(&invalid, None));
 
         let newer = revision(2, "2026-07-19T00:02:00Z");
         let older = revision(1, "2026-07-19T00:01:00Z");
@@ -315,32 +293,23 @@ mod tests {
 
     #[test]
     fn mutation_successes_bind_to_normalized_commands_and_row_versions() {
-        let workspace_id = Uuid::from_u128(10);
         let artifact_id = Uuid::from_u128(30);
         let create = CreateCircuitRequest {
             title: "  Precision amplifier  ".to_owned(),
-            visibility: None,
             schema_version: 1,
             document: json!({"components": []}),
             artifact_ids: Some(vec![artifact_id]),
         };
         let created = circuit(1, 1, "2026-07-19T00:01:00Z");
-        assert!(circuit_matches_create_request(
-            &created,
-            workspace_id,
-            &create,
-            false
-        ));
+        assert!(circuit_matches_create_request(&created, &create, false));
 
         let update = UpdateCircuitRequest {
             expected_row_version: 1,
             title: Some("  Updated amplifier  ".to_owned()),
-            visibility: Some(CircuitVisibility::Public),
             archived: Some(false),
         };
         let mut updated = circuit(1, 2, "2026-07-19T00:02:00Z");
         updated.title = "Updated amplifier".to_owned();
-        updated.visibility = CircuitVisibility::Public;
         assert!(circuit_matches_update_request(
             &updated, updated.id, &update
         ));

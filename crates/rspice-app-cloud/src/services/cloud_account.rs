@@ -110,33 +110,13 @@ pub struct PrincipalSummary {
     pub display_name: Option<String>,
 }
 
-/// One entitlement row as the server projects it (history included).
-#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct EntitlementSummary {
-    pub status: String,
-    /// Explicit Boolean feature grants (`true` values only, fail closed).
-    pub granted_features: Vec<String>,
-    pub valid_until: Option<String>,
-}
-
-/// A workspace the principal can publish into.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct WorkspaceSummary {
-    pub id: String,
-    pub name: String,
-}
-
 /// Where a publication's circuit lives, as the publish dialog resolved it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PublishTarget {
     /// This project already published before: reuse its bound circuit.
-    ExistingCircuit {
-        workspace_id: uuid::Uuid,
-        circuit_id: uuid::Uuid,
-    },
-    /// First publication: create a circuit in this workspace.
+    ExistingCircuit(uuid::Uuid),
+    /// First publication: create a circuit.
     NewCircuit {
-        workspace_id: uuid::Uuid,
         /// `true` publishes a listed, indexable page; `false` stays unlisted.
         public: bool,
     },
@@ -155,7 +135,6 @@ pub(crate) struct PublishRequest {
 /// The receipt the UI persists into the project descriptor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PublishReceipt {
-    pub workspace_id: String,
     pub circuit_id: String,
     pub publication_id: String,
     pub slug: String,
@@ -310,8 +289,8 @@ pub enum LiveSessionState {
 pub struct CloudSessionSnapshot {
     pub phase: CloudSessionPhase,
     pub principal: Option<PrincipalSummary>,
-    pub entitlements: Vec<EntitlementSummary>,
-    pub workspaces: Vec<WorkspaceSummary>,
+    /// The paid cloud features the account holds, by name.
+    pub features: Vec<String>,
     /// The publish currently in flight or just finished, dialog-rendered.
     pub publish: Option<PublishState>,
     /// Publications of the project's bound circuit (Published band).
@@ -330,8 +309,7 @@ impl Default for CloudSessionSnapshot {
         Self {
             phase: CloudSessionPhase::SignedOut { last_error: None },
             principal: None,
-            entitlements: Vec::new(),
-            workspaces: Vec::new(),
+            features: Vec::new(),
             publish: None,
             publications: Vec::new(),
             live_session: None,
@@ -342,19 +320,9 @@ impl Default for CloudSessionSnapshot {
 }
 
 impl CloudSessionSnapshot {
-    /// Whether the active entitlements grant `feature` explicitly. Absence is
-    /// denial.
+    /// Whether the signed-in account holds `feature`.
     pub(crate) fn cloud_feature_enabled(&self, feature: &str) -> bool {
-        if !self.signed_in() {
-            return false;
-        }
-        let now_active = |summary: &EntitlementSummary| {
-            summary.status == "active" || summary.status == "grace_period"
-        };
-        self.entitlements
-            .iter()
-            .filter(|summary| now_active(summary))
-            .any(|summary| summary.granted_features.iter().any(|name| name == feature))
+        self.signed_in() && self.features.iter().any(|name| name == feature)
     }
 
     /// Whether a session is held, in reach of the server or not.

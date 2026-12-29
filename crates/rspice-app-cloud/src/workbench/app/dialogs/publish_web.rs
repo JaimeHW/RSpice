@@ -83,8 +83,6 @@ pub struct PublishWebDialogState {
     /// retained imported model source text.
     pub imported_models_acknowledged: bool,
     pub activate_featured: bool,
-    /// Selected workspace for a first publish (index into the session list).
-    pub workspace_index: usize,
     pub scope: Option<Result<PublishScope, String>>,
     pub submitted: bool,
 }
@@ -212,19 +210,13 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
     // Server-side facts, cloned before the body borrows the dialog's state.
     let publish_state = parts.account.snapshot().publish.clone();
     let publications = parts.account.snapshot().publications.clone();
-    let workspaces = parts.account.snapshot().workspaces.clone();
     let binding = parts
         .model
         .workspace
         .content
         .project
         .cloud_publication()
-        .map(|binding| {
-            (
-                binding.workspace_id().to_owned(),
-                binding.circuit_id().to_owned(),
-            )
-        });
+        .map(|binding| binding.circuit_id().to_owned());
     let live_publication = binding.as_ref().and_then(|_| {
         publications
             .iter()
@@ -264,10 +256,8 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
         .is_none_or(|scope| {
             scope.imported_model_sources == 0 || parts.dialog.imported_models_acknowledged
         });
-    let compose_ready = scope_ok
-        && imported_models_confirmed
-        && !parts.dialog.title.trim().is_empty()
-        && (binding.is_some() || !workspaces.is_empty());
+    let compose_ready =
+        scope_ok && imported_models_confirmed && !parts.dialog.title.trim().is_empty();
 
     let publish_label = if version_count > 0 {
         format!("Publish version {}", version_count + 1)
@@ -281,7 +271,7 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
     } else {
         (publish_label, compose_ready)
     };
-    let hint = if let Some((_, circuit)) = &binding {
+    let hint = if let Some(circuit) = &binding {
         format!("published versions never change · circuit {circuit}")
     } else {
         "published versions never change · earlier versions keep their URLs".to_owned()
@@ -346,7 +336,6 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
                         &mut columns[1],
                         dialog_state,
                         binding.is_some(),
-                        &workspaces,
                         live_publication.as_ref().map(|live| live.url_path.as_str()),
                     );
                 });
@@ -358,7 +347,6 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
                         &mut columns[1],
                         dialog_state,
                         binding.is_some(),
-                        &workspaces,
                         live_publication.as_ref().map(|live| live.url_path.as_str()),
                     );
                 });
@@ -388,7 +376,7 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
         }
         DialogChoice::Secondary => {
             if secondary_unpublishes {
-                if let (Some((_, circuit_id)), Some(live)) = (&binding, &live_publication) {
+                if let (Some(circuit_id), Some(live)) = (&binding, &live_publication) {
                     parts.dialog.open = false;
                     open_unpublish_web_dialog(
                         parts.unpublish,
@@ -406,7 +394,7 @@ pub(crate) fn render_publish_web_dialog(parts: &mut PublishWebParts<'_>, ctx: &C
             if succeeded {
                 parts.dialog.open = false;
             } else if !in_flight {
-                submit_publish(parts, binding, &workspaces);
+                submit_publish(parts, binding.as_deref());
             }
         }
     }
@@ -424,10 +412,7 @@ pub(crate) fn record_publish_receipt(
     let Some(receipt) = account.take_publish_receipt() else {
         return;
     };
-    match crate::state::ProjectCloudPublicationBinding::new(
-        receipt.workspace_id.clone(),
-        receipt.circuit_id.clone(),
-    ) {
+    match crate::state::ProjectCloudPublicationBinding::new(receipt.circuit_id.clone()) {
         Ok(binding) => {
             if let Err(error) = model.workspace.content.bind_cloud_publication(binding) {
                 model.report_warning(
@@ -486,11 +471,7 @@ fn report_unwatched_publish_failure(
 
 /// Rebuild the snapshot with the confirmed page fields and hand the
 /// publish request to the executor.
-fn submit_publish(
-    parts: &mut PublishWebParts<'_>,
-    binding: Option<(String, String)>,
-    workspaces: &[crate::services::cloud_account::WorkspaceSummary],
-) {
+fn submit_publish(parts: &mut PublishWebParts<'_>, bound_circuit: Option<&str>) {
     let include_netlist = parts.dialog.include_netlist;
     let imported_models_acknowledged = parts.dialog.imported_models_acknowledged;
     let imported_model_sources = imported_model_source_count(parts.model, include_netlist);
@@ -503,10 +484,7 @@ fn submit_publish(
     let dialog = &*parts.dialog;
     let title = dialog.title.trim().to_owned();
     let description = dialog.description.trim().to_owned();
-    let public = dialog.public_visibility;
-    let workspace_index = dialog.workspace_index;
-
-    let target = match resolve_target(binding, workspaces, workspace_index, public) {
+    let target = match resolve_target(bound_circuit, dialog.public_visibility) {
         Ok(target) => target,
         Err(message) => {
             parts.dialog.scope = Some(Err(message));
@@ -547,34 +525,15 @@ fn submit_publish(
     }
 }
 
-/// Resolve where this publish lands: the bound circuit, or a new circuit in
-/// the chosen workspace.
-fn resolve_target(
-    binding: Option<(String, String)>,
-    workspaces: &[crate::services::cloud_account::WorkspaceSummary],
-    workspace_index: usize,
-    public: bool,
-) -> Result<PublishTarget, String> {
-    if let Some((workspace_id, circuit_id)) = binding {
-        let workspace_id = uuid::Uuid::parse_str(&workspace_id)
-            .map_err(|_| "the recorded publication binding is not a valid identifier".to_owned())?;
-        let circuit_id = uuid::Uuid::parse_str(&circuit_id)
-            .map_err(|_| "the recorded publication binding is not a valid identifier".to_owned())?;
-        return Ok(PublishTarget::ExistingCircuit {
-            workspace_id,
-            circuit_id,
-        });
-    }
-    let workspace = workspaces
-        .get(workspace_index)
-        .or_else(|| workspaces.first())
-        .ok_or_else(|| "the signed-in account has no workspace to publish into".to_owned())?;
-    let workspace_id = uuid::Uuid::parse_str(&workspace.id)
-        .map_err(|_| "the session workspace list is not usable".to_owned())?;
-    Ok(PublishTarget::NewCircuit {
-        workspace_id,
-        public,
-    })
+/// Resolve where this publish lands: the circuit the project is bound to, or
+/// a new one.
+fn resolve_target(bound_circuit: Option<&str>, public: bool) -> Result<PublishTarget, String> {
+    let Some(circuit) = bound_circuit else {
+        return Ok(PublishTarget::NewCircuit { public });
+    };
+    uuid::Uuid::parse_str(circuit)
+        .map(PublishTarget::ExistingCircuit)
+        .map_err(|_| "the recorded publication binding is not a valid identifier".to_owned())
 }
 
 pub fn publication_draft(dialog: &PublishWebDialogState) -> PublicationDraft {
@@ -723,7 +682,6 @@ fn render_page_column(
     ui: &mut egui::Ui,
     dialog: &mut PublishWebDialogState,
     bound: bool,
-    workspaces: &[crate::services::cloud_account::WorkspaceSummary],
     live_url: Option<&str>,
 ) {
     let t = Tokens::get(ui.ctx());
@@ -824,26 +782,6 @@ fn render_page_column(
                 );
                 ui.selectable_value(&mut dialog.public_visibility, true, visibility_label(true));
             });
-        if workspaces.len() > 1 {
-            field_label(ui, "Workspace");
-            let selected = workspaces
-                .get(dialog.workspace_index)
-                .or_else(|| workspaces.first())
-                .map(|workspace| workspace.name.clone())
-                .unwrap_or_default();
-            crate::ui::widgets::Combo::from_id_salt("publish-web-workspace")
-                .width(ui.available_width())
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    for (index, workspace) in workspaces.iter().enumerate() {
-                        ui.selectable_value(
-                            &mut dialog.workspace_index,
-                            index,
-                            workspace.name.clone(),
-                        );
-                    }
-                });
-        }
     }
 
     ui.add_space(6.0);
@@ -1062,39 +1000,14 @@ mod tests {
 
     #[test]
     fn target_resolution_prefers_the_recorded_binding() {
-        let workspace = uuid::Uuid::from_u128(7);
         let circuit = uuid::Uuid::from_u128(9);
-        let target = resolve_target(
-            Some((workspace.to_string(), circuit.to_string())),
-            &[],
-            0,
-            true,
-        )
-        .expect("bound target resolves");
         assert_eq!(
-            target,
-            PublishTarget::ExistingCircuit {
-                workspace_id: workspace,
-                circuit_id: circuit,
-            }
+            resolve_target(Some(&circuit.to_string()), true),
+            Ok(PublishTarget::ExistingCircuit(circuit))
         );
-    }
-
-    #[test]
-    fn first_publish_needs_a_workspace_and_honors_visibility() {
-        assert!(resolve_target(None, &[], 0, false).is_err());
-        let workspace = uuid::Uuid::from_u128(11);
-        let list = vec![crate::services::cloud_account::WorkspaceSummary {
-            id: workspace.to_string(),
-            name: "Personal".to_owned(),
-        }];
-        let target = resolve_target(None, &list, 0, true).expect("workspace target resolves");
         assert_eq!(
-            target,
-            PublishTarget::NewCircuit {
-                workspace_id: workspace,
-                public: true,
-            }
+            resolve_target(None, true),
+            Ok(PublishTarget::NewCircuit { public: true })
         );
     }
 }

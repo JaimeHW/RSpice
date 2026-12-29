@@ -43,15 +43,9 @@ pub(crate) const DOWNLOAD_QUERY_NAMES: [&str; 3] = [
     "response-content-type",
 ];
 
-pub(crate) fn valid_artifact(
-    artifact: &Artifact,
-    expected_id: Option<Uuid>,
-    expected_workspace_id: Option<Uuid>,
-) -> bool {
+pub(crate) fn valid_artifact(artifact: &Artifact, expected_id: Option<Uuid>) -> bool {
     if artifact.id.is_nil()
-        || artifact.workspace_id.is_nil()
         || expected_id.is_some_and(|id| artifact.id != id)
-        || expected_workspace_id.is_some_and(|id| artifact.workspace_id != id)
         || artifact
             .file_name
             .as_deref()
@@ -92,16 +86,16 @@ pub(crate) fn valid_artifact(
     }
 }
 
-pub(crate) fn valid_artifact_list(artifacts: &[Artifact], workspace_id: Uuid) -> bool {
-    if artifacts.iter().any(|artifact| {
-        !valid_artifact(artifact, None, Some(workspace_id))
-            || artifact.state == ArtifactState::Deleted
-    }) || artifacts
+pub(crate) fn valid_artifact_list(artifacts: &[Artifact]) -> bool {
+    if artifacts
         .iter()
-        .map(|artifact| artifact.id)
-        .collect::<HashSet<_>>()
-        .len()
-        != artifacts.len()
+        .any(|artifact| !valid_artifact(artifact, None) || artifact.state == ArtifactState::Deleted)
+        || artifacts
+            .iter()
+            .map(|artifact| artifact.id)
+            .collect::<HashSet<_>>()
+            .len()
+            != artifacts.len()
     {
         return false;
     }
@@ -115,13 +109,12 @@ pub(crate) fn valid_artifact_list(artifacts: &[Artifact], workspace_id: Uuid) ->
 
 pub(crate) fn artifact_matches_request(
     artifact: &Artifact,
-    workspace_id: Uuid,
     request: &CreateArtifactUploadRequest,
 ) -> bool {
     let normalized_file_name = request.file_name.as_deref().map(str::trim);
     let normalized_content_type = request.content_type.trim().to_ascii_lowercase();
     let normalized_digest = request.content_sha256.trim();
-    valid_artifact(artifact, None, Some(workspace_id))
+    valid_artifact(artifact, None)
         && normalized_file_name.is_none_or(valid_file_name)
         && valid_content_type(&normalized_content_type)
         && decode_lower_hex_sha256(normalized_digest).is_some()
@@ -134,13 +127,12 @@ pub(crate) fn artifact_matches_request(
 
 pub(crate) fn valid_artifact_upload(
     upload: &ArtifactUpload,
-    workspace_id: Uuid,
     request: &CreateArtifactUploadRequest,
     replayed: bool,
     mode: EndpointMode,
     object_storage_origin: &Url,
 ) -> bool {
-    if !artifact_matches_request(&upload.artifact, workspace_id, request) {
+    if !artifact_matches_request(&upload.artifact, request) {
         return false;
     }
 
@@ -215,14 +207,7 @@ pub(crate) fn valid_transfer_artifact_upload(
         content_length: upload.artifact.content_length,
         content_sha256: upload.artifact.content_sha256.clone(),
     };
-    valid_artifact_upload(
-        upload,
-        upload.artifact.workspace_id,
-        &request,
-        false,
-        mode,
-        object_storage_origin,
-    )
+    valid_artifact_upload(upload, &request, false, mode, object_storage_origin)
 }
 
 pub(crate) fn valid_transfer_artifact_download(
@@ -597,7 +582,6 @@ mod tests {
         ArtifactUpload {
             artifact: Artifact {
                 id: Uuid::from_u128(1),
-                workspace_id: Uuid::from_u128(2),
                 kind: ArtifactKind::ModelLibrary,
                 state: ArtifactState::Uploading,
                 file_name: Some("models.lib".to_owned()),
@@ -623,47 +607,34 @@ mod tests {
     #[test]
     fn artifact_projections_are_structural_chronological_and_lifecycle_safe() {
         let mut artifact = upload_fixture().artifact;
-        assert!(valid_artifact(
-            &artifact,
-            Some(Uuid::from_u128(1)),
-            Some(Uuid::from_u128(2))
-        ));
+        assert!(valid_artifact(&artifact, Some(Uuid::from_u128(1))));
 
         artifact.state = ArtifactState::Available;
-        assert!(!valid_artifact(&artifact, None, None));
+        assert!(!valid_artifact(&artifact, None));
         artifact.verified_at = Some("2026-07-19T00:00:01Z".to_owned());
         artifact.updated_at = "2026-07-19T00:00:01Z".to_owned();
-        assert!(valid_artifact(&artifact, None, None));
+        assert!(valid_artifact(&artifact, None));
 
         artifact.file_name = Some("../models.lib".to_owned());
-        assert!(!valid_artifact(&artifact, None, None));
+        assert!(!valid_artifact(&artifact, None));
         artifact.file_name = Some("models.lib".to_owned());
         artifact.content_type = "Text/Plain".to_owned();
-        assert!(!valid_artifact(&artifact, None, None));
+        assert!(!valid_artifact(&artifact, None));
         artifact.content_type = "text/plain".to_owned();
         artifact.updated_at = "2026-07-18T23:59:59Z".to_owned();
-        assert!(!valid_artifact(&artifact, None, None));
+        assert!(!valid_artifact(&artifact, None));
     }
 
     #[test]
-    fn artifact_pages_are_workspace_bound_unique_and_newest_first() {
+    fn artifact_pages_are_unique_and_newest_first() {
         let newer = upload_fixture().artifact;
         let mut older = newer.clone();
         older.id = Uuid::from_u128(3);
         older.created_at = "2026-07-18T00:00:00Z".to_owned();
         older.updated_at = older.created_at.clone();
-        assert!(valid_artifact_list(
-            &[newer.clone(), older.clone()],
-            Uuid::from_u128(2)
-        ));
-        assert!(!valid_artifact_list(
-            &[older, newer.clone()],
-            Uuid::from_u128(2)
-        ));
-        assert!(!valid_artifact_list(
-            &[newer.clone(), newer],
-            Uuid::from_u128(2)
-        ));
+        assert!(valid_artifact_list(&[newer.clone(), older.clone()]));
+        assert!(!valid_artifact_list(&[older, newer.clone()]));
+        assert!(!valid_artifact_list(&[newer.clone(), newer]));
     }
 
     #[test]
@@ -672,7 +643,6 @@ mod tests {
         let mut upload = upload_fixture();
         assert!(valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -682,7 +652,6 @@ mod tests {
         upload.upload_headers = None;
         assert!(!valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -697,7 +666,6 @@ mod tests {
             .insert("x-amz-checksum-sha256".to_owned(), "AAAA".to_owned());
         assert!(!valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -709,7 +677,6 @@ mod tests {
         upload.upload_expires_at = None;
         assert!(!valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -717,7 +684,6 @@ mod tests {
         ));
         assert!(valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             true,
             EndpointMode::Production,
@@ -731,7 +697,6 @@ mod tests {
         ]));
         assert!(!valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -744,7 +709,6 @@ mod tests {
         )]));
         assert!(!valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -755,7 +719,6 @@ mod tests {
         upload.artifact.file_name = Some("wrong.lib".to_owned());
         assert!(!valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -914,7 +877,6 @@ mod tests {
         let upload = upload_fixture();
         assert!(valid_artifact_upload(
             &upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -943,7 +905,6 @@ mod tests {
             unsafe_upload.upload_url = Some(unsafe_url);
             assert!(!valid_artifact_upload(
                 &unsafe_upload,
-                Uuid::from_u128(2),
                 &request,
                 false,
                 EndpointMode::Production,
@@ -955,7 +916,6 @@ mod tests {
         overstated_upload.upload_expires_at = Some("2026-07-19T00:05:01Z".to_owned());
         assert!(!valid_artifact_upload(
             &overstated_upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -970,7 +930,6 @@ mod tests {
             .insert("x-amz-meta-unsafe".to_owned(), "value".to_owned());
         assert!(!valid_artifact_upload(
             &extra_header_upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -987,7 +946,6 @@ mod tests {
             });
         assert!(valid_artifact_upload(
             &temporary_credential_upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,
@@ -998,7 +956,6 @@ mod tests {
             .map(|url| url.replace("temporary%2Ftoken%2Bvalue%3D", "unsafe%0Atoken"));
         assert!(!valid_artifact_upload(
             &temporary_credential_upload,
-            Uuid::from_u128(2),
             &request,
             false,
             EndpointMode::Production,

@@ -129,11 +129,9 @@ fn project_copy_has_independent_identity_without_rebinding_source() {
 fn cloud_publication_binding_is_revisioned_idempotent_and_validated() {
     let mut project = ProjectDescriptor::default();
     let initial_revision = project.revision();
-    let binding = ProjectCloudPublicationBinding::new(
-        "0198c1c2-aaaa-7000-8000-000000000001".to_owned(),
-        "0198c1c2-bbbb-7000-8000-000000000002".to_owned(),
-    )
-    .expect("service identifiers validate");
+    let binding =
+        ProjectCloudPublicationBinding::new("0198c1c2-bbbb-7000-8000-000000000002".to_owned())
+            .expect("service identifier validates");
 
     let committed = project
         .bind_cloud_publication(binding.clone())
@@ -161,18 +159,12 @@ fn cloud_publication_binding_is_revisioned_idempotent_and_validated() {
         serde_json::from_value(value).expect("unbound descriptor deserializes");
     assert_eq!(unbound.cloud_publication(), None);
 
-    assert!(matches!(
-        ProjectCloudPublicationBinding::new(String::new(), "circuit".to_owned()),
-        Err(ProjectDescriptorError::InvalidCloudPublicationBinding(
-            "workspace_id"
-        ))
-    ));
-    assert!(matches!(
-        ProjectCloudPublicationBinding::new("workspace".to_owned(), "has space".to_owned()),
-        Err(ProjectDescriptorError::InvalidCloudPublicationBinding(
-            "circuit_id"
-        ))
-    ));
+    for invalid in ["", "has space"] {
+        assert!(matches!(
+            ProjectCloudPublicationBinding::new(invalid.to_owned()),
+            Err(ProjectDescriptorError::InvalidCloudPublicationBinding)
+        ));
+    }
 }
 
 #[test]

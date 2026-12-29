@@ -4,22 +4,18 @@ use std::{fmt, time::Duration};
 use futures_util::StreamExt as _;
 use http::{
     HeaderMap, Method, StatusCode,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, LOCATION, RETRY_AFTER},
+    header::{ACCEPT, CONTENT_TYPE, LOCATION, RETRY_AFTER},
 };
 use reqwest::RequestBuilder;
 use rspice_cloud_contract::{
-    API_VERSION, Artifact, ArtifactDownload, ArtifactState, ArtifactUpload, AuditEvent, BuildInfo,
-    Circuit, CircuitRevision, CircuitShare, CollaborationTicketProtocol,
-    CreateArtifactUploadRequest, CreateCircuitRequest, CreateCircuitRevisionRequest,
-    CreateCollaborationTicketRequest, CreateLiveSessionRequest, CreateLiveSessionTicketRequest,
-    CreatePublicationRequest, CreateSimulationRunRequest, CreateWorkspaceRequest,
-    CreatedCircuitShare, CreatedLiveSession, CreatedWorkspaceInvitation, CurrentPrincipal,
-    Entitlement, IssueLicenseLeaseRequest, IssuedLicenseLease, JoinLiveSessionRequest,
-    JoinedLiveSession, LicenseJwkSet, LicenseLeaseList, LiveSession, LiveSessionPolicy,
-    LiveSessionTicketProtocol, Page, ProblemDetails, PublicPublication, Publication, SharedCircuit,
-    SimulationRun, UpdateCircuitRequest, UpdateLiveSessionParticipantRequest,
-    UpdateLiveSessionPolicyRequest, UpdateWorkspaceMemberRequest, UpdateWorkspaceRequest, Uuid,
-    Workspace, WorkspaceInvitation, WorkspaceMember,
+    API_VERSION, Artifact, ArtifactDownload, ArtifactState, ArtifactUpload, BuildInfo, Circuit,
+    CircuitRevision, CreateArtifactUploadRequest, CreateCircuitRequest,
+    CreateCircuitRevisionRequest, CreateLiveSessionRequest, CreateLiveSessionTicketRequest,
+    CreatePublicationRequest, CreateSimulationRunRequest, CreatedLiveSession, CurrentPrincipal,
+    Entitlements, JoinLiveSessionRequest, JoinedLiveSession, LiveSession, LiveSessionPolicy,
+    LiveSessionTicketProtocol, Page, ProblemDetails, PublicPublication, Publication, SimulationRun,
+    UpdateCircuitRequest, UpdateLiveSessionParticipantRequest, UpdateLiveSessionPolicyRequest,
+    UpdatePublicationRequest, Uuid,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use url::Url;
@@ -27,9 +23,8 @@ use url::Url;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::error::map_transport;
 use crate::{
-    BearerToken, ClientConfig, CloudError, CreateCircuitShare, CreateWorkspaceInvitation,
-    CreatedCircuitRevision, IdempotencyKey, InvitationToken, PageRequest, ProtocolFailure,
-    ResponseMetadata, ShareToken, TransportFailure,
+    BearerToken, ClientConfig, CloudError, CreatedCircuitRevision, IdempotencyKey, PageRequest,
+    ProtocolFailure, ResponseMetadata, TransportFailure,
     artifacts::{
         valid_artifact, valid_artifact_download, valid_artifact_list, valid_artifact_upload,
     },
@@ -38,37 +33,19 @@ use crate::{
         circuit_matches_update_request, revision_id_from_location, valid_circuit,
         valid_circuit_list, valid_circuit_revision, valid_circuit_revision_list,
     },
-    collaboration::{CollaborationTicketFailure, validate_collaboration_ticket},
-    governance::{
-        created_invitation_handoff_is_safe, created_invitation_matches_request, valid_audit_events,
-        valid_workspace_invitations, valid_workspace_member, valid_workspace_members,
-        workspace_invitation_api_path,
-    },
-    identity::{valid_build_info, valid_current_principal},
-    licensing::{
-        issued_license_lease_matches_request, valid_entitlement_list, valid_license_jwks,
-        valid_license_lease_list,
-    },
+    identity::{valid_build_info, valid_current_principal, valid_entitlements},
     live_sessions::{
         LiveSessionTicketFailure, joined_session_is_coherent, valid_join_code, valid_live_session,
         validate_live_session_ticket,
     },
-    pagination::{valid_page_parts, valid_page_shape},
+    pagination::valid_page_shape,
     publications::{
         PublicationSlug, publication_api_path, publication_matches_request,
         valid_public_publication, valid_publication_list,
     },
-    shares::{
-        created_share_handoff_is_safe, created_share_matches_request, share_id_from_location,
-        valid_circuit_share, valid_circuit_share_list, valid_shared_circuit,
-    },
     simulations::{
         simulation_run_api_path, simulation_run_matches_request, valid_simulation_run,
         valid_simulation_run_list,
-    },
-    workspaces::{
-        valid_workspace, valid_workspace_list, workspace_matches_create_request,
-        workspace_matches_update_request,
     },
 };
 
@@ -90,7 +67,7 @@ pub struct CloudClient {
 impl CloudClient {
     /// Builds a client from already validated settings.
     pub fn new(config: ClientConfig) -> Result<Self, CloudError> {
-        let http = build_http_client()?;
+        let http = build_http_client(&config)?;
         Ok(Self { config, http })
     }
 
@@ -100,21 +77,6 @@ impl CloudClient {
         let response: CloudResponse<BuildInfo> =
             self.get_json(url, None, &[StatusCode::OK]).await?;
         if !valid_build_info(&response.body) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Returns public PS256 keys used to verify native license leases.
-    pub async fn get_license_jwks(&self) -> Result<CloudResponse<LicenseJwkSet>, CloudError> {
-        let url = self.url(["api", API_VERSION, "licensing", "jwks"])?;
-        let response: CloudResponse<LicenseJwkSet> =
-            self.get_json(url, None, &[StatusCode::OK]).await?;
-        if !valid_license_jwks(&response.body) {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
                 status: Some(StatusCode::OK.as_u16()),
@@ -142,22 +104,15 @@ impl CloudClient {
         Ok(response)
     }
 
-    /// Lists commercial entitlements available to the current principal.
-    pub async fn list_entitlements(
+    /// Gets the cloud features the signed-in account holds right now.
+    pub async fn get_entitlements(
         &self,
         token: &BearerToken<'_>,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<Entitlement>>, CloudError> {
-        let mut url = self.url(["api", API_VERSION, "entitlements"])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<Entitlement>> =
+    ) -> Result<CloudResponse<Entitlements>, CloudError> {
+        let url = self.url(["api", API_VERSION, "entitlements"])?;
+        let response: CloudResponse<Entitlements> =
             self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_parts(
-            response.body.items.len(),
-            response.body.next_cursor.as_deref(),
-            page.limit(),
-        ) || !valid_entitlement_list(&response.body.items)
-        {
+        if !valid_entitlements(&response.body) {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
                 status: Some(StatusCode::OK.as_u16()),
@@ -167,302 +122,18 @@ impl CloudClient {
         Ok(response)
     }
 
-    /// Lists workspaces available to the current principal.
-    pub async fn list_workspaces(
+    /// Lists the account's non-deleted artifact metadata.
+    pub async fn list_artifacts(
         &self,
         token: &BearerToken<'_>,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<Workspace>>, CloudError> {
-        let mut url = self.url(["api", API_VERSION, "workspaces"])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<Workspace>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_parts(
-            response.body.items.len(),
-            response.body.next_cursor.as_deref(),
-            page.limit(),
-        ) || !valid_workspace_list(&response.body.items)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Gets one workspace visible to the current principal.
-    pub async fn get_workspace(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-    ) -> Result<CloudResponse<Workspace>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let url = self.url(["api", API_VERSION, "workspaces", workspace_id_path.as_str()])?;
-        let response: CloudResponse<Workspace> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_workspace(&response.body, Some(workspace_id)) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Creates or exactly replays a workspace mutation under a stable key.
-    ///
-    /// The caller owns persistence and retry scheduling for the supplied key;
-    /// this method performs one network attempt. A successful response must
-    /// carry authenticated replay metadata from an idempotency-capable API.
-    pub async fn create_workspace_idempotent(
-        &self,
-        token: &BearerToken<'_>,
-        key: &IdempotencyKey<'_>,
-        request: &CreateWorkspaceRequest,
-    ) -> Result<CloudResponse<Workspace>, CloudError> {
-        let url = self.url(["api", API_VERSION, "workspaces"])?;
-        let http_request = self
-            .request(Method::POST, url.clone(), Some(token))
-            .header(IDEMPOTENCY_KEY, key.value())
-            .json(request);
-        let response = self
-            .execute_json(http_request, url, &[StatusCode::CREATED])
-            .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        if !workspace_matches_create_request(&response.body, request, replayed) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Renames a workspace with optimistic concurrency and no automatic retry.
-    pub async fn update_workspace(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        request: &UpdateWorkspaceRequest,
-    ) -> Result<CloudResponse<Workspace>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let url = self.url(["api", API_VERSION, "workspaces", workspace_id_path.as_str()])?;
-        let response = self
-            .mutation_json(Method::PATCH, url, token, request, &[StatusCode::OK])
-            .await?;
-        if !workspace_matches_update_request(&response.body, workspace_id, request) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Lists immutable administrator-visible workspace audit evidence.
-    pub async fn list_workspace_audit_events(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<AuditEvent>>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "audit-events",
-        ])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<AuditEvent>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_audit_events(&response.body.items, workspace_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Lists the current workspace roster in stable newest-first order.
-    pub async fn list_workspace_members(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<WorkspaceMember>>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "members",
-        ])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<WorkspaceMember>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_workspace_members(&response.body.items, workspace_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Adds an existing principal or changes one member's role.
-    ///
-    /// This method makes one network attempt. The returned member must bind to
-    /// the exact workspace, target principal, and requested role.
-    pub async fn update_workspace_member(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        principal_id: Uuid,
-        request: &UpdateWorkspaceMemberRequest,
-    ) -> Result<CloudResponse<WorkspaceMember>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let principal_id_path = principal_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "members",
-            principal_id_path.as_str(),
-        ])?;
-        let response = self
-            .mutation_json(Method::PUT, url, token, request, &[StatusCode::OK])
-            .await?;
-        if !valid_workspace_member(
-            &response.body,
-            Some(workspace_id),
-            Some(principal_id),
-            Some(request.role),
-        ) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Removes one workspace member without automatic retry.
-    pub async fn remove_workspace_member(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        principal_id: Uuid,
-    ) -> Result<CloudResponse<()>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let principal_id_path = principal_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "members",
-            principal_id_path.as_str(),
-        ])?;
-        let request = self.request(Method::DELETE, url.clone(), Some(token));
-        self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
-            .await
-    }
-
-    /// Lists non-secret workspace invitation lifecycle records.
-    pub async fn list_workspace_invitations(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<WorkspaceInvitation>>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "invitations",
-        ])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<WorkspaceInvitation>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_workspace_invitations(&response.body.items, workspace_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Revokes one unaccepted workspace invitation without automatic retry.
-    pub async fn revoke_workspace_invitation(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
-        invitation_id: Uuid,
-    ) -> Result<CloudResponse<()>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let invitation_id_path = invitation_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "invitations",
-            invitation_id_path.as_str(),
-        ])?;
-        let request = self.request(Method::DELETE, url.clone(), Some(token));
-        self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
-            .await
-    }
-
-    /// Lists non-deleted artifact metadata in one visible workspace.
-    pub async fn list_workspace_artifacts(
-        &self,
-        token: &BearerToken<'_>,
-        workspace_id: Uuid,
         page: PageRequest<'_>,
     ) -> Result<CloudResponse<Page<Artifact>>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "artifacts",
-        ])?;
+        let mut url = self.url(["api", API_VERSION, "artifacts"])?;
         add_page_query(&mut url, page);
         let response: CloudResponse<Page<Artifact>> =
             self.get_json(url, Some(token), &[StatusCode::OK]).await?;
         if !valid_page_shape(&response.body, page.limit())
-            || !valid_artifact_list(&response.body.items, workspace_id)
+            || !valid_artifact_list(&response.body.items)
         {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
@@ -484,17 +155,9 @@ impl CloudClient {
         &self,
         token: &BearerToken<'_>,
         key: &IdempotencyKey<'_>,
-        workspace_id: Uuid,
         request: &CreateArtifactUploadRequest,
     ) -> Result<CloudResponse<ArtifactUpload>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "artifacts",
-        ])?;
+        let url = self.url(["api", API_VERSION, "artifacts"])?;
         let http_request = self
             .request(Method::POST, url.clone(), Some(token))
             .header(IDEMPOTENCY_KEY, key.value())
@@ -511,7 +174,6 @@ impl CloudClient {
         };
         if !valid_artifact_upload(
             &response.body,
-            workspace_id,
             request,
             replayed,
             self.config.mode,
@@ -526,7 +188,7 @@ impl CloudClient {
         Ok(response)
     }
 
-    /// Gets one tenant-scoped artifact's integrity and lifecycle metadata.
+    /// Gets one artifact's integrity and lifecycle metadata.
     pub async fn get_artifact(
         &self,
         token: &BearerToken<'_>,
@@ -605,26 +267,18 @@ impl CloudClient {
             .await
     }
 
-    /// Lists visible circuits in one workspace.
+    /// Lists the account's active circuits.
     pub async fn list_circuits(
         &self,
         token: &BearerToken<'_>,
-        workspace_id: Uuid,
         page: PageRequest<'_>,
     ) -> Result<CloudResponse<Page<Circuit>>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "circuits",
-        ])?;
+        let mut url = self.url(["api", API_VERSION, "circuits"])?;
         add_page_query(&mut url, page);
         let response: CloudResponse<Page<Circuit>> =
             self.get_json(url, Some(token), &[StatusCode::OK]).await?;
         if !valid_page_shape(&response.body, page.limit())
-            || !valid_circuit_list(&response.body.items, workspace_id)
+            || !valid_circuit_list(&response.body.items)
         {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
@@ -645,7 +299,7 @@ impl CloudClient {
         let url = self.url(["api", API_VERSION, "circuits", circuit_id_path.as_str()])?;
         let response: CloudResponse<Circuit> =
             self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        require_valid_circuit(response, Some(circuit_id), None, StatusCode::OK)
+        require_valid_circuit(response, circuit_id, StatusCode::OK)
     }
 
     /// Creates or exactly replays a circuit and its initial revision.
@@ -657,17 +311,9 @@ impl CloudClient {
         &self,
         token: &BearerToken<'_>,
         key: &IdempotencyKey<'_>,
-        workspace_id: Uuid,
         request: &CreateCircuitRequest,
     ) -> Result<CloudResponse<Circuit>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "circuits",
-        ])?;
+        let url = self.url(["api", API_VERSION, "circuits"])?;
         let http_request = self
             .request(Method::POST, url.clone(), Some(token))
             .header(IDEMPOTENCY_KEY, key.value())
@@ -682,7 +328,7 @@ impl CloudClient {
                 metadata: response.metadata,
             });
         };
-        if !circuit_matches_create_request(&response.body, workspace_id, request, replayed) {
+        if !circuit_matches_create_request(&response.body, request, replayed) {
             return Err(CloudError::Protocol {
                 failure: ProtocolFailure::InvalidSuccessResponse,
                 status: Some(StatusCode::CREATED.as_u16()),
@@ -843,50 +489,6 @@ impl CloudClient {
             status: response.status,
             metadata: response.metadata,
         })
-    }
-
-    /// Issues one short-lived request-target-safe live-collaboration ticket.
-    ///
-    /// This method sends a stable caller-owned client-instance identifier,
-    /// makes one network attempt, validates the returned circuit-bound
-    /// WebSocket endpoint and canonical credential protocol. The response body contains a
-    /// bearer capability and is therefore redacted from diagnostic formatting.
-    pub async fn issue_collaboration_ticket(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        client_instance_id: Uuid,
-    ) -> Result<CloudResponse<CollaborationTicketProtocol>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "collaboration",
-            "ticket-protocols",
-        ])?;
-        let request = CreateCollaborationTicketRequest {
-            client_instance_id: Some(client_instance_id),
-        };
-        let response: CloudResponse<CollaborationTicketProtocol> = self
-            .mutation_json(Method::POST, url, token, &request, &[StatusCode::CREATED])
-            .await?;
-        if let Err(failure) =
-            validate_collaboration_ticket(&response.body, circuit_id, client_instance_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: match failure {
-                    CollaborationTicketFailure::Invalid => ProtocolFailure::InvalidSuccessResponse,
-                    CollaborationTicketFailure::CapabilityExpired => {
-                        ProtocolFailure::CapabilityExpired
-                    }
-                },
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
     }
 
     /// Goes live: creates the caller's single live session, or exactly
@@ -1364,6 +966,42 @@ impl CloudClient {
         Ok(response)
     }
 
+    /// Lists or unlists one live publication. Its address and content stay the
+    /// same.
+    pub async fn update_circuit_publication(
+        &self,
+        token: &BearerToken<'_>,
+        circuit_id: Uuid,
+        publication_id: Uuid,
+        request: &UpdatePublicationRequest,
+    ) -> Result<CloudResponse<Publication>, CloudError> {
+        let circuit_id_path = circuit_id.to_string();
+        let publication_id_path = publication_id.to_string();
+        let url = self.url([
+            "api",
+            API_VERSION,
+            "circuits",
+            circuit_id_path.as_str(),
+            "publications",
+            publication_id_path.as_str(),
+        ])?;
+        let response: CloudResponse<Publication> = self
+            .mutation_json(Method::PATCH, url, token, request, &[StatusCode::OK])
+            .await?;
+        if response.body.id != publication_id
+            || response.body.visibility != request.visibility
+            || response.body.unpublished_at.is_some()
+            || !valid_publication_list(std::slice::from_ref(&response.body), circuit_id)
+        {
+            return Err(CloudError::Protocol {
+                failure: ProtocolFailure::InvalidSuccessResponse,
+                status: Some(StatusCode::OK.as_u16()),
+                metadata: response.metadata,
+            });
+        }
+        Ok(response)
+    }
+
     /// Soft-unpublishes one immutable publication without recycling its slug.
     ///
     /// The server operation is idempotent, but the client makes one network
@@ -1432,376 +1070,6 @@ impl CloudClient {
             &self.config.object_storage_origin,
             StatusCode::OK,
         )
-    }
-
-    /// Gets the current head revision of a circuit with public visibility.
-    ///
-    /// This unauthenticated discovery projection can change whenever the
-    /// circuit head or metadata changes. Use [`Self::resolve_publication`] for
-    /// a stable engineering reference suitable for an RSpice `/c/<slug>` URL.
-    pub async fn get_public_circuit(
-        &self,
-        circuit_id: Uuid,
-    ) -> Result<CloudResponse<SharedCircuit>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "public",
-            "circuits",
-            circuit_id_path.as_str(),
-        ])?;
-        let response: CloudResponse<SharedCircuit> =
-            self.get_json(url, None, &[StatusCode::OK]).await?;
-        require_shared_circuit(response, Some(circuit_id), StatusCode::OK)
-    }
-
-    /// Lists non-secret bearer-share metadata for one managed circuit.
-    pub async fn list_circuit_shares(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<Page<CircuitShare>>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let mut url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "shares",
-        ])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<Page<CircuitShare>> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_shape(&response.body, page.limit())
-            || !valid_circuit_share_list(&response.body.items, circuit_id)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Gets one circuit share's non-secret management metadata.
-    pub async fn get_circuit_share(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        share_id: Uuid,
-    ) -> Result<CloudResponse<CircuitShare>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let share_id_path = share_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "shares",
-            share_id_path.as_str(),
-        ])?;
-        let response: CloudResponse<CircuitShare> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_circuit_share(&response.body, circuit_id, Some(share_id)) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Creates or exactly replays a client-committed bearer share.
-    ///
-    /// The caller durably owns the raw token, complete command, and key. This
-    /// method makes one network attempt, serializes only the token commitment,
-    /// requires replay and circuit-bound `Location` metadata, and rejects any
-    /// keyed success that returns a raw bearer token.
-    pub async fn create_circuit_share_idempotent(
-        &self,
-        token: &BearerToken<'_>,
-        key: &IdempotencyKey<'_>,
-        circuit_id: Uuid,
-        request: &CreateCircuitShare<'_>,
-    ) -> Result<CloudResponse<CreatedCircuitShare>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "shares",
-        ])?;
-        let http_request = self
-            .request(Method::POST, url.clone(), Some(token))
-            .header(IDEMPOTENCY_KEY, key.value())
-            .json(request);
-        let response: CloudResponse<CreatedCircuitShare> = self
-            .execute_json(http_request, url, &[StatusCode::CREATED])
-            .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        let Some(location) = response.metadata.location() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        if share_id_from_location(location, circuit_id) != Some(response.body.id)
-            || !created_share_matches_request(&response.body, circuit_id, request, replayed)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        if !created_share_handoff_is_safe(&response.body) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::CapabilityExpired,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Revokes one managed bearer share without automatic retry.
-    pub async fn revoke_circuit_share(
-        &self,
-        token: &BearerToken<'_>,
-        circuit_id: Uuid,
-        share_id: Uuid,
-    ) -> Result<CloudResponse<()>, CloudError> {
-        let circuit_id_path = circuit_id.to_string();
-        let share_id_path = share_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "circuits",
-            circuit_id_path.as_str(),
-            "shares",
-            share_id_path.as_str(),
-        ])?;
-        let request = self.request(Method::DELETE, url.clone(), Some(token));
-        self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
-            .await
-    }
-
-    /// Resolves an active bearer share through the stable no-secret target.
-    ///
-    /// The share capability is sent only in the sensitive `Authorization`
-    /// field; the server does not expose a token-in-path alternative.
-    pub async fn resolve_circuit_share(
-        &self,
-        share_token: ShareToken<'_>,
-    ) -> Result<CloudResponse<SharedCircuit>, CloudError> {
-        let url = self.url(["api", API_VERSION, "shares", "resolve"])?;
-        let request = self.request_with_share_token(Method::GET, url.clone(), share_token);
-        let response = self.execute_json(request, url, &[StatusCode::OK]).await?;
-        require_shared_circuit(response, None, StatusCode::OK)
-    }
-
-    /// Issues a short-lived download for one artifact snapshotted by a share.
-    ///
-    /// Both the share credential and returned presigned URL are bearer
-    /// capabilities. The request uses only the stable no-secret target and the
-    /// response body remains redacted from diagnostic formatting.
-    pub async fn download_shared_artifact(
-        &self,
-        share_token: ShareToken<'_>,
-        artifact_id: Uuid,
-    ) -> Result<CloudResponse<ArtifactDownload>, CloudError> {
-        let artifact_id_path = artifact_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "shares",
-            "artifacts",
-            artifact_id_path.as_str(),
-            "download",
-        ])?;
-        let request = self.request_with_share_token(Method::GET, url.clone(), share_token);
-        let response = self.execute_json(request, url, &[StatusCode::OK]).await?;
-        require_artifact_download(
-            response,
-            artifact_id,
-            self.config.mode,
-            &self.config.object_storage_origin,
-            StatusCode::OK,
-        )
-    }
-
-    /// Creates or exactly replays a client-committed workspace invitation.
-    ///
-    /// The caller owns durable storage of the raw invitation token, command,
-    /// and idempotency key as well as all retry scheduling. This method makes
-    /// one network attempt, serializes only the token commitment, requires
-    /// explicit replay metadata plus an exact resource Location, and rejects a
-    /// keyed success that returns a raw token contrary to the preferred
-    /// protocol.
-    pub async fn create_workspace_invitation_idempotent(
-        &self,
-        token: &BearerToken<'_>,
-        key: &IdempotencyKey<'_>,
-        workspace_id: Uuid,
-        request: &CreateWorkspaceInvitation<'_>,
-    ) -> Result<CloudResponse<CreatedWorkspaceInvitation>, CloudError> {
-        let workspace_id_path = workspace_id.to_string();
-        let url = self.url([
-            "api",
-            API_VERSION,
-            "workspaces",
-            workspace_id_path.as_str(),
-            "invitations",
-        ])?;
-        let http_request = self
-            .request(Method::POST, url.clone(), Some(token))
-            .header(IDEMPOTENCY_KEY, key.value())
-            .json(request);
-        let response: CloudResponse<CreatedWorkspaceInvitation> = self
-            .execute_json(http_request, url, &[StatusCode::CREATED])
-            .await?;
-        let Some(replayed) = response.metadata.idempotency_replayed() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        let Some(location) = response.metadata.location() else {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidMetadata,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        };
-        if location != workspace_invitation_api_path(workspace_id, response.body.id)
-            || !created_invitation_matches_request(&response.body, workspace_id, request, replayed)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        if !created_invitation_handoff_is_safe(&response.body) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::CapabilityExpired,
-                status: Some(StatusCode::CREATED.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Accepts a workspace invitation through the stable no-secret request target.
-    ///
-    /// The OIDC credential is sent only in `Authorization`; the distinct
-    /// invitation capability is sent only in the bounded JSON body. This
-    /// method makes one network attempt and leaves any retry to the caller.
-    pub async fn accept_workspace_invitation(
-        &self,
-        oidc_token: &BearerToken<'_>,
-        invitation_token: InvitationToken<'_>,
-    ) -> Result<CloudResponse<WorkspaceMember>, CloudError> {
-        #[derive(Serialize)]
-        struct AcceptInvitationRequest<'a> {
-            token: &'a str,
-        }
-
-        let url = self.url(["api", API_VERSION, "invitations", "accept"])?;
-        let request = AcceptInvitationRequest {
-            token: invitation_token.as_str(),
-        };
-        let response = self
-            .mutation_json(Method::POST, url, oidc_token, &request, &[StatusCode::OK])
-            .await?;
-        if !valid_workspace_member(&response.body, None, None, None) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Lists renewable native license lease records for the current principal.
-    pub async fn list_license_leases(
-        &self,
-        token: &BearerToken<'_>,
-        page: PageRequest<'_>,
-    ) -> Result<CloudResponse<LicenseLeaseList>, CloudError> {
-        let mut url = self.url(["api", API_VERSION, "license-leases"])?;
-        add_page_query(&mut url, page);
-        let response: CloudResponse<LicenseLeaseList> =
-            self.get_json(url, Some(token), &[StatusCode::OK]).await?;
-        if !valid_page_parts(
-            response.body.items.len(),
-            response.body.next_cursor.as_deref(),
-            page.limit(),
-        ) || !valid_license_lease_list(&response.body.items)
-        {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(StatusCode::OK.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Issues or explicitly retries a device-bound native license lease.
-    ///
-    /// The supplied request UUID makes a caller-controlled retry safe. This
-    /// method sends the request exactly once and never schedules that retry.
-    pub async fn issue_license_lease(
-        &self,
-        token: &BearerToken<'_>,
-        request: &IssueLicenseLeaseRequest,
-    ) -> Result<CloudResponse<IssuedLicenseLease>, CloudError> {
-        let url = self.url(["api", API_VERSION, "license-leases"])?;
-        let response: CloudResponse<IssuedLicenseLease> = self
-            .mutation_json(
-                Method::POST,
-                url,
-                token,
-                request,
-                &[StatusCode::OK, StatusCode::CREATED],
-            )
-            .await?;
-        if !issued_license_lease_matches_request(&response.body, request) {
-            return Err(CloudError::Protocol {
-                failure: ProtocolFailure::InvalidSuccessResponse,
-                status: Some(response.status.as_u16()),
-                metadata: response.metadata,
-            });
-        }
-        Ok(response)
-    }
-
-    /// Revokes a renewable native license lease without automatic retry.
-    pub async fn revoke_license_lease(
-        &self,
-        token: &BearerToken<'_>,
-        lease_id: Uuid,
-    ) -> Result<CloudResponse<()>, CloudError> {
-        let lease_id = lease_id.to_string();
-        let url = self.url(["api", API_VERSION, "license-leases", lease_id.as_str()])?;
-        let request = self.request(Method::DELETE, url.clone(), Some(token));
-        self.execute_empty(request, url, &[StatusCode::NO_CONTENT])
-            .await
     }
 
     async fn get_json<T: DeserializeOwned>(
@@ -1950,29 +1218,14 @@ impl CloudClient {
         crate::wasm_transport::send(&self.config, request, requested_url).await
     }
     fn request(&self, method: Method, url: Url, token: Option<&BearerToken<'_>>) -> RequestBuilder {
-        let mut request = self.base_request(method, url);
-        if let Some(token) = token {
-            request = request.bearer_auth(token.secret());
-        }
-        request
-    }
-
-    fn request_with_share_token(
-        &self,
-        method: Method,
-        url: Url,
-        token: ShareToken<'_>,
-    ) -> RequestBuilder {
-        self.base_request(method, url)
-            .header(AUTHORIZATION, token.authorization_value())
-    }
-
-    fn base_request(&self, method: Method, url: Url) -> RequestBuilder {
-        let request = self
+        let mut request = self
             .http
             .request(method, url)
             .header(ACCEPT, ACCEPT_JSON)
             .timeout(self.config.request_timeout);
+        if let Some(token) = token {
+            request = request.bearer_auth(token.secret());
+        }
         harden_platform_request(request)
     }
 
@@ -1992,11 +1245,10 @@ impl CloudClient {
 
 fn require_valid_circuit(
     response: CloudResponse<Circuit>,
-    expected_id: Option<Uuid>,
-    expected_workspace_id: Option<Uuid>,
+    expected_id: Uuid,
     status: StatusCode,
 ) -> Result<CloudResponse<Circuit>, CloudError> {
-    if !valid_circuit(&response.body, expected_id, expected_workspace_id) {
+    if !valid_circuit(&response.body, Some(expected_id)) {
         return Err(CloudError::Protocol {
             failure: ProtocolFailure::InvalidSuccessResponse,
             status: Some(status.as_u16()),
@@ -2012,24 +1264,9 @@ fn require_artifact(
     expected_state: Option<ArtifactState>,
     status: StatusCode,
 ) -> Result<CloudResponse<Artifact>, CloudError> {
-    if !valid_artifact(&response.body, Some(expected_id), None)
+    if !valid_artifact(&response.body, Some(expected_id))
         || expected_state.is_some_and(|state| response.body.state != state)
     {
-        return Err(CloudError::Protocol {
-            failure: ProtocolFailure::InvalidSuccessResponse,
-            status: Some(status.as_u16()),
-            metadata: response.metadata,
-        });
-    }
-    Ok(response)
-}
-
-fn require_shared_circuit(
-    response: CloudResponse<SharedCircuit>,
-    expected_circuit_id: Option<Uuid>,
-    status: StatusCode,
-) -> Result<CloudResponse<SharedCircuit>, CloudError> {
-    if !valid_shared_circuit(&response.body, expected_circuit_id) {
         return Err(CloudError::Protocol {
             failure: ProtocolFailure::InvalidSuccessResponse,
             status: Some(status.as_u16()),
@@ -2264,21 +1501,23 @@ fn add_page_query(url: &mut Url, page: PageRequest<'_>) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn build_http_client() -> Result<reqwest::Client, CloudError> {
-    reqwest::Client::builder()
+fn build_http_client(config: &ClientConfig) -> Result<reqwest::Client, CloudError> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .user_agent(concat!("rspice-cloud-client/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| CloudError::Transport {
-            failure: TransportFailure::ClientBuild,
-            status: None,
-            metadata: None,
-        })
+        .user_agent(concat!("rspice-cloud-client/", env!("CARGO_PKG_VERSION")));
+    if config.mode() == crate::EndpointMode::LoopbackDevelopment {
+        // The system's proxy cannot reach a server on this machine.
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|_| CloudError::Transport {
+        failure: TransportFailure::ClientBuild,
+        status: None,
+        metadata: None,
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn build_http_client() -> Result<reqwest::Client, CloudError> {
+fn build_http_client(_config: &ClientConfig) -> Result<reqwest::Client, CloudError> {
     reqwest::Client::builder()
         .build()
         .map_err(|_| CloudError::Transport {
@@ -2329,27 +1568,6 @@ mod tests {
         assert_eq!(authorization, "Bearer header.payload.signature");
         assert!(authorization.is_sensitive());
         assert!(!format!("{request:?}").contains(raw));
-
-        let raw_share_token = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        let share_token = ShareToken::new(raw_share_token).expect("valid share token");
-        let share_request = cloud
-            .request_with_share_token(
-                Method::GET,
-                Url::parse("http://127.0.0.1:8080/api/v1/shares/resolve").expect("valid share URL"),
-                share_token,
-            )
-            .build()
-            .expect("build share request");
-        let share_authorization = share_request
-            .headers()
-            .get(AUTHORIZATION)
-            .expect("share authorization header");
-        assert_eq!(
-            share_authorization.to_str().expect("ASCII authorization"),
-            format!("Bearer {raw_share_token}")
-        );
-        assert!(share_authorization.is_sensitive());
-        assert!(!format!("{share_request:?}").contains(raw_share_token));
     }
 
     #[test]
