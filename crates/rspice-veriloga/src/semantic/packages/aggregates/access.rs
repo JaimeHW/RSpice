@@ -243,8 +243,11 @@ impl<'a> Access<'a> {
                 return;
             }
         }
+        // A single default can also fill a packed vector whose width is
+        // first resolved in a generated or procedural scope.
         if let Expression::ArrayLiteral(a) = expr
-            && a.keys.is_some()
+            && let Some(keys) = a.keys.as_deref()
+            && !(a.assignment_pattern && matches!(keys, [key] if key == "default"))
         {
             self.check::<()>(Err(error(
                 "named assignment pattern requires a packed struct destination".into(),

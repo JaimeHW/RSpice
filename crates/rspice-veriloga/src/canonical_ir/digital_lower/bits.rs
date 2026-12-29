@@ -159,10 +159,29 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             || lowerer.constants.layouts.contains_key(name)
             || lowerer.analog_variables.contains_key(name)
     };
+    // A query has no assignment context of its own. In an unevaluated
+    // function call, only the input formals supply one to their arguments.
+    let mut pattern_widths = HashMap::<*const Expression, u32>::new();
     let mut valid = true;
     crate::ast::visit_expression_while(operand, &mut |value| {
         valid &= match value {
             Expression::Identifier(id) => known(&id.name),
+            Expression::Conditional(branch) => {
+                if let Some(width) = pattern_widths.remove(&std::ptr::from_ref(value)) {
+                    pattern_widths.insert(&*branch.then_expr, width);
+                    pattern_widths.insert(&*branch.else_expr, width);
+                }
+                true
+            }
+            Expression::ArrayLiteral(literal) if literal.assignment_pattern => pattern_widths
+                .remove(&std::ptr::from_ref(value))
+                .is_some_and(|width| {
+                    if let Some(keys) = literal.keys.as_deref() {
+                        matches!(keys, [key] if key == "default")
+                    } else {
+                        shapes.group_width(&literal.elements) == Some(width)
+                    }
+                }),
             Expression::ArrayLiteral(literal) => shapes.group_width(&literal.elements).is_some(),
             Expression::ArrayAccess(access) => {
                 known(&access.array) && !shapes.get(&access.index).real
@@ -215,11 +234,20 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             }
             Expression::Digital(node) => node.base_name().is_none_or(|name| known(name)),
             Expression::Call(call) => {
-                lowerer
-                    .user_function(call)
-                    .is_some_and(|sig| sig.params.len() == call.args.len())
-                    || super::super::digital_value::DigitalMathFunction::from_ams_name(&call.name)
+                if let Some(sig) = lowerer.user_function(call) {
+                    for ((direction, shape), argument) in sig.params.iter().zip(&call.args) {
+                        if *direction == crate::ast::PortDirection::Input
+                            && shape.packed
+                            && crate::parser::assignment_pattern(argument)
+                        {
+                            pattern_widths.insert(argument, shape.width());
+                        }
+                    }
+                    sig.params.len() == call.args.len()
+                } else {
+                    super::super::digital_value::DigitalMathFunction::from_ams_name(&call.name)
                         .is_some_and(|function| function.arity() == call.args.len())
+                }
             }
             Expression::SystemFunction(call) => {
                 use super::super::digital::{DigitalSystemCallKind, DigitalTimeQuery};

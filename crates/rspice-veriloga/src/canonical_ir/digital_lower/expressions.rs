@@ -135,7 +135,12 @@ impl Shapes {
         })
     }
 
-    fn prepare_elements(&mut self, lowerer: &ProcessLowerer<'_>, elements: &[ArrayLiteralElement]) {
+    fn prepare_elements(
+        &mut self,
+        lowerer: &ProcessLowerer<'_>,
+        elements: &[ArrayLiteralElement],
+        pattern: bool,
+    ) {
         let mut pending: Vec<_> = elements
             .iter()
             .rev()
@@ -143,6 +148,9 @@ impl Shapes {
             .collect();
         while let Some((element, ready)) = pending.pop() {
             let width = match element {
+                // An unsized pattern in an unevaluated function argument
+                // supplies one element per value, regardless of literal width.
+                ArrayLiteralElement::Value(_) if pattern => Some(1),
                 ArrayLiteralElement::Value(value) => {
                     // Real expressions have no concatenation width. Zero is
                     // reserved for a valid, explicitly empty replication.
@@ -158,7 +166,7 @@ impl Shapes {
                     }
                     self.group_width(&value.elements)
                         .filter(|width| *width > 0)
-                        .zip(self.count(&value.count))
+                        .zip(self.count(&value.count).filter(|&n| !pattern || n > 0))
                         .and_then(|(width, count)| width.checked_mul(count))
                         .filter(|width| *width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH)
                 }
@@ -322,7 +330,9 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     result.prepare_constant(lowerer, bound);
                 }
             }
-            Expression::ArrayLiteral(value) => result.prepare_elements(lowerer, &value.elements),
+            Expression::ArrayLiteral(value) => {
+                result.prepare_elements(lowerer, &value.elements, value.assignment_pattern)
+            }
             Expression::Digital(DigitalExpr::PartSelect(value)) => {
                 result.prepare_constant(lowerer, &value.msb);
                 result.prepare_constant(lowerer, &value.lsb);
@@ -1116,7 +1126,13 @@ pub(super) fn lower_prepared(
         // Push right before left: stack execution preserves source order.
         match expression {
             Expression::ArrayLiteral(value) => {
-                if shapes
+                if value.assignment_pattern {
+                    lowerer.invalid(
+                        "an assignment pattern needs a packed destination",
+                        value.span,
+                    );
+                    values.push(lowerer.unknown(1));
+                } else if shapes
                     .group_width(&value.elements)
                     .is_none_or(|width| width == 0)
                 {

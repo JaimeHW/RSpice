@@ -45,6 +45,11 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "if (1) begin : row logic scalar='{1}; end",
         "function logic f(); return '{1}; endfunction initial data=f();",
         "function int f(input logic x); return x; endfunction initial data=f('{1});",
+        "initial begin real x; x='{default:1}; end",
+        "initial begin real x; x='{1}; end",
+        "initial data=$bits('{default:1});",
+        "initial data=$size({'{1}});",
+        "function int f(input logic [1:0] x); return x; endfunction initial data=$bits(f('{1}));",
         "logic [0:1][1:0][3:0] v; initial v='{default:'{1,0}};",
         "localparam logic scalar='{1};",
         "logic [7:0] v; initial v[0]='{default:1};",
@@ -501,6 +506,26 @@ fn one_bit_packed_patterns_are_distinct_from_scalar_assignments() {
         end endgenerate
     endmodule"#;
     assert_eq!(execute(source, ["result"]), ["1110"]);
+}
+
+#[test]
+fn generated_and_local_defaults_use_the_destination_axis() {
+    let source = r#"module m;
+        logic [7:0] result;
+        generate for (genvar g=4; g<5; g++) begin : row
+            function automatic logic [g-1:0] f(input logic [g-1:0] v);
+                return v ? '{default:1} : '{default:0};
+            endfunction
+            initial begin
+                logic [g-1:0] x;
+                x='{default:1};
+                x[2:2]='{default:0};
+                if ($bits(f('{default:1}))==g)
+                    result={f('{default:1}),x};
+            end
+        end endgenerate
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111011"]);
 }
 
 #[test]
