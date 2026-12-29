@@ -2365,8 +2365,18 @@ impl<R: std::ops::Deref<Target = [NoiseResult]>> IntegratedNoise<R> {
     /// step's output by the gain at the step's upper frequency (ngspice
     /// noisean.c, each device's INT_NOIZ pass; cktnoise.c:121 takes the root
     /// unless `sqrnoise` is set). Returns `(output, input)`, with a NaN
-    /// input total if any input sample is unavailable.
+    /// input total if any input sample is unavailable. A nonzero spectrum
+    /// without its individual sources cannot reconstruct this plot. Use
+    /// [NoiseTotals::spice_band_totals] for that compact representation.
     pub fn spice_band_totals(&self) -> (Value, Value) {
+        if self.results.len() > 1
+            && self.results.iter().any(|point| {
+                point.contributions.is_empty()
+                    && (point.output_noise_density != 0. || point.input_referred_density != 0.)
+            })
+        {
+            return (Value::NAN, Value::NAN);
+        }
         let mut band = SpiceNoiseBand::default();
         for pair in self.results.windows(2) {
             band.add_step(&pair[0], &pair[1]);

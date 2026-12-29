@@ -3557,6 +3557,8 @@ impl Engine {
 
     /// Solve the same named sweep as [Self::run_noise_named_with_input_source_and_abort],
     /// keeping only the two spectra, transfer gain and rawfile band totals.
+    /// Band integration needs strictly increasing frequencies. For an
+    /// arbitrary order, request spectra without band totals instead.
     /// This opt-in mode processes points in order and retains at most two
     /// frequencies' contributions, even when the parallel solver is enabled.
     #[allow(clippy::too_many_arguments)]
@@ -3743,6 +3745,13 @@ impl Engine {
             return Err(SimulationError::Circuit(format!(
                 "Noise frequencies must be finite and strictly positive, got {frequency}"
             )));
+        }
+        if matches!(retention, NoiseRetention::Totals(_))
+            && frequencies.windows(2).any(|pair| pair[1] <= pair[0])
+        {
+            return Err(SimulationError::Circuit(
+                "Noise band totals require strictly increasing frequencies".into(),
+            ));
         }
         if !temperature.is_finite() || temperature <= 0.0 {
             return Err(SimulationError::Circuit(format!(

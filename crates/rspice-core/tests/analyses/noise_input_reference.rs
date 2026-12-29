@@ -660,9 +660,20 @@ fn totals_only_noise_keeps_exact_spectra_and_band_with_a_linear_result_budget() 
             &NoAbort,
         )
     };
+    for invalid in [[10., 10.], [10., 1.]] {
+        let err = limited(budget)
+            .run_noise_totals_named_with_input_source_and_abort(
+                &deck, "out", None, "IIN", &invalid, 300.15, &NoAbort,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("strictly increasing"), "{err}");
+    }
     let compact = totals(&limited(budget)).unwrap();
     assert_eq!(compact.spice_band_totals, expected);
     let verify = |points: &[NoiseResult]| {
+        let missing =
+            rspice_core::analysis::IntegratedNoise::from_slice(points).spice_band_totals();
+        assert!(missing.0.is_nan() && missing.1.is_nan());
         assert_eq!(points.len(), detailed.len());
         for (point, full) in points.iter().zip(&detailed) {
             assert_eq!(point.retained_value_count(), 5);
