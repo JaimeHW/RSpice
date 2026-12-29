@@ -516,6 +516,22 @@ fn direct_product(
                 Some(if condition == 0. { no } else { yes })
             }
             PushConst(v) => Some(Scalar(v)),
+            // A change of bias starts a fresh trace. These loads are
+            // fixed for this measurement, including all probe replays.
+            PushTemperature => Some(Scalar(context.temperature)),
+            PushTime => Some(Scalar(context.time)),
+            PushVt => Some(Scalar(context.vt())),
+            PushVtPerKelvin => Some(Scalar(context.thermal_voltage_per_kelvin)),
+            PushMfactor => Some(Scalar(context.multiplicity)),
+            PushPortConnected(port) => Some(Scalar(f64::from(context.port_connected(port)))),
+            PushSimParamValue(key) => context.simparam(key).ok().map(Scalar),
+            PushSimParamPresent(key) => Some(Scalar(f64::from(
+                context.simulation_parameters.get_parameter(key).is_some(),
+            ))),
+            Analysis(query) => {
+                let bit = 1_u32.checked_shl(u32::from(query)).unwrap_or(0);
+                Some(Scalar(f64::from(context.analysis_query_mask() & bit != 0)))
+            }
             PushParam(i) => context.parameters.get(i).copied().map(Scalar),
             PushParamGiven(i) => context
                 .param_given

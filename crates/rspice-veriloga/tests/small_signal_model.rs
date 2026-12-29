@@ -431,6 +431,8 @@ fn scaled_source_paths_keep_their_polarity_and_copy_count() {
         ("cos(V(p))*x+ddt(x)*a*a*a*b*b*b", 1. + j),
         ("ddt(exp(V(p))*x)*a*a*a*b*b*b", j),
         ("tanh(ddt(x)*a*a*a)*b*b*b", j),
+        ("ddt(x)*a*a*a*$mfactor*b*b*b", 9. * j),
+        (r#"ddt(x)*a*a*a*(analysis("tran") ? 1 : 2)*b*b*b"#, 2. * j),
         ("sin(absdelay(x*a*a*a,0.5))*b*b*b", (-0.5 * j).exp()),
         ("atan(idt(x*b*b*b,0))*a*a*a", -j),
         ("sin(laplace_nd(x*a*a*a,'{2},'{1,1}))*b*b*b", 1. - j),
@@ -887,6 +889,29 @@ fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
             })
             .unwrap();
         assert!((direct - charge).abs() < 1e-12, "{body}: {direct}");
+    }
+}
+
+#[test]
+fn transfer_bias_tracks_the_current_temperature() {
+    let fixture = DeviceFixture::compile(&module(
+        "p,q",
+        "parameter real a=1e-250,b=1e250; real t;",
+        "t=$temperature; I(p,q)<+ddt(V(p,q))*a*a*a*sqrt(max(abs(t+4),1))*b*b*b;",
+    ));
+    let mut device = fixture.device("X", &[1, 2]);
+    device.begin_analysis(1);
+    for (temp, want) in [(320., 18.), (285., 17.)] {
+        device.set_temperature(temp);
+        let mut gain = 0.;
+        device
+            .try_stamp_small_signal_complex(&[0., 0.], 1. / TAU, |r, c, _, b| {
+                if (r, c) == (0, 0) {
+                    gain += b;
+                }
+            })
+            .unwrap();
+        assert!((gain - want).abs() < 1e-12, "{temp}: {gain}");
     }
 }
 
