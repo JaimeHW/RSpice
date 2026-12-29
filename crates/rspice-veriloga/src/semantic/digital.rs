@@ -4760,9 +4760,11 @@ impl SemanticAnalyzer {
             for (position, argument) in call.args.iter().enumerate() {
                 // A fixed subarray is a valid type argument even where an
                 // ordinary expression would require a single element.
-                let object = position == 0 && call.is_object_query();
-                if object
-                    && let Expression::Identifier(id) = argument
+                if position != 0 || !call.is_object_query() {
+                    self.check_digital_expression(argument, signals, index);
+                    continue;
+                }
+                if let Expression::Identifier(id) = argument
                     && self
                         .sv_types
                         .as_ref()
@@ -4770,33 +4772,35 @@ impl SemanticAnalyzer {
                 {
                     continue;
                 }
-                if object
-                    && let Expression::Digital(node) = argument
-                    && let Some((array, consumed, _)) = node.range_selection()
-                    && consumed < self.unpacked_rank(array, signals, index)
-                {
-                    // An unevaluated slice retains the selected dimension.
-                    // Check its indices, but do not try to read an array as
-                    // a scalar. The query resolves its shape after binding.
-                    for coordinate in node.children() {
-                        self.check_digital_expression(coordinate, signals, index);
+                for (argument, object) in argument.query_terms() {
+                    if object
+                        && let Expression::Digital(node) = argument
+                        && let Some((array, consumed, _)) = node.range_selection()
+                        && consumed < self.unpacked_rank(array, signals, index)
+                    {
+                        // An unevaluated slice retains the selected dimension.
+                        // Check its indices, but do not try to read an array as
+                        // a scalar. The query resolves its shape after binding.
+                        for coordinate in node.children() {
+                            self.check_digital_expression(coordinate, signals, index);
+                        }
+                    } else if object
+                        && let Expression::ArrayAccess(access) = argument
+                        && self.unpacked_rank(&access.array, signals, index) > 1
+                    {
+                        self.check_digital_expression(&access.index, signals, index);
+                    } else if object
+                        && let Expression::Digital(DigitalExpr::ArraySelect(access)) = argument
+                        && matches!(access.select, PackedSelect::Bit(_))
+                        && self.unpacked_rank(&access.name, signals, index)
+                            > 2 + access.additional_indices.len()
+                    {
+                        for coordinate in access.children() {
+                            self.check_digital_expression(coordinate, signals, index);
+                        }
+                    } else {
+                        self.check_digital_expression(argument, signals, index);
                     }
-                } else if object
-                    && let Expression::ArrayAccess(access) = argument
-                    && self.unpacked_rank(&access.array, signals, index) > 1
-                {
-                    self.check_digital_expression(&access.index, signals, index);
-                } else if object
-                    && let Expression::Digital(DigitalExpr::ArraySelect(access)) = argument
-                    && matches!(access.select, PackedSelect::Bit(_))
-                    && self.unpacked_rank(&access.name, signals, index)
-                        > 2 + access.additional_indices.len()
-                {
-                    for coordinate in access.children() {
-                        self.check_digital_expression(coordinate, signals, index);
-                    }
-                } else {
-                    self.check_digital_expression(argument, signals, index);
                 }
             }
             return;

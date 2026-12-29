@@ -201,6 +201,49 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn conditional_fixed_array_queries_keep_element_and_unpacked_axes() {
+    let source = r#"module m;
+        typedef logic [7:4] word;
+        typedef word row [0:2];
+        row a,b;
+        word c[8:6], matrix[0:1][0:2];
+        int i,calls;
+        function automatic int pick(); calls++; return 1; endfunction
+        localparam int W=$bits(i?a:b);
+        logic [10:0] result;
+        initial begin
+            i=1; calls=0;
+            result={W===12,$size(i?a:b)===3,$dimensions(i?a:b)===2,
+             $unpacked_dimensions(i?matrix:matrix)===2,
+             $left(i?a:c)===0,$right(i?c:a)===6,
+             $left(i?matrix[pick()]:a,2)===7,$size(i?a:(i?a:b),2)===4,
+             $size(i?matrix[1][0:2]:a)===3,
+             $bits(i?word'(a[i]):word'(b[0]))===4,calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111111111"]);
+}
+
+#[test]
+fn conditional_queries_reject_incompatible_arrays() {
+    for other in [
+        "logic [7:4] b[0:3]",
+        "logic [7:4] b",
+        "bit [7:4] b[0:2]",
+        "logic signed [7:4] b[0:2]",
+        "logic [3:0] b[0:2][0:0]",
+    ] {
+        let source = format!(
+            "module m; logic [7:4] a[0:2]; {other}; int i; localparam int W=$bits(i?a:b); int result; initial result=W; endmodule"
+        );
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{other}");
+    }
+}
+
+#[test]
 fn unevaluated_operators_require_valid_operand_types() {
     let source = r#"module m;
         logic [7:4] x,words[0:1];
@@ -218,6 +261,9 @@ fn unevaluated_operators_require_valid_operand_types() {
         "$bits(x>>>r)",
         "$bits(^r)",
         "$bits(x[words])",
+        "$bits(~(x?words:words))",
+        "$bits((x?words:words)?1:0)",
+        "$bits(x[x?words:words])",
         "$left(x**1.5)",
         "$dimensions(x**1.5)",
     ] {

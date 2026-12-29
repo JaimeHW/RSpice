@@ -37,6 +37,29 @@ impl ArrayQuery {
 }
 
 impl Expression {
+    /// Visit a query's conditional tree in source order. Conditions are
+    /// ordinary expressions. Each result arm may be a fixed subarray.
+    pub(crate) fn query_terms(&self) -> impl Iterator<Item = (&Self, bool)> {
+        let mut current = Some(self);
+        let mut pending = Vec::new();
+        std::iter::from_fn(move || {
+            let term = current.take().or_else(|| pending.pop())?;
+            if let Self::Conditional(branch) = term {
+                current = Some(branch.then_expr.as_ref());
+                pending.push(branch.else_expr.as_ref());
+                Some((branch.condition.as_ref(), false))
+            } else {
+                Some((term, true))
+            }
+        })
+    }
+
+    pub(crate) fn query_arms(&self) -> impl Iterator<Item = &Self> {
+        self.query_terms()
+            .filter(|(_, arm)| *arm)
+            .map(|(expr, _)| expr)
+    }
+
     /// Unary arithmetic, bitwise complement, shifts and integral powers
     /// take the packed dimensions of their operand or left operand.
     pub(crate) fn dimension_operand(&self) -> Option<&Self> {

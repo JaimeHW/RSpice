@@ -11,6 +11,7 @@ pub(crate) struct ObjectTypes(Option<Arc<HashMap<SmolStr, Object>>>);
 pub(crate) struct Object {
     pub named: Option<SvIntegralType>,
     pub writable: bool,
+    pub two_state: bool,
     pub width: u32,
     pub signed: bool,
     pub real: bool,
@@ -42,6 +43,7 @@ impl ObjectTypes {
                     name.clone(),
                     Object {
                         named: Some(data.integral),
+                        two_state: data.integral.is_two_state(),
                         writable: false,
                         width: 1,
                         signed: data.signedness.is_signed(),
@@ -121,6 +123,7 @@ impl ObjectTypes {
                        width,
                        signed,
                        real,
+                       two_state,
                        writable,
                        span| {
             let packed = if let Some(data) = aggregates.get(name) {
@@ -144,6 +147,7 @@ impl ObjectTypes {
                 name.clone(),
                 Object {
                     named: None,
+                    two_state,
                     writable,
                     width,
                     signed,
@@ -172,6 +176,7 @@ impl ObjectTypes {
                     width,
                     port.signedness.is_signed(),
                     real,
+                    matches!(port.net_type, Some(PortNetType::Variable(ty)) if ty.is_two_state()),
                     false,
                     port.span,
                 );
@@ -190,6 +195,8 @@ impl ObjectTypes {
                     1,
                     net.signedness.is_signed(),
                     net.kind.is_real(),
+                    matches!(net.kind,
+                        DigitalNetKind::Nettype { integral: Some(ty), .. } if ty.is_two_state()),
                     false,
                     item.span,
                 );
@@ -212,6 +219,7 @@ impl ObjectTypes {
                     width,
                     var.signedness.is_signed(),
                     var.kind.is_real(),
+                    var.kind.is_two_state(),
                     var.const_lifetime.is_none(),
                     item.span,
                 );
@@ -227,6 +235,7 @@ impl ObjectTypes {
                         32,
                         true,
                         var.var_type == VarType::Real,
+                        false,
                         true,
                         item.span,
                     );

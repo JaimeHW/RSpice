@@ -14,6 +14,7 @@ pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
 pub(super) struct Layout {
     pub(super) named: Option<crate::ast::SvIntegralType>,
     writable: bool,
+    two_state: bool,
     element: Shape,
     packed: Vec<VectorBounds>,
     dimensions: Vec<VectorBounds>,
@@ -108,6 +109,7 @@ impl Object {
         Some(Layout {
             named: self.named,
             writable: self.writable,
+            two_state: self.two_state,
             element: Shape {
                 width,
                 signed: self.signed,
@@ -214,7 +216,30 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
     // An unevaluated operand needs the same scalar or integral inputs
     // as the operator would consume during execution.
     let scalar = |value: &Expression| {
-        object(value).is_none_or(|(name, used)| used >= unpacked_rank(lowerer, name))
+        value.query_arms().all(|arm| {
+            let target = match arm {
+                Expression::Digital(node) => node
+                    .range_selection()
+                    .map(|(name, used, _)| (name.as_str(), used))
+                    .or_else(|| object(arm)),
+                _ => object(arm),
+            };
+            target.is_none_or(|(name, used)| used >= unpacked_rank(lowerer, name))
+        })
+    };
+    // Only slices of a partially indexed multidimensional array need
+    // this membership check. Build it once, even for nested conditionals.
+    let mut arms = None;
+    let mut query_result = |value: &Expression| {
+        std::ptr::eq(value, operand)
+            || arms
+                .get_or_insert_with(|| {
+                    operand
+                        .query_arms()
+                        .map(std::ptr::from_ref)
+                        .collect::<HashSet<_>>()
+                })
+                .contains(&std::ptr::from_ref(value))
     };
     let integral = |value: &Expression| scalar(value) && !shapes.get(value).real;
     // A query has no assignment context of its own. In an unevaluated
@@ -247,7 +272,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                     pattern_widths.insert(&*branch.then_expr, width);
                     pattern_widths.insert(&*branch.else_expr, width);
                 }
-                true
+                scalar(&branch.condition)
             }
             Expression::ArrayLiteral(literal) if literal.assignment_pattern => pattern_widths
                 .remove(&std::ptr::from_ref(value))
@@ -268,8 +293,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                     && match &access.select {
                         crate::ast::PackedSelect::Bit(_) => coordinates <= rank,
                         crate::ast::PackedSelect::Part { msb, lsb } => {
-                            (coordinates == rank
-                                || (coordinates < rank && std::ptr::eq(value, operand)))
+                            (coordinates == rank || (coordinates < rank && query_result(value)))
                                 && shapes
                                     .constant(msb)
                                     .zip(shapes.constant(lsb))
@@ -390,6 +414,53 @@ impl QueryOperand<'_> {
                 .object
                 .is_some_and(|(name, consumed)| consumed < unpacked_rank(lowerer, name))
     }
+
+    // Equivalent fixed arrays have matching element types and equal
+    // lengths at every level. Bounds and directions come from the first arm.
+    fn array_shape<'a>(
+        &'a self,
+        lowerer: &'a ProcessLowerer<'_>,
+    ) -> Option<(bool, impl Iterator<Item = u64> + 'a)> {
+        let (name, consumed) = self.object?;
+        let layout = lowerer
+            .constants
+            .layouts
+            .get(name)
+            .filter(|_| lowerer.lookup_local(name).is_none());
+        let declared = layout.map_or(&[][..], |l| l.dimensions.as_slice());
+        let live = if layout.is_none() {
+            lowerer.array_dimensions(name)?
+        } else {
+            &[]
+        };
+        let two_state = layout.map_or_else(|| lowerer.two_state_name(name), |l| l.two_state);
+        let extent = |b: VectorBounds| b.msb.abs_diff(b.lsb);
+        let axes = declared
+            .iter()
+            .copied()
+            .map(extent)
+            .chain(live.iter().map(|&(left, right)| left.abs_diff(right)))
+            .skip(consumed);
+        Some((two_state, self.first.into_iter().map(extent).chain(axes)))
+    }
+
+    fn compatible(&self, other: &Self, lowerer: &ProcessLowerer<'_>) -> Option<bool> {
+        let a_array = self.is_array(lowerer);
+        let b_array = other.is_array(lowerer);
+        if !a_array || !b_array {
+            return Some(a_array == b_array);
+        }
+        let (a, left) = self.array_shape(lowerer)?;
+        let (b, right) = other.array_shape(lowerer)?;
+        Some(
+            a == b
+                && self.element.width == other.element.width
+                && self.element.signed == other.element.signed
+                && self.element.real == other.element.real
+                && self.element.short == other.element.short
+                && left.eq(right),
+        )
+    }
 }
 
 fn query_operand<'a>(
@@ -400,6 +471,26 @@ fn query_operand<'a>(
     if !valid_operand(lowerer, shapes, operand) {
         return None;
     }
+    if matches!(operand, Expression::Conditional(_)) {
+        let mut arms = operand.query_arms();
+        let first = direct_operand(lowerer, shapes, arms.next()?)?;
+        for arm in arms {
+            if !first.compatible(&direct_operand(lowerer, shapes, arm)?, lowerer)? {
+                return None;
+            }
+        }
+        if first.is_array(lowerer) {
+            return Some(first);
+        }
+    }
+    direct_operand(lowerer, shapes, operand)
+}
+
+fn direct_operand<'a>(
+    lowerer: &ProcessLowerer<'_>,
+    shapes: &Shapes,
+    operand: &'a Expression,
+) -> Option<QueryOperand<'a>> {
     if let Expression::Digital(node) = operand
         && let Some((name, consumed, select)) = node.range_selection()
     {
