@@ -3751,6 +3751,7 @@ fn an_observed_parameter_reaches_the_cards_and_instances_that_read_it() {
         match site {
             ParameterReachSite::Card { head, .. } => cards.push(head.as_str()),
             ParameterReachSite::Element { path, .. } => elements.push(path.as_str()),
+            ParameterReachSite::Model { .. } => {}
         }
     }
     for card in [".PARAM", "V1", "R1"] {

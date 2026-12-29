@@ -34,6 +34,12 @@ use crate::execution_options::FamilyMember;
 /// the configured Monte Carlo study's own default.
 pub(crate) const DEFAULT_MONTE_CARLO_SEED: u64 = 0x5EED_5EED;
 
+/// Why a deck's transient study has nothing to vary.
+const NOTHING_TO_VARY: &str = "the .mc card names no parameter, and the circuit uses no spread \
+     of its own. Name the parameters to vary after PARAMS on the .mc card, or write a spread in \
+     the circuit: a random function (agauss, aunif, gauss, unif, flat, limit or mc), DEV or LOT \
+     on a model parameter, or a .TOLERANCE line.";
+
 /// One member of a deck's Monte Carlo study or `.STEP` sweep.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeckFamilyMember {
@@ -123,7 +129,7 @@ pub fn monte_carlo_members(netlist: &Netlist) -> Result<Vec<DeckFamilyMember>, S
         )
         .map_err(|error| error.to_string())?;
     if !writes_its_own && card.params.is_empty() {
-        return Err("the .mc card names no parameter, and the circuit uses no spread of its own: no statistical function (agauss, aunif, gauss, unif, flat, limit, mc), no DEV or LOT on a model and no .TOLERANCE; refusing to perturb every .param".to_owned());
+        return Err(NOTHING_TO_VARY.to_owned());
     }
     Ok((card.first_trial..end)
         .map(|index| DeckFamilyMember {

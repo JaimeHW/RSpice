@@ -638,7 +638,7 @@ impl Engine {
         resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
-        Self::replay_source(
+        Self::replay_parameter_overrides_with_seed(
             netlist,
             overrides,
             ReplayCapture {
@@ -707,7 +707,7 @@ impl Engine {
         netlist: &Netlist,
         overrides: &[(String, Value)],
         capture: ReplayCapture<'_>,
-        draws: Option<ReplayDraws>,
+        statistical_seed: Option<u64>,
         resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
@@ -768,8 +768,8 @@ impl Engine {
         let mut perturbed = (netlist.source_text.is_none() || !device_overrides.is_empty())
             .then(|| netlist.clone());
         if let Some(perturbed) = &mut perturbed {
-            if let Some(draws) = draws {
-                perturbed.params.set_random_seed(draws.seed);
+            if let Some(seed) = statistical_seed {
+                perturbed.params.set_random_seed(seed);
             }
             if let Some(celsius) = temperature.fixed {
                 perturbed.options.temp = Some(celsius);
