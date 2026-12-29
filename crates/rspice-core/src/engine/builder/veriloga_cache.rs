@@ -645,7 +645,8 @@ use super::*;
 // Version 236 rebuilds digital plans with corrected packed indices and default arguments.
 // Version 237 rebuilds digital plans with corrected array queries and concatenation checks.
 // Version 238 rebuilds nested filter histories, transition widths and logical operands.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 238;
+// Version 239 separates the index and value histories of indexed writes.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 239;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

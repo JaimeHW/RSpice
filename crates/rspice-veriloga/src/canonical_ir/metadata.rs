@@ -359,7 +359,8 @@ use smol_str::SmolStr;
 /// Version 246 adds shortreal bit conversions to digital pure functions.
 /// Version 247 keeps one history per nested analog filter and preserves
 /// transition and sampled filter operands in logical expressions.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 247;
+/// Version 248 pairs indexed assignment histories in canonical index/value order.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 248;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
