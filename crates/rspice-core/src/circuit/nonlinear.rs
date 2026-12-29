@@ -1581,7 +1581,7 @@ impl CircuitData {
             let s = mos.node_source;
             if s == 0
                 || mos.node_drain == s
-                || !matches!(mos.level, 1..=3 | 9)
+                || !matches!(mos.level, 1..=3 | 6 | 9)
                 || mos.uses_legacy_bsim()
             {
                 continue;

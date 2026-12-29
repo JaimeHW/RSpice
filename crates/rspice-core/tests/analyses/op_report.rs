@@ -63,12 +63,18 @@ fn directly_driven_floating_mos_retains_its_dc_ac_and_noise_bias() {
         (1, "NMOS", 1e-9, 1.5, 0.3, 1e3),
         (2, "PMOS", -0.05, -1.5, -0.3, 1e18),
         (3, "NMOS", -0.05, 1.5, 0.3, -1e18),
+        (6, "NMOS", 0.05, 1.5, 0.3, 1e18),
         (9, "PMOS", 0.05, -1.5, -0.3, 1e18),
     ] {
+        let channel = if level == 6 {
+            "KC=500u KV=1 NV=1"
+        } else {
+            "KP=1m"
+        };
         let sample = |bias| {
             let netlist = Netlist::parse(&format!(
                 "Floating MOS\nV1 d s {vds} AC 1\nV2 s 0 {bias}\nVG s g {}\n\
-                 M1 d g s s m W=10u L=1u\n.model m {kind}(LEVEL={level} VTO={vto} KP=1m KF=1e-20)\n\
+                 M1 d g s s m W=10u L=1u\n.model m {kind}(LEVEL={level} VTO={vto} {channel} KF=1e-20)\n\
                  F1 0 out V1 1\nRout out 0 1 noiseless\n.end\n",
                 -vgs
             ))
