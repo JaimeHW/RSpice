@@ -19,3 +19,9 @@ build-input	NotoSansSymbols2-Regular.ttf	Noto Sans Symbols 2	NotoSansSymbols2-v2
 build-input	NotoSansMath-Regular.ttf	Noto Sans Math	NotoSansMath-v3.000	https://github.com/notofonts/math/releases/download/NotoSansMath-v3.000/NotoSansMath-v3.000.zip	NotoSansMath/full/ttf/NotoSansMath-Regular.ttf	7283c396e9b22699bb542d9631030dc804a7e5b954f193d8f8f5b5f1162fbc61	1015684
 derived	RSpiceSymbols-Regular.ttf	RSpice Symbols	1.000	tools/fonts/build_rspice_symbols.py	-	671c37c0ca419c7aa86bde9154d486f3b73803b325f20523523dee044a24d946	10864
 derived	OFL-RSpiceSymbols.txt	RSpice Symbols licence	1.000	tools/fonts/build_rspice_symbols.py	-	79f7497283c1ed0da745644913718f739fa50bda4ee5299978e9523cb70415a4	4442
+derived	RSpiceWebSans-Regular.woff2	RSpice Web Sans	subset of IBMPlexSans-Regular.ttf	tools/fonts/build_web_fonts.py	-	d3e56971c982019e6b01497d394a50b81be42221313292e9c6cf0766b958483a	42400
+derived	RSpiceWebSans-Medium.woff2	RSpice Web Sans	subset of IBMPlexSans-Medium.ttf	tools/fonts/build_web_fonts.py	-	1f5d9899dcb141f7cb4c782ad79c50c08741f4d4b2a4ddf1ea2460808624c227	46100
+derived	RSpiceWebSans-SemiBold.woff2	RSpice Web Sans	subset of IBMPlexSans-SemiBold.ttf	tools/fonts/build_web_fonts.py	-	2f44de9ddf8f08a9f84f06d89304055a8a83de40a8874279d9e01769ef2e628f	46232
+derived	RSpiceWebMono-Regular.woff2	RSpice Web Mono	subset of IBMPlexMono-Regular.ttf	tools/fonts/build_web_fonts.py	-	c71328901bef2d902e1b244a86559a46627502ff9668a70d39d4705fa1a14904	20716
+derived	RSpiceWebMono-Medium.woff2	RSpice Web Mono	subset of IBMPlexMono-Medium.ttf	tools/fonts/build_web_fonts.py	-	b4127060e88acaed32b22f7461b344620dcd7a35142a188f152c6e09e324db30	21148
+derived	RSpiceWebSymbols-Regular.woff2	RSpice Web Symbols	subset of RSpiceSymbols-Regular.ttf	tools/fonts/build_web_fonts.py	-	8cf3f8d46ce955d1731307d1d9295d99267d311a0c318456827a766fcf5d8cce	4620
