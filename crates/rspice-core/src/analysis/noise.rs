@@ -1832,30 +1832,54 @@ fn noise_step_products(
 ) {
     let ((left_frequency, left_density), (right_frequency, right_density)) = (left, right);
     let width = right_frequency - left_frequency;
-    if left_frequency > 0.0 && left_density > 0.0 && right_density > 0.0 {
-        let log_ratio = (width / left_frequency).ln_1p();
-        let log_rise = right_density.ln() - left_density.ln();
-        if log_ratio > 0.0 && (log_rise / log_ratio).abs() >= FLAT_NOISE_SLOPE {
-            // With x = ln(S2 f2 / (S1 f1)) the step's power is
-            // S1 f1 L (e^x - 1)/x = S2 f2 L (1 - e^-x)/x, L = ln(f2/f1). Taking
-            // it from the end with the larger S f keeps the factor beside the
-            // density in (0, L], and the form is smooth through 1/f (x = 0).
-            let x = log_rise + log_ratio;
-            let (density, frequency, shape) = if x >= 0.0 {
-                let shape = if x == 0.0 { 1.0 } else { -(-x).exp_m1() / x };
-                (right_density, right_frequency, shape)
-            } else {
-                (left_density, left_frequency, x.exp_m1() / x)
-            };
-            let multiplier = log_ratio * shape;
-            if multiplier > 0.0 && multiplier.is_finite() {
-                add(density, frequency, multiplier);
-                return;
-            }
-        }
+    if left_density == right_density {
+        add(left_density, width, 1.0);
+        return;
+    }
+    if width > 0.0 && left_frequency > 0.0 && left_density > 0.0 && right_density > 0.0 {
+        let (density, frequency, multiplier) = power_law_product(
+            left,
+            right,
+            positive_log_ratio(left_frequency, right_frequency),
+            positive_log_ratio(left_density, right_density),
+        );
+        add(density, frequency, multiplier);
+        return;
     }
     add(left_density, width, 0.5);
     add(right_density, width, 0.5);
+}
+
+/// ln(b/a) for positive finite endpoints. Subtracting logs can lose
+/// the whole interval at close endpoints, and b/a itself can overflow.
+fn positive_log_ratio(a: Value, b: Value) -> Value {
+    let (small, large) = if b >= a { (a, b) } else { (b, a) };
+    let delta = (large - small) / small;
+    let span = if delta.is_finite() {
+        delta.ln_1p()
+    } else {
+        large.ln() - small.ln()
+    };
+    if b >= a { span } else { -span }
+}
+
+/// Return the larger endpoint product S f and its bounded weight.
+/// For L = ln(f2/f1) and x = ln(S2 f2 / (S1 f1)) the weight is
+/// L (1 - exp(-|x|)) / |x|, continuous through 1/f noise (x = 0).
+fn power_law_product(
+    left: (Value, Value),
+    right: (Value, Value),
+    log_width: Value,
+    log_rise: Value,
+) -> (Value, Value, Value) {
+    let x = log_rise + log_width;
+    let (frequency, density) = if x >= 0.0 { right } else { left };
+    let shape = if x == 0.0 {
+        1.0
+    } else {
+        -(-x.abs()).exp_m1() / x.abs()
+    };
+    (density, frequency, log_width * shape)
 }
 
 /// Hand each elementary source's `density` at both ends of one frequency step
@@ -3203,6 +3227,19 @@ mod summary_tests {
         )
         .total_output_noise();
         assert!((alone * alone / flicker_power - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn power_law_noise_does_not_require_a_representable_frequency_ratio() {
+        let expected = 400. * 10_f64.ln();
+        let band = IntegratedNoise::new(vec![
+            result_at(1e-200, 1e200, 0.),
+            result_at(1e200, 1e-200, 0.),
+        ]);
+        let (summary, rms) = band.contribution_summary_with_total();
+        assert!((rms.powi(2) / expected - 1.).abs() < 2e-13);
+        assert!((summary[0].integrated_power / expected - 1.).abs() < 2e-13);
+        assert!((band.total_output_noise().powi(2) / expected - 1.).abs() < 2e-13);
     }
 
     #[test]
