@@ -72,7 +72,42 @@ macro_rules! fonts {
     };
 }
 
-const PROGRAM: &[Asset] = program!["main.js" "page.css"];
+const PROGRAM: &[Asset] = program![
+    "address.js"
+    "bar.js"
+    "circuit.js"
+    "data.js"
+    "design.js"
+    "dom.js"
+    "downloads.js"
+    "drawing.js"
+    "figure.js"
+    "focus.js"
+    "format.js"
+    "hands.js"
+    "info.js"
+    "ink.js"
+    "lanes.js"
+    "list.js"
+    "main.js"
+    "plane.js"
+    "raster.js"
+    "report.js"
+    "roots.js"
+    "rows.js"
+    "series.js"
+    "sheet.js"
+    "spans.js"
+    "store.js"
+    "strips.js"
+    "syntax.js"
+    "table.js"
+    "text.js"
+    "thumb.js"
+    "view.js"
+    "zip.js"
+    "page.css"
+];
 const FONTS: &[Asset] = fonts![
     "RSpiceWebSans-Regular.woff2"
     "RSpiceWebSans-Medium.woff2"

@@ -137,16 +137,18 @@ addEventListener('click', (event) => {
   if (shown && !shown.panel.contains(event.target) && !shown.button.contains(event.target)) closePanel();
 });
 
-/** Copies a text and says on the button whether it worked. */
-export async function copy(button, text) {
+/** Copies a text and says on the button whether it worked. `field` holds the same text. */
+export async function copy(button, text, field) {
   const label = button.textContent;
-  let done = true;
+  let done = 'Copied';
   try {
     await navigator.clipboard.writeText(await text);
   } catch {
-    done = false;
+    // A frame may not use the clipboard, but it may select the text.
+    field?.select();
+    done = field ? 'Press Ctrl+C' : 'Not copied';
   }
-  button.textContent = done ? 'Copied' : 'Not copied';
+  button.textContent = done;
   setTimeout(() => (button.textContent = label), 1400);
 }
 
