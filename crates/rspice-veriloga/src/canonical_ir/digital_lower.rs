@@ -5796,7 +5796,11 @@ impl ProcessLowerer<'_> {
                 },
             );
         }
-        let mut parts = Vec::with_capacity((width - current + 1) as usize);
+        let mut parts = Vec::with_capacity(if signed {
+            (width - current) as usize + 1
+        } else {
+            2
+        });
         if signed {
             let sign = self.builder.push(
                 block,
