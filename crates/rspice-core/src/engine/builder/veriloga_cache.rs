@@ -644,7 +644,8 @@ use super::*;
 // Version 235 distinguishes user-defined net bindings and directional port copies.
 // Version 236 rebuilds digital plans with corrected packed indices and default arguments.
 // Version 237 rebuilds digital plans with corrected array queries and concatenation checks.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 237;
+// Version 238 rebuilds nested filter histories, transition widths and logical operands.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 238;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

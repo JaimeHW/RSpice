@@ -357,7 +357,9 @@ use smol_str::SmolStr;
 /// Version 244 bounds dynamic row origins relative to their containing packed field.
 /// Version 245 represents declaration-ordered next and prev on enumerated data.
 /// Version 246 adds shortreal bit conversions to digital pure functions.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 246;
+/// Version 247 keeps one history per nested analog filter and preserves
+/// transition and sampled filter operands in logical expressions.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 247;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
