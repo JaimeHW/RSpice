@@ -517,7 +517,8 @@ impl<'a> Vm<'a> {
                     .ok_or(VmError::InvalidInstruction("missing internal-voltage slot"))?;
                 self.stack.push(v);
             }
-            Instruction::PushVariableDyn { base, len, lower } => {
+            Instruction::PushVariableDyn(read) => {
+                let crate::codegen::VariableRead { base, len, lower } = read.as_ref();
                 let raw = self
                     .stack
                     .pop()
@@ -531,12 +532,13 @@ impl<'a> Vm<'a> {
                     .ok_or(VmError::InvalidInstruction("missing dynamic variable slot"))?;
                 self.stack.push(v);
             }
-            Instruction::PushPackedVariableDyn {
-                base,
-                validity_base,
-                len,
-                layout,
-            } => {
+            Instruction::PushPackedVariableDyn(read) => {
+                let crate::codegen::PackedVariableRead {
+                    base,
+                    validity_base,
+                    len,
+                    layout,
+                } = read.as_ref();
                 let bit = self
                     .stack
                     .pop()
@@ -573,12 +575,13 @@ impl<'a> Vm<'a> {
                     .map_err(|reason| VmError::InvalidRuntimeOperation(reason.into()))?;
                 self.stack.push(value);
             }
-            Instruction::PushDiscreteVariableDyn {
-                base,
-                validity_base,
-                len,
-                lower,
-            } => {
+            Instruction::PushDiscreteVariableDyn(read) => {
+                let crate::codegen::DiscreteVariableRead {
+                    base,
+                    validity_base,
+                    len,
+                    lower,
+                } = read.as_ref();
                 let raw = self
                     .stack
                     .pop()
@@ -630,7 +633,7 @@ impl<'a> Vm<'a> {
                     return Err(VmError::StackUnderflow("ZiState"));
                 }
                 let start = self.stack.len() - operand_count;
-                let output = execute_zi_state(self.context, *layout, &self.stack[start..])?;
+                let output = execute_zi_state(self.context, **layout, &self.stack[start..])?;
                 self.stack.truncate(start);
                 self.stack.push(output);
             }
@@ -643,7 +646,7 @@ impl<'a> Vm<'a> {
                 }
                 let start = self.stack.len() - operand_count;
                 let output =
-                    execute_zi_state_derivative(self.context, *layout, &self.stack[start..])?;
+                    execute_zi_state_derivative(self.context, **layout, &self.stack[start..])?;
                 self.stack.truncate(start);
                 self.stack.push(output);
             }
@@ -2439,11 +2442,7 @@ mod tests {
                 "dynamic variable slot",
                 vec![
                     Instruction::PushConst(1.0),
-                    Instruction::PushVariableDyn {
-                        base: 0,
-                        len: 1,
-                        lower: 1,
-                    },
+                    Instruction::push_variable_dyn(0, 1, 1),
                 ],
             ),
             (
@@ -2459,7 +2458,7 @@ mod tests {
                     Instruction::PushConst(0.0),
                     Instruction::PushConst(1.0),
                     Instruction::PushConst(0.0),
-                    Instruction::ZiState(zi),
+                    Instruction::ZiState(Box::new(zi)),
                 ],
             ),
             (
@@ -2765,7 +2764,7 @@ mod tests {
             denominator: crate::codegen::ZiPolynomialLayout::Coefficients { len: 1 },
             direct_assignment: false,
         };
-        let error = execute(vec![Instruction::ZiState(layout)])
+        let error = execute(vec![Instruction::ZiState(Box::new(layout))])
             .expect_err("a tampered over-budget Zi instruction must fail closed");
 
         // The layout is rejected by its own shape, at every iterate alike, so

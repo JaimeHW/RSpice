@@ -5385,7 +5385,7 @@ fn native_device_executes_dynamic_array_reads_without_fallback() {
                 .any(|instruction| {
                     matches!(
                         instruction,
-                        rspice_veriloga::codegen::Instruction::PushVariableDyn { .. }
+                        rspice_veriloga::codegen::Instruction::PushVariableDyn(_)
                     )
                 })
         }),

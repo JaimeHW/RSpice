@@ -1745,12 +1745,13 @@ impl NativeProgram {
                     ops.push(NativeOp::LoadVariable(*index));
                     push_stack(&mut depth, &mut max_stack_depth);
                 }
-                Instruction::PushDiscreteVariableDyn {
-                    base,
-                    validity_base,
-                    len,
-                    lower,
-                } => {
+                Instruction::PushDiscreteVariableDyn(read) => {
+                    let crate::codegen::DiscreteVariableRead {
+                        base,
+                        validity_base,
+                        len,
+                        lower,
+                    } = read.as_ref();
                     for first in [base, validity_base] {
                         validate_range(
                             model.clone(),
@@ -1774,12 +1775,13 @@ impl NativeProgram {
                         lower: *lower,
                     });
                 }
-                Instruction::PushPackedVariableDyn {
-                    base,
-                    validity_base,
-                    len,
-                    layout,
-                } => {
+                Instruction::PushPackedVariableDyn(read) => {
+                    let crate::codegen::PackedVariableRead {
+                        base,
+                        validity_base,
+                        len,
+                        layout,
+                    } = read.as_ref();
                     if layout.chunk_len() != Some(*len) {
                         return Err(JitError::Verifier {
                             model: model.clone(),
@@ -1810,7 +1812,8 @@ impl NativeProgram {
                     });
                     depth -= 1;
                 }
-                Instruction::PushVariableDyn { base, len, lower } => {
+                Instruction::PushVariableDyn(read) => {
+                    let crate::codegen::VariableRead { base, len, lower } = read.as_ref();
                     validate_range(
                         model.clone(),
                         "PushVariableDyn variable range",
@@ -2204,9 +2207,9 @@ impl NativeProgram {
                     depth -= operand_count - 1;
                     ops.push(
                         if matches!(instruction, Instruction::ZiStateDerivative(_)) {
-                            NativeOp::ZiStateDerivative(*layout)
+                            NativeOp::ZiStateDerivative(**layout)
                         } else {
-                            NativeOp::ZiState(*layout)
+                            NativeOp::ZiState(**layout)
                         },
                     );
                 }
@@ -9797,7 +9800,7 @@ fn is_static_condition_instruction(instruction: &Instruction) -> bool {
             | Instruction::PushParamGiven(_)
             | Instruction::PushPortConnected(_)
             | Instruction::PushVariable(_)
-            | Instruction::PushVariableDyn { .. }
+            | Instruction::PushVariableDyn(_)
             | Instruction::PushTemperature
             | Instruction::PushVt
             | Instruction::PushVtPerKelvin
@@ -10833,9 +10836,9 @@ fn instruction_name(instruction: &Instruction) -> &'static str {
         Instruction::PushCurrent(_, _) => "PushCurrent",
         Instruction::PushInternalVoltage(_) => "PushInternalVoltage",
         Instruction::PushVariable(_) => "PushVariable",
-        Instruction::PushVariableDyn { .. } => "PushVariableDyn",
-        Instruction::PushDiscreteVariableDyn { .. } => "PushDiscreteVariableDyn",
-        Instruction::PushPackedVariableDyn { .. } => "PushPackedVariableDyn",
+        Instruction::PushVariableDyn(_) => "PushVariableDyn",
+        Instruction::PushDiscreteVariableDyn(_) => "PushDiscreteVariableDyn",
+        Instruction::PushPackedVariableDyn(_) => "PushPackedVariableDyn",
         Instruction::PushTemperature => "PushTemperature",
         Instruction::PushVt => "PushVt",
         Instruction::PushVtPerKelvin => "PushVtPerKelvin",
@@ -16047,7 +16050,7 @@ endmodule
                 Instruction::PushConst(0.0),
                 Instruction::PushTemperature,
                 Instruction::PushConst(0.0),
-                Instruction::ZiState(ZiRuntimeLayout::unit_coefficients(0)),
+                Instruction::ZiState(Box::new(ZiRuntimeLayout::unit_coefficients(0))),
             ],
         };
 
@@ -16108,7 +16111,7 @@ endmodule
                 Instruction::PushConst(0.0),
                 Instruction::PushTemperature,
                 Instruction::PushConst(0.0),
-                Instruction::ZiState(ZiRuntimeLayout::unit_coefficients(1)),
+                Instruction::ZiState(Box::new(ZiRuntimeLayout::unit_coefficients(1))),
             ],
         };
 
@@ -16597,11 +16600,7 @@ endmodule
         let program = BytecodeProgram {
             instructions: vec![
                 Instruction::PushParam(0),
-                Instruction::PushVariableDyn {
-                    base: 2,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(2, 3, 1),
             ],
         };
 
@@ -16632,11 +16631,7 @@ endmodule
         let program = BytecodeProgram {
             instructions: vec![
                 Instruction::PushConst(2.49),
-                Instruction::PushVariableDyn {
-                    base: 2,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(2, 3, 1),
             ],
         };
 
@@ -16663,11 +16658,7 @@ endmodule
             let program = BytecodeProgram {
                 instructions: vec![
                     Instruction::PushConst(raw_index),
-                    Instruction::PushVariableDyn {
-                        base: 0,
-                        len: 1,
-                        lower,
-                    },
+                    Instruction::push_variable_dyn(0, 1, lower),
                 ],
             };
 
@@ -16701,11 +16692,7 @@ endmodule
         let program = BytecodeProgram {
             instructions: vec![
                 Instruction::PushParam(0),
-                Instruction::PushVariableDyn {
-                    base: 3,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(3, 3, 1),
             ],
         };
 

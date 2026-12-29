@@ -129,9 +129,9 @@ fn direct_rate_aliases(
                 rate(op).is_some()
                     || matches!(
                         op,
-                        Instruction::PushVariableDyn { .. }
-                            | Instruction::PushDiscreteVariableDyn { .. }
-                            | Instruction::PushPackedVariableDyn { .. }
+                        Instruction::PushVariableDyn(_)
+                            | Instruction::PushDiscreteVariableDyn(_)
+                            | Instruction::PushPackedVariableDyn(_)
                     )
             }) {
                 return None;

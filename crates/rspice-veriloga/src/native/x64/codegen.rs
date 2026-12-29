@@ -8556,11 +8556,7 @@ mod tests {
             vec![
                 Instruction::PushConst(1.0),
                 Instruction::PushParam(0),
-                Instruction::PushVariableDyn {
-                    base: 1,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(1, 3, 1),
                 Instruction::Add,
             ],
             0,
@@ -8647,11 +8643,7 @@ mod tests {
             EntryKind::StampValue,
             vec![
                 Instruction::PushParam(0),
-                Instruction::PushVariableDyn {
-                    base: 1,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(1, 3, 1),
             ],
             0,
         );
@@ -8695,11 +8687,7 @@ mod tests {
             EntryKind::StampValue,
             vec![
                 Instruction::PushParam(0),
-                Instruction::PushVariableDyn {
-                    base: 0,
-                    len: 4,
-                    lower: 0,
-                },
+                Instruction::push_variable_dyn(0, 4, 0),
             ],
             0,
         );
@@ -8732,11 +8720,7 @@ mod tests {
         let mut instructions = prefix.clone();
         instructions.extend([
             Instruction::PushParam(0),
-            Instruction::PushVariableDyn {
-                base: 1,
-                len: 3,
-                lower: 1,
-            },
+            Instruction::push_variable_dyn(1, 3, 1),
         ]);
         instructions.extend(add_reductions(prefix.len()));
         let program = native_program(EntryKind::StampValue, instructions, 0);
@@ -8777,11 +8761,7 @@ mod tests {
             &BytecodeProgram {
                 instructions: vec![
                     Instruction::PushParam(0),
-                    Instruction::PushVariableDyn {
-                        base: 0,
-                        len: huge_len,
-                        lower: 0,
-                    },
+                    Instruction::push_variable_dyn(0, huge_len, 0),
                 ],
             },
             NativeLoweringLimits::new(0, 0, 1, huge_len, 0),
@@ -8809,11 +8789,7 @@ mod tests {
             vec![
                 Instruction::PushConst(1.0),
                 Instruction::PushConst(2.49),
-                Instruction::PushVariableDyn {
-                    base: 1,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(1, 3, 1),
                 Instruction::Add,
             ],
             0,
@@ -8852,11 +8828,7 @@ mod tests {
             EntryKind::StampValue,
             vec![
                 Instruction::PushConst(4.0),
-                Instruction::PushVariableDyn {
-                    base: 1,
-                    len: 3,
-                    lower: 1,
-                },
+                Instruction::push_variable_dyn(1, 3, 1),
             ],
             0,
         );
@@ -9236,11 +9208,7 @@ mod tests {
                                         Instruction::PushVariable(1),
                                         Instruction::PushConst(1.0),
                                         Instruction::Add,
-                                        Instruction::PushVariableDyn {
-                                            base: 3,
-                                            len: 2,
-                                            lower: 1,
-                                        },
+                                        Instruction::push_variable_dyn(3, 2, 1),
                                         Instruction::Add,
                                     ],
                                     0,
@@ -11240,7 +11208,9 @@ mod tests {
                     Instruction::PushConst(0.0),
                     Instruction::PushConst(1.0),
                     Instruction::PushConst(0.0),
-                    Instruction::ZiState(crate::codegen::ZiRuntimeLayout::unit_coefficients(0)),
+                    Instruction::ZiState(Box::new(
+                        crate::codegen::ZiRuntimeLayout::unit_coefficients(0),
+                    )),
                     Instruction::Add,
                 ],
             },
@@ -13702,11 +13672,7 @@ mod tests {
                     EntryKind::StampValue,
                     vec![
                         Instruction::PushVariable(0),
-                        Instruction::PushVariableDyn {
-                            base: 1,
-                            len: 4,
-                            lower: 0,
-                        },
+                        Instruction::push_variable_dyn(1, 4, 0),
                         Instruction::PushParam(0),
                         Instruction::Add,
                     ],

@@ -556,7 +556,7 @@ fn direct_product(
             DdtState(_) | IdtState(_) | LaplaceState(_) | ZiState(_) | AbsDelayState(_)
             | AbsDelayStateMax(_) => {
                 let count = match *op {
-                    ZiState(layout) => layout.checked_operand_count()?,
+                    ZiState(ref layout) => layout.checked_operand_count()?,
                     IdtState(_) | AbsDelayState(_) => 2,
                     AbsDelayStateMax(_) => 3,
                     _ => 1,
@@ -648,7 +648,7 @@ fn direct_product(
                     DdtDerivativeState(k) => ((State::Ddt, k), 1, 0),
                     IdtDerivativeState(k) => ((State::Idt, k), 1, 1),
                     LaplaceStateDerivative(k) => ((State::Laplace, k), 0, 0),
-                    ZiStateDerivative(layout) => (
+                    ZiStateDerivative(ref layout) => (
                         (State::Zi, layout.filter_id),
                         layout.checked_operand_count()?.checked_sub(2)?,
                         1,
@@ -1031,10 +1031,9 @@ impl Proof {
             | Instruction::PushBranchCurrent(_)
             | Instruction::PushCurrent(..) => true,
             Instruction::PushVariable(variable) => any(variable, 1),
-            Instruction::PushVariableDyn { base, len, .. }
-            | Instruction::PushDiscreteVariableDyn { base, len, .. }
-            | Instruction::PushPackedVariableDyn { base, len, .. } => any(base, len),
-            _ => false,
+            _ => instruction
+                .dynamic_read()
+                .is_some_and(|(base, len, _)| any(base, len)),
         }
     }
 }

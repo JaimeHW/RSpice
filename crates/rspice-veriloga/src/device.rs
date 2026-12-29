@@ -205,9 +205,9 @@ impl RuntimeStateLayout {
                     matches!(
                         op,
                         Instruction::PushVariable(_)
-                            | Instruction::PushVariableDyn { .. }
-                            | Instruction::PushDiscreteVariableDyn { .. }
-                            | Instruction::PushPackedVariableDyn { .. }
+                            | Instruction::PushVariableDyn(_)
+                            | Instruction::PushDiscreteVariableDyn(_)
+                            | Instruction::PushPackedVariableDyn(_)
                     )
                 });
             }
@@ -3230,12 +3230,12 @@ impl GroupedNoiseMetadata {
                 denominator,
                 direct_assignment,
                 ..
-            } => Instruction::ZiState(crate::codegen::ZiRuntimeLayout {
+            } => Instruction::ZiState(Box::new(crate::codegen::ZiRuntimeLayout {
                 filter_id: slot,
                 numerator: numerator.layout(),
                 denominator: denominator.layout(),
                 direct_assignment: *direct_assignment,
-            }),
+            })),
             CfgValueKind::LastCrossing { .. } => Instruction::LastCrossingState(slot),
             _ => return None,
         })
@@ -3612,9 +3612,9 @@ pub(crate) fn noise_gain_live_variables(model: &CompiledModel) -> std::sync::Arc
             matches!(
                 instruction,
                 Instruction::PushVariable(_)
-                    | Instruction::PushVariableDyn { .. }
-                    | Instruction::PushDiscreteVariableDyn { .. }
-                    | Instruction::PushPackedVariableDyn { .. }
+                    | Instruction::PushVariableDyn(_)
+                    | Instruction::PushDiscreteVariableDyn(_)
+                    | Instruction::PushPackedVariableDyn(_)
             )
         })
     }) {
@@ -12413,26 +12413,13 @@ impl VerilogADevice {
                     Instruction::PushVariable(slot) => {
                         out.insert(*slot);
                     }
-                    Instruction::PushDiscreteVariableDyn {
-                        base,
-                        validity_base,
-                        len,
-                        ..
-                    }
-                    | Instruction::PushPackedVariableDyn {
-                        base,
-                        validity_base,
-                        len,
-                        ..
-                    } => {
-                        for base in [*base, *validity_base] {
-                            out.extend(base..base.saturating_add(*len));
+                    _ => {
+                        if let Some((base, len, validity)) = instruction.dynamic_read() {
+                            for start in std::iter::once(base).chain(validity) {
+                                out.extend(start..start.saturating_add(len));
+                            }
                         }
                     }
-                    Instruction::PushVariableDyn { base, len, .. } => {
-                        out.extend(*base..base.saturating_add(*len));
-                    }
-                    _ => {}
                 }
             }
         }

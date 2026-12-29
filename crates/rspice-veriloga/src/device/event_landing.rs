@@ -489,7 +489,8 @@ impl Scan<'_> {
             AboveState(_) | TimerState(_) => return zero(path, 4),
             WhiteNoise => return zero(path, 1),
             FlickerNoise => return zero(path, 2),
-            PushVariableDyn { base, len, .. } => {
+            PushVariableDyn(read) => {
+                let crate::codegen::VariableRead { base, len, .. } = read.as_ref();
                 let index = path.stack.pop()?;
                 let mut value = Value::HELD;
                 for slot in *base..base.saturating_add(*len).min(self.variables.len()) {
@@ -502,8 +503,8 @@ impl Scan<'_> {
                 return Some(value);
             }
             // Discrete values are read at their left limit.
-            PushDiscreteVariableDyn { .. } | ArrayIndex { .. } => (1, Rule::Steps),
-            PushPackedVariableDyn { .. } => (2, Rule::Steps),
+            PushDiscreteVariableDyn(_) | ArrayIndex { .. } => (1, Rule::Steps),
+            PushPackedVariableDyn(_) => (2, Rule::Steps),
             Neg
             | Abs
             | Sqrt

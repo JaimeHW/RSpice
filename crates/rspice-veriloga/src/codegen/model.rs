@@ -767,7 +767,35 @@ pub struct BytecodeProgram {
     pub instructions: Vec<Instruction>,
 }
 
-/// VM Instructions
+/// Contiguous variable bank selected by a runtime index.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct VariableRead {
+    pub base: usize,
+    pub len: usize,
+    pub lower: i64,
+}
+
+/// Discrete bank with a parallel validity flag for every cell.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DiscreteVariableRead {
+    pub base: usize,
+    pub validity_base: usize,
+    pub len: usize,
+    pub lower: i64,
+}
+
+/// Encoded packed bits with independent word and bit selectors.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PackedVariableRead {
+    pub base: usize,
+    pub validity_base: usize,
+    pub len: usize,
+    pub layout: rspice_veriloga_runtime::array_index::PackedArrayLayout,
+}
+
+/// VM instructions. Box large selector and filter layouts to keep the
+/// stride of every arithmetic operation small. The boxed operands retain
+/// the names and field order of existing serialized programs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Instruction {
     /// Push constant. `$bound_step` resets its hidden task variable to `+inf`
@@ -791,25 +819,11 @@ pub enum Instruction {
     /// Pop an element index, then push the value of element
     /// `index - lower` from the contiguous variable run at `base`.
     /// Out-of-range indexes are a runtime error.
-    PushVariableDyn {
-        base: usize,
-        len: usize,
-        lower: i64,
-    },
+    PushVariableDyn(Box<VariableRead>),
     /// Evaluate one selected numeric discrete cell and its availability together.
-    PushDiscreteVariableDyn {
-        base: usize,
-        validity_base: usize,
-        len: usize,
-        lower: i64,
-    },
+    PushDiscreteVariableDyn(Box<DiscreteVariableRead>),
     /// Pop bit then word selectors, read one encoded chunk and decode one bit.
-    PushPackedVariableDyn {
-        base: usize,
-        validity_base: usize,
-        len: usize,
-        layout: rspice_veriloga_runtime::array_index::PackedArrayLayout,
-    },
+    PushPackedVariableDyn(Box<PackedVariableRead>),
     /// Push temperature
     PushTemperature,
     /// Push thermal voltage
@@ -828,10 +842,10 @@ pub enum Instruction {
     PushPortConnected(usize),
     /// Z-domain filter: lazily freeze its leading definition operands, then
     /// pop transition time and input and push sampled output.
-    ZiState(ZiRuntimeLayout),
+    ZiState(Box<ZiRuntimeLayout>),
     /// Read-only exact Jacobian view of a Zi site. It never writes the site's
     /// sample candidate or accepted state.
-    ZiStateDerivative(ZiRuntimeLayout),
+    ZiStateDerivative(Box<ZiRuntimeLayout>),
     /// Binary operations
     Add,
     Sub,
@@ -1073,6 +1087,51 @@ pub enum Instruction {
     RemainderQuotient,
     /// Use exp(x + 709) below -709 and the cached exp(x) otherwise.
     ExpTail,
+}
+
+impl Instruction {
+    pub fn push_variable_dyn(base: usize, len: usize, lower: i64) -> Self {
+        Self::PushVariableDyn(Box::new(VariableRead { base, len, lower }))
+    }
+
+    /// Value bank, length, and optional paired validity bank.
+    pub(crate) fn dynamic_read(&self) -> Option<(usize, usize, Option<usize>)> {
+        match self {
+            Self::PushVariableDyn(read) => Some((read.base, read.len, None)),
+            Self::PushDiscreteVariableDyn(read) => {
+                Some((read.base, read.len, Some(read.validity_base)))
+            }
+            Self::PushPackedVariableDyn(read) => {
+                Some((read.base, read.len, Some(read.validity_base)))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn bytecode_keeps_large_operands_out_of_line_and_reads_existing_models() {
+    use serde_json::json;
+
+    // A compact model can contain tens of millions of instructions.
+    assert!(std::mem::size_of::<Instruction>() <= 24);
+    let polynomial = json!({"Coefficients": {"len": 1}});
+    let filter = json!({"filter_id": 3, "numerator": polynomial,
+        "denominator": polynomial, "direct_assignment": false});
+    let record = json!([
+        {"PushVariableDyn": {"base": 2, "len": 3, "lower": -1}},
+        {"PushDiscreteVariableDyn": {"base": 0, "validity_base": 2, "len": 2, "lower": 4}},
+        {"PushPackedVariableDyn": {"base": 2, "validity_base": 4, "len": 2,
+            "layout": {"word_lower": -3, "word_len": 2, "packed_msb": 7, "packed_lsb": 0}}},
+        {"ZiState": filter},
+        {"ZiStateDerivative": filter}
+    ]);
+    let ops: Vec<Instruction> = serde_json::from_value(record.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&ops).unwrap(), record);
+    assert_eq!(ops[0].dynamic_read(), Some((2, 3, None)));
+    assert_eq!(ops[1].dynamic_read(), Some((0, 2, Some(2))));
+    assert_eq!(ops[2].dynamic_read(), Some((2, 2, Some(4))));
 }
 
 impl CompiledParameter {

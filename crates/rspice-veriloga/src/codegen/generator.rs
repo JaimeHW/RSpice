@@ -1422,28 +1422,31 @@ impl CodeGenerator {
                     let read = arena.indexed(payload);
                     program
                         .instructions
-                        .push(Instruction::PushPackedVariableDyn {
-                            base: read.base,
-                            validity_base: read.discrete_validity.expect("paired packed input").1,
-                            len: read.len,
-                            layout: read.packed.expect("packed input shape"),
-                        });
+                        .push(Instruction::PushPackedVariableDyn(Box::new(
+                            PackedVariableRead {
+                                base: read.base,
+                                validity_base: read
+                                    .discrete_validity
+                                    .expect("paired packed input")
+                                    .1,
+                                len: read.len,
+                                layout: read.packed.expect("packed input shape"),
+                            },
+                        )));
                 }
                 Node::VarIndexed { payload, index } => {
                     self.emit_expr(arena, index, emit_ctx, program)?;
                     let read = arena.indexed(payload);
                     program.instructions.push(match read.discrete_validity {
-                        Some((_, validity_base)) => Instruction::PushDiscreteVariableDyn {
-                            base: read.base,
-                            validity_base,
-                            len: read.len,
-                            lower: read.lower,
-                        },
-                        None => Instruction::PushVariableDyn {
-                            base: read.base,
-                            len: read.len,
-                            lower: read.lower,
-                        },
+                        Some((_, validity_base)) => {
+                            Instruction::PushDiscreteVariableDyn(Box::new(DiscreteVariableRead {
+                                base: read.base,
+                                validity_base,
+                                len: read.len,
+                                lower: read.lower,
+                            }))
+                        }
+                        None => Instruction::push_variable_dyn(read.base, read.len, read.lower),
                     });
                 }
                 Node::Voltage(p, n) => {
@@ -2420,12 +2423,12 @@ impl CodeGenerator {
                 self.emit_expr(arena, *transition, emit_ctx, program)?;
                 program
                     .instructions
-                    .push(Instruction::ZiState(ZiRuntimeLayout {
+                    .push(Instruction::ZiState(Box::new(ZiRuntimeLayout {
                         filter_id,
                         numerator,
                         denominator,
                         direct_assignment: *direct_assignment,
-                    }));
+                    })));
             }
             Heavy::ZiFilterDerivative {
                 site,
@@ -2456,12 +2459,12 @@ impl CodeGenerator {
                 self.emit_expr(arena, *transition, emit_ctx, program)?;
                 program
                     .instructions
-                    .push(Instruction::ZiStateDerivative(ZiRuntimeLayout {
+                    .push(Instruction::ZiStateDerivative(Box::new(ZiRuntimeLayout {
                         filter_id,
                         numerator,
                         denominator,
                         direct_assignment: *direct_assignment,
-                    }));
+                    })));
             }
         }
         Ok(())
