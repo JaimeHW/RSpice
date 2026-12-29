@@ -24,6 +24,26 @@ impl ParamContext {
     }
 
     /// The cancellable form of [Self::parse_expression].
+    /// Output expressions may refer to a device value as device:param.
+    /// Preserve the deck's operator syntax and ordinary ternary parsing.
+    #[doc(hidden)]
+    pub fn parse_output_operand(&self, input: &str) -> Result<Expr, ExprError> {
+        self.parse_output_operand_with_abort(input, &crate::abort_signal::NoAbort)
+            .map_err(|error| match error {
+                ParseExpressionWithAbortError::Parse(error) => error,
+                ParseExpressionWithAbortError::Aborted => unreachable!("NoAbort cannot cancel"),
+            })
+    }
+
+    #[doc(hidden)]
+    pub fn parse_output_operand_with_abort(
+        &self,
+        input: &str,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<Expr, ParseExpressionWithAbortError> {
+        parse_output_with_syntax_and_abort(input, self.operator_syntax(), abort)
+    }
+
     #[doc(hidden)]
     pub fn parse_expression_with_abort(
         &self,
@@ -153,8 +173,24 @@ pub fn parse_xyce_expression_with_abort(
     input: &str,
     abort: &dyn crate::abort_signal::AbortSignal,
 ) -> Result<Expr, ParseExpressionWithAbortError> {
+    parse_output_with_syntax_and_abort(input, OperatorSyntax::Xyce, abort)
+}
+
+pub(super) fn parse_output_with_syntax_and_abort(
+    input: &str,
+    syntax: OperatorSyntax,
+    abort: &dyn crate::abort_signal::AbortSignal,
+) -> Result<Expr, ParseExpressionWithAbortError> {
+    // Outside Xyce, retry only a rejected expression. In particular a?b:c
+    // must keep its normal meaning even when there are no spaces.
+    if syntax != OperatorSyntax::Xyce {
+        let parsed = parse_with_syntax_and_abort(input, syntax, abort);
+        if !matches!(parsed, Err(ParseExpressionWithAbortError::Parse(_))) || !input.contains(':') {
+            return parsed;
+        }
+    }
     let mut parser = ExprParser::with_abort(input, abort)
-        .with_syntax(OperatorSyntax::Xyce)
+        .with_syntax(syntax)
         .with_colon_identifiers();
     let result = parser.parse();
     if parser.was_aborted() {

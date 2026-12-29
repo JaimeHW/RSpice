@@ -129,7 +129,7 @@ pub(in super::super) fn bind(
             )
         {
             let parsed = params
-                .parse_expression(&expression.text)
+                .parse_output_operand(&expression.text)
                 .map_err(|error| EquationMeasurementEvaluationError::Detail(error.to_string()))?;
             let prepared =
                 LivePreparedExpression::compile(&prune(&parsed, names, params, abort)?, params)

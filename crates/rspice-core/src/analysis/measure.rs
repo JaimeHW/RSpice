@@ -2268,7 +2268,7 @@ impl MeasureEngine {
                 ctx.set(&result.name, value);
             }
         }
-        let parsed = match ctx.parse_expression_with_abort(&expression.text, abort) {
+        let parsed = match ctx.parse_output_operand_with_abort(&expression.text, abort) {
             Ok(parsed) => parsed,
             Err(ParseExpressionWithAbortError::Aborted) => {
                 return Err(crate::SimulationError::Aborted);

@@ -848,7 +848,7 @@ pub(crate) fn transient_integrand_reads(
             continue;
         };
         // Evaluation reports invalid expressions on their own statement.
-        let Ok(expression) = netlist.params.parse_expression(body) else {
+        let Ok(expression) = netlist.params.parse_output_operand(body) else {
             continue;
         };
         let prepared =
@@ -1332,7 +1332,7 @@ impl LiveMeasureOperand {
         let parsed_expression = authored
             .strip_prefix('{')
             .and_then(|value| value.strip_suffix('}'))
-            .map(crate::netlist::expr::parse_expression)
+            .map(|body| params.parse_output_operand(body))
             .transpose()
             .map_err(|error| format!("invalid measurement expression '{authored}': {error}"))?;
         let canonical_authored = authored.to_ascii_uppercase();
@@ -4427,9 +4427,11 @@ fn compile_live_equation_source(
     let mut dependencies = Vec::new();
     let source = match expression.kind() {
         crate::netlist::measure::MeasureExpressionKind::Expression => {
-            let parsed = params.parse_expression(&expression.text).map_err(|error| {
-                format!("failed to parse continuous measure '{statement_name}': {error}")
-            })?;
+            let parsed = params
+                .parse_output_operand(&expression.text)
+                .map_err(|error| {
+                    format!("failed to parse continuous measure '{statement_name}': {error}")
+                })?;
             let prepared = LivePreparedExpression::compile(&parsed, params)?;
             dependencies.extend(
                 prepared
@@ -6023,7 +6025,7 @@ pub(crate) fn dc_check_bindings(
         // .FUNC once, retaining free parameters but never its formal arguments
         // or node names in V()/I() calls. Invalid operands are reported by
         // the ordinary check evaluator.
-        if let Ok(node) = netlist.params.parse_expression(expression)
+        if let Ok(node) = netlist.params.parse_output_operand(expression)
             && let Ok(prepared) =
                 LivePreparedExpression::compile_with_abort(&node, &netlist.params, abort)
         {
@@ -7655,7 +7657,7 @@ fn materialize_measure_expression_signals_from_index(
         let Some(expression) = name.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
             continue;
         };
-        let Ok(expression) = params.base.parse_expression(expression) else {
+        let Ok(expression) = params.base.parse_output_operand(expression) else {
             continue;
         };
         let mut expression =

@@ -3570,6 +3570,21 @@ fn control_expressions_read_ngspice_word_operators() {
 }
 
 #[test]
+fn output_operands_recognize_device_parameters_without_changing_ternary_syntax() {
+    let ctx = ParamContext::new();
+    let text = "enable?yes:no";
+    assert_eq!(
+        ctx.parse_output_operand(text).unwrap(),
+        ctx.parse_expression(text).unwrap()
+    );
+    assert!(ctx.parse_expression("r1:R").is_err());
+    assert!(matches!(
+        ctx.parse_output_operand("r1:ReSiStAnCe").unwrap(),
+        Expr::Param(name) if name == "R1:ReSiStAnCe"
+    ));
+}
+
+#[test]
 fn xyce_expressions_read_a_colon_inside_a_name_as_part_of_it() {
     // Xyce's lexer (ExpressionLexer.l ID) takes ':' into a name, so
     // {X1:R1:R*2} names the device parameter X1:R1:R; a ternary's ':' needs

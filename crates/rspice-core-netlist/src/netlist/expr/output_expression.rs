@@ -18,7 +18,7 @@ use super::behavioral::{
 };
 use super::{
     Expr, FunctionDef, FunctionProbeOperands, ParamContext, ParseExpressionWithAbortError,
-    api::parse_with_syntax_and_abort, parse_xyce_expression_with_abort, parser::OperatorSyntax,
+    api::parse_output_with_syntax_and_abort, parser::OperatorSyntax,
 };
 use crate::abort_signal::AbortSignal;
 
@@ -43,11 +43,7 @@ impl Grammar {
         text: &str,
         abort: &dyn AbortSignal,
     ) -> Result<Expr, ParseExpressionWithAbortError> {
-        if self.syntax == OperatorSyntax::Xyce {
-            parse_xyce_expression_with_abort(text, abort)
-        } else {
-            parse_with_syntax_and_abort(text, self.syntax, abort)
-        }
+        parse_output_with_syntax_and_abort(text, self.syntax, abort)
     }
 }
 
