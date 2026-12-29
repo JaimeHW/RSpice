@@ -25,7 +25,8 @@ impl Drop for Probe {
     }
 }
 
-pub(super) type Bindings = [Option<Weak<dyn Send + Sync>>; 10];
+pub(super) type Binding = Weak<dyn Send + Sync + std::panic::RefUnwindSafe>;
+pub(super) type Bindings = [Option<Binding>; 10];
 
 #[derive(Debug)]
 pub(super) struct Reading {

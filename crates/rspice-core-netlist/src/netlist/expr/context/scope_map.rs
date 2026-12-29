@@ -52,10 +52,10 @@ impl<K, V> Default for ScopeMap<K, V> {
 impl<K: Eq + Hash, V> ScopeMap<K, V> {
     /// Only the newest layer can change. While observed, Arc::get_mut
     /// in newest() sends even an equal-value write to a fresh layer.
-    pub(super) fn observe_newest(&self) -> Option<std::sync::Weak<dyn Send + Sync>>
+    pub(super) fn observe_newest(&self) -> Option<crate::netlist::ambient::Binding>
     where
-        K: Send + Sync + 'static,
-        V: Send + Sync + 'static,
+        K: Send + Sync + std::panic::RefUnwindSafe + 'static,
+        V: Send + Sync + std::panic::RefUnwindSafe + 'static,
     {
         self.0.last().map(|layer| Arc::downgrade(layer) as _)
     }
