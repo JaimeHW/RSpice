@@ -166,15 +166,20 @@ impl UnknownLayout {
 pub(super) struct ResidualPoint<'a> {
     solution: &'a [Value],
     offsets: Vec<(usize, Value)>,
+    // A rebuilt circuit has never tried the solve without a nodal floor.
+    // Adding one here can bury the entire residual difference under its
+    // artificial shunt current, even when the same floor is on both sides.
+    gmin_floor: Value,
     sources: &'a crate::circuit::VoltageSources,
 }
 
 impl<'a> ResidualPoint<'a> {
-    pub(super) fn new(circuit: &'a CircuitData, solution: &'a [Value]) -> Self {
+    pub(super) fn new(engine: &Engine, circuit: &'a CircuitData, solution: &'a [Value]) -> Self {
         let sources = &circuit.voltage_sources;
         Self {
             solution,
             offsets: sources.dc_residual_offsets(solution),
+            gmin_floor: engine.dc_operating_point_nodal_floor(circuit),
             sources,
         }
     }
@@ -255,6 +260,7 @@ impl ResidualProbe {
             &mut self.matrix,
             point.solution,
             &point.offsets,
+            point.gmin_floor,
         );
         let mut finite = true;
         for (index, value) in changed {
@@ -469,7 +475,7 @@ impl DcSensitivityDeck {
                 .saturating_add(1)
                 .saturating_mul(circuit.matrix_size())
                 <= RETAINED_PROBE_UNKNOWNS;
-            let point = ResidualPoint::new(circuit, solution);
+            let point = ResidualPoint::new(engine, circuit, solution);
             if let Some(nominal) = probes.nominal.as_mut()
                 && let Some(nominal) = nominal.residual(engine, &point)?
             {

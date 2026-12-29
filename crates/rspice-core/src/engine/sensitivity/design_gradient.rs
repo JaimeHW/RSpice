@@ -383,7 +383,7 @@ impl Engine {
             return refuse_all("the deck retains no source to replay with a parameter moved");
         }
         let layout = UnknownLayout::of(circuit);
-        let fixed = super::dc_tangents::ResidualPoint::new(circuit, solution);
+        let fixed = super::dc_tangents::ResidualPoint::new(engine, circuit, solution);
         let Some(nominal) = Self::dc_rebuilt_residual(engine, netlist, &layout, &fixed, abort)?
         else {
             return refuse_all("the solved circuit cannot be reassembled at its operating point");

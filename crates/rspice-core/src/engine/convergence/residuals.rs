@@ -819,7 +819,7 @@ impl Engine {
     /// ([`Self::tries_zero_dc_nodal_floor`]), the floor otherwise. The polish
     /// and the operating-point tangents assemble the system at it, so both
     /// are of the circuit the operating point solved.
-    fn dc_operating_point_nodal_floor(&self, circuit: &CircuitData) -> Value {
+    pub(in crate::engine) fn dc_operating_point_nodal_floor(&self, circuit: &CircuitData) -> Value {
         if self.tries_zero_dc_nodal_floor(circuit) {
             0.0
         } else {
@@ -1050,6 +1050,7 @@ impl Engine {
         matrix: &mut StaticMatrix,
         at: &[Value],
         offsets: &[(usize, Value)],
+        gmin_floor: Value,
     ) -> Result<Vec<Value>, SimulationError> {
         let size = circuit.matrix_size();
         if at.len() != size || at.iter().any(|value| !value.is_finite()) {
@@ -1060,7 +1061,6 @@ impl Engine {
         let snapshot = circuit.nonlinear_state_snapshot();
         let residual: Result<Vec<Value>, SimulationError> =
             matrix.with_probe_values(|probe, rhs| {
-                let gmin_floor = self.dc_nodal_gmin_floor(circuit);
                 self.stamp_dc_static_probe_system(circuit, probe, rhs, at, gmin_floor)?;
                 // Correction coordinates already hold `b - J x` in the RHS.
                 let mut residual = if self.requires_operating_point_correction_form(circuit) {
