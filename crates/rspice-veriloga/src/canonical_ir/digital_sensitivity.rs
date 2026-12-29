@@ -347,6 +347,11 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>>
                 let bounds = VectorBounds { msb, lsb };
                 let span = |low: u32, width: u32| i64::from(low)..i64::from(low) + i64::from(width);
                 let positions = match origin {
+                    IndexedOrigin::Dynamic(row) | IndexedOrigin::Field { row, .. }
+                        if matches!(packed_index(function, row, false), Coordinate::Invalid) =>
+                    {
+                        0..0
+                    }
                     IndexedOrigin::Dynamic(_) => continue,
                     IndexedOrigin::Field { offset, width, .. } => span(offset, width),
                     IndexedOrigin::Fixed(_) | IndexedOrigin::Whole => {

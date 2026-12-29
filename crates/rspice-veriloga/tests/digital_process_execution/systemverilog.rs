@@ -1713,6 +1713,32 @@ fn two_state_members_of_mixed_records_only_observe_the_selected_bits() {
 }
 
 #[test]
+fn invalid_packed_prefixes_stop_at_the_first_runtime_axis() {
+    for axes in ["[0:1][0:7]", "[1:0][7:0]"] {
+        let mut h = fixture(&format!(
+            "logic {axes} x,out; int calls; logic d, dynamic_bit; logic [1:0] invalid;
+             function automatic int pick(); begin calls++; pick=d; end endfunction
+             always_comb begin calls=0; out=x; x[2][pick()]=1; end
+             always_comb invalid=x[1'bx][d+:2] | x[1][9];
+             always_comb dynamic_bit=x[d][4'bz];"
+        ));
+        h.set("x", "1010110011110000");
+        let write = expect_suspended(h.start(0));
+        assert_eq!(h.get("calls"), format!("{:032b}", 1));
+        assert_eq!(h.get("out"), h.get("x"));
+        let invalid = expect_suspended(h.start(1));
+        let dynamic = expect_suspended(h.start(2));
+        let d = DigitalSensitivityTerm::whole(h.signal("d"), None);
+        let x = DigitalSensitivityTerm::whole(h.signal("x"), None);
+        assert_eq!(event(&invalid), [d]);
+        for stop in [&write, &dynamic] {
+            assert_eq!(event(stop).len(), 2);
+            assert!(event(stop).contains(&x) && event(stop).contains(&d));
+        }
+    }
+}
+
+#[test]
 fn dynamic_packed_members_bound_sensitivity_and_writer_prefixes() {
     let mut h = fixture(
         "typedef struct packed {logic hi; logic [16:9] data; logic lo;} p_t;

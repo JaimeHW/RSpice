@@ -219,22 +219,48 @@ fn array_offset(
 }
 
 pub(super) fn packed_index(function: &CfgFunction, index: ValueId, signed: bool) -> Coordinate {
-    let Some(node) = function.values.get(usize::from(index)) else {
-        return Coordinate::Dynamic;
+    use super::digital_value::ArithmeticOp;
+    use CfgValueKind::{DigitalArithmetic, DigitalArrayOffset, FourStateConstant};
+    let displacement = |id: ValueId| {
+        function
+            .values
+            .get(usize::from(id))
+            .filter(|v| v.value_type == (CfgValueType::FourState { width: 64 }))
+            .map(|v| &v.kind)
     };
-    if let CfgValueKind::DigitalArrayOffset {
-        dimensions,
-        indices,
-    } = &node.kind
-    {
-        if node.value_type != (CfgValueType::FourState { width: 64 }) {
-            return Coordinate::Dynamic;
+    let constant = |id| matches!(displacement(id), Some(FourStateConstant(_)));
+    // parser::generate::packed removes fixed axes, then sums normalized
+    // displacements in declaration order. The first remaining axis decides
+    // whether any storage is named. Later indices can still have side effects.
+    // Sums are balanced. Bound the walk even for a cyclic artifact.
+    let mut axis = index;
+    for _ in 0..64 {
+        match displacement(axis) {
+            Some(DigitalArrayOffset {
+                dimensions,
+                indices,
+            }) => {
+                return match array_offset(&function.values, dimensions, indices) {
+                    Some((offset, None)) if axis == index => Coordinate::Known(offset),
+                    Some(_) => Coordinate::Dynamic,
+                    None => Coordinate::Invalid,
+                };
+            }
+            Some(DigitalArithmetic {
+                op,
+                left,
+                right,
+                signed: false,
+            }) => {
+                axis = match op {
+                    ArithmeticOp::Add => *left,
+                    ArithmeticOp::Mul if constant(*right) => *left,
+                    ArithmeticOp::Sub if constant(*left) => *right,
+                    _ => break,
+                };
+            }
+            _ => break,
         }
-        return match array_offset(&function.values, dimensions, indices) {
-            Some((offset, None)) => Coordinate::Known(offset),
-            Some((_, Some(_))) => Coordinate::Dynamic,
-            None => Coordinate::Invalid,
-        };
     }
     coordinate(&function.values, index, signed)
 }
@@ -367,6 +393,12 @@ pub(super) fn write_prefix(
             ascending,
             origin,
         } => {
+            if origin
+                .operand()
+                .is_some_and(|id| matches!(packed_index(function, id, false), Coordinate::Invalid))
+            {
+                return None;
+            }
             if let super::digital::IndexedOrigin::Field { offset, width, .. } = origin {
                 return Some(WritePrefix {
                     first: signal,
