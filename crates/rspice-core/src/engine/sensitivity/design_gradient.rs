@@ -388,6 +388,19 @@ impl Engine {
         else {
             return refuse_all("the solved circuit cannot be reassembled at its operating point");
         };
+        // A parameterized TEMP moves the device laws as well as the values
+        // bound by the parser. Hold the accepted solution, but assemble each
+        // trial with the same configuration a solve of that deck would use.
+        let replay_residual = |deck: &Netlist| {
+            let resolved;
+            let trial = if deck.options.temp == netlist.options.temp {
+                engine
+            } else {
+                resolved = engine.resolved_for_netlist(deck);
+                &resolved
+            };
+            Self::dc_rebuilt_residual(trial, deck, &layout, &fixed, abort)
+        };
         // Every excitation below replays the deck from source. A netlist
         // edited after elaboration (a supply corner, a temperature written
         // into its options) replays without the edit, so the replay with no
@@ -396,9 +409,7 @@ impl Engine {
         match sensitivity_trial(engine.replay_design_parameters(netlist, &[], None, limits, abort))?
         {
             Ok((replayed, _))
-                if Self::dc_rebuilt_residual(engine, &replayed, &layout, &fixed, abort)?
-                    .as_deref()
-                    == Some(nominal.as_slice()) => {}
+                if replay_residual(&replayed)?.as_deref() == Some(nominal.as_slice()) => {}
             _ => return refuse_all("replaying the deck does not reproduce the solved circuit"),
         }
 
@@ -427,9 +438,7 @@ impl Engine {
                     limits,
                     abort,
                 ))? {
-                    Ok((perturbed, _)) => {
-                        Self::dc_rebuilt_residual(engine, &perturbed, &layout, &fixed, abort)
-                    }
+                    Ok((perturbed, _)) => replay_residual(&perturbed),
                     Err(_) => Ok(None),
                 }
             };

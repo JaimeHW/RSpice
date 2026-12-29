@@ -784,6 +784,20 @@ fn check_thermal_direction(engine: &Engine, deck: &Netlist, nominal: f64, slope:
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn design_residuals_follow_the_trial_temperature_of_device_laws() {
+    let deck = Netlist::parse(
+        "Hot resistor\n.param p=1\n.options temp={75*p}\nI1 0 out 1m AC 1m\nR1 out 0 1k TC1=.01 TNOM=27\n.end",
+    ).unwrap();
+    check_thermal_direction(&Engine::default(), &deck, 1.48, 0.75);
+    let pinned = Engine::new_with_resolved_config(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    check_thermal_direction(&pinned, &deck, 1.48, 0.);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_parameterized_temperature_moves_eager_source_values_and_multipliers() {
     for (card, source, slope) in [
         (
