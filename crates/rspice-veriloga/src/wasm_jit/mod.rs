@@ -242,7 +242,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 28;
 /// inactive scale tests in power derivatives.
 /// Version 97 reuses repeated references to a physical analog operator
 /// within one derivative program.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 97;
+/// Version 98 reuses the derivatives of shared operands in nested ddx.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 98;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
