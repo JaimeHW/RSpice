@@ -178,7 +178,7 @@ fn curve_samples<'t>(
     color: egui::Color32,
 ) -> Option<Trace<'t>> {
     if trace.y.is_stored() {
-        return Some(Trace::stored(&trace.x, &trace.y, color));
+        return Some(Trace::stored(&trace.x, &trace.y, color).show_single_point());
     }
     let (xs, ys): (&[f64], &[f64]) = match (trace.x.in_memory(), trace.y.in_memory()) {
         (Some(xs), Some(ys)) => (xs, ys),
@@ -187,7 +187,11 @@ fn curve_samples<'t>(
             (xs, ys)
         }
     };
-    Some(Trace::new(xs, ys, color).shared(&trace.x, &trace.y))
+    Some(
+        Trace::new(xs, ys, color)
+            .shared(&trace.x, &trace.y)
+            .show_single_point(),
+    )
 }
 
 /// The curves of `traces`, `model`'s, as a pane strokes them. Run owns
