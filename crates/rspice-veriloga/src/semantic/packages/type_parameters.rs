@@ -553,7 +553,22 @@ pub(crate) fn generated_objects(module: &mut Module) -> crate::error::CompileRes
             )?;
         }
     }
-    if !module.digital_nets.iter().any(|net| net.nettype.is_some()) {
+    // Resolved nettypes carry their data range on the declaration. Only
+    // record members need an entry for each new hierarchical object.
+    let bindings = module
+        .sv_types
+        .as_deref()
+        .and_then(|t| t.generated_nettypes.as_deref());
+    if !module.digital_nets.iter().any(|net| {
+        let Some(target) = &net.nettype else {
+            return false;
+        };
+        !net.kind.bound_nettype()
+            || bindings
+                .and_then(|map| map.get(&target.span))
+                .and_then(|ty| ty.packed.as_deref())
+                .is_some_and(|data| data.record.is_some())
+    }) {
         return Ok(());
     }
     let mut types = module.sv_types.take().unwrap_or_default();
