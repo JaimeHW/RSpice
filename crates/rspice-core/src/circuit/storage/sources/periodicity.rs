@@ -8,6 +8,50 @@
 use super::*;
 use crate::numerics::is_integral_cycle_count as integral_cycles;
 
+/// Certify an autonomous orbit from the played PWL clocks, including
+/// vertical steps and the first slope leaving the end of the orbit.
+/// Changes before activation matter if a repeat can bring them back.
+fn constant_pwl_on_orbit(
+    mut points: impl Iterator<Item = (Value, Value)>,
+    period: Value,
+    activation: Value,
+    repeating: bool,
+    increasing: bool,
+) -> bool {
+    let Some((mut previous, mut level)) = points.next() else {
+        return true;
+    };
+    if activation > period {
+        return true;
+    }
+    let mut initial = (previous, level);
+    for (clock, value) in points {
+        if increasing && previous > period {
+            break;
+        }
+        if value != level {
+            let (start, end) = (previous.min(clock), previous.max(clock));
+            // A ramp ending exactly at zero has settled. A jump on
+            // that same clock still has two distinct limits.
+            if repeating || (start <= period && (end > activation || start == activation)) {
+                return false;
+            }
+        }
+        // At TD the held value is the last knot at or before it, or
+        // the first knot if playback has not reached the table yet.
+        if activation > 0.0
+            && ((initial.0 > activation && clock < initial.0)
+                || (initial.0 < clock && clock <= activation))
+        {
+            initial = (clock, value);
+        }
+        previous = clock;
+        level = value;
+    }
+    // Xyce holds zero before a positive TD, even for an offset table.
+    activation == 0.0 || initial.1 == 0.0
+}
+
 /// `zero_before_delay`: the dialect's PWL rule for the time before TD
 /// ([`VoltageSources::pwl_is_zero_before_delay`]).
 fn periodic_linear_points(
@@ -640,6 +684,13 @@ impl VoltageSources {
         pwl: PwlSnapshot<'_>,
     ) -> bool {
         use crate::netlist::SourceSpec;
+        let activation = |delay: Value| {
+            if Self::pwl_zero_before_delay_in(context) {
+                delay.max(0.0)
+            } else {
+                0.0
+            }
+        };
         match spec {
             SourceSpec::Distortion { inner, .. }
             | SourceSpec::DcTransient {
@@ -701,35 +752,24 @@ impl VoltageSources {
                 points,
                 delay,
                 repeat_from,
-            } => {
-                // Quiet until TD where the dialect zeroes the table there;
-                // otherwise it holds its first value until its first knot.
-                let zero_before_delay = Self::pwl_zero_before_delay_in(context);
-                let quiet_until = match points.first() {
-                    Some(_) if zero_before_delay => *delay,
-                    Some(&(first_time, _)) => delay + first_time,
-                    None => Value::INFINITY,
-                };
-                // A repeating profile can wrap before the first changed
-                // knot; qualify only the non-repeating prefix here.
-                quiet_until > period
-                    || points.first().is_none_or(|&(_, first)| {
-                        (!zero_before_delay || *delay <= 0.0 || first == 0.0)
-                            && (points.iter().all(|&(_, value)| value == first)
-                                || (repeat_from.is_none()
-                                    && points.windows(2).all(|pair| {
-                                        pair[0].0 + delay > period || pair[0].1 == pair[1].1
-                                    })))
-                    })
-            }
-            SourceSpec::PwlFile { delay, .. } => pwl.file.is_some_and(|file| {
-                let quiet_until = if Self::pwl_zero_before_delay_in(context) {
-                    *delay
-                } else {
-                    let (start, end) = file.time_range();
-                    delay + start.min(end)
-                };
-                quiet_until > period
+            } => constant_pwl_on_orbit(
+                points.iter().map(|&(time, level)| (time + delay, level)),
+                period,
+                activation(*delay),
+                repeat_from.is_some(),
+                pwl.sorted || sorted_pwl_times(points),
+            ),
+            SourceSpec::PwlFile {
+                delay, repeat_from, ..
+            } => pwl.file.is_some_and(|file| {
+                constant_pwl_on_orbit(
+                    file.raw_time_points()
+                        .map(|(time, level)| (file.project_time(time, *delay), level)),
+                    period,
+                    activation(*delay),
+                    repeat_from.is_some(),
+                    file.time_scale > 0.0,
+                )
             }),
             SourceSpec::Pat {
                 vhi,
@@ -1123,6 +1163,51 @@ mod tests {
                         < 1e-14
                 );
             }
+        }
+    }
+
+    #[test]
+    fn autonomous_pwl_orbit_uses_played_levels_and_the_outgoing_endpoint() {
+        use crate::config::SpiceDialect::{self, BestAvailable, Xyce};
+        let table = crate::device::pwl_file::PwlWaveform::new(vec![
+            (0.0, 0.0),
+            (1.0, 0.5),
+            (2.0, 0.5),
+            (2.5, 0.0),
+            (3.0, 0.5),
+        ])
+        .unwrap()
+        .with_scaling(2.0, -2.0, -2.0, 1.0);
+        let quiet = |card: &str, period, dialect: SpiceDialect| {
+            let spec = crate::netlist::parse_source_spec_text(
+                card,
+                0,
+                &crate::netlist::ParamContext::new(),
+            )
+            .unwrap();
+            let context = VoltageSources::stateless_preview_context(0.01, period, dialect.into());
+            let pwl = PwlSnapshot {
+                file: Some(&table),
+                sorted: true,
+            };
+            VoltageSources::constant_waveform_over_orbit(&spec, period, Some(context), pwl)
+        };
+        for card in [
+            "PWL(-2 1 0 0 2 0 3 1 4 0)",
+            r#"PWL FILE="kick.csv" TSCALE=2 VSCALE=-2 TOFFSET=-2 VOFFSET=1"#,
+        ] {
+            assert!(quiet(card, 1.0, BestAvailable));
+            assert!(!quiet(card, 2.0, BestAvailable));
+            assert!(!quiet(card, 5.0, BestAvailable));
+            assert!(quiet(&format!("{card} TD=0.5"), 1.0, Xyce));
+        }
+        let held = "PWL(0 1 2 1) TD=0.5";
+        assert!(quiet(held, 1.0, BestAvailable));
+        assert!(!quiet(held, 1.0, Xyce));
+        assert!(quiet(held, 0.25, Xyce));
+        for at in [0.0, 0.5, 1.0] {
+            let spike = format!("PWL(-1 0 {at} 0 {at} 1 {at} 0 2 0)");
+            assert!(!quiet(&spike, 1.0, BestAvailable));
         }
     }
 
