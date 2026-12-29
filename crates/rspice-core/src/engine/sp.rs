@@ -338,7 +338,8 @@ impl Engine {
                 let noise = if let Some((solver, (circuit, workspace))) =
                     noise_linearization.as_ref().zip(noise_point)
                 {
-                    let point = solver.solve(circuit, workspace, frequency, final_step, abort)?;
+                    let (point, residual) =
+                        solver.solve(circuit, workspace, frequency, final_step, abort)?;
                     // Derive and validate noise parameters before model control
                     // can be published for this point.
                     Some(
@@ -347,6 +348,7 @@ impl Engine {
                             std::slice::from_ref(&matrix),
                             count,
                             vec![point],
+                            residual.as_slice(),
                             reference_temperature,
                             abort,
                         )

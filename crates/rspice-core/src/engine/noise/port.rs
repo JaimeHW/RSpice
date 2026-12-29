@@ -133,7 +133,7 @@ impl Engine {
             } else {
                 linearization.solve(&mut circuit, &mut workspace, frequency, final_step, abort)?
             };
-            results.push(result);
+            results.push(result.0);
             if abort
                 .model_control()
                 .is_some_and(|control| control.is_finished())
@@ -315,6 +315,29 @@ pub(in crate::engine) fn validate_port_noise_frequencies(
     Ok(())
 }
 
+// For two-port noise figures, keep the squared norm of the input
+// amplitudes orthogonal to the output amplitudes. A Givens rotation of
+// each new independent source updates it without subtracting two nearly
+// equal powers in the final covariance.
+fn input_residual_power(
+    output_power: Value,
+    cross: Complex64,
+    input: Complex64,
+    output: Complex64,
+) -> Value {
+    let added_power = output.norm_sqr();
+    if added_power == 0.0 {
+        return input.norm_sqr();
+    }
+    if output_power == 0.0 {
+        return 0.0;
+    }
+    let previous = output_power.sqrt();
+    let total = (output_power + added_power).sqrt();
+    let residual = input * (previous / total) - (cross / previous) * (output / total);
+    residual.norm_sqr()
+}
+
 impl PortNoiseLinearization {
     pub(in crate::engine) fn workspace(&self, matrix: &StaticMatrix) -> PortNoiseWorkspace {
         PortNoiseWorkspace {
@@ -424,7 +447,7 @@ impl PortNoiseLinearization {
         frequency: Value,
         final_step: bool,
         abort: &dyn AbortSignal,
-    ) -> Result<PortNoiseCorrelationResult, SimulationError> {
+    ) -> Result<(PortNoiseCorrelationResult, Option<Value>), SimulationError> {
         let zero = Complex64::new(0.0, 0.0);
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -512,6 +535,20 @@ impl PortNoiseLinearization {
                 }
             }
         }
+        let mut residual =
+            (self.num_ports == 2 && !self.norton_nodes.is_empty()).then_some((0.0, 0.0));
+        let mut accumulate = |amplitude: &[Complex64]| {
+            if let Some((sum, correction)) = &mut residual {
+                let power = input_residual_power(
+                    covariance[1][1].re + compensation[1][1].re,
+                    covariance[0][1] + compensation[0][1],
+                    amplitude[0],
+                    amplitude[1],
+                );
+                crate::numerics::compensated_add(sum, correction, power);
+            }
+            Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, amplitude)
+        };
         debug_assert_eq!(point_noise_sources.len(), point_noise_temperatures.len());
         for (source, &absolute_temperature) in
             point_noise_sources.iter().zip(point_noise_temperatures)
@@ -544,7 +581,7 @@ impl PortNoiseLinearization {
                     }) * scale
                 })
                 .collect::<Vec<_>>();
-            Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
+            accumulate(&amplitude)?;
         }
 
         let solve_transfer = |p, n| {
@@ -584,7 +621,7 @@ impl PortNoiseLinearization {
                         .map(|value| value * scale)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
+            accumulate(&amplitude)?;
         }
 
         if !self.line_sources.is_empty() {
@@ -605,11 +642,7 @@ impl PortNoiseLinearization {
                             .map(|row| workspace.port_adjoint[slot * stride + row]);
                         *value = a * u + b * v;
                     }
-                    Engine::add_port_noise_outer_product(
-                        &mut covariance,
-                        &mut compensation,
-                        &amplitude,
-                    )?;
+                    accumulate(&amplitude)?;
                 }
             }
         }
@@ -642,11 +675,7 @@ impl PortNoiseLinearization {
                             .sum()
                     })
                     .collect::<Vec<Complex64>>();
-                Engine::add_port_noise_outer_product(
-                    &mut covariance,
-                    &mut compensation,
-                    &amplitude,
-                )?;
+                accumulate(&amplitude)?;
             }
         }
 
@@ -671,7 +700,7 @@ impl PortNoiseLinearization {
                     first_gain * first_scale + second_gain * second_scale
                 })
                 .collect::<Vec<_>>();
-            Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
+            accumulate(&amplitude)?;
         }
 
         // Complete both triangles from each corrected value. Averaging
@@ -694,9 +723,10 @@ impl PortNoiseLinearization {
             }
         }
 
-        Ok(PortNoiseCorrelationResult {
+        let point = PortNoiseCorrelationResult {
             frequency,
             current_correlation: covariance,
-        })
+        };
+        Ok((point, residual.map(|(sum, correction)| sum + correction)))
     }
 }

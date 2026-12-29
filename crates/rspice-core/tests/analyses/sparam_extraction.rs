@@ -899,6 +899,55 @@ fn sp_noise_conversion_preserves_standalone_probes_and_cancellation() {
 }
 
 #[test]
+fn sp_noise_distinguishes_coherent_series_loss_from_a_weak_input_shunt() {
+    // The 10 GΩ shunt adds less than one ULP to the 10 nΩ lead's
+    // short-circuit noise power. Its independent term still moves the
+    // optimum source conductance from zero to 0.1 S.
+    let r = 1e-8_f64;
+    for (nodes, first) in [("a b", true), ("b a", false)] {
+        for shunt in [0.0_f64, 1e-10] {
+            let extra = if shunt > 0.0 { "Rsh a b 1e10\n" } else { "" };
+            let lead = "Rx a c 1e-8\n";
+            let (left, right) = if first { (extra, lead) } else { (lead, extra) };
+            let netlist = Netlist::parse(&format!(
+                "Differential series loss\nVI {nodes} 0 portnum=1 z0=50\nVO c d 0 portnum=2 z0=50\n\
+                 {left}{right}Vd b d 0\nRg b 0 31 noiseless\n.end"
+            ))
+            .unwrap();
+            let run = Engine::default()
+                .run_sp_over_grid_with_abort(&netlist, &[1.0], true, &rspice_core::NoAbort)
+                .unwrap();
+            let noise = run.port_noise.unwrap().two_port.unwrap()[0];
+            let optimum = (shunt * shunt + shunt / r).sqrt();
+            let reflection = (0.02 - optimum) / (0.02 + optimum);
+            assert!((noise.optimum_source_reflection - reflection).norm() < 1e-8);
+            assert!((noise.noise_resistance / r - 1.0).abs() < 1e-8);
+            let excess = 50.0 * (shunt + r * (0.02 + shunt).powi(2));
+            assert!((noise.noise_factor - 1.0 - excess).abs() < 1e-14);
+        }
+    }
+}
+
+#[test]
+fn complex_gain_preserves_a_single_series_noise_source() {
+    // Only Rx is noisy. Referred to the input, it is a pure series
+    // source even though the two short-circuit currents differ in phase.
+    let netlist = Netlist::parse(
+        "Coherent port currents\nVI b a 0 portnum=1 z0=50\nVO c d 0 portnum=2 z0=50\n\
+         Rx a x 31\nRb x b 81 noiseless\nRo c d 160 noiseless\nG1 c d x b 0.027\n\
+         Rg b 0 31 noiseless\nRh d 0 55 noiseless\nCb x b .003\nCo c d .009\n.end",
+    )
+    .unwrap();
+    let run = Engine::default()
+        .run_sp_over_grid_with_abort(&netlist, &[1.0], true, &rspice_core::NoAbort)
+        .unwrap();
+    let noise = run.port_noise.unwrap().two_port.unwrap()[0];
+    assert!((noise.optimum_source_reflection - 1.0).norm() < 1e-12);
+    assert!((noise.minimum_noise_factor - 1.0).abs() < 1e-12);
+    assert!((noise.noise_factor - 1.62).abs() < 1e-12);
+}
+
+#[test]
 fn sp_noise_rejects_a_shorted_reference_plane_without_a_norton_representation() {
     let netlist = Netlist::parse("* Shorted port\nP1 0 0 PORT=1 Z0=50\n.end\n").unwrap();
     let error = Engine::default()

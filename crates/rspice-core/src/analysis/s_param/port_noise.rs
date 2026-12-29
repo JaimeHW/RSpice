@@ -24,7 +24,7 @@ use super::matrix::SMatrix;
 #[cfg(test)]
 use super::matrix::SParameterResult;
 use super::network::y_from_s;
-use super::noise_params::{TwoPortNoise, derive_two_port_noise};
+use super::noise_params::{TwoPortNoise, derive_with_input_residual};
 use super::ports::SParameterPort;
 
 /// Number of ports for which the standard noise parameters are defined.
@@ -122,6 +122,7 @@ pub(crate) fn assemble_port_noise(
         &scattering.data,
         scattering.num_ports,
         points,
+        &[],
         temperature,
         &NoAbort,
     )
@@ -133,12 +134,14 @@ pub(crate) fn assemble_port_noise(
 /// `points` must already be in swept-frequency order, which is the order the
 /// port-noise solver returns them in. The abort source is polled per frequency
 /// so a cancelled run stops inside the derivation rather than only between
-/// solver calls.
+/// solver calls. When available, `input_residuals` gives the uncorrelated
+/// input current noise power in A²/Hz for the same points.
 pub(crate) fn assemble_port_noise_with_abort(
     ports: &[SParameterPort],
     scattering: &[SMatrix],
     scattering_ports: usize,
     points: Vec<PortNoiseCorrelationResult>,
+    input_residuals: &[Value],
     temperature: Value,
     abort: &dyn AbortSignal,
 ) -> Result<PortNoiseAssembly, PortNoiseAssemblyError> {
@@ -200,6 +203,7 @@ pub(crate) fn assemble_port_noise_with_abort(
             ports,
             scattering,
             &points,
+            input_residuals,
             temperature,
             abort,
         )?)
@@ -223,6 +227,7 @@ fn derive_two_port_sweep(
     ports: &[SParameterPort],
     scattering: &[SMatrix],
     points: &[PortNoiseCorrelationResult],
+    input_residuals: &[Value],
     temperature: Value,
     abort: &dyn AbortSignal,
 ) -> Result<Vec<TwoPortNoise>, PortNoiseAssemblyError> {
@@ -253,11 +258,12 @@ fn derive_two_port_sweep(
                 detail: error.to_string(),
             }
         })?;
-        let parameters = derive_two_port_noise(
+        let parameters = derive_with_input_residual(
             &admittance,
             &point.current_correlation,
             input_reference,
             temperature,
+            input_residuals.get(index).copied(),
         );
         if !parameters.valid {
             return Err(PortNoiseAssemblyError::UndefinedTwoPortParameters {
@@ -506,6 +512,7 @@ mod tests {
                 &scattering.data,
                 scattering.num_ports,
                 points,
+                &[],
                 temperature,
                 &ImmediateAbort,
             )),

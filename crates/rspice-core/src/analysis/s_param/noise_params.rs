@@ -67,6 +67,16 @@ pub fn derive_two_port_noise(
     input_reference_impedance: Value,
     temperature: Value,
 ) -> TwoPortNoise {
+    derive_with_input_residual(admittance, cy, input_reference_impedance, temperature, None)
+}
+
+pub(super) fn derive_with_input_residual(
+    admittance: &[Vec<Complex64>],
+    cy: &[Vec<Complex64>],
+    input_reference_impedance: Value,
+    temperature: Value,
+    input_residual: Option<Value>,
+) -> TwoPortNoise {
     if admittance.len() != 2
         || cy.len() != 2
         || admittance.iter().any(|row| row.len() != 2)
@@ -166,7 +176,13 @@ pub fn derive_two_port_noise(
     if !gu.is_finite() || gu < -covariance_tolerance {
         return TwoPortNoise::undefined();
     }
-    let radicand = ycor.re * ycor.re + gu.max(0.0) / noise_resistance;
+    // Only the point solver still knows the independent noise amplitudes.
+    // Use its orthogonal residual when consistent with the validated Cy.
+    let gu = input_residual
+        .map(|power| power / knorm)
+        .filter(|value| *value >= 0.0 && (*value - gu).abs() <= covariance_tolerance)
+        .unwrap_or_else(|| gu.max(0.0));
+    let radicand = ycor.re * ycor.re + gu / noise_resistance;
     if !radicand.is_finite() {
         return TwoPortNoise::undefined();
     }
