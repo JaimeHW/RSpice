@@ -719,6 +719,15 @@ impl WaveformValues {
             .is_none_or(|(source, _)| source.read(0, &mut []).is_ok())
     }
 
+    /// The failure a read of these samples ended in, if one did: they show as unavailable
+    /// samples from then on. Nothing is read to answer.
+    pub fn read_failure(&self) -> Option<&ColumnReadFailure> {
+        match &self.0 {
+            Repr::Memory(_) | Repr::Changes(_) => None,
+            Repr::Stored(stored) => stored.failure.get(),
+        }
+    }
+
     /// The stored column and the window of it these samples are, if they are one.
     pub fn stored_window(&self) -> Option<(&Arc<dyn ColumnSource>, StoredWindow)> {
         match &self.0 {

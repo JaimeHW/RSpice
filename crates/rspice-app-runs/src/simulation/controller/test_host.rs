@@ -29,6 +29,8 @@ pub struct RunTestHost {
     pub manual_deck: Option<ManualDeckCopy>,
     /// How the spectrum's sheet reads its record.
     pub fft_options: FftInputOptions,
+    /// The warnings the status bar was given, oldest first.
+    pub warnings: Vec<String>,
 }
 
 impl Default for RunTestHost {
@@ -44,6 +46,7 @@ impl Default for RunTestHost {
             runs: Box::default(),
             manual_deck: None,
             fft_options: FftState::default().input_options_for_waveform(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -135,7 +138,9 @@ impl RunHost for RunTestHost {
     fn prompt(&mut self, _text: impl Into<String>) {}
 
     /// So are its notices.
-    fn prompt_warning(&mut self, _text: impl Into<String>) {}
+    fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.warnings.push(text.into());
+    }
 
     fn slot_facts(&self) -> SlotFacts {
         self.runs.slot_facts()

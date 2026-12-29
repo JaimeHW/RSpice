@@ -209,7 +209,9 @@ fn an_unreadable_window_shows_a_gap_and_its_failure_is_kept_for_diagnostics() {
         digest: None,
     });
     let values = WaveformValues::stored(column, window(0, 3, WindowLead::None)).unwrap();
+    assert_eq!(values.read_failure(), None, "nothing was read yet");
     let failure = values.read_range(0..3).unwrap_err();
+    assert_eq!(values.clone().read_failure(), Some(&failure));
     assert_eq!(failure.column, "v(unreadable_window_test)");
     assert_eq!(failure.store, "run.rsr");
     assert!(values.samples(..).all(f64::is_nan));

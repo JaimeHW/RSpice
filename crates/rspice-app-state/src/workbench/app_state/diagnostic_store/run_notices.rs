@@ -126,10 +126,12 @@ pub(crate) enum RunNotice {
     /// results reached its plan's storage budget: the transient stopped there
     /// and kept the rows it had written.
     StorageFull(ResultsStorageStop),
-    /// A column of the run's results store that a waveform could not read:
-    /// its trace shows no samples where it could not.
-    ColumnUnreadable {
-        column: String,
+    /// Samples the run keeps in its results store `store` that could not be
+    /// read: those of `signal`, or of its analysis' x axis, which every curve
+    /// of the analysis is drawn on.
+    SamplesUnreadable {
+        signal: Option<String>,
+        store: String,
         cause: String,
     },
 }
@@ -183,6 +185,10 @@ struct Gathered<'a> {
     analyses: Named<String>,
     /// By the identity each analysis's record gives a point.
     points: Named<u64>,
+    /// The signals whose samples could not be read.
+    signals: Named<String>,
+    /// Whether an analysis' x axis could not be read.
+    axis_unread: bool,
     /// The line of the run's log that states it: the first that did.
     line: Option<usize>,
 }
@@ -300,24 +306,35 @@ impl Model {
         self.raise_run_notices(&stop.analysis, raised, run_sequence, facts);
     }
 
-    /// Record that a waveform of `analysis` could not read its stored
-    /// `column`, in the store's words.
-    pub fn publish_unreadable_column(
+    /// Record that the stored samples of `signal`, or without one of the x
+    /// axis of `analysis`, could not be read, in the store's words. One
+    /// finding a store: what else of it cannot be read joins the first.
+    /// Returns whether Problems holds the finding.
+    pub fn publish_unreadable_samples(
         &mut self,
         analysis: &str,
-        column: &str,
-        cause: &str,
+        signal: Option<&str>,
+        failure: &rspice_results::waveform::ColumnReadFailure,
         run_sequence: u64,
         facts: SlotFacts,
-    ) {
+    ) -> bool {
         let raised = vec![(
-            RunNotice::ColumnUnreadable {
-                column: column.to_owned(),
-                cause: cause.to_owned(),
+            RunNotice::SamplesUnreadable {
+                signal: signal.map(str::to_owned),
+                store: failure.store.clone(),
+                cause: failure.cause.clone(),
             },
             None,
         )];
         self.raise_run_notices(analysis, raised, run_sequence, facts);
+        self.diagnostics
+            .batch(&DiagnosticInputs::Run { run_sequence })
+            .is_some_and(|batch| {
+                batch
+                    .records
+                    .iter()
+                    .any(|record| record.canonical.code.as_ref() == COLUMN_UNREADABLE_CODE)
+            })
     }
 
     /// What the last run that fitted `component`'s Touchstone file made of
@@ -745,16 +762,36 @@ impl Model {
                 storage_stop_message(stop),
                 None,
             ),
-            RunNotice::ColumnUnreadable { column, cause } => (
-                DiagnosticLevel::Error,
-                column.clone(),
-                None,
-                format!(
-                    "The stored samples of {column} could not be read, so its trace shows none \
-                     there: {cause}"
-                ),
-                None,
-            ),
+            RunNotice::SamplesUnreadable { cause, .. } => {
+                let analyses = condition.analyses.sentence();
+                let (object, unread) = if condition.axis_unread {
+                    (
+                        analyses.clone(),
+                        format!(
+                            "The stored x axis of {analyses} could not be read, so its curves \
+                             show nothing"
+                        ),
+                    )
+                } else {
+                    let signals = condition.signals.sentence();
+                    let curves = if condition.signals.every.len() == 1 {
+                        "its curve shows"
+                    } else {
+                        "their curves show"
+                    };
+                    let unread = format!(
+                        "The stored samples of {signals} could not be read, so {curves} a gap"
+                    );
+                    (signals, unread)
+                };
+                (
+                    DiagnosticLevel::Error,
+                    object,
+                    None,
+                    format!("{unread}: {cause}"),
+                    None,
+                )
+            }
         };
         let mut subject = DiagnosticSubject::new(project, object);
         if let Some(drawn) = &located {
@@ -870,7 +907,7 @@ fn gather<'a>(facts: &'a [RunNoticeFact], scope: &str) -> Vec<Gathered<'a>> {
             ),
             RunNotice::MeasureFailed { .. }
             | RunNotice::StorageFull(_)
-            | RunNotice::ColumnUnreadable { .. } => (1, &[][..], &[][..]),
+            | RunNotice::SamplesUnreadable { .. } => (1, &[][..], &[][..]),
         };
         let index = match gathered.iter().position(|condition| condition.key == key) {
             Some(index) => index,
@@ -881,6 +918,8 @@ fn gather<'a>(facts: &'a [RunNoticeFact], scope: &str) -> Vec<Gathered<'a>> {
                     occurrences: 0,
                     analyses: Named::default(),
                     points: Named::default(),
+                    signals: Named::default(),
+                    axis_unread: false,
                     line: None,
                 });
                 gathered.len() - 1
@@ -890,6 +929,12 @@ fn gather<'a>(facts: &'a [RunNoticeFact], scope: &str) -> Vec<Gathered<'a>> {
         condition.occurrences = condition.occurrences.saturating_add(occurrences);
         condition.analyses.add(analysis);
         condition.points.add(points, identities);
+        if let RunNotice::SamplesUnreadable { signal, .. } = notice {
+            match signal {
+                Some(signal) => condition.signals.add(signal),
+                None => condition.axis_unread = true,
+            }
+        }
         condition.line = condition.line.or(*line);
     }
     gathered
@@ -1008,8 +1053,8 @@ fn notice_key(notice: &RunNotice, scope: &str) -> FindingKey {
             },
             stop.folder.clone(),
         ),
-        RunNotice::ColumnUnreadable { column, .. } => {
-            (RESULTS_PRODUCER, COLUMN_UNREADABLE_CODE, column.clone())
+        RunNotice::SamplesUnreadable { store, .. } => {
+            (RESULTS_PRODUCER, COLUMN_UNREADABLE_CODE, store.clone())
         }
     };
     FindingKey::new(producer, code, scope, object)

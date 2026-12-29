@@ -297,9 +297,6 @@ pub struct SimulationController {
     /// When the live plot was last drawn again, and whether newer samples wait for it.
     last_live_publish: Option<crate::time_compat::Instant>,
     live_publish_due: bool,
-    /// The results store each kept transient wrote, by its segment's path: the run and the
-    /// analysis a stored column that cannot be read is said in.
-    stored_segments: HashMap<String, (u64, String)>,
 
     // =========================================================================
     // Multi-Analysis Queue
@@ -472,7 +469,6 @@ impl SimulationController {
             live_segment: live_segment::LiveSegmentFollower::default(),
             last_live_publish: None,
             live_publish_due: false,
-            stored_segments: HashMap::new(),
             pending_analyses: VecDeque::new(),
             pool: task_pool::TaskPool::default(),
             run_queue: VecDeque::new(),

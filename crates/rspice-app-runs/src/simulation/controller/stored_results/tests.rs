@@ -215,42 +215,101 @@ fn a_transient_its_store_kept_whole_says_nothing_of_its_store() {
     );
 }
 
+/// A column of the run's store at `SEGMENT` whose rows cannot be read.
+struct Damaged(&'static str);
+
+impl rspice_results::waveform::ColumnSource for Damaged {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn store(&self) -> String {
+        SEGMENT.to_owned()
+    }
+
+    fn rows(&self) -> u64 {
+        3
+    }
+
+    fn read(&self, _first: u64, _out: &mut [f64]) -> Result<(), String> {
+        Err("chunk 4's checksum does not match".to_owned())
+    }
+}
+
+/// Stored samples that cannot be read are one finding of their run, whatever of its store is
+/// asked for, and the notice names the run and the signal as the reader knows them and sends
+/// the reader to Problems only for what stands there.
 #[test]
-fn a_stored_column_that_cannot_be_read_is_a_finding_of_the_run_that_wrote_it() {
+fn stored_samples_that_cannot_be_read_are_one_finding_of_the_run_they_are_of() {
     let mut controller = SimulationController::new();
     let (mut state, run_sequence) = running(&mut controller);
     let export_io = super::super::test_execution::MockExportWorkflowIo::default();
     controller.accept_completion(&mut state, &export_io, Ok(stored_transient(None)));
-    let failure = |store: &str| ColumnReadFailure {
-        column: "V(out)".to_owned(),
-        store: store.to_owned(),
-        cause: "chunk 4's checksum does not match".to_owned(),
+    let damaged = |name| {
+        rspice_results::waveform::WaveformValues::stored(
+            std::sync::Arc::new(Damaged(name)),
+            rspice_results::waveform::StoredWindow {
+                first: 0,
+                rows: 3,
+                lead: rspice_results::waveform::WindowLead::None,
+            },
+        )
+        .expect("the window fits the column")
+    };
+    let run = state
+        .model
+        .simulation
+        .retained
+        .run_by_sequence_mut(run_sequence)
+        .expect("the run is kept");
+    let waveform = &mut run.data.analyses[0].data.waveforms[0].data;
+    waveform.x = damaged("column 0 of a results store");
+    waveform.y = damaged("column 1 of a results store");
+    let (x, y) = (waveform.x.clone(), waveform.y.clone());
+    let unreadable = |state: &RunTestHost| {
+        state
+            .model
+            .diagnostics
+            .published_run_records(run_sequence)
+            .iter()
+            .filter(|record| record.canonical.code.as_ref() == COLUMN_UNREADABLE_CODE)
+            .map(|record| {
+                (
+                    record.level,
+                    record.subject.object.clone(),
+                    record.message.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
     };
 
-    controller.report_column_failures(
-        &mut state,
-        &[failure(SEGMENT), failure("/tmp/rspice-results/7-1-0/9.rsr")],
-    );
-
-    let records = state.model.diagnostics.published_run_records(run_sequence);
-    let unreadable: Vec<_> = records
-        .iter()
-        .filter(|record| record.canonical.code.as_ref() == COLUMN_UNREADABLE_CODE)
-        .map(|record| {
-            (
-                record.level,
-                record.subject.object.as_str(),
-                record.message.as_str(),
-            )
-        })
-        .collect();
+    let of_signal = y.read_range(0..3).expect_err("the store is damaged");
+    SimulationController::report_column_failures(&mut state, &[of_signal]);
     assert_eq!(
-        unreadable,
+        unreadable(&state),
         [(
             DiagnosticLevel::Error,
-            "V(out)",
-            "The stored samples of V(out) could not be read, so its trace shows none there: \
+            "V(out)".to_owned(),
+            "The stored samples of V(out) could not be read, so its curve shows a gap: \
              chunk 4's checksum does not match"
+                .to_owned()
+        )]
+    );
+    assert_eq!(
+        state.warnings.last().map(String::as_str),
+        Some("The stored samples of V(out) in Run 1 could not be read. Problems says why.")
+    );
+
+    let of_axis = x.read_range(0..3).expect_err("the store is damaged");
+    SimulationController::report_column_failures(&mut state, &[of_axis]);
+    assert_eq!(
+        unreadable(&state),
+        [(
+            DiagnosticLevel::Error,
+            "Transient".to_owned(),
+            "The stored x axis of Transient could not be read, so its curves show nothing: \
+             chunk 4's checksum does not match"
+                .to_owned()
         )]
     );
     let run = state
@@ -259,55 +318,24 @@ fn a_stored_column_that_cannot_be_read_is_a_finding_of_the_run_that_wrote_it() {
         .retained
         .run_by_sequence(run_sequence)
         .expect("the run is kept");
-    assert_eq!(run.log.count(LogSeverity::Error), 1);
-    // A store no kept run wrote is said in the session's log alone.
+    assert_eq!(run.log.count(LogSeverity::Error), 2);
+
+    // A store no kept run reads is said in the session's log alone.
+    SimulationController::report_column_failures(
+        &mut state,
+        &[ColumnReadFailure {
+            column: "V(out)".to_owned(),
+            store: "/tmp/rspice-results/7-1-0/9.rsr".to_owned(),
+            cause: "chunk 4's checksum does not match".to_owned(),
+        }],
+    );
     assert!(state.model.log_buffer.entries().any(|entry| entry.message
         == "Results: the stored samples of 'V(out)' could not be read from \
             /tmp/rspice-results/7-1-0/9.rsr: chunk 4's checksum does not match"));
-}
-
-#[test]
-fn a_run_the_history_no_longer_keeps_leaves_no_store_behind() {
-    const SECOND: &str = "/tmp/rspice-results/8-1-0/0.rsr";
-    let mut controller = SimulationController::new();
-    let (mut state, first) = running(&mut controller);
-    let export_io = super::super::test_execution::MockExportWorkflowIo::default();
-    controller.accept_completion(&mut state, &export_io, Ok(stored_transient(None)));
     assert_eq!(
-        controller.stored_segments.get(SEGMENT).map(|(run, _)| *run),
-        Some(first)
+        state.warnings.last().map(String::as_str),
+        Some("Some stored samples could not be read. The Console says why.")
     );
-
-    // The history lets the first run go; the next run writes a store of its own.
-    state.model.simulation.clear_runs();
-    let second = state.model.simulation.start_run().id;
-    let run = state
-        .model
-        .simulation
-        .retained
-        .run_by_sequence_mut(second)
-        .expect("the second run is retained");
-    run.mark_running()
-        .expect("the second run enters running state");
-    state.model.simulation.execution.active_execution = run.execution_identity();
-    controller.current_run_id = Some(second);
-    controller.current_analysis_idx = 1;
-    let mut result = stored_transient(None);
-    if let crate::simulation::SimulationResult::Transient {
-        store: Some(receipt),
-        ..
-    } = &mut result
-    {
-        receipt.path = SECOND.into();
-    }
-    controller.accept_completion(&mut state, &export_io, Ok(result));
-
-    let kept: Vec<_> = controller
-        .stored_segments
-        .iter()
-        .map(|(store, (run, _))| (store.as_str(), *run))
-        .collect();
-    assert_eq!(kept, [(SECOND, second)]);
 }
 
 #[test]

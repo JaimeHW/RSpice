@@ -156,10 +156,6 @@ impl SimulationController {
             message.push_str(&super::run_lines::rows_left_out_words(&left_out));
         }
         let (analysis_type, label) = self.followed_analysis(AnalysisType::Transient, "Transient");
-        self.forget_released_segments(state);
-        // The run did not reach its stop time for want of storage: it says
-        // what ended it.
-        let _ = self.note_results_store(&result, &label, self.target_run_id());
         let mut conversion = self.conversion(result, analysis_type, &label, Some(message));
         conversion.label = label;
         conversion.stopped = stopped;
@@ -363,9 +359,7 @@ impl SimulationController {
                 self.apply_result_side_effects(state, &sim_result);
                 // A transient its results storage stopped keeps the rows it
                 // wrote: its result stands, and the stop is said beside it.
-                self.forget_released_segments(&*state);
-                let storage_stop =
-                    self.note_results_store(&sim_result, &current_label, target_run_id);
+                let storage_stop = self.results_storage_stop(&sim_result, &current_label);
                 // A recorded FFT carries the quality of the transient it
                 // transformed, which that transient has already reported.
                 let solved_transient = match &sim_result {
