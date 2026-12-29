@@ -16,7 +16,7 @@ use super::spark::{Distribution, Inks, bounds_of, distribution, paint_spark};
 use super::*;
 use crate::ui::widgets::Outcome;
 use crate::ui::widgets::table::{
-    CELL_PAD, Group, TextRun, Tone, fitted_standard_width, spare_width,
+    CELL_PAD, Group, TABLE_EDGE_INSET, TextRun, Tone, fitted_standard_width, spare_width,
 };
 
 /// The column a limit is entered in.
@@ -235,7 +235,14 @@ fn flatten(bands: &[YieldBand]) -> (Vec<YieldRow>, Vec<Group>) {
 /// column of figures. Says whether that empty column stands.
 pub(super) fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> (Vec<Column>, bool) {
     let fit = |head: &str, column: usize| {
-        fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(column)))
+        // The last column keeps the wider pad of the table's edge.
+        let last = if unfinished { "No value" } else { "Fails" };
+        let edge = if head == last {
+            TABLE_EDGE_INSET - CELL_PAD
+        } else {
+            0.0
+        };
+        fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(column))) + edge
     };
     let mut columns = vec![
         Column::words("", MARK_COLUMN_W).unsortable(),

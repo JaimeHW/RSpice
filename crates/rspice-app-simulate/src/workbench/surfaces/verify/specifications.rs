@@ -53,8 +53,8 @@ use super::specification_edit::{
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line};
 use super::{difference_text, record_action, verification_plan_id};
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TABLE_EDGE_INSET,
-    TextRun, fitted_standard_width,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey,
+    TABLE_EDGE_INSET, TextRun, fitted_standard_width,
 };
 
 const TABLE_ID: &str = "verify.specifications";
@@ -277,8 +277,9 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
         && !menu_open
         && ui.input(|input| input.key_pressed(Key::Escape));
 
-    // Every column as wide as the widest of its head and its cells; the
-    // last words column takes the rest.
+    // Every column as wide as the widest of its head and its cells, the last
+    // with the wider pad the table keeps at its edge; the last words column
+    // takes the rest.
     let rest = view
         .columns
         .iter()
@@ -293,7 +294,12 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
                 col.head(),
                 view.rows.iter().filter_map(|row| row.cells.get(index)),
             );
-            col.column(width, rest == Some(index))
+            let edge = if index + 1 == view.columns.len() {
+                TABLE_EDGE_INSET - CELL_PAD
+            } else {
+                0.0
+            };
+            col.column(width + edge, rest == Some(index))
         })
         .collect::<Vec<_>>();
     let editor = draft.as_mut().and_then(|draft| {
