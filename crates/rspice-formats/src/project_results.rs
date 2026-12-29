@@ -64,7 +64,9 @@ mod snapshot;
 mod stored_values;
 pub use runs::{LeftOutRun, ProjectRuns, RefusedRun};
 pub use snapshot::{ProjectSimulationResults, RestoredProjectSimulationResults};
-pub use stored_values::{SAMPLES_IN_MEMORY, StoredSegment, saving_file, segment_folder};
+pub use stored_values::{
+    SAMPLES_IN_MEMORY, StoredSegment, runs_without_results_warning, saving_file, segment_folder,
+};
 mod with_samples;
 pub use with_samples::{Piece, TextWithSamples};
 mod unread_segments;

@@ -742,13 +742,22 @@ pub fn start_segment_checks(checks: &mut Vec<SegmentCheck>) {
     }
 }
 
+/// Where the checks of the kept segments stand.
+#[derive(Debug, Default)]
+pub struct SegmentChecks {
+    /// Whether any still runs.
+    pub running: bool,
+    /// The runs whose results a check that ended just now found cannot be read, each with why.
+    pub unread: Vec<(String, String)>,
+}
+
 /// The checks that ended since the last frame: each run that reads a segment one of them
 /// checked reads it again, as the segment or as what is wrong with it. Starts the checks left
-/// since the last frame first. Returns whether any check still runs.
+/// since the last frame first.
 pub fn poll_segment_checks(
     simulation: &mut crate::state::SimulationState,
     checks: &mut Vec<SegmentCheck>,
-) -> bool {
+) -> SegmentChecks {
     use crate::workbench::results_job::JobOutcome;
     start_segment_checks(checks);
     let mut ended = false;
@@ -763,15 +772,25 @@ pub fn poll_segment_checks(
         ended = true;
         false
     });
+    let mut unread = Vec::new();
     if ended {
         // What stood in for a segment whose own file was checked is read again from the folders
         // it was read from, so nothing it showed meanwhile is kept and no other file's segment
         // of the same rows stands in for it. One still waiting is left as it is: reading it
         // would wait for its check here.
         let runs = (0..simulation.retained.runs.len()).collect();
-        read_runs_again(simulation, runs, ReadAgain::Checked);
+        for index in read_runs_again(simulation, runs, ReadAgain::Checked) {
+            let run = &simulation.retained.runs[index];
+            unread.extend(
+                run.unread_results()
+                    .map(|reason| (run.label.clone(), reason)),
+            );
+        }
     }
-    !checks.is_empty()
+    SegmentChecks {
+        running: !checks.is_empty(),
+        unread,
+    }
 }
 
 /// What runs are read again for.
@@ -800,12 +819,12 @@ pub fn locate_results(simulation: &mut crate::state::SimulationState, folder: &P
 }
 
 /// Read again each of `runs` for `why`: each waveform and event history that reads otherwise
-/// now, its signals sharing one axis as on a fresh run.
+/// now, its signals sharing one axis as on a fresh run. Returns the runs that had one.
 fn read_runs_again(
     simulation: &mut crate::state::SimulationState,
     runs: Vec<usize>,
     why: ReadAgain,
-) {
+) -> Vec<usize> {
     use rspice_formats::project_results::{
         read_again, read_checked, read_events_again, read_events_checked,
     };
@@ -824,8 +843,10 @@ fn read_runs_again(
             ReadAgain::Located => read_events_again(points),
         }
     }
+    let mut changed = Vec::new();
     for index in runs {
         let run = &mut simulation.retained.runs[index];
+        let mut reads_otherwise = false;
         let mut axes: Vec<(ColumnReference, rspice_results::waveform::WaveformValues)> = Vec::new();
         for analysis in &mut run.data.analyses {
             for waveform in &mut analysis.data.waveforms {
@@ -836,6 +857,7 @@ fn read_runs_again(
                         None => {
                             if let Some(axis) = read(x) {
                                 *x = axis;
+                                reads_otherwise = true;
                             }
                             axes.push((reference, x.clone()));
                         }
@@ -849,6 +871,7 @@ fn read_runs_again(
                 for values in std::iter::once(&mut waveform.data.y).chain(complex) {
                     if let Some(again) = read(values) {
                         *values = again;
+                        reads_otherwise = true;
                     }
                 }
             }
@@ -863,14 +886,20 @@ fn read_runs_again(
                 for trace in digital_traces {
                     if let Some(again) = read_events(&trace.points, why) {
                         trace.points = again;
+                        reads_otherwise = true;
                     }
                 }
                 for trace in real_traces {
                     if let Some(again) = read_events(&trace.points, why) {
                         trace.points = again;
+                        reads_otherwise = true;
                     }
                 }
             }
         }
+        if reads_otherwise {
+            changed.push(index);
+        }
     }
+    changed
 }

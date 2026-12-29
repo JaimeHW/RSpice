@@ -176,10 +176,7 @@ fn every_kind_of_result_opens_before_its_file_is_checked() {
     for check in &checks {
         assert!(check.wait(Duration::from_secs(60)));
     }
-    assert!(!crate::io::result_segments::poll_segment_checks(
-        &mut opened,
-        &mut checks
-    ));
+    assert!(!crate::io::result_segments::poll_segment_checks(&mut opened, &mut checks).running);
     for analysis in opened.retained.runs.iter().flat_map(|run| &run.analyses) {
         assert_eq!(
             analysis.validate_retained_evidence(),

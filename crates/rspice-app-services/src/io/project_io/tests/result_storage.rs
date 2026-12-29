@@ -569,24 +569,24 @@ fn a_seeded_run_of_64_mib_saves_closes_and_reopens_with_every_sample() {
 
 /// Run every check this thread left for one, as the frames after an open or a save do, until
 /// none runs. Started before the frame polls them: a quick check can end before the poll that
-/// started it looks at it.
-fn run_segment_checks(simulation: &mut SimulationState) {
+/// started it looks at it. Returns the runs they found cannot be read, each with why.
+fn run_segment_checks(simulation: &mut SimulationState) -> Vec<(String, String)> {
     let mut checks = Vec::new();
     crate::io::result_segments::start_segment_checks(&mut checks);
     assert!(!checks.is_empty(), "a check was left to run");
     for check in &checks {
         assert!(check.wait(std::time::Duration::from_secs(60)));
     }
-    assert!(!crate::io::result_segments::poll_segment_checks(
-        simulation,
-        &mut checks
-    ));
+    let ended = crate::io::result_segments::poll_segment_checks(simulation, &mut checks);
+    assert!(!ended.running);
+    ended.unread
 }
 
 /// Opening a project reads none of its kept segments whole first: each one not checked yet is
 /// checked by a job of its own after the project opens. Meanwhile its run says it is being
 /// checked, not that its results are missing or damaged, and the open names no run as
-/// unreadable. The check's end reads the run as the segment, or as what is wrong with it.
+/// unreadable. The check's end reads the run as the segment, or as what is wrong with it, and
+/// names the run that cannot be read.
 #[test]
 fn a_project_opens_before_its_results_are_checked_and_reads_them_once_they_are() {
     let root = scratch_folder("checked-after-open");
@@ -634,8 +634,13 @@ fn a_project_opens_before_its_results_are_checked_and_reads_them_once_they_are()
         );
     }
 
-    run_segment_checks(&mut restored);
+    let unread = run_segment_checks(&mut restored);
     let [good, bad] = [&restored.retained.runs[0], &restored.retained.runs[1]];
+    assert_eq!(
+        unread,
+        [(bad.label.clone(), bad.unread_results().unwrap())],
+        "the check's end names the damaged run, and no other"
+    );
     assert_eq!(good.checking_results(), None);
     assert_eq!(good.unread_results(), None);
     assert_eq!(run_bits(good), samples[0]);
@@ -750,10 +755,7 @@ fn a_run_read_while_its_check_waits_joins_the_check() {
     checks[0].release();
     let mut simulation = opened;
     assert!(checks[0].wait(std::time::Duration::from_secs(60)));
-    assert!(!crate::io::result_segments::poll_segment_checks(
-        &mut simulation,
-        &mut checks
-    ));
+    assert!(!crate::io::result_segments::poll_segment_checks(&mut simulation, &mut checks).running);
     assert_eq!(simulation.retained.runs[0].unread_results(), None);
     assert_eq!(run_bits(&simulation.retained.runs[0]), samples[0]);
     drop((simulation, recovered));

@@ -286,10 +286,13 @@ fn the_navigator_draws_flat_frames_while_a_kept_segment_is_checked() {
     let check = state.platform.segment_checks[0].clone();
     check.release();
     assert!(check.wait(std::time::Duration::from_secs(60)));
-    assert!(!crate::io::result_segments::poll_segment_checks(
-        &mut state.model.simulation,
-        &mut state.platform.segment_checks
-    ));
+    assert!(
+        !crate::io::result_segments::poll_segment_checks(
+            &mut state.model.simulation,
+            &mut state.platform.segment_checks
+        )
+        .running
+    );
     let run = &state.model.simulation.retained.runs[0];
     assert_eq!(run.checking_results(), None);
     assert_eq!(run.unread_results(), None);
@@ -510,10 +513,10 @@ fn a_plotted_run_waits_for_no_check_of_its_kept_segment() {
 
     checks[0].release();
     assert!(checks[0].wait(std::time::Duration::from_secs(120)));
-    assert!(!crate::io::result_segments::poll_segment_checks(
-        &mut state.model.simulation,
-        &mut checks
-    ));
+    assert!(
+        !crate::io::result_segments::poll_segment_checks(&mut state.model.simulation, &mut checks)
+            .running
+    );
     rspice_results::waveform::read_through(&Waiting, || {
         for _ in 0..2 {
             draw_waves(&ctx, &mut state);
@@ -580,7 +583,8 @@ fn a_plotted_run_of_377_mb_draws_flat_frames_while_its_kept_segment_is_checked()
             let running = crate::io::result_segments::poll_segment_checks(
                 &mut state.model.simulation,
                 &mut checks,
-            );
+            )
+            .running;
             if !running && checked.is_none() {
                 checked = Some(opened.elapsed());
             }

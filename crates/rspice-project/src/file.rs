@@ -1560,6 +1560,10 @@ pub(crate) fn keep_segments_beside(source_path: Option<&Path>) -> Option<Vec<Pat
     Some(vec![own])
 }
 
+/// The title of what is said of runs whose results cannot be read, whether the open or a check
+/// after it found them.
+pub const RESULTS_DID_NOT_OPEN: &str = "Some results did not open";
+
 /// What to say of the runs a project's file holds that were left out of its
 /// history. What the check of a run found comes last, since a notice shows
 /// only the beginning and the Console all of it.
@@ -1648,31 +1652,11 @@ pub(crate) fn finish_decoding(
     warnings.extend(left_out_runs_warning(
         &project.simulation_results.runs.left_out,
     ));
-    let unread = project.simulation_results.runs_without_results();
-    if !unread.is_empty() {
-        let runs: Vec<_> = unread.iter().map(|(run, _)| run.to_string()).collect();
-        let causes: Vec<_> = unread
-            .iter()
-            .map(|(run, reason)| format!("{run}: {reason}"))
-            .collect();
-        let shows = if let [_] = unread.as_slice() {
-            "That run shows"
-        } else {
-            "Those runs show"
-        };
-        // A browser has no folder for Locate results to look in: a run it does not keep is
-        // not here, and its reason says so.
-        let until = if cfg!(target_arch = "wasm32") {
-            ""
-        } else {
-            " until Locate results finds their results store"
-        };
-        warnings.push(format!(
-            "The results of {} cannot be read. {shows} no samples{until}. Causes: {}.",
-            runs.join("; "),
-            causes.join("; ")
-        ));
-    }
+    warnings.extend(
+        rspice_formats::project_results::runs_without_results_warning(
+            &project.simulation_results.runs_without_results(),
+        ),
+    );
     project.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));
     load_repairs.extend(project.clear_reference_runs_that_cannot_stand());
     project.load_repair_warning = (!load_repairs.is_empty()).then(|| load_repairs.join(" "));

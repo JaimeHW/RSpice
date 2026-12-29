@@ -1475,12 +1475,20 @@ impl AppState {
 #[cfg(not(target_arch = "wasm32"))]
 impl AppState {
     /// Run the first checks of the kept results a project open or a save left, and read again
-    /// each run whose check ended. While any runs, asks for the frames that show how far it got.
+    /// each run whose check ended, or say which cannot be read. While any runs, asks for the
+    /// frames that show how far it got.
     pub(crate) fn poll_segment_checks(&mut self, ctx: &egui::Context) {
-        if rspice_app_services::io::result_segments::poll_segment_checks(
+        let checks = rspice_app_services::io::result_segments::poll_segment_checks(
             &mut self.model.simulation,
             &mut self.platform.segment_checks,
-        ) {
+        );
+        if let Some(warning) =
+            rspice_formats::project_results::runs_without_results_warning(&checks.unread)
+        {
+            self.model
+                .report_warning(rspice_project::RESULTS_DID_NOT_OPEN, warning);
+        }
+        if checks.running {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }

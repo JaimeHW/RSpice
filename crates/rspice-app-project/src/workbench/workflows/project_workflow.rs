@@ -1581,7 +1581,7 @@ pub fn report_opened_project(
         model.record(LogSeverity::Warning, LogSource::Studio, warning);
     }
     if let Some(warning) = report.simulation_results_warning {
-        model.report_warning("Some results did not open", warning);
+        model.report_warning(rspice_project::RESULTS_DID_NOT_OPEN, warning);
     }
 }
 

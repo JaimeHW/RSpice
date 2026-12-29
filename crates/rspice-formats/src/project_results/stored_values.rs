@@ -476,3 +476,29 @@ impl super::ProjectSimulationResultsData {
             .collect()
     }
 }
+
+/// What the reader is told of `unread`, the runs whose results cannot be read, each with why;
+/// `None` when there are none.
+pub fn runs_without_results_warning(unread: &[(String, String)]) -> Option<String> {
+    let (shows, theirs) = match unread {
+        [] => return None,
+        [_] => ("That run shows", "its"),
+        _ => ("Those runs show", "their"),
+    };
+    let each = |said: fn(&(String, String)) -> String| {
+        unread.iter().map(said).collect::<Vec<_>>().join("; ")
+    };
+    // A browser has no folder for Locate results to look in: a run it does not keep is not here,
+    // and its reason says so.
+    let until = if cfg!(target_arch = "wasm32") {
+        String::new()
+    } else {
+        format!(" until Locate results finds {theirs} results store")
+    };
+    let causes = if unread.len() == 1 { "Cause" } else { "Causes" };
+    Some(format!(
+        "The results of {} cannot be read. {shows} no samples{until}. {causes}: {}.",
+        each(|(run, _)| run.clone()),
+        each(|(run, reason)| format!("{run}: {reason}"))
+    ))
+}

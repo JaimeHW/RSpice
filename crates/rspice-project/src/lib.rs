@@ -38,8 +38,8 @@ pub use workspace::{
 
 mod file;
 pub use file::{
-    DecodedProject, FileDamage, ProjectFile, ProjectIoError, ProjectVersion, SavableProject,
-    decode_project_text, left_out_runs_warning, serialize_project_file,
+    DecodedProject, FileDamage, ProjectFile, ProjectIoError, ProjectVersion, RESULTS_DID_NOT_OPEN,
+    SavableProject, decode_project_text, left_out_runs_warning, serialize_project_file,
 };
 
 pub mod library_folder;
