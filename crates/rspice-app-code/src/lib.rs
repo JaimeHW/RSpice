@@ -147,7 +147,6 @@ pub mod workbench {
     }
     pub mod menu_bar {
         pub mod netlist_actions;
-        pub mod netlist_compat;
         pub mod netlist_export;
 
         pub(crate) use netlist_export::{netlist_failure_text, record_netlist_warnings_in};

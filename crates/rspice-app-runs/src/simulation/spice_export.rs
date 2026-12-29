@@ -180,7 +180,10 @@ fn unique_folder(base: String, taken: &mut HashSet<String>) -> String {
     folder
 }
 
-pub(crate) fn portable_name(name: &str) -> String {
+/// `name` with every character but ASCII letters, digits, `.`, `_` and `-`
+/// written `_`, so a file of that name can be written anywhere.
+#[must_use]
+pub fn portable_name(name: &str) -> String {
     name.chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.') {
@@ -192,7 +195,7 @@ pub(crate) fn portable_name(name: &str) -> String {
         .collect()
 }
 
-pub(super) fn parse_veriloga_include_path(line: &str) -> Option<String> {
+fn parse_veriloga_include_path(line: &str) -> Option<String> {
     let trimmed = line.trim_start();
     let prefix = trimmed.get(..9)?;
     if !prefix.eq_ignore_ascii_case(".veriloga") {
@@ -212,7 +215,7 @@ pub(super) fn parse_veriloga_include_path(line: &str) -> Option<String> {
     rest.split_whitespace().next().map(ToString::to_string)
 }
 
-pub(super) fn quote_netlist_path(path: &str) -> String {
+fn quote_netlist_path(path: &str) -> String {
     let escaped = path.replace('"', "\\\"");
     format!("\"{}\"", escaped)
 }

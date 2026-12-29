@@ -292,9 +292,14 @@ pub(crate) fn write_spice_deck(
     // Where a saved file cannot be opened again, a netlist that names its
     // Verilog-A sources beside it is refused before the file is asked for.
     if !io.saved_paths_are_reopenable()
-        && !super::netlist_compat::spice_export(deck, &model.workspace, libraries, "netlist")?
-            .sources
-            .is_empty()
+        && !rspice_app_runs::simulation::spice_export::spice_export(
+            deck,
+            &model.workspace,
+            libraries,
+            "netlist",
+        )?
+        .sources
+        .is_empty()
     {
         return Err(messages.text(MessageId::NetlistExportVerilogANeedsZip));
     }
@@ -314,8 +319,12 @@ pub(crate) fn write_spice_deck(
     let deck_stem = path
         .file_stem()
         .map_or_else(|| "netlist".into(), |stem| stem.to_string_lossy());
-    let export =
-        super::netlist_compat::spice_export(deck, &model.workspace, libraries, &deck_stem)?;
+    let export = rspice_app_runs::simulation::spice_export::spice_export(
+        deck,
+        &model.workspace,
+        libraries,
+        &deck_stem,
+    )?;
     if !export.sources.is_empty() && !io.saved_paths_are_reopenable() {
         return Err(messages.text(MessageId::NetlistExportVerilogANeedsZip));
     }

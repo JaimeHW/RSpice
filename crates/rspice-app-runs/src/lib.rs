@@ -72,6 +72,7 @@ pub mod simulation {
     mod run_host;
     #[cfg(test)]
     pub(crate) mod run_set_tests;
+    pub mod spice_export;
     pub use rspice_app_state::simulation::stimulus_realize;
     pub use rspice_app_state::simulation::table_route;
     pub use rspice_simulation::runner;

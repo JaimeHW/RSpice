@@ -122,13 +122,13 @@ fn generated_bundle(
     stem: &str,
     source_map: bool,
 ) -> Result<Vec<u8>, String> {
-    let export = super::netlist_compat::spice_export(
+    let export = rspice_app_runs::simulation::spice_export::spice_export(
         artifact.source(),
         &model.workspace,
         &files.model_library_veriloga,
         stem,
     )?;
-    let stem = super::netlist_compat::portable_name(stem);
+    let stem = rspice_app_runs::simulation::spice_export::portable_name(stem);
     let deck_path = format!("{stem}.spice");
     let beside = export
         .sources
@@ -169,10 +169,10 @@ pub fn generated_deck_file(
     builds: &GeneratedBuilds,
     stem: &str,
     messages: MessageCatalog,
-) -> Result<super::netlist_compat::NetlistExport, String> {
+) -> Result<rspice_app_runs::simulation::spice_export::NetlistExport, String> {
     let (artifact, files) = shown_generated(model, builds)
         .ok_or_else(|| messages.text(MessageId::NetlistExportNotGenerated))?;
-    super::netlist_compat::spice_export(
+    rspice_app_runs::simulation::spice_export::spice_export(
         artifact.source(),
         &model.workspace,
         &files.model_library_veriloga,
@@ -214,7 +214,7 @@ pub fn deck_file_bundle(
         .collect::<Vec<_>>();
     let root = &deck.root;
     let folder = root.path.parent().map(file_identity);
-    let name = super::netlist_compat::portable_name(&root.name());
+    let name = rspice_app_runs::simulation::spice_export::portable_name(&root.name());
     let text = root.line_ending.write(&root.text);
     let (archived, files) = bundled_includes(&text, folder.as_deref(), &name, &[], &includes)?;
     let files = files.into_iter().map(|(_, file)| file).collect::<Vec<_>>();
