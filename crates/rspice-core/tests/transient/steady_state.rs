@@ -429,6 +429,23 @@ fn a_node_clock_waits_for_delayed_periodic_drives() {
 }
 
 #[test]
+fn steady_state_waits_for_the_last_finite_exponential_onset() {
+    // The rise can come after the fall or be the only onset.
+    for timing in ["30u .1u 1u .2u", "30u .1u"] {
+        let result = run(
+            &format!(
+                "late exponential\nVclk ck 0 PULSE(0 1 0 10n 10n 480n 1u)\nRck ck 0 1k\n\
+                 Vin in 0 EXP(0 1 {timing})\nRin in 0 1k\n.tran 20n 60u steady\n.end"
+            ),
+            60e-6,
+            20e-9,
+        );
+        let detected = steady(&result).detected_at.expect("settled by 60 us");
+        assert!(detected >= 30e-6, "{timing} detected at {detected}");
+    }
+}
+
+#[test]
 fn steady_state_waits_for_the_played_table_to_activate() {
     use rspice_core::SpiceDialect;
     use rspice_core::device::pwl_file::{register_table, unregister_table};

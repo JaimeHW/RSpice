@@ -390,16 +390,22 @@ impl VoltageSources {
                 timing_rule,
                 ..
             } => {
-                if v1 == v2 {
-                    return SteadyDrive::Constant;
-                }
-                let (td1, _, td2, _) = Self::resolve_exp_timing(spec, context);
-                let from = if *timing_rule == crate::netlist::ExpTimingRule::Dialect {
-                    td2
+                let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
+                // An omitted return can be infinite. With two finite
+                // onsets the later one may be the rise, even when the
+                // waveform suppresses the earlier fall until then.
+                let last = if td2.is_finite() { td1.max(td2) } else { td1 };
+                let ideal = tau1 == 0.0 && (tau2 == 0.0 || !td2.is_finite());
+                if v1 == v2
+                    || (td1 == td2 && tau1 == tau2)
+                    || (ideal && (last < 0.0 || td2 < timing_rule.first_edge(td1, td2)))
+                {
+                    SteadyDrive::Constant
+                } else if ideal {
+                    SteadyDrive::Settles { at: last }
                 } else {
-                    td1.max(td2)
-                };
-                SteadyDrive::Decays { from }
+                    SteadyDrive::Decays { from: last }
+                }
             }
             SourceSpec::ExpTrain(train) => {
                 if train.v1 == train.v2 {
@@ -869,19 +875,10 @@ impl VoltageSources {
                 source.sounding_tones().next().is_none() || source.delay > period
             }
             SourceSpec::Pulse { v1, v2, delay, .. } => v1 == v2 || *delay > period,
-            SourceSpec::Exp {
-                v1,
-                v2,
-                timing_rule,
-                ..
-            } => {
+            SourceSpec::Exp { timing_rule, .. } => {
                 let (td1, _, td2, _) = Self::resolve_exp_timing(spec, context);
-                let first = if *timing_rule == crate::netlist::ExpTimingRule::Dialect {
-                    td1.min(td2)
-                } else {
-                    timing_rule.first_edge(td1, td2)
-                };
-                v1 == v2 || first > period
+                timing_rule.first_edge(td1, td2) > period
+                    || Self::steady_drive(spec, context, pwl) == SteadyDrive::Constant
             }
             SourceSpec::ExpTrain(train) => train.v1 == train.v2 || train.first_edge() > period,
             SourceSpec::Prbs(prbs) => prbs.first_ramp().is_none_or(|first| first > period),
@@ -1196,7 +1193,9 @@ impl VoltageSources {
                 });
                 valid && previous.is_some()
             }
-            SourceSpec::Exp { v1, v2, .. } => v1 == v2,
+            SourceSpec::Exp { .. } => {
+                Self::steady_drive(spec, context, pwl) == SteadyDrive::Constant
+            }
             SourceSpec::ExpTrain(train) => train.v1 == train.v2,
             // Periodic analyses refuse a changing bit sequence by name.
             SourceSpec::Prbs(prbs) => prbs.is_constant(),
@@ -1790,6 +1789,14 @@ mod tests {
             ("rspice", "SIN(0 1 1G -3n 0 30 1)", true),
             ("ltspice", "SIN(0 1 1G -3n 1Meg 30 1)", true),
             ("qspice", "SIN(0 1 1G -3n 1Meg 30 1)", false),
+            ("rspice", "EXP(1 2 .25u .1u .25u .1u)", true),
+            ("rspice", "EXP(1 2 .25u .1u .25u .100001u)", false),
+            ("rspice", "EXP(1 2 -.5u 0 -.25u 0)", true),
+            ("rspice", "EXP(1 2 -.5u 0 .25u 0)", false),
+            ("qspice", "EXP(1 2 .25u .1u 0 .1u)", true),
+            ("qspice", "EXP(1 2 .25u .1u .25u .1u)", false),
+            ("ltspice", "EXP(1 2 .25u .1u 0 .1u)", false),
+            ("ltspice", "EXP(1 2 .25u .1u .25u .1u)", true),
             ("rspice", "PAT(1 0 -3u .1u .1u .5u b10) R=1", true),
             ("rspice", "PAT(1 0 -1u .1u .1u .5u b10) R=1", false),
         ] {
