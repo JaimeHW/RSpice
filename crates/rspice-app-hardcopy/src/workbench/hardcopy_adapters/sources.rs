@@ -42,7 +42,7 @@ use rspice_results::renderability::{
 // The persisted source-set records and the validation they share with these
 // adapters are owned one layer down, where `state` can reach them.
 use crate::state::result_presentation::{
-    AnalysisPresentationKey, ResultViewer, viewer_uses_wave_stack,
+    AnalysisPresentationKey, ResultViewer, viewer_prints_its_strips, viewer_uses_wave_stack,
 };
 use crate::workbench::framework::feature::DesignPort;
 use crate::workbench::framework::ports::{DisplayedDatasetView, ResultsPort};
@@ -116,7 +116,7 @@ fn capture_results_quick_view_presentation(
     let view = reads.results.plot_view(ResultViewer::Hist, 0);
     // A sheet of curves hands over its strips, and what the reader placed on them with them.
     let overlay = captured_results_run(reads)
-        .filter(|_| !viewer_uses_wave_stack(reads.results.result_viewer()))
+        .filter(|_| !viewer_prints_its_strips(reads.results.result_viewer()))
         .map(|run| capture_quick_view_overlays(reads, run))
         .transpose()?
         .unwrap_or_default();
@@ -680,7 +680,7 @@ fn capture_sheet(
     displayed: &DisplayedDatasetView,
 ) -> Result<CapturedSheet, HardcopySourceError> {
     let viewer = displayed.viewer;
-    let curves = viewer_uses_wave_stack(viewer);
+    let curves = viewer_prints_its_strips(viewer);
     let strips = if curves || viewer == ResultViewer::Sweep {
         // The strips are of the run shown, which has to be the open document's.
         let shown = reads.model.simulation.active_run();

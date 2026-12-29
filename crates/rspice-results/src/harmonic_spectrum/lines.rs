@@ -4,9 +4,11 @@
 //! [`super::waveform`]'s.
 
 use super::settings::{CoefficientQuantity, CoefficientSettings};
+use serde::{Deserialize, Serialize};
 
 /// One line of a coefficient spectrum.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CoefficientLine {
     pub frequency: f64,
     pub re: f64,

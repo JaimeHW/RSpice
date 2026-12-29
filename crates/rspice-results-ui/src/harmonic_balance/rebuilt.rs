@@ -10,14 +10,11 @@ use super::HarmonicTrace;
 use egui::Ui;
 use rspice_results::harmonic_spectrum::lines::CoefficientLine;
 use rspice_results::harmonic_spectrum::waveform::{
-    WaveformOutline, WaveformSampling, waveform_span,
+    WaveformOutline, WaveformSampling, rebuilt_span,
 };
 use rspice_results::result_presentation::ResultPart;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-
-/// How many periods of its lowest line the rebuilt waveform spans.
-const PERIODS: f64 = 2.0;
 
 /// The columns a waveform is outlined in, with two values to each: enough
 /// that the part of it in view, at least a quarter, has one to a pixel.
@@ -120,7 +117,7 @@ pub(super) struct Waveform {
 
 /// How long the waveform of `trace` is.
 pub(super) fn span(trace: &HarmonicTrace) -> Option<f64> {
-    waveform_span(&trace.lines, PERIODS)
+    rebuilt_span(&trace.lines)
 }
 
 /// The whole waveform of `trace`, worked out before it returns, for a reader

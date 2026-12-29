@@ -41,6 +41,13 @@ pub fn waveform_span(lines: &[CoefficientLine], periods: f64) -> Option<f64> {
         .map(|lowest| periods / lowest)
 }
 
+/// How long the waveform rebuilt from `lines` is drawn: two periods of the
+/// lowest of them.
+#[must_use]
+pub fn rebuilt_span(lines: &[CoefficientLine]) -> Option<f64> {
+    waveform_span(lines, 2.0)
+}
+
 /// What `lines` add up to at `time`.
 #[must_use]
 pub fn waveform_at(lines: &[CoefficientLine], time: f64) -> f64 {

@@ -105,6 +105,7 @@ fn strip(run: &SimulationRun) -> DrawnStrip {
                     join: DrawnJoin::Line,
                     x: signal.x.clone(),
                     y: signal.y.clone(),
+                    sum_of: Vec::new(),
                 }],
             }],
         }],

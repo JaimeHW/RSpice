@@ -334,6 +334,7 @@ pub fn drawn_strip(
             join: DrawnJoin::Line,
             x: xs.into(),
             y: ys.into(),
+            sum_of: Vec::new(),
         };
         let dots = DrawnCurve {
             identity: format!("points:{index}"),

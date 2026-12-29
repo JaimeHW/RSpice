@@ -341,6 +341,7 @@ fn drawn_curves(
                 },
                 x: trace.x.clone(),
                 y: trace.y.clone(),
+                sum_of: Vec::new(),
             }
         })
         .collect();
@@ -375,6 +376,7 @@ fn drawn_curves(
             join: DrawnJoin::Line,
             x: expression.x.clone(),
             y: expression.y.clone(),
+            sum_of: Vec::new(),
         }
     }));
     curves

@@ -5,6 +5,7 @@ use rspice_results::drawn_strip::{
 };
 use rspice_results::eye_fold::{EyeClockSignal, EyeFold, EyeTimebase};
 use rspice_results::fft::settings::{SpectrumAmplitude, SpectrumSampling, SpectrumWindow};
+use rspice_results::harmonic_spectrum::lines::CoefficientLine;
 use rspice_results::run::SimulationRunLifecycle;
 
 #[test]
@@ -928,6 +929,7 @@ fn curve(label: &str, ink: [u8; 3], x: &[f64], y: &[f64]) -> DrawnCurve {
         join: DrawnJoin::Line,
         x: x.to_vec().into(),
         y: y.to_vec().into(),
+        sum_of: Vec::new(),
     }
 }
 
@@ -1265,4 +1267,98 @@ fn each_strip_is_a_page() {
         panic!("a page for each strip")
     };
     assert_eq!(pages.children.len(), 100);
+}
+
+/// A level in decibels prints as a dot on a stem from the foot of its axis, one under the foot as
+/// neither, and a phase on a stem from zero over the quarters of a turn.
+#[test]
+fn a_printed_spectrum_stands_its_lines_on_the_foot_of_their_axis() {
+    let lines = |join: DrawnJoin, y: &[f64]| {
+        let dots = DrawnCurve {
+            join: DrawnJoin::Points,
+            family: Some("V(out)".to_owned()),
+            ..curve("V(out)", BLUE, &MS, y)
+        };
+        let stems = DrawnCurve {
+            identity: "stems".to_owned(),
+            join,
+            ..dots.clone()
+        };
+        vec![stems, dots]
+    };
+    let mut levels = axis(
+        "dBm",
+        lines(DrawnJoin::StemsFromFoot, &[-200.0, 10.0, -20.0]),
+    );
+    levels.range = Some((-50.0, 20.0));
+    let mut phase = axis("\u{b0}", lines(DrawnJoin::Stems, &[0.0, 90.0, -90.0]));
+    phase.range = Some((-180.0, 180.0));
+    let plot = on_paper(&strip_of(vec![levels, phase]));
+
+    assert_eq!(plot.traces.len(), 2, "each signal is named once");
+    let frame = |at: usize| {
+        let frame = &plot.frames[at];
+        (frame.minimum.y_um as f64, frame.maximum.y_um as f64)
+    };
+    let height = |at: usize, share: f64| {
+        let (top, bottom) = frame(at);
+        (bottom - share * (bottom - top)).round() as i64
+    };
+    let spans = |at: usize| -> Vec<(i64, i64)> {
+        let stems = plot.traces[at].paths.iter().filter(|path| path.len() == 2);
+        stems.map(|path| (path[0].y_um, path[1].y_um)).collect()
+    };
+    let near = |found: Vec<(i64, i64)>, wanted: &[(i64, i64)]| {
+        assert_eq!(found.len(), wanted.len(), "{found:?}");
+        for (found, wanted) in found.iter().zip(wanted) {
+            let off = (found.0 - wanted.0).abs().max((found.1 - wanted.1).abs());
+            assert!(off <= 2, "{found:?} against {wanted:?}");
+        }
+    };
+    let foot = height(0, 0.0);
+    near(
+        spans(0),
+        &[
+            (foot, height(0, 60.0 / 70.0)),
+            (foot, height(0, 30.0 / 70.0)),
+        ],
+    );
+    let dots = |at: usize| {
+        let paths = plot.traces[at].paths.iter();
+        paths.filter(|path| path.len() == 1).count()
+    };
+    assert_eq!(dots(0), 2, "the line under the foot is not drawn");
+    let zero = height(1, 0.5);
+    near(
+        spans(1),
+        &[(zero, height(1, 0.75)), (zero, height(1, 0.25))],
+    );
+    let (_, tops) = stated_axes(&plot);
+    assert!(tops.iter().any(|top| top.contains("180")), "{tops:?}");
+}
+
+/// A waveform handed over as its lines is their sum over the two periods the sheet draws of it.
+#[test]
+fn a_waveform_handed_over_as_its_lines_prints_as_their_sum() {
+    let line = |frequency: f64, re: f64| CoefficientLine {
+        frequency,
+        re,
+        im: 0.0,
+    };
+    let sum = DrawnCurve {
+        sum_of: vec![line(0.0, 1.0), line(1.0e3, 1.0)],
+        ..curve("V(out)", BLUE, &[], &[])
+    };
+    let plot = on_paper(&strip_of(vec![axis("V", vec![sum])]));
+    let samples: Vec<(f64, f64)> = plot.traces[0]
+        .source_samples
+        .iter()
+        .map(|&(x, y)| (f64::from_bits(x), f64::from_bits(y)))
+        .collect();
+    assert_eq!(samples.first().map(|sample| sample.0), Some(0.0));
+    assert!((samples.last().unwrap().0 - 2.0e-3).abs() < 1.0e-12);
+    for (time, value) in samples {
+        let expected = 1.0 + (std::f64::consts::TAU * 1.0e3 * time).cos();
+        assert!((value - expected).abs() < 1.0e-9, "{time}: {value}");
+    }
 }

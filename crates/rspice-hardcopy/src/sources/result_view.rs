@@ -111,7 +111,8 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         ResultViewer::Waves
         | ResultViewer::DcSweep
         | ResultViewer::Bode
-        | ResultViewer::NoiseContrib => {
+        | ResultViewer::NoiseContrib
+        | ResultViewer::HarmonicBalance => {
             return Err(HardcopySourceError::MissingViewerEvidence(
                 "the strips the sheet draws",
             ));
@@ -124,9 +125,6 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
             quick_fft_plot(presentation, active)?,
             figures,
         )),
-        ResultViewer::HarmonicBalance => {
-            HardcopySemanticDocument::Plot(quick_harmonic_balance_plot(active)?)
-        }
         ResultViewer::PhaseNoise => HardcopySemanticDocument::Plot(quick_phase_noise_plot(active)?),
         ResultViewer::Eye => HardcopySemanticDocument::Plot(quick_eye_plot(presentation, active)?),
         ResultViewer::Hist => {
@@ -533,59 +531,6 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
         Some(overlay),
         &abscissa,
         AxisScale::Linear,
-    )
-}
-
-fn quick_harmonic_balance_plot<W: AsRef<RetainedWaveform>>(
-    active: &RetainedQuickViewSource<'_, W>,
-) -> Result<SemanticPlot, HardcopySourceError> {
-    if !rspice_results::harmonic_spectrum::analysis_is_renderable(
-        active.analysis.success,
-        active.analysis.analysis_type,
-        &active.analysis.waveforms,
-        || {},
-    ) {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "harmonic-balance spectrum",
-        ));
-    }
-    let series = active
-        .analysis
-        .waveforms
-        .iter()
-        .filter(|waveform| {
-            (active.is_visible)(waveform)
-                && rspice_results::harmonic_spectrum::spectrum_trace_is_renderable(
-                    waveform.as_ref(),
-                    || {},
-                )
-        })
-        .map(AsRef::as_ref)
-        .map(|waveform| QuickResultSeries {
-            identity: format!(
-                "{}:{}:{}:{}:hb-coefficients",
-                active.dataset_id, active.run_id, active.analysis.id, waveform.name
-            ),
-            label: waveform.complex.as_ref().map_or_else(
-                || waveform.name.clone(),
-                |complex| complex.source_name.clone(),
-            ),
-            unit: printed_unit(waveform, active.analysis.analysis_type),
-            points: printed_points(
-                &waveform.x,
-                &waveform.y,
-                AxisScale::Linear,
-                &RetainedQuickViewOverlay::default(),
-            ),
-        })
-        .collect();
-    quick_plot_from_series(
-        ResultViewer::HarmonicBalance,
-        "Results",
-        0,
-        series,
-        None,
-        &analysis_abscissa(active.analysis),
     )
 }
 

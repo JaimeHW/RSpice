@@ -43,6 +43,7 @@ fn pane(number: usize) -> DrawnPane {
                 join: DrawnJoin::Line,
                 x: vec![0.0, 1.0e-3, 2.0e-3].into(),
                 y: vec![0.0, 1.0, 0.0].into(),
+                sum_of: Vec::new(),
             }],
         }],
     }

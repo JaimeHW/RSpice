@@ -988,7 +988,8 @@ fn validate_prepared_sheet(
         validate_drawn_strip(strip)?;
     }
     // A sheet of curves is what its strips draw; one that hands over none is of one analysis.
-    let curves = rspice_results::result_presentation::viewer_uses_wave_stack(presentation.viewer());
+    let curves =
+        rspice_results::result_presentation::viewer_prints_its_strips(presentation.viewer());
     let has_exact_shape =
         run.analyses.len() == usize::from(strips.is_empty()) && !(curves && strips.is_empty());
     if !has_exact_shape {

@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 mod bar;
 mod details;
+pub mod drawn;
 mod rebuilt;
 pub mod recorded_fft;
 pub mod sheet;
@@ -158,7 +159,7 @@ pub fn show(
     cache: &mut plot::DecimationCache,
     pin: &mut Option<f64>,
 ) -> SpectrumResponse {
-    if model.fft.is_some() || model.traces.iter().any(|trace| trace.lines.is_empty()) {
+    if draws_magnitudes(model) {
         return show_recorded(
             ui,
             model,
@@ -184,11 +185,25 @@ pub fn show(
 /// How many strips, and so viewports, the sheet draws for `model`.
 #[must_use]
 pub fn strip_count(model: &HarmonicBalanceModel, settings: &CoefficientSettings) -> usize {
-    if model.fft.is_some() || model.traces.iter().any(|trace| trace.lines.is_empty()) {
+    if draws_magnitudes(model) {
         1
     } else {
         sheet::strips(model, settings).len()
     }
+}
+
+/// Whether the sheet draws the magnitudes the result keeps on one strip: a
+/// recorded `.FFT`, and lines kept without their phase.
+fn draws_magnitudes(model: &HarmonicBalanceModel) -> bool {
+    model.fft.is_some() || model.traces.iter().any(|trace| trace.lines.is_empty())
+}
+
+/// The decades a recorded `.FFT` is drawn on: the same picture as dB over the
+/// engine's own linear magnitudes, with no derived array and no second cache.
+fn decades(model: &HarmonicBalanceModel) -> Option<Axis> {
+    model.fft.as_ref().and_then(|_| {
+        recorded_fft::decade_ordinate(model.smallest_positive_magnitude, model.magnitude_max, "")
+    })
 }
 
 /// A recorded `.FFT`: the engine's magnitudes on logarithmic decades, one
@@ -241,12 +256,7 @@ fn show_recorded(
 
     let (frequency_scale, frequency_offset, frequency_unit) =
         quantity_policy.frequency_axis_transform();
-    // A recorded FFT is drawn on logarithmic decades over the engine's own
-    // linear magnitudes: the same picture as dB, with no derived array and no
-    // second cache.
-    let decades = model.fft.as_ref().and_then(|_| {
-        recorded_fft::decade_ordinate(model.smallest_positive_magnitude, model.magnitude_max, "")
-    });
+    let decades = decades(model);
     let mut spec = PlotSpec::new(
         Axis::linear(x0, x1, "Hz").with_display_transform(
             frequency_scale,
@@ -576,6 +586,53 @@ mod tests {
         };
         assert_eq!(units(&all), ["dBm", "°", "V", "dBm", "°", "A"]);
         assert_eq!(strip_count(&model, &all), 6);
+    }
+
+    /// A printed spectrum draws each line as a dot on a stem from the foot
+    /// of its decibels, in the sheet's unit and on the sheet's range, the
+    /// phase from zero, and the waveform on a page of its own.
+    #[test]
+    fn a_printed_spectrum_is_the_lines_the_sheet_draws() {
+        use rspice_results::drawn_strip::DrawnJoin::{Line, Points, Stems, StemsFromFoot};
+        let model = forty_harmonics();
+        let settings = CoefficientSettings {
+            scale: CoefficientScale::Dbm,
+            phase: true,
+            waveform: true,
+            ..CoefficientSettings::default()
+        };
+        let pages = drawn::drawn_strips(&model, &settings, &[], 7);
+        let drawn = |page: usize| -> Vec<_> {
+            pages[page]
+                .panes
+                .iter()
+                .flat_map(|pane| &pane.axes)
+                .map(|axis| {
+                    let joins: Vec<_> = axis.curves.iter().map(|curve| curve.join).collect();
+                    (axis.unit.as_str(), joins)
+                })
+                .collect()
+        };
+        assert_eq!(pages.len(), 2);
+        let level = ("dBm", vec![StemsFromFoot, Points]);
+        let phase = ("\u{b0}", vec![Stems, Points]);
+        assert_eq!(
+            drawn(0),
+            [level.clone(), phase.clone(), level, phase],
+            "voltage, then current"
+        );
+        assert_eq!(drawn(1), [("V", vec![Line]), ("A", vec![Line])]);
+
+        // One volt is 10 dBm into 50 ohms; the 40th harmonic is 64.08 dB down.
+        let axis = &pages[0].panes[0].axes[0];
+        let (low, high) = axis.range.expect("the sheet's range");
+        assert!((high - 20.0).abs() < 1.0e-9, "{high}");
+        assert!((low - (-64.082_399_653_118_5)).abs() < 1.0e-9, "{low}");
+        assert_eq!(axis.curves[0].y.len(), 41);
+        assert_eq!(pages[0].abscissa.window, (0.0, 40.0e6 * 1.08));
+        assert_eq!(pages[0].panes[1].axes[0].range, Some((-180.0, 180.0)));
+        assert_eq!(pages[1].abscissa.window, (0.0, 2.0e-6));
+        assert_eq!(pages[1].panes[0].axes[0].curves[0].sum_of.len(), 41);
     }
 
     #[test]

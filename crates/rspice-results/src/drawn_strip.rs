@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::display_preferences::CursorInterpolation;
+use crate::harmonic_spectrum::lines::CoefficientLine;
 use crate::result_presentation::MarkerKind;
 use crate::waveform::WaveformValues;
 
@@ -106,7 +107,10 @@ pub enum DrawnJoin {
     /// Each value held to the next sample.
     Steps,
     Points,
+    /// A stem from zero to each value.
     Stems,
+    /// A stem from the foot of the axis to each value, as a level in decibels has none from zero.
+    StemsFromFoot,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,6 +132,10 @@ pub struct DrawnCurve {
     pub x: WaveformValues,
     #[serde(with = "samples")]
     pub y: WaveformValues,
+    /// The spectral lines a waveform is the sum of, for a curve handed over without samples:
+    /// adding them up can take longer than a frame, so whoever draws the page does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sum_of: Vec<CoefficientLine>,
 }
 
 /// A digital net or bus over the window.

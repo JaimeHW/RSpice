@@ -14,6 +14,9 @@ use super::super::quick_plot::{
 };
 use super::*;
 
+use rspice_results::harmonic_spectrum::lines::CoefficientLine;
+use rspice_results::harmonic_spectrum::waveform::{WaveformSampling, rebuilt_span};
+
 /// How high a digital lane's levels stand in its row of one.
 const LEVELS: (f64, f64) = (0.2, 0.8);
 /// The lettering of a bus's words, as a value on an axis is lettered.
@@ -93,6 +96,7 @@ fn pane_on_paper<'a>(
     };
     for axis in &pane.axes {
         let y_scale = axis_scale(axis.logarithmic);
+        let foot = axis.range.map_or(0.0, |(low, _)| low);
         let placed = |&(x, y): &(f64, f64)| {
             y.is_finite() && project(x_scale, x).is_some() && project(y_scale, y).is_some()
         };
@@ -100,8 +104,12 @@ fn pane_on_paper<'a>(
             .curves
             .iter()
             .filter_map(|curve| {
-                let read = print_read(&curve.x, &curve.y, x_scale, Some(abscissa.window), columns);
-                let points = joined(read, curve.join);
+                let read = if curve.sum_of.is_empty() {
+                    print_read(&curve.x, &curve.y, x_scale, Some(abscissa.window), columns)
+                } else {
+                    summed(&curve.sum_of, abscissa.window, columns)
+                };
+                let points = joined(read, curve.join, foot);
                 points.iter().any(placed).then_some((curve, points))
             })
             .collect::<Vec<_>>();
@@ -116,7 +124,10 @@ fn pane_on_paper<'a>(
             unit: axis.unit.clone(),
             scale: y_scale,
             range: axis.range.map_or(AxisRange::Window, AxisRange::Pinned),
-            degrees: axis.unit == "\u{b0}" && !axis.logarithmic && axis.range.is_none(),
+            // A full turn is ruled as the sheet rules it, at each quarter.
+            degrees: axis.unit == "\u{b0}"
+                && !axis.logarithmic
+                && axis.range.is_none_or(|range| range == (-180.0, 180.0)),
             ink: (several && one_ink).then_some(first.ink),
         });
         drawn
@@ -238,8 +249,22 @@ fn look<'a>(curve: &'a DrawnCurve, unit: Option<&str>) -> Look<'a> {
     }
 }
 
-/// `points` as their curve joins them. An infinite value is a gap, as on the sheet.
-fn joined(points: Vec<(f64, f64)>, join: DrawnJoin) -> Vec<(f64, f64)> {
+/// The waveform `lines` add up to, over what `window` shows of it, as a page `columns` wide
+/// draws it.
+fn summed(lines: &[CoefficientLine], window: (f64, f64), columns: usize) -> Vec<(f64, f64)> {
+    let outline = rebuilt_span(lines).and_then(|end| {
+        let shown = (window.0.max(0.0), window.1.min(end));
+        WaveformSampling::of(lines, shown, columns)?.read(lines, &|| true)
+    });
+    outline.map_or_else(Vec::new, |outline| {
+        let samples = outline.time.iter().zip(outline.value.iter());
+        samples.map(|(&time, &value)| (time, value)).collect()
+    })
+}
+
+/// `points` as their curve joins them, on an axis that begins at `foot`. An infinite value is a
+/// gap, as on the sheet.
+fn joined(points: Vec<(f64, f64)>, join: DrawnJoin, foot: f64) -> Vec<(f64, f64)> {
     let placed = points
         .into_iter()
         .filter(|(x, _)| x.is_finite())
@@ -247,9 +272,7 @@ fn joined(points: Vec<(f64, f64)>, join: DrawnJoin) -> Vec<(f64, f64)> {
     match join {
         DrawnJoin::Line => placed.collect(),
         // Joined to nothing, a point off the axis leaves no mark at its edge.
-        DrawnJoin::Points => placed
-            .flat_map(|(x, y)| [(x, y), (x, f64::NAN)])
-            .collect(),
+        DrawnJoin::Points => placed.flat_map(|(x, y)| [(x, y), (x, f64::NAN)]).collect(),
         DrawnJoin::Steps => {
             let mut held: Option<f64> = None;
             placed
@@ -261,6 +284,11 @@ fn joined(points: Vec<(f64, f64)>, join: DrawnJoin) -> Vec<(f64, f64)> {
         }
         DrawnJoin::Stems => placed
             .flat_map(|(x, y)| [(x, 0.0), (x, y), (x, f64::NAN)])
+            .collect(),
+        // A value under the foot stands on nothing.
+        DrawnJoin::StemsFromFoot => placed
+            .filter(|(_, y)| *y > foot)
+            .flat_map(|(x, y)| [(x, foot), (x, y), (x, f64::NAN)])
             .collect(),
     }
 }

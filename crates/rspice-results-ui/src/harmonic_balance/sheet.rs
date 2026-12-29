@@ -134,20 +134,9 @@ fn curves<'a>(
     strip: &Strip,
     settings: &CoefficientSettings,
 ) -> (SignalForm, Vec<Curve<'a>>) {
-    let mut form = SignalForm::Magnitude;
+    let (form, traces) = drawn_in(model, strip);
     let mut out = Vec::new();
-    for member in strip.members() {
-        let StripMember::Signal {
-            name,
-            form: member_form,
-        } = member
-        else {
-            continue;
-        };
-        let Some(trace) = model.traces.iter().find(|trace| &trace.name == name) else {
-            continue;
-        };
-        form = *member_form;
+    for trace in traces {
         if form == SignalForm::Value {
             let waveform = waveform(trace);
             let key = curve_key(trace, form, settings);
@@ -169,27 +158,7 @@ fn curves<'a>(
             });
             continue;
         }
-        let (x, y): (Vec<f64>, Vec<f64>) = match member_form {
-            SignalForm::Phase => trace
-                .lines
-                .iter()
-                .map(|line| (line.frequency, line.phase_degrees()))
-                .unzip(),
-            _ => {
-                let quantity = trace.quantity();
-                let carrier = carrier(&trace.lines);
-                trace
-                    .lines
-                    .iter()
-                    .map(|line| {
-                        (
-                            line.frequency,
-                            settings.level(line.magnitude(), line.frequency, quantity, carrier),
-                        )
-                    })
-                    .unzip()
-            }
-        };
+        let (x, y) = readings(trace, form, settings);
         out.push(Curve {
             trace,
             extent: finite_extent(&y),
@@ -201,8 +170,80 @@ fn curves<'a>(
     (form, out)
 }
 
+/// Which reading `strip` draws, and the traces it draws it of.
+pub(super) fn drawn_in<'a>(
+    model: &'a HarmonicBalanceModel,
+    strip: &Strip,
+) -> (SignalForm, Vec<&'a HarmonicTrace>) {
+    let mut drawn = SignalForm::Magnitude;
+    let mut traces = Vec::new();
+    for member in strip.members() {
+        if let StripMember::Signal { name, form } = member
+            && let Some(trace) = model.traces.iter().find(|trace| &trace.name == name)
+        {
+            drawn = *form;
+            traces.push(trace);
+        }
+    }
+    (drawn, traces)
+}
+
+/// The lines of `trace` as a strip of `form` draws them: the frequency of
+/// each, and its phase or its level.
+pub(super) fn readings(
+    trace: &HarmonicTrace,
+    form: SignalForm,
+    settings: &CoefficientSettings,
+) -> (Vec<f64>, Vec<f64>) {
+    if form == SignalForm::Phase {
+        return trace
+            .lines
+            .iter()
+            .map(|line| (line.frequency, line.phase_degrees()))
+            .unzip();
+    }
+    let quantity = trace.quantity();
+    let carrier = carrier(&trace.lines);
+    trace
+        .lines
+        .iter()
+        .map(|line| {
+            (
+                line.frequency,
+                settings.level(line.magnitude(), line.frequency, quantity, carrier),
+            )
+        })
+        .unzip()
+}
+
+/// Whether a strip of `form` is in decibels.
+pub(super) fn in_decibels(form: SignalForm, settings: &CoefficientSettings) -> bool {
+    form == SignalForm::Magnitude && settings.scale != CoefficientScale::Magnitude
+}
+
+/// What a strip of `form` spans until the reader picks a stretch of it, its
+/// furthest curve ending at `reach`.
+pub(super) fn fitted_x(form: SignalForm, reach: f64) -> (f64, f64) {
+    match form {
+        SignalForm::Value => (0.0, reach.max(f64::MIN_POSITIVE)),
+        _ => (0.0, if reach > 0.0 { reach * 1.08 } else { 1.0 }),
+    }
+}
+
+/// The range of a strip of `form` whose curves lie in `lo..hi`.
+pub(super) fn fitted_y(form: SignalForm, decibels: bool, (lo, hi): (f64, f64)) -> (f64, f64) {
+    match form {
+        SignalForm::Phase => (-180.0, 180.0),
+        // A line under the floor of a dB strip is drawn down to it: two
+        // hundred decibels under the strongest line is beneath any figure.
+        _ if decibels => ((lo - 10.0).max(hi - 200.0), hi + 10.0),
+        SignalForm::Value => super::padded_bounds(lo, hi).unwrap_or((lo - 1.0, hi + 1.0)),
+        _ => (lo.min(0.0), if hi > 0.0 { hi * 1.08 } else { 1.0 }),
+    }
+}
+
 /// The finite (lowest, highest) of `values`.
-fn finite_extent(values: &[f64]) -> Option<(f64, f64)> {
+pub(super) fn finite_extent(values: &[f64]) -> Option<(f64, f64)> {
     values
         .iter()
         .copied()
@@ -212,7 +253,7 @@ fn finite_extent(values: &[f64]) -> Option<(f64, f64)> {
 }
 
 /// The two extents as one.
-fn wider(one: (f64, f64), other: (f64, f64)) -> (f64, f64) {
+pub(super) fn wider(one: (f64, f64), other: (f64, f64)) -> (f64, f64) {
     (one.0.min(other.0), one.1.max(other.1))
 }
 
@@ -337,21 +378,12 @@ fn show_strip(
             _ => curve.x.last().copied(),
         })
         .fold(0.0_f64, f64::max);
-    let fitted_x = match form {
-        SignalForm::Value => (0.0, x_max.max(f64::MIN_POSITIVE)),
-        _ => (0.0, if x_max > 0.0 { x_max * 1.08 } else { 1.0 }),
-    };
+    let fitted_x = fitted_x(form, x_max);
     let (x0, x1) = view.x.unwrap_or(fitted_x);
-    let logarithmic =
-        form == SignalForm::Magnitude && settings.scale != CoefficientScale::Magnitude;
-    let (y0, y1) = view.y.unwrap_or(match form {
-        SignalForm::Phase => (-180.0, 180.0),
-        // A line under the floor of a dB strip is drawn down to it: two
-        // hundred decibels under the strongest line is beneath any figure.
-        _ if logarithmic => ((lo - 10.0).max(hi - 200.0), hi + 10.0),
-        SignalForm::Value => super::padded_bounds(lo, hi).unwrap_or((lo - 1.0, hi + 1.0)),
-        _ => (lo.min(0.0), if hi > 0.0 { hi * 1.08 } else { 1.0 }),
-    });
+    let logarithmic = in_decibels(form, settings);
+    let (y0, y1) = view
+        .y
+        .unwrap_or_else(|| fitted_y(form, logarithmic, (lo, hi)));
     if !(x0 < x1 && y0 < y1) {
         well_hint(ui, "The spectral lines span no range to draw");
         return None;

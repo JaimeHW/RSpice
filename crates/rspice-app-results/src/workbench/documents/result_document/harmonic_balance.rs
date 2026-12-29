@@ -5,12 +5,15 @@ use crate::results::visualization_document::DocumentEdit;
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
 use crate::ui::tokens::Tokens;
 use egui::Ui;
+use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::harmonic_spectrum::lines::CoefficientLine;
 use rspice_results::harmonic_spectrum::settings::CoefficientSettings;
 use rspice_results::result_presentation::AnalysisPresentationKey;
+use rspice_results::waveform::{HeldColumn, WaveformValues};
 use rspice_results_ui::harmonic_balance::{
     self as view, HarmonicBalanceModel, HarmonicTrace, recorded_fft,
 };
+use rspice_results_ui::presentation::PlotView;
 use rspice_results_ui::session::{DrawnPlot, PersistentPaneContext};
 use std::sync::Arc;
 
@@ -81,13 +84,24 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     true
 }
 
+/// How a spectrum's columns are read whole: `None` for one not to hand.
+type ReadWhole<'a> = dyn FnMut(&WaveformValues) -> Option<HeldColumn> + 'a;
+
+/// A stored spectrum is read off the frame and drawn once it has arrived.
+fn once_arrived(values: &WaveformValues) -> Option<HeldColumn> {
+    values.fetch_whole().ready()
+}
+
 /// A trace's complex lines, read whole like its magnitudes: a coefficient
 /// spectrum holds tens of lines, and the sheet draws every one.
-fn coefficient_lines(waveform: &RetainedTrace) -> Option<Arc<[CoefficientLine]>> {
+fn coefficient_lines(
+    waveform: &RetainedTrace,
+    read: &mut ReadWhole<'_>,
+) -> Option<Arc<[CoefficientLine]>> {
     let complex = waveform.complex.as_ref()?;
-    let frequency = waveform.x.fetch_whole().ready()?;
-    let real = complex.real.fetch_whole().ready()?;
-    let imag = complex.imag.fetch_whole().ready()?;
+    let frequency = read(&waveform.x)?;
+    let real = read(&complex.real)?;
+    let imag = read(&complex.imag)?;
     (frequency.len() == real.len() && real.len() == imag.len()).then(|| {
         frequency
             .iter()
@@ -146,6 +160,14 @@ pub(super) fn build_model(
     state: ResultsReads<'_>,
     tokens: &Tokens,
 ) -> Option<HarmonicBalanceModel> {
+    model_of(state, tokens, &mut once_arrived)
+}
+
+fn model_of(
+    state: ResultsReads<'_>,
+    tokens: &Tokens,
+    read: &mut ReadWhole<'_>,
+) -> Option<HarmonicBalanceModel> {
     let analysis = selected_hb_analysis(state)?;
     let result = super::result_of(state, analysis)?;
     let run = state.model.simulation.active_run()?;
@@ -168,12 +190,8 @@ pub(super) fn build_model(
         })
     {
         let (waveform_index, waveform) = waveform;
-        // The spectrum's lines are listed whole: a stored spectrum is read off the frame and
-        // drawn once it has arrived.
-        let (Some(frequencies), Some(magnitudes)) = (
-            waveform.x.fetch_whole().ready(),
-            waveform.y.fetch_whole().ready(),
-        ) else {
+        // The spectrum's lines are listed whole.
+        let (Some(frequencies), Some(magnitudes)) = (read(&waveform.x), read(&waveform.y)) else {
             continue;
         };
         for (&frequency, &magnitude) in frequencies.iter().zip(magnitudes.iter()) {
@@ -192,7 +210,7 @@ pub(super) fn build_model(
                 || waveform.name.clone(),
                 |complex| complex.source_name.clone(),
             ),
-            lines: coefficient_lines(waveform).unwrap_or_else(|| Arc::from([])),
+            lines: coefficient_lines(waveform, read).unwrap_or_else(|| Arc::from([])),
             frequency: frequencies,
             magnitude: magnitudes,
             color: palette[traces.len() % palette.len()],
@@ -261,6 +279,46 @@ fn absence(state: ResultsReads<'_>) -> view::SpectrumAbsence<'_> {
     }
 }
 
+/// The viewport kept for each of the sheet's strips.
+fn strip_views(
+    state: ResultsReads<'_>,
+    model: &HarmonicBalanceModel,
+    settings: &CoefficientSettings,
+) -> Vec<PlotView> {
+    let session = &state.results.session;
+    (0..view::strip_count(model, settings))
+        .map(|index| session.plot_view(super::ResultViewer::HarmonicBalance, index))
+        .collect()
+}
+
+/// The sheet's strips for a printed page, in the inks a light ground takes.
+/// A page is taken once, and may be of a sheet no frame has drawn, so what a
+/// stored spectrum holds is waited for.
+pub(super) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, String> {
+    let mut unread = None;
+    let mut waiting = |values: &WaveformValues| {
+        values
+            .fetch_whole_waiting()
+            .map_err(|reason| unread = Some(reason))
+            .ok()
+    };
+    let model = model_of(state, &super::waves::paper(), &mut waiting);
+    if let Some(reason) = unread {
+        return Err(reason);
+    }
+    let (Some(model), Some(analysis)) = (model, selected_hb_analysis(state)) else {
+        return Ok(Vec::new());
+    };
+    let (_, settings) = kept_settings(state);
+    let views = strip_views(state, &model, &settings);
+    Ok(view::drawn::drawn_strips(
+        &model,
+        &settings,
+        &views,
+        analysis.id,
+    ))
+}
+
 /// Bind the retained spectrum and apply navigation to its host viewport.
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let tokens = Tokens::get(ui.ctx());
@@ -274,14 +332,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let sheet = super::ResultViewer::HarmonicBalance;
     let mut pin = super::readout_pins::pinned(state.results_reads(), sheet);
     let pinned = pin;
-    let views = (0..view::strip_count(&model, &settings))
-        .map(|index| {
-            state
-                .results
-                .session
-                .plot_view(super::ResultViewer::HarmonicBalance, index)
-        })
-        .collect::<Vec<_>>();
+    let views = strip_views(state.results_reads(), &model, &settings);
     let response = view::show(
         ui,
         &model,
@@ -392,12 +443,12 @@ mod tests {
     /// The lines the sheet reads keep the phase the engine solved.
     #[test]
     fn the_sheet_reads_each_line_with_its_phase() {
-        let lines = coefficient_lines(&spectrum_waveform().with_complex_components(
+        let waveform = spectrum_waveform().with_complex_components(
             "V(out)",
             Arc::new(vec![0.1, 0.0, 0.2]),
             Arc::new(vec![0.0, 1.0, 0.0]),
-        ))
-        .expect("complex lines");
+        );
+        let lines = coefficient_lines(&waveform, &mut once_arrived).expect("complex lines");
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[1].frequency, 1.0e6);
         assert_eq!(lines[1].phase_degrees(), 90.0);

@@ -10,7 +10,9 @@ use rspice_ui_kit::{EngineeringCanvasTheme, Mode, Theme};
 
 use super::*;
 use crate::state::bus_notations;
-use crate::workbench::documents::result_document::{ResultViewer, ResultsReads, sweep};
+use crate::workbench::documents::result_document::{
+    ResultViewer, ResultsReads, harmonic_balance, sweep,
+};
 
 /// The inks of a page: those of a light canvas.
 pub(crate) fn paper() -> Tokens {
@@ -32,8 +34,10 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
     let Some(run) = simulation.active_run() else {
         return Ok(Vec::new());
     };
-    if state.results.session.viewer == ResultViewer::Sweep {
-        return Ok(sweep::drawn_strip(state).into_iter().collect());
+    match state.results.session.viewer {
+        ResultViewer::Sweep => return Ok(sweep::drawn_strip(state).into_iter().collect()),
+        ResultViewer::HarmonicBalance => return harmonic_balance::drawn_strips(state),
+        _ => {}
     }
     let policy = state.presentation_policy();
     let paper = paper();

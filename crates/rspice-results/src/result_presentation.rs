@@ -21,6 +21,12 @@ pub const fn viewer_uses_wave_stack(viewer: ResultViewer) -> bool {
     )
 }
 
+/// Whether a page of this sheet is always made of the strips the sheet draws: a sheet of curves,
+/// and a spectrum's levels, phase and waveform.
+pub const fn viewer_prints_its_strips(viewer: ResultViewer) -> bool {
+    viewer_uses_wave_stack(viewer) || matches!(viewer, ResultViewer::HarmonicBalance)
+}
+
 /// The result viewers, in tab order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ResultViewer {
