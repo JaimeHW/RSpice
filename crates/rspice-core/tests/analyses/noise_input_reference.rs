@@ -152,13 +152,40 @@ fn controlled_observations_keep_the_metered_path_gain_and_polarity() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn metered_outputs_preserve_the_sensed_branch_current() {
+    use rspice_core::Complex64;
+
     let engine = Engine::default();
-    // The controlled output returns through its own parallel load. Each
-    // of the three identical paths still takes a third of the input.
-    for (resistance, capacitance, output) in [
-        ("1u", "1p", "G2 ref y out ref 100u"),
-        ("1m", "2.2p", "G2 ref y out ref 50m"),
-        ("1n", "1p", "F1 y ref RA0 1\nCy y ref 1e-5"),
+    let omega = std::f64::consts::TAU * 1e3;
+    let capacitor = Complex64::new(0., omega * 1e-9);
+    // Only the input shunt can divert current from the three paths.
+    // The controlled output returns through its own parallel load.
+    for (resistance, capacitance, output, shunt) in [
+        (1e-6, 1e-12, "G2 ref y out ref 100u", Complex64::ZERO),
+        (1e-3, 2.2e-12, "G2 ref y out ref 50m", Complex64::ZERO),
+        (
+            1e-9,
+            1e-12,
+            "F1 y ref RA0 1\nCy y ref 1e-5",
+            Complex64::ZERO,
+        ),
+        (
+            1e-9,
+            1e-12,
+            "G2 ref y out ref 100m\nRout out 0 100",
+            0.01.into(),
+        ),
+        (
+            1e-4,
+            1e-12,
+            "G2 ref y out ref 10m\nCout out 0 1n",
+            capacitor,
+        ),
+        (
+            1e-3,
+            1e-12,
+            "G2 ref y out ref 10m\nRout out 0 1k",
+            0.001.into(),
+        ),
     ] {
         let paths = (0..3)
             .map(|i| format!("RA{i} out z{i} {resistance}\nRB{i} z{i} ref {resistance}\n"))
@@ -178,8 +205,15 @@ fn metered_outputs_preserve_the_sensed_branch_current() {
             )
             .unwrap();
         let current = result.sources[0].transfer[0];
-        relative(current.re, 1e-6 / 3.);
-        assert!(current.im.abs() <= 1e-9 * current.re.abs());
+        let reference = Complex64::new(1e-6, omega * capacitance);
+        let load = 2. * resistance / 3. + Complex64::ONE / reference;
+        let expected = (1e-6 / 3.) / (Complex64::ONE + shunt * load);
+        relative(current.re, expected.re);
+        if shunt == Complex64::ZERO {
+            assert!(current.im.abs() <= 1e-9 * current.re.abs());
+        } else {
+            relative(current.im, expected.im);
+        }
     }
 }
 

@@ -7861,7 +7861,10 @@ fn driven_branch_component(
             node = a;
         }
         let (start, end) = pair?;
-        if !metered(start, complex_abs1(diagonal(start))) {
+        // A shunt at either end can hide a weak return at the other.
+        if !metered(start, complex_abs1(diagonal(start)))
+            && !metered(end, complex_abs1(diagonal(end)))
+        {
             return None;
         }
         (start, end, Some(source))
@@ -7882,6 +7885,7 @@ fn driven_branch_component(
     let mut pending = vec![start];
     let mut controls = Vec::new();
     let mut merged_control: Option<(usize, bool, Complex64, Value)> = None;
+    let mut shunted_control = None;
     used[start] = true;
     while let Some(node) = pending.pop() {
         if observer == Some(node) {
@@ -7976,7 +7980,33 @@ fn driven_branch_component(
             }
             count_load(j, x);
         }
-        if load >= 32. * Value::EPSILON.sqrt() * strong {
+        let margin = 32. * Value::EPSILON.sqrt() * strong;
+        // A shunt on the other sense terminal is independent of the
+        // control. Separate it only for a unilateral coefficient that
+        // cancels against its own diagonal, leaving a weak return.
+        if adjoint
+            && terms == 2
+            && let Some((j, x)) = cross
+            && diagonal(node) != Complex64::ZERO
+            && find_csc_offset(csc, node, j).is_none_or(|k| values[k] == Complex64::ZERO)
+        {
+            let other = diagonal(j);
+            let remote = complex_abs1(other + x);
+            if remote < margin.min(complex_abs1(x)).min(complex_abs1(other)) {
+                let reference = if complex_abs1(diagonal(node)) > remote {
+                    node
+                } else {
+                    j
+                };
+                if shunted_control.replace((j, reference)).is_some() {
+                    return None;
+                }
+                terms = 1;
+                load = complex_abs1(x);
+                net = x;
+            }
+        }
+        if load >= margin {
             if adjoint && terms == 1 && strong > 0. {
                 // A voltage-controlled current returning to one sensed
                 // terminal can split one row across two folded columns.
@@ -8003,7 +8033,7 @@ fn driven_branch_component(
             let (j, x) = cross?;
             if !adjoint
                 || terms != 2
-                || complex_abs1(net) >= 32. * Value::EPSILON.sqrt() * strong
+                || complex_abs1(net) >= margin
                 || (find_csc_offset(csc, node, j).is_some_and(|k| values[k] == x)
                     && diagonal(j) != -x
                     && (!used[j] || diagonal(node) != -x))
@@ -8012,6 +8042,15 @@ fn driven_branch_component(
             }
             linked = true;
         }
+    }
+    if let Some((other, reference)) = shunted_control {
+        if !used[other] {
+            return None;
+        }
+        // Use the stronger physical shunt as the reference. Restoring
+        // that smaller voltage by subtraction can lose it entirely.
+        linked = true;
+        root = Some(reference);
     }
     if merged_control.is_some()
         || (!linked && scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale)
