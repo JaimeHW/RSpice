@@ -497,7 +497,7 @@ aside footer button:hover { color: #fff; }
   .circuit.res .cv { height: 58vw; min-height: 230px; flex: none; }
   .circuit.res .info { max-height: none; }
   .app:not(.embed) .graphs .pane { height: min(112vw, 440px); border-top: 1px solid #000; }
-  .app:not(.embed) :is(.no-low .circuit, .no-top .graphs .pane) { height: 70vh; }
+  .app:not(.embed) :is(.no-low .circuit:not(.res), .no-top .graphs .pane) { height: 70vh; }
   .app:not(.embed) .pane.large { position: fixed; inset: 0; height: auto; z-index: 30; }
   .grip { display: none; }
   .pane > header { height: 38px; }
