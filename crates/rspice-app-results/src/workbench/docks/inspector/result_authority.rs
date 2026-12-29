@@ -186,11 +186,12 @@ fn saved_output_status(
     status: &SavedOutputMaterializationStatus,
     scalar_unit: Option<&str>,
 ) -> (String, Option<String>) {
-    let points = |count: u64| {
-        format!(
-            "{} pts",
+    let points = |count: u64| match count {
+        1 => "1 point".to_owned(),
+        count => format!(
+            "{} points",
             grouped_count(usize::try_from(count).unwrap_or(usize::MAX))
-        )
+        ),
     };
     match status {
         SavedOutputMaterializationStatus::Materialized { sample_count, .. } => {

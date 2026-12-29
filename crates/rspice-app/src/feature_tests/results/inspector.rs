@@ -758,7 +758,7 @@ fn materialize_in_the_run_section_evaluates_a_deferred_output() {
         .expect("the materialized output is retained beside its source");
     assert_eq!(materialized.x.read_whole().unwrap()[..], [0.0, 1.0]);
     assert_eq!(materialized.y.read_whole().unwrap()[..], [0.0, 2.0]);
-    assert_eq!(row_value(&nodes).as_deref(), Some("2 pts"));
+    assert_eq!(row_value(&nodes).as_deref(), Some("2 points"));
     assert!(
         !nodes
             .iter()
