@@ -233,6 +233,29 @@ fn circular_function_bounds_fail_without_reentering_elaboration() {
 }
 
 #[test]
+fn repeated_function_bounds_bind_calls_in_each_expression() {
+    // child is the only routine on the left and the second on the right.
+    let source = r#"module m;
+        function automatic int lead(); return 2; endfunction
+        function automatic logic [2:0] child(input int n); return n; endfunction
+        function automatic logic [$size(child(1))-1:lead()+child(3)-5] f();
+            logic [child(1):0] x;
+            x=2;
+            begin
+                logic [lead():0] words[child(1):0];
+                words[0]=x+child(1);
+                return words[0];
+            end
+        endfunction
+        localparam int W=$bits(f());
+        localparam int V=f();
+        logic [7:0] result;
+        initial result={W[3:0], V[3:0]};
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["00110011"]);
+}
+
+#[test]
 fn independent_function_bounds_and_recursive_calls_are_legal() {
     let source = r#"module m;
         function automatic logic [4:0] g(); return 0; endfunction

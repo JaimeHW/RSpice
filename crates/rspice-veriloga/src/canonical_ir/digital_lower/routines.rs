@@ -198,7 +198,7 @@ pub(super) fn source_signatures<'a>(
 ) -> RoutineTable {
     let mut table = RoutineTable::new();
     for routine in routines {
-        let Some(_active) = constants
+        let Some(active) = constants
             .preparing
             .enter(&routine.name, constant_functions::Requirement::Signature)
         else {
@@ -211,6 +211,15 @@ pub(super) fn source_signatures<'a>(
             ));
             continue;
         };
+        if let Some(mut signature) = active.signature(&routine.name) {
+            // Only a nested constant expression uses a cached signature.
+            // Its routine ids belong to the caller's own isolated table.
+            debug_assert!(packages.is_none());
+            signature.id = DigitalRoutineId(*next);
+            *next += 1;
+            table.insert(routine.name.clone(), signature);
+            continue;
+        }
         let mut params = Vec::with_capacity(routine.arguments.len());
         let mut formals = Vec::new();
         let keep_types = routine.language == SourceLanguage::SystemVerilog
@@ -278,21 +287,22 @@ pub(super) fn source_signatures<'a>(
         if !package_alias {
             *next += 1;
         }
-        table.insert(
-            routine.name.clone(),
-            RoutineSignature {
-                package_alias,
-                generated_path: routine.generated_path.clone(),
-                id,
-                kind: if routine.is_function() {
-                    DigitalRoutineKind::Function
-                } else {
-                    DigitalRoutineKind::Task
-                },
-                params,
-                result,
+        let signature = RoutineSignature {
+            package_alias,
+            generated_path: routine.generated_path.clone(),
+            id,
+            kind: if routine.is_function() {
+                DigitalRoutineKind::Function
+            } else {
+                DigitalRoutineKind::Task
             },
-        );
+            params,
+            result,
+        };
+        if diagnostics.is_empty() {
+            active.remember(&routine.name, &signature);
+        }
+        table.insert(routine.name.clone(), signature);
     }
     table
 }

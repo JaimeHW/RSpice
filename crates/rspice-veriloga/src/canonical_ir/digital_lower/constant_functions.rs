@@ -33,8 +33,18 @@ pub(super) enum Requirement {
 /// A bound can recursively require another function's type or body. Only
 /// active elaboration stages participate in cycles. Calling a recursive
 /// function at run time, or querying its result from its body, remains legal.
-#[derive(Clone, Default)]
-pub(super) struct Preparing(std::cell::RefCell<Vec<(SmolStr, Requirement)>>);
+#[derive(Default)]
+pub(super) struct Preparing {
+    active: std::cell::RefCell<Vec<(SmolStr, Requirement)>>,
+    signatures: std::cell::RefCell<RoutineTable>,
+}
+
+// A copy of the constants may be extended or shadowed independently.
+impl Clone for Preparing {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
 
 pub(super) struct Active<'a> {
     stack: &'a Preparing,
@@ -42,7 +52,7 @@ pub(super) struct Active<'a> {
 
 impl Preparing {
     pub(super) fn enter(&self, name: &SmolStr, need: Requirement) -> Option<Active<'_>> {
-        let mut active = self.0.borrow_mut();
+        let mut active = self.active.borrow_mut();
         if active
             .iter()
             .any(|(item, stage)| item == name && *stage == need)
@@ -54,9 +64,30 @@ impl Preparing {
     }
 }
 
+impl Active<'_> {
+    // Multiple bounds can depend on the same function. Reuse completed
+    // types only while an enclosing declaration borrows these constants.
+    pub(super) fn signature(&self, name: &str) -> Option<routines::RoutineSignature> {
+        self.stack.signatures.borrow().get(name).cloned()
+    }
+
+    pub(super) fn remember(&self, name: &SmolStr, signature: &routines::RoutineSignature) {
+        if self.stack.active.borrow().len() > 1 {
+            self.stack
+                .signatures
+                .borrow_mut()
+                .insert(name.clone(), signature.clone());
+        }
+    }
+}
+
 impl Drop for Active<'_> {
     fn drop(&mut self) {
-        self.stack.0.borrow_mut().pop();
+        let mut active = self.stack.active.borrow_mut();
+        active.pop();
+        if active.is_empty() {
+            self.stack.signatures.borrow_mut().clear();
+        }
     }
 }
 
@@ -90,7 +121,7 @@ fn walk<'f>(
         if include_bounds {
             routine_expressions(&functions[index], need, &mut expressions);
         } else if need == Requirement::Body {
-            body_expressions(&functions[index], &mut expressions);
+            body_expressions(&functions[index], false, &mut expressions);
         }
         for expression in expressions {
             mark_calls(functions, expression, &mut reached, &mut pending);
@@ -219,45 +250,68 @@ pub(super) fn routine_expressions<'a>(
         out.extend([&range.msb, &range.lsb]);
     }
     if need == Requirement::Body {
-        body_expressions(routine, out);
+        body_expressions(routine, true, out);
     }
 }
 
-fn body_expressions<'a>(routine: &'a SourceRoutine, out: &mut Vec<&'a Expression>) {
-    variable_expressions(&routine.variables, &routine.digital_variables, out);
-    statement_expressions(&routine.body, out);
+fn body_expressions<'a>(
+    routine: &'a SourceRoutine,
+    include_bounds: bool,
+    out: &mut Vec<&'a Expression>,
+) {
+    variable_expressions(
+        &routine.variables,
+        &routine.digital_variables,
+        include_bounds,
+        out,
+    );
+    statement_expressions(&routine.body, include_bounds, out);
 }
 
 fn variable_expressions<'a>(
     variables: &'a [crate::ast::VariableDecl],
     digital_variables: &'a [crate::ast::DigitalVariableDecl],
+    include_bounds: bool,
     out: &mut Vec<&'a Expression>,
 ) {
     for item in variables.iter().flat_map(|declaration| &declaration.items) {
         out.extend(&item.init);
-        for dimension in &item.dimensions {
-            out.extend([&dimension.start, &dimension.end]);
-        }
-    }
-    for declaration in digital_variables {
-        if let Some(range) = &declaration.range {
-            out.extend([&range.msb, &range.lsb]);
-        }
-        for item in &declaration.items {
-            out.extend(&item.init);
+        if include_bounds {
             for dimension in &item.dimensions {
                 out.extend([&dimension.start, &dimension.end]);
             }
         }
     }
+    for declaration in digital_variables {
+        if include_bounds && let Some(range) = &declaration.range {
+            out.extend([&range.msb, &range.lsb]);
+        }
+        for item in &declaration.items {
+            out.extend(&item.init);
+            if include_bounds {
+                for dimension in &item.dimensions {
+                    out.extend([&dimension.start, &dimension.end]);
+                }
+            }
+        }
+    }
 }
 
-fn statement_expressions<'a>(statement: &'a DigitalStatement, out: &mut Vec<&'a Expression>) {
+fn statement_expressions<'a>(
+    statement: &'a DigitalStatement,
+    include_bounds: bool,
+    out: &mut Vec<&'a Expression>,
+) {
     match statement {
         DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
-            variable_expressions(&block.variables, &block.digital_variables, out);
+            variable_expressions(
+                &block.variables,
+                &block.digital_variables,
+                include_bounds,
+                out,
+            );
             for statement in &block.statements {
-                statement_expressions(statement, out);
+                statement_expressions(statement, include_bounds, out);
             }
         }
         DigitalStatement::BlockingAssign(assign) | DigitalStatement::NonblockingAssign(assign) => {
@@ -266,19 +320,19 @@ fn statement_expressions<'a>(statement: &'a DigitalStatement, out: &mut Vec<&'a 
         }
         DigitalStatement::Conditional(conditional) => {
             out.push(&conditional.condition);
-            statement_expressions(&conditional.then_branch, out);
+            statement_expressions(&conditional.then_branch, include_bounds, out);
             if let Some(branch) = &conditional.else_branch {
-                statement_expressions(branch, out);
+                statement_expressions(branch, include_bounds, out);
             }
         }
         DigitalStatement::Case(case) => {
             out.push(&case.selector);
             for item in &case.items {
                 out.extend(&item.labels);
-                statement_expressions(&item.statement, out);
+                statement_expressions(&item.statement, include_bounds, out);
             }
             if let Some(default) = &case.default {
-                statement_expressions(default, out);
+                statement_expressions(default, include_bounds, out);
             }
         }
         DigitalStatement::For(statement) => {
@@ -287,26 +341,28 @@ fn statement_expressions<'a>(statement: &'a DigitalStatement, out: &mut Vec<&'a 
                 lvalue_expressions(&assign.target, out);
             }
             out.push(&statement.condition);
-            statement_expressions(&statement.body, out);
+            statement_expressions(&statement.body, include_bounds, out);
         }
         DigitalStatement::While(statement) => {
             out.push(&statement.condition);
-            statement_expressions(&statement.body, out);
+            statement_expressions(&statement.body, include_bounds, out);
         }
         DigitalStatement::Repeat(statement) => {
             out.push(&statement.count);
-            statement_expressions(&statement.body, out);
+            statement_expressions(&statement.body, include_bounds, out);
         }
-        DigitalStatement::Forever(statement) => statement_expressions(&statement.body, out),
+        DigitalStatement::Forever(statement) => {
+            statement_expressions(&statement.body, include_bounds, out)
+        }
         DigitalStatement::Timing(timing) => {
             if let Some(statement) = &timing.statement {
-                statement_expressions(statement, out);
+                statement_expressions(statement, include_bounds, out);
             }
         }
         DigitalStatement::Wait(wait) => {
             out.push(&wait.condition);
             if let Some(statement) = &wait.statement {
-                statement_expressions(statement, out);
+                statement_expressions(statement, include_bounds, out);
             }
         }
         DigitalStatement::SystemTask(task) => out.extend(&task.args),
