@@ -987,6 +987,56 @@ fn fixed_array_typedefs_size_each_element_and_keep_value_copies_independent() {
 }
 
 #[test]
+fn generated_processes_and_routines_bind_locals_at_each_declaration() {
+    let mut h = fixture(
+        "int g=8, block_value, routine_value, loop_value, restored;
+         generate for(genvar g=4; g<5; g++) begin: row
+             function automatic int f();
+                 real before_g=g;
+                 int g=2;
+                 return 10*before_g+g;
+             endfunction
+             initial begin
+                 begin: inner
+                     static int i=g, g=2;
+                     block_value=10*i+g;
+                 end
+                 routine_value=f();
+                 for(int i=g, g=i+1; i<10; i++) begin
+                     loop_value=10*i+g;
+                     break;
+                 end
+                 restored=g;
+             end
+         end endgenerate",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("block_value"), format!("{:032b}", 42));
+    assert_eq!(h.get("routine_value"), format!("{:032b}", 42));
+    assert_eq!(h.get("loop_value"), format!("{:032b}", 45));
+    assert_eq!(h.get("restored"), format!("{:032b}", 4));
+}
+
+#[test]
+fn generated_fork_bounds_see_the_genvar_and_branches_see_the_local() {
+    let mut h = fixture(
+        "int result;
+         generate for(genvar g=4; g<5; g++) begin: row
+             initial fork: worker
+                 logic [g-1:0] data;
+                 int g;
+                 begin g=2; result=10*$bits(data)+g; end
+             join
+         end endgenerate",
+    );
+    let DigitalProcessOutcome::Forked(fork) = h.run() else {
+        panic!("expected fork")
+    };
+    expect_finished(h.resume(0, &fork.branches()[0]));
+    assert_eq!(h.get("result"), format!("{:032b}", 42));
+}
+
+#[test]
 fn bits_can_size_objects_and_control_generate_loops() {
     let mut h = fixture(
         "localparam W=7; logic [W-1:0] bus; logic [W-1:0] mem [3];

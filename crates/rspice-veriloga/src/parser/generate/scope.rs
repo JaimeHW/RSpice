@@ -51,7 +51,7 @@ impl Unroller<'_> {
         for declaration in &items.digital_variables {
             let mut copy = declaration.clone();
             self.substitute_range(&mut copy.range);
-            self.substitute_digital_items(&mut copy.items, true);
+            self.substitute_digital_items(&mut copy.items);
             out.digital_variables.push(copy);
         }
         for declaration in &items.variables {
@@ -158,51 +158,106 @@ impl Unroller<'_> {
         }
     }
 
-    pub(super) fn substitute_digital_items(&self, items: &mut [DigitalDeclItem], qualify: bool) {
+    pub(super) fn substitute_digital_items(&self, items: &mut [DigitalDeclItem]) {
         for item in items {
-            if qualify {
-                self.rename(&mut item.name);
-            }
+            self.rename(&mut item.name);
             self.substitute_dimensions(&mut item.dimensions);
-            if let Some(value) = &mut item.init {
-                if let Some(access) = self.records {
-                    access.initializer(&item.name, value);
-                }
-                if let Some(access) = self.aggregates {
-                    access.initializer(&item.name, value);
-                }
-                if !self.packed.is_empty() {
-                    self.packed_initializer(&item.name, value);
-                }
-                self.substitute(value);
-            }
+            self.substitute_digital_initializer(item);
         }
     }
 
-    pub(super) fn hide(&mut self, names: Vec<SmolStr>) -> Vec<Shadow> {
-        names
-            .into_iter()
-            .map(|name| {
-                if let Some(access) = self.records {
-                    access.hide(&name);
+    fn substitute_digital_initializer(&self, item: &mut DigitalDeclItem) {
+        if let Some(value) = &mut item.init {
+            if let Some(access) = self.records {
+                access.initializer(&item.name, value);
+            }
+            if let Some(access) = self.aggregates {
+                access.initializer(&item.name, value);
+            }
+            if !self.packed.is_empty() {
+                self.packed_initializer(&item.name, value);
+            }
+            self.substitute(value);
+        }
+    }
+
+    pub(super) fn substitute_locals(
+        &mut self,
+        mut names: Vec<SmolStr>,
+        variables: &mut [VariableDecl],
+        digital: &mut [DigitalVariableDecl],
+        sv: bool,
+    ) -> Vec<Shadow> {
+        // Keep the Verilog block-wide bindings. In SV, bounds see preceding
+        // items and an initializer also sees the name it declares.
+        if !sv {
+            names.extend(
+                variables
+                    .iter()
+                    .flat_map(|d| d.items.iter().map(|item| item.name.clone())),
+            );
+            names.extend(
+                digital
+                    .iter()
+                    .flat_map(|d| d.items.iter().map(|item| item.name.clone())),
+            );
+        }
+        let mut shadows = self.hide(names);
+        let mut numeric = variables.iter_mut().peekable();
+        let mut packed = digital.iter_mut().peekable();
+        // Merge the two lists in the same order as BlockDeclaration::ordered.
+        loop {
+            if let Some(n) = numeric
+                .next_if(|n| !sv || packed.peek().is_none_or(|p| n.span.start <= p.span.start))
+            {
+                for item in &mut n.items {
+                    self.substitute_dimensions(&mut item.dimensions);
+                    if sv {
+                        shadows.push(self.hide_name(item.name.clone()));
+                    }
+                    if let Some(value) = &mut item.init {
+                        self.substitute(value);
+                    }
                 }
-                let scoped = if self.package_name.is_some()
-                    || self.calls.is_some()
-                    || self.aggregates.is_some_and(|a| a.has_enum_methods())
-                    || !self.packed.is_empty()
-                {
-                    // Remember lexical shadows for package names, default
-                    // expressions and packed coordinate folding.
-                    self.scoped_names.insert(name.clone(), name.clone())
-                } else {
-                    self.scoped_names.remove(&name)
-                };
-                let index = self.bindings.remove(&name);
-                let string = self.strings.remove(&name);
-                let packed = self.packed.remove(&name);
-                (name, scoped, index, string, packed)
-            })
-            .collect()
+            } else if let Some(declaration) = packed.next() {
+                self.substitute_range(&mut declaration.range);
+                for item in &mut declaration.items {
+                    self.substitute_dimensions(&mut item.dimensions);
+                    if sv {
+                        shadows.push(self.hide_name(item.name.clone()));
+                    }
+                    self.substitute_digital_initializer(item);
+                }
+            } else {
+                break;
+            }
+        }
+        shadows
+    }
+
+    pub(super) fn hide(&mut self, names: Vec<SmolStr>) -> Vec<Shadow> {
+        names.into_iter().map(|name| self.hide_name(name)).collect()
+    }
+
+    fn hide_name(&mut self, name: SmolStr) -> Shadow {
+        if let Some(access) = self.records {
+            access.hide(&name);
+        }
+        let scoped = if self.package_name.is_some()
+            || self.calls.is_some()
+            || self.aggregates.is_some_and(|a| a.has_enum_methods())
+            || !self.packed.is_empty()
+        {
+            // Remember lexical shadows for package names, default
+            // expressions and packed coordinate folding.
+            self.scoped_names.insert(name.clone(), name.clone())
+        } else {
+            self.scoped_names.remove(&name)
+        };
+        let index = self.bindings.remove(&name);
+        let string = self.strings.remove(&name);
+        let packed = self.packed.remove(&name);
+        (name, scoped, index, string, packed)
     }
 
     pub(super) fn restore(&mut self, shadows: Vec<Shadow>) {

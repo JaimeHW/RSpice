@@ -998,7 +998,7 @@ impl Unroller<'_> {
                 self.substitute(&mut range.msb);
                 self.substitute(&mut range.lsb);
             }
-            self.substitute_digital_items(&mut copy.items, true);
+            self.substitute_digital_items(&mut copy.items);
             out.digital_nets.push(copy);
         }
         for net_delay in &items.net_delays {
@@ -1117,7 +1117,10 @@ impl Unroller<'_> {
             if !scope.is_empty() {
                 copy.generate_scope = Some(scope.into());
             }
-            self.substitute_statement(&mut copy.body);
+            self.substitute_statement(
+                &mut copy.body,
+                items.language == SourceLanguage::SystemVerilog,
+            );
             out.digital_processes.push(copy);
         }
 
@@ -1175,31 +1178,19 @@ impl Unroller<'_> {
                 self.substitute(value);
             }
         }
-        let locals: Vec<SmolStr> =
-            routine
-                .arguments
-                .iter()
-                .map(|argument| argument.name.clone())
-                .chain(
-                    routine.variables.iter().flat_map(|declaration| {
-                        declaration.items.iter().map(|item| item.name.clone())
-                    }),
-                )
-                .chain(
-                    routine.digital_variables.iter().flat_map(|declaration| {
-                        declaration.items.iter().map(|item| item.name.clone())
-                    }),
-                )
-                .collect();
-        let shadows = self.hide(locals);
-        for declaration in &mut routine.variables {
-            self.substitute_variables(declaration, false);
-        }
-        for declaration in &mut routine.digital_variables {
-            self.substitute_range(&mut declaration.range);
-            self.substitute_digital_items(&mut declaration.items, false);
-        }
-        self.substitute_statement(&mut routine.body);
+        let sv = routine.language == SourceLanguage::SystemVerilog;
+        let arguments = routine
+            .arguments
+            .iter()
+            .map(|argument| argument.name.clone())
+            .collect();
+        let shadows = self.substitute_locals(
+            arguments,
+            &mut routine.variables,
+            &mut routine.digital_variables,
+            sv,
+        );
+        self.substitute_statement(&mut routine.body, sv);
         self.restore(shadows);
     }
 
@@ -1599,7 +1590,7 @@ impl Unroller<'_> {
         }
     }
 
-    fn substitute_statement(&mut self, statement: &mut DigitalStatement) {
+    fn substitute_statement(&mut self, statement: &mut DigitalStatement, sv: bool) {
         match statement {
             DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => {
                 if let Some(access) = self.records {
@@ -1608,25 +1599,15 @@ impl Unroller<'_> {
                 self.substitute(value);
             }
             DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
-            DigitalStatement::Block(block) => {
-                let names: Vec<_> = block
-                    .variables
-                    .iter()
-                    .flat_map(|declaration| declaration.items.iter().map(|item| item.name.clone()))
-                    .chain(block.digital_variables.iter().flat_map(|declaration| {
-                        declaration.items.iter().map(|item| item.name.clone())
-                    }))
-                    .collect();
-                let shadows = self.hide(names);
-                for declaration in &mut block.variables {
-                    self.substitute_variables(declaration, false);
-                }
-                for declaration in &mut block.digital_variables {
-                    self.substitute_range(&mut declaration.range);
-                    self.substitute_digital_items(&mut declaration.items, false);
-                }
+            DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
+                let shadows = self.substitute_locals(
+                    Vec::new(),
+                    &mut block.variables,
+                    &mut block.digital_variables,
+                    sv,
+                );
                 for inner in &mut block.statements {
-                    self.substitute_statement(inner);
+                    self.substitute_statement(inner, sv);
                 }
                 self.restore(shadows);
             }
@@ -1634,9 +1615,9 @@ impl Unroller<'_> {
             | DigitalStatement::NonblockingAssign(assign) => self.substitute_assign(assign),
             DigitalStatement::Conditional(conditional) => {
                 self.substitute(&mut conditional.condition);
-                self.substitute_statement(&mut conditional.then_branch);
+                self.substitute_statement(&mut conditional.then_branch, sv);
                 if let Some(branch) = &mut conditional.else_branch {
-                    self.substitute_statement(branch);
+                    self.substitute_statement(branch, sv);
                 }
             }
             DigitalStatement::Case(case) => {
@@ -1645,10 +1626,10 @@ impl Unroller<'_> {
                     for label in &mut item.labels {
                         self.substitute(label);
                     }
-                    self.substitute_statement(&mut item.statement);
+                    self.substitute_statement(&mut item.statement, sv);
                 }
                 if let Some(default) = &mut case.default {
-                    self.substitute_statement(default);
+                    self.substitute_statement(default, sv);
                 }
             }
             DigitalStatement::For(statement) => {
@@ -1656,23 +1637,23 @@ impl Unroller<'_> {
                     self.substitute_assign(assignment);
                 }
                 self.substitute(&mut statement.condition);
-                self.substitute_statement(&mut statement.body);
+                self.substitute_statement(&mut statement.body, sv);
             }
             DigitalStatement::While(statement) => {
                 self.substitute(&mut statement.condition);
-                self.substitute_statement(&mut statement.body);
+                self.substitute_statement(&mut statement.body, sv);
             }
             DigitalStatement::Repeat(statement) => {
                 self.substitute(&mut statement.count);
-                self.substitute_statement(&mut statement.body);
+                self.substitute_statement(&mut statement.body, sv);
             }
             DigitalStatement::Forever(statement) => {
-                self.substitute_statement(&mut statement.body);
+                self.substitute_statement(&mut statement.body, sv);
             }
             DigitalStatement::Timing(timing) => {
                 self.substitute_timing(&mut timing.control);
                 if let Some(inner) = &mut timing.statement {
-                    self.substitute_statement(inner);
+                    self.substitute_statement(inner, sv);
                 }
             }
             DigitalStatement::SystemTask(task) => {
@@ -1689,15 +1670,10 @@ impl Unroller<'_> {
                     calls.bind(self, &enable.name, &mut enable.args, enable.span);
                 }
             }
-            DigitalStatement::Fork(block) => {
-                for inner in &mut block.statements {
-                    self.substitute_statement(inner);
-                }
-            }
             DigitalStatement::Wait(wait) => {
                 self.substitute(&mut wait.condition);
                 if let Some(inner) = &mut wait.statement {
-                    self.substitute_statement(inner);
+                    self.substitute_statement(inner, sv);
                 }
             }
             DigitalStatement::EventTrigger(trigger) => self.substitute_lvalue(&mut trigger.target),
