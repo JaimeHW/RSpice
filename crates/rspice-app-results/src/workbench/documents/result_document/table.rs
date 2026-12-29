@@ -388,6 +388,8 @@ mod tests {
             crate::io::capture_simulation_results(&replacement),
         )
         .unwrap();
+        // The version alone does not tell the restored results from the first.
+        state.model.simulation.view.data_version = version;
         let restored = artifact_text(&mut state.results_parts(), &key).unwrap();
         assert_eq!(
             restored.text,
