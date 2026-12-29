@@ -9,6 +9,7 @@ use rspice_design::schematic::label_side::LabelGround;
 use rspice_design::schematic::off_sheet_references::{
     PartnerReference, off_sheet_partner_places, partner_places_text, placed_partner_references,
 };
+use rspice_design::schematic::sheet_values::SheetValues;
 use rspice_design::schematic::{component_type::ComponentType, owned::Schematic};
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_design_model::design_management::{
@@ -105,6 +106,8 @@ pub struct SchematicHardcopySource<'a> {
     /// The pages printed before the first of this drawing, which its
     /// connectors count when they letter the page their partners stand on.
     pub pages_before: u32,
+    /// The values a run solved for this sheet of the drawing.
+    pub solved_values: Option<SheetValues>,
 }
 
 pub struct SchematicSheetSetHardcopySource<'a> {
@@ -125,6 +128,8 @@ pub struct SchematicSheetSetHardcopySource<'a> {
     pub stimulus_marks: std::collections::BTreeMap<u64, String>,
     /// See [`SchematicHardcopySource::pages_before`].
     pub pages_before: u32,
+    /// The values a run solved, sheet by sheet.
+    pub solved_values: Vec<SheetValues>,
 }
 
 /// Resolve every governed schematic sheet in exact catalog order. Each sheet
@@ -171,6 +176,11 @@ pub fn resolve_all_schematic_sheets(
             parameter_labels: source.parameter_labels,
             stimulus_marks: source.stimulus_marks.clone(),
             pages_before: source.pages_before,
+            solved_values: source
+                .solved_values
+                .iter()
+                .find(|values| values.sheet == Some(sheet.id()))
+                .cloned(),
             project_default_drawing_sheet: Some(source.project_default_drawing_sheet),
             project_title_block_field_values: Some(source.project_title_block_field_values),
             project_owner_logo: source.project_owner_logo,
@@ -344,6 +354,7 @@ pub fn resolve_schematic_source(
         open_terminals: Vec::new(),
         no_connect_terminals: Vec::new(),
         parameter_labels: source.parameter_labels,
+        solved_values: None,
     };
     // A governed sheet letters where each of its off-sheet connectors'
     // partners stand on the other sheets, as the canvas does, from the zones
@@ -534,6 +545,9 @@ pub fn resolve_schematic_source(
             })
             .cloned(),
     );
+    if let Some(solved) = source.solved_values {
+        semantic.solved_values = printed_values(solved, &semantic, selection_only);
+    }
     let content_empty = semantic_is_empty(&semantic);
     if content_empty && (selection_only || semantic.drawing_sheet.is_none()) {
         return Err(HardcopySourceError::EmptyContent);
@@ -547,7 +561,7 @@ pub fn resolve_schematic_source(
                 .expect("empty authored sheet was validated above"),
         )?
     } else {
-        let content_bounds = schematic_bounds(&semantic)?;
+        let content_bounds = drawn_bounds(&semantic)?;
         semantic
             .drawing_sheet
             .as_ref()
@@ -565,6 +579,27 @@ pub fn resolve_schematic_source(
         HardcopySemanticDocument::Schematic(Box::new(semantic)),
         bounds,
     )
+}
+
+/// The values of `solved` that belong to what `page` draws, or none. Those of
+/// a net with neither wire nor label stand on the page of its whole sheet.
+fn printed_values(
+    mut solved: SheetValues,
+    page: &SemanticSchematic,
+    selection_only: bool,
+) -> Option<SheetValues> {
+    let drawn: HashSet<u64> = page
+        .components
+        .iter()
+        .map(|part| part.component.id)
+        .chain(page.wires.iter().map(|wire| wire.id))
+        .chain(page.net_labels.iter().map(|label| label.id))
+        .collect();
+    solved.values.retain_mut(|value| {
+        let of = std::mem::take(&mut value.of);
+        (of.is_empty() && !selection_only) || of.iter().any(|id| drawn.contains(id))
+    });
+    (!solved.values.is_empty()).then_some(solved)
 }
 
 /// The terminals on the printed sheet that nothing meets, by the judgement

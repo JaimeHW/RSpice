@@ -24,6 +24,7 @@ use rspice_design::schematic::{
     documentation_shape::DocumentationShape,
     net_label::{Junction, NetLabel},
     off_sheet_references::PartnerReference,
+    sheet_values::SheetValues,
     wire::Wire,
 };
 use rspice_design::symbol::SymbolDocument;
@@ -189,6 +190,11 @@ pub struct SemanticSchematic {
     /// keeps it, so it letters what the canvas showed.
     #[serde(default, skip_serializing_if = "letters_names_and_values")]
     pub parameter_labels: SchematicParameterLabelVisibility,
+    /// The values a run solved for the drawing's nets and parts, where the
+    /// canvas letters them; none where no run answers for the drawing. The
+    /// page's setup says whether it letters them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solved_values: Option<SheetValues>,
 }
 
 impl SemanticSchematic {

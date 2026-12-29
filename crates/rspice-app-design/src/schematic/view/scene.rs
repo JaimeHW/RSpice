@@ -5,21 +5,24 @@ use super::{
     SchematicSymbolContext,
     drawing::ProbeVisualStatus,
     drawing_sheet::ActiveDrawingSheet,
-    parts::{CanvasFacts, CanvasParts},
-    sheet_visibility::{drawing_has_objects, object_is_on_active_sheet},
+    parts::{CanvasFacts, CanvasParts, canvas_design_view},
+    sheet_visibility::drawing_has_objects,
     viewport::Viewport,
 };
 use crate::state::bus_notations;
 use crate::state::{
     CrossProbeIndex, Point, RunChanges, SchematicAnnotationVisibility,
-    SchematicBackAnnotationContent, SchematicNetHighlighting, SheetCatalog, Tool,
+    SchematicBackAnnotationContent, SchematicNetHighlighting, SheetCatalog, SheetId, Tool,
 };
 use crate::workbench::app_state::Model;
+use crate::workbench::slots::DesignState;
 use egui::{Painter, Rect};
 use rspice_design::connectivity::{open_terminals, summary::projection_nets};
 use rspice_design::schematic::off_sheet_references::PartnerReference;
+use rspice_design::schematic::sheet_values::SheetValues;
 use rspice_schematic_editor::view::{
     cross_probe::wrapped_signal_name,
+    design_view::{self, DesignView},
     pointer_target::{self, PointerTarget},
     scene::{
         self, BadgeSubject, OperatingPointCanvasAnnotation, badge_quantity, net_class_color,
@@ -237,7 +240,7 @@ pub(super) fn draw_scene(
                     .operating_point_badges
                     .layout(),
             ),
-            operating_point_stale: operating_point_is_stale(state),
+            operating_point_stale: operating_point_is_stale(state.model),
             probe_status: &probe_status,
             selected_trace_expression: &selected_trace_expression,
             wire_traces,
@@ -837,13 +840,65 @@ fn device_op_annotation_lines(
     (identity, values)
 }
 
+/// What the operating-point badges are read from.
+#[derive(Clone, Copy)]
+pub(super) struct BadgeFacts<'a> {
+    design: &'a DesignState,
+    model: &'a Model,
+    annotations: SchematicAnnotationVisibility,
+    /// Results cursor A, which a transient's values are read at.
+    cursor_a: Option<f64>,
+    /// The drawing's sheets, the one whose badges are read active.
+    sheets: Option<&'a SheetCatalog>,
+}
+
+impl<'a> BadgeFacts<'a> {
+    fn new(design: &'a DesignState, model: &'a Model, cursor_a: Option<f64>) -> Self {
+        Self {
+            design,
+            model,
+            annotations: design.schematic_visibility.annotations,
+            cursor_a,
+            sheets: super::sheet_visibility::active_sheet_catalog(model),
+        }
+    }
+
+    fn design_view(&self) -> DesignView<'a> {
+        DesignView {
+            sheet_catalog: self.sheets,
+            ..canvas_design_view(self.model, self.design)
+        }
+    }
+
+    /// Whether the sheet whose badges are read draws the object `id`.
+    fn draws(&self, id: u64) -> bool {
+        design_view::object_is_on_active_sheet(self.sheets, id)
+    }
+}
+
+impl<'a> CanvasFacts<'a> {
+    /// The facts the badges of the sheet in front are read from.
+    pub(super) fn badges(&self) -> BadgeFacts<'a> {
+        BadgeFacts::new(self.design, self.model, self.results.cursors().a)
+    }
+}
+
+/// Whether the canvas letters solved values when set to `annotations`.
+const fn letters_values(annotations: SchematicAnnotationVisibility) -> bool {
+    matches!(
+        annotations,
+        SchematicAnnotationVisibility::OperatingPoint
+            | SchematicAnnotationVisibility::TransientVoltages
+    )
+}
+
 /// The run's own statement of which occurrences it emitted, joined onto the
 /// retained drawing.
 ///
 /// Only a prepared run carries that statement. Without one there is nothing to
 /// join, and [`occurrence_net_points`] falls back to the one reading the
 /// retained map already is.
-fn occurrence_cross_probe_index(state: &CanvasFacts<'_>) -> Option<CrossProbeIndex> {
+fn occurrence_cross_probe_index(state: &BadgeFacts<'_>) -> Option<CrossProbeIndex> {
     state
         .model
         .simulation
@@ -877,7 +932,7 @@ fn occurrence_cross_probe_index(state: &CanvasFacts<'_>) -> Option<CrossProbeInd
 /// Built once and looked up per node: asking every mapping's every net for its
 /// engine name once per solved node made the join quadratic.
 fn occurrence_engine_points<'a>(
-    state: &CanvasFacts<'a>,
+    state: &BadgeFacts<'a>,
     index: Option<&'a CrossProbeIndex>,
 ) -> HashMap<String, Vec<(&'a str, &'a Vec<Point>)>> {
     let occurrence = state.model.workspace.content.occurrence_path();
@@ -890,7 +945,7 @@ fn occurrence_engine_points<'a>(
     };
     // Only the active sheet's share of the geometry, in its own coordinates:
     // another sheet's points mean nothing on this one.
-    let sheet = super::sheet_visibility::active_sheet_id(state);
+    let sheet = state.sheets.and_then(SheetCatalog::active_sheet_id);
     let mut points_by_engine: HashMap<_, Vec<_>> = HashMap::new();
     let ports = state.model.port_engine_names();
     // Only a mapping read off the drawing in front: an occurrence of another
@@ -921,7 +976,7 @@ fn occurrence_engine_points<'a>(
 /// Where one solved node sits on the drawing; see [`occurrence_engine_points`].
 #[cfg(test)]
 fn occurrence_net_points<'a>(
-    state: &CanvasFacts<'a>,
+    state: &BadgeFacts<'a>,
     index: Option<&'a CrossProbeIndex>,
     engine_name: &str,
 ) -> Option<&'a Vec<Point>> {
@@ -943,22 +998,16 @@ fn occurrence_net_points<'a>(
 /// voltages are the selected run's transient read at one instant
 /// ([`transient_operating_point`]), annotated as an operating point is.
 fn annotated_operating_point<'a>(
-    state: &CanvasFacts<'a>,
+    state: &BadgeFacts<'a>,
 ) -> Option<(
     std::borrow::Cow<'a, crate::state::DcOpResult>,
     Option<crate::state::OperatingPointAnnotationEvidence>,
     Option<&'a rspice_core::circuit::DeviceOpReport>,
 )> {
-    let annotations = state.design.schematic_visibility.annotations;
-    if !matches!(
-        annotations,
-        SchematicAnnotationVisibility::OperatingPoint
-            | SchematicAnnotationVisibility::TransientVoltages
-    ) || !run_map_answers_for_tab(state)
-    {
+    if !letters_values(state.annotations) || !run_map_answers_for_tab(state) {
         return None;
     }
-    if annotations == SchematicAnnotationVisibility::TransientVoltages {
+    if state.annotations == SchematicAnnotationVisibility::TransientVoltages {
         let (dc_op, _) = transient_operating_point(state)?;
         return Some((std::borrow::Cow::Owned(dc_op), None, None));
     }
@@ -971,8 +1020,7 @@ fn annotated_operating_point<'a>(
             .simulation
             .active_analysis()
             .is_some_and(|shown| std::ptr::eq(shown, *transient))
-    }) && let Some((time, true)) =
-        transient_annotation_time(transient, state.results.cursors().a)
+    }) && let Some((time, true)) = transient_annotation_time(transient, state.cursor_a)
     {
         return Some((
             std::borrow::Cow::Owned(transient_values_at(transient, time)),
@@ -1020,7 +1068,7 @@ fn annotated_operating_point<'a>(
 /// stood when the run read it: the same cell view, edited at an occurrence
 /// the map reads. An edit since then leaves the map answering, its badges
 /// dimmed ([`operating_point_is_stale`]).
-fn run_map_answers_for_tab(state: &CanvasFacts<'_>) -> bool {
+fn run_map_answers_for_tab(state: &BadgeFacts<'_>) -> bool {
     let map = &state.model.simulation.source.cross_probe;
     let view = &state.model.workspace.content.active_view;
     map.is_populated()
@@ -1040,14 +1088,14 @@ fn run_map_answers_for_tab(state: &CanvasFacts<'_>) -> bool {
 /// then stay, dimmed, on the nets the drawing still has, until the next run
 /// replaces them, as Virtuoso and ADS keep their annotations until the
 /// design is simulated again.
-pub(super) fn operating_point_is_stale(state: &CanvasFacts<'_>) -> bool {
-    let map = &state.model.simulation.source.cross_probe;
-    let view = &state.model.workspace.content.active_view;
+fn operating_point_is_stale(model: &Model) -> bool {
+    let map = &model.simulation.source.cross_probe;
+    let view = &model.workspace.content.active_view;
     let Some(captured) = map.captured_topology_of(view) else {
         return false;
     };
-    state.model.shown_run_changes().map_or_else(
-        || captured != state.model.schematic.topology_version(),
+    model.shown_run_changes().map_or_else(
+        || captured != model.schematic.topology_version(),
         RunChanges::of_the_design,
     )
 }
@@ -1093,9 +1141,9 @@ fn transient_annotation_time(
 /// ([`transient_annotation_time`]) as an operating point: every voltage,
 /// current and power it retained, linearly interpolated between the time
 /// points either side; with the instant.
-fn transient_operating_point(state: &CanvasFacts<'_>) -> Option<(crate::state::DcOpResult, f64)> {
+fn transient_operating_point(state: &BadgeFacts<'_>) -> Option<(crate::state::DcOpResult, f64)> {
     let analysis = annotated_transient(state.model)?;
-    let (time, _) = transient_annotation_time(analysis, state.results.cursors().a)?;
+    let (time, _) = transient_annotation_time(analysis, state.cursor_a)?;
     Some((transient_values_at(analysis, time), time))
 }
 
@@ -1156,7 +1204,7 @@ pub fn transient_annotation_status(model: &Model, cursor_a: Option<f64>) -> Stri
 /// assignments, the highlighted net whose badge belongs to the selection, and
 /// every schematic buffer the drawing, its net labels and its bus notations
 /// come from. Cheap enough to take every frame; the badges themselves are not.
-fn voltage_badge_fingerprint(state: &CanvasFacts<'_>, dc_op: &crate::state::DcOpResult) -> u64 {
+fn voltage_badge_fingerprint(state: &BadgeFacts<'_>, dc_op: &crate::state::DcOpResult) -> u64 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1187,9 +1235,9 @@ fn voltage_badge_fingerprint(state: &CanvasFacts<'_>, dc_op: &crate::state::DcOp
         .occurrence_path()
         .fold_key()
         .hash(&mut hasher);
-    let catalog = super::sheet_visibility::active_sheet_catalog(state);
-    catalog.map(SheetCatalog::revision).hash(&mut hasher);
-    catalog
+    state.sheets.map(SheetCatalog::revision).hash(&mut hasher);
+    state
+        .sheets
         .and_then(SheetCatalog::active_sheet_id)
         .hash(&mut hasher);
     let highlight = &state.model.schematic.session.editor.net_highlight;
@@ -1218,16 +1266,13 @@ fn voltage_badge_fingerprint(state: &CanvasFacts<'_>, dc_op: &crate::state::DcOp
 /// A badge sits on the topmost-leftmost of its net's points that lies on a
 /// wire, a junction or a terminal the active sheet draws.
 fn voltage_badges(
-    state: &CanvasFacts<'_>,
+    state: &BadgeFacts<'_>,
     dc_op: &crate::state::DcOpResult,
 ) -> Vec<OperatingPointCanvasAnnotation> {
     let index = occurrence_cross_probe_index(state);
     let points_by_engine = occurrence_engine_points(state, index.as_ref());
     // Junctions and terminals are collected once, not searched per point.
-    let catalog = super::sheet_visibility::active_sheet_catalog(state);
-    let visible = |id: u64| {
-        rspice_schematic_editor::view::design_view::object_is_on_active_sheet(catalog, id)
-    };
+    let visible = |id: u64| state.draws(id);
     let document = state.model.schematic.document();
     let anchors = document
         .junctions
@@ -1271,7 +1316,7 @@ fn voltage_badges(
     // wrote may have moved to another net since, so that net must still hold a
     // point the run read it at, else the badge goes; the number of a net
     // nobody named is never given to another.
-    let drawn = operating_point_is_stale(state).then(|| drawn_nets(state, &visible));
+    let drawn = operating_point_is_stale(state.model).then(|| drawn_nets(state, &visible));
     let mut badges = Vec::new();
     let solved = dc_op
         .node_voltages
@@ -1379,10 +1424,7 @@ struct DrawnNet {
 
 /// Every net the drawing in front has now, by its folded name, as the design
 /// resolves it: where a badge read before an edit may still stand.
-fn drawn_nets(
-    state: &CanvasFacts<'_>,
-    visible: &impl Fn(u64) -> bool,
-) -> HashMap<String, DrawnNet> {
+fn drawn_nets(state: &BadgeFacts<'_>, visible: &impl Fn(u64) -> bool) -> HashMap<String, DrawnNet> {
     let document = state.model.schematic.document();
     let wires: HashMap<u64, &[Point]> = document
         .wires
@@ -1435,7 +1477,7 @@ fn drawn_nets(
 /// changed. Runs once a frame, before painting, where the session can hold
 /// them.
 pub(super) fn refresh_voltage_badges(state: &mut CanvasParts<'_>) {
-    let facts = state.facts();
+    let facts = state.facts().badges();
     let Some((dc_op, _, _)) = annotated_operating_point(&facts) else {
         return;
     };
@@ -1464,6 +1506,65 @@ pub(super) fn refresh_voltage_badges(state: &mut CanvasParts<'_>) {
 /// reused while their inputs stand still, then the selected devices'
 /// currents, device operating points and power.
 pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPointCanvasAnnotation> {
+    badge_annotations(&state.badges())
+}
+
+/// The values each of `sheets` of the open drawing letters, where the canvas
+/// places them at 100%, for a page that prints them. With the canvas's
+/// values hidden they are the operating point's.
+pub(crate) fn sheet_values(
+    design: &DesignState,
+    model: &Model,
+    cursor_a: Option<f64>,
+    sheets: &[Option<SheetId>],
+) -> Vec<SheetValues> {
+    let mut facts = BadgeFacts::new(design, model, cursor_a);
+    let on_canvas = letters_values(facts.annotations);
+    if !on_canvas {
+        facts.annotations = SchematicAnnotationVisibility::OperatingPoint;
+    }
+    let out_of_date = operating_point_is_stale(model);
+    let open = facts.sheets;
+    let symbols = std::cell::OnceCell::new();
+    sheets
+        .iter()
+        .map(|sheet| {
+            // The sheet in front is active in the catalog; another is read
+            // as if it were.
+            let turned = sheet
+                .filter(|sheet| open.and_then(SheetCatalog::active_sheet_id) != Some(*sheet))
+                .and_then(|sheet| {
+                    let mut catalog = open?.clone();
+                    catalog.set_active(sheet).ok()?;
+                    Some(catalog)
+                });
+            let facts = BadgeFacts {
+                sheets: turned.as_ref().or(open),
+                ..facts
+            };
+            let annotations = badge_annotations(&facts);
+            let values = if annotations.is_empty() {
+                Vec::new()
+            } else {
+                let symbols = symbols.get_or_init(|| model.schematic_symbol_context());
+                scene::sheet_values(
+                    &facts.design_view(),
+                    symbols,
+                    &annotations,
+                    &model.partner_references_placed_on(facts.sheets, symbols),
+                )
+            };
+            SheetValues {
+                sheet: *sheet,
+                values,
+                out_of_date,
+                on_canvas,
+            }
+        })
+        .collect()
+}
+
+fn badge_annotations(state: &BadgeFacts<'_>) -> Vec<OperatingPointCanvasAnnotation> {
     let Some((dc_op, retained_annotation, device_op)) = annotated_operating_point(state) else {
         return Vec::new();
     };
@@ -1512,7 +1613,7 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
                 .editor
                 .selection
                 .has_component(component.id)
-                && object_is_on_active_sheet(state, component.id)
+                && state.draws(component.id)
         })
     {
         let Some(engine_name) = device_engine_name(state.model, component) else {
@@ -1576,7 +1677,7 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
 
 /// Whether the canvas's net highlight is on the net the drawing calls
 /// `net_name`: its badge then belongs to the selection.
-fn editor_net_is_highlighted(state: &CanvasFacts<'_>, net_name: &str) -> bool {
+fn editor_net_is_highlighted(state: &BadgeFacts<'_>, net_name: &str) -> bool {
     let highlight = &state.model.schematic.session.editor.net_highlight;
     highlight.active
         && highlight
@@ -2300,18 +2401,18 @@ pub mod tests {
             }],
         );
 
-        let unprepared = occurrence_cross_probe_index(&canvas_facts(&state));
+        let unprepared = occurrence_cross_probe_index(&canvas_facts(&state).badges());
         assert!(
             unprepared.is_none(),
             "a run with no prepared receipt names no occurrence"
         );
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), unprepared.as_ref(), "n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), unprepared.as_ref(), "n1"),
             Some(&vec![root_point]),
             "the retained map is the design root's own reading"
         );
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), unprepared.as_ref(), "x1.n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), unprepared.as_ref(), "x1.n1"),
             None,
             "another occurrence's node must not reach the root drawing"
         );
@@ -2319,7 +2420,7 @@ pub mod tests {
         let run = SimulationRun::new_prepared(1, receipt_for_two_occurrences(&master));
         state.model.simulation.retained.runs.insert(0, run);
         state.model.simulation.place_shown_run(Some(0));
-        let index = occurrence_cross_probe_index(&canvas_facts(&state))
+        let index = occurrence_cross_probe_index(&canvas_facts(&state).badges())
             .expect("a prepared run names its map");
         assert_eq!(index.for_occurrence(&InstancePath::root()).len(), 1);
         assert_eq!(
@@ -2330,12 +2431,12 @@ pub mod tests {
         );
 
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), Some(&index), "n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), Some(&index), "n1"),
             Some(&vec![root_point]),
             "the root tab reads the root's own spelling"
         );
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), Some(&index), "x1.n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), Some(&index), "x1.n1"),
             None,
             "an occurrence's node must not reach the tab opened at the root"
         );
@@ -2345,23 +2446,23 @@ pub mod tests {
             .workspace
             .descend_into("X1".to_owned(), master.clone(), ViewType::Schematic);
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), Some(&index), "x1.n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), Some(&index), "x1.n1"),
             Some(&vec![point]),
             "the descended tab reads its own occurrence on the block's drawing"
         );
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), Some(&index), "x2.n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), Some(&index), "x2.n1"),
             None,
             "a sibling occurrence of the same master is a different node"
         );
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), Some(&index), "n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), Some(&index), "n1"),
             None,
             "the root's spelling names no node inside a descended occurrence"
         );
 
         assert_eq!(
-            occurrence_net_points(&canvas_facts(&state), None, "n1"),
+            occurrence_net_points(&canvas_facts(&state).badges(), None, "n1"),
             None,
             "a descended tab with no receipt borrows nothing from the root"
         );
@@ -2406,6 +2507,57 @@ pub mod tests {
         );
     }
 
+    /// A page of each sheet letters the values the canvas letters on it,
+    /// whichever sheet is in front.
+    #[test]
+    fn a_page_reads_its_own_sheets_values_whichever_is_in_front() {
+        use crate::schematic::view::frame_cost::two_sheet_operating_point;
+
+        for second_in_front in [false, true] {
+            let state = two_sheet_operating_point(second_in_front);
+            let facts = canvas_facts(&state);
+            let sheets: Vec<Option<SheetId>> =
+                super::super::sheet_visibility::active_sheet_catalog(&state)
+                    .expect("two sheets")
+                    .sheets()
+                    .iter()
+                    .map(|sheet| Some(sheet.id()))
+                    .collect();
+            let pages = sheet_values(facts.design, facts.model, None, &sheets);
+            let lettered: Vec<Vec<&str>> = pages
+                .iter()
+                .map(|page| {
+                    let mut names: Vec<&str> = page
+                        .values
+                        .iter()
+                        .filter_map(|value| value.text.split(' ').next())
+                        .collect();
+                    names.sort_unstable();
+                    names
+                })
+                .collect();
+            assert_eq!(lettered.len(), 2);
+            assert!(
+                lettered[0]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case("vout"))
+                    && !lettered[0]
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case("bias")),
+                "{lettered:?}"
+            );
+            assert!(
+                lettered[1]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case("bias"))
+                    && !lettered[1]
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case("vout")),
+                "{lettered:?}"
+            );
+        }
+    }
+
     /// A steady frame reuses the held badges; a value changed in place is
     /// never painted stale.
     #[test]
@@ -2415,13 +2567,16 @@ pub mod tests {
         let mut state = two_sheet_operating_point(false);
         let held = |state: &DesignTestHost| {
             let (dc_op, _, _) =
-                annotated_operating_point(&canvas_facts(state)).expect("badges are shown");
+                annotated_operating_point(&canvas_facts(state).badges()).expect("badges are shown");
             state
                 .model
                 .schematic
                 .session
                 .operating_point_badges
-                .current(voltage_badge_fingerprint(&canvas_facts(state), &dc_op))
+                .current(voltage_badge_fingerprint(
+                    &canvas_facts(state).badges(),
+                    &dc_op,
+                ))
         };
         assert!(held(&state).is_none());
         refresh_voltage_badges(&mut canvas_parts(&mut state));
@@ -2468,7 +2623,7 @@ pub mod tests {
                 .active_analysis()
                 .and_then(|analysis| analysis.dc_op.as_ref())
                 .expect("fixture dc op");
-            voltage_badge_fingerprint(&canvas_facts(state), dc_op)
+            voltage_badge_fingerprint(&canvas_facts(state).badges(), dc_op)
         };
         type Change = (&'static str, fn(&mut DesignTestHost));
         let changes: [Change; 9] = [
@@ -2567,7 +2722,7 @@ pub mod tests {
     fn a_topology_edit_keeps_badges_dimmed_only_where_the_drawing_still_has_them() {
         let mut state = state_with_operating_point();
         assert_eq!(operating_point_annotations(&canvas_facts(&state)).len(), 2);
-        assert!(!operating_point_is_stale(&canvas_facts(&state)));
+        assert!(!operating_point_is_stale(&state.model));
 
         state.model.schematic.bump_topology_version();
 
@@ -2580,7 +2735,7 @@ pub mod tests {
             annotations[0].subject,
             BadgeSubject::Device { component: 1 }
         );
-        assert!(operating_point_is_stale(&canvas_facts(&state)));
+        assert!(operating_point_is_stale(&state.model));
     }
 
     #[test]

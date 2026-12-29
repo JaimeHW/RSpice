@@ -457,7 +457,9 @@ pub(super) fn draw_pdf_primitive(
                 Some(stroke) => set_pdf_stroke(surface, resolve_stroke(plan, transform, *stroke)),
                 None => surface.set_stroke(None),
             }
-            if let Some(pdf_rect_value) = pdf_rect {
+            // The writer paints a path that has neither fill nor stroke black.
+            let painted = surface.get_fill().is_some() || surface.get_stroke().is_some();
+            if let Some(pdf_rect_value) = pdf_rect.filter(|_| painted) {
                 let mut builder = PathBuilder::new();
                 builder.push_rect(pdf_rect_value);
                 if let Some(path) = builder.finish() {

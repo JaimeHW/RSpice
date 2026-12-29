@@ -9,6 +9,7 @@ use rspice_design::connectivity::summary::DesignNet;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
 use rspice_design::schematic::design_note::DesignNoteKind;
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::schematic::off_sheet_references::PartnerReference;
 use rspice_design::schematic::owned::Schematic;
 use rspice_design::schematic::value_label::component_value_label;
 use rspice_design::schematic::wire::WireSegment;
@@ -19,7 +20,7 @@ use rspice_hardcopy::render::{
     TextAnchor, sheet_objects,
 };
 use rspice_hardcopy::sources::{
-    SCHEMATIC_UNIT_UM, SchematicHardcopySource, resolve_schematic_source,
+    HardcopySemanticDocument, SCHEMATIC_UNIT_UM, SchematicHardcopySource, resolve_schematic_source,
 };
 use rspice_hardcopy_contract::HardcopyScope;
 use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
@@ -32,10 +33,14 @@ use crate::circuit::{Circuit, drawing_of};
 /// Thousandths of a grid step, the unit of a page's drawing.
 const PER_GRID_STEP: i64 = 1000;
 
+/// What each off-sheet connector of a sheet letters by its flag.
+pub(crate) type ConnectorReferences = HashMap<u64, PartnerReference>;
+
 /// A sheet and what is needed to place more on it.
 pub(crate) struct SheetDrawing {
     pub drawing: Drawing,
     pub scale: Scale,
+    pub references: ConnectorReferences,
 }
 
 /// Draws the sheet `index` of `circuit`. `None` for a sheet with nothing on
@@ -89,14 +94,25 @@ pub(crate) fn draw(
             .page
             .and_then(|_| content.design_management.sheet_catalog(&key)),
         sheet_id: sheet.page,
+        pages_before: 0,
         project_default_drawing_sheet: Some(&settings.default_format),
         project_title_block_field_values: Some(&settings.title_block_field_values),
         project_owner_logo: None,
         scope: HardcopyScope::CurrentSheet,
         parameter_labels: labels,
         stimulus_marks: stimuli.marks(document),
+        // The page letters the values of the run its reader chooses.
+        solved_values: None,
     })
     .map_err(|error| failed(error.to_string()))?;
+    let references = match source.semantic_document() {
+        HardcopySemanticDocument::Schematic(drawn) => drawn
+            .off_sheet_references
+            .iter()
+            .map(|(connector, reference)| (*connector, reference.clone()))
+            .collect(),
+        _ => ConnectorReferences::new(),
+    };
     let drawn = sheet_objects(&source).map_err(|error| failed(error.to_string()))?;
     let scale = Scale {
         x: drawn.origin.x_um,
@@ -120,6 +136,7 @@ pub(crate) fn draw(
     Ok(Some(SheetDrawing {
         drawing: Drawing { bounds, items },
         scale,
+        references,
     }))
 }
 

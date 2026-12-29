@@ -653,6 +653,7 @@ pub struct SchematicHardcopySetup {
     include_title_block: bool,
     include_zones: bool,
     include_grid: bool,
+    include_solved_values: bool,
 }
 
 impl SchematicHardcopySetup {
@@ -674,7 +675,16 @@ impl SchematicHardcopySetup {
             include_title_block,
             include_zones,
             include_grid,
+            include_solved_values: false,
         }
+    }
+
+    /// The same setup, with the values a run solved lettered on the drawing
+    /// or left off it.
+    #[must_use]
+    pub const fn with_solved_values(mut self, include: bool) -> Self {
+        self.include_solved_values = include;
+        self
     }
 
     #[must_use]
@@ -710,6 +720,11 @@ impl SchematicHardcopySetup {
     #[must_use]
     pub const fn includes_grid(self) -> bool {
         self.include_grid
+    }
+
+    #[must_use]
+    pub const fn includes_solved_values(self) -> bool {
+        self.include_solved_values
     }
 }
 

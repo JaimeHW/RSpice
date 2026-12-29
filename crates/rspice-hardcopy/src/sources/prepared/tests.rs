@@ -22,6 +22,7 @@ fn prepared_design_worker_fixture() -> (PreparedRetainedHardcopyResolution, Reso
         parameter_labels: SchematicParameterLabelVisibility::ValuesOnly,
         stimulus_marks: Default::default(),
         pages_before: 0,
+        solved_values: Default::default(),
         identity: identity.clone(),
         schematic: &schematic,
         selection: None,
@@ -53,6 +54,7 @@ fn prepared_design_worker_fixture() -> (PreparedRetainedHardcopyResolution, Reso
             all_sheets: false,
             scope: HardcopyScope::ActiveDocument,
             cells_below: Vec::new(),
+            solved_values: Vec::new(),
         })
         .unwrap();
     (prepared, expected)

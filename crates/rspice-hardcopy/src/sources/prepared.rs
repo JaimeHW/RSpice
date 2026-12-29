@@ -17,6 +17,7 @@ use rspice_design::schematic::{
     documentation_shape::DocumentationShape,
     net_label::{Junction, NetLabel},
     selection::Selection,
+    sheet_values::SheetValues,
     wire::Wire,
 };
 use rspice_design_model::design_management::{
@@ -30,7 +31,7 @@ use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-const PREPARED_WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 12;
+const PREPARED_WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 13;
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,8 @@ pub struct HardcopyCellDrawing {
     /// Its sheets, each a page; none where it has no sheet of its own.
     pub sheet_catalog: Option<SheetCatalog>,
     pub stimulus_marks: std::collections::BTreeMap<u64, String>,
+    /// The values a run solved for it, sheet by sheet.
+    pub solved_values: Vec<SheetValues>,
 }
 
 /// Unprepared source owners captured by a host; these inputs grant no publication permission.
@@ -74,6 +77,8 @@ pub enum RetainedHardcopySourceInput {
         /// The cells printed after this one under [`HardcopyScope::WholeHierarchy`]; none
         /// under another scope.
         cells_below: Vec<HardcopyCellDrawing>,
+        /// The values a run solved for the drawing, for each sheet printed.
+        solved_values: Vec<SheetValues>,
     },
     Symbol {
         project_id: ProjectId,
@@ -252,6 +257,7 @@ struct PreparedCellOwner {
     schematic: CanonicalHardcopyOwner,
     sheet_catalog: Option<CanonicalHardcopyOwner>,
     stimulus_marks: std::collections::BTreeMap<u64, String>,
+    solved_values: Vec<SheetValues>,
 }
 
 impl PreparedCellOwner {
@@ -265,6 +271,7 @@ impl PreparedCellOwner {
                 .map(|catalog| CanonicalHardcopyOwner::capture("prepared cell sheets", catalog))
                 .transpose()?,
             stimulus_marks: cell.stimulus_marks,
+            solved_values: cell.solved_values,
         })
     }
 
@@ -280,6 +287,7 @@ impl PreparedCellOwner {
                 .map(|catalog| catalog.restore::<SheetCatalog>("prepared cell sheets"))
                 .transpose()?,
             stimulus_marks: self.stimulus_marks,
+            solved_values: self.solved_values,
         })
     }
 }
@@ -362,6 +370,7 @@ enum PreparedRetainedHardcopyWorkerPayload {
         parameter_labels: SchematicParameterLabelVisibility,
         stimulus_marks: std::collections::BTreeMap<u64, String>,
         cells_below: Vec<PreparedCellOwner>,
+        solved_values: Vec<SheetValues>,
     },
     Symbol {
         project_id: ProjectId,
@@ -692,6 +701,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 parameter_labels,
                 stimulus_marks,
                 cells_below,
+                solved_values,
             } => {
                 let schematic = PreparedSchematicOwner::capture(schematic, selection);
                 let mut library_manager = library_manager;
@@ -734,6 +744,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                         .into_iter()
                         .map(PreparedCellOwner::capture)
                         .collect::<Result<_, _>>()?,
+                    solved_values,
                 }
             }
             RetainedHardcopySourceInput::Symbol {
@@ -812,6 +823,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 parameter_labels,
                 stimulus_marks,
                 cells_below,
+                solved_values,
             } => {
                 let (schematic, selection) = schematic
                     .restore::<PreparedSchematicOwner>("prepared schematic")?
@@ -860,6 +872,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     parameter_labels,
                     stimulus_marks,
                     cells_below,
+                    solved_values,
                 }
             }
             Self::Symbol {
@@ -1341,6 +1354,7 @@ impl PreparedRetainedHardcopyResolution {
                 parameter_labels,
                 stimulus_marks,
                 cells_below,
+                solved_values,
             } => {
                 let resolver = rspice_design::symbol_resolver::SymbolResolver::new(
                     library_manager.catalog(),
@@ -1363,6 +1377,7 @@ impl PreparedRetainedHardcopyResolution {
                             parameter_labels,
                             stimulus_marks: cell.stimulus_marks,
                             pages_before,
+                            solved_values: cell.solved_values,
                         })
                     }
                     None => resolve_schematic_source(SchematicHardcopySource {
@@ -1380,6 +1395,7 @@ impl PreparedRetainedHardcopyResolution {
                         parameter_labels,
                         stimulus_marks: cell.stimulus_marks,
                         pages_before,
+                        solved_values: cell.solved_values.into_iter().next(),
                     }),
                 };
                 let whole_hierarchy = scope == HardcopyScope::WholeHierarchy;
@@ -1389,6 +1405,7 @@ impl PreparedRetainedHardcopyResolution {
                         schematic,
                         sheet_catalog,
                         stimulus_marks,
+                        solved_values,
                     };
                     if !whole_hierarchy {
                         return whole_cell(open, 0);
@@ -1423,6 +1440,7 @@ impl PreparedRetainedHardcopyResolution {
                     parameter_labels,
                     stimulus_marks,
                     pages_before: 0,
+                    solved_values: solved_values.into_iter().next(),
                 })
             }
             RetainedHardcopySourceInput::Symbol {

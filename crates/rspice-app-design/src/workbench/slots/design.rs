@@ -806,4 +806,13 @@ impl DesignPort for DesignState {
             .then(|| draft.object())
             .flatten()
     }
+
+    fn sheet_values(
+        &self,
+        model: &Model,
+        cursor_a: Option<f64>,
+        sheets: &[Option<crate::state::SheetId>],
+    ) -> Vec<rspice_design::schematic::sheet_values::SheetValues> {
+        crate::schematic::view::scene::sheet_values(self, model, cursor_a, sheets)
+    }
 }

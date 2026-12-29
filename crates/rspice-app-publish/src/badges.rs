@@ -1,6 +1,7 @@
 //! Values written on the schematic, each where the canvas writes it.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
@@ -14,7 +15,7 @@ use rspice_schematic_editor::view::scene::{
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use crate::circuit::{Circuit, Master, drawing_of};
-use crate::drawing::Scale;
+use crate::drawing::{ConnectorReferences, Scale};
 
 /// The sheets that are on the page.
 pub(crate) struct Sheets<'a> {
@@ -23,6 +24,8 @@ pub(crate) struct Sheets<'a> {
     pub circuit: &'a Circuit,
     /// For each sheet of the circuit, its place on the page and its scale.
     pub placed: Vec<Option<(u32, Scale)>>,
+    /// For each sheet of the circuit, what its off-sheet connectors letter.
+    pub references: Arc<[ConnectorReferences]>,
 }
 
 /// What is written on the schematic, by the full names of nets and parts.
@@ -191,7 +194,8 @@ impl Sheets<'_> {
             .iter()
             .map(|subject| subject.annotation.clone())
             .collect();
-        for badge in standing_badges(&view, &symbols, &annotations, &letters) {
+        let references = &self.references[index];
+        for badge in standing_badges(&view, &symbols, &annotations, &letters, references) {
             let subject = &subjects[badge.index];
             for (copy, text) in master.copies.iter().zip(&subject.by_copy) {
                 let Some(text) = text else { continue };

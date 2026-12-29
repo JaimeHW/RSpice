@@ -24,6 +24,8 @@ use crate::workbench::hardcopy_adapters::sources::{
     HardcopySemanticDocument, SemanticSchematic, authored_sheet_bounds, drawing_sheet_title_values,
     resolve_semantic_source, schematic_bounds, union_bounds,
 };
+use rspice_design::schematic::label_layout::LayoutPoint;
+use rspice_design::schematic::sheet_values::{SheetValue, SheetValues};
 use rspice_hardcopy::render::{
     HardcopyPublicationTimestamp, HardcopyRenderer, HardcopySceneMetadata, JobLimits,
 };
@@ -84,6 +86,16 @@ fn sheet_with(
         documentation_shapes: Vec::new(),
         open_terminals: Vec::new(),
         no_connect_terminals: Vec::new(),
+        solved_values: Some(SheetValues {
+            values: vec![SheetValue {
+                text: "1.25 V".to_owned(),
+                at: LayoutPoint::new(100.0, 100.0),
+                leader: None,
+                heavy: false,
+                of: Vec::new(),
+            }],
+            ..Default::default()
+        }),
         parameter_labels: Default::default(),
     };
     let paper = authored_sheet_bounds(&format).unwrap();
@@ -318,6 +330,11 @@ const INK_SETTINGS: &[Setting] = &[
         name: "include_schematic_grid",
         context: unchanged,
         edit: |draft| draft.include_schematic_grid = !draft.include_schematic_grid,
+    },
+    Setting {
+        name: "solved_values",
+        context: unchanged,
+        edit: |draft| draft.solved_values = Some(true),
     },
     Setting {
         name: "color_mapping",

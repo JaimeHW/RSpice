@@ -3,7 +3,9 @@
 //! the sheet's own inspector and the printed sheet read one answer.
 
 use super::Model;
-use crate::state::{DesignSheet, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetId};
+use crate::state::{
+    DesignSheet, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetCatalog, SheetId,
+};
 use crate::workbench::app_state::design_checks::model_design_view;
 use rspice_design::schematic::label_side::LabelGround;
 use rspice_design::schematic::off_sheet_references::{
@@ -12,6 +14,7 @@ use rspice_design::schematic::off_sheet_references::{
 };
 use rspice_design::schematic::owned::SheetRoom;
 use rspice_design_model::design_management::{SheetTextVariables, drawing_sheet_page_label};
+use rspice_schematic_editor::view::design_view::DesignView;
 use rspice_schematic_editor::view::drawing_sheet::{
     ActiveDrawingSheet, DrawingSheetGeometry, WorldRect, zone_on_format,
 };
@@ -146,7 +149,11 @@ impl Model {
     /// connector with no partner on another sheet letters nothing, and
     /// neither does a drawing of one sheet.
     pub fn off_sheet_partner_references(&self) -> HashMap<u64, String> {
-        self.with_partner_zones(|labels, catalog, sheet, zone_at| {
+        self.partner_references_on(self.open_sheets())
+    }
+
+    fn partner_references_on(&self, sheets: Option<&SheetCatalog>) -> HashMap<u64, String> {
+        self.with_partner_zones(sheets, |labels, catalog, sheet, zone_at| {
             off_sheet_partner_references(labels, catalog, sheet, zone_at)
         })
         .unwrap_or_default()
@@ -159,11 +166,24 @@ impl Model {
         &self,
         symbols: &SchematicSymbolContext,
     ) -> HashMap<u64, PartnerReference> {
-        let references = self.off_sheet_partner_references();
+        self.partner_references_placed_on(self.open_sheets(), symbols)
+    }
+
+    /// [`Self::placed_partner_references`] for the active sheet of `sheets`,
+    /// the open drawing's.
+    pub fn partner_references_placed_on(
+        &self,
+        sheets: Option<&SheetCatalog>,
+        symbols: &SchematicSymbolContext,
+    ) -> HashMap<u64, PartnerReference> {
+        let references = self.partner_references_on(sheets);
         if references.is_empty() {
             return HashMap::new();
         }
-        let view = model_design_view(self);
+        let view = DesignView {
+            sheet_catalog: sheets,
+            ..model_design_view(self)
+        };
         let visible = view.visibility_test();
         placed_partner_references(
             LabelGround::of(view.document, &|id| !visible(id)),
@@ -176,17 +196,24 @@ impl Model {
     /// off-sheet connector on the active sheet, in the order it letters
     /// them, each with the first partner standing there.
     pub fn off_sheet_partner_places(&self) -> HashMap<u64, Vec<OffSheetPartnerPlace>> {
-        self.with_partner_zones(|labels, catalog, sheet, zone_at| {
+        self.with_partner_zones(self.open_sheets(), |labels, catalog, sheet, zone_at| {
             off_sheet_partner_places(labels, catalog, sheet, zone_at)
         })
         .unwrap_or_default()
     }
 
-    /// `find` over the open drawing's connectors, its catalog and active
-    /// sheet, and the zone a point stands in on each sheet's format; `None`
+    /// The open drawing's sheets.
+    fn open_sheets(&self) -> Option<&SheetCatalog> {
+        let key = self.workspace.content.active_schematic_reference().key();
+        self.workspace.content.design_management.sheet_catalog(&key)
+    }
+
+    /// `find` over the open drawing's connectors, `sheets` and the active
+    /// one, and the zone a point stands in on each sheet's format; `None`
     /// for a drawing without sheets.
     fn with_partner_zones<T>(
         &self,
+        sheets: Option<&SheetCatalog>,
         find: impl FnOnce(
             &[crate::state::NetLabel],
             &crate::state::SheetCatalog,
@@ -194,12 +221,7 @@ impl Model {
             &mut dyn FnMut(SheetId, crate::state::Point) -> Option<String>,
         ) -> T,
     ) -> Option<T> {
-        let key = self.workspace.content.active_schematic_reference().key();
-        let catalog = self
-            .workspace
-            .content
-            .design_management
-            .sheet_catalog(&key)?;
+        let catalog = sheets?;
         let active = catalog.active_sheet_id()?;
         let mut formats: HashMap<SheetId, Option<SchematicSheetFormat>> = HashMap::new();
         Some(find(

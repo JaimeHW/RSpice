@@ -561,6 +561,11 @@ impl<'a> SemanticSceneCompiler<'a> {
                 symbol_document::styled_print_stroke(documentation_stroke, shape.style),
             )?;
         }
+        if self.schematic_output.includes_solved_values()
+            && let Some(solved) = &schematic.solved_values
+        {
+            self.solved_values(solved)?;
+        }
         self.add_mapping_legend(
             PrintObjectKind::Layer,
             "layer:schematic-components",

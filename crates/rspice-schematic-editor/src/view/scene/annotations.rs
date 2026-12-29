@@ -22,10 +22,11 @@ use rspice_design::schematic::{
     component::Component,
     design_note::{DesignNote, DesignNoteKind},
     drawing_metrics::{BUS_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, WIRE_WIDTH_WORLD},
-    label_layout::{self, LayoutRect},
+    label_layout::{self, LayoutPoint, LayoutRect},
     net_label::NetLabel,
     off_sheet_references::PartnerReference,
     probe::SchematicProbe,
+    sheet_values::{SHEET_VALUE_GROUND, SHEET_VALUE_WORLD, SheetValue},
     wire::Wire,
 };
 use rspice_design_model::Point;
@@ -65,12 +66,11 @@ pub struct OperatingPointCanvasAnnotation {
     pub selected_current: bool,
 }
 
-/// Badge text in world units, under a 13-pt ceiling.
-const BADGE_WORLD: f32 = 9.0;
+/// Badge text is held under this, in points.
 const BADGE_CEILING_PT: f32 = 13.0;
 const MAX_LINES: usize = 4;
 /// The knockout stands this far outside the text, in points.
-const KNOCKOUT_OUTSET: Vec2 = Vec2::new(1.5, 0.5);
+const KNOCKOUT_OUTSET: Vec2 = Vec2::new(SHEET_VALUE_GROUND.0, SHEET_VALUE_GROUND.1);
 const KNOCKOUT_ALPHA: f32 = 0.80;
 /// How far a badge the drawing has moved on from fades toward the canvas.
 const STALE_FADE: f32 = 0.5;
@@ -1721,13 +1721,15 @@ pub struct StandingBadge {
 
 /// Where each badge stands with the whole drawing in view at its own size,
 /// as a page shows it. `letters` is how many letters the longest line of
-/// each badge has, without and with its net's name before it.
+/// each badge has, without and with its net's name before it, and
+/// `references` what each off-sheet connector letters by its flag.
 #[must_use]
 pub fn standing_badges(
     view: &DesignView<'_>,
     symbols: &SchematicSymbolContext,
     annotations: &[OperatingPointCanvasAnnotation],
     letters: &[(usize, Option<usize>)],
+    references: &HashMap<u64, PartnerReference>,
 ) -> Vec<StandingBadge> {
     let drawing = Drawing::new(view, symbols);
     // Both monospaced faces are 0.6 em wide, and a line is 1.2 em high.
@@ -1735,9 +1737,9 @@ pub fn standing_badges(
         .iter()
         .zip(letters)
         .map(|(annotation, (lettered, named))| {
-            let height = annotation.lines.len().max(1) as f32 * BADGE_WORLD * 1.2;
+            let height = annotation.lines.len().max(1) as f32 * SHEET_VALUE_WORLD * 1.2;
             let sized = |letters: usize| {
-                Vec2::new(letters as f32 * BADGE_WORLD * 0.6, height) + 2.0 * KNOCKOUT_OUTSET
+                Vec2::new(letters as f32 * SHEET_VALUE_WORLD * 0.6, height) + 2.0 * KNOCKOUT_OUTSET
             };
             Some(BadgeSize {
                 lettered: sized(*lettered),
@@ -1754,6 +1756,7 @@ pub fn standing_badges(
             zoom: 1.0,
             world_view: Rect::EVERYTHING,
             probe_status: &|_| ProbeVisualStatus::Hidden,
+            references,
         },
         None,
     );
@@ -1764,7 +1767,105 @@ pub fn standing_badges(
             index: placed.index,
             names_net: placed.candidate >= BESIDE_LABEL_SPOTS
                 && sizes[placed.index].is_some_and(|size| size.named.is_some()),
-            at: placed.rect.min + KNOCKOUT_OUTSET + Vec2::new(0.0, BADGE_WORLD * 0.95),
+            at: placed.rect.min + KNOCKOUT_OUTSET + Vec2::new(0.0, SHEET_VALUE_WORLD * 0.95),
+        })
+        .collect()
+}
+
+/// What a badge letters, a line for each quantity, and, for a net with a
+/// label, the same after the label's name, for a spot away from the label.
+fn badge_texts(
+    annotation: &OperatingPointCanvasAnnotation,
+    drawing: &Drawing<'_>,
+) -> (String, Option<String>) {
+    let mut shown = annotation
+        .lines
+        .iter()
+        .take(MAX_LINES)
+        .map(|line| line.replace('\u{03bc}', "\u{00b5}"))
+        .collect::<Vec<_>>();
+    // A badge cut short says so rather than passing for the whole.
+    if annotation.lines.len() > MAX_LINES
+        && let Some(last) = shown.last_mut()
+    {
+        last.push_str(" \u{2026}");
+    }
+    let text = shown.join("\n");
+    let named = match &annotation.subject {
+        BadgeSubject::Net {
+            label: Some(id), ..
+        } => drawing
+            .labels
+            .get(id)
+            .map(|label| format!("{} {text}", label_layout::net_label_display_name(label))),
+        _ => None,
+    };
+    (text, named)
+}
+
+/// The badges of the whole sheet `view` draws, where the canvas places them
+/// at 100%, for a page that letters them.
+pub fn sheet_values(
+    view: &DesignView<'_>,
+    symbols: &SchematicSymbolContext,
+    annotations: &[OperatingPointCanvasAnnotation],
+    references: &HashMap<u64, PartnerReference>,
+) -> Vec<SheetValue> {
+    let drawing = Drawing::new(view, symbols);
+    let value = |text: String, at: Pos2| SheetValue {
+        text,
+        at: LayoutPoint::new(at.x, at.y),
+        leader: None,
+        heavy: false,
+        of: Vec::new(),
+    };
+    let texts: Vec<(String, Option<String>)> = annotations
+        .iter()
+        .map(|annotation| badge_texts(annotation, &drawing))
+        .collect();
+    let ground = |text: &str| layout_rect(value(text.to_owned(), Pos2::ZERO).ground()).size();
+    let sizes: Vec<Option<BadgeSize>> = texts
+        .iter()
+        .map(|(lettered, named)| {
+            Some(BadgeSize {
+                lettered: ground(lettered),
+                named: named.as_deref().map(ground),
+            })
+        })
+        .collect();
+    let placement = BadgePlacement {
+        drawing: &drawing,
+        annotations,
+        sizes: &sizes,
+        pointed: None,
+        zoom: 1.0,
+        world_view: Rect::EVERYTHING,
+        probe_status: &|_| ProbeVisualStatus::Materialized,
+        references,
+    };
+    let placed = place_badges(&placement, None);
+    placed
+        .badges
+        .iter()
+        .map(|badge| {
+            let annotation = &annotations[badge.index];
+            let text = match &texts[badge.index] {
+                (_, Some(named)) if badge.candidate >= BESIDE_LABEL_SPOTS => named,
+                (lettered, _) => lettered,
+            };
+            SheetValue {
+                leader: badge
+                    .leader
+                    .map(|(from, to)| [from, to].map(|end| LayoutPoint::new(end.x, end.y))),
+                heavy: annotation.selected_current,
+                of: match &annotation.subject {
+                    BadgeSubject::Net { label, wires, .. } => {
+                        wires.iter().copied().chain(*label).collect()
+                    }
+                    BadgeSubject::Device { component } => vec![*component],
+                },
+                ..value(text.clone(), badge.rect.min + KNOCKOUT_OUTSET)
+            }
         })
         .collect()
 }
@@ -1788,7 +1889,7 @@ pub(super) fn draw_operating_point_annotations(
     let ppp = painter.pixels_per_point();
     let zoom = viewport.zoom.max(f32::EPSILON);
     // Below the annotation floor no badge and no greeking.
-    let Some(size_pt) = super::super::lod::annotation_size(BADGE_WORLD, zoom, ppp) else {
+    let Some(size_pt) = super::super::lod::annotation_size(SHEET_VALUE_WORLD, zoom, ppp) else {
         return;
     };
     let size_pt = size_pt.min(BADGE_CEILING_PT);
@@ -1809,36 +1910,13 @@ pub(super) fn draw_operating_point_annotations(
         } else {
             FontWeight::Regular
         };
-        let mut shown = annotation
-            .lines
-            .iter()
-            .take(MAX_LINES)
-            .map(|line| line.replace('\u{03bc}', "\u{00b5}"))
-            .collect::<Vec<_>>();
-        // A badge cut short says so rather than passing for the whole.
-        if annotation.lines.len() > MAX_LINES
-            && let Some(last) = shown.last_mut()
-        {
-            last.push_str(" \u{2026}");
-        }
-        let text = shown.join("\n");
+        let (text, named) = badge_texts(annotation, &drawing);
         let letter = |text: &str| {
             painter.fonts_mut(|fonts| {
                 rspice_ui_kit::text::layout_no_wrap(fonts, text, theme::mono(size_pt, weight), ink)
             })
         };
-        let named = match &annotation.subject {
-            BadgeSubject::Net {
-                label: Some(id), ..
-            } => drawing.labels.get(id).map(|label| {
-                letter(&format!(
-                    "{} {text}",
-                    label_layout::net_label_display_name(label)
-                ))
-            }),
-            _ => None,
-        };
-        (letter(&text), named)
+        (letter(&text), named.as_deref().map(letter))
     };
     let world_view = Rect::from_min_max(
         screen_to_world(viewport, available.min),

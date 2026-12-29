@@ -1,6 +1,7 @@
 //! Writes the page.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use rspice_project::publication::{OpensWith, PageChoices, PublishedEntry};
 use rspice_project::without_folders;
@@ -16,7 +17,7 @@ use rspice_publication::{Packed, Packer};
 
 use crate::badges::Sheets;
 use crate::contents::{Contents, NOTES, PROJECT, SCHEMATIC};
-use crate::drawing::{self, Scale};
+use crate::drawing::{self, ConnectorReferences, Scale};
 use crate::here;
 use crate::outline::shows;
 use crate::results::listed::Listed;
@@ -55,6 +56,8 @@ struct Build<'a> {
     page: Page,
     /// Where each sheet of the circuit is on the page.
     placed: Vec<Option<(u32, Scale)>>,
+    /// What the off-sheet connectors of each sheet of the circuit letter.
+    references: Arc<[ConnectorReferences]>,
     first_sheet: Option<Drawing>,
     /// The figures' places, by result and view.
     figures: BTreeMap<(String, String), FigureRef>,
@@ -84,6 +87,7 @@ impl Contents {
             bytes: BTreeMap::new(),
             page: self.empty_page(choices),
             placed: vec![None; self.circuit.sheets.len()],
+            references: vec![ConnectorReferences::new(); self.circuit.sheets.len()].into(),
             first_sheet: None,
             figures: BTreeMap::new(),
             left_out: Vec::new(),
@@ -239,6 +243,13 @@ impl<'a> Build<'a> {
                 )?);
                 build.out.progress.advance(SHEET_WORK);
             }
+            build.references = drawn
+                .iter_mut()
+                .map(|sheet| {
+                    let references = sheet.as_mut().map(|sheet| &mut sheet.references);
+                    references.map(std::mem::take).unwrap_or_default()
+                })
+                .collect();
             let mut place = 0;
             for (placed, sheet) in build.placed.iter_mut().zip(&drawn) {
                 *placed = sheet.as_ref().map(|sheet| {
@@ -283,6 +294,7 @@ impl<'a> Build<'a> {
             labels: contents.labels,
             circuit: &contents.circuit,
             placed: self.placed.clone(),
+            references: Arc::clone(&self.references),
         };
         let place = self.page.results.len() as u32;
         let mut set = ResultSet {

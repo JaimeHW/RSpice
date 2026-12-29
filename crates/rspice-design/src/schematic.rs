@@ -67,6 +67,7 @@ pub mod rotation;
 pub mod select_same;
 pub mod selection;
 pub mod sheet_move;
+pub mod sheet_values;
 #[cfg(test)]
 mod shelf_sweep;
 pub mod spice_directive;

@@ -44,6 +44,7 @@ use rspice_results::renderability::{
 use crate::state::result_presentation::{
     AnalysisPresentationKey, ResultViewer, viewer_uses_wave_stack,
 };
+use crate::workbench::framework::feature::DesignPort;
 use crate::workbench::framework::ports::{DisplayedDatasetView, ResultsPort};
 use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use rspice_app_state::workbench::app_state::model::Model;
@@ -63,6 +64,9 @@ pub struct SourceReads<'a> {
     pub results: &'a dyn ResultsPort,
     pub parameter_labels:
         rspice_design::schematic::component_display::SchematicParameterLabelVisibility,
+    /// What reads the values a run solved for the open drawing; none for a
+    /// page that letters none.
+    pub design: Option<&'a dyn DesignPort>,
 }
 
 /// Cheap, semantic-free descriptor used by command enablement and the
@@ -770,6 +774,7 @@ fn prepare_pane_resolution(
             workbench: sheets.workbench(),
             results: sheets.results(),
             parameter_labels: reads.parameter_labels,
+            design: reads.design,
         };
         let run = shown
             .model
@@ -824,6 +829,17 @@ fn prepare_schematic_resolution(
 ) -> Result<PreparedRetainedHardcopyResolution, HardcopySourceError> {
     let drawn = reads.model.schematic.editor_ref().design;
     let stimuli = &reads.model.workspace.content.stimulus_library;
+    let solved_values = reads.design.map_or_else(Vec::new, |design| {
+        let sheets: Vec<Option<SheetId>> = match &sheet_catalog {
+            Some(catalog) if all_sheets => {
+                let sheets = catalog.sheets().iter();
+                sheets.map(|sheet| Some(sheet.id())).collect()
+            }
+            Some(catalog) => vec![sheet_id.or(catalog.active_sheet_id())],
+            None => vec![None],
+        };
+        design.sheet_values(reads.model, reads.results.cursors().a, &sheets)
+    });
     PreparedRetainedHardcopyResolution::try_capture(RetainedHardcopySourceInput::Schematic {
         project_id: reads.model.workspace.content.project.id(),
         identity,
@@ -862,6 +878,7 @@ fn prepare_schematic_resolution(
         parameter_labels: reads.parameter_labels,
         stimulus_marks: stimuli.marks(drawn.document()),
         cells_below,
+        solved_values,
     })
 }
 
@@ -927,6 +944,9 @@ fn cell_drawing(
         schematic: content.stimulus_library.lettered(drawn).into_owned(),
         sheet_catalog: sheets_of(reads.model, cell),
         stimulus_marks: content.stimulus_library.marks(drawn.document()),
+        // A run answers for the occurrence the canvas shows, and a cell the
+        // design uses in several places has as many values.
+        solved_values: Vec::new(),
     })
 }
 

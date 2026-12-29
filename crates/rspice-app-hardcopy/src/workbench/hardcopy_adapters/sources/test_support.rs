@@ -45,6 +45,7 @@ pub(crate) fn resolve_blank_schematic_sheet_with_format(
         documentation_shapes: Vec::new(),
         open_terminals: Vec::new(),
         no_connect_terminals: Vec::new(),
+        solved_values: None,
         parameter_labels: Default::default(),
     };
     let digest = canonical_digest(b"rspice-hardcopy-blank-schematic-sheet-v1", &semantic)?;

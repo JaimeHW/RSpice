@@ -409,6 +409,7 @@ pub(super) fn sheet(components: Vec<Component>) -> SemanticSchematic {
         documentation_shapes: Vec::new(),
         open_terminals: Vec::new(),
         no_connect_terminals: Vec::new(),
+        solved_values: None,
         parameter_labels: Default::default(),
     }
 }
@@ -1732,6 +1733,7 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
             parameter_labels: Default::default(),
             stimulus_marks: Default::default(),
             pages_before: 0,
+            solved_values: Default::default(),
         })
         .unwrap();
         super::title_lettering::title_block_scene(&source)
@@ -1809,4 +1811,74 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
     // partners stand 50 to 60 mm in from the left and 30 to 40 mm down.
     assert_eq!(lettered(&second_page, 3, false).as_deref(), Some("p1 A2"));
     assert_eq!(lettered(&second_page, 4, true).as_deref(), Some("p1 A2"));
+}
+
+/// A page letters the values a run solved only when asked, over the rest of
+/// the drawing and each on the paper's own colour, and those the design has
+/// moved on from faded.
+#[test]
+fn a_printed_sheet_letters_its_solved_values_when_asked() {
+    use rspice_design::schematic::label_layout::LayoutPoint;
+    use rspice_design::schematic::sheet_values::{SheetValue, SheetValues};
+    let mut page = sheet(vec![part(1, ComponentType::Resistor, (0, 0), "R1", "10k")]);
+    page.solved_values = Some(SheetValues {
+        values: vec![SheetValue {
+            text: "1.25 V\n2 mA".to_owned(),
+            at: LayoutPoint::new(120.0, -60.0),
+            leader: Some([LayoutPoint::new(60.0, 0.0), LayoutPoint::new(118.0, -50.0)]),
+            heavy: false,
+            of: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let bounds = crate::sources::drawn_bounds(&page).unwrap();
+    let drawn = |page: &SemanticSchematic, letters: bool| {
+        let mapping = PrintMappingTable::try_new(Vec::new()).unwrap();
+        let mut compiler = SemanticSceneCompiler::new(
+            bounds,
+            bounds.content_extent().unwrap(),
+            &mapping,
+            SchematicHardcopySetup::default().with_solved_values(letters),
+        );
+        compiler.schematic(page).unwrap();
+        compiler.primitives
+    };
+    let without = drawn(&page, false);
+    let with = drawn(&page, true);
+    assert_eq!(
+        with[..without.len()],
+        without[..],
+        "the drawing is the same"
+    );
+    let [
+        ScenePrimitive::Line { stroke, .. },
+        ScenePrimitive::Rect {
+            rect,
+            stroke: None,
+            fill: Some(SceneFill::Paper),
+        },
+        ScenePrimitive::Text {
+            origin,
+            text: first,
+            color,
+            ..
+        },
+        ScenePrimitive::Text { text: second, .. },
+    ] = &with[without.len()..]
+    else {
+        panic!("{:?}", &with[without.len()..]);
+    };
+    assert_eq!((first.as_str(), second.as_str()), ("1.25 V", "2 mA"));
+    assert_eq!(stroke.color, *color);
+    assert!(rect.x < origin.x && rect.y < origin.y);
+
+    page.solved_values.as_mut().unwrap().out_of_date = true;
+    let faded = drawn(&page, true);
+    let Some(ScenePrimitive::Text { color: faded, .. }) = faded.last() else {
+        panic!("a value is lettered last");
+    };
+    let SemanticColor::Exact(ink) = *color else {
+        panic!("{color:?}");
+    };
+    assert_eq!(*faded, SemanticColor::Faded(ink));
 }

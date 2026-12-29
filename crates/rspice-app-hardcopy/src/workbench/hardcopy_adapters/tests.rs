@@ -116,6 +116,7 @@ fn the_canvas_and_the_plot_letter_a_title_in_any_script_alike() {
         documentation_shapes: Vec::new(),
         open_terminals: Vec::new(),
         no_connect_terminals: Vec::new(),
+        solved_values: None,
         parameter_labels: Default::default(),
     };
     let digest =

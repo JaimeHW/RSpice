@@ -4,7 +4,10 @@
 //! to the project. Preview and publication are resolved from the same sealed
 //! plan so the dialog cannot preview one layout and emit another.
 
-use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
+use crate::workbench::hardcopy_adapters::sources::{
+    HardcopySemanticDocument, ResolvedHardcopyDocument,
+};
+use rspice_design::schematic::sheet_values::SheetValues;
 use rspice_hardcopy::render::{HardcopyRenderError, JobLimits};
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, BackgroundMode, ColorMapping, ContentExtent,
@@ -47,16 +50,15 @@ pub use publish::open_hardcopy_workflow;
 pub use render::render_hardcopy_dialog;
 
 /// What the hardcopy workflow reads and writes, borrowed for one call: the
-/// dialog's draft, the model, the session, what the results workspace shows,
-/// which part labels the canvas letters, and the export IO that asks where a
+/// dialog's draft, the model, the session, what the results workspace and the
+/// canvas show, and the export IO that asks where a
 /// file goes and writes it.
 pub struct HardcopyParts<'a> {
     pub dialog: &'a mut HardcopyDialogState,
     pub model: &'a mut crate::workbench::app_state::Model,
     pub workbench: &'a mut crate::workbench::state::WorkbenchSession,
     pub results: &'a dyn crate::workbench::framework::ports::ResultsPort,
-    pub parameter_labels:
-        rspice_design::schematic::component_display::SchematicParameterLabelVisibility,
+    pub design: &'a dyn crate::workbench::framework::feature::DesignPort,
     pub export_io: &'a dyn crate::workbench::workflows::export_workflow::ExportWorkflowIo,
 }
 
@@ -69,7 +71,8 @@ impl HardcopyParts<'_> {
             model: self.model,
             workbench: self.workbench,
             results: self.results,
-            parameter_labels: self.parameter_labels,
+            parameter_labels: self.design.parameter_labels(),
+            design: Some(self.design),
         }
     }
 }
@@ -466,6 +469,10 @@ pub struct HardcopyDialogState {
     pub(crate) include_sheet_title_block: bool,
     pub(crate) include_sheet_zones: bool,
     pub(crate) include_schematic_grid: bool,
+    /// Whether the page letters the values a run solved, once the reader has
+    /// said; until then it follows the canvas
+    /// ([`Self::letters_solved_values`]).
+    pub(crate) solved_values: Option<bool>,
     pub(crate) printer_id: String,
     /// The job made for the chosen printer and the page as it is, while the
     /// printer has the page's paper.
@@ -629,6 +636,7 @@ impl HardcopyDialogState {
             include_sheet_title_block: schematic.includes_title_block(),
             include_sheet_zones: schematic.includes_zones(),
             include_schematic_grid: schematic.includes_grid(),
+            solved_values: None,
             printer_id,
             printer_choices: printer_job
                 .as_ref()
@@ -1032,7 +1040,8 @@ impl HardcopyDialogState {
                 self.include_sheet_title_block,
                 self.include_sheet_zones,
                 self.include_schematic_grid,
-            ),
+            )
+            .with_solved_values(self.letters_solved_values()),
             self.print_mapping.clone(),
         )?
         .with_page_range(
@@ -1040,6 +1049,31 @@ impl HardcopyDialogState {
                 .map(|(first, last)| rspice_hardcopy_contract::PageRange::try_new(first, last))
                 .transpose()?,
         )?)
+    }
+
+    /// The solved values the pages can letter, of the first sheet that has
+    /// any: every sheet of a drawing reads one run.
+    pub(crate) fn printable_values(&self) -> Option<&SheetValues> {
+        fn of(document: &HardcopySemanticDocument) -> Option<&SheetValues> {
+            match document {
+                HardcopySemanticDocument::Schematic(sheet) => sheet.solved_values.as_ref(),
+                HardcopySemanticDocument::Aggregate(pages) => {
+                    pages.children.iter().find_map(|page| of(&page.document))
+                }
+                _ => None,
+            }
+        }
+        of(self.resolved_document.as_ref()?.semantic_document())
+    }
+
+    /// Whether the pages letter the values a run solved: as the reader said,
+    /// else as the canvas does, but not once the design has changed since the
+    /// run, for a page is read long after the canvas has moved on.
+    pub(crate) fn letters_solved_values(&self) -> bool {
+        self.solved_values.unwrap_or_else(|| {
+            self.printable_values()
+                .is_some_and(|solved| solved.on_canvas && !solved.out_of_date)
+        })
     }
 
     /// A printer takes one paper size per job, so drawing sheets of different

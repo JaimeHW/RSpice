@@ -68,6 +68,7 @@ fn resolved(
         parameter_labels: Default::default(),
         stimulus_marks: Default::default(),
         pages_before: 0,
+        solved_values: Default::default(),
     })
     .unwrap()
 }

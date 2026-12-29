@@ -97,6 +97,16 @@ impl DesignPort for NullPorts {
     fn object_being_edited(&self) -> Option<u64> {
         None
     }
+
+    /// A fresh session has solved nothing.
+    fn sheet_values(
+        &self,
+        _model: &Model,
+        _cursor_a: Option<f64>,
+        _sheets: &[Option<crate::state::SheetId>],
+    ) -> Vec<rspice_design::schematic::sheet_values::SheetValues> {
+        Vec::new()
+    }
 }
 
 /// A fresh session holds no canvas gesture to let go of.

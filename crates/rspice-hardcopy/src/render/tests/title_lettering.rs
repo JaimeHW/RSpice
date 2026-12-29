@@ -43,6 +43,7 @@ fn blank_schematic_titled(
         documentation_shapes: Vec::new(),
         open_terminals: Vec::new(),
         no_connect_terminals: Vec::new(),
+        solved_values: None,
         parameter_labels: Default::default(),
     };
     let digest = rspice_hardcopy_contract::sources::canonical_digest(

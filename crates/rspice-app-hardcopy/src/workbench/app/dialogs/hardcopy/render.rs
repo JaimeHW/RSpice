@@ -863,7 +863,8 @@ fn content_inputs(draft: &HardcopyDialogState) -> ContentInputs {
             draft.include_sheet_title_block,
             draft.include_sheet_zones,
             draft.include_schematic_grid,
-        ),
+        )
+        .with_solved_values(draft.letters_solved_values()),
         printer_id: draft.printer_id.clone(),
         printer_job: draft.printer_job.clone(),
         printer_choices: draft.printer_choices.clone(),

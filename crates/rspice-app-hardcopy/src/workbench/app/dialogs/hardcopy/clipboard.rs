@@ -20,7 +20,7 @@ use rspice_hardcopy_contract::{
     BackgroundMode, ContentExtent, CustomPaper, DecorationSetup, FontPolicy, HardcopyError,
     HardcopyPlan, HardcopyScope, HardcopySetup, Length, LengthUnit, MIN_RASTER_DPI, Orientation,
     OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize, PhysicalPageSetup,
-    RenderSetup, RenderTarget, ScaleMode, SchematicHardcopySetup,
+    RenderSetup, RenderTarget, ScaleMode,
 };
 
 /// The resolution a picture is drawn at: twice a 96 dpi screen's, so it
@@ -96,6 +96,8 @@ pub fn copy_as_image(parts: &HardcopyParts<'_>) -> Result<CopiedImage, String> {
     if draft.outside_sheet_content == OutsideSheetContentPolicy::Ask {
         draft.outside_sheet_content = OutsideSheetContentPolicy::ExtendOutput;
     }
+    // It letters the solved values as the canvas does now, faded ones too.
+    draft.solved_values = draft.printable_values().map(|solved| solved.on_canvas);
     let drawing = draft.build_setup().map_err(|error| error.to_string())?;
     let document = draft
         .resolved_document
@@ -173,7 +175,6 @@ fn picture_setup(
         Orientation::Portrait
     };
     let render = drawing.render();
-    let schematic = drawing.schematic();
     HardcopySetup::try_new_with_schematic(
         PhysicalPageSetup::try_new(
             PaperSize::Custom(CustomPaper::try_new(
@@ -196,15 +197,7 @@ fn picture_setup(
             false,
         )?,
         DecorationSetup::new(false, false, false),
-        SchematicHardcopySetup::new(
-            schematic.extent(),
-            schematic.outside_content(),
-            schematic.includes_paper(),
-            schematic.includes_border(),
-            schematic.includes_title_block(),
-            schematic.includes_zones(),
-            schematic.includes_grid(),
-        ),
+        drawing.schematic(),
         drawing.print_mapping().clone(),
     )
 }

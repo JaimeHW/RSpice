@@ -14,6 +14,7 @@ mod export_names;
 mod histogram_publication;
 mod publish;
 mod render;
+mod solved_values;
 mod sources;
 mod worker;
 
@@ -35,6 +36,7 @@ pub(crate) fn source_reads(state: &AppState) -> SourceReads<'_> {
         workbench: &state.workbench,
         results: &*state.results,
         parameter_labels: state.design.schematic_visibility.parameter_labels,
+        design: Some(&*state.design),
     }
 }
 
@@ -56,7 +58,7 @@ pub(crate) fn hardcopy_parts(app: &mut RSpiceApp) -> HardcopyParts<'_> {
         model: &mut app.state.model,
         workbench: &mut app.state.workbench,
         results: &*app.state.results,
-        parameter_labels: app.state.design.schematic_visibility.parameter_labels,
+        design: &*app.state.design,
         export_io: app.export_workflow_io.as_ref(),
     }
 }

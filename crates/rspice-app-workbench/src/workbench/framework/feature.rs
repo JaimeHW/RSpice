@@ -25,6 +25,7 @@ use crate::workbench::layout::LayoutSpec;
 use crate::workbench::state::workbench_session::WorkbenchSession;
 use rspice_app_runs::simulation::{ManualDeck, ProjectCompileReceipt};
 use rspice_app_runs::workbench::slots::runs::RunsState;
+pub use rspice_design::schematic::sheet_values::SheetValues;
 use rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility;
 
 use super::command_registry::{CommandAvailability, CommandFlags, CommandSpec, Registry};
@@ -95,6 +96,17 @@ pub trait DesignPort {
     /// Where the pointer rests on the canvas, in the sheet's coordinates,
     /// while it rests there.
     fn canvas_hover(&self) -> Option<(f64, f64)>;
+    /// The values the selected run solved for the open drawing, for each of
+    /// `sheets`, placed where the canvas places them; a transient's are read
+    /// at `cursor_a`, results cursor A. A drawing without sheets is one
+    /// `None`. A print freezes them into its page.
+    fn sheet_values(
+        &self,
+        model: &Model,
+        cursor_a: Option<f64>,
+        sheets: &[Option<SheetId>],
+    ) -> Vec<SheetValues>;
+
     /// The object on the drawing in front whose properties are open, with
     /// something typed that is not applied yet.
     fn object_being_edited(&self) -> Option<u64>;

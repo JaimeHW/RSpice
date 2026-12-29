@@ -388,11 +388,14 @@ pub(super) fn base_semantic_color(color: SemanticColor) -> Rgb8 {
             let [red, green, blue] = inks[usize::from(index) % inks.len()];
             Rgb8::new(red, green, blue)
         }
-        SemanticColor::Exact(value) => value,
+        SemanticColor::Exact(value) | SemanticColor::Faded(value) => value,
     }
 }
 
 pub(super) fn resolve_color(plan: &HardcopyPlan, color: SemanticColor) -> Rgb8 {
+    if let SemanticColor::Faded(ink) = color {
+        return laid_over_page(plan, resolve_color(plan, SemanticColor::Exact(ink)), 0.5);
+    }
     let source = if plan.setup().render().background() == BackgroundMode::WorkspaceBackground {
         match color {
             SemanticColor::Foreground => Rgb8::new(224, 230, 234),
@@ -421,9 +424,14 @@ pub(super) fn resolve_color(plan: &HardcopyPlan, color: SemanticColor) -> Rgb8 {
 /// colour, laid over the page's background at the share of ink a shaded
 /// symbol body takes on the canvas. A transparent page tints over white.
 pub(super) fn resolve_tint(plan: &HardcopyPlan, color: SemanticColor) -> Rgb8 {
-    let ink = resolve_color(plan, color);
-    let paper = background_color(plan).unwrap_or(Rgb8::new(255, 255, 255));
     let share = f64::from(rspice_design::schematic::drawing_metrics::SYMBOL_BACKGROUND_TINT);
+    laid_over_page(plan, resolve_color(plan, color), share)
+}
+
+/// `share` of `ink` over the page's background; a transparent page's is
+/// taken as white.
+fn laid_over_page(plan: &HardcopyPlan, ink: Rgb8, share: f64) -> Rgb8 {
+    let paper = background_color(plan).unwrap_or(Rgb8::new(255, 255, 255));
     let over = |paper: u8, ink: u8| {
         (f64::from(paper) + (f64::from(ink) - f64::from(paper)) * share).round() as u8
     };

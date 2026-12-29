@@ -14,6 +14,7 @@ use rspice_design::schematic::design_note::{
     DesignNote, NoteLettering,
 };
 use rspice_design::schematic::label_layout::{self, LayoutPoint, PlacedText, TextEdge};
+use rspice_design::schematic::sheet_values::{SHEET_VALUE_WORLD, SheetValues};
 use rspice_design::symbol_generation::fit_pin_name;
 
 /// The print palette's text inks: the light screen tokens the SVG export
@@ -22,6 +23,9 @@ pub(in crate::render) const NAME_INK: Rgb8 = Rgb8::new(0x1F, 0x25, 0x28);
 pub(in crate::render) const VALUE_INK: Rgb8 = Rgb8::new(0x53, 0x59, 0x5D);
 /// Net names, bus declarations and tap slices.
 pub(in crate::render) const NET_INK: Rgb8 = Rgb8::new(0x7D, 0x52, 0x00);
+
+/// The values a run solved: the canvas's ink for them on a light ground.
+const SOLVED_INK: Rgb8 = Rgb8::new(0x3D, 0x72, 0xA8);
 
 /// A world-unit coordinate in exact micrometres.
 fn world_um(value: f32) -> i64 {
@@ -185,6 +189,57 @@ impl SemanticSceneCompiler<'_> {
                 ink,
                 (anchor, rotation),
             )?;
+        }
+        Ok(())
+    }
+
+    /// The values a run solved, over the rest of the drawing and each on the
+    /// paper's own colour, as on the canvas; faded, as there, once the design
+    /// has changed since the run.
+    pub(super) fn solved_values(
+        &mut self,
+        solved: &SheetValues,
+    ) -> Result<(), HardcopyRenderError> {
+        let ink = if solved.out_of_date {
+            SemanticColor::Faded(SOLVED_INK)
+        } else {
+            SemanticColor::Exact(SOLVED_INK)
+        };
+        let leader = StrokeStyle::try_new(
+            ink,
+            Length::from_micrometres(world_um(1.0).unsigned_abs()),
+            StrokePattern::Solid,
+            None,
+        )?;
+        // The lines first, so each ends under its value's ground.
+        for [from, to] in solved.values.iter().filter_map(|value| value.leader) {
+            self.primitives.push(ScenePrimitive::Line {
+                from: self.layout_point(from)?,
+                to: self.layout_point(to)?,
+                stroke: leader,
+            });
+        }
+        for value in &solved.values {
+            let ground = value.ground();
+            let corner = self.layout_point(ground.min)?;
+            let side =
+                |from: f32, to: f32| Length::from_micrometres(world_um(to - from).unsigned_abs());
+            self.primitives.push(ScenePrimitive::Rect {
+                rect: SceneRect::try_new(
+                    corner.x,
+                    corner.y,
+                    side(ground.min.x, ground.max.x),
+                    side(ground.min.y, ground.max.y),
+                )?,
+                stroke: None,
+                fill: Some(SceneFill::Paper),
+            });
+            let font = if value.heavy {
+                SceneFont::MonospaceMedium
+            } else {
+                SceneFont::Monospace
+            };
+            self.placed_lines(value.placed(), &value.text, font, SHEET_VALUE_WORLD, ink)?;
         }
         Ok(())
     }

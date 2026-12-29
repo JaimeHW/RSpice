@@ -24,8 +24,8 @@ pub(crate) use schematic_text::{
 pub use aggregation::resolve_hardcopy_source_set_with;
 pub use design::{drawing_sheet_title_values, resolve_symbol_document};
 pub use geometry::{
-    authored_sheet_bounds, clipped_plot_paths, compact_display, map_plot_point, schematic_bounds,
-    semantic_is_empty, source_set_member_from_resolved, union_bounds,
+    authored_sheet_bounds, clipped_plot_paths, compact_display, drawn_bounds, map_plot_point,
+    schematic_bounds, semantic_is_empty, source_set_member_from_resolved, union_bounds,
 };
 use geometry::{form_layer_mapping, layer_mapping, mapping_entry, symbol_bounds};
 use mapping::default_print_mapping;
@@ -99,7 +99,7 @@ pub const PAGE_GAP_UM: i64 = 5_000;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const MAX_WORKER_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(super) const WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 4;
+pub(super) const WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 5;
 const SCHEMATIC_EDGE_ALLOWANCE_UNITS: i64 = 16;
 const SYMBOL_EDGE_ALLOWANCE_UNITS: i64 = 10;
 /// Where a symbol printed alone letters a pin's name: this many micrometres

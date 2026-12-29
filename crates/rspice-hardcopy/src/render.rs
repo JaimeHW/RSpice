@@ -345,6 +345,9 @@ pub enum SemanticColor {
     Success,
     Trace(u16),
     Exact(Rgb8),
+    /// An ink that fades halfway into the page, whatever the page's inks and
+    /// background are.
+    Faded(Rgb8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

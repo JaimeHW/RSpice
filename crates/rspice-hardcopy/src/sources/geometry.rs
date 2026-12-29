@@ -167,9 +167,27 @@ impl BoundsAccumulator {
     }
 }
 
+/// Bounds of the drawing itself.
 pub fn schematic_bounds(
     schematic: &SemanticSchematic,
 ) -> Result<SemanticBounds, HardcopySourceError> {
+    include_schematic_bounds(schematic).finish(SCHEMATIC_EDGE_ALLOWANCE_UNITS)
+}
+
+/// Bounds of the drawing and of the solved values a page may letter on it.
+pub fn drawn_bounds(schematic: &SemanticSchematic) -> Result<SemanticBounds, HardcopySourceError> {
+    let mut bounds = include_schematic_bounds(schematic);
+    for value in schematic
+        .solved_values
+        .iter()
+        .flat_map(|solved| &solved.values)
+    {
+        bounds.include_layout_rect(value.ground());
+    }
+    bounds.finish(SCHEMATIC_EDGE_ALLOWANCE_UNITS)
+}
+
+fn include_schematic_bounds(schematic: &SemanticSchematic) -> BoundsAccumulator {
     let mut bounds = BoundsAccumulator::default();
     for component in &schematic.components {
         if let Some(symbol) = &component.resolved_symbol {
@@ -274,7 +292,7 @@ pub fn schematic_bounds(
         bounds.include(minimum);
         bounds.include(maximum);
     }
-    bounds.finish(SCHEMATIC_EDGE_ALLOWANCE_UNITS)
+    bounds
 }
 
 /// Bounds of the authored sheet: its paper, which bounds every drawing-sheet
@@ -711,6 +729,7 @@ mod drawing_sheet_geometry_tests {
             documentation_shapes: vec![arc],
             open_terminals: Vec::new(),
             no_connect_terminals: Vec::new(),
+            solved_values: None,
             parameter_labels: Default::default(),
         };
         let bounds = schematic_bounds(&schematic).unwrap();

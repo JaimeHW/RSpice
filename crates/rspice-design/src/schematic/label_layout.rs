@@ -96,7 +96,7 @@ pub const GLYPH_ADVANCE_EM: f32 = 0.62;
 
 /// A point in whatever linear space the caller evaluates the layout in:
 /// world units, screen points or page units.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LayoutPoint {
     pub x: f32,
     pub y: f32,
