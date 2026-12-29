@@ -238,7 +238,9 @@ pub const WASM_JIT_ABI_VERSION: u32 = 28;
 /// Version 93 separates derivative readbacks, comparisons and tangent products.
 /// Version 94 preserves fixed integration guards across control flow.
 /// Version 95 keeps shared bytecode values in the noise replay and gain entries.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 95;
+/// Version 96 shares derivative values across dominated uses and skips
+/// inactive scale tests in power derivatives.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 96;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
