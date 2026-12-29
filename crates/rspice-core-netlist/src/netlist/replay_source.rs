@@ -193,10 +193,26 @@ mod tests {
         // source keeps the first reading, with the new parameter value.
         std::fs::write(&include, "R3 a 0 {rload}\n").expect("include");
         let hot = thermal
+            .clone()
             .replay_ambient_with_abort(Some(75.), None, Default::default(), &NoAbort)
             .unwrap();
         assert_eq!(resistances(&hot), [("R2".to_owned(), 75e3)]);
         assert_eq!(hot.included_source_paths(), thermal.included_source_paths());
+        let mut rewired = thermal.clone();
+        rewired.elements.last_mut().unwrap().nodes.swap(0, 1);
+        assert!(
+            rewired
+                .replay_ambient_with_abort(Some(75.), None, Default::default(), &NoAbort)
+                .is_err()
+        );
+        // Binding the same nominal number explicitly freezes the alias.
+        let mut edited = thermal;
+        edited.params.set("rload", 27e3);
+        assert!(
+            edited
+                .replay_ambient_with_abort(Some(75.), None, Default::default(), &NoAbort)
+                .is_err()
+        );
         let overrides = [ParameterOverride {
             name: "RLOAD".to_owned(),
             value: 2e3,

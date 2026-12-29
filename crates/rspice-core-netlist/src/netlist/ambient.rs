@@ -5,7 +5,7 @@
 use super::*;
 use std::cell::Cell;
 use std::fmt::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 thread_local! {
     static READ: Cell<bool> = const { Cell::new(false) };
@@ -25,10 +25,13 @@ impl Drop for Probe {
     }
 }
 
+pub(super) type Bindings = [Option<Weak<dyn Send + Sync>>; 10];
+
 #[derive(Debug)]
 pub(super) struct Reading {
     options: NetlistParseOptions,
     kelvin: Value,
+    bindings: Bindings,
     stamp: blake3::Hash,
 }
 
@@ -48,6 +51,7 @@ impl Probe {
         if READ.get() && overrides.is_empty() {
             root.ambient = Some(Arc::new(Reading {
                 options,
+                bindings: root.params.ambient_bindings(),
                 kelvin: root
                     .options
                     .temp
@@ -60,8 +64,56 @@ impl Probe {
     }
 }
 
-/// Electrical fields remain publicly editable. Stream their debug
-/// representation as for checkpoint identity, without a full-deck string.
+/// Plain passives dominate large decks. Encode their numeric values and
+/// terminals directly. 0xff separates UTF-8 fields and cannot occur in the
+/// formatted representation used for the other elements.
+fn stamp_passive(hash: &mut blake3::Hasher, element: &Element) -> bool {
+    let [positive, negative] = &element.nodes[..] else {
+        return false;
+    };
+    if element.provenance != ElementProvenance::Authored {
+        return false;
+    }
+    let (kind, value, expression) = match &element.kind {
+        ElementKind::Resistor {
+            value,
+            value_expr,
+            model: None,
+            instance_params,
+            deferred_params,
+        } if instance_params.is_empty() && deferred_params.is_empty() => (b'R', value, value_expr),
+        ElementKind::Capacitor {
+            value,
+            value_expr,
+            initial_voltage: None,
+            model: None,
+            instance_params,
+            deferred_params,
+        } if instance_params.is_empty() && deferred_params.is_empty() => (b'C', value, value_expr),
+        ElementKind::Inductor {
+            value,
+            value_expr,
+            initial_current: None,
+            model: None,
+            instance_params,
+            deferred_params,
+        } if instance_params.is_empty() && deferred_params.is_empty() => (b'L', value, value_expr),
+        _ => return false,
+    };
+    hash.update(&[0xff, kind, u8::from(expression.is_some())]);
+    hash.update(&value.to_le_bytes());
+    for field in [&element.name, positive, negative]
+        .into_iter()
+        .chain(expression)
+    {
+        hash.update(field.as_bytes());
+        hash.update(&[0xff]);
+    }
+    true
+}
+
+/// Electrical fields remain publicly editable. Stream the guard without
+/// allocating a full-deck string or observing any swept parameter reads.
 fn stamp(root: &Netlist, abort: &dyn AbortSignal) -> Result<blake3::Hash, ParseWithAbortError> {
     struct Digest<'a> {
         abort: &'a dyn AbortSignal,
@@ -87,9 +139,16 @@ fn stamp(root: &Netlist, abort: &dyn AbortSignal) -> Result<blake3::Hash, ParseW
         written: 0,
     };
     if let Some(source) = &root.source_text {
+        digest.hash.update(&source.len().to_le_bytes());
         for chunk in source.as_bytes().chunks(8192) {
             ensure_parse_not_aborted(abort)?;
             digest.hash.update(chunk);
+        }
+    }
+    for (index, element) in root.elements.iter().enumerate() {
+        poll_parse_abort(abort, index)?;
+        if !stamp_passive(&mut digest.hash, element) {
+            write!(digest, "{element:?}").map_err(|_| ParseWithAbortError::Aborted)?;
         }
     }
     write!(
@@ -97,10 +156,9 @@ fn stamp(root: &Netlist, abort: &dyn AbortSignal) -> Result<blake3::Hash, ParseW
         "{:?}{:?}",
         (
             &root.source_path,
-            &root.elements,
             &root.models,
             &root.subcircuits,
-            root.params.checkpoint_semantic_snapshot(),
+            root.params.ambient_policy(),
             &root.options,
             &root.global_nodes,
             &root.initial_conditions,
@@ -151,7 +209,16 @@ impl Netlist {
         let (Some(reading), Some(input)) = (&self.ambient, &self.source_text) else {
             return Err(refusal("without the parsed source").into());
         };
-        if reading.stamp != stamp(self, abort)? {
+        let unchanged = reading
+            .bindings
+            .iter()
+            .zip(self.params.ambient_bindings())
+            .all(|(original, current)| match (original, current) {
+                (None, None) => true,
+                (Some(original), Some(current)) => Weak::ptr_eq(original, &current),
+                _ => false,
+            });
+        if !unchanged || reading.stamp != stamp(self, abort)? {
             return Err(refusal("after the parsed deck has been edited").into());
         }
         let mut options = reading.options;

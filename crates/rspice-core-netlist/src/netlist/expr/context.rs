@@ -853,6 +853,33 @@ impl ParamContext {
             .or_else(|| self.global_params.get(key).copied())
     }
 
+    /// A parsed root and its unedited clones share the layers they read.
+    pub(in crate::netlist) fn ambient_bindings(&self) -> crate::netlist::ambient::Bindings {
+        [
+            self.params.observe_newest(),
+            self.complex_params.observe_newest(),
+            self.string_params.observe_newest(),
+            self.parameter_expressions.observe_newest(),
+            self.global_params.observe_newest(),
+            self.global_complex_params.observe_newest(),
+            self.global_string_params.observe_newest(),
+            self.global_expressions.observe_newest(),
+            self.functions.observe_newest(),
+            self.statistical_captures.observe_newest(),
+        ]
+    }
+
+    pub(in crate::netlist) fn ambient_policy(&self) -> impl std::fmt::Debug + '_ {
+        (
+            self.random.seed,
+            self.statistical_mode,
+            &self.spectre_statistical_parameters,
+            self.expression_dialect,
+            self.parameter_redefinition_policy,
+            self.parameter_redefinition_diagnostic_policy,
+        )
+    }
+
     fn note_temperature_read(&self, key: &str) {
         if self.temperature_defaults != 0
             && self.temperature_defaults & temperature_bit(key) != 0
