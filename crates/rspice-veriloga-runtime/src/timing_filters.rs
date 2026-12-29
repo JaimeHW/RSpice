@@ -148,6 +148,7 @@ impl TransitionFilter {
     }
 
     /// Update the filter with new input and return filtered output.
+    #[inline]
     pub fn eval(
         &mut self,
         input: f64,
@@ -174,6 +175,7 @@ impl TransitionFilter {
             .map(|(output, gain)| gain.evaluation(output))
     }
 
+    #[inline]
     pub(crate) fn eval_with_gain(
         &mut self,
         input: f64,
@@ -335,6 +337,28 @@ impl TransitionFilter {
         Ok(())
     }
 
+    #[inline]
+    fn settled_gain(
+        state: &TransitionState,
+        input: f64,
+        delay: f64,
+        rise_time: f64,
+        fall_time: f64,
+    ) -> TransitionGain {
+        if delay == 0.0
+            && rise_time == 0.0
+            && fall_time == 0.0
+            && state.active.is_none()
+            && state.pending.is_none()
+            && state.output == input
+        {
+            TransitionGain::UNITY
+        } else {
+            TransitionGain::ZERO
+        }
+    }
+
+    #[inline]
     fn candidate_evaluation(
         &self,
         start: &TransitionState,
@@ -369,57 +393,55 @@ impl TransitionFilter {
         let dated = self
             .input_step_origin
             .filter(|origin| input != state.input && *origin >= state.time && *origin < time);
-        Self::advance_to(&mut state, dated.unwrap_or(time))?;
-        let input_changed = input != state.input;
-        let mut gain = if delay == 0.0
-            && rise_time == 0.0
-            && fall_time == 0.0
-            && state.active.is_none()
-            && state.pending.is_none()
-            && state.output == input
-        {
-            TransitionGain::UNITY
+        let target = dated.unwrap_or(time);
+        if state.pending.is_some() {
+            Self::advance_to(&mut state, target)?;
+        } else if state.active.is_some() {
+            Self::advance_segment(&mut state, target)?;
         } else {
-            TransitionGain::ZERO
-        };
-        if input_changed {
-            let mut start_time = state.time + delay;
-            // A positive delay can round onto the current clock tick. A
-            // finite ramp starts at the old output, but a jump must wait
-            // until the next representable instant.
-            if delay > 0.0 && start_time == state.time {
-                let ramp = if input > state.output {
-                    rise_time
-                } else {
-                    fall_time
-                };
-                if ramp == 0.0 {
-                    start_time = state.time.next_up();
-                }
-            }
-            if !start_time.is_finite() {
-                return Err("transition delay produces a non-finite event time".into());
-            }
-            let event = PendingTransitionCheckpoint {
-                start_time,
-                destination: input,
-                rise_time,
-                fall_time,
-            };
-            state.input = input;
-            if start_time == state.time {
-                state.pending = None;
-                gain = Self::apply_transition(&mut state, event, time)?;
+            state.time = target;
+        }
+        if input == state.input {
+            let gain = Self::settled_gain(&state, input, delay, rise_time, fall_time);
+            return Ok((state, gain, None));
+        }
+        let mut gain = TransitionGain::ZERO;
+        let mut start_time = state.time + delay;
+        // A positive delay can round onto the current clock tick. A
+        // finite ramp starts at the old output, but a jump must wait
+        // until the next representable instant.
+        if delay > 0.0 && start_time == state.time {
+            let ramp = if input > state.output {
+                rise_time
             } else {
-                let pending = Arc::make_mut(state.pending.get_or_insert_with(Arc::default));
-                while pending
-                    .back()
-                    .is_some_and(|scheduled| scheduled.start_time >= start_time)
-                {
-                    pending.pop_back();
-                }
-                pending.push_back(event);
+                fall_time
+            };
+            if ramp == 0.0 {
+                start_time = state.time.next_up();
             }
+        }
+        if !start_time.is_finite() {
+            return Err("transition delay produces a non-finite event time".into());
+        }
+        let event = PendingTransitionCheckpoint {
+            start_time,
+            destination: input,
+            rise_time,
+            fall_time,
+        };
+        state.input = input;
+        if start_time == state.time {
+            state.pending = None;
+            gain = Self::apply_transition(&mut state, event, time)?;
+        } else {
+            let pending = Arc::make_mut(state.pending.get_or_insert_with(Arc::default));
+            while pending
+                .back()
+                .is_some_and(|scheduled| scheduled.start_time >= start_time)
+            {
+                pending.pop_back();
+            }
+            pending.push_back(event);
         }
         let mut refinement = None;
         if let Some(origin) = dated {
@@ -443,6 +465,7 @@ impl TransitionFilter {
         Ok((state, gain, refinement))
     }
 
+    #[inline]
     pub fn validate_operands(
         input: f64,
         time: f64,
@@ -458,20 +481,22 @@ impl TransitionFilter {
                 "transition evaluation time must be finite and non-negative, got {time}"
             ));
         }
-        for (name, value) in [
-            ("delay", delay),
-            ("rise time", rise_time),
-            ("fall time", fall_time),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(format!(
+        #[inline]
+        fn check(name: &str, value: f64) -> Result<(), String> {
+            if value.is_finite() && value >= 0.0 {
+                Ok(())
+            } else {
+                Err(format!(
                     "transition {name} must be finite and non-negative, got {value}"
-                ));
+                ))
             }
         }
-        Ok(())
+        check("delay", delay)?;
+        check("rise time", rise_time)?;
+        check("fall time", fall_time)
     }
 
+    #[inline]
     fn output_at(state: &TransitionState, time: f64) -> Result<f64, String> {
         let Some(active) = state.active else {
             return Ok(state.output);
@@ -507,6 +532,38 @@ impl TransitionFilter {
             if weight.is_normal() {
                 return Ok(weight.mul_add(far - near, near));
             }
+        } else if duration.is_finite() && active.origin_time >= 0.0 && (end - start).is_finite() {
+            // For a bipolar ramp, dividing after the sum avoids rounding
+            // the weights separately. Nonnegative ordered times let us
+            // recover each subtraction residual with two operations.
+            let elapsed = time - active.origin_time;
+            let remaining = active.end_time - time;
+            let left = start * remaining;
+            let right = end * elapsed;
+            let sum = left + right;
+            let larger = left.abs().max(right.abs());
+            // Leave room for second-order rounding terms. Use scaled
+            // interpolation when they may underflow, or cancellation
+            // would amplify them near the zero crossing.
+            if larger > f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILON)
+                && larger.is_finite()
+                && sum.abs() > 64.0 * f64::EPSILON * larger
+            {
+                let corrected = if sum.abs() >= 0.5 * larger {
+                    sum
+                } else {
+                    // Opposite products within a factor of two subtract
+                    // exactly. Correct their low terms and both time differences.
+                    let dl = (active.end_time - remaining) - time;
+                    let dr = (time - elapsed) - active.origin_time;
+                    let low = start.mul_add(remaining, -left) + end.mul_add(elapsed, -right);
+                    sum + (low + (start * dl + end * dr))
+                };
+                let result = corrected / duration;
+                if (result >= start && result <= end) || (result >= end && result <= start) {
+                    return Ok(result);
+                }
+            }
         }
         crate::arithmetic::interpolate_ramp(active.origin_time, active.end_time, time, start, end)
             .map_err(|error| format!("transition ramp is not representable: {error:?}"))
@@ -534,6 +591,7 @@ impl TransitionFilter {
         Ok(gain)
     }
 
+    #[inline]
     fn advance_segment(state: &mut TransitionState, time: f64) -> Result<(), String> {
         state.output = Self::output_at(state, time)?;
         if state.active.is_some_and(|active| time >= active.end_time) {
@@ -1538,6 +1596,10 @@ mod tests {
         // not quite crossed zero. 3 * time rounded separately loses it.
         assert_eq!(sample(0., -1., 2., 1. / 3., 1.), -f64::EPSILON / 4.);
         assert_eq!(sample(1e-22, -1e21, 1e21, 0.5, 1.), -0.1);
+        // Rounding the product before division must not move the
+        // first sample outside the ramp's endpoints.
+        assert_eq!(sample(0., -0.1, 1., f64::from_bits(1), 0.1), -0.1);
+        assert_eq!(sample(0., f64::MAX, -f64::MAX, 0.75, 1.), -0.5 * f64::MAX);
         let huge = 2.0_f64.powi(1000);
         let tiny = 2.0_f64.powi(-80);
         assert_eq!(sample(0., 0., huge, tiny, huge), tiny);
