@@ -88,8 +88,15 @@ pub(super) fn plan(
             _ => continue,
         };
         voltage_reads.insert(operand);
-        // A saved lead power can be read as @device[p] or device:p.
+        // A branch or power can also be read as @device[i] or device:p.
         // The expression binder normalizes hierarchy separators to dots.
+        if let Some(device) = operand
+            .strip_prefix('@')
+            .and_then(|s| s.strip_suffix("[I]"))
+            .or_else(|| operand.strip_suffix(".I"))
+        {
+            current_reads.insert(device);
+        }
         if !powers.is_empty()
             && let Some(device) = operand
                 .strip_prefix('@')

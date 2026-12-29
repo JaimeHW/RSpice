@@ -2746,12 +2746,16 @@ impl TransientResult {
         parameter: &str,
     ) -> Option<&[Value]> {
         let traces = self.device_op_traces.iter();
-        let index = crate::naming::device_value_position(
+        if let Some(index) = crate::naming::device_value_position(
             traces.map(|trace| (trace.device_name.as_str(), trace.parameter.as_str())),
             device_name,
             parameter,
-        )?;
-        Some(self.device_op_traces[index].values.as_slice())
+        ) {
+            return Some(self.device_op_traces[index].values.as_slice());
+        }
+        parameter
+            .eq_ignore_ascii_case("I")
+            .then(|| self.try_branch_current_waveform_named(device_name))?
     }
 
     /// Get a typed device-store waveform by its canonical store name.

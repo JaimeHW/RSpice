@@ -364,6 +364,16 @@ impl<'a> Resolver<'a, '_> {
             None => None,
         };
         let Some(trace) = trace else {
+            let operand = authored
+                .strip_prefix("N(")
+                .or_else(|| authored.strip_prefix("n("))
+                .and_then(|name| name.strip_suffix(')'))
+                .unwrap_or(authored);
+            if !self.retained_currents.contains(&canonical)
+                && let Some(device) = crate::analysis::measure::branch_current_parameter(operand)
+            {
+                return self.probe(&format!("I({device})"));
+            }
             let current = projection.is_some()
                 || split_equation_output_operator(&canonical).is_some_and(|(prefix, _)| {
                     is_current_output_accessor(&prefix.to_ascii_uppercase())

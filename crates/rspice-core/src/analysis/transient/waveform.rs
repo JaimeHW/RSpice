@@ -980,12 +980,16 @@ impl TransientResultCompressed {
                     }
                     _ => None,
                 });
-        let index = crate::naming::device_value_position(
+        if let Some(index) = crate::naming::device_value_position(
             observables.clone().map(|(_, name)| name),
             device_name,
             parameter,
-        )?;
-        observables.map(|(channel, _)| channel).nth(index)
+        ) {
+            return observables.map(|(channel, _)| channel).nth(index);
+        }
+        parameter
+            .eq_ignore_ascii_case("I")
+            .then(|| self.branch_current_channel(device_name))?
     }
 
     /// The typed device-store channel for a canonical store name.

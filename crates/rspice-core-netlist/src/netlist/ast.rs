@@ -1575,6 +1575,13 @@ impl SaveSet {
                     }
                 }
                 SaveSignal::DeviceParam { device, param } => {
+                    if param.eq_ignore_ascii_case("I")
+                        && inner_i
+                            .or(branch)
+                            .is_some_and(|name| device_param_selects(device, param, name, "I"))
+                    {
+                        return true;
+                    }
                     let probe = var
                         .strip_prefix('@')
                         .and_then(|rest| rest.strip_suffix(']'))
@@ -1594,6 +1601,11 @@ impl SaveSet {
                     let name = name.to_ascii_lowercase();
                     if pattern_selects(&name, &var)
                         || inner_v.is_some_and(|t| pattern_selects(&name, t))
+                        || name.strip_suffix(":i").is_some_and(|device| {
+                            inner_i
+                                .or(branch)
+                                .is_some_and(|t| pattern_selects(device, t))
+                        })
                     {
                         return true;
                     }

@@ -649,6 +649,64 @@ fn lead_power_uses_the_solved_reference_and_the_decks_ground_aliases() {
 }
 
 #[test]
+fn current_parameters_share_branch_storage_and_include_physical_impulses() {
+    use rspice_core::analysis::{
+        evaluate_tran_measurements, evaluate_tran_output_requests_with_abort,
+    };
+    let run = |selection: &str| {
+        let deck = Netlist::parse(&format!(
+            "Current parameters\nV1 in 0 PWL(0 0 4n 0 4n 2)\nR1 in 0 1k\nC1 in 0 1p\nR2 spare 0 1k\n\
+             .save V(in)\n{selection}\n.tran 100p 10n 0 100p\n.end"
+        )).unwrap();
+        let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+        (deck, result)
+    };
+    for selection in [
+        ".save @R1[i]",
+        ".save @R*[I]",
+        ".save R1:i",
+        ".print tran {@r1[i]}",
+    ] {
+        let (deck, result) = run(selection);
+        let current = result.try_device_op_waveform_named("R1", "i").unwrap();
+        assert_eq!(current.len(), result.time.len(), "{selection}");
+        assert!((current.last().unwrap() - 0.002).abs() < 1e-12);
+        assert!(std::ptr::eq(
+            current,
+            result.try_branch_current_waveform_named("R1").unwrap()
+        ));
+        assert_eq!(
+            result
+                .try_branch_current_waveform_named("R2")
+                .is_some_and(|i| !i.is_empty()),
+            selection.contains('*'),
+            "{selection}"
+        );
+        if selection.starts_with(".print") {
+            let columns = evaluate_tran_output_requests_with_abort(
+                &deck,
+                &result,
+                Default::default(),
+                &rspice_core::NoAbort,
+            )
+            .unwrap();
+            assert_eq!(columns.len(), 1);
+            assert_eq!(columns[0].2, current);
+        }
+    }
+    let (deck, result) = run(".meas tran q1 INTEG @R1[i]\n.meas tran q2 INTEG {@C1[i]}\n\
+         .meas tran q3 INTEG @V1[i]\n.meas tran q4 INTEG {R1:i + @C1[i]}");
+    let values = evaluate_tran_measurements(&deck, &result);
+    assert_eq!(values.len(), 4);
+    for (item, expected) in values.iter().zip([12e-12, 2e-12, -14e-12, 14e-12]) {
+        assert!(
+            item.value.is_some_and(|v| (v / expected - 1.).abs() < 1e-6),
+            "{item:?}"
+        );
+    }
+}
+
+#[test]
 fn power_parameters_retain_only_the_required_passive_leads() {
     for selection in [
         ".save @r1[p]",

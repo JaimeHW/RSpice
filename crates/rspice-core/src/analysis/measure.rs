@@ -712,6 +712,13 @@ pub(crate) fn outgoing_name(signal: &str) -> String {
 /// Resolve a signal under SPICE's case-insensitive hierarchy namespace.
 /// Distinct columns that collapse under case/separator/whitespace
 /// normalization fail closed instead of depending on `HashMap` iteration.
+/// Look up an explicit device observable first. Only a missing current
+/// parameter falls back to the device's two-terminal branch.
+pub(crate) fn branch_current_parameter(name: &str) -> Option<&str> {
+    let (device, parameter) = crate::naming::device_value_name(name)?;
+    parameter.eq_ignore_ascii_case("I").then_some(device)
+}
+
 fn lookup_signal<'a>(signals: &HashMap<String, &'a [Value]>, name: &str) -> Option<&'a [Value]> {
     // An exact key represents the execution adapter's authoritative physical
     // spelling and preserves the long-standing solution-node-first contract.
@@ -729,7 +736,10 @@ fn lookup_signal<'a>(signals: &HashMap<String, &'a [Value]>, name: &str) -> Opti
         .iter()
         .filter(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, waveform)| *waveform);
-    let first = spelled.next()?;
+    let Some(first) = spelled.next() else {
+        let device = branch_current_parameter(name)?;
+        return lookup_signal(signals, &format!("I({device})"));
+    };
     spelled
         .all(|other| std::ptr::eq(first, other))
         .then_some(first)

@@ -607,7 +607,10 @@ impl<'a> CanonicalMeasureSignalIndex<'a> {
         canonical: &str,
     ) -> Result<Option<&'a [Value]>, String> {
         let Some(indexed) = self.signals.get(canonical) else {
-            return Ok(None);
+            return match super::measure::branch_current_parameter(requested) {
+                Some(device) => self.get(&format!("I({device})")),
+                None => Ok(None),
+            };
         };
         if let Some(conflicting_name) = &indexed.conflicting_name {
             // Spelled exactly as one of the names, it is that one.
@@ -887,6 +890,11 @@ fn insert_current_limits<'a>(
             signals.insert(outgoing_name(probe), &trace.values);
             if let Some(node) = probe.strip_prefix("V(").and_then(|p| p.strip_suffix(')')) {
                 signals.insert(outgoing_name(node), &trace.values);
+            } else if let Some(device) = probe.strip_prefix("I(").and_then(|p| p.strip_suffix(')'))
+            {
+                for name in [format!("@{device}[I]"), format!("{device}:I")] {
+                    signals.insert(outgoing_name(&name), &trace.values);
+                }
             } else if let Some(device) = probe.strip_prefix("P(").and_then(|p| p.strip_suffix(')'))
             {
                 // The incoming power column is also a device parameter.

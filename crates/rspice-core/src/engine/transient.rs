@@ -1713,7 +1713,7 @@ struct TransientNodeNamespace<'a> {
     converter_endpoints: &'a std::collections::BTreeSet<usize>,
     /// Canonical terminal names resolved against the flattened circuit.
     power_nodes: &'a HashSet<String>,
-    power_branches: &'a rustc_hash::FxHashSet<String>,
+    requested_branches: &'a rustc_hash::FxHashSet<String>,
 }
 
 /// Resolve a run's bus declarations onto the node ids the sample hook keys by.
@@ -2036,7 +2036,7 @@ impl TransientCapturePlan {
             event_only: event_only_nodes,
             converter_endpoints,
             power_nodes,
-            power_branches,
+            requested_branches,
         } = nodes;
         // Measurement evaluation currently happens after integration. Until
         // measurements become online reducers, retain all analog operands for
@@ -2143,8 +2143,8 @@ impl TransientCapturePlan {
                 retain_all
                     || is_xyce_voltage_source
                     || netlist.saves.selects(&format!("I({name})"))
-                    // A device's power reads its lead current.
-                    || (!power_branches.is_empty() && power_branches.contains(&crate::netlist::canonical_symbol(name)))
+                    // Power and current expressions can read otherwise unsaved branches.
+                    || (!requested_branches.is_empty() && requested_branches.contains(&crate::netlist::canonical_symbol(name)))
                     || netlist.output_requests.iter().any(|request| request.selects_transient_device_current(name))
             })
             .collect();
@@ -2708,18 +2708,18 @@ impl Engine {
         netlist: &Netlist,
         circuit: &crate::circuit::CircuitData,
         existing_branch_names: &[String],
-        power_branches: &rustc_hash::FxHashSet<String>,
+        requested_branches: &rustc_hash::FxHashSet<String>,
     ) -> Vec<DerivedTransientBranchCurrent> {
         // An empty save set means the public engine API retains every vector.
         // Measurements are evaluated after integration and may reference a
         // current absent from .PRINT/.SAVE, so remain conservative for them.
         let retain_all = netlist.saves.keeps_everything() || !netlist.measurements.is_empty();
-        let requests_derived_current = netlist
-            .saves
-            .signals
-            .iter()
-            .any(|signal| matches!(signal, SaveSignal::Current(_)))
-            || !power_branches.is_empty()
+        let requests_derived_current = netlist.saves.signals.iter().any(|signal| match signal {
+            SaveSignal::Current(_) => true,
+            SaveSignal::DeviceParam { param, .. } => param.eq_ignore_ascii_case("I"),
+            SaveSignal::Raw(name) => name.ends_with(":I") || name.ends_with(":i"),
+            _ => false,
+        }) || !requested_branches.is_empty()
             || netlist
                 .output_requests
                 .iter()
@@ -2739,8 +2739,8 @@ impl Engine {
             retain_all
                 || labels.contains(&name.to_ascii_lowercase())
                 || netlist.saves.selects(&format!("I({name})"))
-                || (!power_branches.is_empty()
-                    && power_branches.contains(&crate::netlist::canonical_symbol(name)))
+                || (!requested_branches.is_empty()
+                    && requested_branches.contains(&crate::netlist::canonical_symbol(name)))
                 || netlist
                     .output_requests
                     .iter()
@@ -5585,9 +5585,22 @@ impl Engine {
         // reports.
         let lead_power::LeadPowerReads {
             nodes: power_nodes,
-            branches: power_branches,
+            branches: mut requested_branches,
             device_values: mut requested_values,
         } = lead_power::LeadPowerReads::of(lead_power);
+        // The normal save matcher covers direct probes and wildcards. An
+        // expression may also need a branch that is absent from that list.
+        if !netlist.saves.keeps_everything() && netlist.measurements.is_empty() {
+            crate::circuit::visit_instance_parameters(
+                netlist,
+                Some(crate::netlist::OutputAnalysisKind::Tran),
+                |device, parameter| {
+                    if parameter.eq_ignore_ascii_case("I") && !device.contains(['*', '?']) {
+                        requested_branches.insert(crate::netlist::canonical_symbol(device));
+                    }
+                },
+            );
+        }
         // A magnetic N() probe retains the underlying accepted vector. Its
         // alternate spellings share that trace in output projection.
         let mut magnetic_branches = HashSet::new();
@@ -6993,7 +7006,7 @@ impl Engine {
             netlist,
             &circuit,
             &branch_names,
-            &power_branches,
+            &requested_branches,
         );
         branch_names.extend(
             derived_branch_currents
@@ -7051,7 +7064,7 @@ impl Engine {
             event_only: &event_only_nodes,
             converter_endpoints: &converter_endpoints,
             power_nodes: &power_nodes,
-            power_branches: &power_branches,
+            requested_branches: &requested_branches,
         };
         let (esave_variables, esave_nets) = TransientCapturePlan::validate_esave_list(
             netlist,
@@ -7101,7 +7114,7 @@ impl Engine {
             esave_nets.as_ref(),
         );
         drop(power_nodes);
-        drop(power_branches);
+        drop(requested_branches);
         if !magnetic_branches.is_empty() {
             for (name, keep) in branch_names.iter().zip(&mut capture_plan.branch_currents) {
                 *keep |= magnetic_branches.contains(&crate::netlist::canonical_symbol(name));
