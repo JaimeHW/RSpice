@@ -340,22 +340,29 @@ pub fn move_sheet(
     workbench.report(outcome)
 }
 
-/// Move the selected instances onto `destination`. The status line says how
-/// many nets off-sheet connectors now carry between the two sheets.
-pub(in crate::workbench) fn move_selection_to_sheet(
+/// Move the selected instances onto `destination`. The status line names the
+/// one that went or counts them, and says how many nets off-sheet connectors
+/// now carry between the two sheets.
+pub fn move_selection_to_sheet(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
     destination: SheetId,
 ) -> Result<String, String> {
+    let selection = &model.schematic.session.editor.selection;
+    let mut selected = (model.schematic.document().components.iter())
+        .filter(|part| selection.has_component(part.id));
+    let parts = match (selected.next(), selected.count()) {
+        (Some(part), 0) => part.name.clone(),
+        (_, others) => format!("{} parts", others + 1),
+    };
     let outcome = model.move_selection_to_sheet(destination).map(|moved| {
         let went = format!(
-            "Moved {} to \u{201c}{}\u{201d}.",
-            counted_objects(moved.moved.len()),
+            "Moved {parts} to \u{201c}{}\u{201d}.",
             model.sheet_name(destination)
         );
         match moved.nets_connected {
             0 => went,
-            1 => format!("{went} Off-sheet connectors join its net on both sheets."),
+            1 => format!("{went} Off-sheet connectors join one net on both sheets."),
             nets => format!("{went} Off-sheet connectors join {nets} nets on both sheets."),
         }
     });

@@ -647,6 +647,50 @@ fn moving_a_part_leaves_connectors_and_one_undo_takes_it_all_back() {
     assert_eq!(catalog.sheet_for_object(part), Some(first));
 }
 
+/// The status line names the one part a reader moved and counts several, and
+/// never counts the connectors and wires that came of the move.
+#[test]
+fn a_move_to_another_sheet_says_what_the_reader_moved() {
+    let (mut state, first, second) = two_sheet_state();
+    let schematic = &mut state.model.schematic;
+    let left = schematic.add_component(ComponentType::Resistor, Point::new(30, 60));
+    let right = schematic.add_component(ComponentType::Inductor, Point::new(110, 60));
+    schematic
+        .add_wire(vec![Point::new(50, 60), Point::new(90, 60)])
+        .expect("the wire between them");
+    state.sync_active_schematic_to_workspace();
+    let name = |state: &AppState, id| {
+        let parts = &state.model.schematic.document().components;
+        let part = parts.iter().find(|part| part.id == id);
+        part.expect("the part").name.clone()
+    };
+    let moved = name(&state, right);
+    (state.model.schematic.session.editor.selection).select_component(right);
+
+    let said = move_selection_to_sheet(&mut state.model, &mut state.workbench, second)
+        .expect("the part moves");
+
+    assert_eq!(
+        said,
+        format!(
+            "Moved {moved} to \u{201c}Sheet 2\u{201d}. Off-sheet connectors join one net on both \
+             sheets."
+        )
+    );
+    state
+        .undo_project_design()
+        .expect("one guarded transaction");
+    let catalog = active_sheet_catalog(&state).expect("catalog");
+    assert_eq!(catalog.active_sheet_id(), Some(first));
+    let selection = &mut state.model.schematic.session.editor.selection;
+    selection.clear();
+    selection.select_component(left);
+    selection.select_component(right);
+    let said = move_selection_to_sheet(&mut state.model, &mut state.workbench, second)
+        .expect("both parts move");
+    assert_eq!(said, "Moved 2 parts to \u{201c}Sheet 2\u{201d}.");
+}
+
 /// A confirmation is for the outcome it showed. When the sheet's objects
 /// change while it is open, the confirmed delete is not run on the new
 /// outcome.
