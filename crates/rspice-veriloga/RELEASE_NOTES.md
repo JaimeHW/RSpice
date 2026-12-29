@@ -29,13 +29,12 @@ and analysis before relying on a model.
 ## Changes that can affect existing models
 
 * Recompile saved models from source. Runtime Verilog-A devices now save
-  [state version 22](src/device.rs). The reader upgrades version 21 for
-  devices without the timing filters below. Earlier versions can carry
-  incorrect digital inputs, delay histories or derivatives.
-* For models with `transition()`, rate-limited `slew()` or a `zi_*` filter,
-  rerun from time zero before saving a new checkpoint. Both runtime and
-  generated devices reject histories from before the timing fixes. Older
-  runs could finish a short ramp early or sample the input just before
+  [state version 23](src/device.rs). Version 22 loads for devices without
+  `transition()`. Version 21 also requires that the device have no
+  rate-limited `slew()` or `zi_*` filter.
+* Restart affected models from time zero before saving a new checkpoint.
+  Runtime and generated devices now preserve the slope at an interruption.
+  Earlier histories could shift a ramp corner or sample an input before
   its clock edge.
 * An explicit analog event in a mixed model returns to its digital subscribers
   in the Active region. A second event after a nonblocking assignment sees
