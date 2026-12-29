@@ -3,7 +3,7 @@
 use super::*;
 use crate::ast::ArrayQuery;
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 struct Dimensions {
     ranges: Vec<VectorBounds>,
     unpacked: usize,
@@ -41,18 +41,56 @@ fn bounds(
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
-    let mut source = operand;
-    while let Some(inner) = source.dimension_operand() {
-        source = inner;
-    }
+    let source = dimension_source(operand);
     if !std::ptr::eq(source, operand) {
         target.object = object(source);
         if target.is_array(lowerer) {
             return None;
         }
     }
-    let operand = source;
     let mut dims = Dimensions::default();
+    if matches!(source, Expression::Conditional(_)) && !target.is_array(lowerer) {
+        // Matching packed types retain all declared ranges (IEEE 1800
+        // 6.22.1). Other integral choices use a normalized result vector.
+        let describe = |arm: &Expression, axes: &mut Dimensions| {
+            let value = direct_operand(lowerer, shapes, arm)?;
+            let signed = value.element.signed;
+            let two_state = fill(lowerer, shapes, arm, value, axes, true)?;
+            Some((signed, two_state))
+        };
+        // A preserving operator can also wrap an inner conditional.
+        let mut arms = source.query_arms_by(dimension_source);
+        let first = describe(arms.next()?, &mut dims)?;
+        let mut next = Dimensions::default();
+        if arms.all(|arm| {
+            next.ranges.clear();
+            describe(arm, &mut next) == Some(first) && next == dims
+        }) {
+            return Some(dims);
+        }
+        dims.ranges.clear();
+    }
+    fill(lowerer, shapes, source, target, &mut dims, false)?;
+    Some(dims)
+}
+
+fn dimension_source(mut expr: &Expression) -> &Expression {
+    while let Some(inner) = expr.dimension_operand() {
+        expr = inner;
+    }
+    expr
+}
+
+// Reuse the same range buffer for every arm. Only matching a conditional
+// needs a live signal lookup for the two-state flag.
+fn fill(
+    lowerer: &ProcessLowerer<'_>,
+    shapes: &Shapes,
+    operand: &Expression,
+    target: QueryOperand<'_>,
+    dims: &mut Dimensions,
+    compare: bool,
+) -> Option<bool> {
     dims.ranges.extend(target.first);
     if let Expression::SystemFunction(ty) = operand
         && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
@@ -70,7 +108,7 @@ fn bounds(
                 lsb: shapes.constant(&pair[1])?,
             });
         }
-        return Some(dims);
+        return Some(false);
     }
     let shape = target.element;
     if let Some((name, consumed)) = target.object {
@@ -86,7 +124,7 @@ fn bounds(
                     .skip(consumed)
                     .copied(),
             );
-            return Some(dims);
+            return Some(layout.two_state);
         }
         dims.extend_unpacked(lowerer, name, consumed);
         if consumed <= lowerer.array_rank(name) && !shape.real {
@@ -104,11 +142,13 @@ fn bounds(
                 dims.ranges.push(lowerer.declared_range_of(name));
             }
         }
+        return Some(compare && lowerer.two_state_name(name));
     } else if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = operand
         && let crate::ast::IntegralCastTarget::Width(ty) = &cast.target
         && let Some((layout, _)) = named_cast_layout(lowerer, ty)
     {
         dims.ranges.extend(&layout.packed);
+        return Some(layout.two_state);
     } else if let Expression::Call(call) = operand
         && let Some(result) = lowerer.user_function(call).and_then(|sig| sig.result)
         && result.packed
@@ -116,13 +156,14 @@ fn bounds(
         // A call retains its declared result type, including a one-bit
         // vector. Other expression results use a normalized range below.
         dims.ranges.push(result.bounds);
+        return Some(result.two_state);
     } else if !shape.real && shape.width > 1 {
         dims.ranges.push(VectorBounds {
             msb: i64::from(shape.width) - 1,
             lsb: 0,
         });
     }
-    Some(dims)
+    Some(false)
 }
 
 pub(in crate::canonical_ir::digital_lower) fn check_foreach(

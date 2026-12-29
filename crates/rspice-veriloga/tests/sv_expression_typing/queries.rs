@@ -201,6 +201,35 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn conditional_queries_preserve_matching_packed_types() {
+    let source = r#"module m;
+        typedef logic [11:8] word;
+        logic [7:4] a,b,x[0:1];
+        logic [4:7] reversed;
+        bit [7:4] two;
+        logic signed [7:4] signed_word;
+        logic [1:0][4:5] matrix;
+        logic [6:6] single;
+        int i,calls;
+        function automatic word pick(); calls++; return 0; endfunction
+        localparam int L=$left(i?a:b);
+        logic [12:0] result;
+        initial begin
+            i=1; calls=0;
+            result={L===7,$right(i?x[i]:a)===4,
+                $left(i?word'(x[i]):word'(a))===11,
+                $right(i?pick():word'(x[0]))===8,
+                $left(i?matrix:matrix,2)===4,
+                $left(i?single:single)===6,$left(i?(a<<1):~b)===7,
+                $left(i?a:reversed)===3,$left(i?a:two)===3,
+                $left(i?a:signed_word)===3,$right(i?a:(i?a:reversed))===0,
+                $left(i?~(i?a:b):a)===7,calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111111111111"]);
+}
+
+#[test]
 fn conditional_fixed_array_queries_keep_element_and_unpacked_axes() {
     let source = r#"module m;
         typedef logic [7:4] word;

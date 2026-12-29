@@ -40,10 +40,17 @@ impl Expression {
     /// Visit a query's conditional tree in source order. Conditions are
     /// ordinary expressions. Each result arm may be a fixed subarray.
     pub(crate) fn query_terms(&self) -> impl Iterator<Item = (&Self, bool)> {
+        self.query_terms_by(std::convert::identity)
+    }
+
+    fn query_terms_by<'a>(
+        &'a self,
+        source: impl Fn(&'a Self) -> &'a Self,
+    ) -> impl Iterator<Item = (&'a Self, bool)> {
         let mut current = Some(self);
         let mut pending = Vec::new();
         std::iter::from_fn(move || {
-            let term = current.take().or_else(|| pending.pop())?;
+            let term = source(current.take().or_else(|| pending.pop())?);
             if let Self::Conditional(branch) = term {
                 current = Some(branch.then_expr.as_ref());
                 pending.push(branch.else_expr.as_ref());
@@ -55,7 +62,14 @@ impl Expression {
     }
 
     pub(crate) fn query_arms(&self) -> impl Iterator<Item = &Self> {
-        self.query_terms()
+        self.query_arms_by(std::convert::identity)
+    }
+
+    pub(crate) fn query_arms_by<'a>(
+        &'a self,
+        source: impl Fn(&'a Self) -> &'a Self,
+    ) -> impl Iterator<Item = &'a Self> {
+        self.query_terms_by(source)
             .filter(|(_, arm)| *arm)
             .map(|(expr, _)| expr)
     }
