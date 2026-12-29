@@ -184,17 +184,7 @@ pub(super) fn subject(model: &Model, nets: &[DesignNet]) -> DesignSubject {
 /// label. Accept that runtime authority only while both the current net
 /// projection and the concrete schematic selection still match exactly.
 fn navigator_selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
-    let authority = model
-        .schematic
-        .session
-        .editor
-        .net_highlight
-        .selected_net_name
-        .as_deref()?;
-    let net = nets
-        .iter()
-        .find(|net| net.name.eq_ignore_ascii_case(authority))?;
-    super::navigator::navigator_net_selection_matches(model, net).then(|| net.name.clone())
+    model.selected_whole_net(nets)
 }
 
 /// The single net a conductor selection resolves to, or `None` when the

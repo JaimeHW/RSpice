@@ -36,7 +36,6 @@ use rspice_design::connectivity::summary::DesignNet;
 use rspice_design::connectivity::{deck_bit_name, display_bit_name};
 use rspice_design::schematic::bus::BusNotation;
 use rspice_design::schematic::selection::Selection;
-use rspice_schematic_editor::view::cross_probe::bus_bit_segments;
 use rspice_vocabulary::natural_order::natural_cmp;
 
 use crate::simulation::placed_sources::Following;
@@ -2084,33 +2083,6 @@ fn select_navigator_design_net(cx: &mut Cx<'_, DesignFeature>, net: &DesignNet) 
     select_navigator_net(cx, &[net.name.as_str()], &net.wire_ids, &component_ids);
 }
 
-/// Prefer a scalar tap's wire, then the bus carrying a projected bit.
-/// Selecting the attached instances would also select every other bit.
-fn navigator_net_selection(
-    model: &Model,
-    names: &[&str],
-    wire_ids: &[u64],
-    component_ids: impl IntoIterator<Item = u64>,
-) -> Selection {
-    let mut selection = Selection::default();
-    for wire_id in wire_ids {
-        selection.select_wire(*wire_id);
-    }
-    if wire_ids.is_empty() {
-        for name in names {
-            for bus in bus_bit_segments(model.schematic.document(), name) {
-                selection.select_bus(bus.id);
-            }
-        }
-        if selection.buses.is_empty() && !names.iter().any(|name| name.contains('#')) {
-            for component_id in component_ids {
-                selection.select_component(component_id);
-            }
-        }
-    }
-    selection
-}
-
 /// Select the nets on the sheet that draws them. Preserve the exact name
 /// for a single net, including one bit sharing bus geometry with its peers.
 fn select_navigator_net(
@@ -2119,8 +2091,12 @@ fn select_navigator_net(
     wire_ids: &[u64],
     component_ids: &[u64],
 ) {
-    let selection =
-        navigator_net_selection(cx.model, names, wire_ids, component_ids.iter().copied());
+    let selection = cx
+        .model
+        .design_net_selection(names, wire_ids, component_ids.iter().copied());
+    if selection.is_empty() && names.iter().any(|name| name.contains('#')) {
+        return;
+    }
     match net_place(cx.model, names, &selection) {
         Some((point, sheet)) => {
             if !show_on_canvas(cx, sheet, point, selection) {
@@ -2150,23 +2126,7 @@ fn sorted_unique(values: impl IntoIterator<Item = u64>) -> Vec<u64> {
 }
 
 pub fn navigator_net_selection_matches(model: &Model, net: &DesignNet) -> bool {
-    let editor = &model.schematic.session.editor;
-    if !editor
-        .net_highlight
-        .selected_net_name
-        .as_deref()
-        .is_some_and(|name| name.eq_ignore_ascii_case(&net.name))
-    {
-        return false;
-    }
-
-    let expected = navigator_net_selection(
-        model,
-        &[&net.name],
-        &net.wire_ids,
-        net.terminals.iter().map(|pin| pin.component_id),
-    );
-    editor.net_highlight.highlighted_wires == expected.wires && editor.selection == expected
+    model.whole_net_selection_matches(net)
 }
 
 /// Whether the navigator may draw a row's menu this pass: one is open, or

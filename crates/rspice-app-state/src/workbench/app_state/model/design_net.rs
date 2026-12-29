@@ -7,6 +7,8 @@ use std::sync::Arc;
 use rspice_design::connectivity::summary::{DesignNet, projection_net_numbers, projection_nets};
 
 use super::Model;
+use crate::state::Selection;
+use rspice_schematic_editor::view::cross_probe::bus_bit_segments;
 
 impl Model {
     /// The nets of the open cell view as the configured design resolves
@@ -86,15 +88,22 @@ impl Model {
     }
 
     /// Select the net of this name on the drawing on screen, light it, and
-    /// centre the view on it: its label, else its first wire, else the first
-    /// instance on it. A net with no wire drawn is selected by the instances
-    /// it joins. Whether the open cell view has a net of that name; when it
+    /// centre the view on its label, wire, bus or attached instance.
+    /// Whether the open cell view has a net of that name; when it
     /// has none, nothing changes.
     pub fn show_design_net(&mut self, name: &str) -> bool {
         let nets = self.active_design_nets();
         let Some(net) = nets.iter().find(|net| net.name.eq_ignore_ascii_case(name)) else {
             return false;
         };
+        let selection = self.design_net_selection(
+            &[&net.name],
+            &net.wire_ids,
+            net.terminals.iter().map(|pin| pin.component_id),
+        );
+        if selection.is_empty() && net.name.contains('#') {
+            return false;
+        }
         let document = self.schematic.document();
         let position = document
             .net_labels
@@ -109,6 +118,13 @@ impl Model {
                     .and_then(crate::state::Wire::start)
             })
             .or_else(|| {
+                document
+                    .buses
+                    .iter()
+                    .find(|bus| selection.has_bus(bus.id))
+                    .and_then(|bus| bus.points.first().copied())
+            })
+            .or_else(|| {
                 net.terminals.iter().find_map(|terminal| {
                     document
                         .components
@@ -118,15 +134,7 @@ impl Model {
                 })
             });
         let editor = &mut self.schematic.session.editor;
-        editor.selection.clear();
-        for wire_id in &net.wire_ids {
-            editor.selection.select_wire(*wire_id);
-        }
-        if net.wire_ids.is_empty() {
-            for terminal in &net.terminals {
-                editor.selection.select_component(terminal.component_id);
-            }
-        }
+        editor.selection = selection;
         editor
             .net_highlight
             .highlight_named_wires(&net.name, net.wire_ids.iter().copied().collect());
@@ -162,9 +170,57 @@ impl Model {
         self.selected_conductor_net(&self.active_design_nets())
     }
 
+    /// Prefer a scalar tap's wire, then the bus carrying a projected bit.
+    /// Selecting the attached instances would also select every other bit.
+    pub fn design_net_selection(
+        &self,
+        names: &[&str],
+        wire_ids: &[u64],
+        component_ids: impl IntoIterator<Item = u64>,
+    ) -> Selection {
+        let mut selection = Selection::default();
+        for wire_id in wire_ids {
+            selection.select_wire(*wire_id);
+        }
+        if wire_ids.is_empty() {
+            for name in names {
+                for bus in bus_bit_segments(self.schematic.document(), name) {
+                    selection.select_bus(bus.id);
+                }
+            }
+            if selection.buses.is_empty() && !names.iter().any(|name| name.contains('#')) {
+                for component_id in component_ids {
+                    selection.select_component(component_id);
+                }
+            }
+        }
+        selection
+    }
+
+    /// Check the highlighted name and every selected object against the current drawing.
+    pub fn whole_net_selection_matches(&self, net: &DesignNet) -> bool {
+        let editor = &self.schematic.session.editor;
+        if !editor
+            .net_highlight
+            .selected_net_name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&net.name))
+        {
+            return false;
+        }
+
+        let expected = self.design_net_selection(
+            &[&net.name],
+            &net.wire_ids,
+            net.terminals.iter().map(|pin| pin.component_id),
+        );
+        !expected.is_empty()
+            && editor.net_highlight.highlighted_wires == expected.wires
+            && editor.selection == expected
+    }
+
     /// The net a navigator or inspector row selected, while the selection
-    /// and the light are still exactly what it set: its wires, or the
-    /// instances on it when it has none, and nothing else.
+    /// and the light are still exactly what it set.
     #[must_use]
     pub fn selected_whole_net(&self, nets: &[DesignNet]) -> Option<String> {
         let editor = &self.schematic.session.editor;
@@ -172,31 +228,8 @@ impl Model {
         let net = nets
             .iter()
             .find(|net| net.name.eq_ignore_ascii_case(name))?;
-        if editor.net_highlight.highlighted_wires != net.wire_ids.iter().copied().collect() {
-            return None;
-        }
-        let selection = &editor.selection;
-        let no_other_classes = selection.wire_segments.is_empty()
-            && selection.wire_vertices.is_empty()
-            && selection.junctions.is_empty()
-            && selection.buses.is_empty()
-            && selection.bus_taps.is_empty()
-            && selection.net_labels.is_empty()
-            && selection.design_notes.is_empty()
-            && selection.documentation_shapes.is_empty()
-            && selection.probes.is_empty();
-        let exact_wires = selection.wires == net.wire_ids.iter().copied().collect();
-        let exact_components = if net.wire_ids.is_empty() {
-            selection.components
-                == net
-                    .terminals
-                    .iter()
-                    .map(|terminal| terminal.component_id)
-                    .collect()
-        } else {
-            selection.components.is_empty()
-        };
-        (no_other_classes && exact_wires && exact_components).then(|| net.name.clone())
+        self.whole_net_selection_matches(net)
+            .then(|| net.name.clone())
     }
 
     /// The one net the selected wires, junctions and net labels lie on.
@@ -276,6 +309,53 @@ mod tests {
     use super::*;
     use crate::simulation::table_route::generate_netlist;
     use crate::state::{ComponentType, Point};
+
+    #[test]
+    fn a_bit_outside_a_sparse_declaration_never_matches_an_empty_selection() {
+        use crate::state::{Bus, BusDeclaration};
+        use rspice_design::connectivity::summary::NetClass;
+        let mut model = Model::session_start();
+        model.schematic.document_mut_for_test().buses.push(
+            Bus::segment(
+                9,
+                Point::origin(),
+                Point::new(80, 0),
+                Some(BusDeclaration::parse("RX[7:4]").unwrap()),
+            )
+            .unwrap(),
+        );
+        let mut bit = DesignNet {
+            name: "RX#2".to_owned(),
+            authored_name: true,
+            other_names: Vec::new(),
+            class: NetClass::Signal,
+            terminals: vec![],
+            port: None,
+            wire_ids: vec![],
+            domain: Default::default(),
+        };
+        model
+            .schematic
+            .session
+            .editor
+            .net_highlight
+            .highlight_named_wires(&bit.name, HashSet::new());
+        assert!(
+            model
+                .design_net_selection(&[&bit.name], &[], [2, 3])
+                .is_empty()
+        );
+        assert_eq!(model.selected_whole_net(std::slice::from_ref(&bit)), None);
+        bit.name = "RX#5".to_owned();
+        model
+            .schematic
+            .session
+            .editor
+            .net_highlight
+            .highlight_named_wires(&bit.name, HashSet::new());
+        model.schematic.session.editor.selection.select_only_bus(9);
+        assert_eq!(model.selected_whole_net(&[bit]).as_deref(), Some("RX#5"));
+    }
 
     /// An output names a net nobody named by its number, and so does the
     /// deck. A source added further left has both of its nets numbered after

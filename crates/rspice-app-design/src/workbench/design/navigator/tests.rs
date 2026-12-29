@@ -114,7 +114,7 @@ fn selecting_a_bus_bit_preserves_its_identity_without_selecting_instances_or_sib
         wire_ids: Vec::new(),
         domain: Default::default(),
     };
-    let selection = navigator_net_selection(&model, &[&bit.name], &[], [2, 3]);
+    let selection = model.design_net_selection(&[&bit.name], &[], [2, 3]);
     assert_eq!(selection.single_bus(), Some(10));
     assert!(selection.components.is_empty());
     assert_eq!(
@@ -131,7 +131,7 @@ fn selecting_a_bus_bit_preserves_its_identity_without_selecting_instances_or_sib
     assert!(navigator_net_selection_matches(&model, &bit));
     bit.name = "RX#2".to_owned();
     assert!(!navigator_net_selection_matches(&model, &bit));
-    let tapped = navigator_net_selection(&model, &[&bit.name], &[13], [2, 3]);
+    let tapped = model.design_net_selection(&[&bit.name], &[13], [2, 3]);
     assert!(tapped.has_wire(13));
     assert!(tapped.buses.is_empty() && tapped.components.is_empty());
 }
