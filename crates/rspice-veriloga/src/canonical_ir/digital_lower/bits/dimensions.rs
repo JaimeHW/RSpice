@@ -35,7 +35,8 @@ fn bounds(
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
-    let mut source = dimension_source(operand);
+    let mut shifted = false;
+    let mut source = dimension_source(operand, &mut shifted);
     if !std::ptr::eq(source, operand) {
         target.object = object(query_source(source)?);
         if target.is_array(lowerer) {
@@ -58,23 +59,32 @@ fn bounds(
             Some((signed, two_state, origin))
         };
         // A preserving operator can also wrap an inner conditional.
-        let mut arms = source.query_arms_by(dimension_source);
-        let first = describe(arms.next()?, &mut dims)?;
-        let mut next = Dimensions::default();
-        if arms.all(|arm| {
-            next.ranges.clear();
-            describe(arm, &mut next) == Some(first) && next == dims
-        }) {
+        let (same, enumerated) = {
+            let mut arms = source.query_arms_by(|arm| dimension_source(arm, &mut shifted));
+            let first = describe(arms.next()?, &mut dims)?;
+            let mut next = Dimensions::default();
+            let same = arms.all(|arm| {
+                next.ranges.clear();
+                describe(arm, &mut next) == Some(first) && next == dims
+            });
+            (same, first.2.is_some())
+        };
+        if same && !(shifted && enumerated) {
             return Some(dims);
         }
         dims.ranges.clear();
+    } else if shifted && target.enum_origin(lowerer, Some(source)).is_some() {
+        // A shifted enum yields an integral result with normalized bounds.
+        source = operand;
+        target.object = None;
     }
     fill(lowerer, shapes, source, target, &mut dims, false)?;
     Some(dims)
 }
 
-fn dimension_source(mut expr: &Expression) -> &Expression {
-    while let Some(inner) = expr.dimension_operand() {
+fn dimension_source<'a>(mut expr: &'a Expression, shifted: &mut bool) -> &'a Expression {
+    while let Some((inner, shift)) = expr.dimension_operand() {
+        *shifted |= shift;
         expr = inner;
     }
     expr

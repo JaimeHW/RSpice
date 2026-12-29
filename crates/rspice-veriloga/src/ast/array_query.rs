@@ -45,7 +45,7 @@ impl Expression {
 
     fn query_terms_by<'a>(
         &'a self,
-        source: impl Fn(&'a Self) -> &'a Self,
+        mut source: impl FnMut(&'a Self) -> &'a Self,
     ) -> impl Iterator<Item = (&'a Self, bool)> {
         let mut current = Some(self);
         let mut pending = Vec::new();
@@ -67,25 +67,25 @@ impl Expression {
 
     pub(crate) fn query_arms_by<'a>(
         &'a self,
-        source: impl Fn(&'a Self) -> &'a Self,
+        source: impl FnMut(&'a Self) -> &'a Self,
     ) -> impl Iterator<Item = &'a Self> {
         self.query_terms_by(source)
             .filter(|(_, arm)| *arm)
             .map(|(expr, _)| expr)
     }
 
-    /// Unary arithmetic, bitwise complement, shifts and integral powers
-    /// take the packed dimensions of their operand or left operand.
-    pub(crate) fn dimension_operand(&self) -> Option<&Self> {
+    /// Follow the operand supplying packed dimensions. Flag shifts so
+    /// the query can distinguish a shifted enum from an ordinary vector.
+    pub(crate) fn dimension_operand(&self) -> Option<(&Self, bool)> {
         use super::{BinaryOp, UnaryOp};
         match self {
             Self::Unary(op) if matches!(op.op, UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot) => {
-                Some(&op.operand)
+                Some((&op.operand, false))
             }
             Self::Binary(op) if matches!(op.op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Pow) => {
-                Some(&op.left)
+                Some((&op.left, !matches!(op.op, BinaryOp::Pow)))
             }
-            Self::Digital(DigitalExpr::ArithmeticShiftRight(op)) => Some(&op.left),
+            Self::Digital(DigitalExpr::ArithmeticShiftRight(op)) => Some((&op.left, true)),
             _ => None,
         }
     }

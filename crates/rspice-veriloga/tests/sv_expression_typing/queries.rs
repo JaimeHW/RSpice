@@ -301,6 +301,28 @@ fn conditional_fixed_array_queries_keep_element_and_unpacked_axes() {
 }
 
 #[test]
+fn shifts_normalize_enum_axes_and_keep_vector_axes() {
+    let source = r#"module m;
+        typedef enum logic signed [7:4] {RED,GREEN} color_t;
+        color_t x,y,a[0:1];
+        logic signed [7:4] plain;
+        int i,calls;
+        function automatic int step(); calls++; return 1; endfunction
+        localparam int FIRST=$left(x<<0);
+        logic [10:0] result;
+        initial begin
+            i=1; calls=0;
+            result={FIRST===3,$right(RED>>i)===0,$left(color_t'(i)>>>i)===3,
+                $left(a[i]<<<step())===3,$left((i?x:y)<<i)===3,
+                $left(i?x:(y<<i))===3,$right(i?(x>>i):y)===0,
+                $left(i?(plain<<i):plain)===7,$left(~x)===7,$right(x**i)===4,
+                calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111111111"]);
+}
+
+#[test]
 fn packed_enum_choices_keep_axes_only_for_the_same_declaration() {
     let source = r#"module m;
         typedef enum logic [7:4] {RED,GREEN} color_t;
