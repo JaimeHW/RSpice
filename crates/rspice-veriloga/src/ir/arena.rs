@@ -1549,6 +1549,7 @@ impl ArithmeticSharing {
                 | Node::FreezeDerivative(_)
                 | Node::Limexp(_)
                 | Node::Limit(..)
+                | Node::NamedLimit { .. }
                 | Node::TableGrid { .. }
                 | Node::TableLookup { .. }
                 | Node::TableDerivativeApply { .. }
@@ -1638,6 +1639,8 @@ impl ArithmeticSharing {
                 // Repeated evaluations of one $limit site read the
                 // same pinned previous Newton iterate.
                 | Node::Limit(..)
+                | Node::NamedLimit { .. }
+                | Node::LimiterPrevious(_)
                 | Node::Ddt(_)
                 | Node::DdtDerivative { .. }
                 | Node::Idt(..)
@@ -1659,8 +1662,7 @@ impl ArithmeticSharing {
                     _,
                 ) => false,
                 Node::IdtCompanion(_) | Node::Heavy(..) => true,
-                // In particular, leave calls into the host and named
-                // limiter bodies entirely outside this optimization.
+                // Leave calls into the host outside this optimization.
                 _ => return None,
             };
             if let Some(&can_save) = reusable.get(&id) {

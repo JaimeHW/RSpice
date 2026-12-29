@@ -1774,10 +1774,16 @@ impl CodeGenerator {
                     // restore each limiter's history into the other's.
                     self.emit_expr(arena, proposed, emit_ctx, program)?;
                     let state_id = emit_ctx.integration_slot(id, &self.limit_state_count);
+                    // The previous iterate is relative to this limiter's
+                    // slot. Only its final value can outlive the body.
+                    let mark = program.sharing.as_ref().map_or(0, |s| s.checkpoint());
                     self.named_limiter_slots.borrow_mut().push(state_id);
                     let body = self.emit_expr(arena, candidate, emit_ctx, program);
                     self.named_limiter_slots.borrow_mut().pop();
                     body?;
+                    if let Some(share) = program.sharing.as_mut() {
+                        share.restore(mark);
+                    }
                     program
                         .instructions
                         .push(Instruction::NamedLimiterStore(state_id));

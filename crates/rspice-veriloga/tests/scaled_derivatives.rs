@@ -274,6 +274,41 @@ fn nested_limited_slope_separates_noise_sources_from_the_dc_program() {
 }
 
 #[test]
+fn shared_limiter_values_keep_each_calls_previous_iterate() {
+    use support::collect_stamps;
+    let mut term = "$limit(V(p),clip,0.125)+$limit(V(p),clip,0.25)".to_owned();
+    for _ in 0..4 {
+        term = format!("tanh({term})");
+    }
+    let fixture = DeviceFixture::compile(&format!(
+        "module m(p); inout p; electrical p;
+         analog function real clip;
+             input proposed,old,step; real proposed,old,step;
+             begin clip=min(proposed,old+step); end
+         endfunction
+         analog I(p)<+{term}; endmodule"
+    ));
+    for j in &fixture.model.stamp_programs[0].jacobian_programs {
+        assert!(j.program.instructions.len() < 2_000);
+    }
+    let mut device = fixture.device("X", &[1]);
+    for step in 0..=8 {
+        let proposed = if step == 0 { 0.0 } else { 1.0 };
+        let (matrix, _) = collect_stamps(&mut device, &[proposed]);
+        let mut limited = f64::from(step) / 8.0 + f64::from(step.min(4)) / 4.0;
+        let mut slope = 2.0;
+        for _ in 0..4 {
+            limited = limited.tanh();
+            slope *= 1.0 - limited * limited;
+        }
+        assert!(
+            close(matrix[&(0, 0)], slope, 2.0),
+            "{step} {matrix:?} {slope}"
+        );
+    }
+}
+
+#[test]
 fn shared_slopes_next_to_charge_keep_rejected_trials_out_of_history() {
     use rspice_veriloga::codegen::AssignmentStep;
     use support::collect_stamps;
