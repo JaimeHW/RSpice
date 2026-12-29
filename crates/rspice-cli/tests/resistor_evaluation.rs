@@ -26,13 +26,13 @@ fn run(body: &str, analysis: &str) -> String {
     std::fs::read_to_string(result).unwrap()
 }
 
+/// The resistors of one model share what its card draws, also where the value
+/// waits for the temperature, as in LTspice 26.1.1.
 #[test]
 fn resistor_instances_preserve_seeded_samples_across_construction_paths() {
     let mut context = rspice_core::netlist::ParamContext::new();
     context.set_random_seed(37);
-    let expected: Vec<_> = (0..2)
-        .map(|_| rspice_core::netlist::expr::eval_expression("aunif(100,1)", &context).unwrap())
-        .collect();
+    let expected = rspice_core::netlist::expr::eval_expression("aunif(100,1)", &context).unwrap();
     for (model, instance) in [
         ("RSH={TEMP*0+aunif(100,1)}", "rm L=1 W=1"),
         ("RSH={TEMP*0+aunif(100,1)} KF={RSH}", "rm L=1 W=1"),
@@ -50,7 +50,7 @@ fn resistor_instances_preserve_seeded_samples_across_construction_paths() {
                 ),
                 ".OP",
             );
-            for (name, expected) in ["I(V1)", "I(V2)"].into_iter().zip(&expected) {
+            for name in ["I(V1)", "I(V2)"] {
                 let current = common::delimited_data_text(&csv, b',')
                     .lines()
                     .filter_map(|line| line.split_once(','))
