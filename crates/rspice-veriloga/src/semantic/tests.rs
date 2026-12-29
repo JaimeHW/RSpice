@@ -3583,8 +3583,8 @@ fn a_call_to_an_undeclared_function_is_an_unknown_function() {
 fn system_names_are_unsupported_when_standard_and_unknown_otherwise() {
     for (body, expected) in [
         (
-            "analog begin $fflush(1); I(p, n) <+ V(p, n); end",
-            "System task '$fflush' cannot be used in analog code",
+            "analog begin $timeformat(-9); I(p, n) <+ V(p, n); end",
+            "System task '$timeformat' cannot be used in analog code",
         ),
         (
             "analog begin $foobar(1); I(p, n) <+ V(p, n); end",
