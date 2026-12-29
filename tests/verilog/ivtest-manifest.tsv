@@ -369,7 +369,7 @@ complex_lidx	vlg	passed	L4	pass	PASSED
 con_tri	vlg	passed	L1	pass	PASSED
 concat3	vlg	passed	L3	pass	PASSED
 concat4	vlg	passed	L3	pass	PASSED
-concat_zero_wid_fail	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+concat_zero_wid_fail	vlg	ce	L1	pass	language error: a concatenation with zero total width is invalid
 concat_zero_wid_fail2	vlg	passed	L1	pass	PASSED
 cond_band	vlg	passed	L1	pass	PASSED
 cond_wide	vlg	passed	L1	pass	PASSED
@@ -963,8 +963,8 @@ pr1916261	vlg	passed	L1	pass	PASSED
 pr1921332	vlg	co	L7	pass	compiled
 pr1924845	vlg	passed	L1	pass	PASSED
 pr1925356	vlg	passed	L1	pass	PASSED
-pr1925363a	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
-pr1925363b	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1925363a	vlg	ce	L1	pass	language error: negative replication count in a continuous assignment
+pr1925363b	vlg	ce	L1	pass	language error: negative replication count in a procedural assignment
 pr1932444	vlg	passed	L1	pass	PASSED
 pr1934744	vlg	passed	L4	pass	PASSED
 pr1936363	vlg	gold	L1	pass	matches the gold file
@@ -988,8 +988,8 @@ pr1960633	vlg	passed	L1	pass	testbench gap: no defines (__ICARUS__); PASSED
 pr1963240	vlg	gold	L1	pass	matches the gold file
 pr1963960	vlg	passed	L5	pass	PASSED
 pr1963962	vlg	gold	L5	pass	matches the gold file
-pr1971662a	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
-pr1971662b	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1971662a	vlg	ce	L1	pass	language error: unknown replication count in a procedural assignment
+pr1971662b	vlg	ce	L1	pass	language error: unknown replication count in a net initializer
 pr1978358	vlg	passed	-	excluded:systemverilog:var	
 pr1978358b	vlg	passed	-	excluded:systemverilog:var	
 pr1978358c	vlg	passed	-	excluded:systemverilog:var	
@@ -1462,7 +1462,7 @@ redef_net_error	vlg	ce	L1	pass	language error: Duplicate symbol: 'value' already
 redef_reg_error	vlg	ce	L1	pass	language error: Duplicate symbol: 'value' already defined
 repeat2	vlg	passed	L1	pass	PASSED
 repeat_expr_probe	vlg	passed	L1	pass	PASSED
-repl_zero_wid_fail	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+repl_zero_wid_fail	vlg	ce	L1	pass	language error: zero replication cannot stand alone on the right-hand side
 repl_zero_wid_pass	vlg	passed	L1	pass	PASSED
 resetall	vlg	gold	-	excluded:flag-Wtimescale	
 resetall2	vlg	gold	-	excluded:flag-Wtimescale	
@@ -1770,7 +1770,7 @@ xnor_test	vlg	passed	L1	pass	PASSED
 z1	vlg	passed	L1	pass	PASSED
 z2	vlg	passed	L1	pass	PASSED
 zero_repl	vlg	passed	L1	pass	PASSED
-zero_repl_fail	vlg	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+zero_repl_fail	vlg	ce	L1	pass	language error: a nested replicated concatenation cannot have zero total width
 basicexpr	synth	passed	L1	pass	PASSED
 basicexpr2	synth	passed	L1	pass	PASSED
 basicexpr3	synth	passed	L1	pass	PASSED
@@ -2001,7 +2001,7 @@ pr1701890	vvp	gold	L3	pass	matches the gold file
 pr1864110a	vvp	gold	L1	pass	matches the gold file
 pr1864110b	vvp	gold	L1	pass	matches the gold file
 pr1864115	vvp	gold	L1	racy	passes in source order only; run-time error: process assign#2 (continuous assign, pr1864115.v:15) could not run: value 0 reached `$bitstoreal` with an `x` or `z` bit; the conversion is defined over an IEEE...
-pr1916261a	vvp	ce	L1	refused:feature	Unsupported feature: a concatenation requires a positive bounded width and non-negative constant replication counts
+pr1916261a	vvp	ce	L1	pass	language error: zero replication cannot stand alone in a conditional arm
 pr2509349a	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2509349b	vvp	gold	-	excluded:nonstandard-systf:$readmempath	
 pr2800985b	vvp	-	-	excluded:type-EF	
