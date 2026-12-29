@@ -797,12 +797,13 @@ fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
             if VoltageSources::pulse_holds_v2(spec) {
                 return guides;
             }
+            let [_, _, plateau, end] = VoltageSources::pulse_event_clocks(delay, rise, fall, width);
             guides.push(Guide {
-                time: delay + rise + width,
+                time: plateau,
                 label: "PW",
             });
             guides.push(Guide {
-                time: delay + rise + width + fall,
+                time: end,
                 label: "TF",
             });
             // A pulse with no authored period marks none.
@@ -941,10 +942,12 @@ pub(super) fn breakpoints_between(
             if let Some((delay, rise, fall, width, period)) = pulse_timing(spec, timing) {
                 collector.corner(delay);
                 if period == 0.0 {
-                    collector.corner(delay + rise);
+                    let [_, crest, plateau, end] =
+                        VoltageSources::pulse_event_clocks(delay, rise, fall, width);
+                    collector.corner(crest);
                     if !VoltageSources::pulse_holds_v2(spec) {
-                        collector.corner(delay + rise + width);
-                        collector.corner(delay + rise + width + fall);
+                        collector.corner(plateau);
+                        collector.corner(end);
                     }
                 } else if period.is_finite() && period > 0.0 {
                     let offsets = [0.0, rise, rise + width, rise + width + fall];
@@ -961,9 +964,13 @@ pub(super) fn breakpoints_between(
                         if !base.is_finite() || base > to || base > ends {
                             break;
                         }
-                        for offset in offsets {
-                            if offset <= period && base + offset <= ends {
-                                collector.corner(base + offset);
+                        let clocks = VoltageSources::pulse_event_clocks(base, rise, fall, width);
+                        for (offset, clock) in offsets.into_iter().zip(clocks) {
+                            if offset <= period
+                                && (base >= 0.0 || clock <= base + period)
+                                && clock <= ends
+                            {
+                                collector.corner(clock);
                             }
                         }
                         // A late zoom window can still exceed the range
@@ -1724,6 +1731,41 @@ mod tests {
         let points = breakpoints_between(&spec, timing(3.), 0., 2.125, 4);
         assert_eq!(points.times, [0.75, 1.25, 1.875, 2.]);
         assert!(points.saturated);
+    }
+
+    #[test]
+    fn advanced_pulse_fall_preview_keeps_clocks_between_plot_columns() {
+        let start = 2.0_f64.powi(-42);
+        let fall = 2.0_f64.powi(-50);
+        let timing = timing(2.0 * start);
+        for period in [0.0, 2048.0] {
+            let spec = SourceSpec::Pulse {
+                v1: 0.0,
+                v2: 1.0,
+                delay: -1024.0,
+                rise: 0.5,
+                fall,
+                width: 1023.5 + start,
+                period,
+                pulse_count: 0.0,
+                width_defaults_to_zero: false,
+                timing_rule: Default::default(),
+            };
+            let timing = PreviewTiming {
+                rules: rspice_core::config::SpiceDialect::Xyce.into(),
+                ..timing
+            };
+            let points = breakpoints_between(&spec, timing, 0.0, timing.tstop, 4);
+            assert_eq!(points.times, [start, start + fall]);
+            let marks = guides(&spec, timing);
+            assert!(marks.iter().any(|g| g.label == "PW" && g.time == start));
+            assert!(
+                marks
+                    .iter()
+                    .any(|g| g.label == "TF" && g.time == start + fall)
+            );
+            assert_eq!(evaluate_at(&spec, start + fall / 2.0, timing), 0.5);
+        }
     }
 
     #[test]
