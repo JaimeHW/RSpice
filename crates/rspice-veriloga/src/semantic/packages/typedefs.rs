@@ -709,6 +709,16 @@ fn resolve_signature<'a>(
     Ok(())
 }
 
+pub(super) fn bind_signatures(
+    module: &mut Module,
+    types: Option<&SvTypes>,
+) -> Result<(), SemanticError> {
+    for function in &mut module.digital_routines {
+        bind_signature(function, types, &module.typedefs)?;
+    }
+    Ok(())
+}
+
 pub(super) fn bind_signature(
     function: &mut DigitalRoutine,
     types: Option<&SvTypes>,

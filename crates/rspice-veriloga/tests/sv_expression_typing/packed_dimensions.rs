@@ -1427,3 +1427,49 @@ fn packed_routine_locals_use_the_declaration_and_actual_type_axes() {
     module m; leaf #(.T(logic[3:0])) u(); endmodule"#;
     assert_eq!(execute(source, ["u.result"]), ["01100101"]);
 }
+
+#[test]
+fn function_arguments_results_and_locals_follow_each_type_override() {
+    let body = r#"module leaf #(parameter type T=logic);
+        logic[7:0] result, constant_result;
+        function automatic T inv(input T x);
+            T copy;
+            copy=x;
+            inv=~copy;
+        endfunction
+        localparam T K=inv(8'h51);
+        if(1) begin:g
+            initial begin
+                result=inv(8'h5a);
+                constant_result=K;
+            end
+        end
+    endmodule"#;
+    for (actual, expected) in [
+        ("logic signed [3:0]", ["00000101", "11111110"]),
+        ("logic [3:0]", ["00000101", "00001110"]),
+        ("bit [7:0]", ["10100101", "10101110"]),
+    ] {
+        let source = format!("{body} module m; leaf #(.T({actual})) u(); endmodule");
+        assert_eq!(
+            execute(&source, ["u.result", "u.constant_result"]),
+            expected,
+            "{actual}"
+        );
+    }
+}
+
+#[test]
+fn multidimensional_type_overrides_set_the_shape_of_routine_locals() {
+    let source = r#"module leaf #(parameter type T=logic);
+        logic [7:0] result;
+        function automatic logic [7:0] swap(input logic [7:0] d);
+            T copy;
+            copy=d;
+            return {copy[0],copy[1]};
+        endfunction
+        initial result=swap(8'hab);
+    endmodule
+    module m;leaf #(.T(logic[1:0][3:0])) u(); endmodule"#;
+    assert_eq!(execute(source, ["u.result"]), ["10111010"]);
+}

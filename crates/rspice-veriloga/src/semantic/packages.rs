@@ -793,8 +793,9 @@ impl BoundModule {
     /// Point each of `module`'s nettype nets at the resolution function its
     /// nettype names.
     fn apply_nets(&self, module: &mut Module) -> Result<(), SemanticError> {
-        for function in &mut module.digital_routines {
-            typedefs::bind_signature(function, self.types.as_deref(), &module.typedefs)?;
+        // A generic module keeps the original signatures in its prototype.
+        if module.type_parameters.is_empty() {
+            typedefs::bind_signatures(module, self.types.as_deref())?;
         }
         module
             .digital_routines

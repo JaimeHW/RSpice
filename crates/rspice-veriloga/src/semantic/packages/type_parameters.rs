@@ -207,8 +207,10 @@ pub(crate) fn require_root_defaults(
 }
 
 pub(super) fn apply(module: &mut Module, types: Arc<SvTypes>) -> Result<(), SemanticError> {
+    super::typedefs::bind_signatures(module, Some(&types))?;
     types.apply(module)?;
     if let Some(template) = &mut module.generate_template {
+        super::typedefs::bind_signatures(&mut template.module, Some(&types))?;
         types.apply(&mut template.module)?;
         template.module.sv_types = Some(types.clone());
     }
