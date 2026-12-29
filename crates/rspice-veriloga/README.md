@@ -792,13 +792,20 @@ mode used for each group.
   and the parent supplies the values. Module-level packed vectors and
   arrays accept positional patterns, replication and a single `default`
   key. Numeric index keys are unsupported.
+  A typedef or a [type parameter](tests/sv_ports/type_parameters.rs)
+  can supply the dimensions. With `typedef logic [3:0] nibble_t;`,
+  both `nibble_t'{1,0,1,1}` and `nibble_t'('{1,0,1,1})` yield `4'hb`,
+  including in a generate condition. A one-element pattern such as
+  `'{1}` needs a declared axis such as `logic [0:0]`. A scalar
+  `logic` has no axis.
 * A [packed array field](tests/sv_expression_typing/records.rs) keeps its
   axes inside a packed struct or union. With
   `typedef struct packed {logic [1:0][7:0] data; logic valid;} packet_t;`,
   `p.data[0]` selects bits 8 through 1 of a `packet_t p`. A partial write
   to this row cannot change `p.valid` or the other byte. The field also
   accepts a named packed element type, as in `byte_t [1:0] data;`.
-  Use a packed value for the field in a named assignment pattern.
+  The nested pattern `p='{data:'{1,5}, valid:1};` assigns `8'h01`
+  to `p.data[1]`, `8'h05` to `p.data[0]` and `1'b1` to `p.valid`.
 * [Enum methods](tests/sv_expression_typing.rs) use declaration order.
   With `typedef enum {IDLE=3, RUN=0, DONE=1} state_t; state_t s;`,
   `s.first()` gives `IDLE`, `s.last()` gives `DONE` and `s.num()` gives 3.
