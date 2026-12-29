@@ -14,7 +14,6 @@ fn periodic_linear_points(
     points: &[(Value, Value)],
     period: Value,
     delay: Value,
-    time_offset: Value,
     repeat_from: Option<Value>,
     require_continuity: bool,
     zero_before_delay: bool,
@@ -30,8 +29,8 @@ fn periodic_linear_points(
     };
     let start = start.max(first_time);
     let &(last, _) = points.last().unwrap();
-    delay <= 0.0
-        && delay + (time_offset + start) <= 0.0
+    (!zero_before_delay || delay <= 0.0)
+        && delay + start <= 0.0
         && last > start
         && integral_cycles(period / (last - start))
         && (!require_continuity || continuous_repeat(points, start))
@@ -238,22 +237,18 @@ impl VoltageSources {
             } => Self::steady_pwl_drive(
                 points.iter().copied(),
                 *delay,
-                0.0,
+                None,
                 *repeat_from,
                 Self::pwl_zero_before_delay_in(context),
             ),
             SourceSpec::PwlFile {
-                time_scale,
-                time_offset,
-                delay,
-                repeat_from,
-                ..
+                delay, repeat_from, ..
             } => match pwl.file {
                 Some(file) => Self::steady_pwl_drive(
-                    file.unshifted_points(),
+                    file.raw_time_points(),
                     *delay,
-                    *time_offset,
-                    repeat_from.map(|start| time_scale * start),
+                    Some(file),
+                    *repeat_from,
                     Self::pwl_zero_before_delay_in(context),
                 ),
                 None => SteadyDrive::Aperiodic,
@@ -387,18 +382,22 @@ impl VoltageSources {
     /// else settled at its last knot. Before its delay it holds its first
     /// value, or is 0 where the dialect says so (`zero_before_delay`).
     fn steady_pwl_drive(
-        points: impl Iterator<Item = (Value, Value)>,
+        mut points: impl Iterator<Item = (Value, Value)>,
         delay: Value,
-        time_offset: Value,
+        file: Option<&crate::device::pwl_file::PwlWaveform>,
         repeat_from: Option<Value>,
         zero_before_delay: bool,
     ) -> SteadyDrive {
-        let points: Vec<(Value, Value)> = points.collect();
-        let Some(&(first_time, first_value)) = points.first() else {
+        let Some((first_time, first_value)) = points.next() else {
             return SteadyDrive::Constant;
         };
-        let &(last, _) = points.last().unwrap_or(&(first_time, first_value));
-        if points.iter().all(|&(_, value)| value == first_value) {
+        let mut last = first_time;
+        let mut constant = true;
+        for (time, value) in points {
+            last = time;
+            constant &= value == first_value;
+        }
+        if constant {
             return if zero_before_delay && delay > 0.0 && first_value != 0.0 {
                 SteadyDrive::Settles { at: delay }
             } else {
@@ -408,7 +407,7 @@ impl VoltageSources {
         // A negative table offset can move every knot before TD. A
         // source held at zero until TD has yet to make its first change.
         let active_from = |time: Value| {
-            let at = delay + (time_offset + time);
+            let at = file.map_or_else(|| delay + time, |file| file.project_time(time, delay));
             if zero_before_delay && delay > 0.0 {
                 at.max(delay)
             } else {
@@ -418,7 +417,12 @@ impl VoltageSources {
         match repeat_from {
             Some(start) if last > start.max(first_time) => {
                 let start = start.max(first_time);
-                SteadyDrive::periodic([last - start], active_from(start))
+                let period = (last - start) * file.map_or(1.0, |file| file.time_scale);
+                if period.is_finite() && period > 0.0 {
+                    SteadyDrive::periodic([period], active_from(start))
+                } else {
+                    SteadyDrive::Aperiodic
+                }
             }
             _ => SteadyDrive::Settles {
                 at: active_from(last),
@@ -790,14 +794,10 @@ impl VoltageSources {
                 ..
             } => !continuous_repeat(points, *start),
             SourceSpec::PwlFile {
-                time_scale,
                 repeat_from: Some(start),
                 ..
             } => pwl.file.is_some_and(|pwl| {
-                !pwl.has_finite_segment_slopes() || {
-                    let points: Vec<_> = pwl.unshifted_points().collect();
-                    !continuous_repeat(&points, time_scale * start)
-                }
+                !pwl.has_finite_segment_slopes() || !pwl.repeat_values_match(*start)
             }),
             _ => false,
         }
@@ -913,32 +913,25 @@ impl VoltageSources {
                 points,
                 period,
                 *delay,
-                0.0,
                 *repeat_from,
                 require_continuity,
                 Self::pwl_zero_before_delay_in(context),
             ),
-            SourceSpec::PwlFile {
-                time_scale,
-                time_offset,
-                delay,
-                repeat_from,
-                ..
-            } => {
-                let Some(pwl) = pwl.file else { return false };
-                if *time_scale <= 0.0 || !pwl.has_finite_segment_slopes() {
+            SourceSpec::PwlFile { repeat_from, .. } => {
+                let Some(file) = pwl.file else { return false };
+                if file.time_scale <= 0.0 || !file.has_finite_segment_slopes() {
                     return false;
                 }
-                let points: Vec<_> = pwl.unshifted_points().collect();
-                periodic_linear_points(
-                    &points,
-                    period,
-                    *delay,
-                    *time_offset,
-                    repeat_from.map(|start| time_scale * start),
-                    require_continuity,
-                    Self::pwl_zero_before_delay_in(context),
-                )
+                match Self::steady_drive(spec, context, pwl) {
+                    SteadyDrive::Constant => true,
+                    SteadyDrive::Periodic { periods, from } => {
+                        from <= 0.0
+                            && periods.iter().all(|&span| integral_cycles(period / span))
+                            && (!require_continuity
+                                || repeat_from.is_some_and(|start| file.repeat_values_match(start)))
+                    }
+                    _ => false,
+                }
             }
             SourceSpec::Pat {
                 vhi,
@@ -971,7 +964,6 @@ impl VoltageSources {
                         &points,
                         period,
                         *delay,
-                        0.0,
                         Some(0.0),
                         require_continuity,
                         false,
@@ -1022,7 +1014,7 @@ mod tests {
         for scale in [1e-30, 1e-18, 1e-12, 1.0, 1e12, 1e30] {
             let points = vec![(0.0, 0.0), (scale, 1.0), (2.0 * scale, 0.0)];
             assert!(
-                periodic_linear_points(&points, 2.0 * scale, 0.0, 0.0, Some(0.0), true, false),
+                periodic_linear_points(&points, 2.0 * scale, 0.0, Some(0.0), true, false),
                 "scale={scale:e}"
             );
             let file_waveform =
@@ -1088,18 +1080,116 @@ mod tests {
     #[test]
     fn steady_pwl_drive_waits_for_activation_of_an_advanced_table() {
         let points = [(0.0, 0.25), (0.5, 0.75), (1.0, 0.25)];
+        let file = crate::device::pwl_file::PwlWaveform::new(points.to_vec())
+            .unwrap()
+            .with_scaling(1.0, 1.0, -200.0, 0.0);
         for (masked, from, end) in [(true, 100.0, 100.0), (false, -100.0, -99.0)] {
             let drive = |repeat| {
-                VoltageSources::steady_pwl_drive(points.into_iter(), 100.0, -200.0, repeat, masked)
+                VoltageSources::steady_pwl_drive(
+                    points.into_iter(),
+                    100.0,
+                    Some(&file),
+                    repeat,
+                    masked,
+                )
             };
             assert_eq!(drive(Some(0.0)), SteadyDrive::periodic([1.0], from));
             assert_eq!(drive(None), SteadyDrive::Settles { at: end });
         }
         let negative = points.map(|(time, value)| (time - 200.0, value));
+        for masked in [false, true] {
+            assert_eq!(
+                periodic_linear_points(&negative, 1.0, 100.0, Some(-200.0), true, masked),
+                !masked
+            );
+        }
         assert_eq!(
-            VoltageSources::steady_pwl_drive(negative.into_iter(), 100.0, 0.0, None, true),
+            VoltageSources::steady_pwl_drive(negative.into_iter(), 100.0, None, None, true),
             SteadyDrive::Settles { at: 100.0 }
         );
+    }
+
+    #[test]
+    fn scaled_file_uses_raw_intervals_and_projected_repeat_activation() {
+        let scale = 1e-6;
+        for (first, offset, delay, skip, last) in [
+            (1e12, -2e6, 0.0, 0.0, 0.25),
+            (-1e12, 0.0, 1e6, 0.0, 0.25),
+            (1e12, 0.0, -1e6, 0.125, 0.375),
+        ] {
+            let start = first + skip;
+            let period = (1.0 - skip) * scale;
+            let file = crate::device::pwl_file::PwlWaveform::new(vec![
+                (first, 0.25),
+                (first + 0.5, 0.75),
+                (first + 1.0, last),
+            ])
+            .unwrap()
+            .with_scaling(scale, 1.0, offset, 0.0);
+            let spec = crate::netlist::SourceSpec::PwlFile {
+                path: "clock.csv".into(),
+                time_scale: scale,
+                value_scale: 1.0,
+                time_offset: offset,
+                value_offset: 0.0,
+                delay,
+                repeat_from: Some(start),
+                wav_channel: None,
+            };
+            let snapshot = PwlSnapshot {
+                file: Some(&file),
+                sorted: false,
+            };
+            let from = (start * scale + offset) + delay;
+            assert_eq!(
+                VoltageSources::steady_drive(&spec, None, snapshot),
+                SteadyDrive::periodic([period], from)
+            );
+            assert_eq!(
+                VoltageSources::periodic_waveform(&spec, period, None, snapshot, true),
+                from <= 0.0
+            );
+            assert!(!VoltageSources::jumps_as_it_repeats(&spec, None, snapshot));
+            let rejected =
+                |at| VoltageSources::unrepeated_drive(&spec, period, at, None, snapshot).is_some();
+            assert!(!rejected(from.max(0.0)));
+            if from > 0.0 {
+                assert!(rejected(from.next_down()));
+            }
+        }
+    }
+
+    #[test]
+    fn tiny_raw_file_intervals_preserve_finite_physical_slopes() {
+        let dt = 1e-312;
+        let scale = 1e306;
+        let file =
+            crate::device::pwl_file::PwlWaveform::new(vec![(0.0, 0.0), (dt, 1.0), (2.0 * dt, 0.0)])
+                .unwrap()
+                .with_scaling(scale, 1.0, 0.0, 0.0);
+        let spec = crate::netlist::SourceSpec::PwlFile {
+            path: "tiny.csv".into(),
+            time_scale: scale,
+            value_scale: 1.0,
+            time_offset: 0.0,
+            value_offset: 0.0,
+            delay: 0.0,
+            repeat_from: Some(0.0),
+            wav_channel: None,
+        };
+        let snapshot = PwlSnapshot {
+            file: Some(&file),
+            sorted: false,
+        };
+        assert!(file.has_finite_segment_slopes());
+        assert!(VoltageSources::periodic_waveform(
+            &spec,
+            (2.0 * dt) * scale,
+            None,
+            snapshot,
+            true
+        ));
+        assert!(!VoltageSources::jumps_as_it_repeats(&spec, None, snapshot));
     }
 
     #[test]
@@ -1170,7 +1260,6 @@ mod tests {
                 &points,
                 scale,
                 0.0,
-                0.0,
                 Some(0.0),
                 false,
                 false
@@ -1178,7 +1267,6 @@ mod tests {
             assert!(!periodic_linear_points(
                 &points,
                 scale,
-                0.0,
                 0.0,
                 Some(0.0),
                 true,

@@ -193,7 +193,9 @@ impl PwlWaveform {
         .map(|(start, period)| (self.project_time(start, 0.0), period * self.time_scale))
     }
 
-    fn project_time(&self, raw: Value, source_delay: Value) -> Value {
+    /// A raw table timestamp on the physical source clock.
+    #[doc(hidden)]
+    pub fn project_time(&self, raw: Value, source_delay: Value) -> Value {
         let at = crate::numerics::scaled_table_time(raw, self.time_scale, self.time_offset);
         if at.is_finite() || source_delay == 0.0 {
             return at + source_delay;
@@ -711,6 +713,14 @@ impl PwlWaveform {
         .map(|interval| interval * self.time_scale.abs())
     }
 
+    /// Compare a virtual repeat endpoint before projecting the raw time.
+    /// Interpolate before scaling the value, as playback does.
+    #[doc(hidden)]
+    pub fn repeat_values_match(&self, start: Value) -> bool {
+        self.raw_component::<false>(start.max(self.times[0]), None, None, |raw| raw)
+            == self.scale_value(self.values[self.values.len() - 1])
+    }
+
     /// A regular prescribed winding current needs finite physical slopes.
     /// Small but nonzero time intervals are valid; machine epsilon is a
     /// relative precision, not a duration below which a ramp becomes a hold.
@@ -741,14 +751,21 @@ impl PwlWaveform {
             .map(|t| self.project_time(t, 0.0))
     }
 
-    /// Scaled authored points before the time offset. Structural checks
-    /// need the unrounded intervals and their actual knot values.
+    /// Authored times and played levels. Structural checks subtract raw
+    /// timestamps before scaling their differences, as playback does.
     #[doc(hidden)]
-    pub fn unshifted_points(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
+    pub fn raw_time_points(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
         self.times
             .iter()
             .zip(&self.values)
-            .map(|(&time, &value)| (time * self.time_scale, self.scale_value(value)))
+            .map(|(&time, &value)| (time, self.scale_value(value)))
+    }
+
+    /// Scaled authored points before the time offset.
+    #[doc(hidden)]
+    pub fn unshifted_points(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
+        self.raw_time_points()
+            .map(|(time, value)| (time * self.time_scale, value))
     }
 
     #[doc(hidden)]
