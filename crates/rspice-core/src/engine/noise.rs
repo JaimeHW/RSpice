@@ -38,8 +38,8 @@ use super::transient::device_noise::processes::{
 };
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::noise::{
-    Bsim3FlickerNoise, Bsim4FlickerNoise, CorrelatedNoisePair, LineNoise, NoiseContribution,
-    NoisePort, NoiseResult, NoiseSource, NoiseSourceIdentity, NoiseTotals,
+    Bsim3FlickerNoise, Bsim4FlickerNoise, CompensatedComplex, CorrelatedNoisePair, LineNoise,
+    NoiseContribution, NoisePort, NoiseResult, NoiseSource, NoiseSourceIdentity, NoiseTotals,
     PortNoiseCorrelationResult, ResistorAcNoise, SpiceNoiseBand,
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
@@ -200,25 +200,6 @@ fn unique_noise_catalog(mut catalog: Vec<NoiseSourceIdentity>) -> Vec<NoiseSourc
 struct BinaryScaledComplex {
     value: Complex64,
     exponent: i32,
-}
-
-#[derive(Clone, Copy, Default)]
-#[cfg(any(test, feature = "veriloga", feature = "veriloga-builtins-base"))]
-struct CompensatedComplex {
-    sum: Complex64,
-    correction: Complex64,
-}
-
-#[cfg(any(test, feature = "veriloga", feature = "veriloga-builtins-base"))]
-impl CompensatedComplex {
-    fn add(&mut self, value: Complex64) {
-        crate::numerics::compensated_add(&mut self.sum.re, &mut self.correction.re, value.re);
-        crate::numerics::compensated_add(&mut self.sum.im, &mut self.correction.im, value.im);
-    }
-
-    fn total(self) -> Complex64 {
-        self.sum + self.correction
-    }
 }
 
 /// Exponent-binned compensated sum. Opposite large terms cancel inside their
@@ -710,6 +691,21 @@ impl Engine {
             frequency,
             gain,
         )
+    }
+
+    fn nport_noise_amplitude(
+        branches: &[usize],
+        factor: &[Complex64],
+        adjoint: &[Complex64],
+        num_nodes: usize,
+    ) -> Complex64 {
+        CompensatedComplex::sum(branches.iter().zip(factor).map(|(&branch, &weight)| {
+            adjoint
+                .get(num_nodes + branch - 1)
+                .copied()
+                .unwrap_or_default()
+                * weight
+        }))
     }
 
     /// Lines and N-ports expose independent complex factors. Revisit them
@@ -4255,22 +4251,17 @@ impl Engine {
                 let factors = port.noise_factors(freq, temperature).map_err(|why| {
                     SimulationError::Circuit(format!("{} at {freq} Hz: {why}", port.name))
                 })?;
-                let transfer: Vec<Complex64> = port
-                    .branches
-                    .iter()
-                    .map(|&branch| {
-                        transfer_solution
-                            .get(num_nodes + branch - 1)
-                            .copied()
-                            .unwrap_or_default()
-                    })
-                    .collect();
                 let identity = NoiseSourceIdentity::device(port.name.clone());
                 let density = Self::factored_noise_density(
                     &identity,
-                    factors
-                        .iter()
-                        .map(|factor| transfer.iter().zip(factor).map(|(t, l)| t * l).sum()),
+                    factors.iter().map(|factor| {
+                        Self::nport_noise_amplitude(
+                            &port.branches,
+                            factor,
+                            transfer_solution,
+                            num_nodes,
+                        )
+                    }),
                     freq,
                     input_gain,
                 )?;

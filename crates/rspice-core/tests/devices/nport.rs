@@ -266,6 +266,74 @@ fn a_passive_block_is_as_noisy_as_its_network() {
     }
 }
 
+#[test]
+fn coherent_nport_noise_is_independent_of_port_order() {
+    // S = I - 11ᵀ/4 absorbs common mode only. With matched noiseless
+    // terminations the four noise voltages are identical, each kT·50/4.
+    let file = DataFile::new(
+        "nport-common-noise.s4p",
+        "# Hz S RI R 50\n\
+          1 0.75 0 -0.25 0 -0.25 0 -0.25 0\n\
+            -0.25 0 0.75 0 -0.25 0 -0.25 0\n\
+            -0.25 0 -0.25 0 0.75 0 -0.25 0\n\
+            -0.25 0 -0.25 0 -0.25 0 0.75 0\n",
+    );
+    // Ea and Ed cancel. Eb and Ec double the common voltage into a 1 MHz low-pass.
+    let expected = 1.380_649e-23 * 300.15 * 50.0;
+    for (order, gain) in [
+        ("a b c d", "1e18"),
+        ("a c d b", "-1e18"),
+        ("a d c b", "1e18"),
+    ] {
+        let network = format!(
+            "common mode\nS1 {order} 0 block\n.model block S TSTONEFILE={}\n\
+             Ra a 0 50 noiseless\nRb b 0 50 noiseless\nRc c 0 50 noiseless\nRd d 0 50 noiseless\n\
+             Ea t1 0 a 0 {gain}\nEb t2 t1 b 0 1\nEc t3 t2 c 0 1\nEd t4 t3 0 d {gain}\n\
+             Eout drive t4 in 0 1\nRout drive out 50 noiseless\nCout out 0 3.183098861837907n\n",
+            file.0
+        );
+        let deck = Netlist::parse(&format!("{network}V1 in 0 AC 1\n.end\n")).unwrap();
+        let point = engine()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "V1",
+                &[1e6],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let check = |label: &str, got: f64, want: f64| {
+            assert!(
+                (got - want).abs() < 1e-10 * want,
+                "{label}, {order}, {gain}: {got:e} vs {want:e}"
+            );
+        };
+        check("NOISE", point[0].output_noise_density, expected / 2.0);
+        check("input", point[0].input_referred_density, expected);
+
+        let ports = Netlist::parse(&format!(
+            "{network}P1 in 0 PORT=1 Z0=50\nRin in 0 50 noiseless\n\
+             P2 out 0 PORT=2 Z0=50\n.sp lin 1 1meg 1meg 1\n.end\n"
+        ))
+        .unwrap();
+        let result = engine()
+            .run_sp_with_abort(&ports, &sp_card(&ports), &NoAbort)
+            .unwrap();
+        let noise = result.port_noise.unwrap();
+        let current = noise.points[0].current_correlation[1][1].re;
+        check("Cy22", current, expected / 50.0_f64.powi(2));
+        check("noise factor", noise.two_port.unwrap()[0].noise_factor, 2.0);
+
+        let state = orbit(&deck);
+        let pn = engine()
+            .run_pnoise_from_pss_with_abort(&deck, &[0.5e6], "out", None, None, 3, &state, &NoAbort)
+            .unwrap();
+        check("PNOISE", pn.output_noise[0], expected / 1.25);
+    }
+}
+
 /// An amplifier's file with noise parameters at 1 and 2 GHz: Fmin in dB,
 /// Γopt in magnitude and degrees, and Rn over 50 Ω.
 const AMPLIFIER: &str = "! generated\n# GHz S MA R 50\n\

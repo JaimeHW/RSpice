@@ -34,6 +34,36 @@ use std::sync::Arc;
 /// Default temperature (K): 27°C = 300.15K (SPICE convention, ngspice REFTEMP)
 pub const T_NOMINAL: Value = 300.15;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CompensatedComplex {
+    sum: Complex64,
+    correction: Complex64,
+}
+
+impl CompensatedComplex {
+    pub(crate) fn add(&mut self, value: Complex64) {
+        crate::numerics::compensated_add(&mut self.sum.re, &mut self.correction.re, value.re);
+        crate::numerics::compensated_add(&mut self.sum.im, &mut self.correction.im, value.im);
+    }
+
+    pub(crate) fn total(self) -> Complex64 {
+        self.sum + self.correction
+    }
+
+    /// Sum the coherent terms of a single noise factor before squaring.
+    /// Two terms need only one rounded addition per component.
+    pub(crate) fn sum(terms: impl ExactSizeIterator<Item = Complex64>) -> Complex64 {
+        if terms.len() <= 2 {
+            return terms.sum();
+        }
+        let mut sum = Self::default();
+        for term in terms {
+            sum.add(term);
+        }
+        sum.total()
+    }
+}
+
 /// Complex short-circuit port-current noise correlation at one frequency.
 ///
 /// `current_correlation[i][j]` is

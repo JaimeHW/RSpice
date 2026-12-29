@@ -5,6 +5,7 @@
 //! exclude physical port terminations without subtracting large noise totals.
 
 use super::*;
+use crate::analysis::noise::CompensatedComplex;
 mod correlated;
 
 /// One differential voltage observed at a signed output sideband.
@@ -497,12 +498,13 @@ impl HbSolver {
                         }
                         for (channel, amplitude) in amplitudes.iter_mut().enumerate() {
                             let adjoint = &adjoints[channel * size..(channel + 1) * size];
-                            *amplitude = block
-                                .rows
-                                .iter()
-                                .zip(factor)
-                                .map(|(&row, &weight)| adjoint[row * s + band] * weight)
-                                .sum();
+                            *amplitude = CompensatedComplex::sum(
+                                block
+                                    .rows
+                                    .iter()
+                                    .zip(factor)
+                                    .map(|(&row, &weight)| adjoint[row * s + band] * weight),
+                            );
                         }
                         for row in 0..channels {
                             for column in 0..channels {

@@ -727,17 +727,7 @@ impl PortNoiseLinearization {
                 let amplitude = (0..self.num_ports)
                     .map(|slot| {
                         let adjoint = &workspace.port_adjoint[slot * stride..(slot + 1) * stride];
-                        port.branches
-                            .iter()
-                            .zip(&factor)
-                            .map(|(&branch, l)| {
-                                adjoint
-                                    .get(num_nodes + branch - 1)
-                                    .copied()
-                                    .unwrap_or_default()
-                                    * l
-                            })
-                            .sum()
+                        Engine::nport_noise_amplitude(&port.branches, &factor, adjoint, num_nodes)
                     })
                     .collect::<Vec<Complex64>>();
                 accumulate(&amplitude)?;
