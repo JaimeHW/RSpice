@@ -3281,6 +3281,30 @@ impl VoltageSources {
         (origin, final_start)
     }
 
+    /// The initial and final PAT holds override playback even when their
+    /// edges extend beyond their nominal pattern. Such edges occur once,
+    /// independently of the number of whole patterns skipped before t = 0.
+    #[doc(hidden)]
+    pub fn pat_extended_hold_clocks(
+        [delay, rise, fall]: [Value; 3],
+        data: &str,
+        duration: Value,
+        final_start: Value,
+    ) -> (Option<Value>, Option<Value>) {
+        if 0.5 * rise.max(fall) <= duration {
+            return (None, None);
+        }
+        let Some((first, last, _)) = Self::pat_data_shape(data) else {
+            return (None, None);
+        };
+        let release = 0.5 * if first == b'1' { rise } else { fall };
+        let hold = duration - 0.5 * if last == b'1' { fall } else { rise };
+        (
+            (release > duration).then_some(delay + release),
+            (hold < 0.0 && final_start.is_finite()).then_some(final_start + hold),
+        )
+    }
+
     pub(crate) fn pat_pattern_duration(data: &str, sample: Value) -> Option<Value> {
         let (_, _, bit_count) = Self::pat_data_shape(data)?;
         (sample.is_finite() && sample > 0.0).then_some(bit_count as Value * sample)

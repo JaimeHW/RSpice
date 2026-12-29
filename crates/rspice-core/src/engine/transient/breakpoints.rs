@@ -1039,18 +1039,37 @@ impl Engine {
                     pattern_duration,
                     *repeat_count,
                 );
-                let minimum = source_times.iter().copied().fold(0.0, Value::min);
-                let maximum = source_times.iter().copied().fold(0.0, Value::max);
+                let (release, hold) = crate::circuit::VoltageSources::pat_extended_hold_clocks(
+                    [*delay, *rise, *fall],
+                    data,
+                    pattern_duration,
+                    final_start,
+                );
+                let mut from = breakpoints.minimum_clock();
+                if let Some(clock) = release {
+                    Self::add_source_clock_if_in_range(breakpoints, clock, tstop);
+                    from = from.max(clock);
+                }
+                let mut to = tstop;
+                if let Some(clock) = hold {
+                    if clock >= from {
+                        Self::add_source_clock_if_in_range(breakpoints, clock, tstop);
+                    }
+                    to = to.min(clock);
+                }
+                if from > to {
+                    return Ok(());
+                }
+
                 // The next cycle supplies the shared seam. Adding the
                 // duration to an already rounded start can create a second
                 // clock one ulp away from the next cycle's actual origin.
-                source_times.retain(|&time| time != pattern_duration);
-                let mut cycle = ((breakpoints.minimum_clock() - origin - maximum)
-                    / pattern_duration)
+                source_times.retain(|&time| time >= 0.0 && time < pattern_duration);
+                let mut cycle = ((from - origin - pattern_duration) / pattern_duration)
                     .floor()
                     .max(0.0);
                 let first = origin + cycle * pattern_duration;
-                let last = (tstop - minimum).min(final_start);
+                let last = to.min(final_start);
                 if first > last {
                     return Ok(());
                 }
@@ -1076,13 +1095,16 @@ impl Engine {
                     }
                     previous = Some(start);
                     for &source_time in &source_times {
-                        Self::add_source_clock_if_in_range(breakpoints, start + source_time, tstop);
+                        let clock = start + source_time;
+                        if clock >= from {
+                            Self::add_source_clock_if_in_range(breakpoints, clock, to);
+                        }
                     }
-                    if start == final_start {
+                    if start == final_start && start + pattern_duration >= from {
                         Self::add_source_clock_if_in_range(
                             breakpoints,
                             start + pattern_duration,
-                            tstop,
+                            to,
                         );
                     }
                     if start == last {

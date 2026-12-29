@@ -1069,6 +1069,34 @@ fn native_steps_resolve_a_short_burst_after_a_long_idle_interval() {
 }
 
 #[test]
+fn pat_extended_holds_do_not_schedule_unplayed_patterns() {
+    let mut config = SimulationConfig::default();
+    config.resource_limits.max_result_values = 32;
+    let engine = Engine::new(config);
+    for (delay, rise, fall, repeats, expected) in [
+        (-10., 24.5, 1., 3, vec![2.25]),
+        (-10., 24.5, 1., 12, vec![2.25, 2.5, 3.5, 3.75]),
+        (0., 1e7, 1., -1, vec![]),
+        (
+            0.,
+            1.,
+            1e7,
+            -1,
+            vec![0., 0.5, 1.5, 2., 2.5, 3.5, 4., 4.5, 5.5, 6.],
+        ),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "long edges\nV1 v 0 PAT(1 0 {delay} {rise} {fall} 1 b10) R={repeats}\nR1 v 0 1k\n.end"
+        ))
+        .unwrap();
+        let events = engine
+            .transient_source_event_times_with_abort(&netlist, 6., 0.1, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(events, expected);
+    }
+}
+
+#[test]
 fn pat_schedules_only_the_cycles_that_touch_the_window() {
     let sample = 2.0_f64.powi(-39);
     let edge = sample / 4.;

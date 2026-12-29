@@ -693,6 +693,23 @@ fn overlapping_pat_edges_keep_the_clipped_ramp_charge() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn pat_initial_hold_ends_after_the_last_pattern() {
+    // The final pattern ends at -2 s. The initial high level lasts until
+    // TD + TR/2 = 2.25 s, when the low tail takes over.
+    let deck = Netlist::parse(
+        "advanced PAT\nV1 a 0 PAT(1 0 -10 24.5 1 1 b10) R=3\n\
+         C1 a 0 1p\nR1 a 0 1k\n.tran .1 6\n.end",
+    )
+    .unwrap();
+    let run = Engine::default().run_tran(&deck, 6.0, 0.1).unwrap();
+    let trace = action_current(&run, "C1");
+    assert_eq!(trace.points.len(), 1);
+    assert_eq!(trace.points[0].time, 2.25);
+    action_close(trace.points[0].charge_coulombs, -1e-12);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents_separate() {
     for (source, final_voltage, step) in [
         ("PAT(1 0 0 100p 100p 1n b10) R=0", 0.0, false),
