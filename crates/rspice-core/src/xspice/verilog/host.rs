@@ -1511,6 +1511,10 @@ impl DigitalHost {
         for &index in &order {
             if let Some(resume) = self.plan.processes[self.slots[index].process].startup_resume() {
                 self.run_activation(index, 0)?;
+                // A function called here can end the run before reaching Startup.
+                if self.hdl_finish().is_some() {
+                    return Ok(());
+                }
                 if self.slots[index].resume.as_ref().map(|state| state.block()) != Some(resume) {
                     return Err(DigitalRunError::Compile {
                         detail: format!(

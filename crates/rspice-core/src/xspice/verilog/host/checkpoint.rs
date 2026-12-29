@@ -3922,6 +3922,33 @@ endmodule"#;
     }
 
     #[test]
+    fn static_initializer_can_end_the_run_before_startup() {
+        use crate::xspice::verilog::effects::HdlFinishKind;
+        for (action, kind) in [
+            ("$finish", HdlFinishKind::Finish),
+            ("$stop", HdlFinishKind::Stop),
+            (r#"$fatal(1, "halt")"#, HdlFinishKind::Fatal),
+        ] {
+            let mut host = sv_host(&format!(
+                r#"`timescale 1ns/1ns
+                module tb;
+                    logic ran;
+                    function automatic logic startup();
+                        begin {action}; startup=1; end
+                    endfunction
+                    initial ran=1;
+                    initial begin static logic saved=startup(); ran=saved; end
+                endmodule"#
+            ));
+            host.start().unwrap();
+            let finish = host.hdl_finish().unwrap();
+            assert_eq!((finish.kind, finish.tick), (kind, 0));
+            assert_eq!(host.read(signal(&host, "ran")).unwrap().spelling(), "x");
+            assert!(host.checkpoint(HostCheckpointLimits::default()).is_err());
+        }
+    }
+
+    #[test]
     fn static_initialization_precedes_every_process_and_survives_final_restore() {
         const SOURCE: &str = r#"`timescale 1ns/1ns
 module tb;
