@@ -800,17 +800,33 @@ pub fn pwl_repeat_phase_and_cycle(
 #[cold]
 fn pwl_distant_phase(time: Value, end: Value, period: Value) -> Option<(Value, Value)> {
     let position = source_cycle_position(time, end, period);
-    let cycle = position.round();
-    let distance = time - scaled_table_time(cycle, period, end);
-    if distance.abs() < period.abs() {
-        return Some((if period > 0.0 { distance } else { -distance }, cycle));
+    if position < 1.0 / Value::EPSILON {
+        let cycle = position.round();
+        let distance = time - scaled_table_time(cycle, period, end);
+        let direction = period.signum();
+        if distance.abs() < period.abs() {
+            return Some((direction * distance, cycle));
+        }
+        // The nearest seam can be outside the represented range even when
+        // the quotient rounds to that integer. Count from its predecessor.
+        if !distance.is_finite() && cycle > 0.0 {
+            let previous = cycle - 1.0;
+            let phase = direction * (time - scaled_table_time(previous, period, end));
+            if phase.is_finite() {
+                return Some((phase, previous));
+            }
+        }
     }
     // A direct lookup can reach a quotient beyond the represented event train.
     let elapsed = time - end;
     let phase = if elapsed.is_finite() {
         (elapsed % period).abs()
     } else {
-        ((time % period - end % period) % period).abs()
+        // Opposing clocks can overflow even after signed remainder.
+        let a = (time % period).abs();
+        let b = (end % period).abs();
+        let wrap = period.abs() - b;
+        if a >= wrap { a - wrap } else { a + b }
     };
     phase.is_finite().then_some((phase, position.floor()))
 }
@@ -1066,6 +1082,25 @@ mod tests {
             minimum_pwl_interval([(0.0, 1.0), (1e-300, 1.0), (1.0, 1.0)]),
             None
         );
+    }
+
+    #[test]
+    fn pwl_phase_survives_an_unrepresentable_nearest_seam() {
+        for scale in [Value::MAX, -Value::MAX] {
+            // Even the sum of the two signed remainders would overflow.
+            let (phase, cycle) =
+                pwl_repeat_phase_and_cycle(0.86 * scale, -0.7 * scale, 0.9 * scale).unwrap();
+            assert_eq!(cycle, 1.0);
+            assert!((phase / scale.abs() - 0.66).abs() <= Value::EPSILON);
+            // The quotient rounds to three, but the third seam lies beyond MAX.
+            let (phase, cycle) =
+                pwl_repeat_phase_and_cycle(scale, -0.35 * scale, 0.45 * scale).unwrap();
+            assert_eq!(cycle, 2.0);
+            assert!((phase / scale.abs() - 0.45).abs() <= Value::EPSILON);
+            // Beyond consecutive cycles only the reduced phase is meaningful.
+            let period = scale.signum() * 11.0;
+            assert_eq!(pwl_repeat_displacement(scale, -scale, period), Some(6.0));
+        }
     }
 
     #[test]
