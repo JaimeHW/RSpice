@@ -264,29 +264,29 @@ impl Engine {
     /// the deck was read come back through a replay; those drawn for elements
     /// follow the stream at the build.
     fn step_run_netlist(
+        &self,
         netlist: &Netlist,
         overrides: &[(String, Value)],
         run_index: usize,
-        resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
         let seed = step_run_seed(netlist.params.random().seed(), run_index);
         if overrides.is_empty() && (run_index == 0 || netlist.params.parse_statistical_draws() == 0)
         {
-            let mut stepped = netlist.clone();
-            if run_index != 0 {
-                stepped.params.set_random_seed(seed);
+            let temperature = self.replay_temperature(netlist, None);
+            if temperature
+                .fixed
+                .is_none_or(|celsius| netlist.params.get("TEMP") == Some(celsius))
+                && (temperature.fallback.is_none() || netlist.options.temp.is_some())
+            {
+                let mut stepped = netlist.clone();
+                if run_index != 0 {
+                    stepped.params.set_random_seed(seed);
+                }
+                return Ok((stepped, 0));
             }
-            return Ok((stepped, 0));
         }
-        Self::replay_parameter_overrides_with_seed(
-            netlist,
-            overrides,
-            super::sensitivity::ReplayCapture::default(),
-            Some(seed),
-            resource_limits,
-            abort,
-        )
+        self.replay_sweep_parameters(netlist, overrides, None, Some(seed), abort)
     }
 
     fn push_step_result(
@@ -574,13 +574,8 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let (mut netlist, _) = Self::step_run_netlist(
-            base_netlist,
-            &reparse_overrides,
-            run_index,
-            self.config.resource_limits,
-            abort,
-        )?;
+        let (mut netlist, _) =
+            self.step_run_netlist(base_netlist, &reparse_overrides, run_index, abort)?;
         if let Some(temp_c) = temperature {
             apply_temperature_scalars(&mut netlist, temp_c);
         }
@@ -901,11 +896,10 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let (modified_netlist, rebuilt) = Self::step_run_netlist(
+            let (modified_netlist, rebuilt) = self.step_run_netlist(
                 netlist,
                 &[(param_name.to_ascii_uppercase(), value)],
                 run_index,
-                self.config.resource_limits,
                 abort,
             )?;
             any_binding |= rebuilt > 0;
@@ -998,13 +992,7 @@ impl Engine {
                 .cloned()
                 .zip(row.iter().copied())
                 .collect::<Vec<_>>();
-            let (netlist, _) = Self::step_run_netlist(
-                netlist,
-                &overrides,
-                row_index,
-                self.config.resource_limits,
-                abort,
-            )?;
+            let (netlist, _) = self.step_run_netlist(netlist, &overrides, row_index, abort)?;
             stepped.push((row_index as Value, netlist));
         }
 
@@ -1104,21 +1092,14 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
         match step_cmd.target {
-            StepTarget::Param => Self::step_run_netlist(
+            StepTarget::Param => self.step_run_netlist(
                 netlist,
                 &[(step_cmd.name.to_ascii_uppercase(), value)],
                 run_index,
-                self.config.resource_limits,
                 abort,
             ),
             StepTarget::Device | StepTarget::Model => {
-                let (mut stepped, _) = Self::step_run_netlist(
-                    netlist,
-                    &[],
-                    run_index,
-                    self.config.resource_limits,
-                    abort,
-                )?;
+                let (mut stepped, _) = self.step_run_netlist(netlist, &[], run_index, abort)?;
                 Self::apply_ast_step_value_in_place(&mut stepped, step_cmd, value)?;
                 Ok((stepped, 1))
             }
@@ -1253,13 +1234,8 @@ impl Engine {
             ));
         }
         let overrides = [("TEMP".to_string(), value)];
-        let (mut stepped, bindings) = Self::step_run_netlist(
-            netlist,
-            &overrides,
-            run_index,
-            self.config.resource_limits,
-            abort,
-        )?;
+        let (mut stepped, bindings) =
+            self.step_run_netlist(netlist, &overrides, run_index, abort)?;
         apply_temperature_scalars(&mut stepped, value);
         Ok((stepped, bindings.max(1)))
     }

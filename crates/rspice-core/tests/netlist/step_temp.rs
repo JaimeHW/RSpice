@@ -28,6 +28,49 @@ fn explicit_temp_deck(temp_c: f64) -> String {
 }
 
 #[test]
+fn dc_and_step_replay_eager_parameters_at_the_selected_temperature() {
+    use rspice_core::{SimulationConfig, SimulationConfigOverrides};
+    let deck = Netlist::parse(
+        "Thermal replay\n.param p=1\n.options temp={p*75}\n.param x={TEMP}\n\
+         I1 0 out .001\nR1 out 0 {1k*x}\n.end",
+    )
+    .unwrap();
+    let pinned = Engine::try_new_for_netlist(
+        SimulationConfig::default(),
+        &deck,
+        SimulationConfigOverrides {
+            temperature_kelvin: Some(348.15),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for (engine, last) in [
+        (Engine::default(), 150.),
+        (
+            Engine::new_with_resolved_config(pinned.config().clone()),
+            75.,
+        ),
+        (pinned, 75.),
+    ] {
+        for rows in [
+            engine.run_dc_sweep(&deck, "p", 1., 2., 1.).unwrap(),
+            engine.run_step(&deck, "p", &[1., 2.]).unwrap(),
+        ] {
+            assert_eq!(rows.len(), 2);
+            for ((_, op), expected) in rows.iter().zip([75., last]) {
+                assert!((op.try_voltage_named("out").unwrap() - expected).abs() < 1e-10);
+            }
+        }
+        assert!(engine.run_step(&deck, "missing", &[1.]).is_err());
+        let coordinates = engine.run_dc_sweep(&deck, "TEMP", 25., 50., 25.).unwrap();
+        assert_eq!(coordinates.len(), 2);
+        for (temperature, op) in coordinates {
+            assert!((op.try_voltage_named("out").unwrap() - temperature).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
 fn unrepresentable_spacing_is_reported_by_both_step_planners_and_dc() {
     use rspice_core::ResourceLimits;
     use rspice_core::abort_signal::NoAbort;

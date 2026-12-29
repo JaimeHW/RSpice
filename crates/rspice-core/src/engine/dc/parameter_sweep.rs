@@ -270,11 +270,11 @@ impl Engine {
         value: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize, Option<DcParameterSweepPlan>), SimulationError> {
-        let (mut deck, bindings) = Self::replay_parameter_reach(
+        let (mut deck, bindings) = self.replay_sweep_parameters(
             netlist,
-            parameter,
-            value,
-            self.config.resource_limits,
+            &[(parameter.to_owned(), value)],
+            Some(parameter),
+            None,
             abort,
         )?;
         // A card that draws reads the stream at its own position in the

@@ -2448,13 +2448,8 @@ impl Engine {
             swept.retain_overlay_parameters(retained);
             swept
         } else {
-            Self::create_perturbed_netlist_multi_with_limits_and_abort(
-                netlist,
-                &parameters,
-                self.config.resource_limits,
-                abort,
-            )?
-            .0
+            self.replay_sweep_parameters(netlist, &parameters, None, None, abort)?
+                .0
         };
         if let Some(celsius) = temperature {
             super::step::apply_temperature_scalars(&mut swept, celsius);
@@ -3243,11 +3238,11 @@ impl Engine {
                 (swept, Some(engine))
             }
             DcSweepVariable::Parameter(parameter) => (
-                Self::create_perturbed_netlist_with_limits_and_abort(
+                self.replay_sweep_parameters(
                     netlist,
-                    parameter,
-                    sweep_value,
-                    self.config.resource_limits,
+                    &[(parameter.clone(), sweep_value)],
+                    None,
+                    None,
                     abort,
                 )?
                 .0,
@@ -3319,11 +3314,11 @@ impl Engine {
             };
             let (swept, bindings) = match planned {
                 Some(planned) => planned,
-                None => Self::create_perturbed_netlist_with_limits_and_abort(
+                None => self.replay_sweep_parameters(
                     netlist,
-                    param_name,
-                    sweep_value,
-                    self.config.resource_limits,
+                    &[(param_name.to_owned(), sweep_value)],
+                    None,
+                    None,
                     abort,
                 )?,
             };

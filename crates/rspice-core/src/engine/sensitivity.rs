@@ -642,26 +642,26 @@ impl Engine {
         )
     }
 
-    /// The deck with `param_name` set to `param_value`, read while observing
-    /// what that binding reaches: the replayed netlist's parameter scope
-    /// holds the observation until [`crate::netlist::ParamContext::end_parameter_reach`].
-    pub(super) fn replay_parameter_reach(
+    /// Bind a sweep point at its physical temperature. The first DC point
+    /// can also observe which cards and elements read the swept parameter.
+    pub(super) fn replay_sweep_parameters(
+        &self,
         netlist: &Netlist,
-        param_name: &str,
-        param_value: Value,
-        resource_limits: crate::resource::ResourceLimits,
+        overrides: &[(String, Value)],
+        reach: Option<&str>,
+        statistical_seed: Option<u64>,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
-        let name = param_name.to_ascii_uppercase();
         Self::replay_parameter_overrides_with_seed(
             netlist,
-            &[(name.clone(), param_value)],
+            overrides,
             ReplayCapture {
-                reach: Some(&name),
-                ..Default::default()
+                direction: None,
+                reach,
+                temperature: self.replay_temperature(netlist, None),
             },
-            None,
-            resource_limits,
+            statistical_seed,
+            self.config.resource_limits,
             abort,
         )
     }
