@@ -703,15 +703,43 @@ impl TransitionFilter {
         slope: TransitionAdjustment,
         time: f64,
     ) -> Result<f64, String> {
-        let weight = (time - start_time) / slope.width;
+        let elapsed = time - start_time;
+        let weight = elapsed / slope.width;
         let span = end - slope.reference;
         let result = span.mul_add(weight, start);
-        if weight.is_normal()
-            && span.is_finite()
-            && result.abs() >= 0.75 * start.abs()
-            && ((result >= start && result <= end) || (result >= end && result <= start))
-        {
-            return Ok(result);
+        if weight.is_normal() && span.is_finite() {
+            let in_range = |v| (v >= start && v <= end) || (v >= end && v <= start);
+            if result.abs() >= 0.75 * start.abs()
+                && (result.is_sign_negative() == start.is_sign_negative() || start == 0.0)
+            {
+                if in_range(result) {
+                    return Ok(result);
+                }
+            } else {
+                // On a reversal, correct both subtractions and the quotient
+                // before the small result magnifies their rounding errors.
+                // Leave near-complete cancellation and underflow to the
+                // exact path. The remaining errors are second order in eps.
+                const SAFE_MIN: f64 = f64::MIN_POSITIVE / (f64::EPSILON * f64::EPSILON);
+                if result.abs() > 64.0 * f64::EPSILON * start.abs()
+                    && elapsed > SAFE_MIN
+                    && weight > SAFE_MIN
+                    && start.abs() > SAFE_MIN
+                    && start_time >= 0.0
+                {
+                    let low_elapsed = (time - elapsed) - start_time;
+                    let low_span = if end.abs() >= slope.reference.abs() {
+                        (end - span) - slope.reference
+                    } else {
+                        end - (span + slope.reference)
+                    };
+                    let residual = (-weight).mul_add(slope.width, elapsed) + low_elapsed;
+                    let corrected = result + (span * (residual / slope.width) + low_span * weight);
+                    if in_range(corrected) {
+                        return Ok(corrected);
+                    }
+                }
+            }
         }
         // Recover cancellation and extreme scales without forming either
         // the rate or the time differences in binary64.
@@ -2188,6 +2216,31 @@ mod tests {
         stamp(&mut filter);
         filter.restore_checkpoint(&start);
         assert_eq!(slope(&filter), 0.);
+    }
+
+    #[test]
+    fn interrupted_ramp_retains_the_residual_on_both_sides_of_zero() {
+        let mut edge = seeded_transition(0.);
+        edge.eval(1., 0., 0., 1., 1.).unwrap();
+        edge.commit();
+        edge.set_input_step_origin(Some(0.25));
+        // At a quarter volt, reverse toward -0.1 using a three-second
+        // fall from 1 V. Round (0.25 * 3 + (-0.1 - 1) * (t - 0.25)) / 3
+        // only after summing the expanded products.
+        let crossing = 41. / 44.;
+        let offset = 1. / 32768.;
+        for t in [crossing - offset, crossing, crossing + offset] {
+            let expected = crate::arithmetic::sum_products_ratio(
+                [(1., 1.), (-0.1, t), (0.1, 0.25), (-1., t)].into_iter(),
+                [(3., 1.)].into_iter(),
+            )
+            .unwrap();
+            let actual = edge.eval(-0.1, t, 0., 3., 3.).unwrap();
+            assert!(
+                actual.to_bits().abs_diff(expected.to_bits()) <= 2,
+                "t={t}: {actual} vs {expected}"
+            );
+        }
     }
 
     #[test]
