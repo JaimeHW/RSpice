@@ -470,7 +470,7 @@ fn write_streamed(
         digital: &shell.digital_traces,
         real: &shell.real_traces,
     };
-    let Some(columns) = plan_columns(shell, targets, &signals, Some(&events), false) else {
+    let Some(columns) = plan_columns(shell, targets, &signals, Some(&events), None) else {
         return Ok(false);
     };
     for signal in &mut signals {

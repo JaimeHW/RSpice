@@ -16,8 +16,8 @@ use super::stored_transient::RunEvents;
 use crate::cli::{CliError, OutputFormat, map_atomic_output_error};
 use crate::commands::publish;
 use crate::commands::run_signals::{
-    SignalKind, checked_dc_operating_point_signals, dc_export_signals, project_dc_operating_point,
-    transient_export_signals,
+    ScalarSignal, SignalKind, checked_dc_operating_point_signals, dc_export_signals,
+    project_dc_operating_point, transient_export_signals,
 };
 use crate::hdf5::{Hdf5SimulationData, Hdf5WaveformSection, write_hdf5, write_hdf5_to_writer};
 use std::path::Path;
@@ -318,7 +318,7 @@ fn print_device_op_report(
 
 pub(super) fn write_dc_op_output(
     path: &Path,
-    signals: &[crate::commands::run_signals::ScalarSignal],
+    signals: &[ScalarSignal],
     format: OutputFormat,
     identity: Option<&crate::hdf5::Hdf5ResultIdentity>,
 ) -> Result<(), CliError> {
@@ -1639,13 +1639,13 @@ fn finish_transient_products(
 
     // The rows a printed table carries: every accepted step, or the times
     // `.OPTIONS OUTPUT` selects.
-    let output_projection = || {
+    let output_projection = |signals: &mut [ScalarSignal]| -> Result<_, CliError> {
         let output_start = result
             .time
             .first()
             .copied()
             .map_or(tstart, |first| tstart.max(first));
-        result
+        let projection = result
             .output_projection(
                 &ctx.netlist.options.output_time_points,
                 ctx.netlist.options.output_interval_schedule.as_ref(),
@@ -1653,7 +1653,9 @@ fn finish_transient_products(
                 tstop,
                 ctx.transient_limits().max_result_values,
             )
-            .map_err(|error| CliError::from(rspice_core::SimulationError::from(error)))
+            .map_err(|error| CliError::from(rspice_core::SimulationError::from(error)))?;
+        super::stored_transient::project_held_signals(ctx.netlist, result, &projection, signals)?;
+        Ok(projection)
     };
     match (plan, stored.as_deref_mut()) {
         // A streamed run's `.prn` rows are laid out from its store as they are read.
@@ -1690,13 +1692,8 @@ fn finish_transient_products(
             rspice_core::netlist::OutputAnalysisKind::Tran,
             super::xyce_files::Scale::Time,
             || {
-                let projection = output_projection()?;
                 let mut printed = signals.clone();
-                for signal in &mut printed {
-                    signal.values = projection
-                        .project(&signal.values)
-                        .map_err(|message| CliError::simulation_error_in(message, "Transient"))?;
-                }
+                let projection = output_projection(&mut printed)?;
                 Ok(super::export::scalar_table(
                     "transient",
                     "Transient Analysis",
@@ -1731,12 +1728,7 @@ fn finish_transient_products(
                 Vec::new()
             }
             _ => {
-                let projection = output_projection()?;
-                for signal in &mut signals {
-                    signal.values = projection
-                        .project(&signal.values)
-                        .map_err(|message| CliError::simulation_error_in(message, "Transient"))?;
-                }
+                let projection = output_projection(&mut signals)?;
                 super::shared::ensure_finite_series(
                     || ctx.waive_nonfinite(),
                     "Transient output projection",

@@ -2532,6 +2532,29 @@ fn card_operands_read_other_rows(
     })
 }
 
+/// Resolve a direct `D(node)` print column to its event trace, so output
+/// schedules can read held levels using the same aliases as the print card.
+#[doc(hidden)]
+pub fn tran_print_digital_trace_index(
+    netlist: &Netlist,
+    result: &TransientResult,
+    operand: &str,
+) -> Option<usize> {
+    let body = operand
+        .strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+        .unwrap_or(operand);
+    let crate::netlist::DigitalOutput::Node(name) = digital::operand(body, &netlist.params)? else {
+        return None;
+    };
+    let trace =
+        crate::analysis::measure::events::digital_output_trace(name, netlist, result).ok()?;
+    result
+        .digital_traces
+        .iter()
+        .position(|candidate| std::ptr::eq(trace, candidate))
+}
+
 /// Whether a row of the deck's `.PRINT TRAN` and `.PLOT TRAN` columns reads
 /// rows other than its own: an operand that carries a time integral (`sdt`)
 /// from row to row, written in an expression or in a user function one calls,

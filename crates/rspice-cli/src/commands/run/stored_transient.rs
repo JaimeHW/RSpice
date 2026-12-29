@@ -23,8 +23,8 @@ use rspice_core::analysis::{
 use rspice_core::engine::{
     AcceptedTransientRows, ScheduledTransientCheckpoint, SinkTransient, TransientCheckpoint,
     TransientEnd, TransientFftResult, TransientFourierResult, TransientLeadPower,
-    TransientOutputRow, TransientOutputWalk, TransientPostResults, TransientResult,
-    TransientStartupMode, TransientState,
+    TransientOutputProjection, TransientOutputRow, TransientOutputWalk, TransientPostResults,
+    TransientResult, TransientStartupMode, TransientState,
 };
 use rspice_core::execution::{
     EventPoints, EventProjectionError, EventSource, HeldEvents, SignalKind,
@@ -1849,17 +1849,8 @@ fn probe_plan(
         return Ok(None);
     };
     let events = events.map(|events| events as &dyn EventSource);
-    let prints = ctx.netlist.output_requests.iter().any(|request| {
-        matches!(
-            request.directive,
-            OutputDirectiveKind::Print | OutputDirectiveKind::Plot
-        ) && request
-            .analysis
-            .is_none_or(|analysis| analysis == OutputAnalysisKind::Tran)
-    });
-    let derived =
-        prints && !rspice_core::analysis::tran_print_operands_read_other_rows(ctx.netlist);
-    let Some(columns) = plan_columns(shell, targets, &signals, events, derived) else {
+    let Some(columns) = plan_columns(shell, targets, &signals, events, print_deck(ctx.netlist))
+    else {
         return Ok(None);
     };
     for signal in &mut signals {
@@ -1877,7 +1868,7 @@ fn probe_plan(
 /// Where each of `signals`, projected from the rows `shell` holds, reads its values over the
 /// whole run: the store column the projection names it after, holding its values bit for bit
 /// on those rows, or, given the run's `events`, the event trace its `D(node)` or `E(node)`
-/// column is sampled from, as [`EventCursor`] samples it, or, when `derived` is set, the
+/// column is sampled from, as [`EventCursor`] samples it, or, for row-local print operands, the
 /// projection's own evaluation of the store's columns. `None` when a signal is none of these.
 ///
 /// A digital level is always finite, and a real event value is wherever every one of them is,
@@ -1887,9 +1878,11 @@ pub(crate) fn plan_columns(
     targets: &[SlotTarget],
     signals: &[ScalarSignal],
     events: Option<&dyn EventSource>,
-    derived: bool,
+    print: Option<&rspice_core::Netlist>,
 ) -> Option<Vec<Column>> {
     let slots = signal_slots(shell, targets, signals)?;
+    let derived =
+        print.is_some_and(|deck| !rspice_core::analysis::tran_print_operands_read_other_rows(deck));
     let mut real_checked = false;
     let mut columns = Vec::with_capacity(signals.len());
     let mut derived_columns = 0;
@@ -1902,12 +1895,7 @@ pub(crate) fn plan_columns(
             log::debug!("{} is read back whole: {why}", signal.display_name);
             None
         };
-        // A deck's own function `D` names its column as a digital node's is.
-        let event = events
-            .and_then(|_| event_column(shell, &signal.display_name))
-            .filter(|column| {
-                signal.kind == SignalKind::Digital || !matches!(column, Column::Digital(_))
-            });
+        let event = events.and_then(|_| signal_event_column(shell, signal, print));
         let Some(column) = event else {
             if derived {
                 columns.push(Column::Derived(derived_columns));
@@ -1932,6 +1920,79 @@ pub(crate) fn plan_columns(
         columns.push(column);
     }
     Some(columns)
+}
+
+fn print_deck(deck: &rspice_core::Netlist) -> Option<&rspice_core::Netlist> {
+    deck.output_requests
+        .iter()
+        .any(|request| {
+            matches!(
+                request.directive,
+                OutputDirectiveKind::Print | OutputDirectiveKind::Plot
+            ) && request
+                .analysis
+                .is_none_or(|analysis| analysis == OutputAnalysisKind::Tran)
+        })
+        .then_some(deck)
+}
+
+fn signal_event_column(
+    shell: &TransientResult,
+    signal: &ScalarSignal,
+    print: Option<&rspice_core::Netlist>,
+) -> Option<Column> {
+    if let Some(deck) = print {
+        // A print operand can name a subcircuit port, or call the deck's
+        // own D or E function. Only a digital operand reads an event here.
+        if signal.kind != SignalKind::Digital {
+            return None;
+        }
+        if let Some(column @ Column::Digital(_)) = event_column(shell, &signal.display_name) {
+            return Some(column);
+        }
+        return rspice_core::analysis::measure_signals::tran_print_digital_trace_index(
+            deck,
+            shell,
+            &signal.display_name,
+        )
+        .map(Column::Digital);
+    }
+    event_column(shell, &signal.display_name)
+}
+
+/// A scheduled event column holds the last change at the output clock.
+/// The same cursor reads a trace from a store or from a result held in memory.
+pub(super) fn project_held_signals(
+    deck: &rspice_core::Netlist,
+    result: &TransientResult,
+    projection: &TransientOutputProjection,
+    signals: &mut [ScalarSignal],
+) -> Result<(), CliError> {
+    let events = HeldEvents {
+        digital: &result.digital_traces,
+        real: &result.real_traces,
+    };
+    let interval = deck.options.output_interval_schedule.is_some()
+        && (!events.digital.is_empty() || !events.real.is_empty());
+    let print = if interval { print_deck(deck) } else { None };
+    for signal in signals {
+        let values = if interval
+            && let Some(column) = signal_event_column(result, signal, print)
+            && let Some(mut cursor) = EventCursor::open(&events, column)
+        {
+            projection
+                .times()
+                .iter()
+                .map(|&time| cursor.at(time))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())
+        } else {
+            projection.project(&signal.values)
+        };
+        signal.values =
+            values.map_err(|message| CliError::simulation_error_in(message, "Transient"))?;
+    }
+    Ok(())
 }
 
 /// The event trace a signal of `shell`'s projection is sampled from, by the name the
@@ -2800,9 +2861,18 @@ impl<'r> RowCursor<'r> {
     pub(crate) fn value(&mut self, row: usize, variable: usize) -> f64 {
         let value = match self.scheduled {
             None => self.stored(row, variable),
-            Some(_) => self.scheduled_row(row).map(|output| match variable {
-                0 => output.time(),
-                _ => output.sample(|index| self.sampled(index as u64, variable)),
+            Some(_) => self.scheduled_row(row).and_then(|output| {
+                let Some(column) = variable.checked_sub(1) else {
+                    return Some(output.time());
+                };
+                match self.columns.get(column).copied()? {
+                    event @ (Column::Digital(_) | Column::Real(_)) => {
+                        self.event_value(column, event, output.time())
+                    }
+                    Column::Slot(_) | Column::Derived(_) => {
+                        Some(output.sample(|index| self.sampled(index as u64, variable)))
+                    }
+                }
             }),
         };
         let value = value.unwrap_or(f64::NAN);

@@ -301,6 +301,62 @@ fn an_output_schedule_is_projected_from_the_store() {
     }
 }
 
+/// A report between two accepted clocks interpolates the ramp. D and E
+/// columns read the last event, including a D operand naming a subcircuit port.
+#[test]
+fn interval_output_holds_event_columns_on_both_export_paths() {
+    let dir = test_dir("results-store-interval-events");
+    std::fs::write(dir.join("stim.stim"), "0 0s\n1n 1s\n").unwrap();
+    let body = "mixed schedule
+V1 out 0 PWL(0 0 2n 1)
+Rx out 0 1k
+a_src [din] src
+a_d2r [din] rout d2r
+.model d2r d_to_real (zero=-1 one=2 delay=100p)
+.model src d_source(input_file=\"stim.stim\")
+.tran 0.2n 2n
+.options output initial_interval=0.8p
+";
+    // An expression calling a user function can have a real trace's name.
+    let print = ".subckt hold input
+.ends
+Xq din hold
+.param ROUT=0.333
+.func E(x) {x*10}
+.print tran v(out) d(Xq:input) E(ROUT)
+";
+    for (tag, selection) in [("save", ".save v(out) d(din) e(rout)\n"), ("print", print)] {
+        let [streamed, read_back] =
+            streamed_and_read_back(&dir, tag, &format!("{body}{selection}"), "csv");
+        assert!(streamed == read_back, "{tag}: the export paths disagree");
+        let csv = String::from_utf8(streamed).unwrap();
+        let mut rows = 0;
+        for row in csv.lines().skip(1).take_while(|row| !row.starts_with('#')) {
+            let mut values = row.split(',').map(|field| field.parse::<f64>().unwrap());
+            let time = values.next().unwrap();
+            assert!(
+                (values.next().unwrap() - time / 2e-9).abs() < 1e-14,
+                "{row}"
+            );
+            assert_eq!(
+                values.next(),
+                Some(if time < 1e-9 { 0.0 } else { 1.0 }),
+                "{row}"
+            );
+            let expected = if tag == "print" {
+                3.33
+            } else if time < 1e-9 + 100e-12 {
+                -1.0
+            } else {
+                2.0
+            };
+            assert_eq!(values.next(), Some(expected), "{row}");
+            rows += 1;
+        }
+        assert!(rows > 2_000);
+    }
+}
+
 #[test]
 fn measurements_read_from_the_store_equal_the_run_read_back_whole() {
     let dir = test_dir("results-store-measured");
