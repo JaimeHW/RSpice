@@ -90,6 +90,58 @@ fn check(expression: &str, points: &[(f64, f64, f64)]) {
 }
 
 #[test]
+fn repeated_squares_share_their_derivative_in_assignments_and_direct_stamps() {
+    use rspice_veriloga::codegen::AssignmentStep;
+
+    let power = "**2.0".repeat(8);
+    let expression = format!("V(p){power}");
+    check(
+        &expression,
+        &[-1.0_f64, -0.999, 0.0, 0.999, 1.0].map(|x| (x, x.powi(256), 256.0 * x.powi(255))),
+    );
+    for body in [
+        format!("I(p)<+{expression};"),
+        format!("x=V(p); y=x{power}; I(p)<+y;"),
+    ] {
+        let source = format!(
+            "module squares(p); inout p; electrical p; real x,y; analog begin {body} end endmodule"
+        );
+        let model = VerilogACompiler::default().compile(&source).unwrap();
+        let assignments: usize = model
+            .assignment_steps
+            .iter()
+            .map(|step| match step {
+                AssignmentStep::Assign(step) => step.program.instructions.len(),
+                _ => 0,
+            })
+            .sum();
+        let jacobians: usize = model.stamp_programs[0]
+            .jacobian_programs
+            .iter()
+            .map(|entry| entry.program.instructions.len())
+            .sum();
+        assert!(
+            assignments + jacobians < 2_000,
+            "{body}: {assignments} + {jacobians}"
+        );
+    }
+}
+
+#[test]
+fn nested_tanh_keeps_shared_guard_values_on_both_sides_of_the_threshold() {
+    let expression = format!("{}V(p){}", "tanh(".repeat(8), ")".repeat(8));
+    let points = [-8.0_f64, -1.0, -0.25, 0.0, 0.125, 1.0, 8.0].map(|x| {
+        let (mut v, mut slope) = (x, 1.0);
+        for _ in 0..8 {
+            slope /= v.cosh().powi(2);
+            v = v.tanh();
+        }
+        (x, v, slope)
+    });
+    check(&expression, &points);
+}
+
+#[test]
 fn negative_powers_preserve_scaled_first_and_second_derivatives() {
     for exponent in ["-2.0", "b"] {
         let f = format!("1e240*pow(1e120*V(p),{exponent})");

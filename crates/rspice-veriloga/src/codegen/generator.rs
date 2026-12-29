@@ -1080,12 +1080,10 @@ impl CodeGenerator {
         emit_ctx: &EmitContext,
     ) -> CompileResult<BytecodeProgram> {
         let mut program = BytecodeProgram::default();
-        // Higher derivatives can refer to one power or normalization
-        // subexpression thousands of times. Keep the same dominance and
-        // side-effect checks used by assignment programs.
-        if arena.has_ddx()
-            && let Some(mut sharing) = ArithmeticSharing::prepare(arena, id)
-        {
+        // Even an ordinary stamp Jacobian can reuse one slope in a
+        // scale test, a divisor and a product. Apply the same purity and
+        // branch checks here as in procedural assignments.
+        if let Some(mut sharing) = ArithmeticSharing::prepare(arena, id) {
             self.emit_with_sharing(arena, id, emit_ctx, &mut program, Some(&mut sharing))?;
         } else {
             self.emit_expr(arena, id, emit_ctx, &mut program)?;
@@ -1662,7 +1660,7 @@ impl CodeGenerator {
                     // jump past its else-branch lands at the chain's end.
                     let (arms, tail) = arena.conditional_chain(id);
                     let mut jumps = Vec::with_capacity(arms.len());
-                    let mark = sharing.as_ref().map_or(0, |s| s.checkpoint());
+                    let mut after_condition = 0;
                     for (_, cond, then_expr) in arms {
                         self.emit_with_sharing(
                             arena,
@@ -1674,6 +1672,11 @@ impl CodeGenerator {
                         let branch = program.instructions.len();
                         program.instructions.push(Instruction::JumpIfFalse(0));
                         let arm = sharing.as_ref().map_or(0, |s| s.checkpoint());
+                        // Only the first condition runs on every path.
+                        // Its values remain available after the join.
+                        if jumps.is_empty() {
+                            after_condition = arm;
+                        }
                         self.emit_with_sharing(
                             arena,
                             then_expr,
@@ -1691,7 +1694,7 @@ impl CodeGenerator {
                     }
                     self.emit_with_sharing(arena, tail, emit_ctx, program, sharing.as_deref_mut())?;
                     if let Some(share) = sharing.as_deref_mut() {
-                        share.restore(mark);
+                        share.restore(after_condition);
                     }
                     let end = program.instructions.len();
                     for jump in jumps {

@@ -454,16 +454,19 @@ impl Algebra {
                 // A right-nested chain emits in a loop, in the order emitting
                 // each arm's else-branch in turn would.
                 let (arms, tail) = self.arena.conditional_chain(id);
-                let enclosing = aliases.checkpoint();
-                for &(_, condition, then_expr) in &arms {
+                let mut after_condition = 0;
+                for (index, &(_, condition, then_expr)) in arms.iter().enumerate() {
                     self.emit_shared(lowerer, condition, aliases)?;
                     let mark = aliases.checkpoint();
+                    if index == 0 {
+                        after_condition = mark;
+                    }
                     self.emit_shared(lowerer, then_expr, aliases)?;
                     aliases.restore(mark);
                 }
                 self.emit_shared(lowerer, tail, aliases)?;
-                // The right-nested conditions belong to their else arms.
-                aliases.restore(enclosing);
+                // Only the first condition dominates the join.
+                aliases.restore(after_condition);
                 arms.iter().try_for_each(|_| lowerer.append_ifelse())
             }
             Node::Call { func, a, b, .. } => {
