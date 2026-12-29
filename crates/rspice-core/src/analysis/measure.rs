@@ -703,7 +703,10 @@ pub fn canonical_measure_signal_name(name: &str) -> String {
 pub(crate) const OUTGOING_PREFIX: &str = "\0RSPICE_MEASURE_OUTGOING\0";
 
 pub(crate) fn outgoing_name(signal: &str) -> String {
-    format!("{OUTGOING_PREFIX}{}", canonical_measure_signal_name(signal))
+    // Keep the exact spelling just like the incoming index. A voltage
+    // named R1.P and device power R1:P can coexist. The canonical index
+    // already normalizes unambiguous hierarchy separators.
+    format!("{OUTGOING_PREFIX}{}", signal.to_ascii_uppercase())
 }
 
 /// Resolve a signal under SPICE's case-insensitive hierarchy namespace.

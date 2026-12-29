@@ -887,8 +887,16 @@ fn insert_current_limits<'a>(
             signals.insert(outgoing_name(probe), &trace.values);
             if let Some(node) = probe.strip_prefix("V(").and_then(|p| p.strip_suffix(')')) {
                 signals.insert(outgoing_name(node), &trace.values);
-            } else if let Some(suffix) = probe.strip_prefix("P(") {
-                signals.insert(outgoing_name(&format!("W({suffix}")), &trace.values);
+            } else if let Some(device) = probe.strip_prefix("P(").and_then(|p| p.strip_suffix(')'))
+            {
+                // The incoming power column is also a device parameter.
+                for name in [
+                    format!("W({device})"),
+                    format!("@{device}[P]"),
+                    format!("{device}:P"),
+                ] {
+                    signals.insert(outgoing_name(&name), &trace.values);
+                }
             }
         }
     }
@@ -4189,7 +4197,10 @@ fn evaluate_equation_measurements_with_observations(
             let LiveMeasureState::IntegralStatistic { signal, .. } = program.state.as_ref()? else {
                 return None;
             };
-            signals.get(&outgoing_name(&signal.authored)).copied()
+            signal_index
+                .get(&outgoing_name(&signal.authored))
+                .ok()
+                .flatten()
         })
         .collect::<Vec<_>>();
 
@@ -8101,14 +8112,19 @@ fn outgoing_expressions(
     }
     let mut right = signals.clone();
     for (name, column) in &mut right {
-        // Differential operands use bare node names. Keep those aliases
-        // on the same side as the corresponding V(node) columns.
-        let key = if name.contains('(') {
-            outgoing_name(name)
-        } else {
-            outgoing_name(&format!("V({name})"))
-        };
-        if let Some(outgoing) = signals.get(&key) {
+        if name.starts_with(OUTGOING_PREFIX) {
+            continue;
+        }
+        let key = outgoing_name(name);
+        if let Some(outgoing) = signals.get(&key).or_else(|| {
+            // Capture plans use canonical paths. Prefer an exact device
+            // parameter spelling before trying its flattened node name.
+            if name.contains(':') {
+                signals.get(&outgoing_name(&canonical_measure_signal_name(name)))
+            } else {
+                None
+            }
+        }) {
             *column = *outgoing;
         }
     }

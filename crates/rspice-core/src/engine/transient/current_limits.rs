@@ -68,25 +68,35 @@ pub(super) fn plan(
     let mut current_reads = rustc_hash::FxHashSet::default();
     let mut power_reads = rustc_hash::FxHashSet::default();
     for read in &reads {
-        match read.strip_suffix(')').and_then(|r| r.split_once('(')) {
+        let operand = match read.strip_suffix(')').and_then(|r| r.split_once('(')) {
             Some(("V" | "VR" | "VI" | "VM" | "VP" | "VDB", arguments)) => {
                 voltage_reads.extend(arguments.split(','));
-            }
-            Some(("N", node)) => {
-                voltage_reads.insert(node);
+                continue;
             }
             Some((operator, branch))
                 if crate::netlist::is_current_projection_accessor(operator) =>
             {
                 current_reads.insert(branch);
+                continue;
             }
             Some(("P" | "W", device)) => {
                 power_reads.insert(device);
+                continue;
             }
-            None => {
-                voltage_reads.insert(read.as_str());
-            }
-            _ => {}
+            Some(("N", node)) => node,
+            None => read.as_str(),
+            _ => continue,
+        };
+        voltage_reads.insert(operand);
+        // A saved lead power can be read as @device[p] or device:p.
+        // The expression binder normalizes hierarchy separators to dots.
+        if !powers.is_empty()
+            && let Some(device) = operand
+                .strip_prefix('@')
+                .and_then(|s| s.strip_suffix("[P]"))
+                .or_else(|| operand.strip_suffix(".P"))
+        {
+            power_reads.insert(device);
         }
     }
     let mut requested = voltage_reads

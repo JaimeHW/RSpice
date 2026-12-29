@@ -609,6 +609,30 @@ fn measured_power_uses_outgoing_voltage_and_current_without_extra_probe_requests
 }
 
 #[test]
+fn saved_power_and_a_same_named_node_keep_distinct_outgoing_values() {
+    for (extra, node) in [("", 1e-15), ("V2 R1.p 0 5", 5.0 * STOP)] {
+        let deck = Netlist::parse(&format!(
+            "saved power\nV1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)\nR1 a 0 1k\n\
+             {extra}\n.save P(R1)\n.tran 100p 10n 0 100p\n\
+             .meas tran device INTEG R1:p\n.meas tran saved INTEG @R1[p]\n\
+             .meas tran expr INTEG {{2*@R1[p]}}\n.meas tran bare INTEG R1.p\n\
+             .meas tran internal INTEG N(R1:p)\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+        let values = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+        let expected = [1e-15, 1e-15, 2e-15, node, node];
+        assert_eq!(values.len(), expected.len());
+        for (item, want) in values.iter().zip(expected) {
+            assert!(
+                item.value.is_some_and(|v| (v / want - 1.).abs() < 1e-6),
+                "{extra} {item:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn mixed_energy_and_voltage_integrals_use_the_same_side_as_the_load() {
     use rspice_core::analysis::evaluate_tran_measurements;
     let mut ladder = String::new();
