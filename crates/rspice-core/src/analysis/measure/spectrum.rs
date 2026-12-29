@@ -72,12 +72,22 @@ impl<'a> Spectra<'a> {
         // fixupFFTMeasure: a frequency names its nearest bin, and MAXFREQ
         // defaults to half the points.
         let bin = |frequency: Value| (frequency / spectrum.frequency_resolution).round() as i64;
+        let min_index = min_freq.map(bin);
         let max_index = max_freq.map_or(bins.points / 2, bin);
+        if min_freq
+            .iter()
+            .chain(max_freq)
+            .any(|&f| !f.is_finite() || f < 0.0)
+            || min_freq.zip(*max_freq).is_some_and(|(lo, hi)| lo > hi)
+            || min_index.is_some_and(|lo| lo > bins.points / 2)
+        {
+            return MeasureResult::failed(name, "FFT measurement has an invalid frequency band");
+        }
         let value = match metric {
-            FftMetric::Enob => bins.enob(*bin_size as i64),
-            FftMetric::Sfdr => bins.sfdr(min_freq.map(bin), max_index, *bin_size as i64),
+            FftMetric::Enob => bins.enob(*bin_size),
+            FftMetric::Sfdr => bins.sfdr(min_index, max_index, *bin_size),
             FftMetric::Snr => bins.snr(max_index),
-            FftMetric::Sndr => bins.sndr(*bin_size as i64),
+            FftMetric::Sndr => bins.sndr(*bin_size),
             FftMetric::Thd => bins.thd_db(*harmonics, max_index),
         };
         MeasureResult::success(name, value)
@@ -188,13 +198,13 @@ impl<'a> Bins<'a> {
         self.magnitude(self.first_harmonic)
     }
 
-    fn within_signal_bins(&self, index: i64, bin_size: i64) -> bool {
-        index >= self.first_harmonic - bin_size && index <= self.first_harmonic + bin_size
+    fn within_signal_bins(&self, index: i64, bin_size: usize) -> bool {
+        index.abs_diff(self.first_harmonic) <= bin_size as u64
     }
 
     /// calculateSNDRforMeasFFT: the bins within `bin_size` of the first
     /// harmonic over every other bin above DC.
-    fn sndr(&self, bin_size: i64) -> Value {
+    fn sndr(&self, bin_size: usize) -> Value {
         if bin_size == 0 {
             return -20.0 * self.noise_and_distortion.sqrt().max(NOISE_FLOOR).log10();
         }
@@ -213,14 +223,14 @@ impl<'a> Bins<'a> {
     }
 
     /// calculateENOBforMeasFFT.
-    fn enob(&self, bin_size: i64) -> Value {
+    fn enob(&self, bin_size: usize) -> Value {
         (self.sndr(bin_size) - 1.76) / 6.02
     }
 
     /// calculateSFDRforMeasFFT and getLowerLimforSFDR_: without MINFREQ the
     /// search starts at the first harmonic when MAXFREQ reaches it, and at
     /// the first bin otherwise.
-    fn sfdr(&self, min_index: Option<i64>, max_index: i64, bin_size: i64) -> Value {
+    fn sfdr(&self, min_index: Option<i64>, max_index: i64, bin_size: usize) -> Value {
         if min_index.is_none() && max_index >= self.points / 2 && bin_size == 0 {
             return -20.0 * (self.spur / self.signal()).max(NOISE_FLOOR).log10();
         }
@@ -375,6 +385,40 @@ mod tests {
                 bins.bins,
                 result.fft_results[0].bins.as_slice()
             ));
+        }
+    }
+
+    #[test]
+    fn fft_measurement_limits_are_bounded_by_the_retained_bins() {
+        use crate::{Engine, Netlist};
+        let mut deck = Netlist::parse(
+            "bands\nV1 in 0 SIN(0 1 1k)\nR1 in 0 1k\n.tran 1u 1m\n\
+             .fft v(in) np=8 window=rect\n.meas fft s sfdr v(in)\n.end",
+        )
+        .unwrap();
+        let run = Engine::default().run_tran(&deck, 1e-3, 1e-6).unwrap();
+        let mut measurements = Spectra::new(&run.fft_results);
+        let statement = &mut deck.measurements[0];
+        for (start, valid) in [
+            (None, true),
+            (Some(0.), true),
+            (Some(5e3), false),
+            (Some(-1.), false),
+            (Some(Value::NAN), false),
+        ] {
+            let MeasureType::FftMetric {
+                bin_size, min_freq, ..
+            } = &mut statement.measure_type
+            else {
+                unreachable!()
+            };
+            *bin_size = usize::MAX;
+            *min_freq = start;
+            let result = measurements.evaluate(statement);
+            assert_eq!(result.passed, valid);
+            if valid {
+                assert_eq!(result.value, Some(200.));
+            }
         }
     }
 

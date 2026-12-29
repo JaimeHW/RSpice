@@ -5701,7 +5701,9 @@ fn parse_measure_fft_options(
         let value = expect_measure_value(stream, line_num, params)?;
         let whole = value.is_finite() && value.fract() == 0.0;
         match key.as_str() {
-            "BINSIZ" if whole && value >= 0.0 => options.bin_size = value as usize,
+            "BINSIZ" if whole && value >= 0.0 && value < usize::MAX as Value + 1.0 => {
+                options.bin_size = value as usize;
+            }
             "BINSIZ" => {
                 return Err(ParseError::Syntax {
                     line: line_num,
@@ -5710,9 +5712,19 @@ fn parse_measure_fft_options(
                     ),
                 });
             }
+            "MINFREQ" | "MAXFREQ" if !value.is_finite() || value < 0.0 => {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: format!(
+                        ".MEAS {kind} {key} must be finite and non-negative, got {value}"
+                    ),
+                });
+            }
             "MINFREQ" => options.min_freq = Some(value),
             "MAXFREQ" => options.max_freq = Some(value),
-            _ if whole => options.harmonics = Some(value as i64),
+            _ if whole && (i64::MIN as Value..-(i64::MIN as Value)).contains(&value) => {
+                options.harmonics = Some(value as i64);
+            }
             _ => {
                 return Err(ParseError::Syntax {
                     line: line_num,
@@ -5720,6 +5732,14 @@ fn parse_measure_fft_options(
                 });
             }
         }
+    }
+    if let (Some(low), Some(high)) = (options.min_freq, options.max_freq)
+        && low > high
+    {
+        return Err(ParseError::Syntax {
+            line: line_num,
+            message: format!(".MEAS {kind} MINFREQ {low} exceeds MAXFREQ {high}"),
+        });
     }
     Ok(options)
 }
@@ -10554,6 +10574,17 @@ R1 a 0 1k
                 (FftMetric::Thd, 0, None, None, Some(3)),
             ]
         );
+        for option in [
+            "minfreq=-1",
+            "maxfreq=-1",
+            "minfreq=2 maxfreq=1",
+            "binsiz=1e20",
+            "nbharm=1e20",
+        ] {
+            let deck =
+                format!("fft\nV1 1 0 1\n.fft v(1) np=8\n.meas fft s sfdr v(1) {option}\n.end");
+            assert!(Netlist::parse(&deck).is_err(), "{option}");
+        }
     }
 
     /// Xyce's MAX, MIN and PP take RISE, FALL or CROSS, with LAST, and
