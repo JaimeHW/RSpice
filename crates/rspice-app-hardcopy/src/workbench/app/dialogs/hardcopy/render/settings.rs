@@ -1230,7 +1230,7 @@ fn color_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
                 for (value, label, needs_color) in [
                     (
                         ColorMapping::PrintSafeEngineeringPalette,
-                        "Print-safe engineering palette",
+                        "Print-safe colors",
                         true,
                     ),
                     (ColorMapping::ScreenColors, "Screen colors", true),
