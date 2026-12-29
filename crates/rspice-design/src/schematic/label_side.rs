@@ -33,7 +33,7 @@ use super::{
     history::SchematicSnapshot,
     ink,
     label_cover::Carriage,
-    label_room::{SheetInk, name_reach},
+    label_room::{SheetInk, name_reach, sides_from},
     net_label::{Junction, NetLabel, NetLabelSide},
     probe::SchematicProbe,
     wire::Wire,
@@ -448,6 +448,43 @@ pub(super) fn stand_labels(
     true
 }
 
+/// Turn each off-sheet connector whose flag would lie along a wire at its
+/// own point, or over the part whose pin it stands on, to run on from the
+/// wire's end or the pin, or off the middle of a wire to a side no wire
+/// leaves by. One that something reaches from every side stays. `same_sheet`
+/// says whether two objects are drawn on one sheet.
+pub(super) fn stand_flags_off_wires(
+    document: &mut SchematicDocument,
+    same_sheet: impl Fn(u64, u64) -> bool,
+) {
+    let turned = (document.net_labels.iter())
+        .filter(|label| label.kind.is_off_sheet())
+        .filter_map(|label| {
+            let hidden = |id| !same_sheet(label.id, id);
+            let ground = LabelGround::of(document, &hidden);
+            let mut reached = conductor_runs_at(ground, label.pos);
+            reached.extend(
+                ground
+                    .parts()
+                    .filter_map(|part| pin_lead_at(part, None, label.pos)),
+            );
+            let is_free = |side: &NetLabelSide| {
+                !reached
+                    .iter()
+                    .any(|reach| away_from(Point::origin() - *reach) == *side)
+            };
+            if is_free(&label.side.along_wire()) {
+                return None;
+            }
+            let rule = side_among(ground.parts(), ground, label.pos, &|_| None);
+            let first = rule.map_or(label.side, |rule| rule.side);
+            let side = sides_from(label, first, None).find(is_free)?;
+            Some((label.id, side))
+        })
+        .collect::<Vec<_>>();
+    stand_labels(document, turned);
+}
+
 /// The parts of one state of a drawing by the points their pins end at.
 struct PinIndex<'d>(HashMap<Point, Vec<&'d Component>>);
 
@@ -706,6 +743,7 @@ mod tests {
     use crate::schematic::component_type::ComponentType;
     use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
     use crate::schematic::rotation::Rotation;
+    use rspice_design_model::design_management::CrossSheetPortDirection;
 
     #[test]
     fn a_boxed_in_name_can_stand_beyond_parallel_wires() {
@@ -968,6 +1006,104 @@ mod tests {
         assert_eq!(
             follow(&before, &after, |id| id == 2),
             [(10, NetLabelSide::Left), (13, NetLabelSide::Right)]
+        );
+    }
+
+    fn connector(id: u64, at: Point) -> NetLabel {
+        let direction = CrossSheetPortDirection::InOut;
+        NetLabel::off_sheet(id, at, format!("n{id}"), direction)
+    }
+
+    /// An off-sheet connector's flag runs on from the end of its wire or pin,
+    /// and stands off a wire that goes on both ways, whether it is put down
+    /// there or read from a drawing that stood its name over the wire.
+    #[test]
+    fn a_flag_runs_on_from_its_wire_and_never_along_it() {
+        let lying = Component::new(1, ComponentType::Resistor, Point::new(100, 300));
+        let mut stood = Component::new(2, ComponentType::Resistor, Point::new(400, 300));
+        stood.rotation = Rotation::R90;
+        let ([left, right], [top, bottom]) = (ends(&lying), ends(&stood));
+        let sheet = SchematicDocument {
+            components: vec![lying, stood],
+            wires: vec![
+                line(5, (0, 0), (200, 0)),
+                line(6, (300, 0), (300, 200)),
+                // Up from a pin that points right.
+                line(7, (right.x, right.y), (right.x, right.y - 60)),
+                // Two wires that cross on a dot.
+                line(8, (600, 100), (700, 100)),
+                line(9, (650, 50), (650, 150)),
+            ],
+            ..SchematicDocument::default()
+        };
+        let cases = [
+            (Point::new(0, 0), NetLabelSide::Left),
+            (Point::new(200, 0), NetLabelSide::Right),
+            (Point::new(100, 0), NetLabelSide::Above),
+            (Point::new(300, 0), NetLabelSide::Above),
+            (Point::new(300, 200), NetLabelSide::Below),
+            (Point::new(300, 100), NetLabelSide::Right),
+            (left, NetLabelSide::Left),
+            (right, NetLabelSide::Right),
+            (top, NetLabelSide::Above),
+            (bottom, NetLabelSide::Below),
+        ];
+        for (at, side) in cases {
+            let mut placed = sheet.clone();
+            placed.net_labels.push(connector(20, at));
+            let ground = LabelGround::of(&placed, &|_| false);
+            assert_eq!(
+                placed_label_sides(ground, &[20], |_| None),
+                [(20, side)],
+                "at {at:?}"
+            );
+        }
+
+        let mut stored = sheet;
+        let places = [(100, 0), (200, 0), (300, 100), (300, 200), (650, 100)];
+        stored.net_labels = (places.into_iter())
+            .map(|(x, y)| Point::new(x, y))
+            .chain([left, right])
+            .zip(30..)
+            .map(|(at, id)| connector(id, at))
+            .collect();
+        stored.net_labels[2].side = NetLabelSide::BelowRight;
+        stored.net_labels[3].side = NetLabelSide::Above;
+        // Another sheet's wire runs on from where the second one stands.
+        stored.wires.push(line(40, (200, 0), (400, 0)));
+        let mut opened = crate::schematic::owned::Schematic::from_loaded_document(stored);
+        opened.stand_flags_off_wires(|one, other| (one == 40) == (other == 40));
+        let sides = (opened.document().net_labels.iter())
+            .map(|label| label.side)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sides,
+            [
+                NetLabelSide::Above,
+                NetLabelSide::Right,
+                NetLabelSide::BelowRight,
+                NetLabelSide::Below,
+                NetLabelSide::Right,
+                NetLabelSide::Left,
+                NetLabelSide::Right,
+            ],
+            "a flag clear of its wire stays, and so does one with no way out"
+        );
+    }
+
+    /// A wire drawn on from the end a flag stands on turns the flag off it.
+    #[test]
+    fn a_flag_gives_way_to_a_wire_drawn_on_from_its_point() {
+        let before = SchematicDocument {
+            wires: vec![line(5, (0, 0), (200, 0))],
+            net_labels: vec![connector(20, Point::new(200, 0))],
+            ..SchematicDocument::default()
+        };
+        let mut after = before.clone();
+        after.wires.push(line(6, (200, 0), (400, 0)));
+        assert_eq!(
+            follow(&before, &after, |_| false),
+            [(20, NetLabelSide::Above)]
         );
     }
 

@@ -23,7 +23,8 @@ use super::drawing_metrics::{
 use super::label_layout::{
     INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, PlacedText,
     SMALL_TEXT_WORLD, TextEdge, ValueClass, bus_declaration_placement, instance_text_placement,
-    instance_value_class, net_label_layout, supply_glyph_rect, tap_slice_placement, text_box,
+    instance_value_class, net_label_flag, net_label_layout, supply_glyph_rect, tap_slice_placement,
+    text_box,
 };
 use super::label_position::InstanceText;
 use super::net_label::NetLabel;
@@ -614,13 +615,11 @@ pub fn lettering_boxes<L: AsRef<str>>(
     boxes
 }
 
-/// The boxes a net label's name, connector tab and supply symbol take.
+/// The boxes a net label's name and supply symbol take, or its flag, name
+/// and all.
 pub(crate) fn net_label_boxes(label: &NetLabel) -> Vec<LayoutRect> {
-    label_rects(label).collect()
-}
-
-pub(super) fn label_rects(label: &NetLabel) -> impl Iterator<Item = LayoutRect> {
     let layout = net_label_layout(label);
+    let flag = net_label_flag(label).map(|flag| flag.bounds());
     let name = text_box(
         PlacedText {
             anchor: layout.corner,
@@ -631,13 +630,10 @@ pub(super) fn label_rects(label: &NetLabel) -> impl Iterator<Item = LayoutRect> 
         layout.name,
         layout.font_size,
     );
-    [
-        Some(name),
-        layout.tab.map(|(tab, _)| tab),
-        supply_glyph_rect(label),
-    ]
-    .into_iter()
-    .flatten()
+    [flag.or(Some(name)), supply_glyph_rect(label)]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The box a note's words take with its anchor at `pos`.

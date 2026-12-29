@@ -1,9 +1,10 @@
 //! Where a net name has room: the side of its label it covers nothing on.
 //!
-//! A name is judged by its box, its connector's tab included, against all
+//! A name is judged by its box, a connector's by its whole flag, against all
 //! the sheet inks ([`super::ink`]). It may stand beside its own pin's lead
 //! and its own wire, which every side it is offered clears, and never across
-//! them. Of the sides it covers nothing on, it takes one where it does not
+//! them; a flag starts on its own pin or wire end and may lie along neither.
+//! Of the sides it covers nothing on, it takes one where it does not
 //! read as the name of another pin.
 
 use std::cell::{Cell, OnceCell};
@@ -16,9 +17,8 @@ use super::{
     documentation_shape::DocumentationShape,
     ink::{self, Ink, grown, wider},
     label_layout::{
-        CONNECTOR_TAB_GAP_WORLD, CONNECTOR_TAB_WIDTH_WORLD, LINE_BOX_EM, LayoutPoint, LayoutRect,
-        NET_LABEL_FONT_WORLD, NET_LABEL_GLYPH_WIDTH_WORLD, NET_LABEL_OFFSET,
-        net_label_display_name, net_label_layout,
+        LINE_BOX_EM, LayoutPoint, LayoutRect, NET_LABEL_FONT_WORLD, NET_LABEL_GLYPH_WIDTH_WORLD,
+        NET_LABEL_OFFSET, net_label_display_name, net_label_flag, net_label_layout,
     },
     label_position::LabelPosition,
     label_side::{LabelGround, lead_from},
@@ -43,6 +43,9 @@ const LETTER_AIR: f32 = NET_LABEL_GLYPH_WIDTH_WORLD;
 /// How near a pin's end a name is next to it: a step of the grid pins stand
 /// on. The pin's own name stands a little nearer.
 const NEXT_TO_A_PIN: f32 = SYMBOL_TERMINAL_GRID as f32;
+/// How much of a flag, from its point, stands on what its label is on: past
+/// the largest mark a pin's end or a junction there has.
+const FLAG_FOOT: f32 = 4.0;
 /// The side of a square of the sheet its ink is found by.
 const SQUARE: f32 = 120.0;
 /// The most squares one object is filed under; one that spans more is looked
@@ -60,9 +63,15 @@ pub(super) const SIDES: [NetLabelSide; 6] = [
     NetLabelSide::BelowLeft,
 ];
 
-/// `first`, then every other side, those that read most nearly `away` before
-/// the rest.
-fn sides_from(first: NetLabelSide, away: Option<Point>) -> impl Iterator<Item = NetLabelSide> {
+/// `first`, then every other side `label` is offered, those that read most
+/// nearly `away` before the rest. A flag runs one of four ways.
+pub(super) fn sides_from(
+    label: &NetLabel,
+    first: NetLabelSide,
+    away: Option<Point>,
+) -> impl Iterator<Item = NetLabelSide> + use<> {
+    let flag = label.kind.is_off_sheet();
+    let first = if flag { first.along_wire() } else { first };
     let mut sides = SIDES;
     if let Some(away) = away {
         sides.sort_by_key(|side| {
@@ -78,15 +87,17 @@ fn sides_from(first: NetLabelSide, away: Option<Point>) -> impl Iterator<Item = 
             -(across * away.x + down * away.y)
         });
     }
-    std::iter::once(first).chain(sides.into_iter().filter(move |side| *side != first))
+    let others = move |side: &NetLabelSide| *side != first && (!flag || side.along_wire() == *side);
+    std::iter::once(first).chain(sides.into_iter().filter(others))
 }
 
 /// Whether a label's name is one this rule stands: a supply symbol's follows
 /// its symbol, and a name imported with its drawing stands as it was drawn.
 fn is_offered_sides(label: &NetLabel) -> bool {
-    label.text_offset.is_none()
-        && label.kind.supply_glyph().is_none()
-        && label.drawing == NetLabelDrawing::Native
+    label.kind.is_off_sheet()
+        || (label.text_offset.is_none()
+            && label.kind.supply_glyph().is_none()
+            && label.drawing == NetLabelDrawing::Native)
 }
 
 /// Something that inks the sheet other than a net label.
@@ -143,8 +154,8 @@ pub(super) struct Name<'d> {
 }
 
 impl Name<'_> {
-    /// What the label inks: its name, its connector's tab, its supply symbol
-    /// and the diamond at its point.
+    /// What the label inks: its name or its flag, its supply symbol and the
+    /// diamond at its point.
     fn ink(&self) -> impl Iterator<Item = Ink> {
         let half = net_label_layout(self.label).diamond_half;
         let diamond = Ink::Area(point_box(self.label.pos, half, half));
@@ -169,6 +180,40 @@ fn boxes_on(label: &NetLabel, side: NetLabelSide) -> Vec<LayoutRect> {
     })
 }
 
+/// The boxes nothing should be drawn over with `label`'s name on `side`,
+/// `air` before and after each: a flag's past its far end alone, and without
+/// the foot that stands on its own pin or wire.
+pub(super) fn judged_boxes(label: &NetLabel, side: NetLabelSide, air: f32) -> Vec<LayoutRect> {
+    let mut boxes = boxes_on(label, side);
+    if net_label_flag(label).is_none() {
+        for name in &mut boxes {
+            *name = wider(*name, air);
+        }
+        return boxes;
+    }
+    for flag in &mut boxes {
+        match side.along_wire() {
+            NetLabelSide::Left => {
+                flag.min.x -= air;
+                flag.max.x -= FLAG_FOOT;
+            }
+            NetLabelSide::Above => {
+                flag.min.y -= air;
+                flag.max.y -= FLAG_FOOT;
+            }
+            NetLabelSide::Below => {
+                flag.min.y += FLAG_FOOT;
+                flag.max.y += air;
+            }
+            _ => {
+                flag.min.x += FLAG_FOOT;
+                flag.max.x += air;
+            }
+        }
+    }
+    boxes
+}
+
 /// A box that holds `label`'s name on any side it is offered, and the end of
 /// every pin it is next to there.
 pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
@@ -179,11 +224,15 @@ pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
             .reduce(ink::joined)
             .unwrap_or_else(|| point_box(label.pos, 0.0, 0.0));
     }
+    if let Some(flag) = net_label_flag(label) {
+        let bounds = flag.bounds();
+        let reach = bounds.width().max(bounds.height()) + NEXT_TO_A_PIN;
+        return point_box(label.pos, reach, reach);
+    }
     let letters = net_label_display_name(label).chars().count() as f32;
-    let tab = CONNECTOR_TAB_GAP_WORLD + CONNECTOR_TAB_WIDTH_WORLD;
     point_box(
         label.pos,
-        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + tab + NEXT_TO_A_PIN,
+        NET_LABEL_OFFSET.x + letters * NET_LABEL_GLYPH_WIDTH_WORLD * 1.05 + NEXT_TO_A_PIN,
         -NET_LABEL_OFFSET.y + NET_LABEL_FONT_WORLD * LINE_BOX_EM + NEXT_TO_A_PIN,
     )
 }
@@ -329,19 +378,19 @@ where
     /// `air` before and after the name counts as part of it, and `letter_air`
     /// where it is lettering that would cover it.
     fn covered(&self, label: &NetLabel, side: NetLabelSide, air: f32, letter_air: f32) -> f32 {
-        let boxes = boxes_on(label, side);
-        let Some(area) = boxes.iter().copied().reduce(ink::joined) else {
+        let (drawn, lettered) = (
+            judged_boxes(label, side, air),
+            judged_boxes(label, side, letter_air),
+        );
+        let Some(area) = (drawn.iter().chain(&lettered).copied()).reduce(ink::joined) else {
             return 0.0;
         };
-        let area = wider(area, air.max(letter_air));
         let covers = |ink: Ink| {
-            let air = match ink {
-                Ink::Letters(_) => letter_air,
-                _ => air,
+            let boxes = match ink {
+                Ink::Letters(_) => &lettered,
+                _ => &drawn,
             };
-            (boxes.iter())
-                .map(|name| ink.covers(wider(*name, air)))
-                .sum::<f32>()
+            boxes.iter().map(|name| ink.covers(*name)).sum::<f32>()
         };
         let mut covered = 0.0;
         for index in self.near(area) {
@@ -372,10 +421,14 @@ where
     /// label is not on ([`reads_as_the_name_of`]). Centred on its label's
     /// point, it reads as that point's.
     fn reads_as_another_pins(&self, label: &NetLabel, side: NetLabelSide) -> bool {
-        if matches!(side, NetLabelSide::Above | NetLabelSide::Below) {
+        let flag = label.kind.is_off_sheet();
+        if !flag && matches!(side, NetLabelSide::Above | NetLabelSide::Below) {
             return false;
         }
-        let Some(name) = boxes_on(label, side).into_iter().reduce(ink::joined) else {
+        let Some(name) = judged_boxes(label, side, 0.0)
+            .into_iter()
+            .reduce(ink::joined)
+        else {
             return false;
         };
         let beside = grown(name, NEXT_TO_A_PIN);
@@ -418,7 +471,7 @@ where
         for letter_air in [LETTER_AIR, AIR_ACROSS] {
             let clear =
                 |side: &NetLabelSide| self.covered(label, *side, AIR_ACROSS, letter_air) <= 0.0;
-            for side in sides_from(first, away).filter(clear) {
+            for side in sides_from(label, first, away).filter(clear) {
                 if !self.reads_as_another_pins(label, side) {
                     return side;
                 }
@@ -429,7 +482,7 @@ where
             return side;
         }
         let mut least = (f32::INFINITY, first);
-        for side in sides_from(first, away) {
+        for side in sides_from(label, first, away) {
             let covered = self.covered(label, side, 0.0, 0.0);
             if covered < least.0 {
                 least = (covered, side);

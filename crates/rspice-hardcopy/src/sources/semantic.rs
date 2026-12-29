@@ -154,7 +154,7 @@ pub struct SemanticSchematic {
     /// seats in the cell that names the legal owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing_sheet_owner_logo: Option<DrawingSheetOwnerLogo>,
-    /// Where each off-sheet connector's partners stand, such as `[p2 B3]`,
+    /// Where each off-sheet connector's partners stand, such as `p2 B3`,
     /// by the connector's id, frozen with the page, which letters it after
     /// the connector's tab as the canvas does.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

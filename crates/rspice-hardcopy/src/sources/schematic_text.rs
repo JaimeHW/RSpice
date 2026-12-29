@@ -33,7 +33,7 @@ pub enum SchematicTextClass {
     /// Medium, 11 wu.
     NetName,
     /// Where an off-sheet connector's partners stand, lettered after its
-    /// tab: Plex Mono, 11 wu, in the dimmer ink of derived text.
+    /// flag: Plex Mono, 9 wu, in the dimmer ink of derived text.
     PartnerReference,
 }
 
@@ -44,7 +44,8 @@ impl SchematicTextClass {
             Self::Name => label_layout::INSTANCE_NAME_WORLD,
             Self::Value => label_layout::INSTANCE_VALUE_WORLD,
             Self::Slice => label_layout::SMALL_TEXT_WORLD,
-            Self::NetName | Self::PartnerReference => label_layout::NET_LABEL_FONT_WORLD,
+            Self::NetName => label_layout::NET_LABEL_FONT_WORLD,
+            Self::PartnerReference => label_layout::PARTNER_REFERENCE_WORLD,
         }
     }
 }
@@ -224,41 +225,22 @@ pub fn net_label_text(label: &NetLabel) -> SchematicText {
 }
 
 /// Where an off-sheet connector's partners stand, `partners` such as
-/// `[p2 B3]`, lettered as the canvas letters it: a tab's gap beyond its tab
-/// (after it, or before a tab that leads its name), centred on it, at the
-/// connector's name size. `None` for a label with no tab.
+/// `p2 B3`, lettered as the canvas letters it: past the far end of its flag
+/// and on its line. `None` for a label that is no connector.
 pub fn partner_reference_text(label: &NetLabel, partners: &str) -> Option<SchematicText> {
-    let layout = label_layout::net_label_layout(label);
-    let (tab, _) = layout.tab?;
-    let (x, horizontal) = if label_layout::connector_tab_leads(label) {
-        (
-            tab.min.x - label_layout::CONNECTOR_TAB_GAP_WORLD,
-            TextEdge::End,
-        )
-    } else {
-        (
-            tab.max.x + label_layout::CONNECTOR_TAB_GAP_WORLD,
-            TextEdge::Start,
-        )
-    };
     Some(SchematicText {
         class: SchematicTextClass::PartnerReference,
-        placed: PlacedText {
-            anchor: LayoutPoint::new(x, (tab.min.y + tab.max.y) * 0.5),
-            horizontal,
-            vertical: TextEdge::Center,
-            upward: false,
-        },
+        placed: label_layout::partner_reference_placement(label)?,
         text: partners.to_owned(),
-        size_percent: (label_layout::net_label_font_world(label)
-            / label_layout::NET_LABEL_FONT_WORLD
+        size_percent: (label_layout::partner_reference_size(label)
+            / label_layout::PARTNER_REFERENCE_WORLD
             * 100.0)
             .round() as u16,
     })
 }
 
 /// Everything a net label draws, in world units: its attachment diamond,
-/// its name, an off-sheet connector's tab and a supply symbol's strokes.
+/// its name, its flag and a supply symbol's strokes.
 pub fn net_label_bounds(label: &NetLabel) -> [Option<LayoutRect>; 4] {
     let layout = label_layout::net_label_layout(label);
     let (x, y) = (label.pos.x as f32, label.pos.y as f32);
@@ -269,7 +251,7 @@ pub fn net_label_bounds(label: &NetLabel) -> [Option<LayoutRect>; 4] {
             max: LayoutPoint::new(x + half, y + half),
         }),
         Some(net_label_text(label).bounds()),
-        layout.tab.map(|(tab, _)| tab),
+        label_layout::net_label_flag(label).map(|flag| flag.bounds()),
         label_layout::supply_glyph_rect(label),
     ]
 }

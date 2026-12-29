@@ -1,6 +1,6 @@
 //! A printed schematic letters every name and value where the canvas does,
 //! clear of the part's body for every turn and mirror, and draws the buses,
-//! taps, net-label marks, connector tabs and port arrows that say which nets
+//! taps, net-label marks, connector flags and port arrows that say which nets
 //! are joined (U-4).
 
 use super::*;
@@ -1379,7 +1379,7 @@ fn lines_at(compiled: &Compiled, width: u64) -> Vec<[(i64, i64); 2]> {
 }
 
 #[test]
-fn a_printed_net_label_carries_its_mark_and_a_connector_its_tab() {
+fn a_printed_net_label_carries_its_mark_and_a_connector_its_flag() {
     let compiled = compile(&review_sheet());
 
     // VOUT's attachment diamond, 2.25 wu to each point, filled, on (40, 60).
@@ -1414,33 +1414,30 @@ fn a_printed_net_label_carries_its_mark_and_a_connector_its_tab() {
     let (x, y) = compiled.at(47.0, 55.0 - 14.3 + 11.275);
     assert_eq!(compiled.text("VOUT"), (x, y, TextAnchor::Start, 2_750));
 
-    // CLK's tab: 3 wu after three 6.7-wu glyphs, 12 wu wide and one line
-    // box tall, stroked at 0.085 of its height.
-    let tab = vec![
-        compiled.at(230.1, 220.7),
-        compiled.at(242.1, 220.7),
-        compiled.at(242.1, 235.0),
-        compiled.at(230.1, 235.0),
-    ];
-    let outlines = polylines_at(&compiled, 304);
-    assert!(outlines.contains(&tab), "{tab:?} in {outlines:?}");
-    assert_eq!(outlines.len(), 2, "one tab per connector");
-
-    // Each tab holds a stem and a two-stroke head, at the end the signal
-    // travels toward: right for CLK's output, left for RST's input.
-    let marks = lines_at(&compiled, 304);
-    assert_eq!(marks.len(), 6);
-    for (left, right, head_right) in [(230.1, 242.1, true), (350.1, 362.1, false)] {
-        let (left, right) = (compiled.at(left, 0.0).0, compiled.at(right, 0.0).0);
-        let inside = marks
-            .iter()
-            .filter(|[a, b]| (left..=right).contains(&a.0) && (left..=right).contains(&b.0))
-            .collect::<Vec<_>>();
-        assert_eq!(inside.len(), 3);
-        let tip = inside[1][0];
-        assert!(inside[1..].iter().all(|mark| mark[0] == tip), "{inside:?}");
-        assert_eq!(tip.0 > (left + right) / 2, head_right, "{inside:?}");
+    // CLK leaves the sheet from (200, 240): a flag with a flat edge there
+    // and its point at the far end, its name inside, stroked as a symbol is.
+    // Three 6.7-wu glyphs with 2.75 wu round them, 16.5 wu high.
+    let flag = |x: f64, y: f64, near: f64, far: f64| {
+        let end = near + 3.0 * 6.7 + 2.0 * 2.75;
+        [
+            (0.0, 0.0),
+            (near, -8.25),
+            (end, -8.25),
+            (end + far, 0.0),
+            (end, 8.25),
+            (near, 8.25),
+        ]
+        .map(|(along, across)| compiled.at(x + along, y + across))
+        .to_vec()
+    };
+    let outlines = polylines_at(&compiled, 250);
+    for expected in [flag(200.0, 240.0, 0.0, 8.25), flag(320.0, 240.0, 8.25, 0.0)] {
+        assert!(outlines.contains(&expected), "{expected:?} in {outlines:?}");
     }
+    let (x, y, anchor, size) = compiled.text("CLK");
+    assert_eq!((anchor, size), (TextAnchor::Start, 2_750));
+    // Its capitals are centred on the wire's line.
+    assert_eq!((x, y), compiled.at(202.75, 240.0 + 11.0 * 0.698 / 2.0));
 }
 
 #[test]
@@ -1711,8 +1708,8 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
         .unwrap();
         super::title_lettering::title_block_scene(&source)
     };
-    // Each reference stands a tab's gap after its connector's tab, centred
-    // on it, in the dimmer value ink at the name's size.
+    // Each reference stands past the far end of its connector's flag, on its
+    // line, in the dimmer value ink and smaller than the name.
     let lettered = |scene: &HardcopyScene, id: u64| {
         let label = schematic
             .document()
@@ -1720,14 +1717,18 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
             .iter()
             .find(|label| label.id == id)
             .unwrap();
-        let (tab, _) = label_layout::net_label_layout(label).tab.unwrap();
+        let flag = label_layout::net_label_flag(label).unwrap().bounds();
         let scene_x = |x: f32| {
             ((f64::from(x) - SCHEMATIC_SHEET_ORIGIN_X_UNITS as f64) * UM as f64).round() as i64
         };
         let scene_y = |y: f32| {
             ((f64::from(y) - SCHEMATIC_SHEET_ORIGIN_Y_UNITS as f64) * UM as f64).round() as i64
         };
-        let (right, top, bottom) = (scene_x(tab.max.x), scene_y(tab.min.y), scene_y(tab.max.y));
+        let (right, top, bottom) = (
+            scene_x(flag.max.x),
+            scene_y(flag.min.y),
+            scene_y(flag.max.y),
+        );
         let found = scene
             .primitives()
             .iter()
@@ -1739,14 +1740,14 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
                     color,
                     anchor,
                     ..
-                } if text.starts_with('[')
+                } if text.starts_with('p')
                     && *font == SceneFont::Monospace
                     // The value ink, which the canvas's dimmer derived text prints in.
                     && *color == SemanticColor::Exact(Rgb8::new(0x53, 0x59, 0x5D))
                     && *anchor == TextAnchor::Start
                     && (origin.x.micrometres() as i64) > right
                     && (origin.x.micrometres() as i64)
-                        < right + (2.0 * label_layout::CONNECTOR_TAB_GAP_WORLD) as i64 * UM
+                        < right + 8 * UM
                     && (top..=bottom).contains(&(origin.y.micrometres() as i64)) =>
                 {
                     Some(text.clone())
@@ -1761,12 +1762,12 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
     let second_page = printed(second);
     assert_eq!(
         lettered(&first_page, 1).as_deref(),
-        Some("[p2 A2, p2 D6]"),
+        Some("p2 A2, p2 D6"),
         "the first page's CLK names both of its partners on page 2"
     );
     assert_eq!(lettered(&first_page, 2), None, "DATA has no partner");
     // ISO 5457's A4 fields are 50 mm, centred on the sheet's middle: both
     // partners stand 50 to 60 mm in from the left and 30 to 40 mm down.
-    assert_eq!(lettered(&second_page, 3).as_deref(), Some("[p1 A2]"));
-    assert_eq!(lettered(&second_page, 4).as_deref(), Some("[p1 A2]"));
+    assert_eq!(lettered(&second_page, 3).as_deref(), Some("p1 A2"));
+    assert_eq!(lettered(&second_page, 4).as_deref(), Some("p1 A2"));
 }

@@ -467,9 +467,7 @@ fn a_kicad_label_letters_its_name_over_the_wire_at_kicad_s_height() {
 /// rail does.
 #[test]
 fn a_kicad_global_label_draws_kicad_s_outline_round_its_name() {
-    use crate::schematic::label_layout::{
-        net_label_layout, net_label_name_corner, net_label_outline,
-    };
+    use crate::schematic::label_layout::{net_label_flag, net_label_layout, net_label_name_corner};
     use crate::schematic::net_label::{LabelOutline, NetLabelDrawing, NetLabelKind, NetLabelSide};
 
     let text = schematic(&[
@@ -502,24 +500,19 @@ fn a_kicad_global_label_draws_kicad_s_outline_round_its_name() {
     );
     assert_eq!(output.side, NetLabelSide::Right);
     for (label, tip_at_point) in [(input, true), (output, false)] {
-        let outline = net_label_outline(label);
-        assert_eq!(
-            outline.len(),
-            6,
-            "{}: a closed six-sided outline",
-            label.name
-        );
+        let corners = net_label_flag(label)
+            .unwrap_or_else(|| panic!("{}: a flag", label.name))
+            .corners;
         let (x, y) = (label.pos.x as f32, label.pos.y as f32);
-        let reach = outline
+        let reach = corners
             .iter()
-            .flatten()
             .map(|point| (point.x - x).abs())
             .fold(0.0, f32::max);
         // The input's arrow tip is the point, the box set back from it; the
         // output's box starts square at the point and its tip is the far end.
-        let set_back = outline[0][1].x - x;
+        let set_back = corners[1].x - x;
         assert_eq!(set_back.abs() > 0.0, tip_at_point, "{}", label.name);
-        let [far_corner, far_middle] = outline[2];
+        let [far_corner, far_middle] = [corners[2], corners[3]];
         assert_eq!(
             far_middle.x != far_corner.x,
             !tip_at_point,

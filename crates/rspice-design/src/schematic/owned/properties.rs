@@ -3,7 +3,7 @@ use super::super::{
     design_note::{DesignNote, DesignNoteKind, SymbolTextAlign},
     document_policy::{NetNamingPolicy, SchematicGridPitch},
     documentation_shape::{DocumentationShape, DocumentationShapeGeometry, SymbolStyle},
-    net_label::{NetLabel, NetLabelKind, NetLabelSide},
+    net_label::{NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide},
 };
 use super::Schematic;
 use rspice_design_model::Point;
@@ -79,6 +79,16 @@ impl PreparedPropertyEdit<'_> {
                     label.kind = kind;
                     label.side = side;
                     label.text_offset = text_offset;
+                    // A connector's name is lettered in its flag, which an
+                    // imported mark without a name's own size has none for.
+                    if kind.is_off_sheet()
+                        && matches!(
+                            label.drawing,
+                            NetLabelDrawing::OpenPin | NetLabelDrawing::Artwork(_)
+                        )
+                    {
+                        label.drawing = NetLabelDrawing::Native;
+                    }
                     // A supply's name is global, and an off-sheet connector
                     // asks the checks for a partner.
                     // The canvas also caches label bounds by topology version.

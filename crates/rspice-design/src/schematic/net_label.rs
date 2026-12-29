@@ -150,7 +150,8 @@ impl SupplyGlyph {
 /// clear. A
 /// label imported from a drawing that says which way its name runs keeps
 /// that side, so the name stays clear of what the source drawing kept it
-/// clear of.
+/// clear of. An off-sheet connector's flag runs from the point on the line of
+/// its wire instead ([`Self::along_wire`]).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetLabelSide {
@@ -182,6 +183,24 @@ pub enum NetLabelSide {
 impl NetLabelSide {
     fn is_right(&self) -> bool {
         *self == Self::Right
+    }
+
+    /// The way a flag on this side runs from its point, on the line of its
+    /// wire: `Right`, `Left`, `Above` or `Below`.
+    #[must_use]
+    pub const fn along_wire(self) -> Self {
+        match self {
+            Self::Right | Self::BelowRight => Self::Right,
+            Self::Left | Self::BelowLeft => Self::Left,
+            Self::Above | Self::RisingAbove | Self::RisingBeside => Self::Above,
+            Self::Below | Self::RisingBelow => Self::Below,
+        }
+    }
+
+    /// Whether a flag on this side runs up or down from its point.
+    #[must_use]
+    pub const fn is_up_or_down(self) -> bool {
+        matches!(self.along_wire(), Self::Above | Self::Below)
     }
 
     /// Whether a name on this side reads upward rather than level.
@@ -238,6 +257,11 @@ impl NetLabelKind {
             CrossSheetPortDirection::InOut => "bidirectional",
             CrossSheetPortDirection::Supply => "supply",
         }
+    }
+
+    /// Whether this is an off-sheet connector, which draws a flag.
+    pub const fn is_off_sheet(self) -> bool {
+        matches!(self, Self::OffSheet { .. })
     }
 
     /// The declared direction, or `None` for a label that makes no cross-sheet
@@ -300,8 +324,9 @@ pub enum NetLabelDrawing {
     /// centred on the wire's line just past the point, as LTspice letters
     /// a flag.
     Lettered { size_percent: u16, over_wire: bool },
-    /// A global label from KiCad's drawing: the name inside the outline
-    /// KiCad draws round it, at the size that drawing letters it.
+    /// A global label from KiCad's drawing: the name inside a flag, as an
+    /// off-sheet connector's is, with the outline and at the size that
+    /// drawing gives it.
     Outlined {
         size_percent: u16,
         outline: LabelOutline,

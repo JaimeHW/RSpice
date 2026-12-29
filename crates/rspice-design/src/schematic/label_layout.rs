@@ -1,10 +1,9 @@
 //! Where a schematic's text stands, in world units.
 //!
 //! The canvas and the printed page each place an instance's
-//! name and value, a net label's name and connector tab, a bus declaration,
-//! a tap's bit slice and a probe's reference through this one layout, so a
-//! reviewer finds every label in the same place on screen, in an export and
-//! on paper. It is pure geometry: a renderer scales and offsets it into its
+//! name and value, a net label's name and flag, a bus declaration, a tap's
+//! bit slice and a probe's reference through this one layout, so a reviewer
+//! finds every label in the same place on screen, in an export and on paper. It is pure geometry: a renderer scales and offsets it into its
 //! own space and sets the type itself.
 
 use rspice_design_model::{Point, design_management::CrossSheetPortDirection};
@@ -52,8 +51,9 @@ pub const NET_LABEL_GLYPH_WIDTH_WORLD: f32 = 6.7;
 pub const NET_LABEL_DIAMOND_HALF_WORLD: f32 = 2.25;
 /// What a net label with a blank name reads.
 pub const UNNAMED_NET_LABEL: &str = "<unnamed>";
-/// A connector tab's stroke, as a fraction of its height.
-pub const CONNECTOR_TAB_STROKE_PER_HEIGHT: f32 = 0.085;
+/// The type size, in world units, of where a connector's partners stand,
+/// beside a name of [`NET_LABEL_FONT_WORLD`].
+pub const PARTNER_REFERENCE_WORLD: f32 = SMALL_TEXT_WORLD;
 
 pub(super) const NET_LABEL_OFFSET: LayoutPoint = LayoutPoint::new(7.0, -5.0);
 /// Air between a wire's end and a name lettered beyond it: the name all but
@@ -76,11 +76,9 @@ const SUPPLY_ARROW_HALF_WORLD: f32 = 4.0;
 const SUPPLY_ARROW_DEPTH_WORLD: f32 = 5.0;
 /// Air between the bar or arrow tip and the rail's name.
 const SUPPLY_NAME_GAP_WORLD: f32 = 2.0;
-/// Gap between a connector's name and its tab.
-pub const CONNECTOR_TAB_GAP_WORLD: f32 = 3.0;
-/// Width of a connector tab. Its height follows the name, so the pair reads
-/// as one object.
-pub const CONNECTOR_TAB_WIDTH_WORLD: f32 = 12.0;
+/// Air between the far end of a connector's flag and where its partners
+/// stand.
+const PARTNER_REFERENCE_GAP_WORLD: f32 = 4.0;
 /// One em of a line box: Plex's ascent plus descent.
 pub const LINE_BOX_EM: f32 = 1.3;
 /// Plex's ascent, in em: a line's baseline sits this far below its top.
@@ -303,49 +301,97 @@ mod tests {
         assert!(marks(&bus).is_empty());
     }
 
-    /// A connector whose name reads left of its point stands its tab at the
-    /// far end of the name, clear of the point and the pin or wire there,
-    /// and turns its arrow so an arriving signal still points at the name.
+    /// An off-sheet connector is a flag on the end of its wire: it starts at
+    /// the label's point and runs the way the label's side says, its name
+    /// inside and centred on the wire's own line, a point where the signal
+    /// goes and a flat edge elsewhere.
     #[test]
-    fn a_connector_read_left_stands_its_tab_before_its_name() {
-        let point = 100.0;
-        let mut connector = NetLabel::off_sheet(
-            1,
-            Point::new(100, 100),
-            "BIAS",
-            CrossSheetPortDirection::Input,
-        );
-        connector.side = NetLabelSide::Left;
-        let layout = net_label_layout(&connector);
-        let (tab, direction) = layout.tab.expect("a connector has a tab");
-        let name_end = layout.corner.x + 4.0 * NET_LABEL_GLYPH_WIDTH_WORLD;
-        assert!(
-            tab.max.x < layout.corner.x,
-            "the tab {tab:?} leads the name"
-        );
-        assert!(name_end < point, "the name ends short of its point");
+    fn a_connector_is_a_flag_on_the_end_of_its_wire() {
+        use CrossSheetPortDirection::{InOut, Input, Output, Supply};
+        let at = LayoutPoint::new(100.0, 60.0);
+        for (side, (dx, dy)) in [
+            (NetLabelSide::Right, (1.0, 0.0)),
+            (NetLabelSide::BelowRight, (1.0, 0.0)),
+            (NetLabelSide::Left, (-1.0, 0.0)),
+            (NetLabelSide::BelowLeft, (-1.0, 0.0)),
+            (NetLabelSide::Above, (0.0, -1.0)),
+            (NetLabelSide::RisingAbove, (0.0, -1.0)),
+            (NetLabelSide::Below, (0.0, 1.0)),
+            (NetLabelSide::RisingBelow, (0.0, 1.0)),
+        ] {
+            for (direction, near_point, far_point) in [
+                (Output, false, true),
+                (Input, true, false),
+                (InOut, true, true),
+                (Supply, false, false),
+            ] {
+                let mut connector = NetLabel::off_sheet(1, Point::new(100, 60), "BIAS", direction);
+                connector.side = side;
+                let case = format!("{side:?} {direction:?}");
+                let flag = net_label_flag(&connector).expect("a connector is a flag");
+                // Along the run from the point, and across it.
+                let along = |p: LayoutPoint| (p.x - at.x) * dx + (p.y - at.y) * dy;
+                let across = |p: LayoutPoint| (p.x - at.x) * dy - (p.y - at.y) * dx;
+                let half = flag.corners.iter().map(|p| across(*p)).fold(0.0, f32::max);
+                let length = along(flag.far_end);
+                assert!(
+                    half > 0.0 && length > 0.0 && across(flag.far_end) == 0.0,
+                    "{case}"
+                );
+                let square_at = |end: f32| {
+                    let on_edge = |p: &&LayoutPoint| (along(**p) - end).abs() < 1e-3;
+                    let edge = flag.corners.iter().filter(on_edge);
+                    edge.filter(|p| across(**p).abs() > half * 0.99).count() == 2
+                };
+                assert_eq!(square_at(0.0), !near_point, "{case}: at the wire");
+                assert_eq!(square_at(length), !far_point, "{case}: at the far end");
+                for corner in flag.corners {
+                    assert!(
+                        along(corner) >= -1e-3 && along(corner) <= length + 1e-3,
+                        "{case}"
+                    );
+                }
 
-        // The two strokes of the arrowhead meet at its tip.
-        let tip = |leads: bool| {
-            let marks = connector_tab_marks(tab, direction, leads);
-            marks[1][0]
-        };
-        assert!(
-            tip(false).x < tab.center().x,
-            "after its name, it points back"
-        );
-        assert!(
-            tip(true).x > tab.center().x,
-            "before its name, it points on"
-        );
+                let layout = net_label_layout(&connector);
+                assert_eq!(layout.upward, dx == 0.0, "{case}: reads along the wire");
+                assert_eq!(layout.diamond_half, 0.0, "{case}: no diamond");
+                // The capitals are centred on the wire's line and the name
+                // stands between the flag's ends.
+                let width = 4.0 * NET_LABEL_GLYPH_WIDTH_WORLD;
+                let capitals = NET_LABEL_FONT_WORLD * (DESCENT_EM + CAP_HEIGHT_EM * 0.5);
+                let (corner, other) = if layout.upward {
+                    (
+                        layout.corner,
+                        LayoutPoint::new(layout.corner.x, layout.corner.y - width),
+                    )
+                } else {
+                    (
+                        layout.corner,
+                        LayoutPoint::new(layout.corner.x + width, layout.corner.y),
+                    )
+                };
+                let middle = if layout.upward {
+                    LayoutPoint::new(corner.x - capitals, corner.y)
+                } else {
+                    LayoutPoint::new(corner.x, corner.y - capitals)
+                };
+                assert!(across(middle).abs() < 1e-3, "{case}: on the wire's line");
+                for end in [along(corner), along(other)] {
+                    assert!(end > 0.0 && end < length, "{case}: the name is inside");
+                }
 
-        connector.side = NetLabelSide::Right;
-        let layout = net_label_layout(&connector);
-        let (tab, _) = layout.tab.expect("a connector has a tab");
-        assert!(
-            tab.min.x > layout.corner.x,
-            "read right, the tab follows the name"
-        );
+                let partners = partner_reference_placement(&connector).expect("a reference");
+                assert_eq!(partners.upward, layout.upward, "{case}");
+                let reference = text_box(partners, "p2 B3", PARTNER_REFERENCE_WORLD);
+                for corner in [reference.min, reference.max] {
+                    assert!(along(corner) > length, "{case}: past the far end");
+                }
+                assert!(across(reference.center()).abs() < 1e-3, "{case}");
+            }
+        }
+        let local = NetLabel::new(1, Point::new(100, 60), "BIAS");
+        assert!(net_label_flag(&local).is_none());
+        assert!(partner_reference_placement(&local).is_none());
     }
 }
 
@@ -702,11 +748,15 @@ pub fn net_label_display_name(label: &NetLabel) -> &str {
 /// text box.
 ///
 /// The name stands off its point on the label's side, the same distance
-/// whichever side that is. A supply symbol's name stands level past its
-/// bar or arrow, whichever way the symbol points: centred on its pin above
-/// or below it, or beside it, centred on the stem.
+/// whichever side that is, or inside its flag, on the line of its wire. A
+/// supply symbol's name stands level past its bar or arrow, whichever way
+/// the symbol points: centred on its pin above or below it, or beside it,
+/// centred on the stem.
 pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
     let (x, y) = (label.pos.x as f32, label.pos.y as f32);
+    if let Some(flag) = FlagShape::of(label) {
+        return flag.name_corner(label);
+    }
     if label.drawing != NetLabelDrawing::Native {
         return lettered_name_corner(label);
     }
@@ -811,25 +861,6 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
             LayoutPoint::new(at.x + across + height * 0.5, at.y + along)
         } else {
             LayoutPoint::new(at.x - along, at.y + across + height * 0.5)
-        };
-    }
-    if let NetLabelDrawing::Outlined { outline, .. } = label.drawing {
-        // KiCad centres the capitals on the label's point, the name starting
-        // inside its outline's near end.
-        let across = outlined_name_start(size, outline);
-        let centred = size * (CAP_HEIGHT_EM * 0.5 + DESCENT_EM);
-        return match label.side {
-            NetLabelSide::Left | NetLabelSide::BelowLeft => {
-                LayoutPoint::new(x - across - width, y + centred)
-            }
-            NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
-                LayoutPoint::new(x + centred, y - across)
-            }
-            NetLabelSide::RisingBelow => LayoutPoint::new(x + centred, y + across + width),
-            NetLabelSide::Right
-            | NetLabelSide::BelowRight
-            | NetLabelSide::Above
-            | NetLabelSide::Below => LayoutPoint::new(x + across, y + centred),
         };
     }
     if let NetLabelDrawing::Lettered {
@@ -964,65 +995,174 @@ pub fn supply_glyph_marks(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
 
 /// How far KiCad's outline reaches past a global label's name on each side,
 /// as a share of the name's height.
-const OUTLINE_MARGIN_EM: f32 = 0.375;
+const KICAD_FLAG_MARGIN_EM: f32 = 0.375;
+/// How far an off-sheet connector's flag reaches past its name so: flags on
+/// pins two grid steps apart stand clear of each other.
+const FLAG_MARGIN_EM: f32 = 0.25;
+/// How far past an arrow at the point the name starts, as a share of the
+/// name's height.
+const FLAG_ARROW_EM: f32 = 0.75;
 
-/// How far along its run from the point a global label's name starts:
-/// KiCad's margin, and three quarters of the name's height past an arrow at
-/// the point.
-fn outlined_name_start(size: f32, outline: LabelOutline) -> f32 {
-    let arrow = match outline {
-        LabelOutline::Input | LabelOutline::Bidirectional | LabelOutline::TriState => 0.75,
-        LabelOutline::Output | LabelOutline::Passive => 0.0,
-    };
-    size * (OUTLINE_MARGIN_EM + arrow)
+/// A name inside an outline on the end of its wire: what an off-sheet
+/// connector and a drawing's global label draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelFlag {
+    /// The outline's corners in order from the label's point. It is convex.
+    pub corners: [LayoutPoint; 6],
+    /// The middle of the end away from the wire.
+    pub far_end: LayoutPoint,
 }
 
-/// The outline KiCad draws round a global label's name, as strokes in world
-/// units: a box the name's height and two margins high, its length the
-/// name's and two margins, with an arrow half that height long at the point,
-/// at the far end, at both or at neither. Any other label draws none.
-pub fn net_label_outline(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
-    let NetLabelDrawing::Outlined { outline, .. } = label.drawing else {
-        return Vec::new();
-    };
-    let size = net_label_font_world(label);
-    let width = net_label_display_name(label).chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD
-        / NET_LABEL_FONT_WORLD
-        * size;
-    let margin = size * OUTLINE_MARGIN_EM;
-    let half = size * 0.5 + margin;
-    let (near, far) = match outline {
-        LabelOutline::Input => (half, 0.0),
-        LabelOutline::Output => (0.0, half),
-        LabelOutline::Bidirectional | LabelOutline::TriState => (half, half),
-        LabelOutline::Passive => (0.0, 0.0),
-    };
-    let end = near + width + 2.0 * margin;
-    // Along the label's run from its point, and across it.
-    let run = [
-        (0.0, 0.0),
-        (near, -half),
-        (end, -half),
-        (end + far, 0.0),
-        (end, half),
-        (near, half),
-        (0.0, 0.0),
-    ];
-    let (x, y) = (label.pos.x as f32, label.pos.y as f32);
-    let at = |(along, across): (f32, f32)| match label.side {
-        NetLabelSide::Left | NetLabelSide::BelowLeft => LayoutPoint::new(x - along, y + across),
-        NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
-            LayoutPoint::new(x + across, y - along)
+impl LabelFlag {
+    pub fn bounds(&self) -> LayoutRect {
+        let [first, rest @ ..] = &self.corners;
+        rest.iter().fold(
+            LayoutRect {
+                min: *first,
+                max: *first,
+            },
+            |rect, at| LayoutRect {
+                min: LayoutPoint::new(rect.min.x.min(at.x), rect.min.y.min(at.y)),
+                max: LayoutPoint::new(rect.max.x.max(at.x), rect.max.y.max(at.y)),
+            },
+        )
+    }
+}
+
+/// A flag's measures along its run from the label's point, in world units.
+struct FlagShape {
+    /// Half its height.
+    half: f32,
+    /// How long the arrow at the point is, and the one at the far end: 0
+    /// where that end is flat.
+    near: f32,
+    far: f32,
+    /// Where the name starts, how long it is and its type size.
+    name: f32,
+    width: f32,
+    size: f32,
+    /// Where the box behind an arrow at the far end stops.
+    end: f32,
+}
+
+impl FlagShape {
+    /// The flag `label` draws: a connector's, whose arrows say which way its
+    /// signal goes, or the one a drawing gives its global label. Any other
+    /// label draws none.
+    fn of(label: &NetLabel) -> Option<Self> {
+        let (outline, margin) = match (label.kind.off_sheet_direction(), &label.drawing) {
+            (Some(direction), _) => {
+                let outline = match direction {
+                    CrossSheetPortDirection::Input => LabelOutline::Input,
+                    CrossSheetPortDirection::Output => LabelOutline::Output,
+                    CrossSheetPortDirection::InOut => LabelOutline::Bidirectional,
+                    CrossSheetPortDirection::Supply => LabelOutline::Passive,
+                };
+                (outline, FLAG_MARGIN_EM)
+            }
+            (None, NetLabelDrawing::Outlined { outline, .. }) => (*outline, KICAD_FLAG_MARGIN_EM),
+            (None, _) => return None,
+        };
+        let size = net_label_font_world(label);
+        let width = net_label_display_name(label).chars().count() as f32
+            * NET_LABEL_GLYPH_WIDTH_WORLD
+            / NET_LABEL_FONT_WORLD
+            * size;
+        let margin = size * margin;
+        let half = size * 0.5 + margin;
+        let (near, far) = match outline {
+            LabelOutline::Input => (half, 0.0),
+            LabelOutline::Output => (0.0, half),
+            LabelOutline::Bidirectional | LabelOutline::TriState => (half, half),
+            LabelOutline::Passive => (0.0, 0.0),
+        };
+        let arrow = if near > 0.0 {
+            size * FLAG_ARROW_EM
+        } else {
+            0.0
+        };
+        Some(Self {
+            half,
+            near,
+            far,
+            name: margin + arrow,
+            width,
+            size,
+            end: near + width + 2.0 * margin,
+        })
+    }
+
+    /// The bottom-left corner of the name, its capitals centred on the
+    /// wire's line.
+    fn name_corner(&self, label: &NetLabel) -> LayoutPoint {
+        let (x, y) = (label.pos.x as f32, label.pos.y as f32);
+        let centred = self.size * (CAP_HEIGHT_EM * 0.5 + DESCENT_EM);
+        match label.side.along_wire() {
+            NetLabelSide::Left => LayoutPoint::new(x - self.name - self.width, y + centred),
+            NetLabelSide::Above => LayoutPoint::new(x + centred, y - self.name),
+            NetLabelSide::Below => LayoutPoint::new(x + centred, y + self.name + self.width),
+            _ => LayoutPoint::new(x + self.name, y + centred),
         }
-        NetLabelSide::RisingBelow => LayoutPoint::new(x + across, y + along),
-        NetLabelSide::Right
-        | NetLabelSide::BelowRight
-        | NetLabelSide::Above
-        | NetLabelSide::Below => LayoutPoint::new(x + along, y + across),
+    }
+}
+
+/// The flag round a net label's name, in world units, starting at the
+/// label's point and running the way its side says. A label that is no flag
+/// draws none.
+pub fn net_label_flag(label: &NetLabel) -> Option<LabelFlag> {
+    let shape = FlagShape::of(label)?;
+    let (x, y) = (label.pos.x as f32, label.pos.y as f32);
+    let at = |along: f32, across: f32| match label.side.along_wire() {
+        NetLabelSide::Left => LayoutPoint::new(x - along, y + across),
+        NetLabelSide::Above => LayoutPoint::new(x + across, y - along),
+        NetLabelSide::Below => LayoutPoint::new(x + across, y + along),
+        _ => LayoutPoint::new(x + along, y + across),
     };
-    run.windows(2)
-        .map(|pair| [at(pair[0]), at(pair[1])])
-        .collect()
+    let FlagShape {
+        half,
+        near,
+        far,
+        end,
+        ..
+    } = shape;
+    let far_end = at(end + far, 0.0);
+    Some(LabelFlag {
+        corners: [
+            at(0.0, 0.0),
+            at(near, -half),
+            at(end, -half),
+            far_end,
+            at(end, half),
+            at(near, half),
+        ],
+        far_end,
+    })
+}
+
+/// Where a connector letters its partners' places, in world units: past the
+/// far end of its flag and on its line, at [`partner_reference_size`].
+/// `None` for any label that is no connector.
+pub fn partner_reference_placement(label: &NetLabel) -> Option<PlacedText> {
+    label.kind.off_sheet_direction()?;
+    let end = net_label_flag(label)?.far_end;
+    let gap = PARTNER_REFERENCE_GAP_WORLD;
+    let (anchor, horizontal, upward) = match label.side.along_wire() {
+        NetLabelSide::Left => (LayoutPoint::new(end.x - gap, end.y), TextEdge::End, false),
+        NetLabelSide::Above => (LayoutPoint::new(end.x, end.y - gap), TextEdge::Start, true),
+        NetLabelSide::Below => (LayoutPoint::new(end.x, end.y + gap), TextEdge::End, true),
+        _ => (LayoutPoint::new(end.x + gap, end.y), TextEdge::Start, false),
+    };
+    Some(PlacedText {
+        anchor,
+        horizontal,
+        vertical: TextEdge::Center,
+        upward,
+    })
+}
+
+/// The type size of a connector's partners' places, in world units.
+pub fn partner_reference_size(label: &NetLabel) -> f32 {
+    net_label_font_world(label) * PARTNER_REFERENCE_WORLD / NET_LABEL_FONT_WORLD
 }
 
 /// The box a supply symbol's strokes stand in, or `None` for any other label.
@@ -1056,45 +1196,18 @@ pub struct NetLabelLayout<'a> {
     pub diamond_half: f32,
     /// Half the side of the open-pin square, 0 when it draws none.
     pub open_pin_half: f32,
-    /// An off-sheet connector's tab beside a name of the estimated width:
-    /// after it, or before it when [`connector_tab_leads`] says so.
-    pub tab: Option<(LayoutRect, CrossSheetPortDirection)>,
-}
-
-/// Whether an off-sheet connector's tab stands before its name rather than
-/// after it. A name read to the left of its point ends just short of the
-/// point, so its tab stands at the far end of it, clear of the point and of
-/// the pin or wire the label names; the tab's arrow turns with it.
-pub fn connector_tab_leads(label: &NetLabel) -> bool {
-    matches!(label.side, NetLabelSide::Left | NetLabelSide::BelowLeft)
 }
 
 pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
     let name = net_label_display_name(label);
     let corner = net_label_name_corner(label);
-    let height = NET_LABEL_FONT_WORLD * LINE_BOX_EM;
-    let tab = label.kind.off_sheet_direction().map(|direction| {
-        let left = if connector_tab_leads(label) {
-            corner.x - CONNECTOR_TAB_GAP_WORLD - CONNECTOR_TAB_WIDTH_WORLD
-        } else {
-            corner.x
-                + name.chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD
-                + CONNECTOR_TAB_GAP_WORLD
-        };
-        let min = LayoutPoint::new(left, corner.y - height);
-        (
-            LayoutRect {
-                min,
-                max: LayoutPoint::new(min.x + CONNECTOR_TAB_WIDTH_WORLD, min.y + height),
-            },
-            direction,
-        )
-    });
+    let flag = FlagShape::of(label).is_some();
     NetLabelLayout {
         name,
         font_size: net_label_font_world(label),
         corner,
         upward: match &label.drawing {
+            _ if flag => label.side.is_up_or_down(),
             NetLabelDrawing::Native => false,
             NetLabelDrawing::Artwork(artwork) => artwork.name.is_some_and(|name| name.upward),
             NetLabelDrawing::Lettered { .. }
@@ -1102,8 +1215,9 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
             | NetLabelDrawing::OpenPin => label.side.reads_upward(),
         },
         diamond_half: match label.drawing {
-            NetLabelDrawing::Native => NET_LABEL_DIAMOND_HALF_WORLD,
-            NetLabelDrawing::Lettered { .. }
+            NetLabelDrawing::Native if !flag => NET_LABEL_DIAMOND_HALF_WORLD,
+            NetLabelDrawing::Native
+            | NetLabelDrawing::Lettered { .. }
             | NetLabelDrawing::Outlined { .. }
             | NetLabelDrawing::OpenPin
             | NetLabelDrawing::Artwork(_) => 0.0,
@@ -1115,69 +1229,5 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
             | NetLabelDrawing::Outlined { .. }
             | NetLabelDrawing::Artwork(_) => 0.0,
         },
-        tab,
     }
-}
-
-/// The marks inside a connector tab, in whatever space `rect` is in: the
-/// schematic port glyph's arrow with its head at the end the signal travels
-/// toward, both heads when the net is bidirectional, and a barred stem for
-/// a supply. The arrow of a tab that `leads` its name is turned end for
-/// end, so an arriving signal still points at the name.
-pub fn connector_tab_marks(
-    rect: LayoutRect,
-    direction: CrossSheetPortDirection,
-    leads: bool,
-) -> Vec<[LayoutPoint; 2]> {
-    let marks = tab_marks_after_name(rect, direction);
-    if !leads {
-        return marks;
-    }
-    let mirror = |point: LayoutPoint| LayoutPoint::new(rect.min.x + rect.max.x - point.x, point.y);
-    marks
-        .into_iter()
-        .map(|[start, end]| [mirror(start), mirror(end)])
-        .collect()
-}
-
-fn tab_marks_after_name(
-    rect: LayoutRect,
-    direction: CrossSheetPortDirection,
-) -> Vec<[LayoutPoint; 2]> {
-    let center = rect.center();
-    let reach = rect.width() * 0.28;
-    let head = rect.width() * 0.16;
-    let rise = rect.height() * 0.20;
-    let left = LayoutPoint::new(center.x - reach, center.y);
-    let right = LayoutPoint::new(center.x + reach, center.y);
-
-    if matches!(direction, CrossSheetPortDirection::Supply) {
-        return vec![
-            [
-                LayoutPoint::new(left.x, center.y - rise),
-                LayoutPoint::new(right.x, center.y - rise),
-            ],
-            [
-                LayoutPoint::new(center.x, center.y - rise),
-                LayoutPoint::new(center.x, center.y + rise),
-            ],
-        ];
-    }
-
-    let mut marks = vec![[left, right]];
-    if matches!(
-        direction,
-        CrossSheetPortDirection::Input | CrossSheetPortDirection::InOut
-    ) {
-        marks.push([left, LayoutPoint::new(left.x + head, center.y - rise)]);
-        marks.push([left, LayoutPoint::new(left.x + head, center.y + rise)]);
-    }
-    if matches!(
-        direction,
-        CrossSheetPortDirection::Output | CrossSheetPortDirection::InOut
-    ) {
-        marks.push([right, LayoutPoint::new(right.x - head, center.y - rise)]);
-        marks.push([right, LayoutPoint::new(right.x - head, center.y + rise)]);
-    }
-    marks
 }

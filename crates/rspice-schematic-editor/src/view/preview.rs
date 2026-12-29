@@ -196,7 +196,7 @@ pub fn draw_net_label_preview(
         hover,
     )
     .snapped_position;
-    // The ghost carries the armed tool's kind, so a connector's direction tab
+    // The ghost carries the armed tool's kind, so a connector's flag
     // appears before the click rather than only after the transaction commits.
     // A sequence armed by the entry shows the name the click will place, with
     // the direction the entry chose.

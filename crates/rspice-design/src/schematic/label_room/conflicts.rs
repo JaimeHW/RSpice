@@ -34,10 +34,11 @@ pub fn layout_conflicts<'s>(
         let label = name.label;
         // A locked name can still collide. Leave it in the review list
         // while the cleanup planner respects the lock.
-        if label.kind.supply_glyph().is_some() || !label.drawing.is_native() {
+        let native = label.drawing.is_native() || label.kind.is_off_sheet();
+        if label.kind.supply_glyph().is_some() || !native {
             continue;
         }
-        for area in ink::label_rects(label) {
+        for area in judged_boxes(label, label.side, 0.0) {
             if let Some((code, message)) = sheet.text_collision(label.id, area, &blocks) {
                 findings.push(LayoutConflict {
                     id: label.id,

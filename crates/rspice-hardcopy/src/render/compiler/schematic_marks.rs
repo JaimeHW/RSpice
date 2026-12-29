@@ -3,7 +3,7 @@
 //! A bus is one bold line with its declaration beside it, and a tap takes
 //! the canvas's angled breakout with its bit slice at its end, so nets a bus
 //! joins read as joined on paper. A net label carries its attachment mark,
-//! an off-sheet connector its direction tab, and a port its direction
+//! an off-sheet connector its flag, and a port its direction
 //! arrow, so nets joined by a name read as joined too. Geometry comes from
 //! `rspice_design::schematic` (`bus_route`, `label_layout`, `port_overlay`),
 //! the strokes are the SVG export's nominal widths (D1 section 1) and the
@@ -15,7 +15,7 @@ use rspice_design::schematic::{
     bus::{Bus, BusTap},
     bus_route,
     label_layout::{self, LayoutPoint},
-    net_label::{NetLabel, NetLabelDrawing},
+    net_label::NetLabel,
     port_overlay,
 };
 
@@ -136,9 +136,8 @@ impl SemanticSceneCompiler<'_> {
     }
 
     /// A net label as the canvas draws it: the filled diamond that marks
-    /// where it attaches, its name up and right of the mark, and for an
-    /// off-sheet connector the tab whose arrow says which way the signal
-    /// goes.
+    /// where it attaches and its name beside the mark, or the flag an
+    /// off-sheet connector and a drawing's global label are, name inside.
     pub(super) fn schematic_net_label(
         &mut self,
         label: &NetLabel,
@@ -147,7 +146,7 @@ impl SemanticSceneCompiler<'_> {
         let layout = label_layout::net_label_layout(label);
         let (x, y) = (label.pos.x as f32, label.pos.y as f32);
         // The diamond an RSpice label attaches by, or the open-pin square of
-        // a pin a drawing left open; a flag from a drawing draws neither.
+        // a pin a drawing left open; a flag draws neither.
         let (half, open_pin) = (layout.diamond_half, layout.open_pin_half);
         if half > 0.0 {
             self.label_diamond(x, y, half)?;
@@ -166,28 +165,32 @@ impl SemanticSceneCompiler<'_> {
             self.schematic_text(&net_label_text(label))?;
         }
         let mut supply = label_layout::supply_glyph_marks(label);
-        supply.extend(label_layout::net_label_outline(label));
         supply.extend(label_layout::net_label_leader(label));
         let fills = label_layout::net_label_fills(label);
-        if !supply.is_empty() {
-            // A supply's stem and bar, or a global label's outline, at the
-            // weight of a connector's tab; a drawing's power symbol at the
-            // weight of the parts it stands among.
-            let width = if matches!(label.drawing, NetLabelDrawing::Artwork(_)) {
-                drawing_metrics::SYMBOL_WIDTH_WORLD
-            } else {
-                label_layout::NET_LABEL_FONT_WORLD
-                    * label_layout::LINE_BOX_EM
-                    * label_layout::CONNECTOR_TAB_STROKE_PER_HEIGHT
-            };
-            let stroke = StrokeStyle::try_new(ink, width_um(width), StrokePattern::Solid, None)?;
-            for [start, end] in supply {
-                self.primitives.push(ScenePrimitive::Line {
-                    from: self.layout_point(start)?,
-                    to: self.layout_point(end)?,
-                    stroke,
-                });
-            }
+        // A label's own marks have the weight of the parts it stands among.
+        let stroke = StrokeStyle::try_new(
+            ink,
+            width_um(drawing_metrics::SYMBOL_WIDTH_WORLD),
+            StrokePattern::Solid,
+            None,
+        )?;
+        for [start, end] in supply {
+            self.primitives.push(ScenePrimitive::Line {
+                from: self.layout_point(start)?,
+                to: self.layout_point(end)?,
+                stroke,
+            });
+        }
+        if let Some(flag) = label_layout::net_label_flag(label) {
+            let points = (flag.corners.into_iter())
+                .map(|corner| self.layout_point(corner))
+                .collect::<Result<_, _>>()?;
+            self.primitives.push(ScenePrimitive::Polyline {
+                points,
+                closed: true,
+                stroke,
+                fill: None,
+            });
         }
         for triangle in fills {
             let points = triangle
@@ -206,40 +209,6 @@ impl SemanticSceneCompiler<'_> {
                 )?,
                 fill: Some(SceneFill::solid(ink)),
             });
-        }
-        if let Some((tab, direction)) = layout.tab {
-            let stroke = StrokeStyle::try_new(
-                ink,
-                width_um(tab.height() * label_layout::CONNECTOR_TAB_STROKE_PER_HEIGHT),
-                StrokePattern::Solid,
-                None,
-            )?;
-            let corners = [
-                tab.min,
-                LayoutPoint::new(tab.max.x, tab.min.y),
-                tab.max,
-                LayoutPoint::new(tab.min.x, tab.max.y),
-            ]
-            .into_iter()
-            .map(|corner| self.layout_point(corner))
-            .collect::<Result<_, _>>()?;
-            self.primitives.push(ScenePrimitive::Polyline {
-                points: corners,
-                closed: true,
-                stroke,
-                fill: None,
-            });
-            for [start, end] in label_layout::connector_tab_marks(
-                tab,
-                direction,
-                label_layout::connector_tab_leads(label),
-            ) {
-                self.primitives.push(ScenePrimitive::Line {
-                    from: self.layout_point(start)?,
-                    to: self.layout_point(end)?,
-                    stroke,
-                });
-            }
         }
         Ok(())
     }

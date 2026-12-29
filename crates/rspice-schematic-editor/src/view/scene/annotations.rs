@@ -1093,9 +1093,9 @@ fn candidates(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) ->
             let label = label.and_then(|id| drawing.labels.get(&id));
             let away = match (label, size.named) {
                 (Some(label), Some(named)) => {
-                    // The label's bounds reach past a connector's tab and
-                    // down to the wire it hangs from, so its text's middle
-                    // is read off the text, not the bounds.
+                    // The label's bounds reach down to the wire it hangs
+                    // from, so its text's middle is read off the text, not
+                    // the bounds.
                     let bounds = world_rect(net_labels::world_bounds(label));
                     let text = label_layout::net_label_layout(label);
                     let middle = text.corner.y - text.font_size * label_layout::LINE_BOX_EM * 0.5;

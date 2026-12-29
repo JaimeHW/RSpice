@@ -5,12 +5,10 @@
 //! paint and hit geometry so selection never depends on an approximate
 //! character-count box.
 //!
-//! An off-sheet connector is the same object with a direction tab drawn at
-//! the far end of its name from its point. The tab reads the way the
-//! schematic's port glyph does: the arrow
-//! points at the label when signal arrives on this sheet and away from it when
-//! signal leaves for another. Because the tab is part of the one decoration
-//! rect, selection, hover and marquee bounds follow it with no second path.
+//! An off-sheet connector is a flag on the end of its wire, its name inside
+//! ([`label_layout::net_label_flag`]), and so is a drawing's global label.
+//! The flag is the one decoration rect, so selection, hover and marquee
+//! bounds follow it with no second path.
 
 use std::sync::Arc;
 
@@ -18,17 +16,16 @@ use egui::{Color32, Context, Galley, Painter, Pos2, Rect, Stroke, vec2};
 
 use rspice_design::schematic::{
     label_layout::{
-        self, CONNECTOR_TAB_GAP_WORLD, CONNECTOR_TAB_WIDTH_WORLD, LayoutPoint, LayoutRect,
-        NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD,
+        self, LayoutRect, NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD,
     },
     net_label::{NetLabel, NetLabelDrawing, NetLabelKind, SupplyDirection},
 };
-use rspice_design_model::{Point, design_management::CrossSheetPortDirection};
+use rspice_design_model::Point;
 use rspice_ui_kit::palette::Palette;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::Tokens;
 
-use super::drawing::{draw_hover_outline, layout_pos, upward_rect};
+use super::drawing::{draw_hover_outline, layout_pos, text_align, upward_rect};
 use super::lod::{self, TextClass, TextLod};
 use super::viewport::Viewport;
 
@@ -36,6 +33,9 @@ pub(crate) const LABEL_FONT_WORLD_SIZE: f32 = label_layout::NET_LABEL_FONT_WORLD
 const LABEL_LINE_HEIGHT_WORLD: f32 = 13.0;
 const POINTER_SLOP: f32 = 2.5;
 const PREVIEW_ALPHA: f32 = 0.55;
+/// How far a flag's fill stands off the canvas, toward its text: enough to
+/// hide the grid behind the name.
+const FLAG_FILL_TINT: f32 = 0.06;
 
 /// What stands where the name is drawn.
 #[derive(Clone)]
@@ -57,9 +57,9 @@ struct NetLabelScreenLayout {
     text_rect: Rect,
     /// The corner a name read upward turns about.
     upward_about: Option<Pos2>,
-    /// Present only for an off-sheet connector, and always inside
-    /// `decoration_rect`.
-    connector_tab: Option<(Rect, CrossSheetPortDirection)>,
+    /// The corners of the flag the name stands in, on whole pixels, with
+    /// `decoration_rect` round them; `None` for a label that is no flag.
+    flag: Option<[Pos2; 6]>,
     /// A supply symbol's stem and bar or arrow, in screen points; empty for
     /// any other label, and always inside `decoration_rect`.
     supply_glyph: Vec<[Pos2; 2]>,
@@ -177,32 +177,25 @@ fn screen_layout(
     };
     let mut supply_glyph = label_layout::supply_glyph_marks(label)
         .into_iter()
-        .chain(label_layout::net_label_outline(label))
         .map(|marks| marks.map(|mark| anchor + (layout_pos(mark) - label_pos(label)) * zoom))
         .collect::<Vec<_>>();
     let attachment_radius = lod::diamond_half_pt(zoom);
     let attachment_rect =
         Rect::from_center_size(anchor, egui::Vec2::splat(attachment_radius * 2.0));
-    let greeked = matches!(text, LabelText::Greeked(_));
-    let connector_tab = label.kind.off_sheet_direction().map(|direction| {
-        let width = if greeked {
-            lod::greek_tab_width_pt(CONNECTOR_TAB_WIDTH_WORLD, zoom, ppp)
-        } else {
-            (CONNECTOR_TAB_WIDTH_WORLD * zoom).max(1.0)
-        };
-        let gap = CONNECTOR_TAB_GAP_WORLD * zoom;
-        let min = if label_layout::connector_tab_leads(label) {
-            text_rect.left_top() - vec2(gap + width, 0.0)
-        } else {
-            text_rect.right_top() + vec2(gap, 0.0)
-        };
-        let rect = Rect::from_min_size(min, egui::Vec2::new(width, text_rect.height()));
-        (rect, direction)
+    let flag = label_layout::net_label_flag(label).map(|flag| {
+        // Its edges on whole pixels, and its point on the ones its wire is
+        // drawn on.
+        let stroke = symbol_stroke(zoom, ppp, color);
+        let mut foot = anchor;
+        stroke.round_center_to_pixel(ppp, &mut foot.x);
+        stroke.round_center_to_pixel(ppp, &mut foot.y);
+        flag.corners.map(|corner| {
+            foot + ((layout_pos(corner) - label_pos(label)) * zoom * ppp).round() / ppp
+        })
     });
-    let painted = match (&text, connector_tab) {
-        (LabelText::Greeked(bar), Some((tab, _))) => bar.union(tab),
+    let painted = match (&text, flag) {
+        (_, Some(corners)) => Rect::from_points(&corners),
         (LabelText::Greeked(bar), None) => *bar,
-        (LabelText::Shaped(_), Some((tab, _))) => text_rect.union(tab),
         (LabelText::Shaped(_), None) => text_rect,
     };
     let painted = supply_glyph
@@ -221,116 +214,125 @@ fn screen_layout(
         attachment_radius,
         text_rect,
         upward_about,
-        connector_tab,
+        flag,
         supply_glyph,
         decoration_rect: painted.expand(POINTER_SLOP),
         attachment_hit_rect: attachment_rect.expand(POINTER_SLOP),
     }
 }
 
-/// Paint the direction tab of an off-sheet connector.
-///
-/// The marks are the schematic port glyph's, scaled to the tab: an arrow whose
-/// head sits at the end the signal travels toward, both heads when the net is
-/// bidirectional, and a barred stem for a supply.
-///
-/// The tab is the connector's symbol, so it is stroked at the symbol weight
-/// the level of detail gives this zoom: whole device pixels while thin, as
-/// crisp as the body of the part beside it. (Paper, which has no pixels,
-/// strokes it in proportion to its height.)
-fn paint_connector_tab(
-    painter: &Painter,
-    zoom: f32,
-    (rect, direction): (Rect, CrossSheetPortDirection),
-    leads: bool,
-    color: Color32,
-) {
-    let stroke = Stroke::new(
-        lod::stroke_pt(
-            lod::StrokeRole::Symbol,
-            zoom,
-            painter.pixels_per_point(),
-            lod::Emphasis::Plain,
-        ),
-        color,
-    );
-    painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
-    for segment in connector_tab_marks(rect, direction, leads) {
-        painter.line_segment(segment, stroke);
+/// The stroke of a label's own marks: a rail's symbol or a flag's outline, at
+/// the weight the level of detail gives a part's body at this zoom.
+fn symbol_stroke(zoom: f32, ppp: f32, color: Color32) -> Stroke {
+    let width = lod::stroke_pt(lod::StrokeRole::Symbol, zoom, ppp, lod::Emphasis::Plain);
+    Stroke::new(width, color)
+}
+
+/// Where a connector's partners stand, lettered past the far end of its flag
+/// and on its line in the dimmer ink of derived text, as KiCad letters
+/// intersheet references beside a global label.
+struct PartnerReference {
+    galley: Arc<Galley>,
+    /// The point it hangs from, and how.
+    at: Pos2,
+    align: egui::Align2,
+    /// It reads upward, turned about `at`.
+    upward: bool,
+}
+
+impl PartnerReference {
+    /// `None` for a label that is no connector, or where the lettering is too
+    /// small to read at this zoom.
+    fn of(
+        ctx: &Context,
+        viewport: &Viewport,
+        label: &NetLabel,
+        partners: &str,
+        color: Color32,
+    ) -> Option<Self> {
+        let placed = label_layout::partner_reference_placement(label)?;
+        let size = lod::annotation_size(
+            label_layout::partner_reference_size(label),
+            viewport.zoom,
+            ctx.pixels_per_point(),
+        )?;
+        let galley = ctx.fonts_mut(|fonts| {
+            rspice_ui_kit::text::layout_no_wrap(
+                fonts,
+                partners,
+                theme::mono(size, FontWeight::Regular),
+                color,
+            )
+        });
+        let offset = (layout_pos(placed.anchor) - label_pos(label)) * viewport.zoom;
+        Some(Self {
+            galley,
+            at: viewport.schematic_to_screen(label.pos) + offset,
+            align: text_align(placed.horizontal, placed.vertical),
+            upward: placed.upward,
+        })
+    }
+
+    /// The box it would take read level.
+    fn upright(&self) -> Rect {
+        self.align.anchor_size(self.at, self.galley.size())
+    }
+
+    fn rect(&self) -> Rect {
+        if self.upward {
+            upward_rect(self.at, self.upright())
+        } else {
+            self.upright()
+        }
+    }
+
+    fn paint(self, painter: &Painter, color: Color32) {
+        let turn = if self.upward {
+            -std::f32::consts::FRAC_PI_2
+        } else {
+            0.0
+        };
+        let corner = self.upright().min;
+        painter.add(
+            egui::epaint::TextShape::new(corner, self.galley, color)
+                .with_angle_and_anchor(turn, self.align),
+        );
+    }
+
+    /// The character of it under `pointer`.
+    fn character_at(&self, pointer: Pos2) -> Option<usize> {
+        if !self.rect().contains(pointer) {
+            return None;
+        }
+        let along = if self.upward {
+            let from = pointer - self.at;
+            self.at + vec2(-from.y, from.x)
+        } else {
+            pointer
+        };
+        let cursor = self.galley.cursor_from_pos(along - self.upright().min);
+        Some(cursor.index.into())
     }
 }
 
-/// Letter where an off-sheet connector's partners stand beyond its tab, in
-/// the dimmer ink of derived text and at the name's size, as KiCad letters
-/// intersheet references beside a global label: after the tab, or before
-/// one that `leads` its name.
-fn paint_partner_reference(
-    painter: &Painter,
-    viewport: &Viewport,
-    tab: Rect,
-    leads: bool,
-    partners: &str,
-    font_size: f32,
-    palette: &Palette,
-) {
-    let (at, galley) = partner_reference_galley(
-        painter.ctx(),
-        viewport,
-        tab,
-        leads,
-        partners,
-        font_size,
-        palette.canvas_text_dim,
-    );
-    painter.galley(at, galley, palette.canvas_text_dim);
-}
-
-/// Where [`paint_partner_reference`] letters `partners`, and the lettering.
-fn partner_reference_galley(
-    ctx: &Context,
-    viewport: &Viewport,
-    tab: Rect,
-    leads: bool,
-    partners: &str,
-    font_size: f32,
-    color: Color32,
-) -> (Pos2, Arc<Galley>) {
-    let galley = ctx.fonts_mut(|fonts| {
-        rspice_ui_kit::text::layout_no_wrap(
-            fonts,
-            partners,
-            theme::mono(font_size, FontWeight::Regular),
-            color,
-        )
-    });
-    let gap = CONNECTOR_TAB_GAP_WORLD * viewport.zoom;
-    let at = if leads {
-        tab.left_top() - vec2(gap + galley.size().x, 0.0)
-    } else {
-        tab.right_top() + vec2(gap, 0.0)
-    };
-    let at = at + vec2(0.0, (tab.height() - galley.size().y) * 0.5);
-    (at, galley)
-}
-
-/// Where the canvas letters `partners` after `label`'s tab, on screen;
-/// `None` for a label without a tab, or where the lettering is too small to
-/// draw at this zoom.
+/// Where the canvas letters `partners` after `label`'s flag, on screen;
+/// `None` for a label that is no connector, or where the lettering is too
+/// small to draw at this zoom.
 pub fn partner_reference_rect(
     ctx: &Context,
     viewport: &Viewport,
     label: &NetLabel,
     partners: &str,
 ) -> Option<Rect> {
-    partner_reference_layout(ctx, viewport, label, partners)
-        .map(|(at, galley)| Rect::from_min_size(at, galley.size()))
+    PartnerReference::of(ctx, viewport, label, partners, Color32::WHITE)
+        .map(|reference| reference.rect())
 }
 
 /// Which of the places an off-sheet connector's reference letters stands
 /// under `pointer`, counted from the first, where the canvas letters
-/// `partners` after `label`'s tab; `None` off the lettering. The places are
+/// `partners` after `label`'s flag; `None` off the lettering. The places are
 /// the reference's comma-separated items, such as `p2 B3` in
-/// `[p2 B3, p4 A1]`.
+/// `p2 B3, p4 A1`.
 pub fn partner_reference_at(
     ctx: &Context,
     viewport: &Viewport,
@@ -338,11 +340,8 @@ pub fn partner_reference_at(
     partners: &str,
     pointer: Pos2,
 ) -> Option<usize> {
-    let (at, galley) = partner_reference_layout(ctx, viewport, label, partners)?;
-    if !Rect::from_min_size(at, galley.size()).contains(pointer) {
-        return None;
-    }
-    let index: usize = galley.cursor_from_pos(pointer - at).index.into();
+    let index = PartnerReference::of(ctx, viewport, label, partners, Color32::WHITE)?
+        .character_at(pointer)?;
     Some(
         partners
             .chars()
@@ -350,51 +349,6 @@ pub fn partner_reference_at(
             .filter(|character| *character == ',')
             .count(),
     )
-}
-
-/// [`partner_reference_galley`] for `label` as the canvas paints it.
-fn partner_reference_layout(
-    ctx: &Context,
-    viewport: &Viewport,
-    label: &NetLabel,
-    partners: &str,
-) -> Option<(Pos2, Arc<Galley>)> {
-    let layout = screen_layout(ctx, viewport, label, Color32::WHITE);
-    let (tab, _) = layout.connector_tab?;
-    let TextLod::Draw(font_size) = lod::text_lod(
-        label_layout::net_label_font_world(label),
-        viewport.zoom,
-        ctx.pixels_per_point(),
-        TextClass::Electrical,
-    ) else {
-        return None;
-    };
-    Some(partner_reference_galley(
-        ctx,
-        viewport,
-        tab,
-        label_layout::connector_tab_leads(label),
-        partners,
-        font_size,
-        Color32::WHITE,
-    ))
-}
-
-/// The shared connector-tab marks (`label_layout::connector_tab_marks`), in
-/// whatever space `rect` is in.
-pub(crate) fn connector_tab_marks(
-    rect: Rect,
-    direction: CrossSheetPortDirection,
-    leads: bool,
-) -> Vec<[Pos2; 2]> {
-    let rect = LayoutRect {
-        min: LayoutPoint::new(rect.min.x, rect.min.y),
-        max: LayoutPoint::new(rect.max.x, rect.max.y),
-    };
-    label_layout::connector_tab_marks(rect, direction, leads)
-        .into_iter()
-        .map(|[start, end]| [layout_pos(start), layout_pos(end)])
-        .collect()
 }
 
 pub(super) fn draw_name_anchor(
@@ -445,8 +399,8 @@ pub struct NetLabelPaint<'a> {
     pub hovered: bool,
     /// A ghost of a label being placed or moved.
     pub preview: bool,
-    /// Where an off-sheet connector's partners stand, such as `[p2 B3]`,
-    /// lettered after its tab. It names other sheets, not this label, so it
+    /// Where an off-sheet connector's partners stand, such as `p2 B3`,
+    /// lettered after its flag. It names other sheets, not this label, so it
     /// takes no part in selection; a click on it follows the connector
     /// ([`partner_reference_at`]).
     pub partners: Option<&'a str>,
@@ -495,7 +449,21 @@ pub fn draw_net_label_attached(
         draw_hover_outline(painter, layout.decoration_rect.shrink(POINTER_SLOP));
     }
 
+    if let Some(corners) = layout.flag {
+        let fill = theme::mix(palette.canvas_bg, palette.canvas_text, FLAG_FILL_TINT);
+        let fill = if preview {
+            fill.gamma_multiply(PREVIEW_ALPHA)
+        } else {
+            fill
+        };
+        painter.add(egui::Shape::convex_polygon(
+            corners.to_vec(),
+            fill,
+            symbol_stroke(viewport.zoom, painter.pixels_per_point(), text_color),
+        ));
+    }
     match label.drawing {
+        NetLabelDrawing::Native if layout.flag.is_some() => {}
         NetLabelDrawing::Native => {
             // As on a bus, keep the diamond in the label's ink above the
             // conductor. Matching the trace colour would hide the attachment.
@@ -546,17 +514,7 @@ pub fn draw_net_label_attached(
         painter.add(egui::Shape::mesh(mesh));
     }
     if !layout.supply_glyph.is_empty() {
-        // The rail's symbol, at the weight the level of detail gives a part's
-        // body at this zoom.
-        let stroke = Stroke::new(
-            lod::stroke_pt(
-                lod::StrokeRole::Symbol,
-                viewport.zoom,
-                painter.pixels_per_point(),
-                lod::Emphasis::Plain,
-            ),
-            text_color,
-        );
+        let stroke = symbol_stroke(viewport.zoom, painter.pixels_per_point(), text_color);
         for segment in &layout.supply_glyph {
             painter.line_segment(*segment, stroke);
         }
@@ -575,42 +533,21 @@ pub fn draw_net_label_attached(
             } else {
                 painter.galley(layout.text_rect.min, galley, text_color);
             }
-            if let Some(connector_tab) = layout.connector_tab {
-                let leads = label_layout::connector_tab_leads(label);
-                paint_connector_tab(painter, viewport.zoom, connector_tab, leads, text_color);
-                if let Some(partners) = partners.filter(|_| !preview)
-                    && let TextLod::Draw(font_size) = lod::text_lod(
-                        label_layout::net_label_font_world(label),
-                        viewport.zoom,
-                        painter.pixels_per_point(),
-                        TextClass::Electrical,
-                    )
-                {
-                    paint_partner_reference(
-                        painter,
-                        viewport,
-                        connector_tab.0,
-                        leads,
-                        partners,
-                        font_size,
-                        palette,
-                    );
-                }
-            }
         }
         LabelText::Greeked(bar) => {
-            let ink = text_color.gamma_multiply(lod::GREEK_ALPHA);
-            painter.rect_filled(bar, 0.0, ink);
-            if let Some((tab, _)) = layout.connector_tab {
-                // The tab keeps its outline; its arrow is below legibility.
-                painter.rect_stroke(
-                    tab,
-                    0.0,
-                    Stroke::new(1.0 / painter.pixels_per_point(), ink),
-                    egui::StrokeKind::Inside,
-                );
-            }
+            painter.rect_filled(bar, 0.0, text_color.gamma_multiply(lod::GREEK_ALPHA));
         }
+    }
+    if let Some(partners) = partners.filter(|_| !preview)
+        && let Some(reference) = PartnerReference::of(
+            painter.ctx(),
+            viewport,
+            label,
+            partners,
+            palette.canvas_text_dim,
+        )
+    {
+        reference.paint(painter, palette.canvas_text_dim);
     }
 }
 
@@ -667,27 +604,16 @@ pub fn hit_bounds(ctx: &Context, viewport: &Viewport, label: &NetLabel) -> Optio
 /// Intrinsic world-space bounds used by fit-to-content and marquee selection.
 /// Pointer hit testing deliberately uses the exact shaped screen galley above.
 pub fn world_bounds(label: &NetLabel) -> (Point, Point) {
+    if let Some(flag) = label_layout::net_label_flag(label) {
+        return whole_units(layout_rect(flag.bounds()));
+    }
     let glyphs = display_name(label).chars().count() as f32;
     let corner = name_corner_world(label);
     let font_ratio = label_layout::net_label_font_world(label) / LABEL_FONT_WORLD_SIZE;
-    let tab_width = if label.kind.off_sheet_direction().is_some() {
-        CONNECTOR_TAB_GAP_WORLD + CONNECTOR_TAB_WIDTH_WORLD
-    } else {
-        0.0
-    };
-    // A tab that leads its name stands before it, any other after it.
-    let (before, after) = if label_layout::connector_tab_leads(label) {
-        (tab_width, 0.0)
-    } else {
-        (0.0, tab_width)
-    };
     let text = Rect::from_min_max(
+        Pos2::new(corner.x, corner.y - LABEL_LINE_HEIGHT_WORLD * font_ratio),
         Pos2::new(
-            corner.x - before,
-            corner.y - LABEL_LINE_HEIGHT_WORLD * font_ratio,
-        ),
-        Pos2::new(
-            corner.x + glyphs * LABEL_GLYPH_WIDTH_WORLD * font_ratio + after,
+            corner.x + glyphs * LABEL_GLYPH_WIDTH_WORLD * font_ratio,
             corner.y,
         ),
     );
@@ -695,9 +621,11 @@ pub fn world_bounds(label: &NetLabel) -> (Point, Point) {
     if let Some(glyph) = label_layout::supply_glyph_rect(label) {
         bounds = bounds.union(layout_rect(glyph));
     }
-    for point in label_layout::net_label_outline(label).iter().flatten() {
-        bounds = bounds.union(Rect::from_pos(layout_pos(*point)));
-    }
+    whole_units(bounds)
+}
+
+/// The smallest box of whole world units round `bounds`.
+fn whole_units(bounds: Rect) -> (Point, Point) {
     (
         Point::new(bounds.min.x.floor() as i32, bounds.min.y.floor() as i32),
         Point::new(bounds.max.x.ceil() as i32, bounds.max.y.ceil() as i32),
@@ -708,6 +636,7 @@ pub fn world_bounds(label: &NetLabel) -> (Point, Point) {
 mod tests {
     use super::*;
     use egui::{Id, LayerId, Order, Vec2};
+    use rspice_design_model::design_management::CrossSheetPortDirection;
     use rspice_ui_kit::raster::HeadlessContext as _;
 
     fn viewport() -> Viewport {
@@ -789,21 +718,24 @@ mod tests {
     }
 
     /// Zoomed out to a quarter, a net name is below the legibility floor. It
-    /// greeks into a bar, keeps its attachment diamond at the floor size, and
-    /// stays under the pointer: bar, tab and diamond are all hit.
+    /// greeks into a bar and stays under the pointer: a label keeps its
+    /// attachment diamond at the floor size, a connector its flag.
     #[test]
-    fn a_greeked_label_keeps_its_diamond_and_stays_pickable() {
+    fn a_greeked_label_keeps_its_mark_and_stays_pickable() {
         let viewport = Viewport {
             offset: Pos2::new(40.0, 60.0),
             zoom: 0.25,
             bounds: Rect::from_min_size(Pos2::ZERO, Vec2::new(160.0, 100.0)),
         };
-        let label = NetLabel::off_sheet(
-            11,
-            Point::new(0, 0),
-            "VOUT",
-            rspice_design_model::design_management::CrossSheetPortDirection::Output,
-        );
+        let local = NetLabel::new(11, Point::new(0, 0), "VOUT");
+        let output = CrossSheetPortDirection::Output;
+        let connector = NetLabel::off_sheet(11, Point::new(0, 0), "VOUT", output);
+        for label in [local, connector] {
+            greeked_label_is_drawn_and_picked(&viewport, &label);
+        }
+    }
+
+    fn greeked_label_is_drawn_and_picked(viewport: &Viewport, label: &NetLabel) {
         let mut layout = None;
         let canvas = rspice_ui_kit::raster::render(Vec2::new(160.0, 100.0), |ui, background| {
             egui::CentralPanel::default()
@@ -812,8 +744,8 @@ mod tests {
                     let painter = ui.painter();
                     let palette = Tokens::get(painter.ctx()).color;
                     let color = palette.net_label;
-                    layout = Some(screen_layout(painter.ctx(), &viewport, &label, color));
-                    draw_net_label(painter, &viewport, &label, false, false, false, &palette);
+                    layout = Some(screen_layout(painter.ctx(), viewport, label, color));
+                    draw_net_label(painter, viewport, label, false, false, false, &palette);
                 });
         });
         let layout = layout.expect("laid out");
@@ -821,8 +753,6 @@ mod tests {
             panic!("a quarter-zoom net name greeks");
         };
         assert_eq!(layout.attachment_radius, 3.0, "the diamond is at its floor");
-        let (tab, _) = layout.connector_tab.expect("connector tab");
-        assert!(tab.width() >= 4.0, "the tab is at least 4 dpx wide");
 
         let ink = |rect: Rect| {
             canvas
@@ -830,19 +760,22 @@ mod tests {
                 .filter(|pixel| *pixel != canvas.background())
                 .count()
         };
-        let diamond = Rect::from_center_size(layout.attachment, Vec2::splat(4.0));
-        assert!(ink(diamond) >= 4, "the diamond is painted");
+        let mark = match layout.flag {
+            Some(corners) => Rect::from_points(&corners),
+            None => Rect::from_center_size(layout.attachment, Vec2::splat(4.0)),
+        };
+        assert!(ink(mark) >= 4, "the mark is painted");
         assert!(ink(bar.expand(0.5)) >= 3, "the bar is painted");
 
         let ctx = initialized_context();
-        let labels = std::slice::from_ref(&label);
+        let labels = std::slice::from_ref(label);
         for (what, point) in [
             ("bar", bar.center()),
-            ("tab", tab.center()),
-            ("diamond", layout.attachment),
+            ("mark", mark.center()),
+            ("point", layout.attachment),
         ] {
             assert_eq!(
-                net_label_at(&ctx, &viewport, labels, point),
+                net_label_at(&ctx, viewport, labels, point),
                 Some(11),
                 "the greeked {what} is pickable"
             );
@@ -899,50 +832,101 @@ mod tests {
         assert!(max.x - min.x > 1);
     }
 
+    /// A connector's flag holds its shaped name whichever way it runs, is all
+    /// the pointer hits, and is the box a marquee and a fit read.
     #[test]
-    fn the_connector_tab_is_inside_the_one_decoration_rect_that_hit_testing_reads() {
+    fn a_connectors_flag_holds_its_name_and_is_what_the_pointer_hits() {
+        use rspice_design::schematic::net_label::NetLabelSide;
         let ctx = initialized_context();
         let viewport = viewport();
-        let connector = NetLabel::off_sheet(
-            5,
-            Point::new(50, 40),
-            "BIAS",
-            rspice_design_model::design_management::CrossSheetPortDirection::Output,
-        );
         let color = Tokens::get(&ctx).color.net_label;
-        let layout = screen_layout(&ctx, &viewport, &connector, color);
-        let (tab, _) = layout
-            .connector_tab
-            .expect("an off-sheet connector has a tab");
+        for side in [
+            NetLabelSide::Right,
+            NetLabelSide::Left,
+            NetLabelSide::Above,
+            NetLabelSide::Below,
+        ] {
+            let output = CrossSheetPortDirection::Output;
+            let mut connector = NetLabel::off_sheet(5, Point::new(90, 90), "BIAS", output);
+            connector.side = side;
+            let layout = screen_layout(&ctx, &viewport, &connector, color);
+            let flag = Rect::from_points(&layout.flag.expect("a connector is a flag"));
+            assert!(
+                flag.contains_rect(layout.text_rect),
+                "{side:?}: the name is inside"
+            );
+            assert_eq!(
+                layout.decoration_rect,
+                flag.expand(POINTER_SLOP),
+                "{side:?}"
+            );
+            let labels = std::slice::from_ref(&connector);
+            assert_eq!(
+                net_label_at(&ctx, &viewport, labels, flag.center()),
+                Some(5)
+            );
+            let outside = layout.decoration_rect.right_bottom() + Vec2::splat(1.0);
+            assert_eq!(net_label_at(&ctx, &viewport, labels, outside), None);
+            let (min, max) = world_bounds(&connector);
+            let world = Rect::from_min_max(
+                viewport.schematic_to_screen(min),
+                viewport.schematic_to_screen(max),
+            );
+            assert!(
+                world.expand(1.0).contains_rect(flag),
+                "{side:?}: a fit holds it"
+            );
+        }
+        let local = NetLabel::new(5, Point::new(90, 90), "BIAS");
+        assert!(screen_layout(&ctx, &viewport, &local, color).flag.is_none());
+    }
 
-        assert!(tab.left() > layout.text_rect.right());
-        assert!(layout.decoration_rect.contains_rect(tab));
-        assert_eq!(
-            net_label_at(
-                &ctx,
-                &viewport,
-                std::slice::from_ref(&connector),
-                tab.center()
-            ),
-            Some(5),
-            "the painted tab must be pointer-addressable"
-        );
-        assert_eq!(
-            net_label_at(
-                &ctx,
-                &viewport,
-                std::slice::from_ref(&connector),
-                Pos2::new(layout.decoration_rect.right() + 1.0, tab.center().y),
-            ),
-            None,
-            "one pixel outside the decoration rect must miss"
-        );
-
-        let local = NetLabel::new(5, Point::new(50, 40), "BIAS");
-        let plain = screen_layout(&ctx, &viewport, &local, color);
-        assert!(plain.connector_tab.is_none());
-        assert!(plain.decoration_rect.width() < layout.decoration_rect.width());
-        assert_eq!(plain.text_rect, layout.text_rect);
+    /// Each place a connector's reference letters is under the pointer where
+    /// it is drawn, along a level flag and along one that stands up.
+    #[test]
+    fn a_click_on_a_reference_finds_the_place_it_letters() {
+        use rspice_design::schematic::net_label::NetLabelSide;
+        let ctx = initialized_context();
+        let viewport = viewport();
+        let partners = "p2 B3, p4 A1";
+        for side in [
+            NetLabelSide::Right,
+            NetLabelSide::Left,
+            NetLabelSide::Above,
+            NetLabelSide::Below,
+        ] {
+            let mut connector = NetLabel::off_sheet(
+                5,
+                Point::new(90, 90),
+                "BIAS",
+                CrossSheetPortDirection::InOut,
+            );
+            connector.side = side;
+            let color = Color32::WHITE;
+            let layout = screen_layout(&ctx, &viewport, &connector, color);
+            let flag = Rect::from_points(&layout.flag.expect("a connector is a flag"));
+            let rect = partner_reference_rect(&ctx, &viewport, &connector, partners)
+                .expect("the reference is lettered");
+            assert!(!rect.intersects(flag), "{side:?}: past the flag");
+            // It reads along the flag: level, or upward from its foot.
+            let along = |share: f32| match side {
+                NetLabelSide::Above | NetLabelSide::Below => {
+                    Pos2::new(rect.center().x, rect.bottom() - share * rect.height())
+                }
+                _ => Pos2::new(rect.left() + share * rect.width(), rect.center().y),
+            };
+            for (share, place) in [(0.1, 0), (0.4, 0), (0.6, 1), (0.9, 1)] {
+                assert_eq!(
+                    partner_reference_at(&ctx, &viewport, &connector, partners, along(share)),
+                    Some(place),
+                    "{side:?} at {share}"
+                );
+            }
+            assert_eq!(
+                partner_reference_at(&ctx, &viewport, &connector, partners, flag.center()),
+                None
+            );
+        }
     }
 
     /// A supply symbol's stem and bar or arrow stand inside the one rect hit
@@ -1003,21 +987,5 @@ mod tests {
                 .supply_glyph
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn intrinsic_bounds_reserve_the_connector_tab_so_marquee_and_fit_agree_with_paint() {
-        let local = NetLabel::new(1, Point::new(0, 0), "BIAS");
-        let connector = NetLabel::off_sheet(
-            1,
-            Point::new(0, 0),
-            "BIAS",
-            rspice_design_model::design_management::CrossSheetPortDirection::Input,
-        );
-        let (local_min, local_max) = world_bounds(&local);
-        let (connector_min, connector_max) = world_bounds(&connector);
-
-        assert_eq!(local_min, connector_min);
-        assert!(connector_max.x > local_max.x);
     }
 }

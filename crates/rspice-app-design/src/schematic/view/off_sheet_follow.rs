@@ -1,5 +1,5 @@
 //! Following an off-sheet connector to its partner on another sheet: a click
-//! on the reference the canvas letters after its tab, or on a page in the
+//! on the reference the canvas letters after its flag, or on a page in the
 //! inspector's Partners row, brings that partner forward, as a click on an
 //! intersheet reference does in KiCad.
 
@@ -59,8 +59,7 @@ pub(super) fn follow_partner_reference(
                 .map(|place| place.reference())
                 .collect::<Vec<_>>()
                 .join(", ");
-            let index =
-                partner_reference_at(ctx, viewport, label, &format!("[{lettered}]"), pointer)?;
+            let index = partner_reference_at(ctx, viewport, label, &lettered, pointer)?;
             places.get(index).cloned()
         });
     let Some(place) = target else {
@@ -74,7 +73,7 @@ pub(super) fn follow_partner_reference(
 }
 
 /// Whether `pointer` rests on the reference lettered after an off-sheet
-/// connector's tab, where a click follows to the partner and the cursor is
+/// connector's flag, where a click follows to the partner and the cursor is
 /// a hand, as over an intersheet reference in KiCad.
 pub(super) fn on_partner_reference(
     ctx: &egui::Context,

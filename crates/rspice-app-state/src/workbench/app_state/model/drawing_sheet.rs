@@ -136,8 +136,8 @@ impl Model {
     }
 
     /// What each off-sheet connector on the active sheet letters after its
-    /// tab: the page and zone of every connector of the same name on another
-    /// sheet, such as `[p2 B3, p4 A1]`, so a reader can find where the signal
+    /// flag: the page and zone of every connector of the same name on another
+    /// sheet, such as `p2 B3, p4 A1`, so a reader can find where the signal
     /// goes. A page whose format draws no zones gives its number alone. A
     /// connector with no partner on another sheet letters nothing, and
     /// neither does a drawing of one sheet.

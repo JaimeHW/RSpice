@@ -15,6 +15,7 @@ use rspice_design_model::Point;
 use super::document::SchematicDocument;
 use super::ink::{self, Ink};
 use super::label_layout::{LayoutPoint, LayoutRect};
+use super::label_room::judged_boxes;
 use super::movement::{
     MAX_SHOVE_LANES, endpoint_rubber_band_route, orthogonal_route_for_corresponding_points,
     segment_enters_body,
@@ -605,7 +606,7 @@ impl Lettering {
             document
                 .net_labels
                 .iter()
-                .flat_map(ink::label_rects)
+                .flat_map(|label| judged_boxes(label, label.side, 0.0))
                 .filter(inside),
         );
         boxes.extend(

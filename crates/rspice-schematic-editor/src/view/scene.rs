@@ -97,7 +97,7 @@ pub struct SceneOverlays<'a> {
     /// placed, which are drawn in the warning colour until updated.
     pub stale_instances: &'a HashSet<u64>,
     /// Where each off-sheet connector's partners stand on the other sheets,
-    /// such as `[p2 B3]`, by connector; absent for one with no partner.
+    /// such as `p2 B3`, by connector; absent for one with no partner.
     pub off_sheet_references: &'a HashMap<u64, String>,
     /// What each part the run set sweeps letters in its value's place, such
     /// as `1k…10k (4)`, in the accent colour; absent for a part not swept.

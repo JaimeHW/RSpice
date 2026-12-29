@@ -80,8 +80,8 @@ fn arrived(state: &AppState) -> (Option<SheetId>, Vec<u64>) {
     )
 }
 
-/// A click on the reference an off-sheet connector letters after its tab,
-/// `[p2 ...]`, brings Sheet 2 forward with the partner alone selected, as a
+/// A click on the reference an off-sheet connector letters after its flag,
+/// `p2 ...`, brings Sheet 2 forward with the partner alone selected, as a
 /// click on an intersheet reference does in KiCad.
 #[test]
 fn a_click_on_an_off_sheet_reference_goes_to_the_partner() {
@@ -91,7 +91,7 @@ fn a_click_on_an_off_sheet_reference_goes_to_the_partner() {
 
     let references = fixture.app.state.model.off_sheet_partner_references();
     let lettered = references.get(&2).expect("connector 2 names its partner");
-    assert!(lettered.starts_with("[p2"), "{lettered}");
+    assert!(lettered.starts_with("p2"), "{lettered}");
     let editor = &fixture.app.state.model.schematic.session.editor;
     let viewport = rspice_schematic_editor::view::coordinates::viewport_from_camera(
         editor.pan,

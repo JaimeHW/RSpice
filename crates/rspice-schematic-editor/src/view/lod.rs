@@ -173,7 +173,7 @@ pub fn open_pin_side_pt(zoom: f32) -> f32 {
     mark_pt(drawing_metrics::OPEN_PIN_SIDE_WORLD, 4.0, 7.0, zoom)
 }
 
-/// The outline of a mark (an open-pin square, a greeked connector tab): one
+/// The outline of a mark (an open-pin square): one
 /// point, rounded to whole device pixels.
 pub fn mark_outline_pt(ppp: f32) -> f32 {
     let ppp = ppp_or_one(ppp);
@@ -286,11 +286,4 @@ pub fn companion_size(world_size: f32, lead_world_size: f32, zoom: f32, ppp: f32
 pub fn greek_bar_width_pt(chars: usize, glyph_wu: f32, zoom: f32, ppp: f32) -> f32 {
     let ppp = ppp_or_one(ppp);
     (chars as f32 * glyph_wu * zoom.max(0.0)).max(3.0 / ppp)
-}
-
-/// The width of a greeked connector tab in points: at least four device
-/// pixels.
-pub fn greek_tab_width_pt(tab_wu: f32, zoom: f32, ppp: f32) -> f32 {
-    let ppp = ppp_or_one(ppp);
-    (tab_wu * zoom.max(0.0)).max(4.0 / ppp)
 }

@@ -888,7 +888,7 @@ fn an_off_sheet_connector_names_its_partners_sheet_and_zone() {
     let first_zone = zone_read_at(&state, on_first);
 
     let references = state.model.off_sheet_partner_references();
-    assert_eq!(references.get(&30).map(String::as_str), Some("[p2 B4]"));
+    assert_eq!(references.get(&30).map(String::as_str), Some("p2 B4"));
     assert_eq!(references.get(&50), None, "DATA has no partner");
     assert_eq!(references.len(), 1, "{references:?}");
 
@@ -903,7 +903,7 @@ fn an_off_sheet_connector_names_its_partners_sheet_and_zone() {
     let references = state.model.off_sheet_partner_references();
     assert_eq!(
         references.get(&40).map(String::as_str),
-        Some(format!("[p1 {first_zone}]").as_str())
+        Some(format!("p1 {first_zone}").as_str())
     );
     assert_eq!(references.len(), 1, "{references:?}");
 }

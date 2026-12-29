@@ -1,6 +1,6 @@
 //! Where an off-sheet connector's partners stand: the page and zone of every
 //! connector of the same name on another sheet of the drawing, which the
-//! canvas and the printed page both letter after the connector's tab, as
+//! canvas and the printed page both letter after the connector's flag, as
 //! KiCad letters intersheet references beside a global label.
 
 use std::collections::{BTreeMap, HashMap};
@@ -35,9 +35,9 @@ impl OffSheetPartnerPlace {
     }
 }
 
-/// What each off-sheet connector on `sheet` letters after its tab: the page
+/// What each off-sheet connector on `sheet` letters after its flag: the page
 /// and zone of every connector of the same name on another sheet, such as
-/// `[p2 B3, p4 A1]`, so a reader can find where the signal goes.
+/// `p2 B3, p4 A1`, so a reader can find where the signal goes.
 ///
 /// `zone_at` names the zone a point stands in on a sheet, such as `B3`, or
 /// `None` where that sheet's format draws no zones; such a page gives its
@@ -58,7 +58,7 @@ pub fn off_sheet_partner_references(
                 .map(OffSheetPartnerPlace::reference)
                 .collect::<Vec<_>>()
                 .join(", ");
-            (connector, format!("[{places}]"))
+            (connector, places)
         })
         .collect()
 }
