@@ -1781,7 +1781,10 @@ fn select_pane_context(state: &mut ResultsParts<'_>, pane: &PaneProjection) -> R
     Ok(())
 }
 
-fn bound_viewer_projection(state: ResultsReads<'_>, viewer: ResultViewer) -> ResultViewer {
+pub(super) fn bound_viewer_projection(
+    state: ResultsReads<'_>,
+    viewer: ResultViewer,
+) -> ResultViewer {
     state
         .model
         .simulation

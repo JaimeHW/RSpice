@@ -35,6 +35,7 @@ pub mod scatter;
 pub mod selection;
 pub mod sensitivity;
 pub mod session;
+pub mod sheet_view;
 pub mod signal_index;
 pub mod smith_chart;
 pub mod strip;

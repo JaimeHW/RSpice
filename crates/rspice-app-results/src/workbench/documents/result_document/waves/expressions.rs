@@ -409,7 +409,18 @@ fn refresh_expression(
                 read.lanes,
                 read.places,
             );
-            start_expression_job(state, key.clone(), read, work);
+            if state.results.evaluates_in_place {
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                state.results.analysis_expr_cache.insert(
+                    key.clone(),
+                    ExprSeries {
+                        version: read.version,
+                        series: work.and_then(|work| work.evaluate(&stop)),
+                    },
+                );
+            } else {
+                start_expression_job(state, key.clone(), read, work);
+            }
         }
     } else if !fresh {
         let series = evaluate_expression_reading(

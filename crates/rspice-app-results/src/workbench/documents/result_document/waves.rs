@@ -168,6 +168,29 @@ pub(super) fn source_waveform_anchor_in(
     Some((model.analysis_key, anchor_key(model, trace)))
 }
 
+/// The strips the shown run draws, with the expressions the analysis at
+/// `analysis_index` draws beside its signals, evaluated.
+pub(super) fn read_strips(
+    state: &mut ResultsParts<'_>,
+    analysis_index: usize,
+    t: &Tokens,
+) -> (std::sync::Arc<Vec<StripModel>>, Vec<ResolvedExpr>) {
+    let complex_display = state
+        .results_reads()
+        .presentation_policy()
+        .complex_number_display();
+    let models = cached_models(&state.model.simulation, state.results, complex_display, t);
+    let expressions = models
+        .iter()
+        .find(|model| model.analysis_index == analysis_index)
+        .map(|model| expressions::resolve_strip_exprs(state, model, t))
+        .unwrap_or_default();
+    // An expression that could not be evaluated leaves the pane it was
+    // routed to, which only its evaluation tells.
+    let models = cached_models(&state.model.simulation, state.results, complex_display, t);
+    (models, expressions)
+}
+
 /// Keep the instrument strip bound to an exact, currently visible waveform
 /// pane. Stable analysis identity and engineering unit are used instead of
 /// transient pane ordinals, so hiding or reordering a strip cannot redirect an

@@ -44,6 +44,7 @@ mod retained_memo;
 mod s_parameters;
 mod scatter;
 mod sensitivity;
+pub mod sheet_reader;
 mod sheet_settings;
 pub(crate) mod signal_sets;
 pub mod smith;
@@ -2145,6 +2146,9 @@ pub struct ResultsState {
     /// refreshed when the simulation data version advances.
     pub analysis_expr_cache:
         std::collections::HashMap<(AnalysisPresentationKey, String), ExprSeries>,
+    /// Whether an expression over stored samples is evaluated where it is
+    /// asked for: a reader without frames has none to land a job on.
+    pub(crate) evaluates_in_place: bool,
     /// Expressions over stored samples being evaluated off the frame, by the
     /// same keys, one job each; each lands in `analysis_expr_cache` once it
     /// is in. Transient.

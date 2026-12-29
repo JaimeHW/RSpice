@@ -194,6 +194,16 @@ pub trait ResultsPort {
     /// project: whether the project holds unsaved work asks it.
     fn saved_presentation(&self) -> &dyn SignalSetSource;
 
+    /// Reads the sheets of `model`'s results as this workspace shows them,
+    /// for a feature that writes them out. It owns what it reads, so it can
+    /// work off the UI thread. `None` where the host keeps no sheets.
+    fn sheet_reader(
+        &self,
+        _model: Model,
+    ) -> Option<Box<dyn rspice_results_ui::sheet_view::SheetReader>> {
+        None
+    }
+
     /// The workspace as it stands now, as a copy that owns everything it
     /// holds. A campaign's frozen host reports into the copy and reads it
     /// back, so the workspace the reader sees is left as it was.
