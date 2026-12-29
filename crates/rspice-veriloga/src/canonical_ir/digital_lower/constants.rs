@@ -1365,10 +1365,14 @@ fn collect_declarations(
     sv: bool,
     reads: &mut BTreeSet<String>,
 ) -> BTreeSet<String> {
-    // Packed bounds and unpacked extents are resolved before the new
-    // local names enter the scope used for declaration assignments.
-    for declaration in digital_variables {
-        if let Some(range) = &declaration.range {
+    use crate::semantic::BlockDeclaration;
+
+    // A packed range belongs to the entire declaration. Unpacked bounds
+    // belong to each name and can refer to earlier names in the same list.
+    for group in BlockDeclaration::ordered(variables, digital_variables, sv) {
+        if let BlockDeclaration::Packed(declaration) = &group
+            && let Some(range) = &declaration.range
+        {
             for bound in [&range.msb, &range.lsb] {
                 if sv && declaration.inherited_bounds() {
                     collect_expression_reads(bound, reads);
@@ -1377,33 +1381,47 @@ fn collect_declarations(
                 }
             }
         }
-    }
-    let items = variables
-        .iter()
-        .flat_map(|d| &d.items)
-        .map(|item| (item.span.start, &item.name, &item.dimensions, &item.init))
-        .chain(
-            digital_variables
-                .iter()
-                .flat_map(|d| &d.items)
-                .map(|item| (item.span.start, &item.name, &item.dimensions, &item.init)),
-        );
-    for dimension in items.clone().flat_map(|(_, _, dims, _)| dims) {
-        collect_visible(&dimension.start, &locals, reads);
-        collect_visible(&dimension.end, &locals, reads);
-    }
-    if sv && items.clone().any(|(_, _, _, init)| init.is_some()) {
-        let mut ordered: Vec<_> = items.collect();
-        ordered.sort_by_key(|(offset, ..)| *offset);
-        for (_, name, _, init) in ordered {
-            locals.insert(name.to_string());
-            if let Some(value) = init {
-                collect_visible(value, &locals, reads);
+        let mut visit =
+            |name: &str, dimensions: &[crate::ast::ArrayDimension], init: &Option<Expression>| {
+                for dimension in dimensions {
+                    collect_visible(&dimension.start, &locals, reads);
+                    collect_visible(&dimension.end, &locals, reads);
+                }
+                if sv {
+                    locals.insert(name.to_owned());
+                    if let Some(value) = init {
+                        collect_visible(value, &locals, reads);
+                    }
+                }
+            };
+        match group {
+            BlockDeclaration::Numeric(d) => {
+                for item in &d.items {
+                    visit(&item.name, &item.dimensions, &item.init);
+                }
+            }
+            BlockDeclaration::Packed(d) => {
+                for item in &d.items {
+                    visit(&item.name, &item.dimensions, &item.init);
+                }
             }
         }
-    } else {
-        locals.extend(items.clone().map(|(_, name, _, _)| name.to_string()));
-        for value in items.filter_map(|(_, _, _, init)| init.as_ref()) {
+    }
+    if !sv {
+        // Older dialects resolve bounds outside the block, then make the
+        // entire block visible to declaration assignments.
+        let items = variables
+            .iter()
+            .flat_map(|d| &d.items)
+            .map(|item| (&item.name, &item.init))
+            .chain(
+                digital_variables
+                    .iter()
+                    .flat_map(|d| &d.items)
+                    .map(|item| (&item.name, &item.init)),
+            );
+        locals.extend(items.clone().map(|(name, _)| name.to_string()));
+        for value in items.filter_map(|(_, init)| init.as_ref()) {
             collect_visible(value, &locals, reads);
         }
     }

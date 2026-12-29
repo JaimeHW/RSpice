@@ -282,6 +282,36 @@ fn constant_bounds_query_the_visible_local_type() {
 }
 
 #[test]
+fn local_bounds_only_capture_module_parameters_used_before_shadowing() {
+    let src = r#"module m;
+        parameter integer W=4, R=6, A=3, B=3, C=9;
+        function automatic integer widths();
+            logic [2:0] W;
+            integer arr[$bits(W)];
+            logic [4:0] A, data[$size(A)];
+            logic [R-1:0] word;
+            integer R;
+            integer C;
+            logic [$bits(C)-1:0] other;
+            return $size(arr)+$size(data)+$bits(word)+$bits(other);
+        endfunction
+        localparam integer RESULT=widths();
+        initial begin : scope
+            logic [2:0] B;
+            integer items[$bits(B)];
+        end
+    endmodule"#;
+    let ir = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("m.sv".into(), src.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap();
+    for name in ["W", "R", "A", "B", "C"] {
+        let p = ir.hir.parameters.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(p.elaboration_value, (name == "R").then_some(6.0), "{name}");
+    }
+}
+
+#[test]
 fn later_locals_do_not_hide_parameters_in_declaration_bounds() {
     let src = r#"module m;
         parameter integer W=4;

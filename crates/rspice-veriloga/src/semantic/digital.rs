@@ -927,14 +927,24 @@ pub(crate) enum BlockDeclaration<'a> {
 }
 
 impl DigitalBlock {
-    /// SV bounds see preceding declarations. The parser retains source
-    /// order within each list, so merge the lists without sorting or copying.
     pub(crate) fn local_declarations(
         &self,
         sv: bool,
     ) -> impl Iterator<Item = BlockDeclaration<'_>> {
-        let mut numeric = self.variables.iter().peekable();
-        let mut packed = self.digital_variables.iter().peekable();
+        BlockDeclaration::ordered(&self.variables, &self.digital_variables, sv)
+    }
+}
+
+impl<'a> BlockDeclaration<'a> {
+    /// SV bounds see preceding declarations. The parser retains source
+    /// order within each list, so merge the lists without sorting or copying.
+    pub(crate) fn ordered(
+        variables: &'a [VariableDecl],
+        digital_variables: &'a [DigitalVariableDecl],
+        sv: bool,
+    ) -> impl Iterator<Item = Self> {
+        let mut numeric = variables.iter().peekable();
+        let mut packed = digital_variables.iter().peekable();
         std::iter::from_fn(move || {
             if let Some(n) = numeric.peek()
                 && (!sv || packed.peek().is_none_or(|p| n.span.start <= p.span.start))
