@@ -548,6 +548,7 @@ fn differential_averages_and_expressions_share_outgoing_node_values() {
 fn derived_current_and_internal_node_probes_observe_the_outgoing_side() {
     for (probe, expected) in [
         ("IM(V1)", 1e-15),
+        ("v1#bRanch", -1e-15),
         ("{IR(V1)}", -1e-15),
         ("{IM(X1:R2)}", 1e-15),
         ("N(a)", 1e-12),

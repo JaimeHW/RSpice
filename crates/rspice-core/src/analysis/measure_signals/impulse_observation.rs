@@ -240,6 +240,13 @@ impl<'a> Resolver<'a, '_> {
         {
             return self.voltage("V", &[authored.to_owned()]);
         }
+        // A direct Fourier API call can supply a raw vector name without
+        // going through the output-card parser.
+        if canonical.ends_with("#BRANCH")
+            && let Some(SaveSignal::Current(device)) = crate::netlist::parse_save_probe(authored)
+        {
+            return self.probe(&format!("I({device})"));
+        }
         let (lookup, projection) = match split_equation_output_operator(&canonical) {
             Some((prefix, args))
                 if !self.aliases.contains_key(&canonical)
@@ -923,7 +930,7 @@ mod tests {
         let result = fixture();
         // A 1 mF capacitor's +2 V jump transfers +2 mC. The source's
         // orientation-reversed terminal has the opposite signed charge.
-        for spec in ["I(X1.V1)", "i( x1:v1 )", "IR(X1.V1)"] {
+        for spec in ["I(X1.V1)", "i( x1:v1 )", "IR(X1.V1)", "x1:v1#bRanch"] {
             let output = spectrum(&result, spec, None).unwrap();
             close(output.dc_component, 0.002);
             for n in 1..=4 {
