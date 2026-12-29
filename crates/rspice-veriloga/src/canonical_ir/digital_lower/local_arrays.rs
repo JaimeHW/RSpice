@@ -560,24 +560,20 @@ impl ProcessLowerer<'_> {
         constants: Option<&ResolvedConstants>,
     ) {
         let (_, array) = self.locals[usize::from(local)].array.expect("local array");
-        let declaration = self
-            .local_arrays
-            .iter()
-            .find(|declared| declared.storage.base == array.base)
-            .or_else(|| self.arrays.get(&array.base))
-            .expect("local array metadata");
-        let layout = declaration.layout().expect("validated local array");
-        let elements = match initializer_elements(expression, &layout, |count| {
-            self.array_pattern_count(count)
-        }) {
-            Ok(elements) => elements,
-            Err(message) => {
-                self.error(message, expression.span());
-                return;
-            }
-        };
+        let source = &self.locals[usize::from(local)];
+        let name = source.name.clone().expect("named local array");
+        let target = self.array_value_type(&name).expect("local array metadata");
+        let layout = &target.layout;
         if let Some(constants) = constants {
-            let source = &self.locals[usize::from(local)];
+            let elements = match initializer_elements(expression, layout, |count| {
+                self.array_pattern_count(count)
+            }) {
+                Ok(elements) => elements,
+                Err(message) => {
+                    self.error(message, expression.span());
+                    return;
+                }
+            };
             for (offset, element) in elements.into_iter().enumerate() {
                 let slot = layout
                     .declaration_slot(offset)
@@ -609,22 +605,22 @@ impl ProcessLowerer<'_> {
             }
             return;
         }
+        // Evaluate all operands before writing any of the destination words.
+        let values = match self.array_rhs(block, &name, &target, expression) {
+            Ok(values) => values,
+            Err(message) => {
+                self.error(message, expression.span());
+                return;
+            }
+        };
         let real = self.local_is_real(local);
-        let size = self.local_size(local);
-        // Evaluate the complete pattern before publishing it. Bounds preserve
-        // authored order even though the element store uses increasing indices.
-        let values: Vec<_> = elements
-            .into_iter()
-            .map(|value| {
-                if real {
-                    self.real_expression(block, value)
-                } else {
-                    let value = self.assigned_value(block, value, size);
-                    self.resize(block, value, size.width, false)
-                }
-            })
-            .collect();
+        let width = self.local_width(local);
         for (offset, value) in values.into_iter().enumerate() {
+            let value = if real {
+                value
+            } else {
+                self.resize(block, value, width, false)
+            };
             let slot = layout
                 .declaration_slot(offset)
                 .expect("initializer element");

@@ -1202,3 +1202,28 @@ fn earlier_declarations_set_local_packed_bounds_and_replication_counts() {
         ["01100101", "01010101"]
     );
 }
+
+#[test]
+fn block_array_initializers_use_whole_values_and_preserve_scope() {
+    let source = r#"module m;
+        localparam logic [3:0] A[2]='{1,2};
+        localparam logic [3:0] B[1:0]='{1,4};
+        logic [7:0] copied, chosen, pattern, nested;
+        initial begin
+            logic [3:0] a[2:1]=A, b[2]=1'bx ? A : B;
+            logic [3:0] c[2]=1'bx ? '{1,2} : '{1,5};
+            copied={a[2],a[1]};
+            chosen={b[0],b[1]};
+            pattern={c[0],c[1]};
+            begin
+                logic [3:0] A[2]='{3,4};
+                logic [3:0] d[2]=0 ? B : A;
+                nested={d[0],d[1]};
+            end
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["copied", "chosen", "pattern", "nested"]),
+        ["00010010", "0001xxxx", "0001xxxx", "00110100"]
+    );
+}
