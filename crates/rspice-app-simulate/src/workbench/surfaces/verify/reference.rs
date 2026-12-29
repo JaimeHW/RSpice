@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 
+use rspice_results::number_format::grouped_count;
 use rspice_results::result_presentation::AnalysisPresentationKey;
 
 use crate::product::{DatasetId, RunId, SimulationPlanId};
@@ -771,20 +772,21 @@ const fn tolerance_column(points: bool) -> usize {
 
 fn reference_columns(points: bool) -> Vec<Column> {
     let mut columns = vec![
-        Column::name("Check", 132.0),
+        Column::name("Check", 88.0),
         Column::number("Reference", 88.0),
         Column::number("Current", 88.0),
         Column::number("\u{0394}", 96.0).tooltip("Current minus reference"),
         Column::number("\u{0394} %", 64.0).tooltip("The change as a share of the reference"),
         // A waveform's rule is a whole phrase, "abs 20m + rel 2 % · skew 20n
-        // · 0 … 3u", and a column that elides it states nothing.
-        Column::words("Tolerance", 240.0),
+        // · 0 … 3u": the column grows to it, and never past it, so the result
+        // stays in view beside a shorter one or none.
+        Column::name("Tolerance", 120.0),
         Column::words("Result", 112.0),
     ];
     if points {
-        columns.insert(1, Column::words("Point", 120.0));
+        columns.insert(1, Column::name("Point", 72.0));
         columns[tolerance_column(points)] =
-            Column::words("Tolerance", 240.0).tooltip("A tolerance applies at every point");
+            Column::name("Tolerance", 120.0).tooltip("A tolerance applies at every point");
     }
     columns
 }
@@ -807,8 +809,9 @@ fn row_cells(row: &ReferenceRow, with_point: bool, runs: Runs) -> Vec<Cell> {
         .rule
         .as_ref()
         .map_or_else(Cell::empty, |rule| Cell::text(format_tolerance_rule(rule)));
-    let points =
-        |count: usize| Cell::number(format!("{count} pts")).sort_by(SortKey::Number(count as f64));
+    let points = |count: usize| {
+        Cell::number(format!("{} pts", grouped_count(count))).sort_by(SortKey::Number(count as f64))
+    };
     let (reference, current, delta, percent, tolerance) = match &row.values {
         Values::Measurement { reference, current } => {
             let delta = current - reference;

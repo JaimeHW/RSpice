@@ -22,7 +22,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
     Button, MenuRow, Problem, SegmentedWidth, menu_button, paint_problem_mark, segmented,
-    segmented_natural_width, select,
+    segmented_natural_width, select, select_width,
 };
 use crate::workbench::design_system::elide_text;
 
@@ -39,8 +39,10 @@ const SUMMARY_LINE_H: f32 = 22.0;
 const GROUP_GAP: f32 = 16.0;
 /// Space between two actions.
 const ACTION_GAP: f32 = 6.0;
-/// Width of the run selector.
+/// The least the run selector takes, and the most it grows to where the row
+/// has room to say each of its choices whole.
 const RUN_SELECT_W: f32 = 190.0;
+const RUN_SELECT_MAX_W: f32 = 280.0;
 /// Least width a summary keeps on the toolbar's own line.
 const SUMMARY_MIN_W: f32 = 140.0;
 /// Space between a summary's words and the button after them.
@@ -364,7 +366,8 @@ struct Wants<'w> {
     /// The whole row, insets included.
     row: f32,
     title: f32,
-    selector: bool,
+    /// The run selector saying each of its choices whole, when there is one.
+    selector: Option<f32>,
     /// The summary's words and mark, when there is a summary.
     summary: Option<f32>,
     actions: &'w [f32],
@@ -379,6 +382,8 @@ struct Wants<'w> {
 struct Plan {
     /// Width the title is given: its own, unless nothing else fits.
     title: f32,
+    /// Width of the run selector, when there is one.
+    selector: f32,
     /// How many leading actions stand on the row; the rest fold behind More.
     shown: usize,
     /// Width of the actions and More, with the gap before them.
@@ -387,16 +392,14 @@ struct Plan {
     summary_inline: bool,
 }
 
-/// Share the row out: every action and the summary when they fit; else
-/// the trailing actions fold behind More; else the summary takes a line of
+/// Share the row out: every action and the summary when they fit, with the
+/// run selector at its own width or else at its least; else the trailing
+/// actions fold behind More; else the summary takes a line of
 /// its own and the actions refit beside the title; else the title elides.
 fn plan(wants: &Wants<'_>) -> Plan {
     let room = (wants.row - 2.0 * TABLE_EDGE_INSET).max(0.0);
-    let selector = if wants.selector {
-        GROUP_GAP + RUN_SELECT_W
-    } else {
-        0.0
-    };
+    let least = wants.selector.map_or(0.0, |_| RUN_SELECT_W);
+    let gap = wants.selector.map_or(0.0, |_| GROUP_GAP);
     let count = wants.actions.len();
     let block = |shown: usize| {
         let standing: f32 = wants.actions[..shown].iter().sum();
@@ -415,7 +418,15 @@ fn plan(wants: &Wants<'_>) -> Plan {
     let summary = wants
         .summary
         .map_or(0.0, |words| GROUP_GAP + words.min(SUMMARY_MIN_W));
-    let lead = wants.title + selector;
+    let whole = wants
+        .selector
+        .map_or(0.0, |whole| whole.clamp(RUN_SELECT_W, RUN_SELECT_MAX_W));
+    let selector = if wants.title + gap + whole + summary + block(count) <= room {
+        whole
+    } else {
+        least
+    };
+    let lead = wants.title + gap + selector;
     for (summary_room, summary_inline) in [(summary, true), (0.0, wants.summary.is_none())] {
         if let Some(shown) = (0..=count)
             .rev()
@@ -423,6 +434,7 @@ fn plan(wants: &Wants<'_>) -> Plan {
         {
             return Plan {
                 title: wants.title,
+                selector,
                 shown,
                 actions: block(shown),
                 summary_inline,
@@ -430,7 +442,8 @@ fn plan(wants: &Wants<'_>) -> Plan {
         }
     }
     Plan {
-        title: (room - selector - block(0)).clamp(0.0, wants.title),
+        title: (room - gap - selector - block(0)).clamp(0.0, wants.title),
+        selector,
         shown: 0,
         actions: block(0),
         summary_inline: wants.summary.is_none(),
@@ -454,10 +467,19 @@ impl PageToolbar<'_> {
         let views_w = self
             .views
             .map_or(0.0, |views| segmented_natural_width(ui, views.names));
+        let options = if self.runs.offers_choice() {
+            self.runs
+                .candidates
+                .iter()
+                .map(|(_, label)| label.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let plan = plan(&Wants {
             row: width,
             title: title_w,
-            selector: self.runs.offers_choice(),
+            selector: (!options.is_empty()).then(|| select_width(ui, &options)),
             summary: self
                 .summary
                 .as_ref()
@@ -511,21 +533,15 @@ impl PageToolbar<'_> {
 
         let control_h = t.metrics.ctl_h;
         let mut lead_right = row.left() + TABLE_EDGE_INSET + plan.title;
-        if self.runs.offers_choice() {
+        if !options.is_empty() {
             let select_rect = Rect::from_min_size(
                 pos2(lead_right + GROUP_GAP, row.center().y - control_h * 0.5),
-                vec2(RUN_SELECT_W, control_h),
+                vec2(plan.selector, control_h),
             );
             lead_right = select_rect.right();
             #[cfg(any(test, feature = "test-support"))]
             super::raster::probe(ui, "toolbar.run", select_rect);
             let (name, nothing_chosen) = self.runs.role.words();
-            let options = self
-                .runs
-                .candidates
-                .iter()
-                .map(|(_, label)| label.clone())
-                .collect::<Vec<_>>();
             let shown = self
                 .runs
                 .candidates
@@ -543,7 +559,7 @@ impl PageToolbar<'_> {
                 name,
                 shown,
                 &options,
-                RUN_SELECT_W,
+                plan.selector,
             ) {
                 output.run = self.runs.candidates.get(picked).map(|(index, _)| *index);
             }
