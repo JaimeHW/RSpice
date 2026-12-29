@@ -2021,22 +2021,7 @@ impl ResultsState {
     /// one key. Read off the models the strips last built, never by building
     /// them: what the plot has not drawn yet has no colour.
     pub(crate) fn plotted_traces(&self) -> Vec<(String, egui::Color32)> {
-        let mut traces: Vec<(String, egui::Color32)> = Vec::new();
-        for model in self.models.last_built().unwrap_or_default() {
-            for trace in &model.traces {
-                if trace.overlay
-                    || trace.is_expression()
-                    || !trace.visible
-                    || traces
-                        .iter()
-                        .any(|(name, _)| *name == trace.source_waveform_name)
-                {
-                    continue;
-                }
-                traces.push((trace.source_waveform_name.clone(), trace.color));
-            }
-        }
-        traces
+        self.models.plotted_traces(&self.session, self.fitted_strip)
     }
 }
 
@@ -2085,6 +2070,8 @@ pub struct ResultsState {
     wave_cache_selection: (Option<usize>, Option<usize>),
     /// Fingerprint-keyed strip-model cache for the waves viewer.
     models: rspice_results_ui::waves::cache::ModelsCache,
+    /// The one analysis drawn on the dock's Plot page, or all on a sheet.
+    fitted_strip: Option<AnalysisPresentationKey>,
     /// Cached Bode margins + extremes for the active data version.
     pub bode: Option<BodeDerived>,
     /// Each authored analysis's response the reader picked for the Bode

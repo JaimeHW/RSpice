@@ -607,6 +607,7 @@ fn show_strips(ui: &mut Ui, state: &mut ResultsParts<'_>, stack: Stack) {
             .filter(|analysis| models.iter().any(|model| model.analysis_key == *analysis))
             .or_else(|| models.first().map(|model| model.analysis_key)),
     };
+    state.results.fitted_strip = fitted;
     let zone = ui.available_rect_before_wrap();
     rspice_results_ui::waves::stack::show(
         ui,

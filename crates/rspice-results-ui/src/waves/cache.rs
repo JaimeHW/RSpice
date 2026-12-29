@@ -102,6 +102,9 @@ struct CachedModels {
     ticks: Option<u64>,
     decks: ExecutedDeckArchive,
     models: Arc<Vec<StripModel>>,
+    /// The schematic may ask every frame. Group the digital bits only
+    /// when this generation, the visible strips or their grouping changes.
+    inks: Arc<std::sync::Mutex<Option<TraceInks>>>,
     /// The stored axes the models were built without, the reader service
     /// reading them off the frame: once one has arrived, a build gives the
     /// curves on it their shape and the strip its X extent.
@@ -110,6 +113,92 @@ struct CachedModels {
     /// models were built: once one has arrived, a build gives its curves
     /// their shape.
     classifying: Vec<crate::derived::Classification>,
+}
+
+#[derive(Default)]
+struct TraceInks {
+    rows: Vec<(
+        rspice_results::result_presentation::AnalysisPresentationKey,
+        Vec<super::lanes::LaneKey>,
+        Vec<super::lanes::UserLaneBus>,
+    )>,
+    colors: Vec<(String, egui::Color32)>,
+}
+
+impl TraceInks {
+    fn read(
+        models: &[StripModel],
+        session: &crate::session::ResultViewerState,
+        fitted: Option<rspice_results::result_presentation::AnalysisPresentationKey>,
+        cache: &mut Option<Self>,
+    ) -> Vec<(String, egui::Color32)> {
+        use super::lanes::{LaneSpec, lane_specs};
+        // The dock fits one analysis, independent of a sheet's hide/maximize state.
+        let only = fitted.or_else(|| {
+            session
+                .maximized_strip
+                .filter(|key| models.iter().any(|model| model.analysis_key == *key))
+        });
+        let visible = models.iter().filter(|model| match only {
+            Some(key) => key == model.analysis_key,
+            None => !session.hidden_strips.contains(&model.analysis_key),
+        });
+        let layouts = visible.clone().map(|model| {
+            let key = model.analysis_key;
+            let layout = session.event_lanes.get(&key);
+            (
+                key,
+                layout.map_or(&[][..], |l| l.order.as_slice()),
+                layout.map_or(&[][..], |l| l.user_buses.as_slice()),
+            )
+        });
+        if let Some(held) = cache
+            && layouts.clone().eq(held
+                .rows
+                .iter()
+                .map(|(key, order, buses)| (*key, order.as_slice(), buses.as_slice())))
+        {
+            return held.colors.clone();
+        }
+        let rows = layouts
+            .map(|(key, order, buses)| (key, order.to_vec(), buses.to_vec()))
+            .collect();
+        let mut colors = Vec::new();
+        let mut seen = HashSet::new();
+        let mut add = |name: String, color| {
+            if seen.insert(name.clone()) {
+                colors.push((name, color));
+            }
+        };
+        for model in visible {
+            for trace in &model.traces {
+                if trace.visible && !trace.overlay && !trace.is_expression() {
+                    add(trace.source_waveform_name.clone(), trace.color);
+                }
+            }
+            for spec in lane_specs(model, session.event_lanes.get(&model.analysis_key)) {
+                match spec {
+                    LaneSpec::Logic { signal, color, .. } => add(signal, color),
+                    LaneSpec::Bus {
+                        label,
+                        members,
+                        color,
+                        ..
+                    } => {
+                        add(format!("D({label})"), color);
+                        for member in members {
+                            add(member.signal, color);
+                        }
+                    }
+                }
+            }
+        }
+        *cache = Some(Self {
+            rows,
+            colors: colors.clone(),
+        });
+        colors
+    }
 }
 
 impl CachedModels {
@@ -179,6 +268,23 @@ impl ModelsCache {
         self.views
             .get(&self.serving)
             .map(|cached| cached.models.as_slice())
+    }
+
+    /// The first visible curve or lane colour for each source on the
+    /// schematic. A grouped bit uses its bus row's hue even when folded.
+    pub fn plotted_traces(
+        &self,
+        session: &crate::session::ResultViewerState,
+        fitted: Option<rspice_results::result_presentation::AnalysisPresentationKey>,
+    ) -> Vec<(String, egui::Color32)> {
+        let Some(held) = self.views.get(&self.serving) else {
+            return Vec::new();
+        };
+        let mut cache = held
+            .inks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        TraceInks::read(&held.models, session, fitted, &mut cache)
     }
 }
 
@@ -358,6 +464,7 @@ impl ModelsCache {
                 ticks,
                 decks: executed_decks.clone(),
                 models: Arc::clone(&models),
+                inks: Default::default(),
                 awaiting,
                 classifying,
             },
@@ -413,6 +520,7 @@ impl ModelsCache {
                 ticks: ticks.digest(),
                 decks: cached.decks,
                 models: Arc::clone(&models),
+                inks: Default::default(),
                 awaiting,
                 classifying: input.derived.classifications_under_way(),
             },

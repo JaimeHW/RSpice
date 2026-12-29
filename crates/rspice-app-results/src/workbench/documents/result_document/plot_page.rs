@@ -324,7 +324,7 @@ fn read_offer(state: ResultsReads<'_>) -> Vec<(OfferedAnalysis, bool)> {
                     &SourceWaveformPresentationKey::new(key, &waveform.name),
                     waveform.visible,
                 )
-            });
+            }) || history_plotted(state, analysis, key);
             let offered = OfferedAnalysis {
                 index,
                 key,
@@ -334,6 +334,33 @@ fn read_offer(state: ResultsReads<'_>) -> Vec<(OfferedAnalysis, bool)> {
             (offered, plotted)
         })
         .collect()
+}
+
+/// A mixed run can keep its plotted signals only as event history, with
+/// no corresponding waveform columns. Such lanes default to off.
+fn history_plotted(
+    state: ResultsReads<'_>,
+    analysis: &AnalysisResult,
+    key: AnalysisPresentationKey,
+) -> bool {
+    let Some(crate::state::AnalysisResultPayload::TransientEvents {
+        digital_traces,
+        real_traces,
+        ..
+    }) = analysis.result_payload.as_ref()
+    else {
+        return false;
+    };
+    digital_traces
+        .iter()
+        .map(|trace| ("D", &trace.node_name))
+        .chain(real_traces.iter().map(|trace| ("E", &trace.node_name)))
+        .any(|(prefix, name)| {
+            state.results.session.waveform_visibility(
+                &SourceWaveformPresentationKey::new(key, format!("{prefix}({name})")),
+                false,
+            )
+        })
 }
 
 /// Whether a sheet of the page draws `analysis` of `run`.

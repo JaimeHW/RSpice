@@ -205,32 +205,46 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
         .iter()
         .filter(|lane| lane.visible && lane.kind == LaneTraceKind::Logic)
         .collect();
+    let users = layout.map_or(&[][..], |layout| layout.user_buses.as_slice());
+    let mut by_net = HashMap::new();
+    let mut by_signal = HashMap::new();
+    if !lanes.buses.is_empty() || !users.is_empty() {
+        for (index, lane) in plotted.iter().enumerate() {
+            by_net.entry(lane.net.as_str()).or_insert(index);
+            if !users.is_empty() {
+                by_signal
+                    .entry(lane.source_waveform_name.as_str())
+                    .or_insert(lane.net.as_str());
+            }
+        }
+    }
     let member = |net: &str| {
-        plotted
-            .iter()
-            .find(|lane| lane.net == net)
-            .map(|lane| LaneMember {
+        by_net.get(net).map(|&index| {
+            let lane = plotted[index];
+            LaneMember {
                 signal: lane.source_waveform_name.clone(),
                 net: lane.net.clone(),
-            })
+            }
+        })
     };
     // A bus is drawn in its MSB's colour.
     let color_of = |members: &[LaneMember]| {
         members
             .first()
-            .and_then(|first| plotted.iter().find(|lane| lane.net == first.net))
-            .map(|lane| lane.color)
+            .and_then(|first| by_net.get(first.net.as_str()))
+            .map(|&index| plotted[index].color)
     };
     let mut buses: Vec<LaneSpec> = Vec::new();
-    let push_bus = |buses: &mut Vec<LaneSpec>,
-                    label: &str,
-                    origin,
-                    declared: Option<&BusLane>,
-                    members: Vec<LaneMember>| {
+    let mut labels = HashSet::new();
+    let mut push_bus = |buses: &mut Vec<LaneSpec>,
+                        label: &str,
+                        origin,
+                        declared: Option<&BusLane>,
+                        members: Vec<LaneMember>| {
         let Some(color) = color_of(&members) else {
             return;
         };
-        if buses.iter().any(|bus| bus.label() == label) {
+        if !labels.insert(label.to_owned()) {
             return;
         }
         // A bus the reader has not set reads in the radix its declarer
@@ -253,16 +267,11 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
             members,
         });
     };
-    for user in layout.map_or(&[][..], |layout| layout.user_buses.as_slice()) {
+    for user in users {
         let members = user
             .members
             .iter()
-            .map(|signal| {
-                plotted
-                    .iter()
-                    .find(|lane| lane.source_waveform_name == *signal)
-                    .and_then(|lane| member(&lane.net))
-            })
+            .map(|signal| by_signal.get(signal.as_str()).and_then(|net| member(net)))
             .collect::<Option<Vec<_>>>();
         if let Some(members) = members {
             push_bus(&mut buses, &user.name, BusOrigin::User, None, members);
@@ -286,26 +295,26 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
             );
         }
     }
-    let grouped: HashSet<&str> = buses
-        .iter()
-        .flat_map(|bus| match bus {
-            LaneSpec::Bus { members, .. } => members.iter().map(|member| member.net.as_str()),
-            LaneSpec::Logic { .. } => unreachable!("only buses are collected here"),
-        })
-        .collect();
     // The natural order: the columns' own, a bus where its first plotted
-    // member falls.
-    let mut natural = Vec::new();
-    let mut placed = vec![false; buses.len()];
-    for lane in &plotted {
-        for (index, bus) in buses.iter().enumerate() {
-            if !placed[index]
-                && matches!(bus, LaneSpec::Bus { members, .. }
-                    if members.iter().any(|member| member.net == lane.net))
-            {
-                placed[index] = true;
-                natural.push(bus.clone());
+    // member falls. Index each member once instead of looking through
+    // every bus for every plotted bit.
+    let mut grouped = HashSet::new();
+    let mut starts = HashMap::<usize, Vec<LaneSpec>>::new();
+    for bus in buses {
+        if let LaneSpec::Bus { members, .. } = &bus {
+            let mut first = usize::MAX;
+            for member in members {
+                let index = by_net[member.net.as_str()];
+                first = first.min(index);
+                grouped.insert(plotted[index].net.as_str());
             }
+            starts.entry(first).or_default().push(bus);
+        }
+    }
+    let mut natural = Vec::new();
+    for (index, lane) in plotted.iter().enumerate() {
+        if let Some(rows) = starts.remove(&index) {
+            natural.extend(rows);
         }
         if !grouped.contains(lane.net.as_str()) {
             natural.push(LaneSpec::Logic {

@@ -145,6 +145,48 @@ pub(super) fn place_cursors(state: &mut ResultsTestHost, a: Option<f64>, b: Opti
     session.cursors = crate::ui::plot::CursorPair { a, b };
 }
 
+#[test]
+fn schematic_trace_colours_follow_the_drawn_bus_and_its_bits() {
+    let (mut state, key) = sar_strip(BusRadix::Hex, false);
+    let models = strip(&mut state);
+    let model = &models[0];
+    let results = &mut state.results.results;
+    let rows = lane_specs(model, results.session.event_lanes.get(&key));
+    let row_color = |name| rows.iter().find(|row| row.label() == name).unwrap().color();
+    let colors: std::collections::HashMap<_, _> = results.plotted_traces().into_iter().collect();
+    for trace in model.traces.iter().filter(|trace| trace.visible) {
+        assert_eq!(colors[&trace.source_waveform_name], trace.color);
+    }
+    assert_eq!(colors["D(SAMP)"], row_color("SAMP"));
+    assert_eq!(colors["D(code)"], row_color("code"));
+    for bit in BITS {
+        assert_eq!(colors[&format!("D({bit})")], row_color("code"));
+    }
+    // Rearranging the same strip changes no model generation.
+    let layout = results.session.event_lanes.get_mut(&key).unwrap();
+    layout.buses.get_mut("code").unwrap().expanded = true;
+    let opened: std::collections::HashMap<_, _> = results.plotted_traces().into_iter().collect();
+    assert_eq!(opened, colors);
+    let layout = results.session.event_lanes.get_mut(&key).unwrap();
+    layout.user_buses.clear();
+    let rows = lane_specs(model, Some(layout));
+    let singles: std::collections::HashMap<_, _> = results.plotted_traces().into_iter().collect();
+    assert!(!singles.contains_key("D(code)"));
+    for bit in BITS {
+        assert_eq!(
+            singles[&format!("D({bit})")],
+            rows.iter().find(|row| row.label() == bit).unwrap().color()
+        );
+    }
+    results.session.hidden_strips.insert(key);
+    assert!(results.plotted_traces().is_empty());
+    results.fitted_strip = Some(key);
+    assert!(
+        !results.plotted_traces().is_empty(),
+        "the dock fits the selected strip"
+    );
+}
+
 /// One frame of the Waves sheet, as the reader's window lays it out.
 pub(super) fn frame(
     ctx: &egui::Context,
