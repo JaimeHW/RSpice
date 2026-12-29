@@ -867,8 +867,12 @@ impl Engine {
                 if pwl_steps_at_delay && !points.is_empty() {
                     Self::add_source_clock_if_in_range(breakpoints, *delay, tstop);
                 }
-                let repeat_from =
-                    Self::active_pwl_repeat(*repeat_from, points.iter().copied(), abort)?;
+                let repeat_from = Self::active_pwl_repeat(
+                    *repeat_from,
+                    points.iter().copied(),
+                    |end| end + *delay <= tstop,
+                    abort,
+                )?;
                 let times = crate::numerics::pwl_event_points(
                     points.iter().copied(),
                     matches!(
@@ -914,7 +918,12 @@ impl Engine {
                     let repeat_from = if wf.value_scale == 0.0 {
                         None
                     } else {
-                        Self::active_pwl_repeat(*repeat_from, wf.unscaled_points(), abort)?
+                        Self::active_pwl_repeat(
+                            *repeat_from,
+                            wf.unscaled_points(),
+                            |end| wf.time_scale < 0.0 || wf.project_time(end, *delay) <= tstop,
+                            abort,
+                        )?
                     };
                     let (times, repeat) = wf.event_clocks(
                         repeat_from,
@@ -1146,6 +1155,7 @@ impl Engine {
     fn active_pwl_repeat(
         repeat_from: Option<Value>,
         mut points: impl DoubleEndedIterator<Item = (Value, Value)> + Clone,
+        reaches_tail: impl FnOnce(Value) -> bool,
         abort: &dyn AbortSignal,
     ) -> Result<Option<Value>, SimulationError> {
         let Some(start) = repeat_from else {
@@ -1156,6 +1166,11 @@ impl Engine {
         else {
             return Ok(None);
         };
+        // Test the authored end before discarding out-of-range clocks.
+        // An overflowing last knot must not turn a finite prefix into a loop.
+        if !reaches_tail(end) {
+            return Ok(None);
+        }
         let start = start.max(first);
         for (index, (time, value)) in points.rev().enumerate() {
             if end <= start {

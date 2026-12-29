@@ -1136,6 +1136,37 @@ fn exact_pwl_events_do_not_budget_repetitions_before_activation() {
 }
 
 #[test]
+fn a_pwl_repeat_beyond_the_finite_clock_range_keeps_its_first_ramp() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    let path = "rspice-future-ramp.csv";
+    register_table(path, std::sync::Arc::from(&b"0 0\n8 1\n"[..]));
+    let scale = 2.0_f64.powi(1020);
+    let start = 10. * scale;
+    let stop = 15. * scale;
+    for source in [
+        format!("PWL(0 0 {:e} 1) TD={start:e} R=0", 8. * scale),
+        format!("PWL(FILE='{path}' TSCALE={scale:e} TOFFSET={start:e} R=0)"),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "future ramp\nV1 x 0 {source}\nRx x 0 1k\n\
+             B1 y 0 V=if(V(x)>0.25,1,0)\nRy y 0 1k\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let events = engine
+            .transient_source_event_times_with_abort(&deck, stop, scale, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(events, [start]);
+        let trace = engine.run_tran(&deck, stop, scale).unwrap();
+        assert_eq!(
+            trace.try_voltage_waveform_named("x").unwrap().last(),
+            Some(&0.625)
+        );
+    }
+    unregister_table(path);
+}
+
+#[test]
 fn a_future_pwl_repeat_need_not_advance_at_the_delay_clock() {
     use rspice_core::device::pwl_file::{register_table, unregister_table};
     let path = "rspice-future-repeat.csv";
