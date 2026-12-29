@@ -4767,6 +4767,9 @@ impl StaticMatrix {
             Err(error) => Err(error),
         };
         self.holds_exact_sums &= self.tracks_remainders();
+        if self.refine_weak_return(rhs, solution, RealSolveOp::Transpose, &solved)? {
+            return Ok(());
+        }
         self.extend_solve(rhs, solution, RealSolveOp::Transpose, true, solved)
     }
 
@@ -4864,6 +4867,9 @@ impl StaticMatrix {
         self.holds_exact_sums &= self.tracks_remainders();
         let solved =
             self.solve_many_sparse_into(rhs, rhs_count, solution, operation, factorization);
+        if self.refine_weak_return(rhs, solution, operation, &solved)? {
+            return Ok(());
+        }
         // Some factorizations fail before their columns can be
         // checked for small differential signals. Recover all columns
         // or propagate the original failure.
@@ -5616,6 +5622,10 @@ impl StaticMatrix {
             if !self.klu_voltage_drops.is_empty() {
                 self.refine_voltage_drop(rhs, solution, RealSolveOp::Normal, DropFactors::Klu);
             }
+            // Newton owns the decision to extend its unsettled iterates.
+            if miss == CertificateMiss::Refuse {
+                self.refine_weak_return(rhs, solution, RealSolveOp::Normal, &Ok(()))?;
+            }
             return Ok(());
         }
         let misses = self.newton_certificate_misses.count;
@@ -5626,6 +5636,11 @@ impl StaticMatrix {
         self.holds_exact_sums &= self.tracks_remainders();
         let singular = matches!(solved, Err(SolverError::SingularMatrix));
         self.found_singular_system |= singular;
+        if miss == CertificateMiss::Refuse
+            && self.refine_weak_return(rhs, solution, RealSolveOp::Normal, &solved)?
+        {
+            return Ok(());
+        }
         self.extend_solve(rhs, solution, RealSolveOp::Normal, certified, solved)
     }
 
@@ -5684,6 +5699,100 @@ impl StaticMatrix {
         }
     }
 
+    // A small pivot can lose a whole network's common voltage while
+    // its nodal residuals remain at rounding level. A trailing -R
+    // meter can hide that loss even from the pivot ratio.
+    #[inline]
+    fn refine_weak_return(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        operation: RealSolveOp,
+        solved: &Result<(), SolverError>,
+    ) -> Result<bool, SolverError> {
+        if solved.is_ok()
+            && !self.klu_factored_values.is_empty()
+            && self.values.last().is_none_or(|&r| r >= 0.)
+            && self
+                .klu
+                .as_ref()
+                .is_some_and(|klu| klu.diagnostics().diagonal_rcond >= 32. * Value::EPSILON.sqrt())
+        {
+            return Ok(false);
+        }
+        self.recover_weak_return(rhs, solution, operation, solved)
+    }
+
+    #[cold]
+    fn recover_weak_return(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        operation: RealSolveOp,
+        solved: &Result<(), SolverError>,
+    ) -> Result<bool, SolverError> {
+        if self.solver_options.circuit_lu_robustness != CircuitLuRobustness::Enhanced
+            || self.solver_options.absolute_pivot_tolerance != 0.
+            || !matches!(
+                solved,
+                Ok(())
+                    | Err(SolverError::SingularMatrix
+                        | SolverError::InaccurateSolution(_)
+                        | SolverError::Overflow)
+            )
+            || self.ncols != self.nrows
+            || self.nrows < 2
+            || self.check_stamping_error().is_err()
+        {
+            return Ok(false);
+        }
+        let reference = match grounded_rc_reference(
+            &self.csc,
+            &self.residual_layout,
+            &self.values,
+            Some((&self.values_lo, &[])),
+        ) {
+            Err(error) => {
+                self.found_singular_system = true;
+                return Err(error);
+            }
+            Ok(None) => return Ok(false),
+            Ok(r) => r,
+        };
+        // Reuse the extended factors across drives. If their pivots
+        // still lose the shunt, solve for the common voltage explicitly.
+        // Every replacement must certify in the original equations.
+        let mut candidate = vec![0.; rhs.len()];
+        for (b, x) in rhs
+            .chunks_exact(self.nrows)
+            .zip(candidate.chunks_exact_mut(self.nrows))
+        {
+            if self.solve_extended_column(b, x, operation, true).is_err()
+                || !componentwise_backward_error_with_layout(
+                    &self.csc,
+                    &self.residual_layout,
+                    &self.values,
+                    x,
+                    b,
+                    &mut self.residual_scratch,
+                    &mut self.residual_gross_scratch,
+                    &mut self.residual_compensation_scratch,
+                    &mut self.residual_row_nnz_scratch,
+                    operation,
+                )
+                .is_ok_and(BackwardError::accepted)
+            {
+                let Some(folded) = self.solve_real_referenced(b, operation, reference) else {
+                    return Ok(false);
+                };
+                x.copy_from_slice(&folded);
+            }
+        }
+        *solution = candidate;
+        self.keep_differential_remainders();
+        Ok(true)
+    }
+
     #[cold]
     fn retry_differential_columns(
         &mut self,
@@ -5705,6 +5814,16 @@ impl StaticMatrix {
 
     #[cold]
     fn solve_real_differences(&self, rhs: &[Value], operation: RealSolveOp) -> Option<Vec<Value>> {
+        self.solve_real_referenced(rhs, operation, None)
+    }
+
+    #[cold]
+    fn solve_real_referenced(
+        &self,
+        rhs: &[Value],
+        operation: RealSolveOp,
+        reference: Option<CommonVoltage>,
+    ) -> Option<Vec<Value>> {
         if self.solver_options.circuit_lu_robustness != CircuitLuRobustness::Enhanced
             || rhs.len() != self.nrows
             || self.nrows != self.ncols
@@ -5720,7 +5839,7 @@ impl StaticMatrix {
             rhs,
             operation.into(),
             (low, &[]),
-            None,
+            reference,
         )?;
         let candidate = solution.into_iter().map(|x| x.re).collect::<Vec<_>>();
         let error = componentwise_backward_error_with_layout(
@@ -5749,9 +5868,31 @@ impl StaticMatrix {
         operation: RealSolveOp,
     ) -> Result<(), SolverError> {
         let n = self.nrows;
+        for (rhs, solution) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
+            if self.holds_exact_sums
+                && let Some(x) = self.solve_real_differences(rhs, operation)
+            {
+                solution.copy_from_slice(&x);
+                continue;
+            }
+            self.solve_extended_column(rhs, solution, operation, self.holds_exact_sums)?;
+        }
+        log::debug!(
+            "Solved a system of {n} unknowns in extended precision after its pivots lost their digits to cancellation"
+        );
+        Ok(())
+    }
+
+    fn solve_extended_column(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut [Value],
+        operation: RealSolveOp,
+        with_remainders: bool,
+    ) -> Result<(), SolverError> {
         let sums = (
             self.values.as_slice(),
-            if self.holds_exact_sums {
+            if with_remainders {
                 self.values_lo.as_slice()
             } else {
                 &[]
@@ -5761,27 +5902,15 @@ impl StaticMatrix {
             RealSolveOp::Normal => Side::Normal,
             RealSolveOp::Transpose => Side::Transpose,
         };
-        for (rhs, solution) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
-            if self.holds_exact_sums
-                && let Some(x) = self.solve_real_differences(rhs, operation)
-            {
-                solution.copy_from_slice(&x);
-                continue;
-            }
-            let factors = match &mut self.extended {
-                Some(factors) => factors,
-                none => none.insert(Box::new(ExtendedLu::new(
-                    n,
-                    self.csc.col_ptr(),
-                    self.csc.row_idx(),
-                )?)),
-            };
-            factors.solve(sums, rhs, side, solution)?;
-        }
-        log::debug!(
-            "Solved a system of {n} unknowns in extended precision after its pivots lost their digits to cancellation"
-        );
-        Ok(())
+        let factors = match &mut self.extended {
+            Some(factors) => factors,
+            none => none.insert(Box::new(ExtendedLu::new(
+                self.nrows,
+                self.csc.col_ptr(),
+                self.csc.row_idx(),
+            )?)),
+        };
+        factors.solve(sums, rhs, side, solution)
     }
 
     /// Solve `A x = b` in extended precision, each unknown to its last digit:
@@ -6888,6 +7017,16 @@ impl StaticMatrix {
         let lost_digits = backend.pivots_lost_digits(factor_values);
         let remainders_kept = remainders.serves_refinement();
         if lost_digits {
+            // A certified solve may have to recover a whole passive
+            // return from the low parts of the current assembly.
+            if !remainders_kept
+                && !faithful
+                && miss == CertificateMiss::Refuse
+                && solver_options.absolute_pivot_tolerance == 0.
+                && weak_resistive_network(csc, residual_layout, values).is_some()
+            {
+                *remainders = RemainderTracking::Latched;
+            }
             latch_remainders(remainders, values_lo, holds_exact_sums);
         }
         if faithful && lost_digits {
@@ -7865,10 +8004,10 @@ struct CommonVoltage {
 // Identify weakly grounded resistors with at most one reactive load.
 // A metered resistor has a trailing -R diagonal and two opposite unit
 // incidences. Its unknown is a current, outside the common voltage shift.
-fn weak_resistive_network(
+fn weak_resistive_network<T: Copy + Into<Complex64>>(
     csc: &SymbolicSparseColMat<usize>,
     layout: &ResidualLayout,
-    values: &[Complex64],
+    values: &[T],
 ) -> Option<(Option<usize>, usize)> {
     let n = csc.ncols();
     if n < 2 {
@@ -7877,15 +8016,16 @@ fn weak_resistive_network(
     // Either a metered resistor or a conductive node must end the
     // pattern. In particular, skip the usual ideal source row directly.
     let last = csc.col_ptr()[n].checked_sub(1)?;
-    if last < csc.col_ptr()[n - 1] || csc.row_idx()[last] != n - 1 || values[last].re == 0.0 {
+    if last < csc.col_ptr()[n - 1] || csc.row_idx()[last] != n - 1 || values[last].into().re == 0.0
+    {
         return None;
     }
     let diagonal = |i| {
         find_csc_offset(csc, i, i)
-            .map(|k| values[k])
+            .map(|k| values[k].into())
             .unwrap_or_default()
     };
-    let nodes = if values[last].re > 0.0 {
+    let nodes = if values[last].into().re > 0.0 {
         n
     } else {
         (0..n - 1).rev().find(|&i| diagonal(i).re >= 0.0)? + 1
@@ -7894,7 +8034,7 @@ fn weak_resistive_network(
     for j in 0..n {
         let entries = |op| {
             system_column(csc, layout, op, j)
-                .map(|(i, k)| (i, values[k]))
+                .map(|(i, k)| (i, values[k].into()))
                 .filter(|&(_, x)| x != Complex64::default())
         };
         let mut mirror = entries(ComplexSolveOp::Transpose);
@@ -7953,18 +8093,19 @@ fn weak_resistive_network(
 // A floating network's node equations sum to zero in every column.
 // Keep a second exact sum for rounding errors. Refuse the proof if
 // even that part loses a bit, or any reactive term survives.
-fn zero_return(
+fn zero_return<T: Copy + Into<Complex64>>(
     terms: impl Iterator<Item = usize>,
-    values: &[Complex64],
+    values: &[T],
     (re, im): (&[Value], &[Value]),
 ) -> bool {
     let mut sum = 0.0;
     let mut tail = 0.0;
     for k in terms {
-        if values[k].im != 0.0 || im.get(k).is_some_and(|&x| x != 0.0) {
+        let value = values[k].into();
+        if value.im != 0.0 || im.get(k).is_some_and(|&x| x != 0.0) {
             return false;
         }
-        for x in [values[k].re, re.get(k).copied().unwrap_or_default()] {
+        for x in [value.re, re.get(k).copied().unwrap_or_default()] {
             let next = sum + x;
             let error = stamp_error(next, sum, x);
             let rest = tail + error;
@@ -7978,19 +8119,22 @@ fn zero_return(
     sum == -tail
 }
 
-fn grounded_rc_reference(
+fn grounded_rc_reference<T: Copy + Into<Complex64>>(
     csc: &SymbolicSparseColMat<usize>,
     layout: &ResidualLayout,
-    values: &[Complex64],
+    values: &[T],
     real_tails: Option<(&[Value], &[Value])>,
 ) -> Result<Option<CommonVoltage>, SolverError> {
     if csc.ncols() == 2 {
         // The two-node case requires a full two-by-two lead stamp.
         // Reject ordinary loads before walking the pattern.
-        let [a, g, _, b] = values else {
+        let &[a, g, _, b] = values else {
             return Ok(None);
         };
-        if real_tails.is_none() || !weak_lead_return(b.re, -g.re) || !weak_lead_return(a.re, -g.re)
+        let conductance = -g.into().re;
+        if real_tails.is_none()
+            || !weak_lead_return(b.into().re, conductance)
+            || !weak_lead_return(a.into().re, conductance)
         {
             return Ok(None);
         }
@@ -14979,6 +15123,49 @@ mod tests {
         let answer = matrix.solve(&rhs).unwrap();
         assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
         assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
+    }
+
+    #[test]
+    fn a_certified_real_solve_keeps_the_return_when_the_load_changes() {
+        let links = [
+            (0, 0, 2.),
+            (1, 1, 2.),
+            (2, 2, 4.),
+            (0, 2, -2.),
+            (2, 0, -2.),
+            (2, 1, -2.),
+            (1, 2, -2.),
+        ];
+        let rhs = [1., 0., 0., 1., -1., 0.];
+        for transpose in [false, true] {
+            let mut matrix = StaticMatrix::from_triplets(3, 3, &links).unwrap();
+            let mut out = Vec::new();
+            for g in [1., 1e-12, 1e-15, 0., 1e-9] {
+                matrix.clear_values();
+                for (i, j, x) in links {
+                    matrix.add(i, j, x);
+                }
+                matrix.add(1, 1, g);
+                let answer = if transpose {
+                    matrix.solve_transpose(&rhs[..3])
+                } else {
+                    matrix.solve(&rhs[..3])
+                };
+                if g == 0. {
+                    assert!(matches!(answer, Err(SolverError::SingularMatrix)));
+                    continue;
+                }
+                assert!((answer.unwrap()[0] / (g.recip() + 1.) - 1.).abs() < 1e-12);
+                if transpose {
+                    matrix.solve_many_transpose_into(&rhs, 2, &mut out)
+                } else {
+                    matrix.solve_many_into(&rhs, 2, &mut out)
+                }
+                .unwrap();
+                assert!((out[0] / (g.recip() + 1.) - 1.).abs() < 1e-12);
+                assert!((out[3] - 1.).abs() < 1e-12 && out[4].abs() < 1e-12);
+            }
+        }
     }
 
     #[test]

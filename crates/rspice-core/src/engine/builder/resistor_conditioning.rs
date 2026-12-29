@@ -9,6 +9,18 @@ fn close(value: f64, expected: f64) {
 }
 
 #[test]
+fn dc_parallel_leads_keep_the_common_voltage_of_a_weak_return() {
+    let deck = Netlist::parse(
+        "Parallel leads\nI1 0 out 1u\nR1 out x 1m\nR2 x a 1m\n\
+         R3 out y 1m\nR4 y a 1m\nR5 a 0 1Meg\n.end",
+    )
+    .unwrap();
+    let op = Engine::default().run_dc_op(&deck).unwrap();
+    assert!((op.try_voltage_named("a").unwrap() - 1.).abs() < 1e-12);
+    assert!((op.try_voltage_named("out").unwrap() - 1.000_000_001).abs() < 1e-12);
+}
+
+#[test]
 fn diagonal_resolution_depends_on_local_ratio_and_hits_both_ends() {
     let engine = Engine::default();
     for (load, link, promoted) in [
