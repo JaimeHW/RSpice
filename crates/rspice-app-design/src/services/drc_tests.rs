@@ -240,30 +240,39 @@ fn an_open_instance_terminal_is_classified_by_its_bound_interface() {
 
 #[test]
 fn canonical_property_schema_extracts_only_definite_parameter_failures() {
-    let mut schematic = SchematicState::default();
-    let mut resistor = Component::new(20, ComponentType::Resistor, Point::origin());
-    resistor.name = "R20".to_owned();
-    resistor.value.clear(); // The canonical 1k default is an effective value.
-    resistor.params = "m=0".to_owned();
-    schematic.document_mut_for_test().components.push(resistor);
+    for (value, params, missing) in [
+        ("", "m=0", &["Resistance"][..]),
+        ("1k", "m=0", &[]),
+        ("", "model=film m=0", &[]),
+    ] {
+        let mut schematic = SchematicState::default();
+        let mut resistor = Component::new(20, ComponentType::Resistor, Point::origin());
+        resistor.name = "R20".to_owned();
+        resistor.value = value.to_owned();
+        resistor.params = params.to_owned();
+        schematic.document_mut_for_test().components.push(resistor);
 
-    let (components, _) = extract_checked_design(
-        &schematic,
-        &HierarchySource::from_buffers(
-            &std::collections::HashMap::<String, SchematicDocument>::new(),
-        ),
-    );
-    assert!(components[0].missing_parameters.is_empty());
-    assert_eq!(
-        components[0].out_of_range_parameters,
-        vec![ParameterRangeIssue {
-            name: "m".to_owned(),
-            display_name: "Multiplier".to_owned(),
-            value: 0.0,
-            min: Some(1.0),
-            max: Some(10_000.0),
-        }]
-    );
+        let (components, _) = extract_checked_design(
+            &schematic,
+            &HierarchySource::from_buffers(
+                &std::collections::HashMap::<String, SchematicDocument>::new(),
+            ),
+        );
+        assert_eq!(
+            components[0].missing_parameters, missing,
+            "{value} {params}"
+        );
+        assert_eq!(
+            components[0].out_of_range_parameters,
+            vec![ParameterRangeIssue {
+                name: "m".to_owned(),
+                display_name: "Multiplier".to_owned(),
+                value: 0.0,
+                min: Some(1.0),
+                max: Some(10_000.0),
+            }]
+        );
+    }
 }
 
 /// A cell the hierarchy cannot resolve is reported as definitively unknown
