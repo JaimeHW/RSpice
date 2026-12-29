@@ -36,7 +36,7 @@ impl Engine {
     ) -> Result<QpnoiseAnalysisResult, SimulationError> {
         check_abort(abort)?;
         request.validate()?;
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let producer = state::Producer::capture(netlist, &engine.config, point.config())?;
         let grid = engine.validate_qpss_operating_point_with_abort(netlist, point, abort)?;
         let input_lattices = request.input_lattices.resolve(&grid)?;

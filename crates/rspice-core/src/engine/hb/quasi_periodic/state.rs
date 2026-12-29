@@ -437,7 +437,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<Arc<QuasiPeriodicGrid>, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let grid =
             point.validate_retained_payload_with_abort(&engine.config.resource_limits, abort)?;
         engine.ensure_matrix_unknowns(point.spectra.len().saturating_mul(grid.len()))?;

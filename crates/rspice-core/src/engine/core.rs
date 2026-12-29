@@ -924,10 +924,14 @@ impl Engine {
     /// gives. A periodic solve keeps that constant only where it knows the
     /// integral as one, in an expression. On a private node nothing fixes it,
     /// as nothing fixes the voltage of a capacitor that nothing discharges.
-    pub(super) fn resolved_for_periodic(&self, netlist: &Netlist) -> Self {
-        let mut engine = self.resolved_for_netlist(netlist);
+    pub(super) fn resolved_for_periodic<'a>(
+        &self,
+        netlist: &'a Netlist,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<(Self, RunNetlist<'a>), SimulationError> {
+        let (mut engine, active) = self.resolved_for_run(netlist, abort)?;
         engine.integrals_in_expressions = true;
-        engine
+        Ok((engine, active))
     }
 
     /// [`Self::resolved_for_netlist`] for event shooting, which carries every

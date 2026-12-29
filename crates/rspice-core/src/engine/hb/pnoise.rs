@@ -463,7 +463,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         engine.run_pnoise_impl(
             netlist,
             fundamental_freq,
@@ -504,7 +504,7 @@ impl Engine {
                     .to_string(),
             ));
         }
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         engine.run_pnoise_impl(
             netlist,
             operating_point.analysis().result.frequency,
@@ -540,7 +540,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         engine.run_pnoise_impl(
             netlist,
             operating_point.config().fundamental_freq,
@@ -569,7 +569,8 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        self.resolved_for_periodic(netlist).run_pnoise_impl(
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
+        engine.run_pnoise_impl(
             netlist,
             operating_point.config().fundamental_freq,
             request,
@@ -597,7 +598,8 @@ impl Engine {
                 "driven pnoise cannot consume an autonomous PSS operating point; use oscillator pnoise".into(),
             ));
         }
-        self.resolved_for_periodic(netlist).run_pnoise_impl(
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
+        engine.run_pnoise_impl(
             netlist,
             operating_point.analysis().result.frequency,
             request,

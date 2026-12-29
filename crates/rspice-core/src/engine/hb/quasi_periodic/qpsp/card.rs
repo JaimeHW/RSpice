@@ -169,7 +169,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<QpspAnalysisResult, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let request =
             QpspRequest::from_qpsp_card_with_abort(card, &engine.config.resource_limits, abort)?;
         engine.run_qpsp_from_qpss_with_abort(netlist, request, point, abort)

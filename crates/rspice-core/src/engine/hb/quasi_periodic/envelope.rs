@@ -214,7 +214,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<PreparedSpectralEnvelope, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let mut limits = engine.config.resource_limits;
         let grid = Arc::new(config.build_grid(&limits, abort)?);
         let mut circuit = engine.build_circuit_with_abort(netlist, abort)?;

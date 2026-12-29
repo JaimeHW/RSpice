@@ -471,7 +471,7 @@ impl Engine {
         operating_point: &super::PssOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<OscPnoiseResult, SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         engine.run_pnoise_oscillator_impl(netlist, config, offsets, output, operating_point, abort)
     }
 

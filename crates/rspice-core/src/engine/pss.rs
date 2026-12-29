@@ -2120,7 +2120,7 @@ impl Engine {
         config: PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<PssAnalysisResult, SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
                 return engine
@@ -2155,7 +2155,7 @@ impl Engine {
         dc_seed: &PssDcOperatingPointSeed,
         abort: &dyn AbortSignal,
     ) -> Result<PssAnalysisResult, SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let circuit = match engine.pss_route(netlist, &config, abort)? {
             PssRoute::Event(circuit) => {
                 return engine
@@ -2184,7 +2184,7 @@ impl Engine {
         config: PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<PssOperatingPoint, SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         config.validate().map_err(PssError::InvalidConfig)?;
         let retained_config = config.clone();
         let producer =
@@ -2232,7 +2232,7 @@ impl Engine {
         dc_seed: &PssDcOperatingPointSeed,
         abort: &dyn AbortSignal,
     ) -> Result<PssOperatingPoint, SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         config.validate().map_err(PssError::InvalidConfig)?;
         let retained_config = config.clone();
         let producer =
@@ -2291,7 +2291,7 @@ impl Engine {
         config: PssConfig,
         abort: &dyn AbortSignal,
     ) -> Result<(PssAnalysisResult, PssContinuationState), SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         engine.run_pss_with_frozen_source_continuation_state_resolved(netlist, config, &[], abort)
     }
 
@@ -2312,7 +2312,7 @@ impl Engine {
         frozen_source_names: &[String],
         abort: &dyn AbortSignal,
     ) -> Result<(PssAnalysisResult, PssContinuationState), SimulationError> {
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         engine.run_pss_with_frozen_source_continuation_state_resolved(
             netlist,
             config,
@@ -2525,7 +2525,7 @@ impl Engine {
                 state.time_origin()
             )));
         }
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         state
             .checkpoint
             .validate_for_with_config(netlist, &engine.config)

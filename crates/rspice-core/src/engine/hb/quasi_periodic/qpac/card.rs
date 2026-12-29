@@ -110,7 +110,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<QpacAnalysisResult, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let request =
             QpacRequest::from_qpac_card_with_abort(card, &engine.config.resource_limits, abort)?;
         engine.run_qpac_from_qpss_with_abort(netlist, request, point, abort)

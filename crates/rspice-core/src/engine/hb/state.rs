@@ -794,7 +794,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let config = engine.hb_config_for_netlist(netlist, config)?;
         engine.hb_validate_config(&config)?;
         let requested_sources = Self::hb_envelope_requested_source_set(frozen_source_names)?;
@@ -955,7 +955,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         let expected_hb_config =
             engine.hb_config_for_netlist(netlist, expected_hb_config.clone())?;
         if Self::hb_envelope_config_identity(&expected_hb_config) != state.hb_config_identity {

@@ -73,6 +73,37 @@ fn assert_identity_rejection(error: impl std::fmt::Display, label: &str) {
 }
 
 #[test]
+fn retained_hb_and_pac_select_the_same_temperature_dependent_options() {
+    let deck = Netlist::parse(
+        "Thermal orbit\n.if (TEMP > 50)\n.options rshunt=1k\n.endif\n\
+         VIN in 0 {TEMP}\nR1 in out 1k\n.end",
+    )
+    .unwrap();
+    let engine = Engine::try_new_for_netlist(
+        SimulationConfig::default(),
+        &deck,
+        rspice_core::SimulationConfigOverrides {
+            temperature_kelvin: Some(348.15),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let hb = engine.run_hb(&deck, hb_config()).unwrap();
+    let out = hb
+        .result
+        .spectral_voltages
+        .iter()
+        .find(|v| v.node_name.eq_ignore_ascii_case("out"))
+        .unwrap();
+    assert!((out.coefficients[0] - 37.5).norm() < 1e-10);
+    let pac = engine
+        .run_pac_from_hb_with_abort(&deck, pac_config(), &hb.operating_point, &NoAbort)
+        .unwrap();
+    let gain = pac.result.conversion_matrix.get(0, 0, 0).unwrap();
+    assert!((gain - 0.5).norm() < 1e-10);
+}
+
+#[test]
 fn retained_hb_accepts_an_identical_clone_and_rejects_same_name_semantic_drift() {
     let engine = Engine::new(SimulationConfig::default());
     let producer_deck = parse(BASE);

@@ -202,7 +202,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<QpssOperatingPoint, SimulationError> {
         check_abort(abort)?;
-        let engine = self.resolved_for_periodic(netlist);
+        let (engine, ref netlist) = self.resolved_for_periodic(netlist, abort)?;
         config.validate_configuration()?;
         let grid = Arc::new(
             QuasiPeriodicGrid::new_with_abort(
