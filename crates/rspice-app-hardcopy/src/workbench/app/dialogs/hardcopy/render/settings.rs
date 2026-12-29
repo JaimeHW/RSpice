@@ -230,15 +230,14 @@ fn sized<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn faint(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(text)
-                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                .color(t.color.text_faint),
-        )
-        .truncate(),
-    );
+    let text = faint_text(ui, text);
+    ui.add(egui::Label::new(text).truncate());
+}
+
+fn faint_text(ui: &Ui, text: &str) -> egui::RichText {
+    egui::RichText::new(text)
+        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+        .color(Tokens::get(ui.ctx()).color.text_faint)
 }
 
 const fn unit_label(unit: LengthUnit) -> &'static str {
@@ -1046,13 +1045,15 @@ fn document_rows(
             .iter()
             .find(|candidate| candidate.source_key == key)
     });
+    let open = source_choice_for_active_extent(&draft.source_candidates, active_candidate);
     let mut choices = vec![
         (
-            active_scope
-                .as_ref()
-                .map_or("This document", |scope| scope_label(scope, active_kind))
+            open.as_ref()
+                .map_or("This document", |(_, scope)| {
+                    scope_label(scope, active_kind)
+                })
                 .to_owned(),
-            source_choice_for_active_extent(&draft.source_candidates, active_candidate),
+            open,
         ),
         (
             "Selection".to_owned(),
@@ -1068,6 +1069,14 @@ fn document_rows(
                 &draft.source_candidates,
                 active_candidate,
                 HardcopyScope::AllSheetsOrPanes,
+            ),
+        ),
+        (
+            scope_label(&HardcopyScope::WholeHierarchy, active_kind).to_owned(),
+            source_choice_for_scope(
+                &draft.source_candidates,
+                active_candidate,
+                HardcopyScope::WholeHierarchy,
             ),
         ),
     ];
@@ -1088,15 +1097,23 @@ fn document_rows(
         .as_ref()
         .map_or("Nothing to print", |scope| scope_label(scope, active_kind))
         .to_owned();
+    let left_out = active_candidate
+        .filter(|_| active_scope == Some(HardcopyScope::WholeHierarchy))
+        .map(|candidate| candidate.cells_without_drawing.clone())
+        .unwrap_or_default();
     // Which sheets, and how much of each, stand one above the other at the
     // field's full width: side by side, the second choice was cut to a
     // prefix its alternatives share ("Sheet, clipp…", "Sheet, exten…").
     let ctl_h = Tokens::get(rows.ui.ctx()).metrics.ctl_h;
-    let height = if scoped && sheet.is_some() {
+    let mut height = if scoped && sheet.is_some() {
         2.0 * ctl_h + ROW_GAP
     } else {
         ctl_h
     };
+    let left_out = left_out_note(&left_out);
+    if left_out.is_some() {
+        height += ROW_GAP + tokens::FS_0;
+    }
     rows.lines("Extent", height, |ui, width| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = ROW_GAP;
@@ -1121,6 +1138,9 @@ fn document_rows(
             }
             if let Some(has_outside_content) = sheet {
                 sheet_extent_combo(ui, draft, has_outside_content, width);
+            }
+            if let Some(note) = left_out {
+                ui.add(egui::Label::new(faint_text(ui, &note)).wrap());
             }
         });
     });

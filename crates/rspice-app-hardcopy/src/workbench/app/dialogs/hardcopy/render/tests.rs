@@ -71,6 +71,29 @@ fn closing_preview_cancels_and_clears_worker_before_reopen() {
     );
 }
 
+/// The cells a print of the whole design leaves out are named, and counted
+/// where they are many.
+#[test]
+fn the_cells_a_print_leaves_out_are_named() {
+    let note = |cells: &[&str]| {
+        let cells: Vec<String> = cells.iter().map(|&cell| cell.to_owned()).collect();
+        labels::left_out_note(&cells)
+    };
+    assert_eq!(note(&[]), None);
+    assert_eq!(
+        note(&["bias"]).as_deref(),
+        Some("bias has no drawing and is left out.")
+    );
+    assert_eq!(
+        note(&["a", "b", "c"]).as_deref(),
+        Some("a, b and c have no drawing and are left out.")
+    );
+    assert_eq!(
+        note(&["a", "b", "c", "d", "e"]).as_deref(),
+        Some("a, b, c and 2 more have no drawing and are left out.")
+    );
+}
+
 #[test]
 fn document_type_choice_prefers_active_extent_over_selection() {
     use crate::workbench::hardcopy_adapters::sources::{

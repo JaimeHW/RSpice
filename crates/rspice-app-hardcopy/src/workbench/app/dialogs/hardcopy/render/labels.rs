@@ -33,6 +33,22 @@ pub(super) fn scope_label(
     }
 }
 
+/// What a print of all the cells leaves out: the cells the design uses whose
+/// view has no drawing. Three are named, and the rest counted.
+pub(super) fn left_out_note(cells: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    let names = match cells {
+        [] => return None,
+        [one] => return Some(format!("{one} has no drawing and is left out.")),
+        _ if cells.len() > NAMED => {
+            let rest = cells.len() - NAMED;
+            format!("{} and {rest} more", cells[..NAMED].join(", "))
+        }
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    Some(format!("{names} have no drawing and are left out."))
+}
+
 pub(super) fn paper_label(paper: &PaperDraft) -> String {
     match paper {
         PaperDraft::Standard(paper) => standard_paper_label(*paper).to_owned(),
