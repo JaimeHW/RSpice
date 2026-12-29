@@ -331,11 +331,12 @@ fn an_event_delivered_ahead_of_its_instant_is_published_once_at_it() {
     }
 }
 
-/// Nets first given a value after the start take their places by node, among
-/// the traces of one instant and in every sample, not by the order their
-/// drivers ran in: `w1` is driven ahead of `w2`, which the deck names first.
+/// Driven real nets are published from the start, at zero until their drivers
+/// post a value, and by node in the traces and in every sample, not by the
+/// order their drivers ran in: `w1` is driven ahead of `w2`, which the deck
+/// names first.
 #[test]
-fn nets_first_valued_after_the_start_are_published_in_node_order() {
+fn driven_real_nets_are_published_from_the_start_in_node_order() {
     let deck = "* gains that answer a nanosecond after the start\n\
                 vin in 0 pulse(0 1 5n 1n 1n 20n 100n)\n\
                 r1 in 0 1k\n\
@@ -352,21 +353,22 @@ fn nets_first_valued_after_the_start_are_published_in_node_order() {
     let traced: Vec<_> = result
         .real_traces
         .iter()
-        .map(|trace| (trace.node_name.to_ascii_lowercase(), trace.points[0].time))
+        .map(|trace| {
+            let first = &trace.points[0];
+            (
+                trace.node_name.to_ascii_lowercase(),
+                first.time,
+                first.value,
+            )
+        })
         .collect();
-    let names: Vec<_> = traced.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["s", "w2", "w1", "y"]);
-    assert!(
-        traced[1].1 > 0.0 && traced[1].1 == traced[2].1,
-        "w2 and w1 first take a value at one later instant: {traced:?}"
-    );
+    let expected = ["w2", "y", "s", "w1"].map(|name| (name.to_owned(), 0.0, 0.0));
+    assert_eq!(traced, expected);
     let published = |sample: &Published| {
         let names = sample.real.iter().map(|(name, _)| name.clone());
         names.collect::<Vec<_>>()
     };
-    assert!(published(&samples[0]).is_empty());
-    assert_eq!(
-        published(&samples[samples.len() - 1]),
-        ["w2", "y", "s", "w1"]
-    );
+    for sample in [&samples[0], &samples[samples.len() - 1]] {
+        assert_eq!(published(sample), ["w2", "y", "s", "w1"]);
+    }
 }
