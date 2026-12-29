@@ -6586,18 +6586,21 @@ impl Engine {
             Self::add_breakpoint_if_in_range(&mut breakpoints, step, tstop);
         }
         Self::add_breakpoint_if_in_range(&mut breakpoints, tstop, tstop);
+        let source_values = incoming_sources.stored_values();
+        let schedule_limit = self.config.resource_limits.max_result_values;
         Self::add_user_transient_breakpoints(
             &mut breakpoints,
             netlist,
             tstop,
             abort,
-            self.config.resource_limits.max_result_values,
+            schedule_limit,
+            source_values,
         )?;
         Self::add_transient_noise_breakpoints(
             &mut breakpoints,
             &circuit,
             tstop,
-            self.config.resource_limits.max_result_values,
+            schedule_limit.saturating_sub(source_values),
         )?;
         #[cfg(feature = "veriloga")]
         if let Some(runtime) = transient_noise.as_mut() {
@@ -6623,6 +6626,11 @@ impl Engine {
                     breakpoints.add(arrival);
                 }
             }
+        }
+        // Native incoming clocks stay live alongside user, noise and
+        // restored clocks. Count them against the same schedule budget.
+        if source_values != 0 {
+            self.ensure_result_values(breakpoints.scheduled_len().saturating_add(source_values))?;
         }
         if resume_continuation.is_some() && resume_time > 0.0 {
             breakpoints.restore_accepted_time(

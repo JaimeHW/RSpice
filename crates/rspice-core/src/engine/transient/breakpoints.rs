@@ -88,7 +88,7 @@ pub(in crate::engine) struct IncomingSources {
 }
 
 impl IncomingSources {
-    fn stored_values(&self) -> usize {
+    pub(super) fn stored_values(&self) -> usize {
         self.voltage
             .len()
             .saturating_add(self.current.len())
@@ -1482,6 +1482,7 @@ impl Engine {
         tstop: Value,
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
+        source_values: usize,
     ) -> Result<(), crate::engine::SimulationError> {
         if !netlist.options.output_time_points.is_empty() {
             let transient_analyses = netlist
@@ -1564,7 +1565,7 @@ impl Engine {
             .saturating_add(accurate_fft_points);
         crate::resource::ResourceLimitError::ensure(
             crate::resource::ResourceKind::ResultValues,
-            requested,
+            requested.saturating_add(source_values),
             max_points,
         )?;
         let mut retained = Vec::new();
@@ -1659,11 +1660,15 @@ impl Engine {
         }
         crate::resource::ResourceLimitError::ensure(
             crate::resource::ResourceKind::ResultValues,
-            union_count,
+            union_count.saturating_add(source_values),
             max_points,
         )?;
         breakpoints.extend(retained);
-        Self::check_source_breakpoint_collection(breakpoints, abort, max_points)
+        Self::check_source_breakpoint_count(
+            breakpoints.clock_count().saturating_add(source_values),
+            abort,
+            max_points,
+        )
     }
 
     /// Locate comparisons separately, including nested predicates false at
@@ -2439,31 +2444,39 @@ mod tests {
              .END\n",
         )
         .expect("bounded schedule parses");
-        let mut breakpoints = BreakpointManager::new();
-        breakpoints.add(0.0);
-        breakpoints.add(3.0);
+        for source_values in [0, 3] {
+            let mut breakpoints = BreakpointManager::new();
+            breakpoints.add(0.0);
+            breakpoints.add(3.0);
 
-        let error = Engine::add_user_transient_breakpoints(
-            &mut breakpoints,
-            &netlist,
-            3.0,
-            &crate::abort_signal::NoAbort,
-            3,
-        )
-        .expect_err("source and authored breakpoint union must share one engine limit");
-        assert!(matches!(
-            error,
-            crate::engine::SimulationError::ResourceLimit(crate::resource::ResourceLimitError {
-                resource: crate::resource::ResourceKind::ResultValues,
-                requested: 4,
-                limit: 3,
-            })
-        ));
-        assert_eq!(
-            breakpoints.times(),
-            &[0.0, 3.0],
-            "failed admission must not mutate the established schedule"
-        );
+            let add = |schedule: &mut BreakpointManager, limit| {
+                Engine::add_user_transient_breakpoints(
+                    schedule,
+                    &netlist,
+                    3.0,
+                    &crate::abort_signal::NoAbort,
+                    limit,
+                    source_values,
+                )
+            };
+            let error = add(&mut breakpoints, 3 + source_values)
+                .expect_err("authored and source clocks share one engine limit");
+            assert!(matches!(
+                error,
+                crate::engine::SimulationError::ResourceLimit(crate::resource::ResourceLimitError {
+                    resource: crate::resource::ResourceKind::ResultValues,
+                    requested,
+                    limit,
+                }) if requested == 4 + source_values && limit == 3 + source_values
+            ));
+            assert_eq!(
+                breakpoints.times(),
+                &[0.0, 3.0],
+                "failed admission must not mutate the established schedule"
+            );
+            add(&mut breakpoints, 4 + source_values).unwrap();
+            assert_eq!(breakpoints.times(), &[0., 1., 2., 3.]);
+        }
     }
 
     #[test]
