@@ -1071,9 +1071,9 @@ fn semantic_netlist_identity(netlist: &Netlist, domain: &[u8]) -> String {
             }
         });
         schedule.sort_by(Value::total_cmp);
-        schedule.dedup_by(|left, right| {
-            (*left - *right).abs() <= crate::numerics::integration::XYCE_BREAKPOINT_TOLERANCE
-        });
+        // The parser already applies its dialect's time equality. A second
+        // tolerance here could hide a distinct native integration step.
+        schedule.dedup();
     }
     hash_field(&mut hasher, "options", &checkpoint_options);
     hash_field(&mut hasher, "veriloga_includes", &netlist.veriloga_includes);
@@ -13111,6 +13111,30 @@ mod tests {
             netlist_checkpoint_identity(&programmatic),
             "programmatic AST schedule ordering and duplicates are not semantic"
         );
+    }
+
+    #[test]
+    fn checkpoint_identity_preserves_nearby_native_clocks() {
+        let first = 1e-9_f64;
+        let second = f64::from_bits(first.to_bits() + 9);
+        for option in ["OUTPUT OUTPUTTIMEPOINTS", "TIMEINT BREAKPOINTS"] {
+            let parse = |times: &str| {
+                Netlist::parse(&format!(
+                    "native clocks\nV1 x 0 1\n.TRAN 0.1n 2n\n.OPTIONS {option}={times}\n.END"
+                ))
+                .unwrap()
+            };
+            let one = parse("1n");
+            let two = parse(&format!("1n,{second:e}"));
+            assert_ne!(
+                netlist_checkpoint_identity(&one),
+                netlist_checkpoint_identity(&two)
+            );
+            assert_ne!(
+                restart_checkpoint_identity(&one),
+                restart_checkpoint_identity(&two)
+            );
+        }
     }
 
     #[test]
