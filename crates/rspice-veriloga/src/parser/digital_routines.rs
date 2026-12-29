@@ -470,11 +470,42 @@ impl Parser<'_> {
     /// A function's result: `[signed] [range]`, `integer`, `real`,
     /// `realtime` or `time` (IEEE 1364-2005 section 10.4.1).
     fn parse_function_result_type(&mut self) -> Result<DigitalRoutineType, ParseError> {
+        if self.sv_var() {
+            return Err(self.error(ParseErrorKind::SvRefused(
+                "`var` is not part of a function result data type".into(),
+            )));
+        }
         self.parse_routine_argument_type()
     }
 
     pub(super) fn packed_variable_declaration(&self) -> bool {
-        self.check(TokenKind::Reg) || self.sv_integral().is_some() || self.sv_var()
+        self.check(TokenKind::Reg)
+            || self.sv_integral().is_some()
+            || self.sv_var()
+            || self.sv_qualified_atom()
+    }
+
+    /// Preserve unqualified Verilog integer and time declarations. An
+    /// explicit SV data type or signing may need a different sign from
+    /// the legacy integer (signed) or time (unsigned) storage kinds.
+    pub(super) fn sv_qualified_atom(&self) -> bool {
+        self.language == SourceLanguage::SystemVerilog
+            && ((Self::four_state_atom(self.current())
+                && (self.peek_is(TokenKind::Signed) || self.peek_is(TokenKind::Unsigned)))
+                || (self.sv_var()
+                    && self
+                        .tokens
+                        .get(self.pos + 1)
+                        .is_some_and(Self::four_state_atom)))
+    }
+
+    pub(super) fn parse_atom_shape(&mut self) -> Result<(Signedness, VectorRange), ParseError> {
+        let span = self.current_span();
+        if self.sv_var() {
+            self.advance();
+        }
+        let (integer, signedness) = self.parse_four_state_atom()?;
+        Ok((signedness, fixed_range(if integer { 31 } else { 63 }, span)))
     }
 
     /// `integer`, `real`, `realtime` or `time` as a routine value type.
@@ -502,6 +533,16 @@ impl Parser<'_> {
     /// keyword type.
     fn parse_routine_argument_type(&mut self) -> Result<DigitalRoutineType, ParseError> {
         let span = self.current_span();
+        if self.sv_qualified_atom() {
+            let (signedness, range) = self.parse_atom_shape()?;
+            return Ok(DigitalRoutineType {
+                record: None,
+                named: None,
+                kind: DigitalRoutineValueKind::Integral(SvIntegralType::Logic),
+                signedness,
+                range: Some(range),
+            });
+        }
         if self.language == SourceLanguage::SystemVerilog && self.named_port_type_follows() {
             return Ok(DigitalRoutineType {
                 record: None,
@@ -717,11 +758,11 @@ impl Parser<'_> {
                 ));
             }
             match self.current().kind {
-                TokenKind::Real | TokenKind::Integer | TokenKind::String => {
-                    variables.push(self.parse_variable_decl()?);
-                }
                 _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
+                }
+                TokenKind::Real | TokenKind::Integer | TokenKind::String => {
+                    variables.push(self.parse_variable_decl()?);
                 }
                 _ if self.keyword_declaration_follows() => {
                     self.parse_keyword_declaration(&mut variables, &mut digital_variables)?;

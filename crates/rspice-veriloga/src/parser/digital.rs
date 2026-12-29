@@ -800,6 +800,16 @@ impl Parser<'_> {
         module: Option<&mut Module>,
     ) -> Result<DigitalVariableDecl, ParseError> {
         let start = self.current_span();
+        if self.sv_qualified_atom() {
+            let (signedness, range) = self.parse_atom_shape()?;
+            return Ok(DigitalVariableDecl {
+                kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
+                signedness,
+                range: Some(range),
+                items: self.parse_digital_decl_items()?,
+                span: start.extend(self.previous_span()),
+            });
+        }
         // IEEE 1800-2017 6.11.2 gives logic and reg the same four-state
         // variable semantics. Keep the declared bounds and signedness.
         let ty = self.take_sv_variable_type();
@@ -1821,11 +1831,11 @@ impl Parser<'_> {
                 ));
             }
             match self.current().kind {
-                TokenKind::Real | TokenKind::Integer | TokenKind::String => {
-                    variables.push(self.parse_variable_decl()?);
-                }
                 _ if self.packed_variable_declaration() => {
                     digital_variables.push(self.parse_digital_variable_decl(None)?);
+                }
+                TokenKind::Real | TokenKind::Integer | TokenKind::String => {
+                    variables.push(self.parse_variable_decl()?);
                 }
                 _ if self.keyword_declaration_follows() => {
                     self.parse_keyword_declaration(&mut variables, &mut digital_variables)?;
@@ -2046,29 +2056,21 @@ impl Parser<'_> {
         loop {
             if self.for_declaration_follows() {
                 let start = self.current_span();
-                let (kind, signedness, range) = if let Some(ty) = self.take_sv_variable_type() {
-                    let (sign, range) = self.sv_integral_shape(ty, start)?;
-                    (DigitalVariableKind::Integral(ty), sign, range)
-                } else if self.match_token(TokenKind::Reg) {
-                    (
-                        DigitalVariableKind::Reg,
-                        self.parse_signedness(),
-                        self.parse_optional_vector_range()?,
-                    )
-                } else {
-                    let integer = self.check(TokenKind::Integer);
-                    self.advance();
-                    let sign = if integer
-                        && !matches!(self.current().kind, TokenKind::Unsigned | TokenKind::Signed)
-                    {
-                        Signedness::Signed
+                let (kind, signedness, range) =
+                    if Self::four_state_atom(self.current()) || self.sv_qualified_atom() {
+                        let (sign, range) = self.parse_atom_shape()?;
+                        (DigitalVariableKind::Reg, sign, Some(range))
+                    } else if let Some(ty) = self.take_sv_variable_type() {
+                        let (sign, range) = self.sv_integral_shape(ty, start)?;
+                        (DigitalVariableKind::Integral(ty), sign, range)
                     } else {
-                        self.parse_signedness()
+                        self.expect(TokenKind::Reg)?;
+                        (
+                            DigitalVariableKind::Reg,
+                            self.parse_signedness(),
+                            self.parse_optional_vector_range()?,
+                        )
                     };
-                    let range =
-                        super::digital_routines::fixed_range(if integer { 31 } else { 63 }, start);
-                    (DigitalVariableKind::Reg, sign, Some(range))
-                };
                 declarations.push(DigitalVariableDecl {
                     kind,
                     signedness,

@@ -1492,6 +1492,10 @@ impl<'a> Parser<'a> {
                     span: start.extend(self.previous_span()),
                 });
             }
+            _ if self.packed_variable_declaration() => {
+                let variable = self.parse_digital_variable_decl(Some(module))?;
+                module.digital_variables.push(variable);
+            }
             TokenKind::Real | TokenKind::Integer | TokenKind::String => {
                 let mut var = self.parse_variable_decl()?;
                 var.attributes = attributes.clone();
@@ -1507,10 +1511,6 @@ impl<'a> Parser<'a> {
             TokenKind::Wire | TokenKind::Wreal => {
                 let net = self.parse_digital_net_decl(module)?;
                 module.digital_nets.push(net);
-            }
-            kind if kind == TokenKind::Reg || self.sv_var() || self.sv_integral().is_some() => {
-                let variable = self.parse_digital_variable_decl(Some(module))?;
-                module.digital_variables.push(variable);
             }
             TokenKind::Assign => {
                 let assignments = self.parse_continuous_assign()?;

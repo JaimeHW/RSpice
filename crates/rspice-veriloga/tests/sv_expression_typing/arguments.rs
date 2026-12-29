@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn qualified_integer_and_time_variables_keep_their_sign_width_and_unknowns() {
+    for (ty, width, signed) in [
+        ("integer signed", 32, true),
+        ("integer unsigned", 32, false),
+        ("time signed", 64, true),
+        ("time unsigned", 64, false),
+    ] {
+        let src = format!(
+            r#"module m;
+                {ty} x;
+                var {ty} y;
+                logic [71:0] from_func, from_task;
+                logic [5:0] negative;
+                function automatic {ty} copy(input var {ty} arg);
+                    {ty} tmp;
+                    tmp=arg;
+                    return tmp;
+                endfunction
+                task automatic pass(input {ty} arg, output {ty} result);
+                    {ty} tmp;
+                    tmp=arg; result=tmp;
+                    negative[1:0]={{arg<0,tmp<0}};
+                endtask
+                initial begin : block
+                    {ty} local_value;
+                    negative='0;
+                    x=-1; y=x; local_value=y;
+                    negative[5:2]={{x<0,y<0,local_value<0,copy(y)<0}};
+                    from_func=copy(local_value);
+                    pass(y,from_task);
+                    y='x; y[0]=1'bz; x=copy(y);
+                end
+            endmodule"#
+        );
+        let [word, func, task, negative] =
+            execute(&src, ["x", "from_func", "from_task", "negative"]);
+        let sign = if signed { "1" } else { "0" };
+        let extended = format!("{}{}", sign.repeat(72 - width), "1".repeat(width));
+        assert_eq!(word, format!("{}z", "x".repeat(width - 1)), "{ty}");
+        assert_eq!(func, extended, "{ty}");
+        assert_eq!(task, extended, "{ty}");
+        assert_eq!(negative, sign.repeat(6), "{ty}");
+    }
+}
+
+#[test]
+fn four_state_atom_qualifiers_are_limited_to_their_declaration_context() {
+    for decl in [
+        "integer signed [1:0] x;",
+        "time unsigned signed x;",
+        "function automatic var integer f(); return 0; endfunction",
+        "function automatic var logic f(); return 0; endfunction",
+    ] {
+        refused(&format!("module m; {decl} endmodule"), "", SystemVerilog);
+    }
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;
