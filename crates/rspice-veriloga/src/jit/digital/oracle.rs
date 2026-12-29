@@ -671,6 +671,41 @@ mod typed {
             t a, q;
             always_comb q = a.prev(2);
         endmodule\n`end_keywords\n";
+        check_single_input(source, 3, &[(5, 1), (1, 7), (7, 5)]);
+    }
+
+    #[test]
+    fn digital_oracle_shortreal_bit_conversions_preserve_payloads() {
+        let source = "`begin_keywords \"1800-2017\"\nmodule dut;
+            logic [31:0] a,q;
+            always_comb q = $shortrealtobits($bitstoshortreal(a));
+        endmodule\n`end_keywords\n";
+        check_single_input(
+            source,
+            32,
+            &[(1, 1), (0x80000000, 0x80000000), (0x7f800055, 0x7f800055)],
+        );
+    }
+
+    #[test]
+    fn digital_oracle_shortreal_arithmetic_and_integer_rounding() {
+        let source = "`begin_keywords \"1800-2017\"\nmodule dut;
+            logic [31:0] a,q;
+            always_comb q = $shortrealtobits($bitstoshortreal(a)+$bitstoshortreal(32'h33800000)-1);
+        endmodule\n`end_keywords\n";
+        check_single_input(
+            source,
+            32,
+            &[(0x3f800000, 0), (0x3f800001, 0x34800000), (0x3f7fffff, 0)],
+        );
+        let wide = "`begin_keywords \"1800-2017\"\nmodule dut;
+            logic [31:0] a,q;
+            always_comb q = $shortrealtobits(65'h1000001000000000+a);
+        endmodule\n`end_keywords\n";
+        check_single_input(wide, 32, &[(0, 0x5d800000), (1, 0x5d800001)]);
+    }
+
+    fn check_single_input(source: &str, width: u32, cases: &[(u64, u64)]) {
         let plan = crate::VerilogACompiler::default()
             .compile_canonical_ir_module(source, None)
             .unwrap()
@@ -678,14 +713,20 @@ mod typed {
         let program = super::super::compile(&plan).unwrap();
         let mut kernel = DigitalKernelScratch::default();
         let before = COMPARISONS.get();
-        for (input, expected) in [(5, 1), (1, 7), (7, 5)] {
+        for &(input, expected) in cases {
             let mut store = Replay {
                 journal: vec![
-                    Call::ReadSignal(plan.signals[0].id, Some(FourStateValue::from_u64(3, input))),
-                    Call::WriteSignal(plan.signals[1].id, FourStateValue::from_u64(3, expected)),
+                    Call::ReadSignal(
+                        plan.signals[0].id,
+                        Some(FourStateValue::from_u64(width, input)),
+                    ),
+                    Call::WriteSignal(
+                        plan.signals[1].id,
+                        FourStateValue::from_u64(width, expected),
+                    ),
                 ],
                 next: Cell::new(0),
-                process: "enum step".into(),
+                process: source.into(),
             };
             let outcome = run(
                 &program,
@@ -701,7 +742,7 @@ mod typed {
             assert!(matches!(outcome, DigitalProcessOutcome::Suspended(_)));
             assert_eq!(store.next.get(), store.journal.len());
         }
-        assert_eq!(COMPARISONS.get() - before, 3);
+        assert_eq!(COMPARISONS.get() - before, cases.len());
     }
 
     #[test]

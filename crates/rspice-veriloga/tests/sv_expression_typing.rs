@@ -10,6 +10,8 @@ mod packed_dimensions;
 mod queries;
 #[path = "sv_expression_typing/records.rs"]
 mod records;
+#[path = "sv_expression_typing/shortreal.rs"]
+mod shortreal;
 #[path = "sv_expression_typing/updates.rs"]
 mod updates;
 
