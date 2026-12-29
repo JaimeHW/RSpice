@@ -2001,6 +2001,41 @@ a_src [d] src
 }
 
 #[test]
+fn event_projection_holds_digital_and_real_levels_until_their_committed_clocks() {
+    use rspice_core::execution::{ProjectionValues, transient_projection_signals};
+
+    let before_digital = 1e-9 - 5e-19;
+    let before_real = 1.1e-9 - 5e-19;
+    let result = run_temp_deck(
+        "rspice-event-projection",
+        "0 0s\n1n 1s\n",
+        &format!(
+            "event holds\nV1 x 0 PWL(0 0 {before_digital:e} 1 {before_real:e} 0)\nRx x 0 1k\n\
+             a_src [din] src\na_d2r [din] r d2r\n.model src d_source (input_file=\"stim.stim\")\n\
+             .model d2r d_to_real (zero=-1 one=2 delay=100p)\n.end"
+        ),
+        1.3e-9,
+        25e-12,
+    );
+    let signals = transient_projection_signals(&result).unwrap();
+    for (name, before, old, new) in [
+        ("D(din)", before_digital, 0., 1.),
+        ("E(r)", before_real, -1., 2.),
+    ] {
+        let signal = signals
+            .iter()
+            .find(|s| s.descriptor().display_name().eq_ignore_ascii_case(name))
+            .unwrap();
+        let ProjectionValues::Real(samples) = signal.values() else {
+            panic!("{name} should be a real column");
+        };
+        let prior = result.time.iter().position(|&t| t == before).unwrap();
+        assert_eq!(samples[prior], old, "{name}");
+        assert_eq!(samples.last(), Some(&new), "{name}");
+    }
+}
+
+#[test]
 fn real_event_nodes_record_committed_transient_trace() {
     let result = run_temp_deck(
         "rspice-real-event-trace",

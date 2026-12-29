@@ -1968,9 +1968,6 @@ fn event_column(shell: &TransientResult, name: &str) -> Option<Column> {
     .map(Column::Real)
 }
 
-/// The projection's allowance for an event that lands on a row's time but for its last bit.
-const EVENT_TIME_EPSILON: f64 = 1.0e-18;
-
 /// A digital level as its `D(node)` column reads it.
 fn digital_level(value: DigitalValue) -> f64 {
     match value.to_bool() {
@@ -1980,10 +1977,9 @@ fn digital_level(value: DigitalValue) -> f64 {
     }
 }
 
-/// One event trace sampled onto rows of ascending time, as the result's projection samples it:
-/// a row reads the last change at or before its time, within the projection's last-bit
-/// allowance; a digital level reads 0, 1 or 0.5 (its unknown level before the first change),
-/// and a real value itself (0.0 before the first change).
+/// Like the result projection, each row reads the last change at or before its time.
+/// Digital levels read 0, 1 or 0.5 for unknown. Before the first change a digital
+/// level reads unknown and a real value reads 0.0.
 struct EventCursor<'e> {
     points: EventCursorPoints<'e>,
     value: f64,
@@ -2018,15 +2014,14 @@ impl<'e> EventCursor<'e> {
     /// The value at a row at `time`, no earlier than the last row sampled.
     fn at(&mut self, time: f64) -> Result<f64, EventProjectionError> {
         self.time = time;
-        let limit = time + EVENT_TIME_EPSILON;
         match &mut self.points {
             EventCursorPoints::Digital(points) => {
-                while let Some(point) = points.next_if(|point| due(point, limit)) {
+                while let Some(point) = points.next_if(|point| due(point, time)) {
                     self.value = digital_level(point?.1);
                 }
             }
             EventCursorPoints::Real(points) => {
-                while let Some(point) = points.next_if(|point| due(point, limit)) {
+                while let Some(point) = points.next_if(|point| due(point, time)) {
                     self.value = point?.1;
                 }
             }

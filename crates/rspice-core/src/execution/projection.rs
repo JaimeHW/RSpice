@@ -1339,16 +1339,11 @@ fn sampled_real_trace(
     times: &[Value],
     events: impl IntoIterator<Item = (Value, Value)>,
 ) -> Vec<Value> {
-    // The same last-bit allowance `sampled_digital_trace` makes.
-    const TIME_EPSILON: Value = 1.0e-18;
-
     let mut events = events.into_iter().peekable();
     let mut values = Vec::with_capacity(times.len());
     let mut current = 0.0;
     for &time in times {
-        while let Some((_, value)) =
-            events.next_if(|(event_time, _)| *event_time <= time + TIME_EPSILON)
-        {
+        while let Some((_, value)) = events.next_if(|(event_time, _)| *event_time <= time) {
             current = value;
         }
         values.push(current);

@@ -421,9 +421,8 @@ fn a_transient_without_a_print_step_estimates_its_store_from_its_maximum_step() 
 }
 
 /// A `D(node)` or `E(node)` column a cursor samples from its event trace is the projection's,
-/// value for value: a change a last bit after a row's time counts at that row, a level holds
-/// to the next change, an unknown level reads 0.5, and a real value reads 0.0 before its first
-/// change.
+/// value for value. A level holds until the next change, even across very close rows.
+/// An unknown level reads 0.5 and a real value reads 0.0 before its first change.
 #[test]
 fn an_event_column_samples_its_trace_as_the_projection_does() {
     use rspice_core::analysis::transient::{
@@ -432,7 +431,8 @@ fn an_event_column_samples_its_trace_as_the_projection_does() {
     use rspice_core::execution::{HeldEvents, ProjectionValues, transient_projection_signals};
     use rspice_core::xspice::DigitalValue;
 
-    let time = vec![0.0, 1.0e-9, 2.0e-9, 3.0e-9, 4.0e-9, 5.0e-9];
+    let change = 2.0e-9 + 5.0e-19;
+    let time = vec![0.0, 1.0e-9, 2.0e-9, change, 3.0e-9, 4.0e-9, 5.0e-9];
     let digital = |time, value| DigitalTracePoint { time, value };
     let real = |time, value| RealTracePoint { time, value };
     let result = TransientResult {
@@ -451,7 +451,7 @@ fn an_event_column_samples_its_trace_as_the_projection_does() {
             node_name: "q".to_owned(),
             points: vec![
                 digital(0.5e-9, DigitalValue::one()),
-                digital(2.0e-9 + 5.0e-19, DigitalValue::zero()),
+                digital(change, DigitalValue::zero()),
                 digital(3.5e-9, DigitalValue::unknown()),
                 digital(3.6e-9, DigitalValue::one()),
             ],
@@ -460,7 +460,12 @@ fn an_event_column_samples_its_trace_as_the_projection_does() {
         digital_buses: Vec::new(),
         real_traces: vec![RealTrace {
             node_name: "r".to_owned(),
-            points: vec![real(1.5e-9, 2.5), real(4.0e-9, -1.0), real(9.0e-9, 7.0)],
+            points: vec![
+                real(1.5e-9, 2.5),
+                real(change, 3.5),
+                real(4.0e-9, -1.0),
+                real(9.0e-9, 7.0),
+            ],
         }],
         hdl_sources: Vec::new(),
         event_only_nodes: Vec::new(),
@@ -496,6 +501,12 @@ fn an_event_column_samples_its_trace_as_the_projection_does() {
             .map(|&time| cursor.at(time))
             .collect::<Result<Vec<_>, _>>()
             .expect("samples");
+        let held = if name == "D(q)" {
+            [1.0, 0.0]
+        } else {
+            [2.5, 3.5]
+        };
+        assert_eq!(sampled[2..4], held, "{name}");
         assert_eq!(
             sampled
                 .iter()
