@@ -296,18 +296,20 @@ impl Mosfet {
         if let Some(idx) = self.indices.sb {
             matrix.stamp_direct(idx, -gmb);
         }
-        let (column, correction) = self.channel_balance(eval_vds, [gm, gds, gmb, gss]);
-        if correction != 0. {
-            let (dd, sd) = if column == self.node_drain {
-                (self.indices.dd, self.indices.sd)
-            } else {
-                (self.indices.ds, self.indices.ss)
-            };
-            if let Some(idx) = dd {
-                matrix.stamp_direct(idx, correction);
-            }
-            if let Some(idx) = sd {
-                matrix.stamp_direct(idx, -correction);
+        if self.cold.is_some() {
+            let (column, correction) = self.channel_balance(eval_vds, [gm, gds, gmb, gss]);
+            if correction != 0. {
+                let (dd, sd) = if column == self.node_drain {
+                    (self.indices.dd, self.indices.sd)
+                } else {
+                    (self.indices.ds, self.indices.ss)
+                };
+                if let Some(idx) = dd {
+                    matrix.stamp_direct(idx, correction);
+                }
+                if let Some(idx) = sd {
+                    matrix.stamp_direct(idx, -correction);
+                }
             }
         }
 

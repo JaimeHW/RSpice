@@ -367,6 +367,30 @@ fn partially_tied_bjt_matches_its_independent_diode_and_charge() {
 }
 
 #[test]
+fn classic_mos_gate_slope_retains_a_small_unlimited_drain_bias() {
+    for (kind, p) in [("NMOS", 1.), ("PMOS", -1.)] {
+        for level in [1, 3, 9] {
+            for drop in [1e-12, -1e-16] {
+                let point = solve_one(&format!(
+                    "Small drain bias\nVD d 0 {}\nVG g 0 {} AC 1\nM1 d g 0 0 mm W=10u L=1u\n\
+                     .model mm {kind}(LEVEL={level} VTO={} KP=1m)\n.end\n",
+                    p * drop,
+                    p * 1.5,
+                    p * 0.3
+                ));
+                let gm = -branch_current(&point, "VD").re;
+                // dId/dVg = KP (W/L) Vds in the linear region.
+                let expected = 0.01 * drop;
+                assert!(
+                    (gm / expected - 1.).abs() < 1e-9,
+                    "{kind}{level}: {gm} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn reverse_mos_channel_retains_small_output_conductance_beside_large_transconductance() {
     use rspice_core::engine::SpiceDialect;
     for dialect in [

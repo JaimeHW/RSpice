@@ -11,6 +11,7 @@ pub(in crate::device::mosfet::classic) struct GateStep<T: Lanes> {
     /// Whether the channel filled from the source.
     forward: T::Mask,
     vgs: T,
+    vds: T,
     vgd: T,
     vbs: T,
     vbd: T,
@@ -45,6 +46,7 @@ impl<T: Lanes> GateStep<T> {
         Self {
             forward,
             vgs,
+            vds,
             vgd,
             vbs,
             vbd: vbs - vds,
@@ -57,8 +59,20 @@ impl<T: Lanes> GateStep<T> {
 
     /// With the gate at the voltage `gate` that fetlim gave.
     #[inline(always)]
-    pub(in crate::device::mosfet::classic) fn with_gate(self, gate: T) -> JunctionStep<T> {
-        let vds = T::select(self.forward, gate - self.vgd, self.vgs - gate);
+    pub(in crate::device::mosfet::classic) fn with_gate(
+        self,
+        gate: T,
+        retain_drain: bool,
+    ) -> JunctionStep<T> {
+        // With no change from fetlim, reconstructing VDS from VGS and
+        // VGD can erase the whole linear-region gate slope. An actual
+        // gate step still moves the drain, and limvds still runs below.
+        let moved = T::select(self.forward, gate - self.vgd, self.vgs - gate);
+        let vds = if retain_drain {
+            T::select(gate.equals(self.vnew), self.vds, moved)
+        } else {
+            moved
+        };
         let limited = dev_limvds(
             T::select(self.forward, vds, -vds),
             T::select(self.forward, self.vold_vds, -self.vold_vds),
@@ -423,7 +437,9 @@ impl Mosfet {
         &self,
         voltages: &[Value],
     ) -> (Value, Value, Value) {
-        if let Some([vgs, vds, vbs]) = self.held_branch_voltages_at(voltages) {
+        if self.cold.is_some()
+            && let Some([vgs, vds, vbs]) = self.held_branch_voltages_at(voltages)
+        {
             return (vgs, vds, vbs);
         }
         let vd = Self::terminal_voltage(voltages, self.node_drain);
@@ -610,7 +626,9 @@ impl Mosfet {
         } else {
             xyce_fetlim(step.vnew, step.vold, von)
         };
-        let step = step.with_gate(gate);
+        // MOS2 uses a model-specific small-VDS cutoff.
+        let retain_drain = matches!(self.level, 1 | 3 | 6 | 9) && self.legacy_bsim_model.is_none();
+        let step = step.with_gate(gate, retain_drain);
         let vcrit = match (constants, step.forward) {
             (Some(constants), true) => constants.source_body_vcrit,
             (Some(constants), false) => constants.drain_body_vcrit,

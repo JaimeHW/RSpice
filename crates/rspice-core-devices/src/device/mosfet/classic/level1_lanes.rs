@@ -267,7 +267,7 @@ mod four {
             let polarity = channel.polarity;
             let step = GateStep::of(polarity, raw, last);
             let onset = channel.onset(last[1], last[2]);
-            let step = step.with_gate(dev_fetlim(step.vnew, step.vold, onset));
+            let step = step.with_gate(dev_fetlim(step.vnew, step.vold, onset), true);
             let vcrit = Four::select(step.forward, self.source_vcrit, self.drain_vcrit);
             let limited = forward_limits(step.vnew, step.vold, self.nvt, vcrit);
             let junction = reverse_limited(step.vnew, step.vold);
