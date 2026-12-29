@@ -590,13 +590,11 @@ fn system_function_shape(
                 real: false,
             }
         }
+        // This marker annotates an unevaluated selection with its axes.
+        // In a conditional, the selected value still determines width and sign.
+        crate::ast::PACKED_SUBARRAY => argument(function.args.first()?),
         // The static `$bits` query and driver array `$size` return integers.
-        "$rtoi"
-        | "$clog2"
-        | "$size"
-        | "$bits"
-        | crate::ast::BITS_TYPE
-        | crate::ast::PACKED_SUBARRAY => integer(true),
+        "$rtoi" | "$clog2" | "$size" | "$bits" | crate::ast::BITS_TYPE => integer(true),
         name if ArrayQuery::from_name(name).is_some() => integer(true),
         "$countones" | "$countbits" => integer(true),
         "$isunknown" | "$onehot" | "$onehot0" => Shape {

@@ -201,6 +201,30 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn conditional_queries_preserve_selected_packed_rows() {
+    let source = r#"module m;
+        logic [1:0][4:5] rows;
+        bit [1:0][4:5] bits;
+        bit [4:5] pair;
+        logic [1:0][6:6] singles;
+        logic [9:0] wide;
+        int i,calls;
+        function automatic int pick(); calls++; return 1; endfunction
+        localparam int L=$left(i?rows[0]:rows[1]);
+        logic [9:0] result;
+        initial begin
+            i=0; calls=0;
+            result={L===4,$right(i?rows[pick()]:rows[i])===5,
+                $left(i?bits[0]:pair)===4,$left(i?rows[0]:bits[0])===1,
+                $left(i?rows[0]:wide)===9,$left(i?singles[0]:singles[1])===6,
+                $dimensions(~rows[1:1])===2,$size(rows[1:1]<<i)===1,
+                $left(i?~rows[0]:rows[1])===4,calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111111111"]);
+}
+
+#[test]
 fn conditional_queries_preserve_matching_packed_types() {
     let source = r#"module m;
         typedef logic [11:8] word;

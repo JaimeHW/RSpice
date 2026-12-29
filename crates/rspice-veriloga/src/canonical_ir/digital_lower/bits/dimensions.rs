@@ -108,7 +108,14 @@ fn fill(
                 lsb: shapes.constant(&pair[1])?,
             });
         }
-        return Some(false);
+        return Some(
+            compare
+                && ty.name == crate::ast::PACKED_SUBARRAY
+                && matches!(
+                    ty.args.first(), Some(Expression::Digital(DigitalExpr::IntegralCast(cast)))
+                        if matches!(cast.target, crate::ast::IntegralCastTarget::TwoStateElement)
+                ),
+        );
     }
     let shape = target.element;
     if let Some((name, consumed)) = target.object {
