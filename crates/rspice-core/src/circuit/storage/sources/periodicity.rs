@@ -465,11 +465,18 @@ impl VoltageSources {
             return SteadyDrive::Constant;
         };
         let mut last = first_time;
+        let reverse = file.is_some_and(|file| file.time_scale < 0.0);
         let mut previous = first_value;
         let mut last_change = None;
         for (time, value) in points {
             if value != previous {
-                last_change = Some(time);
+                if reverse {
+                    // In reverse the first changing segment plays last
+                    // and finishes at its earlier authored knot.
+                    last_change.get_or_insert(last);
+                } else {
+                    last_change = Some(time);
+                }
                 previous = value;
             }
             last = time;
@@ -1212,6 +1219,29 @@ mod tests {
         for at in [0.0, 0.5, 1.0] {
             let spike = format!("PWL(-1 0 {at} 0 {at} 1 {at} 0 2 0)");
             assert!(!quiet(&spike, 1.0, BestAvailable));
+        }
+    }
+
+    #[test]
+    fn steady_pwl_drive_settles_after_the_final_played_ramp_in_either_direction() {
+        let raw = [(0., 1.), (1., 1.), (2., 2.), (3., 4.), (100., 4.)];
+        for (scale, end) in [(2.0, 29.0), (-2.0, 21.0)] {
+            let file = crate::device::pwl_file::PwlWaveform::new(raw.to_vec())
+                .unwrap()
+                .with_scaling(scale, 1.0, 20.0, 0.0);
+            assert_eq!(
+                VoltageSources::steady_pwl_drive(
+                    file.raw_time_points(),
+                    3.0,
+                    Some(&file),
+                    None,
+                    false
+                ),
+                SteadyDrive::Settles { at: end },
+            );
+            let at = |time| file.published_at_repeating::<false>(time, None, 3.0);
+            assert_ne!(at(end - 1.0), at(end));
+            assert_eq!(at(end), at(end + 1.0));
         }
     }
 
