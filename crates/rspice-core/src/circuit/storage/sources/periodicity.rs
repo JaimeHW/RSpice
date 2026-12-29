@@ -69,7 +69,7 @@ pub(crate) enum SteadyDrive {
     /// repeats each, so only their common multiple repeats the source.
     Periodic { periods: Vec<Value>, from: Value },
     /// Holds a constant from `at` on: a PWL table that does not repeat, a
-    /// bounded PULSE train, a SIN limited to NCYCLES, a one-shot pulse.
+    /// bounded PULSE train, a frozen SIN burst, a one-shot pulse.
     Settles { at: Value },
     /// Approaches a constant from `from` on (EXP, a damped SIN), which the
     /// run's own convergence test judges.
@@ -163,23 +163,33 @@ impl VoltageSources {
                 frequency,
                 delay,
                 damping,
+                phase,
                 cycles,
+                timing_rule,
                 ..
             } => {
-                let frequency = Self::resolve_sin_frequency(*frequency, context).abs();
+                let frequency = Self::resolve_sin_frequency(*frequency, context);
                 let delay = if delay.is_finite() { *delay } else { 0.0 };
-                if *amplitude == 0.0 || frequency == 0.0 || !frequency.is_finite() {
+                let stop = Self::sin_burst_duration(*cycles, frequency, *timing_rule)
+                    .map(|age| delay + age.max(0.0));
+                if *amplitude == 0.0
+                    || !frequency.is_finite()
+                    || (frequency == 0.0 && (*damping == 0.0 || phase.sin() == 0.0))
+                {
                     SteadyDrive::Settles { at: delay }
-                } else if let Some(cycles) = cycles.filter(|cycles| *cycles > 0.0) {
-                    SteadyDrive::Settles {
-                        at: delay + cycles / frequency,
-                    }
+                } else if let Some(at) = stop
+                    && (*damping == 0.0 || *timing_rule == crate::netlist::SinTimingRule::Ltspice)
+                {
+                    SteadyDrive::Settles { at }
                 } else if *damping > 0.0 {
-                    SteadyDrive::Decays { from: delay }
+                    // A stopped phase can still have a decaying envelope.
+                    SteadyDrive::Decays {
+                        from: stop.unwrap_or(delay),
+                    }
                 } else if *damping < 0.0 {
                     SteadyDrive::Aperiodic
                 } else {
-                    SteadyDrive::periodic([1.0 / frequency], delay)
+                    SteadyDrive::periodic([1.0 / frequency.abs()], delay)
                 }
             }
             SourceSpec::MultiTone(source) => {

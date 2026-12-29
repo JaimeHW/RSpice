@@ -3111,6 +3111,50 @@ fn a_comparators_control_noise_is_the_switchs_timing_jitter() {
     }
 }
 
+#[test]
+fn event_shooting_requires_a_stationary_envelope_after_a_sine_burst() {
+    let engine = Engine::default();
+    let config = PssConfig::new(1.0e6).with_tstab(10.0e-6);
+    let names = ["vin".to_owned(), "vph1".to_owned(), "vph2".to_owned()];
+    for (profile, values, repeats) in [
+        ("rspice", "1meg 0 100000 0 1.25", false),
+        ("qspice", "1meg 0 100000 0 1.25", false),
+        ("qspice", "1meg 0 -100000 0 1.25", false),
+        ("rspice", "0 0 100000 90", false),
+        ("ltspice", "1meg 0 100000 0 1.25", true),
+        ("ltspice", "1meg 0 -100000 0 1.25", true),
+        ("rspice", "1meg 0 0 0 1.25", true),
+    ] {
+        let deck = SC_PULSE
+            .replace("1meg 0 0 -83", values)
+            .replace(".end", &format!(".options rspice_dialect={profile}\n.end"));
+        let netlist = Netlist::parse(&deck).unwrap();
+        let preflight =
+            engine.validate_pss_source_contract_with_abort(&netlist, &names, &config, &NoAbort);
+        if repeats {
+            preflight.unwrap();
+        } else {
+            for refusal in [
+                preflight.unwrap_err(),
+                engine
+                    .run_pss_operating_point_with_abort(&netlist, config.clone(), &NoAbort)
+                    .unwrap_err(),
+            ] {
+                let crate::SimulationError::UnsupportedCapability(error) = refusal else {
+                    panic!("expected a source refusal, got {refusal}");
+                };
+                assert_eq!(error.capability, "analysis.pss.driven_source_waveform");
+                assert!(
+                    error
+                        .instance
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("vin"))
+                );
+            }
+        }
+    }
+}
+
 /// A source that settles before the orbit can start is constant on it: a
 /// soft-start supply ramping to 1 V over the first 5 µs drives the switched
 /// RL's orbit once the stabilization runs a period past the ramp, at
