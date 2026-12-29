@@ -289,18 +289,25 @@ fn real_steps(trace: &RealTrace, result: &TransientResult, start: Value, end: Va
 
 /// The word of a bus whose members are `members`, declared MSB first.
 fn bus_steps(members: &[Steps], start: Value, end: Value) -> Steps {
-    let mut instants = members
-        .iter()
-        .flat_map(|member| member.instants.iter().copied())
-        .collect::<Vec<_>>();
-    instants.sort_by(Value::total_cmp);
-    instants.dedup();
-    let words = instants.into_iter().map(|instant| {
+    // Follow every member's already sorted clock. All bits at an instant
+    // settle before publishing the word, and no merged time array is needed.
+    debug_assert!(members.len() <= MAX_EXACT_BUS_BITS);
+    let mut positions = [0; MAX_EXACT_BUS_BITS];
+    let mut next = (!members.is_empty()).then_some(start);
+    let words = std::iter::from_fn(|| {
+        let instant = next.take()?;
         let mut word = 0u64;
         let mut undefined = None;
-        for member in members {
+        for (member, position) in members.iter().zip(&mut positions) {
+            while let Some(&at) = member.instants.get(*position + 1) {
+                if at > instant {
+                    next = Some(next.map_or(at, |time| time.min(at)));
+                    break;
+                }
+                *position += 1;
+            }
             word <<= 1;
-            match member.level_at(instant) {
+            match member.levels[*position] {
                 Level::Known(bit) => word |= u64::from(bit != 0.0),
                 // One X bit makes the word X; Z is named only when no bit is X.
                 Level::Undefined(state) => {
@@ -310,7 +317,7 @@ fn bus_steps(members: &[Steps], start: Value, end: Value) -> Steps {
         }
         // At most 53 bits, so the conversion is exact.
         let level = undefined.map_or(Level::Known(word as Value), Level::Undefined);
-        (instant, level)
+        Some((instant, level))
     });
     Steps::new(words, start, end)
 }
@@ -1561,6 +1568,29 @@ mod tests {
                 (2.0, 4.0, Level::Known(1.0))
             ]
         );
+    }
+
+    #[test]
+    fn a_full_width_bus_changes_once_for_a_shared_step() {
+        let members = (0..MAX_EXACT_BUS_BITS)
+            .map(|bit| {
+                steps(
+                    &[
+                        (0.0, Level::Known(1.0)),
+                        (1.0, Level::Known(0.0)),
+                        (bit as Value + 2.0, Level::Known(1.0)),
+                    ],
+                    55.0,
+                )
+            })
+            .collect::<Vec<_>>();
+        let word = bus_steps(&members, 0.0, 55.0);
+        let full = Level::Known(9_007_199_254_740_991.0);
+        assert_eq!(word.instants.len(), 55);
+        assert_eq!(word.level_at(0.0), full);
+        assert_eq!(word.level_at(1.0), Level::Known(0.0));
+        assert_eq!(word.level_at(2.0), Level::Known(4_503_599_627_370_496.0));
+        assert_eq!(word.level_at(54.0), full);
     }
 
     #[test]
