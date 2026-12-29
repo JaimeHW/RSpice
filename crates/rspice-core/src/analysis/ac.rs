@@ -7,6 +7,13 @@ use crate::analysis::frequency_grid::FrequencyGridError;
 use crate::netlist::FreqVariation;
 use std::sync::Arc;
 
+/// A voltage difference may have lost precision to a large common mode.
+#[inline]
+pub(crate) fn cancellation(a: Complex64, b: Complex64) -> bool {
+    let size = |x: Complex64| x.re.abs().max(x.im.abs());
+    size(a - b) < 1e-7 * size(a).max(size(b))
+}
+
 /// Endpoint tolerance scale for the sweep loop; ngspice's acan.c derives
 /// it from CKTreltol (default 1e-3) so the final multiplicative step
 /// still lands on fstop despite accumulated rounding.

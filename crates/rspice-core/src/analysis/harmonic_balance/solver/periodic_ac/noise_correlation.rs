@@ -243,6 +243,7 @@ impl HbSolver {
             (window.sideband_min, window.sideband_max),
             outputs,
             sources,
+            &mut PeriodicCurrentTransfer::default(),
             None,
             &crate::ResourceLimits::default(),
             abort,
@@ -271,6 +272,7 @@ impl HbSolver {
         solved: (i32, i32),
         outputs: &[PeriodicNoiseProjection],
         sources: &[PeriodicNoiseSource],
+        current: &mut PeriodicCurrentTransfer,
         autonomous_tolerance: Option<Value>,
         limits: &crate::ResourceLimits,
         abort: &dyn AbortSignal,
@@ -536,17 +538,23 @@ impl HbSolver {
             for channel in 0..channels {
                 for band in 0..s {
                     let adjoint = &adjoints[channel * size..(channel + 1) * size];
-                    let positive = if source.node_pos < n {
-                        adjoint[source.node_pos * s + band]
+                    let mut gain = if source.node_pos < n
+                        && source.node_neg < n
+                        && autonomous_tolerance.is_none()
+                    {
+                        current.difference(self, [source.node_pos, source.node_neg], |row| {
+                            Ok::<_, HbError>(adjoint[row * s + band])
+                        })?
                     } else {
-                        Complex64::ZERO
+                        let response = |node: usize| {
+                            if node < n {
+                                adjoint[node * s + band]
+                            } else {
+                                Complex64::ZERO
+                            }
+                        };
+                        response(source.node_pos) - response(source.node_neg)
                     };
-                    let negative = if source.node_neg < n {
-                        adjoint[source.node_neg * s + band]
-                    } else {
-                        Complex64::ZERO
-                    };
-                    let mut gain = positive - negative;
                     let sideband = (i64::from(sideband_min) + band as i64) as Value;
                     let omega = std::f64::consts::TAU
                         * sideband.mul_add(self.config.fundamental_freq, window.offset_hz);

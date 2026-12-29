@@ -9,7 +9,7 @@ use super::periodic_ac::{PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc
 use super::*;
 use crate::analysis::HbError;
 use crate::analysis::harmonic_balance::{
-    PeriodicAcExcitation, PeriodicNoiseSource, PeriodicSidebandWindow,
+    PeriodicAcExcitation, PeriodicCurrentTransfer, PeriodicNoiseSource, PeriodicSidebandWindow,
 };
 use crate::analysis::pac::PacConfig;
 use crate::analysis::s_param::{
@@ -376,6 +376,7 @@ impl PreparedPsp {
             .as_ref()
             .map(|_| Vec::with_capacity(self.frequencies.len()));
         let mut voltages = Vec::with_capacity(channels);
+        let mut current = PeriodicCurrentTransfer::default();
         for frequency in self.frequencies {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -464,6 +465,7 @@ impl PreparedPsp {
                     &self.nodes,
                     &self.physical_references,
                     sources,
+                    &mut current,
                     &self.noise_limits,
                     abort,
                     &self.authored_references,

@@ -363,10 +363,7 @@ pub(super) struct DirectTransfer {
     pub(super) projection: OutputProjection,
 }
 
-pub(super) fn cancellation(a: Complex64, b: Complex64) -> bool {
-    let size = |x: Complex64| x.re.abs().max(x.im.abs());
-    size(a - b) < 1e-7 * size(a).max(size(b))
-}
+pub(super) use crate::analysis::ac::cancellation;
 
 fn terminal_voltages(solution: &[Complex64], nodes: [usize; 2]) -> [Complex64; 2] {
     nodes.map(|i| {

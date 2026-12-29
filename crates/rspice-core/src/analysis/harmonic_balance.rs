@@ -58,8 +58,8 @@ pub use solver::{
     StationaryPortNoise,
 };
 pub(crate) use solver::{
-    ExactPeriodicNetwork, HbDcSeedPolicy, PeriodicNoiseOutput, PeriodicNoiseProjection,
-    PeriodicObservation, PeriodicSidebandWindow,
+    ExactPeriodicNetwork, HbDcSeedPolicy, PeriodicCurrentTransfer, PeriodicNoiseOutput,
+    PeriodicNoiseProjection, PeriodicObservation, PeriodicSidebandWindow,
 };
 pub(crate) use solver::{NativeNoiseDevices, ScaledNonnegative, normalize_scaled_noise_waveform};
 #[cfg(feature = "veriloga")]

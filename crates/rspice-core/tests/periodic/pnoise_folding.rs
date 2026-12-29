@@ -475,6 +475,33 @@ fn pnoise_references_the_resolved_differential_current_gain() {
 }
 
 #[test]
+fn periodic_norton_noise_survives_a_parallel_conducting_branch() {
+    let deck = Netlist::parse(
+        "parallel noise\nI1 0 out AC 1\nI2 a out AC 1\nR1 out a 1 noiseless\n\
+         R2 a out 1e18\nR3 a 0 1e18 noiseless\nR4 out 0 1e18 noiseless\n.end",
+    )
+    .unwrap();
+    // R2 injects 4kT/R2 across one ohm, with equal return impedances.
+    let expected = K_B * T_REF / 1e18;
+    for (source, gain) in [("I1", 5e17), ("I2", 0.5)] {
+        let result = Engine::default()
+            .run_pnoise(&deck, 1e6, &[1e3, 2e3], "out", None, Some(source), 1)
+            .unwrap();
+        for (output, input) in result
+            .output_noise
+            .into_iter()
+            .zip(result.input_noise.unwrap())
+        {
+            assert!((output / expected - 1.0).abs() < 1e-12, "{output}");
+            assert!(
+                (input * gain * gain / expected - 1.0).abs() < 1e-12,
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pnoise_resistor_thermal_density_preserves_extreme_scaling() {
     let resistance = 1.0e154;
     let temperature = 1.0e-150;

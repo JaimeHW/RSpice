@@ -30,8 +30,8 @@ use crate::analysis::HbSolverState;
 // Only the unit tests below construct these records directly; the
 // production paths in this module receive them already built.
 use crate::analysis::harmonic_balance::{
-    HbConfig, PeriodicFlickerNoise, PeriodicNoiseRow, PeriodicNoiseSource, PeriodicSidebandWindow,
-    ScaledNonnegative,
+    HbConfig, PeriodicCurrentTransfer, PeriodicFlickerNoise, PeriodicNoiseRow, PeriodicNoiseSource,
+    PeriodicSidebandWindow, ScaledNonnegative,
 };
 #[cfg(test)]
 use crate::circuit::ResistorValues;
@@ -1113,7 +1113,7 @@ impl Engine {
             })?;
             contributors.push((name, values));
         }
-        let mut current = super::periodic_ac::CurrentTransfer::default();
+        let mut current = PeriodicCurrentTransfer::default();
         for &offset in offsets {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -1146,6 +1146,7 @@ impl Engine {
                     solved,
                     std::slice::from_ref(&projection),
                     &sources,
+                    &mut current,
                     autonomous_tolerance,
                     &self.config.resource_limits,
                     abort,

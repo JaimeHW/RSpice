@@ -13,7 +13,9 @@ use super::periodic_ac::{PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc
 use super::*;
 use crate::abort_signal::AbortSignal;
 use crate::analysis::HbError as AnalysisHbError;
-use crate::analysis::harmonic_balance::{PeriodicObservation, PeriodicSidebandWindow};
+use crate::analysis::harmonic_balance::{
+    PeriodicCurrentTransfer, PeriodicObservation, PeriodicSidebandWindow,
+};
 use crate::analysis::hbxf::{HbxfInput, HbxfObservation, HbxfQuantity, HbxfResult};
 use crate::analysis::pac::{PacConfig, PacSweepType};
 use crate::netlist::{HbxfCard, HbxfOutput, HbxfSidebands, HbxfSources};
@@ -179,7 +181,7 @@ impl Engine {
         let observation = [output];
         let conversion_solve = sweep.run(self, &config, |pass| {
             let (solve_sideband_min, solve_sideband_max) = pass.bounds;
-            let mut current = super::periodic_ac::CurrentTransfer::default();
+            let mut current = PeriodicCurrentTransfer::default();
             let mut index = 0;
             for &output_hz in &output_frequencies_hz {
                 if abort.is_aborted() {

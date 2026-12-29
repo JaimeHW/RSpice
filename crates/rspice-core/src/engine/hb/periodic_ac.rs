@@ -9,50 +9,6 @@ use crate::analysis::pac::{ConversionSolve, ConversionStop, PacConfig};
 use crate::analysis::s_param::MaterializedRfPort;
 use crate::engine::analysis_capability::PeriodicCarrier;
 
-type ResistorColumns = std::collections::BTreeMap<[usize; 2], Vec<(usize, Value)>>;
-
-/// Reuse the resistor equations of one driven, fixed-window adjoint sweep.
-/// Ordinary transfers only read their two terminal gains.
-#[derive(Default)]
-pub(super) struct CurrentTransfer {
-    columns: Option<ResistorColumns>,
-}
-
-impl CurrentTransfer {
-    pub(super) fn difference(
-        &mut self,
-        solver: &HbSolver,
-        [p, n]: [usize; 2],
-        read: impl Fn(usize) -> Result<Complex64, SimulationError>,
-    ) -> Result<Complex64, SimulationError> {
-        let (a, b) = (read(p)?, read(n)?);
-        if crate::engine::transfer::cancellation(a, b) {
-            let columns = self
-                .columns
-                .get_or_insert_with(|| solver.adjoint_resistor_columns());
-            let equation = columns
-                .get(&[p, n])
-                .map(|terms| (terms, 1.0))
-                .or_else(|| columns.get(&[n, p]).map(|terms| (terms, -1.0)));
-            if let Some((terms, sign)) = equation {
-                let mut sum = Complex64::ZERO;
-                let mut rest = Complex64::ZERO;
-                let mut scale = 0.0;
-                for &(row, weight) in terms {
-                    let term = read(row)? * weight;
-                    scale += term.re.abs().max(term.im.abs());
-                    crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
-                    crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
-                }
-                if scale < a.re.abs().max(a.im.abs()) {
-                    return Ok((sum + rest) * sign);
-                }
-            }
-        }
-        Ok(a - b)
-    }
-}
-
 pub(super) enum PacOperatingPoint<'a> {
     Shooting(&'a super::super::PssOperatingPoint),
     HarmonicBalance(&'a HbOperatingPoint),
