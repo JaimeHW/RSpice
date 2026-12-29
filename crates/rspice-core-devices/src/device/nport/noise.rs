@@ -16,6 +16,8 @@ use num_complex::Complex64;
 use rspice_core_base::numerics::compensated_add;
 use rspice_core_base::numerics::vector_fitting::clip_singular_values;
 
+use super::{reference_mean, voltage_wave};
+
 /// Boltzmann's constant, J/K.
 pub(super) const BOLTZMANN: f64 = 1.380_649e-23;
 /// The noise parameters' reference temperature, K.
@@ -123,7 +125,7 @@ pub(super) fn thermal_sample(
                 });
             }
             let waves = residual * kt;
-            let value = waves * 4.0 * (reference_ohms[i] * reference_ohms[j]).sqrt();
+            let value = waves * 4.0 * reference_mean(reference_ohms[i], reference_ohms[j]);
             out[i * n + j] = value;
             if i != j {
                 out[j * n + i] = value.conj();
@@ -208,9 +210,11 @@ impl InputCovariance {
     /// noise-wave transform with each row scaled by 2 sqrt(R_k).
     pub(super) fn branch_rows(self, s: &[Complex64], reference_ohms: &[f64]) -> Vec<Complex64> {
         let r1 = reference_ohms[0];
-        let forward = -s[2] * (reference_ohms[1].sqrt() / r1.sqrt());
         let input = [1.0 - s[0], -(1.0 + s[0]) * r1];
-        let output = [forward, forward * r1];
+        let output = [
+            voltage_wave(-s[2], reference_ohms[1], r1),
+            -s[2] * reference_mean(reference_ohms[1], r1),
+        ];
         let covariance = |a: [Complex64; 2], b: [Complex64; 2]| {
             ((a[0] * self.vv + a[1] * self.vi.conj()) * b[0].conj()
                 + (a[0] * self.vi + a[1] * self.ii) * b[1].conj())

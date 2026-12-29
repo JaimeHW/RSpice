@@ -32,12 +32,46 @@ pub mod time_domain;
 
 use crate::NodeId;
 use num_complex::Complex64;
+use rspice_core_base::numerics::scaled_product::ScaledProduct;
 use rspice_core_base::numerics::vector_fitting::RationalModel;
 use std::sync::Arc;
 
 pub use closed_form::{ClosedForm, Equations};
 pub use data::{DataPassivity, DcExtrapolation, HfExtrapolation, Interpolation, NetworkData};
 pub use time_domain::{DELAY_LINE_OHMS, DelayLine, RationalRealisation, TimeDomain};
+
+/// √(RᵢRⱼ) for the branch currents and noise waves. Two valid references
+/// can have an unrepresentable product even when their mean is ordinary.
+fn reference_mean(a: f64, b: f64) -> f64 {
+    if a == b {
+        return a;
+    }
+    let product = a * b;
+    if product.is_normal() {
+        product.sqrt()
+    } else {
+        a.sqrt() * b.sqrt()
+    }
+}
+
+/// Sᵢⱼ√(Rᵢ/Rⱼ). In the exceptional range, keep the exponent until the
+/// scattering coefficient has scaled the ratio of the roots.
+fn voltage_wave(entry: Complex64, to: f64, from: f64) -> Complex64 {
+    if to == from || entry == Complex64::ZERO {
+        return entry;
+    }
+    let ratio = to / from;
+    if ratio.is_normal() {
+        return entry * ratio.sqrt();
+    }
+    let scale = ScaledProduct::ONE
+        .multiply(to.sqrt())
+        .without_factor(from.sqrt());
+    Complex64::new(
+        scale.multiply(entry.re).value(),
+        scale.multiply(entry.im).value(),
+    )
+}
 
 /// Where a block's scattering matrix comes from.
 #[derive(Debug, Clone, PartialEq)]
@@ -253,8 +287,8 @@ impl NPort {
                     on_voltage[k * n + j] = 1.0 - entry;
                     on_current[k * n + j] = -(1.0 + entry) * r[k] / copies;
                 } else {
-                    on_voltage[k * n + j] = -entry * (r[k] / r[j]).sqrt();
-                    on_current[k * n + j] = -entry * (r[k] * r[j]).sqrt() / copies;
+                    on_voltage[k * n + j] = voltage_wave(-entry, r[k], r[j]);
+                    on_current[k * n + j] = -entry * reference_mean(r[k], r[j]) / copies;
                 }
             }
         }
@@ -265,6 +299,24 @@ impl NPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wave_between_distant_references_preserves_both_coefficients() {
+        let entry = Complex64::new(-0.2, 0.4);
+        for (to, from, volts, ohms) in [
+            (1e180, 1e160, 1e10, 1e170),
+            (1e-180, 1e-160, 1e-10, 1e-170),
+            (1e180, 1e-160, 1e170, 1e10),
+            (1e-180, 1e160, 1e-170, 1e-10),
+        ] {
+            assert!((voltage_wave(entry, to, from) / volts - entry).norm() < 1e-14);
+            assert!((reference_mean(to, from) / ohms - 1.0).abs() < 1e-14);
+        }
+        // The ratio of the roots itself can overflow before multiplication.
+        let wave = voltage_wave(entry * 1e-100, 1e308, 1e-320);
+        let expected = (1e308_f64).sqrt() * 1e-100 / (1e-320_f64).sqrt();
+        assert!((wave / expected - entry).norm() < 1e-14);
+    }
 
     /// A one-port of reflection `gamma` driven by a source `e` behind the
     /// reference resistance: the port voltage is `e·(1 + Γ)/2`.

@@ -242,6 +242,26 @@ fn output_noise(netlist: &Netlist) -> Vec<f64> {
 }
 
 #[test]
+fn a_matched_port_has_thermal_noise_even_if_its_squared_reference_is_out_of_range() {
+    for resistance in [1e-175, 1e-160, 50.0, 2e154] {
+        let file = DataFile::new(
+            "nport-thermal-scale.s1p",
+            &format!("# Hz S RI R {resistance:e}\n1e6 0 0\n"),
+        );
+        let deck = Netlist::parse(&format!(
+            "matched load\nV1 in 0 AC 1\nR1 in p2 {resistance:e} noiseless\n\
+             S1 p2 0 dut\n.model dut S TSTONEFILE={}\n.end",
+            file.0
+        ))
+        .unwrap();
+        let expected = 1.380_649e-23 * 300.15 * resistance;
+        for density in output_noise(&deck) {
+            assert!((density / expected - 1.0).abs() < 1e-10, "R={resistance:e}");
+        }
+    }
+}
+
+#[test]
 fn a_passive_block_is_as_noisy_as_its_network() {
     let file = DataFile::new("nport-noise-pi.s2p", &touchstone(&[1e6, 1e8], pi_pad, ""));
     let card = format!(".model pi S TSTONEFILE={}\n", file.0);
