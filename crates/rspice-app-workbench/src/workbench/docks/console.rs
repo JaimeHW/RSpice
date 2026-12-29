@@ -225,7 +225,16 @@ fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let action_width = console_trailing_actions_width(layout, touch_targets);
+            // Full screen has no title bar to leave it by, and the strip is
+            // the one band every page keeps with room to spare.
+            let exit = app
+                .workbench()
+                .full_screen_presentation
+                .then(|| crate::ui::widgets::Button::new("Exit full screen").ghost());
+            let exit_width = exit.as_ref().map_or(0.0, |exit| {
+                exit.measured_width(ui) + CONSOLE_ACTION_MARGIN_RIGHT
+            });
+            let action_width = console_trailing_actions_width(layout, touch_targets) + exit_width;
             egui::ScrollArea::horizontal()
                 .id_salt("workbench.console.tabs.scroll")
                 .max_width((ui.available_width() - action_width).max(header_height))
@@ -266,6 +275,12 @@ fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                     .clicked()
                     {
                         app.execute(ids::TOGGLE_CONSOLE_MAXIMIZED);
+                    }
+                }
+                if let Some(exit) = exit {
+                    ui.add_space(CONSOLE_ACTION_MARGIN_RIGHT);
+                    if exit.show(ui).on_hover_text("F11 or Esc").clicked() {
+                        app.execute(ids::TOGGLE_FULL_SCREEN);
                     }
                 }
             });

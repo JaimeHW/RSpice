@@ -1148,7 +1148,6 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
     ) {
         app.after_contribution();
     }
-    let page_top = root.available_rect_before_wrap().top() - ctx.content_rect().top();
     if layout.show_navigator_dock {
         docks::show_navigator(root, app, layout);
     }
@@ -1176,22 +1175,16 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
         docks::show_drawers(root, app, layout);
     }
 
-    let mut exit_requested = false;
-    egui::Area::new(egui::Id::new("rspice-full-screen-exit"))
-        .order(egui::Order::Foreground)
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, page_top + 12.0))
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(t.color.bg_panel)
-                .stroke(egui::Stroke::new(1.0, t.color.border_strong))
-                .corner_radius(t.radius)
-                .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| {
-                    exit_requested = ui.button("Exit full screen  \u{00b7}  F11 / Esc").clicked();
-                });
-        });
-    if exit_requested {
-        app.state.exit_full_screen_presentation();
+    // The console's strip holds the way out; a phone on its side draws no
+    // strip, so there it stands over the page's foot.
+    if !layout.show_console_strip {
+        let exit = egui::Area::new(egui::Id::new("rspice-full-screen-exit"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -12.0))
+            .show(ctx, |ui| ui.button("Exit full screen").clicked());
+        if exit.inner {
+            app.state.exit_full_screen_presentation();
+        }
     }
 
     answer_frame(ctx, app);

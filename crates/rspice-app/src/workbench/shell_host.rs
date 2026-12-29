@@ -1602,6 +1602,7 @@ mod tests {
                 ids::TOGGLE_CONSOLE_MAXIMIZED,
                 ShellCommand::ToggleConsoleMaximized,
             ),
+            (ids::TOGGLE_FULL_SCREEN, ShellCommand::ToggleFullScreen),
             (
                 ids::VERIFY_WORKSPACE,
                 ShellCommand::OpenWorkspace(Workspace::Verify),

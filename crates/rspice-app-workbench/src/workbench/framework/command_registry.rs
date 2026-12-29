@@ -696,6 +696,7 @@ pub mod ids {
         SYMBOL_FOR_SUBCIRCUIT = "symbol-for-subcircuit";
         TOGGLE_CONSOLE = "console";
         TOGGLE_CONSOLE_MAXIMIZED = "console-maximize";
+        TOGGLE_FULL_SCREEN = "full-screen";
         SHOW_PLOT = "show-plot";
         UNDO = "undo";
         UPDATE_ALL_INSTANCES = "update-all-instances";
