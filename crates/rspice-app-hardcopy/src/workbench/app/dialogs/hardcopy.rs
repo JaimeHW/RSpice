@@ -186,6 +186,8 @@ fn render_section(error: &HardcopyRenderError) -> Option<HardcopySection> {
 struct BlockedSetup {
     message: String,
     section: Option<HardcopySection>,
+    /// The setup is refused only for want of a printer.
+    lacks_printer: bool,
 }
 
 impl BlockedSetup {
@@ -195,6 +197,7 @@ impl BlockedSetup {
         Self {
             message: message.into(),
             section: None,
+            lacks_printer: false,
         }
     }
 }
@@ -204,6 +207,10 @@ impl From<HardcopyDialogError> for BlockedSetup {
         Self {
             message: error.to_string(),
             section: error.section(),
+            #[cfg(not(target_arch = "wasm32"))]
+            lacks_printer: matches!(error, HardcopyDialogError::MissingPrinterCapabilities),
+            #[cfg(target_arch = "wasm32")]
+            lacks_printer: false,
         }
     }
 }
@@ -213,6 +220,7 @@ impl From<HardcopyError> for BlockedSetup {
         Self {
             message: error.to_string(),
             section: contract_section(&error),
+            lacks_printer: false,
         }
     }
 }
@@ -222,6 +230,7 @@ impl From<HardcopyRenderError> for BlockedSetup {
         Self {
             message: error.to_string(),
             section: render_section(&error),
+            lacks_printer: false,
         }
     }
 }
@@ -467,6 +476,8 @@ pub struct HardcopyDialogState {
     pub(crate) printer_capabilities:
         Option<crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot>,
     pub(crate) printer_discovery_busy: bool,
+    /// The last setup was refused only for want of a printer.
+    lacks_printer: bool,
     pub format: OutputFormat,
     /// Editable resolution for the raster formats. `format` stays the
     /// authority; this is the text being typed, committed on Enter or focus
@@ -552,6 +563,23 @@ impl HardcopyDialogState {
         self.open && self.busy && self.source.is_none() && self.error.is_none()
     }
 
+    /// Whether the setup lacks only a printer, and the system is still
+    /// listing them, which takes it a moment.
+    pub(crate) fn looks_for_its_printer(&self) -> bool {
+        self.printer_discovery_busy && self.lacks_printer
+    }
+
+    /// What the page waits for while nothing is wrong with the setup.
+    pub(crate) fn preview_wait(&self) -> Option<&'static str> {
+        if self.looks_for_its_printer() {
+            Some("The page is shown as soon as the printers are found.")
+        } else if self.busy {
+            Some("The page is shown as soon as the document has been read.")
+        } else {
+            None
+        }
+    }
+
     fn from_setup(setup: HardcopySetup) -> Self {
         let display_unit = LengthUnit::Inches;
         let physical = setup.physical_page();
@@ -611,6 +639,7 @@ impl HardcopyDialogState {
             printer_report: None,
             printer_capabilities: None,
             printer_discovery_busy: false,
+            lacks_printer: false,
             format,
             raster_dpi_draft: format
                 .raster_dpi()
@@ -1086,9 +1115,11 @@ impl HardcopyDialogState {
                 self.preview_plan = Some(std::sync::Arc::new(plan));
                 self.error = None;
                 self.error_section = None;
+                self.lacks_printer = false;
             }
             Err(blocked) => {
                 self.preview_plan = None;
+                self.lacks_printer = blocked.lacks_printer;
                 self.error = Some(blocked.message);
                 self.error_section = blocked.section;
             }
@@ -1313,6 +1344,42 @@ mod tests {
         draft.begin_open(HardcopyWorkflow::Print, Vec::new());
         draft.error = Some("The source could not be read.".to_owned());
         assert!(!draft.opening_source_pending());
+    }
+
+    /// A page to print is not refused while the system still lists its
+    /// printers: the desk says what it waits for, and a fault of the setup's
+    /// own is told all the same.
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    fn a_page_waits_for_the_printers_before_it_is_refused() {
+        let mut draft = HardcopyDialogState::default();
+        draft.open(
+            HardcopyWorkflow::Print,
+            source(),
+            ContentExtent::try_new(
+                Length::from_micrometres(100_000),
+                Length::from_micrometres(100_000),
+            )
+            .unwrap(),
+            None,
+        );
+        assert!(draft.preview_plan.is_none());
+        assert_eq!(draft.preview_wait(), None);
+        draft.printer_discovery_busy = true;
+        assert!(draft.looks_for_its_printer());
+        assert_eq!(
+            draft.preview_wait(),
+            Some("The page is shown as soon as the printers are found.")
+        );
+
+        draft.scale = ScaleMode::CustomPercent {
+            hundredths_percent: 10_000,
+        };
+        draft.custom_scale_percent = "one".to_owned();
+        draft.refresh_preview();
+        assert!(draft.error.is_some());
+        assert!(!draft.looks_for_its_printer(), "{:?}", draft.error);
+        assert_eq!(draft.preview_wait(), None);
     }
 
     #[test]

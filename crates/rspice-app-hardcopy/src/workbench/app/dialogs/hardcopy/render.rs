@@ -196,7 +196,12 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
             ("Custom paper and margins", "Use custom page", None)
         }
     };
-    let error = parts.dialog.error.clone();
+    // A printer still being looked for is nothing to correct.
+    let error = parts
+        .dialog
+        .error
+        .clone()
+        .filter(|_| !parts.dialog.looks_for_its_printer());
     let busy = parts.dialog.busy;
     let plan_valid = parts.dialog.preview_plan.is_some();
     let description = match page {
@@ -369,10 +374,10 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
 /// carried through unchanged, because the rail has to mark the same place
 /// whichever render raised it.
 fn refused_preview(error: HardcopyRenderError) -> BlockedSetup {
-    let BlockedSetup { message, section } = BlockedSetup::from(error);
+    let blocked = BlockedSetup::from(error);
     BlockedSetup {
-        message: format!("The preview could not be rendered: {message}"),
-        section,
+        message: format!("The preview could not be rendered: {}", blocked.message),
+        ..blocked
     }
 }
 

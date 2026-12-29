@@ -40,13 +40,22 @@ fn preview_desk(ui: &mut Ui, draft: &mut HardcopyDialogState, width: f32, height
                 (width.micrometres(), height.micrometres())
             })
     }) else {
-        ui.allocate_ui_with_layout(
-            vec2(width, height),
-            Layout::centered_and_justified(egui::Direction::LeftToRight),
+        let wait = draft.preview_wait();
+        let (desk, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(desk)
+                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             |ui| {
-                ui.add(egui::Label::new("Finish the setup to see the page.").wrap());
+                let words = wait.unwrap_or("Finish the setup to see the page.");
+                ui.add(egui::Label::new(words).wrap());
             },
         );
+        if wait.is_some() {
+            let side = ui.spacing().interact_size.y;
+            let above = desk.center() - vec2(0.0, 1.5 * side);
+            egui::Spinner::new().paint_at(ui, Rect::from_center_size(above, Vec2::splat(side)));
+        }
         return;
     };
     // The page is sized from the planned paper, so it does not change shape
