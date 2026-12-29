@@ -9,7 +9,8 @@ use rspice_results::number_format::typed::FieldUnit;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens;
 use rspice_ui_kit::widgets::{
-    Button, EntryField, SegmentedWidth, segmented, select_value_width, select_with_response,
+    Button, EntryField, SegmentedWidth, segmented, segmented_natural_width, select_value_width,
+    select_with_response,
 };
 
 use super::state::{EyeMask, EyeSignal, MaskShape};
@@ -22,6 +23,8 @@ use crate::quantity_field::{QuantityField, RowRefusal};
 
 /// Width of the signal and clock selects while the bar has room.
 const SELECT_WIDTH: f32 = 140.0;
+/// The widest a signal's select grows to show a long name whole.
+const SELECT_MAX_WIDTH: f32 = 200.0;
 /// Width of the clock kind and error-rate selects while the bar has room.
 const SHORT_SELECT_WIDTH: f32 = 96.0;
 /// Width of a number typed in the bar or the Display menu.
@@ -77,14 +80,8 @@ pub fn domain_bar(
     let fold = Fold::measure(ui, &settings, shown);
 
     bar_label(ui, "Signal");
-    let source = select_with_response(
-        ui,
-        "rspice.eye.source",
-        "Signal",
-        shown,
-        &names,
-        SELECT_WIDTH,
-    );
+    let width = signal_select_width(ui, shown);
+    let source = select_with_response(ui, "rspice.eye.source", "Signal", shown, &names, width);
     if settings.fold.source.is_none() {
         source.response.on_hover_text(format!(
             "Folds the signal the spectrum reads: {}.",
@@ -245,13 +242,14 @@ fn clock_controls(ui: &mut Ui, settings: &mut EyeSettings, sources: &[EyeSignal]
 
     if let Some(clock) = settings.fold.clock.as_mut() {
         let names: Vec<String> = sources.iter().map(|source| source.name.clone()).collect();
+        let width = signal_select_width(ui, &clock.signal);
         let picked = select_with_response(
             ui,
             "rspice.eye.clock-signal",
             "Clock signal",
             &clock.signal,
             &names,
-            SELECT_WIDTH,
+            width,
         );
         if let Some(index) = picked.picked {
             clock.signal = names[index].clone();
@@ -288,6 +286,12 @@ fn levels_control(ui: &mut Ui, settings: &mut EyeSettings) {
     ) {
         settings.levels = MIN_EYE_LEVELS + u8::try_from(index).unwrap_or(0);
     }
+}
+
+/// How wide the select of a signal named `name` stands: the bar's own width,
+/// or as wide as a longer name needs.
+fn signal_select_width(ui: &Ui, name: &str) -> f32 {
+    select_value_width(ui, name).clamp(SELECT_WIDTH, SELECT_MAX_WIDTH)
 }
 
 /// An error rate as the bar spells it.
@@ -337,7 +341,7 @@ impl Fold {
                 + gap
         };
         let select = |value: &str, width: f32| select_value_width(ui, value).min(width) + gap;
-        let source = words("Signal") + select(signal, SELECT_WIDTH);
+        let source = words("Signal") + select(signal, SELECT_MAX_WIDTH);
         let kind = if settings.fold.clock.is_some() {
             CLOCKS[2]
         } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
@@ -347,11 +351,12 @@ impl Fold {
         };
         let mut clock = GROUP_GAP + words("Clock") + select(kind, SHORT_SELECT_WIDTH);
         if let Some(signal) = &settings.fold.clock {
-            clock += select(&signal.signal, SELECT_WIDTH) + words("at") + NUMBER_WIDTH + gap;
+            clock += select(&signal.signal, SELECT_MAX_WIDTH) + words("at") + NUMBER_WIDTH + gap;
         } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
             clock += NUMBER_WIDTH + gap + words("from") + NUMBER_WIDTH + gap;
         }
-        let levels = GROUP_GAP + words("Levels") + 3.0 * 32.0 + gap;
+        let levels =
+            GROUP_GAP + words("Levels") + segmented_natural_width(ui, &LEVEL_CHOICES) + gap;
         let rate = GROUP_GAP
             + words("BER")
             + select(&rate_label(settings.opening_ber), SHORT_SELECT_WIDTH);
