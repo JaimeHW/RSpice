@@ -457,6 +457,24 @@ fn pnoise_branch_noise_survives_equal_rounded_terminal_gains() {
 }
 
 #[test]
+fn pnoise_references_the_resolved_differential_current_gain() {
+    for (input, resistance) in [("I1 a out AC 1", 1.0), ("I1 out a AC 1", 0.125)] {
+        let deck = Netlist::parse(&format!(
+            "weak return\n{input}\nR1 out a 1 AC={resistance}\nR2 a 0 1e18 noiseless\nR3 out 0 1e18 noiseless\n.end"
+        )).unwrap();
+        let result = Engine::default()
+            .run_pnoise(&deck, 1e6, &[1e3, 2e3], "out", None, Some("I1"), 1)
+            .unwrap();
+        for density in result.input_noise.unwrap() {
+            assert!(
+                (density * resistance / (4.0 * K_B * T_REF) - 1.0).abs() < 1e-12,
+                "{density}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pnoise_resistor_thermal_density_preserves_extreme_scaling() {
     let resistance = 1.0e154;
     let temperature = 1.0e-150;

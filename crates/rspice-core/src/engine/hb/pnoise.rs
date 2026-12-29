@@ -1113,6 +1113,7 @@ impl Engine {
             })?;
             contributors.push((name, values));
         }
+        let mut current = super::periodic_ac::CurrentTransfer::default();
         for &offset in offsets {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
@@ -1188,10 +1189,18 @@ impl Engine {
                 };
                 // Y^T a = p implies p^T Y^-1 b = a^T b. No conjugation:
                 // the noise covariance uses these same complex gain weights.
-                let mut gain = Complex64::ZERO;
-                for &(node, amplitude) in &port.node_injections {
-                    gain += response(node)? * amplitude;
-                }
+                let mut gain = match port.node_injections.as_slice() {
+                    &[(from, a), (into, b)] if autonomous_tolerance.is_none() && a == -b => {
+                        current.difference(&solver, [into, from], response)? * b
+                    }
+                    injections => {
+                        let mut gain = Complex64::ZERO;
+                        for &(node, amplitude) in injections {
+                            gain += response(node)? * amplitude;
+                        }
+                        gain
+                    }
+                };
                 if let Some((branch, amplitude)) = input_branch_voltage {
                     gain += response(num_nodes + branch)? * amplitude;
                 }

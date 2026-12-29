@@ -179,6 +179,7 @@ impl Engine {
         let observation = [output];
         let conversion_solve = sweep.run(self, &config, |pass| {
             let (solve_sideband_min, solve_sideband_max) = pass.bounds;
+            let mut current = super::periodic_ac::CurrentTransfer::default();
             let mut index = 0;
             for &output_hz in &output_frequencies_hz {
                 if abort.is_aborted() {
@@ -220,6 +221,11 @@ impl Engine {
                     for &sideband in &sidebands {
                         let value = match source.excitation {
                             SourceExcitation::Branch(unknown) => adjoint(unknown, sideband)?,
+                            SourceExcitation::Injection {
+                                from: Some(from),
+                                into: Some(into),
+                            } => current
+                                .difference(&solver, [into, from], |row| adjoint(row, sideband))?,
                             SourceExcitation::Injection { from, into } => {
                                 let mut value = Complex64::new(0.0, 0.0);
                                 if let Some(node) = from {

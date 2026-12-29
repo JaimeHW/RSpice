@@ -442,6 +442,33 @@ fn assert_at_rest_is_ordinary_ac(template: &str, sources: &[&str], tolerance: f6
 }
 
 #[test]
+fn differential_current_transfers_retain_the_branch_and_its_controls() {
+    for (control, expected) in [
+        ("", 0.5),
+        ("E1 x 0 out 0 2\nRx x 0 1k", 0.5),
+        ("D1 x 0 dm\nRx x 0 1k\n.model dm D IS=1e-14", 0.5),
+        ("F1 out 0 R1 2e-18", -0.5),
+    ] {
+        let netlist = deck(&format!(
+            "weak return\nI1 a out 0\nI2 out a 0\nR1 out a 1\nR2 a 0 1e18\nR3 out 0 1e18\n\
+             {control}\n.pxf lin 2 1k 2k out=v(out) sources=all maxsideband=0\n"
+        ));
+        let result = solved(&netlist, &steady_state(&netlist, 2), &card(&netlist));
+        // For CCCS gain k and equal returns H the response is
+        // H(1-kH)/(1+(2+k)H), reversed with the drive.
+        for point in 0..2 {
+            for (source, sign) in [("I1", 1.0), ("I2", -1.0)] {
+                let actual = transfer(&result, point, source, 0);
+                assert!(
+                    (actual - Complex64::new(expected * sign, 0.0)).norm() < 1e-12,
+                    "{control} {source}: {actual}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn at_rest_a_linear_circuit_reads_each_source_as_ordinary_ac() {
     assert_at_rest_is_ordinary_ac(
         "* RLC with a controlled stage, its steady state at rest\n\

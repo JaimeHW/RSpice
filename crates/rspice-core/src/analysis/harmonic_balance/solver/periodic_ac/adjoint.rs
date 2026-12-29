@@ -32,6 +32,70 @@ pub(crate) struct PeriodicAdjoints {
 }
 
 impl HbSolver {
+    /// For a driven voltage observation (or a voltage-source branch current),
+    /// the resistor branch column of Y has zero transpose drive. Consequently
+    /// `a[p] - a[n] = R a[branch] - sum(control * a[row])` at each sideband.
+    /// Keep only columns with no coupling beyond these static coefficients.
+    /// Read after a solve and reuse only over the same linearization window.
+    pub(crate) fn adjoint_resistor_columns(&self) -> BTreeMap<[usize; 2], Vec<(usize, Value)>> {
+        let mut columns = BTreeMap::new();
+        if !self.exact_periodic_networks.is_empty() {
+            return columns;
+        }
+        let mut coupled = std::collections::BTreeSet::new();
+        if self.has_nonlinear_devices() {
+            let Some(kept) = &self.kept_small_signal_spectra else {
+                return columns;
+            };
+            for &(_, column, _) in kept
+                .spectra
+                .conductance
+                .iter()
+                .chain(&kept.spectra.capacitance)
+            {
+                if column >= self.num_nodes {
+                    coupled.insert(column);
+                }
+            }
+        }
+        coupled.extend(
+            self.exact_mna_inductance_entries
+                .iter()
+                .map(|entry| entry.1),
+        );
+        let resistor = |column: usize| {
+            let index = column.checked_sub(self.num_nodes)?;
+            let ExactMnaBranch::Resistor {
+                node_pos,
+                node_neg,
+                small_signal_resistance,
+                ..
+            } = self.periodic_mna_branches.get(index)?
+            else {
+                return None;
+            };
+            let nodes = [node_pos.checked_sub(1)?, node_neg.checked_sub(1)?];
+            (!coupled.contains(&column)).then_some((nodes, *small_signal_resistance))
+        };
+        for index in 0..self.periodic_mna_branches.len() {
+            let column = self.num_nodes + index;
+            if let Some((nodes, resistance)) = resistor(column) {
+                columns
+                    .entry(nodes)
+                    .or_insert_with(|| vec![(column, resistance)]);
+            }
+        }
+        for &(row, column, gain) in &self.exact_mna_static_entries {
+            if let Some((nodes, _)) = resistor(column)
+                && let Some(terms) = columns.get_mut(&nodes)
+                && terms.first().is_some_and(|term| term.0 == column)
+            {
+                terms.push((row, -gain));
+            }
+        }
+        columns
+    }
+
     /// Solve the transposed sideband-coupled system once per observation.
     ///
     /// `autonomous_tolerance` borders the operator with a retained
