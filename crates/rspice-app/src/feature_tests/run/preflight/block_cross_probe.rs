@@ -88,6 +88,14 @@ fn a_block_descended_into_badges_and_probes_its_own_nets() {
         "the 1 V the drive holds out at, read at /X1"
     );
 
+    // The engine solved the net on the block's port under the name of the net
+    // its pin joins outside, and it is badged by its own name all the same.
+    assert!(
+        badges.iter().any(|badge| text(badge) == "R1_p 1 V"),
+        "the port's net carries a badge: {:?}",
+        badges.iter().map(text).collect::<Vec<_>>()
+    );
+
     let located = app.state.model.select_signal_conductor("V(x1.out)");
     assert_eq!(located.as_deref(), Ok("out"));
     let editor = &app.state.model.schematic.session.editor;

@@ -278,7 +278,12 @@ pub fn occurrence_nets(
     let memo = format!("{viewed}@{}/{path}", occurrence.root.key());
     let extract = || -> Arc<Vec<DesignNet>> {
         let mut joined = (*nets).clone();
-        join_through_ports(catalog, projection, occurrence, &mut joined);
+        let outermost = through_ports(catalog, projection, occurrence, &nets);
+        for (net, above) in joined.iter_mut().zip(outermost) {
+            if let Some(above) = above {
+                net.domain = above.domain;
+            }
+        }
         Arc::new(joined)
     };
     projection
@@ -287,14 +292,40 @@ pub fn occurrence_nets(
         .unwrap_or_else(|_| extract())
 }
 
-/// Give each interface-port net of `nets` (the occurrence's sheet) the kind
-/// of the outermost net its port chain reaches, one level at a time.
-fn join_through_ports(
+/// The net a port of a block joins outside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetAbove {
+    /// How many instances the net's own sheet lies below the root.
+    pub depth: usize,
+    pub name: String,
+    domain: NetDomain,
+}
+
+/// The nets of the sheet `occurrence` opens that are its ports, by name, each
+/// with the outermost net it joins: the one the flattened deck names the
+/// whole net by.
+pub fn nets_above_ports(
     catalog: &crate::library::LibraryCatalog,
     projection: &crate::projection::DesignProjection,
     occurrence: &crate::occurrence::DocumentOccurrence,
-    nets: &mut [DesignNet],
-) {
+) -> Vec<(String, NetAbove)> {
+    let nets = projection_nets(catalog, projection, &occurrence.terminal_master().key());
+    let above = through_ports(catalog, projection, occurrence, &nets);
+    nets.iter()
+        .zip(above)
+        .filter_map(|(net, above)| Some((net.name.clone(), above?)))
+        .collect()
+}
+
+/// For each of `nets`, the nets of the sheet `occurrence` opens, the
+/// outermost net its port chain reaches, one level at a time.
+fn through_ports(
+    catalog: &crate::library::LibraryCatalog,
+    projection: &crate::projection::DesignProjection,
+    occurrence: &crate::occurrence::DocumentOccurrence,
+    nets: &[DesignNet],
+) -> Vec<Option<NetAbove>> {
+    let mut outermost = vec![None; nets.len()];
     let hierarchy = HierarchySource::from_design_projection(catalog, projection);
     let sheet = |master: &rspice_design_model::cell_view::CellViewRef| {
         let key = master.key();
@@ -316,14 +347,14 @@ fn join_through_ports(
         .collect();
     for level in (1..masters.len()).rev() {
         let (Some(inner), Some(parent)) = (sheet(masters[level]), sheet(masters[level - 1])) else {
-            return;
+            return outermost;
         };
         let name = &occurrence.steps[level - 1].instance_name;
         let Some(instance) = parent.components.iter().find(|component| {
             component.name.eq_ignore_ascii_case(name)
                 || component.spice_instance_name().eq_ignore_ascii_case(name)
         }) else {
-            return;
+            return outermost;
         };
         let extracted = extract_with_hierarchy(parent, Some(&hierarchy));
         let parent_nets = projection_nets(catalog, projection, &masters[level - 1].key());
@@ -341,14 +372,19 @@ fn join_through_ports(
             else {
                 return false;
             };
-            nets[*index].domain = outer.domain;
+            outermost[*index] = Some(NetAbove {
+                depth: level - 1,
+                name: outer.name.clone(),
+                domain: outer.domain,
+            });
             net.clone_from(&outer.name);
             true
         });
         if reached.is_empty() {
-            return;
+            break;
         }
     }
+    outermost
 }
 
 /// The interface port of a sheet whose conductor the net `name` is: the

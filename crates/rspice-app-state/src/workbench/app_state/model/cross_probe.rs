@@ -6,6 +6,9 @@
 //! that sheet forward. A drawing edited since the run has no current map,
 //! and nothing is selected from a stale one.
 
+use std::collections::HashMap;
+
+use rspice_design::connectivity::summary::nets_above_ports;
 use rspice_schematic_editor::view::cross_probe::{self, LocateSignalError};
 use rspice_simulation::netlist_gen::SheetNetGeometry;
 
@@ -36,6 +39,32 @@ impl SignalPlace {
 }
 
 impl Model {
+    /// The engine's name for each net of the open drawing that is a port of
+    /// its block, by the net's folded name. The engine solved such a net under
+    /// the name of the net the instance's pin joins outside.
+    pub fn port_engine_names(&self) -> HashMap<String, String> {
+        let occurrence = self.workspace.content.active_occurrence_or_root();
+        if occurrence.steps.is_empty() {
+            return HashMap::new();
+        }
+        let Ok(projection) = self.workspace.design_projection(
+            &self.library_manager,
+            &self.workspace.content.active_view,
+            &self.schematic,
+        ) else {
+            return HashMap::new();
+        };
+        nets_above_ports(self.library_manager.catalog(), &projection, &occurrence)
+            .into_iter()
+            .filter_map(|(port, above)| {
+                let mut outside = occurrence.clone();
+                outside.steps.truncate(above.depth);
+                let engine = outside.instance_path().engine_name_for(&above.name).ok()?;
+                Some((port.to_ascii_lowercase(), engine))
+            })
+            .collect()
+    }
+
     /// Select a result signal only through the map belonging to the active
     /// drawing: on the sheet in view where it draws the net, else on the
     /// first sheet that does, which comes forward.

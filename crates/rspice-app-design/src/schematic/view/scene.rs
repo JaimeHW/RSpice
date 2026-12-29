@@ -847,9 +847,10 @@ fn occurrence_cross_probe_index(state: &CanvasFacts<'_>) -> Option<CrossProbeInd
         })
 }
 
-/// Every solved node's local name and points on the active sheet, keyed by
-/// the engine's folded name for it, read at the active tab's occurrence and at
-/// no other.
+/// Every solved node's local names, each with its points on the active sheet,
+/// keyed by the engine's folded name for it, read at the active tab's
+/// occurrence and at no other. One node has two names where two ports of a
+/// block are joined outside it.
 ///
 /// A net name is only half an address: `n1` inside `/X1` and `n1` inside `/X2`
 /// are two different nodes and the engine solved neither of them by that name.
@@ -871,7 +872,7 @@ fn occurrence_cross_probe_index(state: &CanvasFacts<'_>) -> Option<CrossProbeInd
 fn occurrence_engine_points<'a>(
     state: &CanvasFacts<'a>,
     index: Option<&'a CrossProbeIndex>,
-) -> HashMap<String, (&'a str, &'a Vec<Point>)> {
+) -> HashMap<String, Vec<(&'a str, &'a Vec<Point>)>> {
     let occurrence = state.model.workspace.content.occurrence_path();
     let selected = match index {
         Some(index) => index.for_occurrence(&occurrence),
@@ -883,7 +884,8 @@ fn occurrence_engine_points<'a>(
     // Only the active sheet's share of the geometry, in its own coordinates:
     // another sheet's points mean nothing on this one.
     let sheet = super::sheet_visibility::active_sheet_id(state);
-    let mut points_by_engine = HashMap::new();
+    let mut points_by_engine: HashMap<_, Vec<_>> = HashMap::new();
+    let ports = state.model.port_engine_names();
     // Only a mapping read off the drawing in front: an occurrence of another
     // master carries no points that mean anything here.
     let view = &state.model.workspace.content.active_view;
@@ -892,12 +894,19 @@ fn occurrence_engine_points<'a>(
         .filter(|mapping| mapping.is_captured_from(view))
     {
         for (leaf, points) in &mapping.on_sheet(sheet).net_to_points {
-            if let Some(engine) = mapping.engine_name(leaf) {
-                points_by_engine
+            let outside = ports.get(&leaf.to_ascii_lowercase()).map(String::as_str);
+            if let Some(engine) = outside.or_else(|| mapping.engine_name(leaf)) {
+                let names = points_by_engine
                     .entry(engine.to_ascii_lowercase())
-                    .or_insert((leaf.as_str(), points));
+                    .or_default();
+                if !names.iter().any(|(known, _)| *known == leaf.as_str()) {
+                    names.push((leaf.as_str(), points));
+                }
             }
         }
+    }
+    for names in points_by_engine.values_mut() {
+        names.sort_unstable_by_key(|(leaf, _)| *leaf);
     }
     points_by_engine
 }
@@ -911,6 +920,7 @@ fn occurrence_net_points<'a>(
 ) -> Option<&'a Vec<Point>> {
     occurrence_engine_points(state, index)
         .get(&engine_name.to_ascii_lowercase())
+        .and_then(|names| names.first())
         .map(|(_, points)| *points)
 }
 
@@ -1256,17 +1266,19 @@ fn voltage_badges(
     // nobody named is never given to another.
     let drawn = operating_point_is_stale(state).then(|| drawn_nets(state, &visible));
     let mut badges = Vec::new();
-    for voltage in &dc_op.node_voltages {
-        if !voltage.value.is_finite() {
-            continue;
-        }
-        let Some(net_name) = wrapped_signal_name(&voltage.name, 'V') else {
-            continue;
-        };
-        let key = net_name.to_ascii_lowercase();
-        let Some((leaf, points)) = points_by_engine.get(&key) else {
-            continue;
-        };
+    let solved = dc_op
+        .node_voltages
+        .iter()
+        .filter(|voltage| voltage.value.is_finite())
+        .filter_map(|voltage| Some((voltage, wrapped_signal_name(&voltage.name, 'V')?)))
+        .flat_map(|(voltage, net_name)| {
+            let names = points_by_engine.get(&net_name.to_ascii_lowercase());
+            names
+                .into_iter()
+                .flatten()
+                .map(move |drawn| (voltage, *drawn))
+        });
+    for (voltage, (leaf, points)) in solved {
         let (anchor, wires) = match &drawn {
             None => {
                 let Some(anchor) = points
@@ -1322,7 +1334,7 @@ fn voltage_badges(
         let label = labels.get(&leaf.to_ascii_lowercase()).copied();
         let shown = notations.display(leaf);
         let value = badge_quantity(voltage.value, &voltage.unit);
-        let highlighted = editor_net_is_highlighted(state, net_name);
+        let highlighted = editor_net_is_highlighted(state, leaf);
         badges.push(OperatingPointCanvasAnnotation {
             subject: BadgeSubject::Net {
                 anchor,
@@ -1341,7 +1353,7 @@ fn voltage_badges(
             } else {
                 3
             },
-            key,
+            key: leaf.to_ascii_lowercase(),
             selected_current: false,
         });
     }
@@ -1555,7 +1567,7 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
     annotations
 }
 
-/// Whether the canvas's net highlight is on the net the engine calls
+/// Whether the canvas's net highlight is on the net the drawing calls
 /// `net_name`: its badge then belongs to the selection.
 fn editor_net_is_highlighted(state: &CanvasFacts<'_>, net_name: &str) -> bool {
     let highlight = &state.model.schematic.session.editor.net_highlight;

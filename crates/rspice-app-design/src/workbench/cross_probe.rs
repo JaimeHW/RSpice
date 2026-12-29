@@ -229,10 +229,9 @@ fn compatible_result_trace(
                 receipt,
                 &model.simulation.source.cross_probe,
             );
-            let engine = index
-                .for_occurrence(&occurrence)
-                .first()?
-                .engine_name(name)?;
+            let mapping = index.for_occurrence(&occurrence).first()?;
+            let outside = model.port_engine_names().remove(&name.to_ascii_lowercase());
+            let engine = outside.as_deref().or_else(|| mapping.engine_name(name))?;
             format!("V({engine})")
         }
     };
