@@ -8,6 +8,7 @@ use crate::numeric_literal::NumericLiteralValue::Integer;
 use crate::semantic::bits::{Object, PackedRanges};
 
 mod dimensions;
+mod domain;
 pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
 
 #[derive(Clone)]

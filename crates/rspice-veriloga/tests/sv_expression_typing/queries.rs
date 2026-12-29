@@ -511,6 +511,74 @@ fn unevaluated_operators_require_valid_operand_types() {
 }
 
 #[test]
+fn queries_normalize_packed_types_when_an_operator_can_introduce_unknowns() {
+    let source = r#"module m;
+        typedef bit [2:1][7:4] grid;
+        grid a,b;
+        logic [2:1][7:4] wide;
+        bit [9:9] single;
+        bit choose;
+        integer count;
+        int index,calls;
+        function automatic integer amount(); calls++; return 0; endfunction
+        localparam int L=$left(count?a:b);
+        localparam int D=$dimensions(a<<index);
+        logic [19:0] result;
+        initial begin
+            count=0; index=0; choose=0; calls=0;
+            result={L===7, D===2, $left(count?a:b)===7, $left(choose?a:b)===2,
+                $dimensions(count?a:b)===1, $right((count===0)?a:b,2)===4,
+                $left((count==0)?a:b)===7, $left(bit'(count)?a:b)===2,
+                $dimensions(a<<count)===1, $left(a>>>index)===2,
+                $left(a<<amount())===7, $left(a**2)===7,
+                $left(wide**index)===2, $right(wide<<count,2)===4,
+                $left(choose?a:(b>>count))===7, $left((choose?a:b)>>count)===7,
+                $dimensions(single<<count)===1, $left(single<<count)===0,
+                $left(single<<index)===9, calls===0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111111111111111111"]);
+}
+
+#[test]
+fn query_promotions_use_the_declared_parameter_domain_and_local_scope() {
+    let source = r#"module m;
+        typedef bit [1:4] digit;
+        typedef digit [2:1] word;
+        localparam word A='0, B='1;
+        localparam bit T=1;
+        localparam logic F=1;
+        localparam int N=$left(T?A:B);
+        localparam int K=$dimensions(F?A:B);
+        localparam digit D='1;
+        int i;
+        logic [13:0] result;
+        initial begin
+            i=1;
+            result={N===2, K===1, $left(T?A:B)===2, $left(F?A:B)===7,
+                $dimensions(A**T)===1, $dimensions(A<<T)===2,
+                $left(A<<F)===7, $left(F?A[i]:D)===3, $left(T?D:A[i])===1,
+                $left(D**2)===3, $left(F?D:D)===3,
+                $left(D<<T)===1, $left(D<<F)===3, $left(T?D:D)===1};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["11111111111111"]);
+    let shadow = r#"module m;
+        localparam bit S=1;
+        logic [5:0] result;
+        initial begin
+            logic S;
+            bit [6:5][5:2] a,b;
+            int i;
+            S=1;
+            result={$left(S?a:b)===7,$left(i?a:b)===6,$left(a<<S)===7,
+                    $left(i?a[6]:b[5])===5,$left(S?a[6]:b[5])===3,$left(a**2)===7};
+        end
+    endmodule"#;
+    assert_eq!(execute(shadow, ["result"]), ["111111"]);
+}
+
+#[test]
 fn integral_unary_and_shift_queries_keep_the_operand_axes() {
     let source = r#"module m;
         typedef logic [4:7] word;
@@ -528,7 +596,7 @@ fn integral_unary_and_shift_queries_keep_the_operand_axes() {
             result={FIRST===4, $right(+x)===7, $increment(-x)===-1,
                     $dimensions(y<<index)===2, $left(y>>>index,2)===7,
                     $right(y[index]<<<index)===4, $left(words[index]>>index)===4,
-                    $left(one**index)===9, $right(~f())===5,
+                    $left(one**index)===0, $right(~f())===5,
                     $left(word'(index)<<step())===4, $dimensions(!x)===0, calls===0};
         end
     endmodule"#;

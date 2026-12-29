@@ -1,5 +1,6 @@
 //! Static rank and direction metadata stays out of the runtime signal
 //! representation. Variable dimension indices select among the same facts.
+use super::domain::{two_state_control, two_state_object};
 use super::*;
 use crate::ast::ArrayQuery;
 
@@ -10,6 +11,17 @@ struct Dimensions {
 }
 
 impl Dimensions {
+    fn normalize_packed(&mut self, width: u32) {
+        // A one-bit vector stays a vector. A scalar has no axes.
+        if !self.ranges.is_empty() {
+            self.ranges.truncate(1);
+            self.ranges[0] = VectorBounds {
+                msb: i64::from(width) - 1,
+                lsb: 0,
+            };
+        }
+    }
+
     fn extend_unpacked(&mut self, lowerer: &ProcessLowerer<'_>, name: &str, consumed: usize) {
         if let Some(unpacked) = lowerer.array_dimensions(name) {
             self.ranges.extend(
@@ -35,8 +47,8 @@ fn bounds(
     if target.element.real && !target.is_array(lowerer) {
         return None;
     }
-    let mut shifted = false;
-    let mut source = dimension_source(operand, &mut shifted);
+    let mut operators = Operators::default();
+    let mut source = operators.source(lowerer, shapes, operand);
     if !std::ptr::eq(source, operand) {
         target.object = object(query_source(source)?);
         if target.is_array(lowerer) {
@@ -59,35 +71,78 @@ fn bounds(
             Some((signed, two_state, origin))
         };
         // A preserving operator can also wrap an inner conditional.
-        let (same, enumerated) = {
-            let mut arms = source.query_arms_by(|arm| dimension_source(arm, &mut shifted));
+        let (same, two_state, enumerated) = {
+            let mut arms = source.query_arms_by(|arm| {
+                let arm = operators.source(lowerer, shapes, arm);
+                if !operators.four_state
+                    && let Expression::Conditional(branch) = arm
+                {
+                    operators.four_state = !two_state_control(lowerer, shapes, &branch.condition);
+                }
+                arm
+            });
             let first = describe(arms.next()?, &mut dims)?;
             let mut next = Dimensions::default();
             let same = arms.all(|arm| {
                 next.ranges.clear();
                 describe(arm, &mut next) == Some(first) && next == dims
             });
-            (same, first.2.is_some())
+            (same, first.1, first.2.is_some())
         };
-        if same && !(shifted && enumerated) {
+        if same && !(operators.shifted && enumerated) {
+            if two_state && operators.four_state && !enumerated {
+                dims.normalize_packed(target.element.width);
+            }
             return Some(dims);
         }
         dims.ranges.clear();
-    } else if shifted && target.enum_origin(lowerer, Some(source)).is_some() {
+    } else if operators.shifted && target.enum_origin(lowerer, Some(source)).is_some() {
         // A shifted enum yields an integral result with normalized bounds.
         source = operand;
         target.object = None;
     }
-    fill(lowerer, shapes, source, target, &mut dims, false)?;
+    let width = target.element.width;
+    let promote = operators.four_state && !target.is_array(lowerer);
+    let two_state = fill(lowerer, shapes, source, target, &mut dims, promote)?;
+    if promote && two_state {
+        dims.normalize_packed(width);
+    }
     Some(dims)
 }
 
-fn dimension_source<'a>(mut expr: &'a Expression, shifted: &mut bool) -> &'a Expression {
-    while let Some((inner, shift)) = expr.dimension_operand() {
-        *shifted |= shift;
-        expr = inner;
+// 11.3.4. Even a two-state base can produce X under an ambiguous
+// predicate or shift count, or under exponentiation (zero to a negative
+// power). Such a result cannot keep the original two-state packed type.
+#[derive(Default)]
+struct Operators {
+    shifted: bool,
+    four_state: bool,
+}
+
+impl Operators {
+    fn source<'a>(
+        &mut self,
+        lowerer: &ProcessLowerer<'_>,
+        shapes: &Shapes,
+        mut expr: &'a Expression,
+    ) -> &'a Expression {
+        while let Some((inner, shift)) = expr.dimension_operand() {
+            self.shifted |= shift;
+            if !self.four_state {
+                self.four_state = match expr {
+                    Expression::Binary(op) => {
+                        !shift || !two_state_control(lowerer, shapes, &op.right)
+                    }
+                    Expression::Digital(DigitalExpr::ArithmeticShiftRight(op)) => {
+                        !two_state_control(lowerer, shapes, &op.right)
+                    }
+                    _ => false,
+                };
+            }
+            expr = inner;
+        }
+        expr
     }
-    expr
 }
 
 // A signed two-state element has a compiler-generated sign view around
@@ -103,16 +158,7 @@ fn two_state_element(lowerer: &ProcessLowerer<'_>, value: &Expression) -> bool {
         _ => value,
     };
     match source {
-        Expression::Identifier(id) => lowerer.constants.layouts.get(&id.name).map_or_else(
-            || {
-                lowerer
-                    .constants
-                    .bits
-                    .get(&id.name)
-                    .is_some_and(|(_, ty)| ty.two_state)
-            },
-            |layout| layout.two_state,
-        ),
+        Expression::Identifier(id) => two_state_object(lowerer, &id.name),
         Expression::Digital(DigitalExpr::IntegralCast(cast)) => match &cast.target {
             IntegralCastTarget::TwoStateElement => true,
             IntegralCastTarget::Width(ty) => {
@@ -127,8 +173,8 @@ fn two_state_element(lowerer: &ProcessLowerer<'_>, value: &Expression) -> bool {
     }
 }
 
-// Reuse the same range buffer for every arm. Only matching a conditional
-// needs a live signal lookup for the two-state flag.
+// Only inspect the live signal's domain for a type comparison or a
+// potential promotion. Reuse the same range buffer for every arm.
 fn fill(
     lowerer: &ProcessLowerer<'_>,
     shapes: &Shapes,
