@@ -165,12 +165,9 @@ impl ProcessLowerer<'_> {
                 if self.constants.static_words.contains(read.as_str())
                     && let Some(DigitalInitialValue::FourState(bits)) = &source.initial_value
                 {
-                    values.to_mut().initialize_local_const(
-                        &SmolStr::from(read),
-                        bits,
-                        source.bounds.map(|(msb, lsb)| VectorBounds { msb, lsb }),
-                        source.signed,
-                    );
+                    values
+                        .to_mut()
+                        .initialize_local_const(&SmolStr::from(read), bits, source);
                     continue;
                 }
             } else {

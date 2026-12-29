@@ -3073,8 +3073,10 @@ fn initialize_signals<'a>(
                 }
                 if declared.is_const && declared.unpacked.is_none() {
                     let name = &declared.name;
-                    let signed = declared.signedness.is_signed();
-                    constants.bits.insert(name.clone(), (bits.clone(), signed));
+                    constants.bits.insert(
+                        name.clone(),
+                        (bits.clone(), constants::ConstantType::signal(signal)),
+                    );
                     if let Some(range) = declared.range {
                         constants.bounds.insert(name.clone(), range);
                     }
@@ -7763,7 +7765,7 @@ impl ProcessLowerer<'_> {
                         self.constants
                             .bits
                             .get(&identifier.name)
-                            .is_some_and(|(_, signed)| *signed)
+                            .is_some_and(|(_, ty)| ty.signed)
                             || self
                                 .analog_variables
                                 .get(&identifier.name)

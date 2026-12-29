@@ -323,6 +323,49 @@ fn shifts_normalize_enum_axes_and_keep_vector_axes() {
 }
 
 #[test]
+fn parameter_queries_match_the_declared_state_domain() {
+    let source = r#"module m;
+        typedef enum bit [7:4] { LO, HI } level_t;
+        localparam bit [7:4] A='1;
+        localparam bit signed [1:0][7:4] B='1;
+        localparam [7:4] C='0;
+        bit [7:4] x; logic [7:4] y;
+        bit signed [1:0][7:4] p; level_t level;
+        int i;
+        localparam int FIRST=$left(i?A:x);
+        logic [9:0] checks;
+        initial begin
+            i=0;
+            checks='0;
+            checks[9:1]={FIRST===7,$right(i?x:A)===4,$left(i?A:y)===3,
+                $left(i?C:y)===7,$left(i?C:x)===3,$left(i?B:p,2)===7,
+                $left(i?level:HI)===7,$right(i?LO:level)===4,$left(i?HI:x)===3};
+            begin : inner
+                logic [7:4] A;
+                checks[0]=$left(i?A:x)===3;
+            end
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["1111111111"]);
+}
+
+#[test]
+fn one_bit_parameters_distinguish_scalars_from_inferred_and_explicit_vectors() {
+    let source = r#"module m;
+        typedef logic scalar_t;
+        localparam bit s=0;
+        localparam scalar_t t=0;
+        localparam logic [0:0] v=0;
+        localparam inferred=1'b1, wide=127'd1;
+        logic [6:0] checks;
+        initial checks={$dimensions(s)===0,$dimensions(t)===0,$dimensions(v)===1,
+            $dimensions(inferred)===1,$bits(inferred)===1,$bits(wide)===127,
+            $dimensions(wide[4])===0};
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["1111111"]);
+}
+
+#[test]
 fn packed_enum_choices_keep_axes_only_for_the_same_declaration() {
     let source = r#"module m;
         typedef enum logic [7:4] {RED,GREEN} color_t;

@@ -46,11 +46,11 @@ pub(crate) fn validate_enums(module: &Module) -> Result<crate::ast::SvEnumValues
                 &mut finished,
             )
             .map_err(invalid)?;
-            let Some((value, signed)) = resolved.bits.get(name) else {
+            let Some((value, ty)) = resolved.bits.get(name) else {
                 return Err(fail("requires an integral value".into()));
             };
             let value = value.clone();
-            let signed = *signed;
+            let signed = ty.signed;
             let width = value.width();
             if member.implicit {
                 if let Some(prev) = &previous {

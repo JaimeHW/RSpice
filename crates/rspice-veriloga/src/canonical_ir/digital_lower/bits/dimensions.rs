@@ -103,11 +103,16 @@ fn two_state_element(lowerer: &ProcessLowerer<'_>, value: &Expression) -> bool {
         _ => value,
     };
     match source {
-        Expression::Identifier(id) => lowerer
-            .constants
-            .layouts
-            .get(&id.name)
-            .is_some_and(|layout| layout.two_state),
+        Expression::Identifier(id) => lowerer.constants.layouts.get(&id.name).map_or_else(
+            || {
+                lowerer
+                    .constants
+                    .bits
+                    .get(&id.name)
+                    .is_some_and(|(_, ty)| ty.two_state)
+            },
+            |layout| layout.two_state,
+        ),
         Expression::Digital(DigitalExpr::IntegralCast(cast)) => match &cast.target {
             IntegralCastTarget::TwoStateElement => true,
             IntegralCastTarget::Width(ty) => {
@@ -170,7 +175,8 @@ fn fill(
     }
     let shape = target.element;
     if let Some((name, consumed)) = target.object {
-        if lowerer.lookup_local(name).is_none()
+        let local = lowerer.lookup_local(name);
+        if local.is_none()
             && let Some(layout) = lowerer.constants.layouts.get(name)
         {
             dims.unpacked = dims.ranges.len() + layout.dimensions.len().saturating_sub(consumed);
@@ -184,9 +190,22 @@ fn fill(
             );
             return Some(layout.two_state);
         }
+        // Only whole values can retain the declared constant type. A
+        // selected bit is a scalar even when its parent was a vector.
+        if consumed == 0
+            && (compare || shape.width == 1)
+            && local.is_none()
+            && !lowerer.index.contains_key(name)
+            && let Some((_, ty)) = lowerer.constants.bits.get(name)
+        {
+            if ty.packed {
+                dims.ranges.push(lowerer.declared_range_of(name));
+            }
+            return Some(ty.two_state);
+        }
         dims.extend_unpacked(lowerer, name, consumed);
         if consumed <= lowerer.array_rank(name) && !shape.real {
-            let is_vector = if let Some(id) = lowerer.lookup_local(name) {
+            let is_vector = if let Some(id) = local {
                 lowerer.locals[usize::from(id)].packed
             } else {
                 shape.width > 1

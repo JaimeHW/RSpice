@@ -9,6 +9,25 @@ use crate::canonical_ir::digital_eval::{
 };
 use std::collections::HashSet;
 
+// A constant's bits alone cannot distinguish a scalar from a one-bit
+// vector, or a two-state declaration from a known four-state value.
+#[derive(Clone, Copy)]
+pub(super) struct ConstantType {
+    pub(super) signed: bool,
+    pub(super) two_state: bool,
+    pub(super) packed: bool,
+}
+
+impl ConstantType {
+    pub(super) fn signal(signal: &DigitalSignal) -> Self {
+        Self {
+            signed: signal.signed,
+            two_state: signal.kind.is_two_state(),
+            packed: signal.width > 1 || signal.bounds.is_some(),
+        }
+    }
+}
+
 /// Canonical values stay in the lowering layer; semantic declarations keep
 /// source expressions and never depend on the executable value representation.
 #[derive(Clone, Default)]
@@ -18,7 +37,7 @@ pub(super) struct ResolvedConstants {
     pub(super) enums: crate::semantic::bits::EnumOrigins,
     pub static_words: HashSet<SmolStr>,
     pub layouts: HashMap<SmolStr, bits::Layout>,
-    pub bits: HashMap<SmolStr, (FourStateValue, bool)>,
+    pub bits: HashMap<SmolStr, (FourStateValue, ConstantType)>,
     pub bounds: HashMap<SmolStr, VectorBounds>,
     integers: HashMap<SmolStr, i64>,
     reals: HashMap<SmolStr, f64>,
@@ -86,8 +105,7 @@ impl ResolvedConstants {
         &mut self,
         name: &SmolStr,
         value: &FourStateValue,
-        bounds: Option<VectorBounds>,
-        signed: bool,
+        source: &DigitalSignal,
     ) {
         // A static local can hide a parameter of the same name.
         self.integers.remove(name);
@@ -95,12 +113,13 @@ impl ResolvedConstants {
         self.short_reals.remove(name);
         self.non_finite_reals.remove(name);
         self.layouts.remove(name);
-        if let Some(range) = bounds {
-            self.bounds.insert(name.clone(), range);
+        if let Some((msb, lsb)) = source.bounds {
+            self.bounds.insert(name.clone(), VectorBounds { msb, lsb });
         } else {
             self.bounds.remove(name);
         }
-        self.bits.insert(name.clone(), (value.clone(), signed));
+        self.bits
+            .insert(name.clone(), (value.clone(), ConstantType::signal(source)));
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -761,7 +780,7 @@ pub(super) fn parameter_assignments(
             && resolved
                 .bits
                 .get(&declaration.name)
-                .is_some_and(|(value, signed)| value.width() == 32 && *signed)
+                .is_some_and(|(value, ty)| value.width() == 32 && ty.signed)
         {
             ParamType::Integer
         } else {
@@ -883,16 +902,14 @@ fn resolve_one(
     let width = bounds
         .map(VectorBounds::width)
         .or_else(|| integer.then_some(32));
+    let packed = !declaration.scalar_integral();
     let (value, inferred_signed, short) = if let Some(width) = width {
         (
             fixed_assignment(
                 &mut lowerer,
                 entry,
                 expression,
-                AssignmentSize {
-                    width,
-                    packed: !declaration.scalar_integral(),
-                },
+                AssignmentSize { width, packed },
             ),
             false,
             false,
@@ -953,9 +970,14 @@ fn resolve_one(
     resolved.reals.remove(name);
     resolved.short_reals.remove(name);
     resolved.non_finite_reals.remove(name);
+    let ty = ConstantType {
+        signed,
+        two_state: declaration.sv_integral.is_some_and(|ty| ty.is_two_state()),
+        packed,
+    };
     match value {
         DigitalScalar::FourState(mut value) => {
-            if declaration.sv_integral.is_some_and(|ty| ty.is_two_state()) {
+            if ty.two_state {
                 value.coerce_two_state();
             }
             if let Some(integer) = value
@@ -964,13 +986,16 @@ fn resolve_one(
             {
                 resolved.integers.insert(name.into(), integer);
             }
-            resolved.bits.insert(name.into(), (value, signed));
+            resolved.bits.insert(name.into(), (value, ty));
         }
         DigitalScalar::Integer(value) => {
             resolved.integers.insert(name.into(), i64::from(value));
             resolved.bits.insert(
                 name.into(),
-                (FourStateValue::from_integer(32, i128::from(value)), true),
+                (
+                    FourStateValue::from_integer(32, i128::from(value)),
+                    ConstantType { signed: true, ..ty },
+                ),
             );
         }
         DigitalScalar::Real(value) => {
@@ -2048,8 +2073,8 @@ fn resolved_literal(
     resolved: &ResolvedConstants,
     span: crate::source::Span,
 ) -> Result<Expression, String> {
-    if let Some((value, signed)) = resolved.bits.get(name) {
-        return packed_literal(value, *signed, span);
+    if let Some((value, ty)) = resolved.bits.get(name) {
+        return packed_literal(value, ty.signed, span);
     }
     let value = resolved
         .real(name)
