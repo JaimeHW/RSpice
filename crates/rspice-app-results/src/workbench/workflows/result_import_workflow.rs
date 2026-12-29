@@ -1552,8 +1552,8 @@ fn result_import_detect_page(
         ),
         ("Coordinate", draft.coordinate_name.clone()),
         ("Coordinate unit", result_import_coordinate_unit_fact(draft)),
-        ("Signals", draft.waveforms.len().to_string()),
-        ("Samples per signal", draft.sample_count.to_string()),
+        ("Signals", grouped_count(draft.waveforms.len())),
+        ("Samples per signal", grouped_count(draft.sample_count)),
     ];
     result_import_plot_facts(&mut facts, draft);
     let choose_log = result_import_block(ui, |ui| {
@@ -1763,8 +1763,8 @@ fn result_import_validate_page(
         ),
         ("Coordinate", draft.coordinate_name.clone()),
         ("Coordinate unit", result_import_coordinate_unit_fact(draft)),
-        ("Included signals", selected.to_string()),
-        ("Samples per signal", draft.sample_count.to_string()),
+        ("Included signals", grouped_count(selected)),
+        ("Samples per signal", grouped_count(draft.sample_count)),
     ];
     result_import_plot_facts(&mut facts, draft);
     facts.push((
