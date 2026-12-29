@@ -622,7 +622,7 @@ fn unresolve_configuration(state: &mut crate::workbench::app_state::AppState) {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_nets_section_states_an_unresolved_configuration_instead_of_buffer_nets() {
+fn the_nets_section_of_an_unresolved_configuration_lists_no_buffer_nets() {
     let mut app = RSpiceApp::test_instance();
     app.state
         .model
@@ -673,8 +673,8 @@ fn the_nets_section_states_an_unresolved_configuration_instead_of_buffer_nets() 
             });
     }));
     assert!(
-        refused.contains("XABSENT"),
-        "the rail must state the projection's own reason: {refused}"
+        !refused.contains("XABSENT"),
+        "Problems states why once, and the rail does not repeat it: {refused}"
     );
     assert!(
         !refused.contains("VOUT"),
