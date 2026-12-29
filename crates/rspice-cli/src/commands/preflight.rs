@@ -145,6 +145,7 @@ fn values_limit(requested: usize, limit: usize) -> CliError {
 }
 
 fn frequency(
+    profile: rspice_core::analysis::ac::AcSweepProfile,
     variation: rspice_core::netlist::FreqVariation,
     points: usize,
     start: f64,
@@ -152,20 +153,23 @@ fn frequency(
     limits: ResourceLimits,
 ) -> Result<(), CliError> {
     use rspice_core::analysis::FrequencyGridError;
-    rspice_core::analysis::ac::try_ac_sweep_point_count_bounded_with_abort(
-        variation,
-        points,
-        start,
-        stop,
-        limits.max_result_values,
-        &crate::abort::ProcessAbort,
-    )
-    .map(|_| ())
-    .map_err(|error| match error {
-        FrequencyGridError::Aborted => CliError::Interrupted,
-        FrequencyGridError::LimitExceeded { requested, limit } => values_limit(requested, limit),
-        error => invalid(error),
-    })
+    profile
+        .point_count(
+            variation,
+            points,
+            start,
+            stop,
+            limits.max_result_values,
+            &crate::abort::ProcessAbort,
+        )
+        .map(|_| ())
+        .map_err(|error| match error {
+            FrequencyGridError::Aborted => CliError::Interrupted,
+            FrequencyGridError::LimitExceeded { requested, limit } => {
+                values_limit(requested, limit)
+            }
+            error => invalid(error),
+        })
 }
 
 fn dc_points(
@@ -331,11 +335,19 @@ fn analysis_request(
             start_freq,
             stop_freq,
             ..
-        } => frequency(*variation, *points, *start_freq, *stop_freq, limits),
+        } => frequency(
+            rspice_core::analysis::ac::AcSweepProfile::for_command(netlist, analysis),
+            *variation,
+            *points,
+            *start_freq,
+            *stop_freq,
+            limits,
+        ),
         AnalysisCommand::Sensitivity {
             ac_sweep: Some(sweep),
             ..
         } => frequency(
+            rspice_core::analysis::ac::AcSweepProfile::Standard,
             sweep.variation,
             sweep.points,
             sweep.start_freq,
@@ -478,6 +490,26 @@ pub(crate) fn check_requests(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_charges_the_same_profiled_frequency_points_as_the_solver() {
+        let mut limits = ResourceLimits::default();
+        limits.max_result_values = 4;
+        for command in [".ac", ".noise V(out) V1"] {
+            for (source, fits) in [("ltspice", false), ("qspice", true)] {
+                let deck = Netlist::parse(&format!(
+                    "profiled grid\n.options rspice_source={source}\nV1 out 0 AC 1\n\
+                     R1 out 0 1k\n{command} dec 3 1 19.2\n.end"
+                ))
+                .unwrap();
+                assert_eq!(
+                    analysis_request(&deck, &deck.analyses[0], limits, None).is_ok(),
+                    fits,
+                    "{command} {source}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_periodic_scattering_cards_noise_keywords_are_read_before_anything_solves() {

@@ -155,7 +155,11 @@ pub(super) fn generate_frequency_sweep(
         stop_freq,
         &crate::abort::ProcessAbort,
     )
-    .map_err(|error| match error {
+    .map_err(frequency_sweep_error)
+}
+
+pub(super) fn frequency_sweep_error(error: rspice_core::analysis::FrequencyGridError) -> CliError {
+    match error {
         rspice_core::analysis::FrequencyGridError::Aborted => CliError::Interrupted,
         error @ (rspice_core::analysis::FrequencyGridError::Allocation { .. }
             | rspice_core::analysis::FrequencyGridError::LimitExceeded { .. }) => {
@@ -168,7 +172,7 @@ pub(super) fn generate_frequency_sweep(
                     .to_string(),
             ),
         },
-    })
+    }
 }
 
 pub(super) fn map_hdf5_output_error(path: &Path, err: crate::hdf5::Hdf5Error) -> CliError {

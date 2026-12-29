@@ -885,6 +885,25 @@ pub(super) fn finish_ac_table(
     finish_ac(ctx, &table.points, Some(table), &[], false)
 }
 
+fn ac_noise_grid(
+    ctx: &RunContext<'_>,
+    variation: rspice_core::netlist::FreqVariation,
+    points: usize,
+    start: f64,
+    stop: f64,
+) -> Result<Vec<f64>, CliError> {
+    rspice_core::analysis::ac::AcSweepProfile::for_netlist(ctx.netlist)
+        .frequencies(
+            variation,
+            points,
+            start,
+            stop,
+            ctx.engine.config().resource_limits.max_result_values,
+            &crate::abort::ProcessAbort,
+        )
+        .map_err(shared::frequency_sweep_error)
+}
+
 pub(super) fn run_ac(
     ctx: &RunContext<'_>,
     variation: rspice_core::netlist::FreqVariation,
@@ -899,7 +918,7 @@ pub(super) fn run_ac(
         ))?;
     }
 
-    let frequencies = generate_frequency_sweep(variation, points, start_freq, stop_freq)?;
+    let frequencies = ac_noise_grid(ctx, variation, points, start_freq, stop_freq)?;
     run_ac_frequencies(ctx, frequencies, is_logarithmic(variation))
 }
 
@@ -1513,7 +1532,7 @@ pub(super) fn run_noise(
         });
     }
 
-    let frequencies = generate_frequency_sweep(variation, points, start_freq, stop_freq)?;
+    let frequencies = ac_noise_grid(ctx, variation, points, start_freq, stop_freq)?;
     // Flat noise exports carry only spectra and, for RAW, band totals.
     // A typed document, an authored projection or the console's ranked
     // table can require full AC vectors and per-mechanism attribution.
