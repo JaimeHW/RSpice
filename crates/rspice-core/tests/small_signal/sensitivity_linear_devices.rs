@@ -737,6 +737,36 @@ fn branch_form_resistance_has_the_same_physical_derivative() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sensitivity_freezes_temperature_expressions_at_the_deck_bias() {
+    for (card, variable) in [(".temp 75", "TEMP"), (".options temp=75", "TEMPER")] {
+        let body = format!(
+            "Hot divider\n.param p=1\n{card}\nV1 in 0 1 AC 1\nR1 in out {{1k*p*{variable}}}\nR2 out 0 25k\n"
+        );
+        for sweep in ["", " AC LIN 1 1 1"] {
+            let (value, r, dr, dp) = match run(&body, "V(out)", "R1:R PARAM:p", sweep) {
+                SensitivityCardResult::Dc(dc) => (
+                    dc.output_value.into(),
+                    dc.get("R1").unwrap().nominal_value,
+                    dc.get("R1").unwrap().absolute.into(),
+                    dc.get("PARAM:P").unwrap().absolute.into(),
+                ),
+                SensitivityCardResult::Ac(ac) => (
+                    ac.output_values[0],
+                    ac.get("R1").unwrap().nominal_value,
+                    ac.get("R1").unwrap().absolute[0],
+                    ac.get("PARAM:P").unwrap().absolute[0],
+                ),
+            };
+            close(value, 0.25.into());
+            close(r.into(), 75e3.into());
+            close(dr, (-2.5e-6).into());
+            close(dp, (-0.1875).into());
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn temperature_dependent_resistors_keep_the_physical_field_scaling() {
     let body = "Temperature derivative\n.temp 127\n.options tnom=27\nV1 in 0 DC 1 AC 1\nR1 in out 1k tc1=0.001\nRload out 0 1k\n";
     let expected = -1.1 * 1000.0 / 2100.0_f64.powi(2);

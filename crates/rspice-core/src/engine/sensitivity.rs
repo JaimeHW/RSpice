@@ -1320,7 +1320,7 @@ impl Engine {
         // original hierarchy and discard those edits.
         flat.source_text = None;
         flat.source_path = None;
-        Self::resolve_element_value_expressions(&mut flat, self.config.temperature);
+        self.resolve_element_value_expressions(&mut flat);
         Ok(flat)
     }
 
@@ -1350,7 +1350,7 @@ impl Engine {
     /// reads circuit state builds a behavioural element, which has no scalar
     /// value to differentiate and gets the treatment every behavioural element
     /// gets: no value row, the same answer `B1 out 0 V={...}` has always given.
-    fn resolve_element_value_expressions(flat: &mut Netlist, temperature_kelvin: Value) {
+    fn resolve_element_value_expressions(&self, flat: &mut Netlist) {
         fn scalar_value(kind: &ElementKind) -> Option<(Value, &str)> {
             let (value, value_expr) = match kind {
                 ElementKind::Resistor {
@@ -1376,6 +1376,12 @@ impl Engine {
                 (!value.is_finite()).then(|| (index, expression.to_owned()))
             })
             .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
+        }
+        // Freeze the scalar at the same temperature as the circuit builder,
+        // including deck options, fixed overrides and a swept TEMP coordinate.
+        let temperature_kelvin = self.config_for_deck(flat).temperature;
         for (index, expression) in pending {
             let Some(resolved) = crate::engine::builder::resolved_element_value_expression(
                 flat,

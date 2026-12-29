@@ -807,6 +807,30 @@ mod tests {
     }
 
     #[test]
+    fn xyce_sensitivity_replays_passive_expressions_at_each_point_temperature() {
+        for axis in ["V1 1 3 1", "p 1 3 1", "TEMP 25 75 25"] {
+            let deck = xyce(&format!(
+                "Hot divider\n.param p=1\n.temp 75\nV1 in 0 1\nR1 in out {{1k*p*TEMP}}\nR2 out 0 25k\n\
+                 .dc {axis}\n.sens objfunc={{V(out)}} param=R1:R\n.end\n"
+            ));
+            let points = study(&deck).unwrap();
+            assert_eq!(points.len(), 3);
+            for point in points {
+                let x = point.sweep_value;
+                let (voltage, r) = match axis {
+                    "V1 1 3 1" => (x, 75e3),
+                    "p 1 3 1" => (1., 75e3 * x),
+                    _ => (1., 1e3 * x),
+                };
+                let objective = &point.objectives[0];
+                let derivative = -voltage * 25e3 / (r + 25e3).powi(2);
+                assert!((objective.output_value - voltage * 25e3 / (r + 25e3)).abs() < 1e-12);
+                assert!((objective.sensitivities[0].absolute - derivative).abs() < 1e-15);
+            }
+        }
+    }
+
+    #[test]
     fn xyce_sensitivity_reads_the_differential_bias_of_each_sweep_point() {
         let netlist = xyce(
             "Swept drop\nV1 c d 0\nV2 d 0 1e18\nR1 c d 1\n\
