@@ -958,30 +958,41 @@ mod tests {
         );
     }
 
-    /// Above the end of a resistor a name stands less than a letter's width
-    /// from the resistor's own. One put down does not go there, and one
-    /// stood there by hand is copied there.
+    /// A pasted name keeps a hand-picked side if the drawing leaves room.
+    /// At the pin the resistor artwork clears the letters, but the solid
+    /// bounding box used without artwork covers them. Beyond the end of
+    /// the lead the name is clear in both builds.
     #[test]
     fn a_pasted_name_keeps_a_side_it_covers_nothing_on() {
         let mut part = Component::new(1, ComponentType::Resistor, Point::new(100, 100));
         part.name = "R1".to_owned();
         let (_, end) = part.terminal_positions()[1];
-        let named = |id| NetLabel {
-            side: NetLabelSide::Above,
-            ..NetLabel::new(id, end, "out".to_owned())
-        };
-        let copied = ClipboardData {
-            components: vec![part.clone()],
-            net_labels: vec![named(2)],
-            ..ClipboardData::default()
-        };
-        let mut landed = sheet(vec![part], vec![]);
-        landed.net_labels = vec![named(7)];
-        let ground = LabelGround::of(&landed, &|_| false);
-        assert_eq!(
-            pasted_label_sides(&copied, ground, &[(2, 7)], |_| None),
-            vec![]
-        );
+        for (at, clear) in [
+            (end, cfg!(feature = "symbol-artwork")),
+            (Point::new(end.x + 40, end.y), true),
+        ] {
+            let named = |id| NetLabel {
+                side: NetLabelSide::Above,
+                ..NetLabel::new(id, at, "out".to_owned())
+            };
+            let copied = ClipboardData {
+                components: vec![part.clone()],
+                net_labels: vec![named(2)],
+                ..ClipboardData::default()
+            };
+            let mut landed = sheet(vec![part.clone()], vec![]);
+            landed.net_labels = vec![named(7)];
+            let ground = LabelGround::of(&landed, &|_| false);
+            let label = &landed.net_labels[0];
+            let ink = SheetInk::of(ground, |_: &Component| None, name_reach(label));
+            assert_eq!(ink.is_clear(label, label.side), clear);
+            let changes = pasted_label_sides(&copied, ground, &[(2, 7)], |_| None);
+            if clear {
+                assert_eq!(changes, vec![]);
+            } else {
+                assert_eq!(changes, vec![(7, NetLabelSide::Right)]);
+            }
+        }
     }
 
     /// Two wires a grid step apart, each with its net's name at its end: a
