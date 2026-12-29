@@ -410,14 +410,19 @@ pub fn draw_bus(
         painter.add(egui::Shape::line(centerline, Stroke::new(width, color)));
     }
 
-    if let (Some(declaration), Some(placed)) = (
-        &bus.declaration,
-        label_layout::bus_declaration_placement(bus),
-    ) {
+    if let (Some(declaration), Some((placed, anchor))) =
+        (&bus.declaration, label_layout::bus_declaration_layout(bus))
+    {
         let title = declaration.to_string();
         let bounds = label_layout::text_box(placed, &title, SMALL_TEXT_WORLD);
         let count = declaration.width().to_string();
         let origin = viewport.schematic_to_screen(Point::origin());
+        super::net_labels::draw_name_anchor(
+            painter,
+            origin + layout_pos(anchor).to_vec2() * viewport.zoom,
+            lod::diamond_half_pt(viewport.zoom),
+            palette.net_label,
+        );
         for mark in label_layout::bus_width_marks(bus, bounds, &count) {
             let points = mark
                 .slash
@@ -2139,7 +2144,12 @@ mod tests {
                     .filter(|&y| canvas.pixel(x, y) != Some(canvas.background()))
                     .collect::<Vec<_>>()
             };
-            let body = rows(211);
+            let body = rows(224);
+            let anchor = rows((250.0 - 40.0 * zoom) as usize);
+            assert!(
+                anchor.len() > body.len(),
+                "the declaration has its own diamond"
+            );
             let end = rows(248);
             assert!(body == end && !end.is_empty(), "body {body:?}, end {end:?}");
             assert!(body.windows(2).all(|pair| pair[1] == pair[0] + 1));

@@ -244,6 +244,10 @@ mod tests {
         let name = text_box(placed, "RX[7:0]", SMALL_TEXT_WORLD);
         assert!(name.min.x > 0.0 && name.max.x < 120.0 && name.max.y < -4.0);
         assert_eq!(placed.anchor.x, 60.0);
+        assert_eq!(
+            bus_declaration_layout(&bus).unwrap().1,
+            LayoutPoint::new(60.0, 0.0)
+        );
         bus.points.reverse();
         assert_eq!(bus_declaration_placement(&bus), Some(placed));
         bus.points = vec![Point::new(0, 0), Point::new(0, 120)];
@@ -505,6 +509,12 @@ pub fn text_box(placed: PlacedText, text: &str, size: f32) -> LayoutRect {
 /// Choose a long straight run, breaking ties by geometry so drawing the
 /// route in reverse leaves its name in the same place.
 pub fn bus_declaration_placement(bus: &Bus) -> Option<PlacedText> {
+    bus_declaration_layout(bus).map(|(text, _)| text)
+}
+
+/// The bus title and its visual attachment on the same straight run.
+/// The marker is part of the declaration, never a junction or a separate net.
+pub fn bus_declaration_layout(bus: &Bus) -> Option<(PlacedText, LayoutPoint)> {
     bus.declaration.as_ref()?;
     let run = bus.points.windows(2).max_by_key(|pair| {
         let (a, b) = (pair[0], pair[1]);
@@ -521,7 +531,7 @@ pub fn bus_declaration_placement(bus: &Bus) -> Option<PlacedText> {
     let x = (a.x as f32 + b.x as f32) * 0.5;
     let y = (a.y as f32 + b.y as f32) * 0.5;
     let gap = BUS_DECLARATION_OFFSET;
-    Some(if a.y == b.y {
+    let placed = if a.y == b.y {
         PlacedText::new(
             LayoutPoint::new(x, y + gap.y),
             TextEdge::Center,
@@ -542,7 +552,8 @@ pub fn bus_declaration_placement(bus: &Bus) -> Option<PlacedText> {
             (gap.x, TextEdge::Start)
         };
         PlacedText::new(LayoutPoint::new(x + dx, y + gap.y), edge, TextEdge::End)
-    })
+    };
+    Some((placed, LayoutPoint::new(x, y)))
 }
 
 /// A width slash and its bit count. The pin lead itself belongs to the symbol.

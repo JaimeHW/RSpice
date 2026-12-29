@@ -397,6 +397,24 @@ pub(crate) fn connector_tab_marks(
         .collect()
 }
 
+pub(super) fn draw_name_anchor(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    radius: f32,
+    color: egui::Color32,
+) {
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            anchor + vec2(0.0, -radius),
+            anchor + vec2(radius, 0.0),
+            anchor + vec2(0.0, radius),
+            anchor + vec2(-radius, 0.0),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
 pub fn draw_net_label(
     painter: &Painter,
     viewport: &Viewport,
@@ -483,23 +501,18 @@ pub fn draw_net_label_attached(
         draw_hover_outline(painter, layout.decoration_rect.shrink(POINTER_SLOP));
     }
 
-    let attachment_radius = layout.attachment_radius;
     let diamond = match attachment {
         Some(ink) if !preview => ink.colour(palette),
         Some(_) | None => text_color,
     };
     match label.drawing {
         NetLabelDrawing::Native => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    layout.attachment + vec2(0.0, -attachment_radius),
-                    layout.attachment + vec2(attachment_radius, 0.0),
-                    layout.attachment + vec2(0.0, attachment_radius),
-                    layout.attachment + vec2(-attachment_radius, 0.0),
-                ],
+            draw_name_anchor(
+                painter,
+                layout.attachment,
+                layout.attachment_radius,
                 diamond,
-                Stroke::NONE,
-            ));
+            );
         }
         NetLabelDrawing::Lettered { .. }
         | NetLabelDrawing::Outlined { .. }

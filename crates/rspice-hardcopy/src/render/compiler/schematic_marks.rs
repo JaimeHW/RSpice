@@ -34,6 +34,38 @@ pub(super) fn width_um(world: f32) -> Length {
 }
 
 impl SemanticSceneCompiler<'_> {
+    fn label_diamond(&mut self, x: f32, y: f32, half: f32) -> Result<(), HardcopyRenderError> {
+        self.label_marker(
+            [(x, y - half), (x + half, y), (x, y + half), (x - half, y)],
+            true,
+        )
+    }
+
+    fn label_marker(
+        &mut self,
+        corners: [(f32, f32); 4],
+        filled: bool,
+    ) -> Result<(), HardcopyRenderError> {
+        let ink = SemanticColor::Exact(super::schematic_text::NET_INK);
+        let points = corners
+            .into_iter()
+            .map(|(x, y)| self.layout_point(LayoutPoint::new(x, y)))
+            .collect::<Result<_, _>>()?;
+        self.primitives.push(ScenePrimitive::Polyline {
+            points,
+            closed: true,
+            // A hairline in the fill's ink, so the mark is its own size.
+            stroke: StrokeStyle::try_new(
+                ink,
+                Length::from_micrometres(25),
+                StrokePattern::Solid,
+                None,
+            )?,
+            fill: filled.then(|| SceneFill::solid(ink)),
+        });
+        Ok(())
+    }
+
     /// A single bus path in the mapped conductor ink.
     pub(super) fn schematic_bus(
         &mut self,
@@ -49,6 +81,13 @@ impl SemanticSceneCompiler<'_> {
             });
         }
         if let (Some(declaration), Some(vector)) = (bus_declaration_text(bus), &bus.declaration) {
+            if let Some((_, anchor)) = label_layout::bus_declaration_layout(bus) {
+                self.label_diamond(
+                    anchor.x,
+                    anchor.y,
+                    label_layout::NET_LABEL_DIAMOND_HALF_WORLD,
+                )?;
+            }
             let count = vector.width().to_string();
             for mark in label_layout::bus_width_marks(bus, declaration.bounds(), &count) {
                 self.primitives.push(ScenePrimitive::Line {
@@ -110,13 +149,10 @@ impl SemanticSceneCompiler<'_> {
         // The diamond an RSpice label attaches by, or the open-pin square of
         // a pin a drawing left open; a flag from a drawing draws neither.
         let (half, open_pin) = (layout.diamond_half, layout.open_pin_half);
-        let mark = if half > 0.0 {
-            Some((
-                [(x, y - half), (x + half, y), (x, y + half), (x - half, y)],
-                true,
-            ))
+        if half > 0.0 {
+            self.label_diamond(x, y, half)?;
         } else if open_pin > 0.0 {
-            Some((
+            self.label_marker(
                 [
                     (x - open_pin, y - open_pin),
                     (x + open_pin, y - open_pin),
@@ -124,27 +160,7 @@ impl SemanticSceneCompiler<'_> {
                     (x - open_pin, y + open_pin),
                 ],
                 false,
-            ))
-        } else {
-            None
-        };
-        if let Some((corners, filled)) = mark {
-            let points = corners
-                .into_iter()
-                .map(|(x, y)| self.layout_point(LayoutPoint::new(x, y)))
-                .collect::<Result<_, _>>()?;
-            self.primitives.push(ScenePrimitive::Polyline {
-                points,
-                closed: true,
-                // A hairline in the fill's ink, so the mark is its own size.
-                stroke: StrokeStyle::try_new(
-                    ink,
-                    Length::from_micrometres(25),
-                    StrokePattern::Solid,
-                    None,
-                )?,
-                fill: filled.then(|| SceneFill::solid(ink)),
-            });
+            )?;
         }
         if !layout.name.is_empty() {
             self.schematic_text(&net_label_text(label))?;
