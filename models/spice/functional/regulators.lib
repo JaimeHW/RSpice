@@ -36,48 +36,167 @@ DR A K DREV
 * A follower between IN and OUT driven by an integrator of bandwidth BW that
 * holds OUT at VOUT above GND, falling by LREG from no load to IOUT; IQ flows
 * from IN to GND. With TYPE=1 the GND pin is ADJ, which IADJ flows out of, and
-* OUT stands VREF above it; IMIN flows from IN to OUT, so OUT rises when
-* loaded by less. A negative output voltage makes the whole part negative. The
-* drive is clamped at what the input leaves it, VDO from IN to OUT at IOUT and
-* VDOL at no load, and at the current limit ILIM. With PROT=1 the limit falls
-* as the voltage from IN to OUT rises, to half at VHALF; with PROT=2 it falls
-* to ISC as the output falls, halfway at 0.3 of its voltage. Either is whole
-* again for an output pulled well below GND, which keeps a load drawn as a
-* current source from dragging it away. Each limit is a clamp on the drive, so
-* it leaves an output that is being regulated, and its ripple, alone. PSRR is
-* the ripple rejection at low frequency, falling beyond FPSRR. CFT is a
-* capacitance from IN to OUT, which carries fast ripple and steps on the input
-* past the regulator. VN is the output noise from 10 Hz to 100 kHz. The
-* defaults are a 5 V, 1 A regulator with a dropout voltage of 2 V.
+* OUT stands VREF above it; IMIN flows from IN to OUT, so OUT rises when loaded
+* by less. A negative output voltage makes the whole part negative. The drive is
+* clamped at what the input leaves it, VDO from IN to OUT at IOUT and VDOL at no
+* load, which is VDO at most, and at the current limit ILIM. With PROT=1 the
+* limit falls as the voltage from IN to OUT rises, to half at VHALF, or not at
+* all with VHALF at zero; with PROT=2 it falls to ISC as the output falls,
+* halfway at 0.3 of its voltage. With TYPE=0 a diode from GND to OUT takes over
+* at 0.7 V. The part breaks down when more than VBR stands from IN to OUT. With
+* VBR at zero a part with TYPE=1, which has no ground, and PROT=1 does so at 5
+* times VHALF and not below 100 V, and any other part never. That bounds how far
+* a load drawn as a current source, or a coil, can drag the output. VBR is no
+* rating. Such a load can hold the output of a part whose limit has fallen below
+* it, as it can hold a real one, and the operating point may be that state. A
+* limit that falls as the voltage rises is a negative resistance: a coil in the
+* load can swing for good while the limit acts. Each limit is a clamp on the
+* drive, so it leaves an output that is being regulated, and its ripple, alone.
+* PSRR is the ripple rejection at low frequency, falling beyond FPSRR, as a
+* capacitance from IN to the follower's drive makes it fall. CFT is a
+* capacitance from IN to OUT, with 10 mohm in series. Keep it below about
+* IOUT*(1-KF)/(2*pi*FPSRR*10^(PSRR/20)): from there on a coil of quality 30 in
+* the load, fed as by a current source, can swing for good after a large step,
+* and from 2.5 times that on after a small one. VN is the output noise from 10
+* Hz to 100 kHz.
+* The follower conducts with its full slope at zero volts everywhere, where a
+* simulator begins, and the levels around it are shifted by 4 mV to match. The
+* defaults are a 5 V, 1 A regulator with a dropout voltage of 2 V. LREG, FPSRR
+* and BW have floors of 1 uV and 1 Hz, VDO one of 10 mV, and VDOL is taken as at
+* least 4 percent of the rest of VDO, so that a dead input passes nothing.
+* The settings from TCV1 on describe a named device and are off at zero; dT is
+* the temperature above 25 C. TCV1 and TCV2 bend the reference with dT and its
+* square. TLREG makes LREG, and TPSRR the ripple that comes through, grow by a
+* share per kelvin, compounded; TVDOL moves VDOL by volts per kelvin and TRDO
+* the rest of the dropout by a share per kelvin. Heating lowers the reference by
+* the share KTH per watt in the follower, with the time constant TTH1, and by
+* the share KTH2 with TTH2, both together by less than 5 percent. While the
+* output is below what it is set to, GLL passes this current per volt between
+* VLL and VDOL, before the follower starts; it is off when VLL is not below
+* VDOL. IMIN grows by KMIN per volt from IN to OUT and begins at VBON; IADJ and
+* IQ grow by KADJ per volt. KF is the share of the integrator's capacitance, up
+* to 0.95, that lies between the drive and OUT instead of GND, which raises the
+* output impedance at high frequency. VB bounds the error of a low output that
+* the integrator follows, which sets how a large load step comes back. It is
+* given for an output of VREF and grows with VOUT, and is taken as at least 5
+* times LREG. With it the drive waits just below the set voltage while OUT
+* stands above it, instead of following OUT up.
+* With VFE a fast edge at IN also moves the output. VFE is about the largest
+* move of the voltage from GND to OUT, given for an output of VREF; it grows
+* with VOUT. FFE is the frequency from which ripple at IN comes through whole.
+* An edge of more than about 0.64*VFE*FFE volts per second moves the output by
+* up to its own height, and TFE sets how long that lasts, about 8 times TFE
+* without a capacitor at OUT. Slower edges and ripple come through as FFE says.
+* The loop leaves the move alone until it has gone by itself, but only what
+* changes within about 200 us counts as one, and no limit takes part in it. So a
+* ripple that goes on leaves the average of a loaded output where it is. With
+* VFE the drive also waits lower, by VFE, while OUT stands above the set
+* voltage. Otherwise each edge would lift a lightly loaded capacitor at OUT
+* again. A load that comes back before OUT has come down therefore finds the
+* drive low and pulls the output down further than one that comes at rest. Once
+* OUT is 1.2 percent low on average over about 20 us the drive no longer waits
+* lower, but just short of where the follower starts. That keeps the average of
+* a circuit that switches the part on and off near its set voltage.
+* VBACK is the voltage from OUT to IN at which the junction of the pass
+* transistor begins to carry current backwards, as when the input is shorted
+* while a capacitor holds the output. Nothing in the part limits that current.
+* At zero nothing flows back.
+* RADJ is the resistance of the path between ADJ and OUT of a part with TYPE=1.
+* It carries current when OUT stands more than 0.65 V below ADJ, as when the
+* output is shorted while a capacitor holds ADJ, or more than 6 V above it. At
+* zero there is no such path.
 .subckt RSPICE_FN_LINREG IN COM OUT TYPE=0 VOUT=5 VREF=1.25 IOUT=1 VDO=2 VDOL=1.4 LREG=8m
 + ILIM=2.4 PROT=1 VHALF=22.5 ISC=1 PSRR=80 FPSRR=1.6k BW=160k VN=40u IQ=5m IMIN=3.5m IADJ=50u CFT=0
++ TCV1=0 TCV2=0 TLREG=0 TPSRR=0 TVDOL=0 TRDO=0 KTH=0 TTH1=200u KTH2=0 TTH2=20m GLL=0 VLL=0.65
++ KMIN=0 VBON=0 KADJ=0 KF=0 VB=0 VBR=0 VBACK=0 RADJ=0 VFE=0 FFE=15e6 TFE=300n
 .func sp(x) {uramp(x)+ln(1+exp(-abs(x)))}
-.param vset={if(TYPE==1,VREF,VOUT)} sgn={if(vset<0,-1,1)}
+.param vset={if(TYPE==1,VREF,VOUT)} sgn={if(vset<0,-1,1)} dt={TEMP-25} fbw={max(BW,1)} gi={2*pi*fbw*100p}
+.param vdl={max(if(VDOL<VDO,min(VDOL,VDO-10m),VDO-max(10m,VDO/50)),0)} vdr={max((VDO-vdl)*(1+TRDO*dt),10m)} vd0={max(vdl+TVDOL*dt,max(min(vdl,30m),vdr/25))}
+.param lr={if(abs(LREG)<1u,1u,LREG)*exp(TLREG*dt)} ks={min(max(KF,0),0.95)} fbn={fbw/(1-ks)} rc={min(10,6m/max(gi*abs(vset),1u))}
+.param vr0={abs(vset)*max(1+TCV1*dt+TCV2*dt*dt,0.1)-10m*lr} vbk={if(VBR>0,VBR,5*max(VHALF,20))} vbs={max(VB*if(TYPE==1,1,abs(VOUT)/max(abs(VREF),1m)),5*abs(lr))}
 ES NS 0 OUT COM {sgn}
-VR NR 0 {abs(vset)}
-A1 NS NR 0 0 0 0 NX 0 OTA G={2*pi*BW*100p} LINEAR VHIGH=1e9 VLOW=-1e9
-+ EN={VN/sqrt(BW*atan(1e5/BW))}
-RX NX NR {0.4/(LREG*2*pi*BW*100p)} NOISY=0
-CX NX 0 100p
-BLM NLM NS V=0.4*ILIM/IOUT*V(NL)
-A2 NLM NLM NLM NLM NLM NLM NX NLM OTA G=0 LINEAR VHIGH=0 VLOW=-1e9 RCLAMP=10 EPSILON=5m
-A4 NS NS NS NS NS NS NX NS OTA G=0 LINEAR VHIGH=1e9 VLOW=-10m RCLAMP=10 EPSILON=5m
+.if (VFE>0)
+EC NC NS 0 NH {300*if(TYPE==1,1,abs(VOUT)/max(abs(VREF),1m))}
+CH NU NH 100f
+RH NH 0 {200u/100f} noiseless
+CU NPX NU 100p
+CG NU 0 9.9n
+RU NU 0 {max(TFE,10n)/10n} noiseless
+BU NU 0 I=60n*pi*FFE*V(NU)*((300*V(NU)/VFE)**8/(1+10m*(300*V(NU)/VFE)**8)+1/(1+(1875*V(NU)/VFE)**6))
+.else
+VC NC NS 0
+.endif
+.if (KTH+KTH2>0)
+BR NR 0 V=vr0-abs(vset)*50m*tanh(V(NT1)/50m)
+.else
+VR NR 0 {vr0}
+.endif
+A1 NC NR 0 0 0 0 NX 0 OTA G={gi} LINEAR VHIGH=1e9 VLOW=-1e9
++ EN={VN*if(VB>0,0.967,1)/sqrt(fbn*atan(1e5/fbn))}
+RX NX NR {0.4/(lr*gi)} noiseless
+CX NX 0 {(1-ks)*100p}
+.if (KF>0)
+CK NX NK {ks*100p}
+RK NK NC 100 noiseless
+.endif
+.if (VB>0)
+BB NX 0 I=gi*0.285*vbs*(sp((V(NR)-V(NS)-uramp(V(NC)-V(NS)-10m)-vbs)/(0.3*vbs))-0.0350524)
+.endif
+BLM NLM NS V=0.4*ILIM/IOUT*V(NL)-4m+uramp(V(NC)-V(NS)-10m)
+A2 NLM NLM NLM NLM NLM NLM NX NLM OTA G=0 LINEAR VHIGH=0 VLOW=-1e9 RCLAMP={rc} EPSILON=5m
 EP NP 0 IN OUT {sgn}
-ED ND1 NS NP 0 {0.4/max(VDO-VDOL,10m)}
-VD ND1 ND {0.4*VDOL/max(VDO-VDOL,10m)}
-A3 ND ND ND ND ND ND NX ND OTA G=0 LINEAR VHIGH=0 VLOW=-1e9 RCLAMP=10 EPSILON=5m
-RP NP NQ 1Meg NOISY=0
-CP NP NQ {1/(2*pi*FPSRR*1Meg)}
+BDL ND NS V=0.4*(V(NP)-vd0)/vdr-4m+uramp(V(NC)-V(NS)-10m)
+A3 ND ND ND ND ND ND NX ND OTA G=0 LINEAR VHIGH=0 VLOW=-1e9 RCLAMP={rc} EPSILON=5m
+RP NP NQ 1Meg noiseless
+RPX NP NPX {if(VFE>0,1,100p*2*pi*max(FPSRR,1)*1Meg)} noiseless
+CP NPX NQ {1/(2*pi*max(FPSRR,1)*1Meg)}
 VP NQ 0 0
-FP 0 NX VP {1Meg*2*pi*BW*100p*10^(-PSRR/20)}
-BP IN OUT I=sgn*2m*IOUT*sp((V(NX)-V(NS))/0.8m)
-BL NL 0 V=if(PROT==1,1/(1+pwr(uramp(V(NP))/VHALF*min(uramp(1+V(NS)/abs(vset)),1),3)),
+FP 0 NX VP {1Meg*gi*10**(-PSRR/20)*exp(TPSRR*dt)}
+.if (KTH+KTH2>0)
+BT 0 NT1 I=10u*V(NP)*2m*IOUT*sp((V(NX)-V(NC))/0.8m+5)
+RT1 NT1 NT2 {max(KTH,1n)*100k} noiseless
+CT1 NT1 NT2 {TTH1/max(KTH,1n)/100k}
+RT2 NT2 0 {max(KTH2,1n)*100k} noiseless
+CT2 NT2 0 {TTH2/max(KTH2,1n)/100k}
+.endif
+.if (VB*VFE>0)
+RW NS NW 1k noiseless
+CW NW 0 {20u/1k}
+BR2 0 NX I=100m*uramp(min(V(NF),V(NC))-14m-V(NX))*(0.5*(1+tanh((V(NR)-V(NW))/{4m*abs(vset)}-3)))**2
+.endif
+.if (VB>0)
+BFL NF 0 V=V(NS)-5m*sp((V(NS)-V(NR))/5m)
+A4 NF NF NF NF NF NF NX NF OTA G=0 LINEAR VHIGH=1e9 VLOW={-14m-VFE*if(TYPE==1,1,abs(VOUT)/max(abs(VREF),1m))} RCLAMP={rc} EPSILON=5m
+.else
+A4 NS NS NS NS NS NS NX NS OTA G=0 LINEAR VHIGH=1e9 VLOW=-14m RCLAMP={rc} EPSILON=5m
+.endif
+BP IN OUT I=sgn*2m*IOUT*sp((V(NX)-V(NC))/0.8m+5)
+.if (VBR+(TYPE==1)*(PROT==1)>0)
+BK IN OUT I=sgn*20*IOUT*uramp((V(NP)-vbk)/max(VHALF,20))**2
+.endif
+.if (VBACK>0)
+BJ OUT IN I=sgn*20*IOUT*uramp(-V(NP)-VBACK)**2*0.5*(1-tanh((V(NX)-V(NC)+50m)/10m))
+.endif
+.if (RADJ*(TYPE==1)>0)
+BA COM OUT I=sgn*30m*(sp((-V(NS)-0.65)/30m)-sp((V(NS)-6)/30m))/RADJ
+.endif
+.if (GLL>0)
+BG IN OUT I=sgn*if(VLL<vd0,GLL,0)*40m*uramp(tanh(V(NP)/40m))*(sp((V(NP)-VLL)/40m)-sp((V(NP)-vd0)/40m))*0.5*(1+tanh((V(NR)-V(NS)-20m)/10m))
+.endif
+BL NL 0 V=if(PROT==1,1/(1+pwr(uramp(V(NP))*{if(VHALF>0,1/max(VHALF,1m),0)}*if(TYPE==1,1,min(uramp(1+V(NS)/abs(vset)),1)),3)),
 + if(PROT==2,ISC/ILIM+(1-ISC/ILIM)/(1+pwr(0.3/max(abs(V(NS)/vset),1m),4)),1))
-RNL NL 0 1Meg NOISY=0
-BQ IN COM I=if(TYPE==1,IADJ,IQ)*tanh(V(IN,COM))
-BM IN OUT I=if(TYPE==1,IMIN,0)*tanh(V(IN,OUT))
-CF IN OUT {CFT}
-RO OUT COM 100Meg NOISY=0
+.if (TYPE==0)
+BD COM OUT I=sgn*40*uramp(-0.6-sgn*V(OUT,COM))**2
+.endif
+RNL NL 0 1Meg noiseless
+BQ IN COM I=if(TYPE==1,IADJ,IQ)*tanh(V(IN,COM))*(1+KADJ*uramp(V(NP)))
+.if (VBON>0)
+BM IN OUT I=if(TYPE==1,IMIN,0)*tanh(V(IN,OUT))*(1+KMIN*uramp(V(NP)))*0.5*(1+tanh((V(NP)-VBON)/0.24))
+.else
+BM IN OUT I=if(TYPE==1,IMIN,0)*tanh(V(IN,OUT))*(1+KMIN*uramp(V(NP)))
+.endif
+CF IN OUT {CFT} Rser=10m
+RO OUT COM 100Meg noiseless
 .ends RSPICE_FN_LINREG
 
 * Half-bridge gate driver. Pins: HI LI VDD VSS HB HO HS LO.
