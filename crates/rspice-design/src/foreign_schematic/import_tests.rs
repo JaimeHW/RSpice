@@ -510,7 +510,7 @@ fn a_drawings_numbers_are_written_as_every_program_reads_them() {
     assert_eq!(written("R1"), "4.7K tc=0.5m");
     assert_eq!(written("R2"), "{2*rload+3.3+1e-3m*10xfoo} ");
     assert_eq!(written("R3"), "10 ");
-    assert_eq!(written("C1"), "4.7n Rser=2.2m Lser=1m");
+    assert_eq!(written("C1"), "4.7n rser=2.2m Lser=1m");
     assert_eq!(written("Q1"), "2N2222 ");
     assert_eq!(written("V1"), "0 v2=3.3 td=0 tr=1n tf=1n pw=4.7u per=10u");
     assert_eq!(written("B1"), "V=V(2n2)*4.7k*.5M ");
