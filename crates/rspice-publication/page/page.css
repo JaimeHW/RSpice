@@ -502,6 +502,7 @@ aside footer button:hover { color: #fff; }
   .grip { display: none; }
   .pane > header { height: 38px; }
   .pane :is(.nm, .path) { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pane .path:has(.list:not([hidden])) { overflow: visible; }
   .tools .ico { width: 32px; height: 32px; }
   .tools .zoom { display: none; }
   .tools s { margin: 0 3px; }

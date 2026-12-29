@@ -127,8 +127,10 @@ export function panel(button, content, fill) {
     button.setAttribute('aria-expanded', 'true');
     shown = { button, panel: content };
     const { left, right } = content.getBoundingClientRect();
+    // Not innerWidth: a phone counts what sticks out as a part of the window.
+    const width = document.documentElement.clientWidth;
     if (left < 8) content.style.translate = `${8 - left}px`;
-    else if (right > innerWidth - 8) content.style.translate = `${innerWidth - 8 - right}px`;
+    else if (right > width - 8) content.style.translate = `${width - 8 - right}px`;
   });
   return h('span.has', null, button, content);
 }
