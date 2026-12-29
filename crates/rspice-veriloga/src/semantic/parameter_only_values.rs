@@ -144,7 +144,7 @@ impl SemanticAnalyzer {
         scalar: bool,
     ) {
         let unconditional = scalar
-            && self.current_guard().is_none()
+            && self.guard_stack.is_empty()
             && self.runtime_loop_depth == 0
             && self.inline_stack.is_empty()
             && self.assignment_events.event_depth == 0

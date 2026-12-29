@@ -410,6 +410,40 @@ fn nesting_module(statement: &str) -> String {
     )
 }
 
+/// The flattened guards of a long chain must retain both the outer enable
+/// and all earlier misses, even after a selected arm changes the selector.
+#[test]
+fn deep_guards_keep_the_first_match_and_reset_on_untaken_paths() {
+    let arms = (0..97)
+        .map(|i| format!("if (x < {i}.5) begin y = y + {i}.0; x = 500.0; end else "))
+        .collect::<String>();
+    let nested = (0..75)
+        .map(|i| format!("if (x > {i}) "))
+        .collect::<String>();
+    let fixture = DeviceFixture::compile(&nesting_module(&format!(
+        "if (x >= 0) begin {arms} y = 100.0; {nested} y = y + 200.0; end else y = -1.0;"
+    )));
+    let bytecode = fixture
+        .try_bytecode_device("B", &[1, 0])
+        .or_else(|_| fixture.try_device("B", &[1, 0]))
+        .expect("bytecode device");
+    for mut device in [fixture.device("X", &[1, 0]), bytecode] {
+        for x in (0..=97).rev().flat_map(|i| [i, -1]) {
+            device.update_voltages(&[f64::from(x)]);
+            let expected = match x {
+                -1 => -1,
+                97 => 300,
+                _ => x + 200,
+            };
+            assert_eq!(
+                device.try_evaluate().unwrap()[0],
+                f64::from(expected) * 1e-6,
+                "x={x}"
+            );
+        }
+    }
+}
+
 /// Nesting of any depth compiles: the compiler's stack grows with the
 /// source, where it once stopped at 256 levels and a 1,024-term chain.
 ///

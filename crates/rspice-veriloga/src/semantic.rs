@@ -3903,18 +3903,20 @@ impl SemanticAnalyzer {
     /// Asked *before* the fold, because after it an unguarded `a ? b : c` and a
     /// guarded one are indistinguishable.
     fn active_site_guard(&self) -> AnalogSiteGuard {
-        match self.current_guard() {
-            Some(_) => AnalogSiteGuard::Select,
-            None => AnalogSiteGuard::None,
+        if self.guard_stack.is_empty() {
+            AnalogSiteGuard::None
+        } else {
+            AnalogSiteGuard::Select
         }
     }
 
     /// The shape [`Self::fold_guard_into_condition`] will fold around a loop
     /// condition here.
     fn active_condition_guard(&self) -> AnalogSiteGuard {
-        match self.current_guard() {
-            Some(_) => AnalogSiteGuard::Conjunction,
-            None => AnalogSiteGuard::None,
+        if self.guard_stack.is_empty() {
+            AnalogSiteGuard::None
+        } else {
+            AnalogSiteGuard::Conjunction
         }
     }
 
@@ -4290,6 +4292,31 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         sink: &mut Vec<AnalyzedStatement>,
     ) -> CompileResult<()> {
+        // The flat stream copies its guard onto every assignment. Limit the
+        // cost of a long if/else chain by sharing its already evaluated prefix.
+        // Only the flat stream needs the temporary. The regions still branch
+        // on the original conditions and own all their side effects.
+        const GUARD_GROUP: usize = 16;
+        if self.guard_stack.len() >= GUARD_GROUP
+            && matches!(
+                stmt,
+                AnalogStatement::Conditional(_) | AnalogStatement::Case(_)
+            )
+        {
+            let prefix = self.current_guard().expect("nonempty guard stack");
+            let outer = std::mem::take(&mut self.guard_stack);
+            // The prefix consists of literals and frozen conditions. It must
+            // be assigned even on an untaken path, where it becomes false.
+            let result = self
+                .snapshot_guard(prefix, stmt.span(), module, sink)
+                .and_then(|active| {
+                    self.guard_stack.push(active);
+                    self.analyze_statement(stmt, module, sink)
+                });
+            self.guard_stack = outer;
+            return result;
+        }
+
         crate::compile_stack::reading_at(stmt.span());
         if !self.inline_stack.is_empty()
             && matches!(
