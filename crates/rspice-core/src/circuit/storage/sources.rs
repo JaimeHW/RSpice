@@ -49,14 +49,9 @@ pub(crate) enum SourceTimeSide {
     RightLimit,
 }
 
-/// A source corner less than one resolvable step before the stop is
-/// delivered at the stop. Read its incoming side at the source's own
-/// clock. Unrelated sources still supply the exact final time.
-#[derive(Debug)]
-struct HorizonClocks {
-    stop: Value,
-    by_index: Vec<(usize, Value)>,
-}
+/// A source may land at another owner's clock. Keep its own incoming
+/// clock in a sparse table of (storage index, landing, source clock).
+type IncomingClocks = Arc<[(usize, Value, Value)]>;
 
 /// What an independent source is driving with: its DC operating value, the
 /// small-signal magnitude and phase an `.AC` sweep excites it at, and the
@@ -304,7 +299,7 @@ pub struct VoltageSources {
     csc_indices: Vec<[Option<CscIndex>; 4]>,
     /// Optional transient context used to resolve source defaults.
     transient_context: Option<TransientSourceContext>,
-    horizon_clocks: Option<Arc<HorizonClocks>>,
+    incoming_clocks: Option<IncomingClocks>,
     /// What a run adds to each source's waveform at every instant; empty in a
     /// run that adds nothing.
     steady_offsets: Vec<Value>,
@@ -870,22 +865,38 @@ macro_rules! shared_source_methods {
                 prepare_exp_train(spec, context);
             }
             self.transient_context = Some(context);
-            self.horizon_clocks = None;
+            self.incoming_clocks = None;
         }
 
-        pub(crate) fn set_horizon_clocks(&mut self, stop: Value, by_index: Vec<(usize, Value)>) {
-            self.horizon_clocks =
-                (!by_index.is_empty()).then(|| Arc::new(HorizonClocks { stop, by_index }));
+        pub(crate) fn set_incoming_clocks(&mut self, mut clocks: Vec<(usize, Value, Value)>) {
+            if clocks.is_empty() {
+                self.incoming_clocks = None;
+                return;
+            }
+            clocks.sort_unstable_by_key(|&(i, clock, _)| (clock.to_bits(), i));
+            clocks.dedup_by(|a, b| {
+                if a.0 == b.0 && a.1 == b.1 {
+                    b.2 = a.2.min(b.2);
+                    true
+                } else {
+                    false
+                }
+            });
+            self.incoming_clocks = Some(clocks.into());
         }
 
         #[inline]
         fn source_clock(&self, index: usize, time: Value, side: SourceTimeSide) -> Value {
             if side == SourceTimeSide::LeftLimit
-                && let Some(clocks) = &self.horizon_clocks
-                && time == clocks.stop
-                && let Ok(i) = clocks.by_index.binary_search_by_key(&index, |&(i, _)| i)
+                && let Some(clocks) = &self.incoming_clocks
+                && time >= clocks[0].1
+                && time <= clocks[clocks.len() - 1].1
+                && let Ok(i) = clocks
+                    .binary_search_by_key(&(time.to_bits(), index), |&(i, clock, _)| {
+                        (clock.to_bits(), i)
+                    })
             {
-                return clocks.by_index[i].1;
+                return clocks[i].2;
             }
             time
         }
@@ -3473,7 +3484,7 @@ pub struct CurrentSources {
     pwl_records: Vec<PwlRecord>,
     /// Optional transient context used to resolve source defaults.
     transient_context: Option<TransientSourceContext>,
-    horizon_clocks: Option<Arc<HorizonClocks>>,
+    incoming_clocks: Option<IncomingClocks>,
     incidence: OnceLock<Arc<CurrentRows>>,
 }
 

@@ -488,30 +488,81 @@ impl BreakpointManager {
     /// wider than a whole pulse. Leave room inside each resolvable gap
     /// for a restart or an equalized step. Even if the two clocks are
     /// distinct, snapping their midpoint to the second one would lose
-    /// half the interval. Adjacent roundoff remains a single clock.
+    /// half the interval. A true return asks the caller to finish with
+    /// [`Self::coalesce_native_source_clocks`] after all sources arrive.
     #[doc(hidden)]
-    pub fn add_native_source_clock(&mut self, time: Value, stop: Value) {
+    pub fn add_native_source_clock(&mut self, time: Value, stop: Value) -> bool {
         if !time.is_finite() || time < 0.0 || time > stop {
-            return;
+            return false;
         }
         self.restart_at_samples_near(time);
         let [prior, next] = self.neighbours(time, 0);
         let mut tolerance = self.tolerance;
+        let mut adjacent = false;
         for (clock, boundary) in [(prior, 0.0), (next, stop)] {
             let other = clock.unwrap_or(boundary);
             let gap = (time - other).abs();
             // The step starts on the earlier clock. Its spacing can be
             // half the later spacing when a gap crosses a power of two.
             if gap < clock_resolution(time.min(other)) {
-                if clock.is_some() {
-                    return;
+                if gap == 0.0 && clock.is_some() {
+                    return false;
                 }
+                adjacent |= gap > 0.0 && time.min(other) > 0.0;
             } else {
                 tolerance = tolerance.min(gap * 0.125);
             }
         }
         self.tolerance = tolerance;
         self.insert_distinct(time);
+        adjacent
+    }
+
+    /// Fold each sub-floor source corner onto the latest clock that
+    /// serves it. Work backwards so a pair one floor apart survives even
+    /// when a third clock is close to both. The result bounds the range
+    /// whose owners need their original clocks for incoming limits.
+    #[doc(hidden)]
+    pub fn coalesce_native_source_clocks(
+        &mut self,
+        stop: Value,
+        initial_tolerance: Value,
+    ) -> Option<(Value, Value)> {
+        self.settle();
+        // A clock eliminated below may have briefly narrowed the
+        // tolerance, depending on the source enumeration order.
+        let mut tolerance = initial_tolerance;
+        let from = self.current_index;
+        let mut write = self.breakpoints.len();
+        let mut landing = stop;
+        let mut first = stop;
+        let mut last: Value = 0.0;
+        for i in (from..write).rev() {
+            let time = self.breakpoints[i];
+            if time > 0.0 && coincides_before(time, landing, clock_resolution(time)) {
+                first = time;
+                last = last.max(landing);
+                if write == self.breakpoints.len() {
+                    // The stop is added later in an ordinary run. Here it
+                    // is already the representative of the latest source.
+                    write -= 1;
+                    self.breakpoints[write] = stop;
+                }
+            } else {
+                if landing > time && (time > 0.0 || landing >= clock_resolution(0.0)) {
+                    tolerance = tolerance.min((landing - time) * 0.125);
+                }
+                landing = time;
+                write -= 1;
+                self.breakpoints[write] = time;
+            }
+        }
+        if landing >= clock_resolution(0.0) {
+            tolerance = tolerance.min(landing * 0.125);
+        }
+        self.tolerance = tolerance;
+        self.breakpoints.drain(from..write);
+        (first < last).then_some((first, last))
     }
 
     fn insert_distinct(&mut self, time: Value) {
@@ -2443,6 +2494,32 @@ mod breakpoint_manager_tests {
             schedule.set_step_floor(clock_resolution(earlier));
             schedule.mark_breakpoint_solved(earlier);
             assert_eq!(schedule.next_after(earlier), Some(1.0));
+        }
+    }
+
+    #[test]
+    fn native_clocks_coalesce_backwards_without_chaining() {
+        let first = 1.;
+        let middle = first + 7. * Value::EPSILON;
+        let last = first + 14. * Value::EPSILON;
+        let tolerance = 1e-10;
+        for clocks in [
+            [first, middle, last],
+            [last, middle, first],
+            [middle, last, first],
+        ] {
+            let mut schedule = BreakpointManager::new_with_tolerance(tolerance);
+            let mut adjacent = false;
+            for time in clocks {
+                adjacent |= schedule.add_native_source_clock(time, 2.);
+            }
+            assert!(adjacent);
+            assert_eq!(
+                schedule.coalesce_native_source_clocks(2., tolerance),
+                Some((middle, last))
+            );
+            assert_eq!(schedule.times(), &[first, last]);
+            assert_eq!(schedule.merge_tolerance(), (last - first) / 8.);
         }
     }
 

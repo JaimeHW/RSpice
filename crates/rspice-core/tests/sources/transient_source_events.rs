@@ -742,6 +742,52 @@ fn native_physical_events_preserve_a_resolvable_attosecond_tail() {
 }
 
 #[test]
+fn native_adjacent_current_jumps_cancel_in_either_source_order() {
+    use rspice_core::engine::TransientStartupMode;
+    for first in [1e-9_f64, 1., 1.25] {
+        let last = first.next_up();
+        let stop = f64::from_bits(last.to_bits() + 4096);
+        let step = first / 8.;
+        let early = format!("I1 0 v PWL(0 0 0 1 1 1) TD={first:e}");
+        let late = format!("I2 v 0 PWL(0 0 0 1 1 1) TD={last:e}");
+        for sources in [format!("{early}\n{late}"), format!("{late}\n{early}")] {
+            let deck = Netlist::parse(&format!(
+                "opposing steps\n{sources}\nC1 v 0 {:e}\nR1 v 0 1e18\n.end",
+                stop - last
+            ))
+            .unwrap();
+            let engine = Engine::default();
+            let trace = engine.run_tran(&deck, stop, step).unwrap();
+            assert!(!trace.time.contains(&first));
+            assert!(trace.time.contains(&last));
+            let volts = trace.try_voltage_waveform_named("v").unwrap();
+            // Both currents are zero on the incoming side and cancel
+            // exactly on the outgoing side of their common landing.
+            assert!(volts.iter().all(|&v| v == 0.));
+            let (_, cut) = engine
+                .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                    &deck,
+                    (stop, step),
+                    last,
+                    TransientStartupMode::OperatingPoint,
+                    &NoAbort,
+                )
+                .unwrap();
+            let state = cut.into_checkpoint().unwrap();
+            let (tail, _) = engine
+                .run_tran_resume_with_abort(&deck, &state, stop, step, &NoAbort)
+                .unwrap();
+            let offset = trace.time.len() - tail.time.len();
+            assert_eq!(tail.time, trace.time[offset..]);
+            assert_eq!(
+                tail.try_voltage_waveform_named("v").unwrap(),
+                &volts[offset..]
+            );
+        }
+    }
+}
+
+#[test]
 fn native_stop_uses_each_coalesced_sources_incoming_clock() {
     use rspice_core::engine::TransientStartupMode;
 

@@ -58,59 +58,18 @@ impl SourceClockSink for BreakpointManager {
     }
 }
 
-/// Incoming clocks for sources whose last corners share the stop time.
-/// Each table is sorted by storage index and has at most one entry per
-/// affected source, even if several of its corners share the landing.
-#[derive(Default)]
-pub(in crate::engine) struct HorizonSources {
-    pub(super) voltage: Vec<(usize, Value)>,
-    pub(super) current: Vec<(usize, Value)>,
-}
-
-impl HorizonSources {
-    fn record(&mut self, owner: source_events::PhysicalSourceOwner, time: Value) {
-        use source_events::PhysicalSourceOwner::{Current, Voltage};
-        let (clocks, index) = match owner {
-            Current(i) => (&mut self.current, i),
-            Voltage(i) => (&mut self.voltage, i),
-        };
-        if let Some((previous, clock)) = clocks.last_mut()
-            && *previous == index
-        {
-            *clock = clock.min(time);
-        } else {
-            clocks.push((index, time));
-        }
-    }
-}
-
-/// Only native integration may refine the clock tolerance. Exact event
+/// Only native integration refines the clock tolerance. Exact event
 /// lists, periodic meshes and reference timestep policies keep their rules.
 struct SourceSchedule<'a> {
     manager: &'a mut BreakpointManager,
     native_stop: Option<Value>,
-    last_distinct: Value,
-    owner: Option<source_events::PhysicalSourceOwner>,
-    horizon: HorizonSources,
+    adjacent: bool,
 }
 
 impl SourceClockSink for SourceSchedule<'_> {
-    fn begin_source(&mut self, owner: source_events::PhysicalSourceOwner) {
-        self.owner = Some(owner);
-    }
-
     fn insert_clock(&mut self, time: Value) {
         if let Some(stop) = self.native_stop {
-            // Snap *before* inserting, or a corner just short of the stop
-            // can absorb another source's resolvable penultimate point.
-            if time > self.last_distinct
-                && time < stop
-                && let Some(owner) = self.owner
-            {
-                self.horizon.record(owner, time);
-                return;
-            }
-            self.manager.add_native_source_clock(time, stop);
+            self.adjacent |= self.manager.add_native_source_clock(time, stop);
         } else {
             self.manager.add(time);
         }
@@ -118,6 +77,84 @@ impl SourceClockSink for SourceSchedule<'_> {
 
     fn clock_count(&self) -> usize {
         self.manager.scheduled_len()
+    }
+}
+
+/// Sparse incoming clocks for owners sharing a coalesced landing.
+#[derive(Default)]
+pub(in crate::engine) struct IncomingSources {
+    pub(super) voltage: Vec<(usize, Value, Value)>,
+    pub(super) current: Vec<(usize, Value, Value)>,
+}
+
+impl IncomingSources {
+    fn stored_values(&self) -> usize {
+        self.voltage
+            .len()
+            .saturating_add(self.current.len())
+            .saturating_mul(3)
+    }
+}
+
+/// Only a schedule with sub-floor neighbours needs the original owner
+/// of a removed clock. Recover those corners from the circuit snapshot.
+struct CoalescedSources<'a> {
+    targets: &'a [Value],
+    range: (Value, Value),
+    cursor: usize,
+    owner: Option<source_events::PhysicalSourceOwner>,
+    incoming: IncomingSources,
+}
+
+impl SourceClockSink for CoalescedSources<'_> {
+    fn begin_source(&mut self, owner: source_events::PhysicalSourceOwner) {
+        self.owner = Some(owner);
+    }
+
+    fn insert_clock(&mut self, time: Value) {
+        if time < self.range.0 || time >= self.range.1 {
+            return;
+        }
+        // Usually the next raw corner belongs to the same landing or
+        // the next one. Seek only on a jump or a change of source.
+        if self
+            .targets
+            .get(self.cursor)
+            .is_some_and(|&clock| clock < time)
+        {
+            self.cursor += 1;
+        }
+        if self
+            .targets
+            .get(self.cursor)
+            .is_none_or(|&clock| clock < time)
+            || (self.cursor > 0 && self.targets[self.cursor - 1] >= time)
+        {
+            self.cursor = self.targets.partition_point(|&clock| clock < time);
+        }
+        let Some(&target) = self.targets.get(self.cursor).filter(|&&clock| clock > time) else {
+            return;
+        };
+        use source_events::PhysicalSourceOwner::{Current, Voltage};
+        let (clocks, index) = match self.owner {
+            Some(Current(i)) => (&mut self.incoming.current, i),
+            Some(Voltage(i)) => (&mut self.incoming.voltage, i),
+            None => return,
+        };
+        if let Some((previous, at, clock)) = clocks.last_mut()
+            && *previous == index
+            && *at == target
+        {
+            *clock = clock.min(time);
+        } else {
+            clocks.push((index, target, time));
+        }
+    }
+
+    fn clock_count(&self) -> usize {
+        self.targets
+            .len()
+            .saturating_add(self.incoming.stored_values())
     }
 }
 
@@ -1420,12 +1457,20 @@ impl Engine {
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
     ) -> Result<(), crate::engine::SimulationError> {
+        Self::check_source_breakpoint_count(breakpoints.clock_count(), abort, max_points)
+    }
+
+    fn check_source_breakpoint_count(
+        count: usize,
+        abort: &dyn crate::abort_signal::AbortSignal,
+        max_points: usize,
+    ) -> Result<(), crate::engine::SimulationError> {
         if abort.is_aborted() {
             return Err(crate::engine::SimulationError::Aborted);
         }
         crate::resource::ResourceLimitError::ensure(
             crate::resource::ResourceKind::ResultValues,
-            breakpoints.clock_count(),
+            count,
             max_points,
         )?;
         Ok(())
@@ -1833,20 +1878,15 @@ impl Engine {
         abort: &dyn crate::abort_signal::AbortSignal,
         max_points: usize,
         checkpoint_stop: Option<&mut Value>,
-    ) -> Result<HorizonSources, crate::engine::SimulationError> {
+    ) -> Result<IncomingSources, crate::engine::SimulationError> {
         let BreakpointWindow {
             tstop, timestep, ..
         } = window;
+        let initial_tolerance = breakpoints.merge_tolerance();
         let mut schedule = SourceSchedule {
             manager: breakpoints,
             native_stop: (timestep == TimestepPolicy::Native).then_some(tstop),
-            last_distinct: if timestep == TimestepPolicy::Native {
-                (tstop - native_horizon_resolution(tstop)).max(0.0)
-            } else {
-                tstop
-            },
-            owner: None,
-            horizon: HorizonSources::default(),
+            adjacent: false,
         };
         Self::collect_independent_source_breakpoints(
             circuit,
@@ -1857,9 +1897,27 @@ impl Engine {
             max_points,
             SourceBreakpointGeometry::Authored,
         )?;
-        let horizon = schedule.horizon;
-        if !horizon.voltage.is_empty() || !horizon.current.is_empty() {
-            breakpoints.add_native_source_clock(tstop, tstop);
+        let mut incoming = IncomingSources::default();
+        if schedule.adjacent
+            && let Some(range) = breakpoints.coalesce_native_source_clocks(tstop, initial_tolerance)
+        {
+            let mut merged = CoalescedSources {
+                targets: breakpoints.times(),
+                range,
+                cursor: 0,
+                owner: None,
+                incoming: IncomingSources::default(),
+            };
+            Self::collect_independent_source_breakpoints(
+                circuit,
+                window,
+                None,
+                &mut merged,
+                abort,
+                max_points,
+                SourceBreakpointGeometry::Authored,
+            )?;
+            incoming = merged.incoming;
         }
 
         // A decimal stop and a corner computed by adding intervals can
@@ -1916,8 +1974,14 @@ impl Engine {
             }
         }
 
-        Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;
-        Ok(horizon)
+        Self::check_source_breakpoint_count(
+            breakpoints
+                .clock_count()
+                .saturating_add(incoming.stored_values()),
+            abort,
+            max_points,
+        )?;
+        Ok(incoming)
     }
 
     /// Collect authored independent-source events, optionally restricted to a

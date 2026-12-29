@@ -619,6 +619,33 @@ fn signed_sine_bursts_preserve_the_activation_charge_and_profile_tail() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn adjacent_voltage_and_current_jumps_preserve_both_capacitor_charges() {
+    let first = 1e-9_f64;
+    let last = first.next_up();
+    let stop = f64::from_bits(last.to_bits() + 4096);
+    for (td_v, td_i) in [(first, last), (last, first)] {
+        let deck = Netlist::parse(&format!(
+            "nearby independent jumps\n\
+             V1 x 0 PWL(0 0 0 1 1 1) TD={td_v:e}\nRx x 0 1k\nC1 x 0 1p\n\
+             I2 0 v PWL(0 0 0 1 1 1) TD={td_i:e}\nR1 v 0 1e18\nC2 v 0 {:e}\n.end",
+            stop - last
+        ))
+        .unwrap();
+        let run = Engine::default().run_tran(&deck, stop, first / 8.).unwrap();
+        let edge = run.time.iter().position(|&t| t == last).unwrap();
+        assert_eq!(run.try_voltage_waveform_named("x").unwrap()[edge], 0.);
+        let current = action_current(&run, "C1");
+        assert_eq!(current.points.len(), 1);
+        assert_eq!(current.points[0].time, last);
+        action_close(current.points[0].charge_coulombs, 1e-12);
+        let volts = run.try_voltage_waveform_named("v").unwrap();
+        assert_eq!(volts[edge], 0.);
+        assert!((volts.last().unwrap() - 1.).abs() < 1e-12);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents_separate() {
     for (source, final_voltage, step) in [
         ("PAT(1 0 0 100p 100p 1n b10) R=0", 0.0, false),

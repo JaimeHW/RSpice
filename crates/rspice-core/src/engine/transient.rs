@@ -6545,7 +6545,7 @@ impl Engine {
         };
         let mut checkpoint_stop =
             state_capture.and_then(state_capture::TransientStateCapture::checkpoint_stop);
-        let horizon_sources = Self::collect_transient_source_breakpoints(
+        let incoming_sources = Self::collect_transient_source_breakpoints(
             &circuit,
             source_window,
             &mut breakpoints,
@@ -7223,10 +7223,10 @@ impl Engine {
         if incoming_source_limits && self.config.locked_time_grid.is_none() {
             circuit
                 .voltage_sources
-                .set_horizon_clocks(tstop, horizon_sources.voltage);
+                .set_incoming_clocks(incoming_sources.voltage);
             circuit
                 .current_sources
-                .set_horizon_clocks(tstop, horizon_sources.current);
+                .set_incoming_clocks(incoming_sources.current);
         }
         let mut current_limits = if physical_sources.is_some()
             || (incoming_source_limits
