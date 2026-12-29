@@ -39,6 +39,9 @@ pub(super) fn xyce_total_harmonic_distortion(
     grid_size: usize,
 ) -> Result<Value, &'static str> {
     const SHORT_WINDOW: &str = "the window holds less than one period of AT";
+    if time.len() != values.len() {
+        return Err("the Fourier spline requires one value at every time");
+    }
     let end_time = *time.last().ok_or(SHORT_WINDOW)?;
     let period = at.recip();
     let last_period_start = last_period_start(at, end_time).ok_or(SHORT_WINDOW)?;
@@ -78,10 +81,11 @@ pub(super) fn xyce_total_harmonic_distortion(
 
     // interpolateData_ and calculateFT_.
     let step = period / grid_size as Value;
+    let offset = crate::analysis::fourier::common_level(values);
     let grid = crate::analysis::fourier::natural_spline_grid(
         time,
         values,
-        0.0,
+        offset,
         last_period_start,
         step,
         grid_size,
@@ -89,7 +93,7 @@ pub(super) fn xyce_total_harmonic_distortion(
     .ok_or(SHORT_WINDOW)?;
     let scale = grid
         .iter()
-        .fold(0.0_f64, |peak, value| peak.max(value.abs()));
+        .fold(0.0_f64, |peak, value| peak.max((value + offset).abs()));
     // A common power of two cancels in THD. Keep the running sums
     // finite when many near-maximum samples add in phase.
     let gain = crate::analysis::fourier::binary_unit(scale).recip();
@@ -103,8 +107,16 @@ pub(super) fn xyce_total_harmonic_distortion(
         for (harmonic, (sine, cosine)) in bins.iter_mut().enumerate() {
             let angle =
                 harmonic as Value * 2.0 * std::f64::consts::PI * i as Value / grid_size as Value;
-            *sine += value * angle.sin();
-            *cosine += value * angle.cos();
+            let (s, c) = angle.sin_cos();
+            *sine += value * s;
+            *cosine += value * c;
+        }
+    }
+    // Restore the offset only in DC and its sampling aliases. The full
+    // level still sets the minimum carrier the measurement can resolve.
+    if offset != 0.0 {
+        for (_, cosine) in bins.iter_mut().step_by(grid_size) {
+            *cosine += (offset * gain) * grid_size as Value;
         }
     }
     let magnitude = |harmonic: usize| {
@@ -157,6 +169,18 @@ mod tests {
                     "period={period:e} level={level:e} THD={thd}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_resolved_carrier_keeps_its_distortion_on_a_dc_bias() {
+        let time: Vec<_> = (0..=12).map(|i| i as Value / 12.).collect();
+        let thd = |offset| {
+            let samples: Vec<_> = (0..=12).map(|i| offset + i.min(12 - i) as Value).collect();
+            xyce_total_harmonic_distortion(&time, &samples, 1., 10, 200).unwrap()
+        };
+        for level in [2_f64.powi(40), -2_f64.powi(44)] {
+            assert!((thd(level) - thd(0.)).abs() < 1e-12);
         }
     }
 
