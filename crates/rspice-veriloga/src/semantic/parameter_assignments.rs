@@ -236,17 +236,32 @@ impl ParameterAssignments {
                         operand.span = value.span();
                         operand.default = Some(value.clone());
                         let literal =
-                            crate::canonical_ir::digital_lower::parameter_override_literal(
+                            match crate::canonical_ir::digital_lower::parameter_override_literal(
                                 &operand,
                                 source,
                                 module.time_scale,
-                            )
-                            .map_err(|message| {
-                                SemanticError::new(
-                                    SemanticErrorKind::InvalidExpression(message),
-                                    operand.span,
-                                )
-                            })?;
+                            ) {
+                                Ok(literal) => literal,
+                                // A short-circuited call can be illegal on its own
+                                // even though the whole assignment is constant.
+                                // Preserve all dependencies when reusing that result.
+                                Err(_)
+                                    if digital_call(value)
+                                        && values
+                                            .get(&parameter.name)
+                                            .is_some_and(|v| v.value.is_some()) =>
+                                {
+                                    exact = true;
+                                    break;
+                                }
+                                Err(message) => {
+                                    return Err(SemanticError::new(
+                                        SemanticErrorKind::InvalidExpression(message),
+                                        operand.span,
+                                    )
+                                    .into());
+                                }
+                            };
                         *value = if module.numeric_storage_is_digital() {
                             SemanticAnalyzer::numeric_parameter_literal(literal, operand.span)
                         } else {
@@ -263,8 +278,8 @@ impl ParameterAssignments {
                         flow_probes::for_child_mut(value, &mut |child| stack.push(child));
                     }
                 }
-                // X/Z and wide integers cannot remain in a scalar formula.
-                // Retain the full assignment and its remaining dependencies.
+                // Retain the full assignment and its remaining dependencies
+                // for X/Z, wide integers and calls skipped by constant folding.
                 if exact
                     && let Some(literal) =
                         values.get(&parameter.name).and_then(|v| v.value.as_ref())

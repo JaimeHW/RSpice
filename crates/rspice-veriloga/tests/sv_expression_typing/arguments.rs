@@ -536,6 +536,42 @@ fn generated_argument_ranges_see_earlier_formals_before_outer_constants() {
 }
 
 #[test]
+fn generated_functions_cannot_run_in_required_constant_expressions() {
+    refused(
+        "module m; generate if(1) begin : row
+             function automatic int f(); return 42; endfunction
+             localparam int BAD=f();
+         end endgenerate endmodule",
+        "constant function cannot be declared inside a generate block",
+        SystemVerilog,
+    );
+    let src = r#"module leaf #(parameter int ENABLE=0, SEED=7) ();
+        logic [7:0] live, initialized, query, skipped;
+        generate for(genvar i=2; i<3; i++) begin : row
+            function automatic int f(); return 40+i; endfunction
+            localparam int WIDTH=$bits(f()), CHOSEN=ENABLE?f():SEED;
+            int x=f();
+            initial begin
+                live=f();
+                initialized=x;
+                query=WIDTH;
+                skipped=CHOSEN;
+            end
+        end endgenerate
+    endmodule
+    module m; leaf #(.SEED(9)) u(); endmodule"#;
+    assert_eq!(
+        execute(src, ["u.live", "u.initialized", "u.query", "u.skipped"]),
+        ["00101010", "00101010", "00100000", "00001001"]
+    );
+    refused(
+        &src.replace(".SEED(9)", ".ENABLE(1)"),
+        "constant function cannot be declared inside a generate block",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

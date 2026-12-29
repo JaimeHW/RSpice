@@ -2362,14 +2362,21 @@ pub(crate) fn validate_resume(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ConstantScope<'a> {
+    /// Declaration initializers can read already initialized array cells.
+    pub initial_signals: &'a [DigitalSignal],
+    /// Mandatory constant expressions cannot call functions declared under generate.
+    pub generated: &'a [bool],
+}
+
 /// What an evaluation is interpreted for.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Interpretation<'a> {
     /// A running simulation, in a build that compiles no digital code.
     Simulation,
-    /// The compiler's own folding of a constant, in every build. Only
-    /// declaration initializers may refer to already initialized array cells.
-    Constant(&'a [DigitalSignal]),
+    /// The compiler's own folding of a constant, in every build.
+    Constant(&'a ConstantScope<'a>),
 }
 
 /// Run `evaluation` to its end, its frame's automatic variables lent in
@@ -2490,7 +2497,7 @@ pub(crate) fn evaluate_constant_expression(
     result: ValueId,
     span: super::SourceSpanRef,
     routines: Vec<super::digital::DigitalRoutine>,
-    initial_signals: &[DigitalSignal],
+    scope: ConstantScope<'_>,
 ) -> Result<DigitalScalar, DigitalEvalError> {
     let process = CfgDigitalProcess {
         time_scale: Default::default(),
@@ -2529,7 +2536,7 @@ pub(crate) fn evaluate_constant_expression(
             (&process.function, process.time_scale),
             &mut environment,
             &mut scratch,
-            Interpretation::Constant(initial_signals),
+            Interpretation::Constant(&scope),
         );
         for operation in operations {
             let value = folder.compute(operation.result)?;
@@ -2540,7 +2547,7 @@ pub(crate) fn evaluate_constant_expression(
         let mut values = Vec::new();
         interpret_evaluation(
             &evaluation,
-            Interpretation::Constant(initial_signals),
+            Interpretation::Constant(&scope),
             &mut environment,
             &mut Vec::new(),
             &mut scratch,
@@ -2695,6 +2702,16 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
         inputs: Vec<DigitalScalar>,
     ) -> Result<BlockId, DigitalEvalError> {
         let routine = self.routine_of(id)?;
+        // IEEE 1800-2017 13.4.3. Check execution, not mere reachability:
+        // a type query or an unselected branch need not invoke the function.
+        if let Interpretation::Constant(scope) = self.purpose
+            && scope.generated.get(id.index()) == Some(&true)
+        {
+            return Err(DigitalEvalError::InvalidRoutineCall {
+                routine: id,
+                detail: "a constant function cannot be declared inside a generate block",
+            });
+        }
         self.function = &routine.function;
         self.routine = Some(id);
         self.time_scale = routine.time_scale;
@@ -3589,10 +3606,11 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 index,
                 signed,
             } => {
-                if let Interpretation::Constant(signals) = self.purpose {
+                if let Interpretation::Constant(scope) = self.purpose {
                     use super::digital::DigitalInitialValue;
                     let element = operands::array_element(&self.ops(), *array, *index, *signed)?;
-                    let cell = signals
+                    let cell = scope
+                        .initial_signals
                         .get(usize::from(element.unwrap_or(array.base)))
                         .ok_or(DigitalEvalError::UndeclaredSignal(array.base))?;
                     return Ok(match element.and(cell.initial_value.as_ref()) {
@@ -4137,7 +4155,7 @@ mod tests {
                     end: 0,
                 },
                 Vec::new(),
-                &[],
+                ConstantScope::default(),
             );
             assert!(read.is_err(), "a constant read {kind:?} as {read:?}");
         }

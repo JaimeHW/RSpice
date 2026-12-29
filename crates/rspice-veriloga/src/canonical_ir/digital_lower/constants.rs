@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::ast::{ParamType, ParameterDecl};
-use crate::canonical_ir::digital_eval::{DigitalScalar, evaluate_constant_expression};
+use crate::canonical_ir::digital_eval::{
+    ConstantScope, DigitalScalar, evaluate_constant_expression,
+};
 use std::collections::HashSet;
 
 /// Canonical values stay in the lowering layer; semantic declarations keep
@@ -276,7 +278,10 @@ pub(super) fn constant_value(
         outputs[0],
         expression.span().into(),
         functions.routines,
-        &[],
+        ConstantScope {
+            generated: &functions.generated,
+            ..Default::default()
+        },
     )
     .ok()?;
     Some((value, signed))
@@ -858,7 +863,10 @@ fn resolve_one(
         outputs[0],
         declaration.span.into(),
         functions.routines,
-        &[],
+        ConstantScope {
+            generated: &functions.generated,
+            ..Default::default()
+        },
     )
     .map_err(|error| {
         refuse(format!(
@@ -1208,7 +1216,10 @@ pub(super) fn static_initializer(
         outputs[0],
         span.into(),
         functions.routines,
-        scope.map_or(&[][..], |scope| scope.signals.as_slice()),
+        ConstantScope {
+            initial_signals: scope.map_or(&[][..], |scope| scope.signals.as_slice()),
+            ..Default::default()
+        },
     )
     .map_err(|error| refuse(format!("cannot be computed: {error}")))?;
     Ok(match value {

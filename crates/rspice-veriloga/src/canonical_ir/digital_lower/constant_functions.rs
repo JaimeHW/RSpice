@@ -18,6 +18,8 @@ use crate::semantic::AnalyzedDigitalRoutine;
 pub(super) struct ConstantRoutines {
     pub table: RoutineTable,
     pub routines: Vec<DigitalRoutine>,
+    /// Allocated only for calls reaching a generated function.
+    pub generated: Vec<bool>,
 }
 
 /// The functions of `functions` that `roots` call, directly or through other
@@ -263,7 +265,12 @@ pub(super) fn lower(
         time_scale,
     };
     let mut routines = Vec::with_capacity(analyzed.len());
+    let mut generated = Vec::new();
     for routine in &analyzed {
+        if routine.routine.generated_path.is_some() {
+            generated.resize(routines.len() + 1, false);
+            generated[routines.len()] = true;
+        }
         routines.push(lower_routine(
             routine,
             RoutineScope {
@@ -286,5 +293,9 @@ pub(super) fn lower(
             },
         )?);
     }
-    Ok(ConstantRoutines { table, routines })
+    Ok(ConstantRoutines {
+        table,
+        routines,
+        generated,
+    })
 }
