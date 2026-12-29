@@ -184,6 +184,10 @@ pub(super) fn default_print_mapping(
                 "orange · solid",
                 "navy · solid",
             ];
+            // The curves of one series (the acquisitions of an eye) share
+            // its name, which the key draws once: a key row is reserved for
+            // the first of them.
+            let mut named = std::collections::HashSet::new();
             for (trace, slot) in plot.traces.iter().zip(plot.trace_slots()) {
                 let slot = usize::from(slot);
                 // A companion branch closes the series before it: the same
@@ -233,7 +237,8 @@ pub(super) fn default_print_mapping(
                          }| PrintColor::Rgb { red, green, blue },
                     ),
                     redundancy,
-                    !trace.look.is_some_and(|look| look.named_beside),
+                    !trace.look.is_some_and(|look| look.named_beside)
+                        && named.insert(trace.key_label()),
                 )?);
             }
             for cursor in &plot.cursors {
