@@ -36,7 +36,7 @@ impl DragState {
         let description = match kind {
             DragType::MoveSelection => "move selection",
             DragType::WireVertex => "drag wire vertex",
-            DragType::WireSegment(..) => "drag wire segment",
+            DragType::ConductorSegment(..) => "drag wire segment",
             DragType::MoveText(_, InstanceText::Name) => "move name",
             DragType::MoveText(_, InstanceText::Value) => "move value",
             DragType::MoveNetName(_) => "move net name",

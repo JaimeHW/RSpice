@@ -63,7 +63,7 @@ pub(super) fn draw_interaction_previews(
         symbol_library,
     );
     draw_stretch_selection_preview(painter, response, state, viewport, symbol_context);
-    draw_wire_segment_drag_preview(painter, response, state, viewport, symbol_context);
+    draw_segment_drag_preview(painter, response, state, viewport, symbol_context);
     draw_array_selection_preview(
         painter,
         response,
@@ -292,7 +292,7 @@ fn draw_stretch_selection_preview(
 
 /// Where a dragged wire segment would land, and its neighbours with it; a
 /// drop the drawing cannot take says why beside the pointer instead.
-fn draw_wire_segment_drag_preview(
+fn draw_segment_drag_preview(
     painter: &Painter,
     response: &Response,
     state: &mut CanvasParts<'_>,
@@ -302,13 +302,11 @@ fn draw_wire_segment_drag_preview(
     let Some(drag) = state.schematic_drag_snapshot(painter.ctx()) else {
         return;
     };
-    let crate::workbench::app_state::DragType::WireSegment(wire_id, segment_index) = drag.kind
-    else {
+    let crate::workbench::app_state::DragType::ConductorSegment(target) = drag.kind else {
         return;
     };
-    let Some((delta, target, policy)) =
-        super::selection_drag::wire_segment_drag(state, wire_id, segment_index)
-            .filter(|(delta, ..)| *delta != Point::origin())
+    let Some((delta, target, policy)) = super::selection_drag::segment_drag(state, target)
+        .filter(|(delta, ..)| *delta != Point::origin())
     else {
         return;
     };

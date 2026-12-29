@@ -17,8 +17,8 @@ use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::instance_text::{self, InstanceTextHit};
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
 use rspice_schematic_editor::view::selection_drag::{
-    self, SelectionDragAction, SelectionDragRequest, SelectionDragView, select_drag_can_start,
-    select_drag_is_authorized, select_drag_target, wire_segment_drag_motion,
+    self, SelectionDragAction, SelectionDragRequest, SelectionDragView, segment_drag_motion,
+    select_drag_can_start, select_drag_is_authorized, select_drag_target,
 };
 
 fn view<'a>(state: &'a CanvasParts<'_>, ctx: &egui::Context) -> SelectionDragView<'a> {
@@ -203,26 +203,23 @@ pub fn apply(
             }
             state.begin_schematic_drag((position.x, position.y), DragType::WireVertex, ctx);
         }
-        // The wire is taken alone, as a click on it takes it; the drawing
-        // changes on release, when the segment lands.
-        SelectionDragAction::BeginWireSegment {
-            wire_id,
-            segment_index,
-            position,
-        } => {
-            state
-                .model
-                .schematic
-                .session
-                .editor
-                .selection
-                .select_only_wire(wire_id);
+        SelectionDragAction::BeginConductorSegment { target, position } => {
+            let selection = &mut state.model.schematic.session.editor.selection;
+            match target {
+                crate::state::StretchTarget::WireSegment { wire_id, .. } => {
+                    selection.select_only_wire(wire_id)
+                }
+                crate::state::StretchTarget::BusSegment { bus_id, .. } => {
+                    selection.select_only_bus(bus_id)
+                }
+                crate::state::StretchTarget::DocumentationShapePoint { .. } => return,
+            }
             if state.deny_read_only_edit() {
                 return;
             }
             state.begin_schematic_drag(
                 (position.x, position.y),
-                DragType::WireSegment(wire_id, segment_index),
+                DragType::ConductorSegment(target),
                 ctx,
             );
         }
@@ -280,7 +277,7 @@ pub fn apply(
             if !owns_operation(state, ctx, operation_id, None)
                 || !matches!(
                     state.design.interaction.drag.drag_type,
-                    DragType::WireSegment(..) | DragType::MoveNetName(_)
+                    DragType::ConductorSegment(..) | DragType::MoveNetName(_)
                 )
                 || state.design.interaction.drag.last_pos != Some((from.x, from.y))
             {
@@ -389,10 +386,8 @@ pub fn apply(
                     }
                 }
             }
-            if let DragType::WireSegment(wire_id, segment_index) =
-                state.design.interaction.drag.drag_type
-            {
-                land_wire_segment(state, symbols, wire_id, segment_index);
+            if let DragType::ConductorSegment(target) = state.design.interaction.drag.drag_type {
+                land_segment(state, symbols, target);
                 state.design.interaction.drag.cancel();
                 return;
             }
@@ -454,10 +449,9 @@ pub fn apply(
 
 /// Where a segment drag's pointer went, from where it began, as the motion
 /// and policy the stretch is asked for; `None` before the pointer has moved.
-pub(super) fn wire_segment_drag(
+pub(super) fn segment_drag(
     state: &CanvasParts<'_>,
-    wire_id: u64,
-    segment_index: usize,
+    target: crate::state::StretchTarget,
 ) -> Option<(
     Point,
     crate::state::StretchTarget,
@@ -465,10 +459,9 @@ pub(super) fn wire_segment_drag(
 )> {
     let drag = &state.design.interaction.drag;
     let (start, last) = (drag.start_pos?, drag.last_pos?);
-    Some(wire_segment_drag_motion(
+    Some(segment_drag_motion(
         state.model.schematic.document(),
-        wire_id,
-        segment_index,
+        target,
         Point::new(start.0, start.1),
         Point::new(last.0, last.1),
         state
@@ -485,14 +478,13 @@ pub(super) fn wire_segment_drag(
 /// Release a segment drag: the segment lands where the preview showed it,
 /// with the wires at its ends following, as one undo step. A drop the
 /// drawing cannot take leaves every wire as drawn and says why.
-fn land_wire_segment(
+fn land_segment(
     state: &mut CanvasParts<'_>,
     symbols: &SchematicSymbolContext,
-    wire_id: u64,
-    segment_index: usize,
+    target: crate::state::StretchTarget,
 ) {
-    let Some((delta, target, policy)) = wire_segment_drag(state, wire_id, segment_index)
-        .filter(|(delta, ..)| *delta != Point::origin())
+    let Some((delta, target, policy)) =
+        segment_drag(state, target).filter(|(delta, ..)| *delta != Point::origin())
     else {
         state.model.schematic.cancel_operation();
         return;
@@ -517,7 +509,12 @@ fn land_wire_segment(
         Err(error) => {
             state.model.schematic.cancel_operation();
             let reason = error.describe(state.model.schematic.document());
-            state.prompt_warning(format!("Wire not moved: {reason}"));
+            let kind = if matches!(target, crate::state::StretchTarget::BusSegment { .. }) {
+                "Bus"
+            } else {
+                "Wire"
+            };
+            state.prompt_warning(format!("{kind} not moved: {reason}"));
         }
     }
 }

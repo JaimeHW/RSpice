@@ -324,14 +324,28 @@ pub fn stretch_delta_for_policy(
     if policy == StretchOrthogonalPolicy::AllowDiagonal {
         return delta;
     }
+    let Some(segment) = target_segment(document, target) else {
+        return delta;
+    };
+    if segment.is_vertical() {
+        Point::new(delta.x, 0)
+    } else if segment.is_horizontal() {
+        Point::new(0, delta.y)
+    } else {
+        delta
+    }
+}
+
+pub(super) fn target_segment(
+    document: &SchematicDocument,
+    target: StretchTarget,
+) -> Option<rspice_design::schematic::wire::WireSegment> {
     let segment_end = match target {
         StretchTarget::WireSegment { segment_index, .. }
         | StretchTarget::BusSegment { segment_index, .. } => segment_index.checked_add(1),
-        StretchTarget::DocumentationShapePoint { .. } => return delta,
+        StretchTarget::DocumentationShapePoint { .. } => return None,
     };
-    let Some(segment_end) = segment_end else {
-        return delta;
-    };
+    let segment_end = segment_end?;
     let segment = match target {
         StretchTarget::WireSegment {
             wire_id,
@@ -349,18 +363,12 @@ pub fn stretch_delta_for_policy(
             .iter()
             .find(|bus| bus.id == bus_id)
             .and_then(|bus| bus.points.get(segment_index..=segment_end)),
-        StretchTarget::DocumentationShapePoint { .. } => return delta,
+        StretchTarget::DocumentationShapePoint { .. } => return None,
     };
-    let Some(segment) = segment else {
-        return delta;
-    };
-    if segment[0].x == segment[1].x {
-        Point::new(delta.x, 0)
-    } else if segment[0].y == segment[1].y {
-        Point::new(0, delta.y)
-    } else {
-        delta
-    }
+    let ends = segment?;
+    Some(rspice_design::schematic::wire::WireSegment::new(
+        ends[0], ends[1],
+    ))
 }
 
 #[cfg(test)]

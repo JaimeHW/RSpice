@@ -16,7 +16,6 @@ pub enum DragType {
     MoveText(u64, InstanceText),
     /// Moving a local net's text independently of its electrical anchor.
     MoveNetName(u64),
-    /// Sliding one segment of a wire (its id and segment index) sideways;
-    /// the wires that meet its ends follow it.
-    WireSegment(u64, usize),
+    /// A validated wire or bus segment slide.
+    ConductorSegment(rspice_design::schematic::stretch::StretchTarget),
 }

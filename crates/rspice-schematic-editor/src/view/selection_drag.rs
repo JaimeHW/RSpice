@@ -62,12 +62,9 @@ pub enum SelectionDragAction {
         position: Point,
     },
     BeginWireVertex(Point),
-    /// A drag that began on a wire's body, away from its corners: it takes
-    /// the wire alone and slides that segment, and the wires meeting its
-    /// ends follow (see [`wire_segment_drag_motion`]).
-    BeginWireSegment {
-        wire_id: u64,
-        segment_index: usize,
+    /// Move one conductor segment without detaching either end.
+    BeginConductorSegment {
+        target: StretchTarget,
         position: Point,
     },
     BeginMarquee(Point),
@@ -263,12 +260,14 @@ pub fn start(
             | PointerTarget::DocumentationShape(_)
             | PointerTarget::Probe(_)
             | PointerTarget::NetLabel(_)
-            | PointerTarget::BusTap(_)
-            | PointerTarget::Bus(_)),
+            | PointerTarget::BusTap(_)),
         ) => SelectionDragAction::BeginSelection {
             target,
             position: grid,
         },
+        Some(PointerTarget::Bus(id)) => {
+            bus_body_drag(view, id, band, grid).unwrap_or(SelectionDragAction::BeginMarquee(band))
+        }
         Some(PointerTarget::Junction(_) | PointerTarget::Wire(_)) if view.filter.wires => {
             let wire = wire();
             if view.design.active_wire_point_is_draggable(wire) {
@@ -301,9 +300,34 @@ fn wire_body_drag(
             position: grid,
         });
     }
-    Some(SelectionDragAction::BeginWireSegment {
-        wire_id: id,
-        segment_index: wire_segment_at(view.design.document, id, band)?,
+    Some(SelectionDragAction::BeginConductorSegment {
+        target: StretchTarget::WireSegment {
+            wire_id: id,
+            segment_index: wire_segment_at(view.design.document, id, band)?,
+        },
+        position: grid,
+    })
+}
+
+fn bus_body_drag(
+    view: &SelectionDragView<'_>,
+    id: u64,
+    band: Point,
+    grid: Point,
+) -> Option<SelectionDragAction> {
+    let selection = &view.editor.selection;
+    if selection.has_bus(id) && selection.count() > 1 {
+        return Some(SelectionDragAction::BeginSelection {
+            target: PointerTarget::Bus(id),
+            position: grid,
+        });
+    }
+    let bus = view.design.document.buses.iter().find(|bus| bus.id == id)?;
+    Some(SelectionDragAction::BeginConductorSegment {
+        target: StretchTarget::BusSegment {
+            bus_id: id,
+            segment_index: nearest_segment(&bus.points, band)?,
+        },
         position: grid,
     })
 }
@@ -311,7 +335,11 @@ fn wire_body_drag(
 /// The segment of wire `id` nearest `point`.
 pub fn wire_segment_at(document: &SchematicDocument, id: u64, point: Point) -> Option<usize> {
     let wire = document.wires.iter().find(|wire| wire.id == id)?;
-    wire.points
+    nearest_segment(&wire.points, point)
+}
+
+fn nearest_segment(points: &[Point], point: Point) -> Option<usize> {
+    points
         .windows(2)
         .enumerate()
         .map(|(index, ends)| {
@@ -329,28 +357,16 @@ pub fn wire_segment_at(document: &SchematicDocument, id: u64, point: Point) -> O
 /// and the wires at its ends stay square, as a dragged segment does in KiCad
 /// and Altium; an angled segment, or any segment under 45-degree or free
 /// routing, follows the pointer and its neighbours may turn diagonal.
-pub fn wire_segment_drag_motion(
+pub fn segment_drag_motion(
     document: &SchematicDocument,
-    wire_id: u64,
-    segment_index: usize,
+    target: StretchTarget,
     from: Point,
     to: Point,
     square_routing: bool,
 ) -> (Point, StretchTarget, StretchOrthogonalPolicy) {
-    let target = StretchTarget::WireSegment {
-        wire_id,
-        segment_index,
-    };
     let delta = Point::new(to.x.saturating_sub(from.x), to.y.saturating_sub(from.y));
-    let square = document
-        .wires
-        .iter()
-        .find(|wire| wire.id == wire_id)
-        .and_then(|wire| {
-            wire.points
-                .get(segment_index..segment_index.checked_add(2)?)
-        })
-        .is_some_and(|ends| WireSegment::new(ends[0], ends[1]).is_orthogonal());
+    let square = super::stretch_interaction::target_segment(document, target)
+        .is_some_and(|segment| segment.is_orthogonal());
     if square_routing && square {
         let policy = StretchOrthogonalPolicy::PreserveOrthogonal;
         (
@@ -387,6 +403,8 @@ impl TouchDragStart {
                 if !self.read_only && target_is_selected(&view.editor.selection, target) =>
             {
                 match target {
+                    PointerTarget::Bus(id) => bus_body_drag(view, id, self.band, self.grid)
+                        .unwrap_or(SelectionDragAction::BeginTouchPan),
                     PointerTarget::Junction(_) | PointerTarget::Wire(_) => {
                         if !view.filter.wires {
                             SelectionDragAction::BeginTouchPan
@@ -493,7 +511,7 @@ pub fn update(
             position,
         }),
         Some(ActiveSelectionDrag {
-            kind: DragType::WireSegment(..),
+            kind: DragType::ConductorSegment(..),
             last_position: Some(from),
             operation_id,
         }) => (position != from).then_some(SelectionDragAction::PreviewMotion {
