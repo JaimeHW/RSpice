@@ -175,21 +175,30 @@ pub(super) fn factors(
         return Err(INVALID);
     }
     let largest = (0..n).map(|i| covariance[i * n + i].re).fold(0.0, f64::max);
-    let tolerance = 64.0 * n as f64 * f64::EPSILON * largest;
-    let mut factors = Vec::with_capacity(n);
+    let relative = 64.0 * n as f64 * f64::EPSILON;
+    let tolerance = relative * largest;
+    let mut factors: Vec<Vec<Complex64>> = Vec::with_capacity(n);
     for _ in 0..n {
-        let pivot = (0..n)
-            .max_by(|&i, &j| {
-                covariance[i * n + i]
-                    .re
-                    .total_cmp(&covariance[j * n + j].re)
-            })
-            .ok_or(INVALID)?;
-        let diagonal = covariance[pivot * n + pivot].re;
-        if diagonal <= tolerance {
+        let diagonal = |i: usize| covariance[i * n + i].re;
+        let by_power = |&i: &usize, &j: &usize| diagonal(i).total_cmp(&diagonal(j));
+        let mut pivot = (0..n).max_by(by_power).ok_or(INVALID)?;
+        if diagonal(pivot) <= 0.0 {
             break;
         }
-        let root = diagonal.sqrt();
+        if diagonal(pivot) <= tolerance {
+            // A quiet, independent port can sit below the roundoff of a
+            // louder one. Compare each remaining variance to the power
+            // already represented on its own row before dropping it.
+            let unresolved = |&i: &usize| {
+                diagonal(i) > 0.0
+                    && diagonal(i) > relative * factors.iter().map(|l| l[i].norm_sqr()).sum::<f64>()
+            };
+            let Some(quiet) = (0..n).filter(unresolved).max_by(by_power) else {
+                break;
+            };
+            pivot = quiet;
+        }
+        let root = diagonal(pivot).sqrt();
         let column: Vec<Complex64> = (0..n).map(|i| covariance[i * n + pivot] / root).collect();
         for i in 0..n {
             for j in 0..n {
@@ -299,6 +308,27 @@ mod tests {
         residual[5] = Complex64::new(0., -0.1);
         residual[7] = residual[5].conj();
         assert!(factors(residual, 3, 0.).is_err());
+    }
+
+    #[test]
+    fn an_independent_quiet_noise_row_survives_a_larger_roundoff_residual() {
+        let mut matrix = vec![Complex64::ZERO; 9];
+        let small = 1e-16;
+        matrix[0] = (1. + f64::EPSILON).into();
+        matrix[1] = Complex64::ONE;
+        matrix[3] = Complex64::ONE;
+        matrix[4] = Complex64::ONE;
+        matrix[2] = Complex64::new(0., small);
+        matrix[5] = matrix[2];
+        matrix[6] = matrix[2].conj();
+        matrix[7] = matrix[5].conj();
+        for (multiplicity, rank) in [(1., 1), (2., 2)] {
+            matrix[8] = (multiplicity * small * small).into();
+            let columns = factors(matrix.clone(), 3, 0.).unwrap();
+            assert_eq!(columns.len(), rank);
+            let power: f64 = columns.iter().map(|l| l[2].norm_sqr()).sum();
+            assert!((power / matrix[8].re - 1.).abs() < 1e-14);
+        }
     }
 
     #[test]

@@ -267,6 +267,39 @@ fn a_passive_block_is_as_noisy_as_its_network() {
 }
 
 #[test]
+fn an_isolated_matched_port_cannot_silence_a_nearly_open_noisy_load() {
+    let reflection = 0.999_999_999_999_99;
+    let resistance = 50.0 * (1.0 + reflection) / (1.0 - reflection);
+    let gain = 1.0 / (1.0 / resistance + 1e-18);
+    let expected = 4.0 * 1.380_649e-23 * 300.15 * gain * gain / resistance;
+    for other in [0., 1.] {
+        let file = DataFile::new(
+            "nport-isolated-noise.s2p",
+            &format!("# Hz S RI R 50\n1 {other} 0 0 0 0 0 {reflection} 0\n"),
+        );
+        let deck = Netlist::parse(&format!(
+            "isolated ports\nS1 a b 0 dut\n.model dut S TSTONEFILE={}\n\
+             Ra a 0 50 noiseless\nRb b 0 1e18 noiseless\nI1 0 b AC 1\n.end",
+            file.0
+        ))
+        .unwrap();
+        let result = engine()
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "b",
+                None,
+                "I1",
+                &[1.0],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        assert!((result[0].input_gain_magnitude / gain - 1.0).abs() < 1e-10);
+        assert!((result[0].output_noise_density / expected - 1.0).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn coherent_nport_noise_is_independent_of_port_order() {
     // S = I - 11ᵀ/4 absorbs common mode only. With matched noiseless
     // terminations the four noise voltages are identical, each kT·50/4.
