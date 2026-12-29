@@ -405,13 +405,23 @@ impl VoltageSources {
                 SteadyDrive::Constant
             };
         }
+        // A negative table offset can move every knot before TD. A
+        // source held at zero until TD has yet to make its first change.
+        let active_from = |time: Value| {
+            let at = delay + (time_offset + time);
+            if zero_before_delay && delay > 0.0 {
+                at.max(delay)
+            } else {
+                at
+            }
+        };
         match repeat_from {
             Some(start) if last > start.max(first_time) => {
                 let start = start.max(first_time);
-                SteadyDrive::periodic([last - start], delay + (time_offset + start))
+                SteadyDrive::periodic([last - start], active_from(start))
             }
             _ => SteadyDrive::Settles {
-                at: delay + (time_offset + last),
+                at: active_from(last),
             },
         }
     }
@@ -1073,6 +1083,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn steady_pwl_drive_waits_for_activation_of_an_advanced_table() {
+        let points = [(0.0, 0.25), (0.5, 0.75), (1.0, 0.25)];
+        for (masked, from, end) in [(true, 100.0, 100.0), (false, -100.0, -99.0)] {
+            let drive = |repeat| {
+                VoltageSources::steady_pwl_drive(points.into_iter(), 100.0, -200.0, repeat, masked)
+            };
+            assert_eq!(drive(Some(0.0)), SteadyDrive::periodic([1.0], from));
+            assert_eq!(drive(None), SteadyDrive::Settles { at: end });
+        }
+        let negative = points.map(|(time, value)| (time - 200.0, value));
+        assert_eq!(
+            VoltageSources::steady_pwl_drive(negative.into_iter(), 100.0, 0.0, None, true),
+            SteadyDrive::Settles { at: 100.0 }
+        );
     }
 
     #[test]
