@@ -709,8 +709,27 @@ pub(crate) fn size_packed_override(
     let p = &raw.parameters[slot];
     let name = &p.name;
     let tracked = raw.packed_rows.contains_key(name);
-    if !has_pattern(value) {
-        let formal = !p.dimensions.is_empty() && tracked && vector_formal(p);
+    let formal = !p.dimensions.is_empty() && tracked && vector_formal(p);
+    let choice = matches!(value, Expression::Conditional(_));
+    if choice
+        && !formal
+        && let Some(arrays) = &parent.parameter_array_types
+    {
+        let mut arms = vec![&*value];
+        while let Some(arm) = arms.pop() {
+            match arm {
+                Expression::Conditional(c) => arms.extend([&*c.then_expr, &*c.else_expr]),
+                Expression::Identifier(id) if arrays.contains_key(&id.name) => {
+                    return Err(error(
+                        id.span,
+                        "a parameter array choice requires an array destination",
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    if !(has_pattern(value) || formal && choice) {
         match (formal, actual) {
             (false, None) => return Ok(()),
             (true, Some(_)) => {}
@@ -792,12 +811,21 @@ impl Shape {
     ) -> Result<(), ParseError> {
         let mut id = 0;
         let mut caller = Unroller::for_bindings(&mut id);
-        // Only explicit replication counts need constant lookup in the caller.
+        // A positional pattern without replication needs no caller constants.
+        // A choice needs the caller's predicate and array bindings.
         if !matches!(value, Expression::ArrayLiteral(a) if a.first_replication().is_none()) {
             caller.constants = constants.clone();
         }
         caller.time_scale = time;
         if let ShapeUse::ArrayParameter(rank) = self.usage {
+            if matches!(value, Expression::Conditional(_)) {
+                return self.parameter_initializer(
+                    &caller,
+                    value,
+                    rank,
+                    &self.parameter_type(rank),
+                );
+            }
             return self.array_pattern(&caller, value, rank);
         }
         caller.pattern(value, &self.axes, None, self.two_state)

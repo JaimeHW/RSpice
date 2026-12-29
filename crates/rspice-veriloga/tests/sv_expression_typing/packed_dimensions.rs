@@ -33,6 +33,10 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "localparam logic [65536:0][65536:0] huge='0;",
         "localparam int [3:0] illegal='0;",
         "localparam [1:0][3:0] short_table='{8'h12};",
+        "localparam logic [3:0] P[2]=data[0][2][1] ? '{1,2} : '{2,3};",
+        "localparam logic [3:0] P[2]=1 ? '{1,2} : 8'h23;",
+        "localparam bit [3:0] P[2]='{1,2};localparam logic [3:0] Q[2]=0 ? P : '{2,3};",
+        "localparam logic [1:0] P[4]='{1,2,3,0};localparam logic [3:0] Q[2]=0 ? P : '{2,3};",
         "logic [1:0][3:0] x; initial x='{3{1}};",
         "logic [7:0] v; initial v='{1,0};",
         "initial begin logic [3:0] v; v='{3{1,0}}; end",
@@ -982,6 +986,51 @@ fn fixed_parameter_arrays_use_the_specialized_shape_for_reads_and_overrides() {
     assert_eq!(
         execute(source, ["u.value", "u.first", "u.checks"]),
         ["zzzzzx10", "11111010", "1111"]
+    );
+}
+
+#[test]
+fn parameter_array_choices_specialize_in_the_scope_of_the_predicate() {
+    let source = r#"module leaf #(parameter int W=2, parameter bit USE=0,
+        parameter logic [W-1:0] L[2]=USE ? '{1,2} : '{3,0},
+        parameter logic [W-1:0] M[2]='{default:0},
+        parameter logic [W-1:0] N[2]='{default:0})();
+        logic [7:0] a,b,c;
+        initial begin
+            a={L[0],L[1]};
+            b={M[0],M[1]};
+            c={N[0],N[1]};
+        end
+    endmodule
+    module m;
+        localparam logic [3:0] A[1:0]='{1,2};
+        localparam logic [3:0] B[2]='{1,5};
+        localparam logic [3:0] C[2]=4'b0x01 ? A : B;
+        leaf #(.M(1'bx ? C : (0 ? A : B)),.N(0 ? B : '{default:7}),
+               .W(4),.USE(1)) u();
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["u.a", "u.b", "u.c"]),
+        ["00010010", "0001xxxx", "01110111"]
+    );
+}
+
+#[test]
+fn ambiguous_parameter_choices_compare_known_rows_after_element_conversion() {
+    let source = r#"module m;
+        localparam logic [1:0] P[2][2]=1'bz ? '{'{1,2},'{2,3}} : '{'{1,2},'{2,1}};
+        localparam bit [3:0] B[2]=1'bx ? '{4'bx011,4} : '{3,5};
+        localparam logic [3:0] Z[2]=1'bx ? '{4'b01z1,4'b0x11} : '{4'b01z1,4'b0x11};
+        logic [7:0] rows, bits, unknowns;
+        initial begin
+            rows={P[0][0],P[0][1],P[1][0],P[1][1]};
+            bits={B[0],B[1]};
+            unknowns={Z[0],Z[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["rows", "bits", "unknowns"]),
+        ["0110xxxx", "00110000", "xxxxxxxx"]
     );
 }
 

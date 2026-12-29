@@ -190,7 +190,7 @@ impl Unroller<'_> {
                 self.packed_initializer(name, value);
             }
             if array {
-                self.substitute_parameter_value(value);
+                self.substitute_array_operand(value);
             } else {
                 self.substitute(value);
             }

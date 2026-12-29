@@ -184,7 +184,8 @@ pub(crate) fn parameter_override_literal(
 }
 
 pub(crate) use constants::{
-    ElaborationDependencies, input_default, integer_assignment_constant, validate_enums,
+    ElaborationDependencies, array_parameter_choice, input_default, integer_assignment_constant,
+    validate_enums,
 };
 
 /// Each function of `functions` that the constant expressions `roots` call,

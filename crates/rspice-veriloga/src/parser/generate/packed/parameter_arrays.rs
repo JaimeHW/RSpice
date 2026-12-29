@@ -63,37 +63,17 @@ pub(super) fn prepare(
         usage: ShapeUse::ArrayParameter(rank),
         signed_element: signed.then_some(rank),
     };
-    let ty = ParameterArrayType {
-        extents: shape.axes[..rank]
-            .iter()
-            .map(|axis| axis.range.width())
-            .collect(),
-        width: shape.axes[rank - 1].stride,
-        signed,
-        two_state,
-    };
-    if let Some(value) = &mut parameter.default {
-        if let Expression::Identifier(id) = value {
-            if resolver
-                .constants
-                .parameter_array_types
-                .as_ref()
-                .and_then(|arrays| arrays.get(&id.name))
-                != Some(&ty)
-            {
-                return Err(error(
-                    id.span,
-                    "parameter arrays require matching extents and equivalent element types",
-                ));
-            }
-        } else if matches!(value, Expression::ArrayLiteral(_)) {
-            shape.array_pattern(resolver, value, rank)?;
-        } else if !parameter.is_given {
-            return Err(error(
-                value.span(),
-                "a parameter array needs an array initializer",
-            ));
-        }
+    let ty = shape.parameter_type(rank);
+    if let Some(value) = &mut parameter.default
+        && (!parameter.is_given
+            || matches!(
+                value,
+                Expression::Identifier(_)
+                    | Expression::ArrayLiteral(_)
+                    | Expression::Conditional(_)
+            ))
+    {
+        shape.parameter_initializer(resolver, value, rank, &ty)?;
     }
     parameter.packed_range = Some(crate::parser::digital_routines::fixed_range(
         width - 1,
@@ -124,6 +104,81 @@ pub(super) fn prepare(
 }
 
 impl Shape {
+    pub(super) fn parameter_type(&self, rank: usize) -> ParameterArrayType {
+        ParameterArrayType {
+            extents: self.axes[..rank]
+                .iter()
+                .map(|axis| axis.range.width())
+                .collect(),
+            width: self.axes[rank - 1].stride,
+            signed: self.signed_element == Some(rank),
+            two_state: self.two_state,
+        }
+    }
+
+    fn parameter_choice(
+        &self,
+        resolver: &Unroller<'_>,
+        value: &mut Expression,
+        rank: usize,
+        ty: &ParameterArrayType,
+    ) -> Result<(), ParseError> {
+        // Validate both arms even when the predicate is already known.
+        let mut pending = vec![&mut *value];
+        while let Some(arm) = pending.pop() {
+            if let Expression::Conditional(branch) = arm {
+                pending.push(&mut *branch.else_expr);
+                pending.push(&mut *branch.then_expr);
+            } else {
+                self.parameter_initializer(resolver, arm, rank, ty)?;
+            }
+        }
+        resolver.substitute_array_operand(value);
+        let row = self.axes[0];
+        *value = crate::canonical_ir::digital_lower::array_parameter_choice(
+            value,
+            &resolver.constants,
+            resolver.time_scale,
+            row.stride * row.range.width(),
+            row.stride,
+            self.two_state,
+        )
+        .map_err(|message| error(value.span(), &message))?;
+        Ok(())
+    }
+
+    pub(super) fn parameter_initializer(
+        &self,
+        resolver: &Unroller<'_>,
+        value: &mut Expression,
+        rank: usize,
+        ty: &ParameterArrayType,
+    ) -> Result<(), ParseError> {
+        match value {
+            Expression::Identifier(id) => {
+                if resolver
+                    .constants
+                    .parameter_array_types
+                    .as_ref()
+                    .and_then(|arrays| arrays.get(&id.name))
+                    != Some(ty)
+                {
+                    return Err(error(
+                        id.span,
+                        "parameter arrays require matching extents and equivalent element types",
+                    ));
+                }
+                Ok(())
+            }
+            Expression::ArrayLiteral(_) => self.array_pattern(resolver, value, rank),
+            Expression::Conditional(_) => self.parameter_choice(resolver, value, rank, ty),
+            _ => Err(error(
+                value.span(),
+                "a parameter array needs an array initializer",
+            )),
+        }
+    }
+
     pub(super) fn array_pattern(
         &self,
         resolver: &Unroller<'_>,
@@ -196,7 +251,7 @@ impl Unroller<'_> {
                     .as_ref()
                     .is_some_and(|a| a.contains_key(&p.name))
             {
-                self.substitute_parameter_value(value);
+                self.substitute_array_operand(value);
             } else {
                 self.substitute(value);
             }

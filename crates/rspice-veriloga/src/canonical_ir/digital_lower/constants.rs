@@ -1604,6 +1604,102 @@ pub(crate) fn constant_function_reads(
 
 /// Close an instance override in its parent's scope using the child's declared
 /// assignment type. Only source expressions cross back into elaboration.
+fn diagnostic(errors: Vec<DigitalLoweringDiagnostic>) -> String {
+    errors
+        .into_iter()
+        .map(|e| e.diagnostic.message)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Parameter arrays occupy one immutable bit vector. For an ambiguous
+/// predicate IEEE 1800 11.4.11 compares whole outer elements, unlike a
+/// packed conditional which would preserve individual matching bits.
+pub(crate) fn array_parameter_choice(
+    value: &Expression,
+    source: &DigitalConstants,
+    time: crate::time_scale::ModuleTimeScale,
+    width: u32,
+    stride: u32,
+    two_state: bool,
+) -> Result<Expression, String> {
+    let (value, _) = source.given.fold(value)?;
+    let resolved = resolve(source, time, &[], &[], &[], [&*value]).map_err(diagnostic)?;
+    let eval = |expr: &Expression| {
+        constant_value(expr, &resolved, time, None, Context::SELF_DETERMINED, None)
+            .map(|(v, _)| v)
+            .ok_or("a parameter array choice needs constant operands")
+    };
+    enum Work<'a> {
+        Eval(&'a Expression),
+        Merge(FourStateBit),
+    }
+    let mut work = vec![Work::Eval(&value)];
+    let mut values = Vec::new();
+    while let Some(item) = work.pop() {
+        match item {
+            Work::Eval(Expression::Conditional(branch)) => {
+                let condition = match eval(&branch.condition)? {
+                    DigitalScalar::FourState(v) => crate::canonical_ir::digital_value::truth(&v),
+                    DigitalScalar::Integer(0) | DigitalScalar::Real(0.0) => FourStateBit::Zero,
+                    DigitalScalar::Integer(_) | DigitalScalar::Real(_) => FourStateBit::One,
+                    DigitalScalar::Effect => {
+                        return Err("a parameter array predicate must be constant".into());
+                    }
+                };
+                work.push(Work::Merge(condition));
+                work.push(Work::Eval(&branch.else_expr));
+                work.push(Work::Eval(&branch.then_expr));
+            }
+            Work::Eval(expr) => {
+                let DigitalScalar::FourState(mut bits) = eval(expr)? else {
+                    return Err("expected an integral parameter array value".into());
+                };
+                if bits.width() != width {
+                    return Err("a parameter array choice has mismatched storage widths".into());
+                }
+                if two_state {
+                    bits.coerce_two_state();
+                }
+                values.push(bits);
+            }
+            Work::Merge(condition) => {
+                let alternate = values.pop().expect("second array branch");
+                let selected = values.last_mut().expect("first array branch");
+                match condition {
+                    FourStateBit::One => {}
+                    FourStateBit::Zero => *selected = alternate,
+                    FourStateBit::Unknown | FourStateBit::HighImpedance => {
+                        if *selected == alternate && !selected.has_unknown() {
+                            continue;
+                        }
+                        let default = if two_state {
+                            FourStateBit::Zero
+                        } else {
+                            FourStateBit::Unknown
+                        };
+                        for start in (0..width).step_by(stride as usize) {
+                            let row = start..start + stride;
+                            // Array equality uses ==. X or Z cannot establish
+                            // equality even when both encodings are identical.
+                            if row.clone().any(|i| {
+                                let bit = selected.bit(i);
+                                matches!(bit, FourStateBit::Unknown | FourStateBit::HighImpedance)
+                                    || bit != alternate.bit(i)
+                            }) {
+                                for i in row {
+                                    selected.set_bit(i, default);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    packed_literal(&values[0], false, value.span())
+}
+
 pub(super) fn override_literal(
     declaration: &ParameterDecl,
     source: &DigitalConstants,
@@ -1620,13 +1716,6 @@ pub(super) fn override_literal(
             "string digital parameter overrides require additional constant lowering".into(),
         );
     }
-    let diagnostic = |errors: Vec<DigitalLoweringDiagnostic>| {
-        errors
-            .into_iter()
-            .map(|error| error.diagnostic.message)
-            .collect::<Vec<_>>()
-            .join("; ")
-    };
     let mut required = vec![expression];
     if let Some(range) = &declaration.packed_range {
         required.extend([&range.msb, &range.lsb]);
@@ -1682,13 +1771,7 @@ fn close_override_pattern(
     // This key cannot collide with an authored or escaped source identifier.
     let name = "\0rspice_override_element";
     resolved.bits.remove(name);
-    resolve_one(name, &leaf, resolved, time_scale).map_err(|errors| {
-        errors
-            .into_iter()
-            .map(|error| error.diagnostic.message)
-            .collect::<Vec<_>>()
-            .join("; ")
-    })?;
+    resolve_one(name, &leaf, resolved, time_scale).map_err(diagnostic)?;
     // Numeric integer arrays use the analog numeric declaration contract.
     // The assignment has already rounded/truncated in the typed evaluator;
     // retain its exact integer spelling for subsequent numeric analysis.
@@ -1760,13 +1843,6 @@ pub(crate) fn input_default(
     time_scale: crate::time_scale::ModuleTimeScale,
 ) -> Result<Vec<Expression>, String> {
     use super::super::digital::DigitalInitialValue;
-    let diagnostic = |errors: Vec<DigitalLoweringDiagnostic>| {
-        errors
-            .into_iter()
-            .map(|e| e.diagnostic.message)
-            .collect::<Vec<_>>()
-            .join("; ")
-    };
     let (expression, _) = source.given.fold(expression)?;
     let span = expression.span();
     let constants =

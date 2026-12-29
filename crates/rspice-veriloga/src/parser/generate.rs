@@ -1156,7 +1156,7 @@ impl Unroller<'_> {
                 // Bind references in the caller, but defer assignment-pattern
                 // keys until the callee's formal dimensions are available.
                 self.parameter_actual = true;
-                self.substitute_parameter_value(&mut override_.value);
+                self.substitute_array_operand(&mut override_.value);
                 self.parameter_actual = false;
                 if let Some(ty) = &mut override_.data_type {
                     self.substitute_type(ty);
