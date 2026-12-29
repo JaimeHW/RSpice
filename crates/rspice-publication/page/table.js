@@ -96,7 +96,7 @@ export class Table {
         }
       }
       this.units[i] = units;
-      const cell = Math.max(Math.min(34, text) * 7, digits && digits * 7.4 + units * 10.7 + 5);
+      const cell = Math.max(Math.min(34, text) * (i ? 7 : 7.8), digits && digits * 7.4 + units * 10.7 + 5);
       const edge = i === columns.length - 1 ? 24 : digits ? 8 : 16;
       return Math.round(Math.max(cell, column.name.length * 6.4 + 14) + edge);
     });

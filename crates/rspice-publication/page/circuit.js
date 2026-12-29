@@ -176,8 +176,12 @@ export class CircuitPane {
     const { set, title } = entry;
     this.say.classList.add('from');
     this.say.classList.toggle('old', !!set.stale);
-    this.say.replaceChildren(...(set.stale ? [icon('warning'), `${title}, ${STALE.toLowerCase()}`] : [joined([title, set.about].filter(Boolean).join('. '))]));
+    // Without a schematic the title of the pane names the result already.
+    const named = this.top ? title : '';
     if (!this.top) this.path.append(h('b.on', null, name(title)));
+    this.say.replaceChildren(...(set.stale
+      ? [icon('warning'), named ? `${named}, ${STALE.toLowerCase()}` : STALE]
+      : [joined([named, set.about].filter(Boolean).join('. '))]));
     this.info = new Info(entry, { store: pane.store });
     this.row.append(this.info.element);
     this.infoButton = h('button.txt.inf', { title: this.info.title, onclick: () => pane.toggleInfo(this) }, icon('info'), 'Info', this.info.bad > 0 && h('u'));

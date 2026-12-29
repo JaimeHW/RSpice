@@ -50,7 +50,7 @@ export class List {
     for (const section of this.sections) section[2].forEach((entry) => (entry.find = entry.find.toLowerCase()));
 
     this.on = { top: null, figures: [] };
-    this.scroll = h('nav.scroll', { 'aria-label': 'On this page', style: { '--n': this.sections.length } });
+    this.scroll = h('nav.scroll', { 'aria-label': 'On this page' });
     const count = this.sections.reduce((sum, [, , entries]) => sum + entries.length, 0);
     const words = 'Find a sheet, graph or file';
     const seek = h('input', { placeholder: words, 'aria-label': words, oninput: () => this.#fill(seek.value.trim().toLowerCase()) });
@@ -80,12 +80,13 @@ export class List {
     this.chunks = new Map();
     this.scroll.replaceChildren();
     this.scroll.classList.toggle('finding', !!query);
-    let found = 0;
-    this.sections.forEach(([title, height, entries], i) => {
+    const found = this.sections
+      .map(([title, height, entries]) => [title, height, query ? entries.filter((entry) => entry.find.includes(query)) : entries])
+      .filter(([, , shown]) => shown.length);
+    this.scroll.style.setProperty('--n', found.length);
+    found.forEach(([title, height, shown], i) => {
       const heading = h('h3', { style: { '--i': i } }, h('button', { onclick: () => this.#goTo(heading, i) }, title));
       this.scroll.append(heading);
-      const shown = query ? entries.filter((entry) => entry.find.includes(query)) : entries;
-      found += shown.length;
       for (let from = 0; from < shown.length; from += CHUNK) {
         const some = shown.slice(from, from + CHUNK);
         const chunk = h('div.rows', { style: { '--rows': some.length, '--row': `var(--${height === 45 ? 'result' : 'entry'})` } });
@@ -95,7 +96,7 @@ export class List {
       }
       this.scroll.append(h('div.end'));
     });
-    if (!found) this.scroll.append(h('p.nil', null, 'Nothing has that name.'));
+    if (!found.length) this.scroll.append(h('p.nil', null, 'Nothing has that name.'));
   }
 
   #show(chunk) {

@@ -688,9 +688,9 @@ export class Strips {
       const family = trace.runs.length > 1;
       const lit = dim && trace.net === net;
       const colour = shade(trace.colour);
-      const fade = family ? clamp(24 / trace.runs.length, 0.05, 0.8) : 1;
+      const fade = family ? clamp(24 / trace.runs.length, 0.05, 1) : 1;
       const alpha = dim && !lit ? 0.25 * fade : fade;
-      const thick = lit ? 2.8 : family ? 1 : 1.8;
+      const thick = lit ? 2.8 : family ? (trace.runs.length < 20 ? 1.4 : 1) : 1.8;
       for (const run of trace.runs) {
         const pairs = run.parts.some((part) => part.pairs);
         if (!run.series.free && trace.style !== 'dots' && (dense || pairs)) {

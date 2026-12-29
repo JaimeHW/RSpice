@@ -483,6 +483,11 @@ export class Plane {
       for (let i = 0; i < x.length; i++) {
         const [qx, qy] = [left + (x[i] - a) * kx, top + (y[i] - d) * ky];
         if (!isFinite(qx) || !isFinite(qy)) {
+          // Passes of an eye diagram are drawn one by one, so it is brighter where many meet.
+          if (px === px && curve.opacity < 1) {
+            g.stroke();
+            g.beginPath();
+          }
           px = NaN;
           continue;
         }
@@ -596,7 +601,7 @@ export class Plane {
     if (this.signals.length > 1 && curve.name) words.push(curve.one ?? curve.name);
     if (curve.point) {
       const { name = '', unit = '' } = curve.point;
-      words.push(unit ? withUnit(p[hit.i], unit) : `${name} ${significant(p[hit.i], 7)}`.trim());
+      words.push(unit ? withUnit(p[hit.i], unit) : `${name} ${Number.isInteger(p[hit.i]) ? p[hit.i] : significant(p[hit.i], 7)}`.trim());
     }
     if (curve.say) words.push(curve.say(hit.i));
     else if (this.grid === 'square' && !this.content.equal) {
