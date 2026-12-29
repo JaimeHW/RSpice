@@ -487,6 +487,11 @@ fn conductor_stretch_candidate(
     {
         return Err(StretchSelectionError::NonOrthogonalSource { object_id });
     }
+    // Diagnose a collapsed tap before the overlapping conductors at its ends.
+    // A flattened dogleg needs its temporary zero-length segments removed first.
+    if !collapse {
+        validate_all_tap_attachments(&candidate)?;
+    }
     validate_new_conductor_conflicts(
         document,
         &candidate,
@@ -546,7 +551,9 @@ fn conductor_stretch_candidate(
             }
         }
     }
-    validate_all_tap_attachments(&candidate)?;
+    if collapse {
+        validate_all_tap_attachments(&candidate)?;
+    }
     // A probe on a neighbour the stretch shortened past it goes to the
     // nearest point left; a label there was refused above.
     let relaid = document
