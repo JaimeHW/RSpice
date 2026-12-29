@@ -791,6 +791,12 @@ pub(in crate::workbench::surfaces) fn sub_header(ui: &mut Ui, text: &str) {
     section_header(ui, text, None);
 }
 
+/// [`sub_header`] of a section the reader added, "Port 2", with the small
+/// cross at its end that takes it away again. Says whether it was pressed.
+pub(in crate::workbench::surfaces) fn sub_header_removable(ui: &mut Ui, text: &str) -> bool {
+    section_header_removable(ui, text, &format!("Remove {}", text.to_lowercase()))
+}
+
 /// [`sub_header`] whose band says, at its trailing edge, in words, what
 /// state the section is in ("On", "Off").
 pub(in crate::workbench::surfaces) fn sub_header_words(ui: &mut Ui, text: &str, words: &str) {

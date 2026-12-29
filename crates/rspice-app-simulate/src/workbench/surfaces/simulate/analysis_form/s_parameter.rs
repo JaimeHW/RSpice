@@ -8,6 +8,7 @@ use crate::simulation::dialog::{SpDialogState, TOUCHSTONE_VERSION_LABELS};
 use crate::simulation::placed_sources::PlacedRfPort;
 use crate::ui::tokens;
 
+use super::periodic_network::port_header;
 use super::{
     FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, action_line, choice_row,
     design_name_row, field_advisory, field_note, input_row, property_row, quantity_input_row,
@@ -62,7 +63,9 @@ pub(super) fn sp_port_fields(
         let port_count = setup.ports.len();
         for (idx, port) in setup.ports.iter_mut().enumerate() {
             ui.push_id(("sp-port", idx), |ui| {
-                sub_header(ui, &format!("Port {}", idx + 1));
+                if port_header(ui, idx, port_count > 1) {
+                    remove = Some(idx);
+                }
                 design_name_row(
                     ui,
                     "Node +",
@@ -85,9 +88,6 @@ pub(super) fn sp_port_fields(
                 switch_row(ui, "Z0 override", &mut port.z0_override);
                 if port.z0_override {
                     input_row(ui, "Port Z0", &mut port.z0);
-                }
-                if port_count > 1 && action_line(ui, "Remove port") {
-                    remove = Some(idx);
                 }
             });
         }

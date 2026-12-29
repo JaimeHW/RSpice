@@ -175,5 +175,6 @@ pub use toast::Toast;
 pub use toast::{NotificationAction, ToastKind, Toasts};
 pub use toggle_group::{GroupToggle, toggle_group, toggle_group_width};
 pub use tree::{TreeRow, TreeRowResult};
+pub(crate) use value_list::REMOVE_SIDE;
 pub use value_list::{ValueList, ValueListResponse, value_rows};
 pub use view_switch::{ViewOption, view_switch};

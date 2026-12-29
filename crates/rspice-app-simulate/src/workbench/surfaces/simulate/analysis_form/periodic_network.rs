@@ -18,7 +18,7 @@ use crate::simulation::plan::{HbNoiseDraft, NetworkPortDraft, PeriodicNetworkDra
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, design_name_row,
     frequency_sweep_fields, hinted_input_row, input_row, name_input_row, quantity_input_row,
-    sub_header, switch_row,
+    sub_header, sub_header_removable, switch_row,
 };
 
 /// Render the scattering fields PSP and HBSP share.
@@ -46,8 +46,7 @@ pub(super) fn fields(
     let mut remove = None;
     for (index, port) in setup.ports.iter_mut().enumerate() {
         ui.push_id(("network-port", index), |ui| {
-            network_port_fields(ui, index, port, names);
-            if port_count > 1 && action_line(ui, "Remove port") {
+            if network_port_fields(ui, index, port, port_count > 1, names) {
                 remove = Some(index);
             }
         });
@@ -113,13 +112,15 @@ pub(super) fn port_noise_rows(
 }
 
 /// One port of the scattering network: its two nodes and its reference Z0.
+/// Says whether a `removable` one is to be taken away.
 pub(super) fn network_port_fields(
     ui: &mut Ui,
     index: usize,
     port: &mut NetworkPortDraft,
+    removable: bool,
     names: FormNames<'_>,
-) {
-    sub_header(ui, &format!("Port {}", index + 1));
+) -> bool {
+    let removed = port_header(ui, index, removable);
     design_name_row(
         ui,
         "Node +",
@@ -137,6 +138,19 @@ pub(super) fn network_port_fields(
         names,
     );
     input_row(ui, "Reference Z0", &mut port.z0);
+    removed
+}
+
+/// The header of port `index` of a list of ports. Says whether a `removable`
+/// one is to be taken away.
+pub(super) fn port_header(ui: &mut Ui, index: usize, removable: bool) -> bool {
+    let title = format!("Port {}", index + 1);
+    if removable {
+        sub_header_removable(ui, &title)
+    } else {
+        sub_header(ui, &title);
+        false
+    }
 }
 
 /// Render the HB noise fields.

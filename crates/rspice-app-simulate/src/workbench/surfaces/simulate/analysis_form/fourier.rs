@@ -17,7 +17,7 @@ use crate::simulation::dialog::FourierDialogState;
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, design_name_row,
-    hinted_design_name_row, input_row, quantity_input_row, sub_header, switch_row,
+    hinted_design_name_row, input_row, quantity_input_row, sub_header_removable, switch_row,
 };
 
 /// Render the Fourier fields.
@@ -77,7 +77,9 @@ pub(super) fn fields(
     let mut remove: Option<usize> = None;
     for (idx, output) in setup.additional_outputs.iter_mut().enumerate() {
         ui.push_id(("fourier-output", idx), |ui| {
-            sub_header(ui, &format!("Output {}", idx + 2));
+            if sub_header_removable(ui, &format!("Output {}", idx + 2)) {
+                remove = Some(idx);
+            }
             hinted_design_name_row(
                 ui,
                 "Output",
@@ -87,9 +89,6 @@ pub(super) fn fields(
                 output,
                 names,
             );
-            if action_line(ui, "Remove output") {
-                remove = Some(idx);
-            }
         });
     }
     if let Some(idx) = remove {

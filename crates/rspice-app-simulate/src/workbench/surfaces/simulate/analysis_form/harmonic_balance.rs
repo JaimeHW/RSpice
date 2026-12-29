@@ -23,7 +23,7 @@ use crate::simulation::dialog::HbDialogState;
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row,
     design_name_row, hinted_input_row, hinted_switch_row, input_row, input_row_enabled,
-    quantity_input_row, sub_header, switch_row,
+    quantity_input_row, sub_header_removable, switch_row,
 };
 
 /// The order and wording of the harmonic-balance form's own fields.
@@ -138,7 +138,9 @@ pub(super) fn fields(
     let mut remove: Option<usize> = None;
     for (idx, tone) in setup.additional_tones.iter_mut().enumerate() {
         ui.push_id(("hb-tone", idx), |ui| {
-            sub_header(ui, &format!("Tone {}", idx + 2));
+            if sub_header_removable(ui, &format!("Tone {}", idx + 2)) {
+                remove = Some(idx);
+            }
             quantity_input_row(
                 ui,
                 "Frequency",
@@ -156,9 +158,6 @@ pub(super) fn fields(
                 &mut tone.source,
                 names,
             );
-            if action_line(ui, "Remove tone") {
-                remove = Some(idx);
-            }
         });
     }
     if let Some(idx) = remove {

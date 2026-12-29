@@ -51,7 +51,9 @@ pub(super) fn fields(
     for (index, output) in s.additional_outputs.iter_mut().enumerate() {
         ui.push_id(("qpnoise-output", index), |ui| {
             ui.separator();
-            sub_header(ui, &format!("Output {}", index + 2));
+            if sub_header_removable(ui, &format!("Output {}", index + 2)) {
+                remove = Some(index);
+            }
             observation_fields(
                 ui,
                 &mut output.current,
@@ -61,9 +63,6 @@ pub(super) fn fields(
                 &mut output.lattice,
                 names,
             );
-            if action_line(ui, "Remove output") {
-                remove = Some(index);
-            }
         });
     }
     if let Some(index) = remove {

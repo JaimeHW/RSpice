@@ -76,7 +76,8 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, select, select_mono_with_response, select_with_disabled};
 use rspice_simulation::runner::TfRunConfig;
 use rspice_ui_kit::panels::{
-    property_row_control, property_row_control_columns, section_header, section_header_words,
+    property_row_control, property_row_control_columns, section_header, section_header_removable,
+    section_header_words,
 };
 
 const ENVELOPE_INLINE_CONTROL_GAP: f32 = 6.0;

@@ -33,7 +33,8 @@ pub use form_rows::{
 pub use row_grid::{grid_row, row_grid};
 pub use section::{
     code_inspector_section, section_band_fill, section_header, section_header_action,
-    section_header_explained, section_header_folding, section_header_words, subsection_header,
+    section_header_explained, section_header_folding, section_header_removable,
+    section_header_words, subsection_header,
 };
 
 use egui::emath::GuiRounding as _;

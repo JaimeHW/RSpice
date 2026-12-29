@@ -20,7 +20,9 @@ use super::body::{after_header, before_header, panel_bleed, panel_body, panel_in
 use super::{PANEL_SECTION_H, elide_text};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
-use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
+use crate::widgets::{
+    IconButton, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, REMOVE_SIDE, paint_problem_mark,
+};
 
 /// A header whose title and metadata cannot share a line: the title over the
 /// metadata, both from the inset.
@@ -127,6 +129,31 @@ pub fn section_header_explained(ui: &mut Ui, title: &str, words: &str, explanati
         },
     )
     .0
+}
+
+/// [`section_header`] with the small cross at its trailing edge that takes
+/// the section away, `remove` being what it is called: "Remove tone 2". Says
+/// whether it was pressed.
+pub fn section_header_removable(ui: &mut Ui, title: &str, remove: &str) -> bool {
+    let (band, _) = header_in(ui, Header::titled(title));
+    let slot = Rect::from_center_size(
+        Pos2::new(
+            band.right() - panel_inset(ui) - REMOVE_SIDE * 0.5,
+            band.center().y,
+        ),
+        Vec2::splat(REMOVE_SIDE),
+    );
+    let mut slot = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("section-header-remove", title))
+            .max_rect(slot)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    IconButton::new(crate::icons::Icon::Close)
+        .size(REMOVE_SIDE, REMOVE_SIDE)
+        .tooltip(remove)
+        .show(&mut slot)
+        .clicked()
 }
 
 /// [`section_header_words`] for a section a reader opens and closes: a fold

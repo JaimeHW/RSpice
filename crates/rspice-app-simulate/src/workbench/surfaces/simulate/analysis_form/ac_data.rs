@@ -36,7 +36,10 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
         let mut remove = None;
         for (index, column) in setup.parameter_columns.iter_mut().enumerate() {
             ui.push_id(("ac-data-column", index), |ui| {
-                super::sub_header(ui, &format!("Parameter column {}", index + 1));
+                let title = format!("Parameter column {}", index + 1);
+                if super::sub_header_removable(ui, &title) {
+                    remove = Some(index);
+                }
                 hinted_name_input_row(ui, "Parameter", &mut column.name, "e.g. load or R1:R");
                 hinted_name_input_row(
                     ui,
@@ -44,9 +47,6 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut AcDataDraft) {
                     &mut column.values,
                     "one per frequency, in the same order",
                 );
-                if super::action_line(ui, "Remove column") {
-                    remove = Some(index);
-                }
             });
         }
         if let Some(index) = remove {

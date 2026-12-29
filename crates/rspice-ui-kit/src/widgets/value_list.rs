@@ -34,7 +34,7 @@ use super::{IconButton, form};
 /// How many rows a list shows before it scrolls.
 const ROWS_SHOWN: usize = 8;
 /// Side of a row's remove button.
-const REMOVE_SIDE: f32 = 16.0;
+pub(crate) const REMOVE_SIDE: f32 = 16.0;
 /// Air between a row's value and its remove button.
 const REMOVE_GAP: f32 = 4.0;
 /// Air between a row's value and the quiet edge it shows while typed in.
