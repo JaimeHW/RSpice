@@ -372,15 +372,42 @@ fn packed_members_use_specialized_type_dimensions_and_layout() {
 }
 
 #[test]
-fn packed_type_arguments_reject_invalid_bounds_and_flat_only_uses() {
-    for (ty, body, expected) in [
-        ("logic[1:0][q:0]", "", "constant integer bounds"),
-        ("bit[999:0][999:0]", "", "vector width limit"),
-        ("int[2:0][3:0]", "", "integer atoms"),
-        ("bit[1:0][3:0]", "localparam T P='1;", "flat element type"),
+fn multidimensional_type_arguments_shape_value_parameters_and_local_defaults() {
+    let source = "module leaf #(type T=logic, parameter T P='1)();
+        localparam T FILL='{default:1};
+        logic [7:0] all_bits=P;
+        logic [7:0] filled=FILL;
+        logic [3:0] first=P[$left(P)];
+        logic [3:0] cols=$size(P,2);
+    endmodule
+    module top;
+        leaf #(bit [1:0][3:0]) a();
+        leaf #(.P('{1,2,3,0}), .T(logic [0:3][1:0])) b();
+    endmodule";
+    let plan = compile(source).unwrap();
+    for (path, expected) in [
+        ("a.all_bits", "11111111"),
+        ("a.filled", "00010001"),
+        ("a.first", "1111"),
+        ("a.cols", "0100"),
+        ("b.all_bits", "01101100"),
+        ("b.filled", "01010101"),
+        ("b.first", "0001"),
+        ("b.cols", "0010"),
+    ] {
+        assert_eq!(initial(&plan, path), expected, "{path}");
+    }
+}
+
+#[test]
+fn packed_type_arguments_reject_invalid_bounds_and_atom_dimensions() {
+    for (ty, expected) in [
+        ("logic[1:0][q:0]", "constant integer bounds"),
+        ("bit[999:0][999:0]", "vector width limit"),
+        ("int[2:0][3:0]", "integer atoms"),
     ] {
         let source = format!(
-            "module leaf #(type T=logic)(); {body} endmodule
+            "module leaf #(type T=logic)(); endmodule
              module top; logic q; leaf #({ty}) u(); endmodule"
         );
         let error = compile(&source).unwrap_err().to_string();

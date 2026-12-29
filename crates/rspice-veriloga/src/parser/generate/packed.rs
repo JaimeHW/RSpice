@@ -276,7 +276,6 @@ fn prepare_declared(
                     && ty.record.is_none()
                     && ty.enumeration.is_none()
                     && ty.unpacked.is_empty()
-                    && ty.inner.is_empty()
             })
             .map(|ty| {
                 key = Some(name);
@@ -288,14 +287,14 @@ fn prepare_declared(
                         SvIntegralType::Logic
                     });
                     parameter.signedness = Some(Signedness::Unsigned);
-                    ty.range.iter().cloned().collect()
+                    ty.range.iter().chain(&ty.inner).cloned().collect()
                 } else {
                     parameter.sv_integral = Some(ty.integral);
                     parameter.signedness = Some(ty.signedness);
                     parameter.packed_range = Some(ty.range.clone().unwrap_or_else(|| {
                         crate::parser::digital_routines::fixed_range(0, parameter.span)
                     }));
-                    Vec::new()
+                    ty.inner.clone()
                 };
                 resolver.constants.definitions[slot] = parameter.clone();
                 ranges

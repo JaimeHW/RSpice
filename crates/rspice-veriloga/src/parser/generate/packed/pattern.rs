@@ -69,9 +69,9 @@ fn vector_formal(p: &ParameterDecl) -> bool {
 }
 
 pub(in crate::parser) fn vector_pattern_default(p: &ParameterDecl) -> bool {
-    (p.default.as_ref().is_some_and(has_pattern)
-        || (p.sv_type.is_some() && p.packed_range.is_some()))
-        && vector_formal(p)
+    // A named type may provide all of the packed axes. Its definition is
+    // only available after binding package imports and type arguments.
+    (p.default.as_ref().is_some_and(has_pattern) || p.sv_type.is_some()) && vector_formal(p)
 }
 
 impl Unroller<'_> {

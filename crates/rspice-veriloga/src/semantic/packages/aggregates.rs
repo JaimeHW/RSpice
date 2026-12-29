@@ -414,6 +414,12 @@ pub(crate) use waveform::word_layouts;
 /// Called on the initial module and after every instance override. Keep the
 /// template's original ranges, patterns and source paths for the next one.
 pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
+    // This prototype failed before an active type argument was known.
+    // Revisiting its partially sized literals can mask the recorded error or
+    // reject a valid specialization. Active instances rebuild from the template.
+    if module.typed_packed_error.is_some() {
+        return Ok(());
+    }
     let has_named_params = module
         .parameters
         .iter()
