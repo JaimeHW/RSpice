@@ -34,6 +34,41 @@ pub struct NyquistPlot<'a> {
     pub stability: Option<NyquistStability>,
 }
 
+/// Each margin where it is read on the locus, with its tag: the gain margin
+/// where the locus crosses the negative real axis, the phase margin where it
+/// crosses the unit circle.
+#[must_use]
+pub fn margin_tags(
+    stability: NyquistStability,
+    quantity_policy: &QuantityPresentationPolicy,
+    significant_digits: usize,
+) -> Vec<(f64, f64, String)> {
+    let gain = stability.gain_margin.and_then(|margin| {
+        let crossing = -1.0 / margin.value;
+        crossing.is_finite().then(|| {
+            let decibels = 20.0 * margin.value.log10();
+            (
+                crossing,
+                0.0,
+                format!(
+                    "GM {}",
+                    fmt_column_reading(decibels, "dB", significant_digits)
+                ),
+            )
+        })
+    });
+    let phase = stability.phase_margin.map(|margin| {
+        let (sin, cos) = margin.phase_deg.to_radians().sin_cos();
+        let angle = angle_readout(
+            quantity_policy,
+            margin.value.to_radians(),
+            significant_digits,
+        );
+        (cos, sin, format!("PM {angle}"))
+    });
+    gain.into_iter().chain(phase).collect()
+}
+
 /// Where the plot is framed, as the reader asks from the sheet's bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NyquistFrame {
@@ -277,39 +312,9 @@ pub fn show(
         shape: plot::MarkerShape::Point,
     });
 
-    // Each margin where it is read on the locus: the gain margin where the
-    // locus crosses the negative real axis, the phase margin where it
-    // crosses the unit circle.
     if let Some(stability) = stats {
-        if let Some(margin) = stability.gain_margin {
-            let crossing = -1.0 / margin.value;
-            if crossing.is_finite() {
-                spec.markers.push(plot::Marker::point(
-                    crossing,
-                    0.0,
-                    c.warn,
-                    format!(
-                        "GM {}",
-                        fmt_column_reading(20.0 * margin.value.log10(), "dB", significant_digits)
-                    ),
-                ));
-            }
-        }
-        if let Some(margin) = stability.phase_margin {
-            let (sin, cos) = margin.phase_deg.to_radians().sin_cos();
-            spec.markers.push(plot::Marker::point(
-                cos,
-                sin,
-                c.warn,
-                format!(
-                    "PM {}",
-                    angle_readout(
-                        quantity_policy,
-                        margin.value.to_radians(),
-                        significant_digits
-                    )
-                ),
-            ));
+        for (x, y, label) in margin_tags(stability, quantity_policy, significant_digits) {
+            spec.markers.push(plot::Marker::point(x, y, c.warn, label));
         }
     }
 

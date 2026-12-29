@@ -245,7 +245,7 @@ pub fn show(
     } else {
         area
     };
-    if let Some((output, x)) = drawn {
+    if let Some((_, x)) = drawn {
         let plot_area =
             egui::Rect::from_min_max(area.min, egui::pos2(area.right(), table_area.top()));
         let mut plot_ui = ui.new_child(
@@ -254,7 +254,7 @@ pub fn show(
                 .max_rect(plot_area)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        draw_plot(&mut plot_ui, &view, output, x, cache, &mut response);
+        draw_plot(&mut plot_ui, &view, x, cache, &mut response);
     }
     let mut table_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -268,6 +268,54 @@ pub fn show(
     points_table(&mut table_ui, &view, output, table_area.height());
     ui.advance_cursor_after_rect(area);
     response
+}
+
+/// The curves the sheet draws of a family: a value against a swept
+/// quantity, one curve for each value of the others.
+pub struct DrawnSweep<'a> {
+    pub x: &'a rspice_results::sweep_table::SweptAxis,
+    pub output: &'a rspice_results::sweep_table::SweepOutput,
+    /// What the value is called, and where it is read.
+    pub head: String,
+    pub curves: Vec<SweepCurve>,
+    pub points: Vec<(Vec<f64>, Vec<f64>)>,
+    /// The quantity spans decades, so its axis is logarithmic.
+    pub logarithmic: bool,
+}
+
+impl<'a> DrawnSweep<'a> {
+    /// `None` when the family has no value, or no quantity that is a number.
+    #[must_use]
+    pub fn of(
+        table: &'a SweepTable,
+        values: &[Option<f64>],
+        state: &SweepSheetState,
+    ) -> Option<Self> {
+        let (output, x) = resolve(table, state);
+        let (output, x) = (output?, x?);
+        let axis = &table.axes[x];
+        let curves = table.curves(&axis.name);
+        let points: Vec<(Vec<f64>, Vec<f64>)> = curves
+            .iter()
+            .map(|curve| curve_points(table, values, x, curve))
+            .collect();
+        let (low, high) = extent(points.iter().flat_map(|(xs, _)| xs));
+        Some(Self {
+            x: axis,
+            output: &table.outputs[output],
+            head: output_head(table, output, state.at),
+            curves,
+            points,
+            logarithmic: low > 0.0 && high / low >= 100.0,
+        })
+    }
+}
+
+/// The least and the greatest of `values`.
+fn extent<'a>(values: impl Iterator<Item = &'a f64>) -> (f64, f64) {
+    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
+        (lo.min(*value), hi.max(*value))
+    })
 }
 
 /// One curve's points in ascending X, the rows with no value left out.
@@ -293,20 +341,23 @@ fn curve_color(ui: &Ui, level: usize) -> egui::Color32 {
 fn draw_plot(
     ui: &mut Ui,
     view: &SweepView<'_>,
-    output: usize,
     x: usize,
     cache: &mut plot::DecimationCache,
     response: &mut SweepResponse,
 ) {
     let table = view.table;
     let digits = view.significant_digits;
-    let axis = &table.axes[x];
-    let column = &table.outputs[output];
-    let curves = table.curves(&axis.name);
-    let points: Vec<(Vec<f64>, Vec<f64>)> = curves
-        .iter()
-        .map(|curve| curve_points(table, view.values, x, curve))
-        .collect();
+    let Some(DrawnSweep {
+        x: axis,
+        output: column,
+        head,
+        curves,
+        points,
+        logarithmic: log,
+    }) = DrawnSweep::of(table, view.values, view.state)
+    else {
+        return;
+    };
     let legend: Vec<LegendChip<'_>> = if curves.len() > 1 {
         curves
             .iter()
@@ -320,7 +371,6 @@ fn draw_plot(
     } else {
         Vec::new()
     };
-    let head = output_head(table, output, view.state.at);
     let count = table.rows.len();
     let subtitle = format!(
         "{head} against {} · {count} point{}",
@@ -329,30 +379,14 @@ fn draw_plot(
     );
     StripHeader::new(view.kind_tag, &subtitle, &legend).show(ui);
 
-    let xs: Vec<f64> = points
-        .iter()
-        .flat_map(|(xs, _)| xs.iter().copied())
-        .collect();
-    let ys: Vec<f64> = points
-        .iter()
-        .flat_map(|(_, ys)| ys.iter().copied())
-        .collect();
-    if ys.is_empty() {
+    if points.iter().all(|(_, ys)| ys.is_empty()) {
         well_hint(ui, &format!("No point measured {}", column.name));
         return;
     }
-    let extent = |values: &[f64]| {
-        values
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
-                (lo.min(*value), hi.max(*value))
-            })
-    };
-    let (x_lo, x_hi) = extent(&xs);
-    let (y_lo, y_hi) = extent(&ys);
     // A sweep across decades is read on a logarithmic axis, as a decade
     // `.STEP` is declared.
-    let log = x_lo > 0.0 && x_hi / x_lo >= 100.0;
+    let (x_lo, x_hi) = extent(points.iter().flat_map(|(xs, _)| xs));
+    let (y_lo, y_hi) = extent(points.iter().flat_map(|(_, ys)| ys));
     let fitted_x = if log {
         (x_lo, x_hi)
     } else {

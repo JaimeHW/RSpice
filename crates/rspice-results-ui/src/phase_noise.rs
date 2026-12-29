@@ -274,6 +274,25 @@ pub fn domain_bar(
     changed
 }
 
+/// The level of a curve at the offset `spot` and the tag the sheet puts on
+/// it; `None` for an offset the curve does not reach.
+#[must_use]
+pub fn spot_tag(
+    offset_hz: &[f64],
+    level_dbc_per_hz: &[f64],
+    spot: f64,
+    quantities: &QuantityPresentationPolicy,
+    digits: usize,
+) -> Option<(f64, String)> {
+    let level = spot_level_at(offset_hz, level_dbc_per_hz, spot)?;
+    let label = format!(
+        "{} {} dBc/Hz",
+        frequency_readout(quantities, spot, digits),
+        decibels(level)
+    );
+    Some((level, label))
+}
+
 /// Draw every trace with the spots read on the first and the integrated
 /// band shaded; its cursor reads every trace at the reader's significant
 /// digits and by the reader's cursor interpolation.
@@ -380,19 +399,16 @@ pub fn show(
     }
     if let Some(trace) = primary {
         for &spot in &settings.spots {
-            if let Some(level) = spot_level_at(trace.offset_hz, trace.level_dbc_per_hz, spot) {
+            if let Some((level, label)) = spot_tag(
+                trace.offset_hz,
+                trace.level_dbc_per_hz,
+                spot,
+                quantities,
+                digits,
+            ) {
                 spec.markers.push(plot::Marker {
                     drop_line: true,
-                    ..plot::Marker::point(
-                        spot,
-                        level,
-                        colors.accent,
-                        format!(
-                            "{} {} dBc/Hz",
-                            frequency_readout(quantities, spot, digits),
-                            decibels(level)
-                        ),
-                    )
+                    ..plot::Marker::point(spot, level, colors.accent, label)
                 });
             }
         }

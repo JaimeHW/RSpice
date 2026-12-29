@@ -348,7 +348,7 @@ pub fn domain_bar(ui: &mut Ui, settings: &mut HistogramState, names: &[String]) 
 /// The fitted normal over `x0..x1`, in the ordinate of `mode`: the expected
 /// count or percentage of a bin `width` wide, the density, or the cumulative
 /// probability.
-fn normal_fit_curve(
+pub fn normal_fit_curve(
     moments: SampleMoments,
     mode: HistogramDisplayMode,
     width: f64,
@@ -380,7 +380,7 @@ fn normal_fit_curve(
 }
 
 /// The width of one bin of the drawn histogram.
-fn bin_width(histogram: &Histogram) -> f64 {
+pub fn bin_width(histogram: &Histogram) -> f64 {
     match (histogram.bins.first(), histogram.bins.last()) {
         (Some(first), Some(last)) if !histogram.bins.is_empty() => {
             (last.upper - first.lower) / histogram.bins.len() as f64

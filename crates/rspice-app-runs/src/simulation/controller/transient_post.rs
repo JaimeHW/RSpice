@@ -108,7 +108,7 @@ impl SimulationController {
     }
 
     pub fn mark_transient_view_ready(&mut self, state: &mut impl ViewerHost, viewer: ActiveViewer) {
-        let Some(analysis) = self.active_transient_analysis_key(state.model()) else {
+        let Some(analysis) = Self::active_transient_analysis_key(state.model()) else {
             return;
         };
 
@@ -138,7 +138,7 @@ impl SimulationController {
     }
 
     pub fn sync_transient_post_views(&mut self, state: &mut impl ViewerHost) {
-        let active_analysis = self.active_transient_analysis_key(state.model());
+        let active_analysis = Self::active_transient_analysis_key(state.model());
         self.cancel_stale_transient_task(DerivedViewKind::EyeDiagram, active_analysis);
         self.cancel_stale_transient_task(DerivedViewKind::Fft, active_analysis);
 
@@ -185,7 +185,7 @@ impl SimulationController {
         // Editing the rate has to rebuild, not be swallowed by the
         // already-have-data shortcut below.
         // The same holds for the signal and the clock it is folded by.
-        if let Some(analysis) = self.active_transient_analysis_key(state.model()) {
+        if let Some(analysis) = Self::active_transient_analysis_key(state.model()) {
             let requested = state.eye_fold_for(analysis);
             if !eye_answers_fold(
                 state.viewer_reading().eye_timebase.as_ref(),
@@ -204,7 +204,7 @@ impl SimulationController {
             return DerivedViewerLoadState::Ready;
         }
 
-        let Some(active_analysis) = self.active_transient_analysis_key(state.model()) else {
+        let Some(active_analysis) = Self::active_transient_analysis_key(state.model()) else {
             return DerivedViewerLoadState::Unavailable;
         };
         if let Some(loaded) = self.transient_post.eye_loaded
@@ -225,7 +225,7 @@ impl SimulationController {
             return DerivedViewerLoadState::Loading;
         }
 
-        let Some(source) = self.current_transient_waveform_source(state) else {
+        let Some(source) = Self::current_transient_waveform_source(state) else {
             self.transient_post.eye_loaded = Some(LoadedDerivedView {
                 analysis: active_analysis,
                 availability: DerivedViewAvailability::Unavailable,
@@ -243,7 +243,7 @@ impl SimulationController {
             return DerivedViewerLoadState::Ready;
         }
 
-        let Some(active_analysis) = self.active_transient_analysis_key(state.model()) else {
+        let Some(active_analysis) = Self::active_transient_analysis_key(state.model()) else {
             return DerivedViewerLoadState::Unavailable;
         };
         if let Some(loaded) = self.transient_post.fft_loaded
@@ -278,7 +278,7 @@ impl SimulationController {
             return DerivedViewerLoadState::Loading;
         }
 
-        let Some(source) = self.current_transient_waveform_source(state) else {
+        let Some(source) = Self::current_transient_waveform_source(state) else {
             self.transient_post.fft_loaded = Some(LoadedDerivedView {
                 analysis: active_analysis,
                 availability: DerivedViewAvailability::Unavailable,
@@ -290,6 +290,29 @@ impl SimulationController {
         });
         self.spawn_derived_view_task(DerivedViewKind::Fft, source);
         DerivedViewerLoadState::Loading
+    }
+
+    /// Prepares what `view` draws of the shown analysis and hands it to
+    /// `state` before it returns, for a reader that has no next frame to take
+    /// it in.
+    pub fn prepare_transient_view_here(state: &mut impl ViewerHost, view: DerivedViewKind) {
+        let Some(source) = Self::current_transient_waveform_source(state) else {
+            return;
+        };
+        if view == DerivedViewKind::Fft {
+            state.apply_run_event(RunEvent::FftSourceChosen {
+                source: source.source_name.clone(),
+            });
+        }
+        let owner = Some(source.analysis);
+        state.apply_run_event(match derive(view, &source) {
+            DerivedViewResultPayload::Eye(build) => RunEvent::EyeFolded {
+                owner,
+                eye: build.data,
+                timebase: build.provenance,
+            },
+            DerivedViewResultPayload::Fft(input) => RunEvent::FftInputPrepared { owner, input },
+        });
     }
 
     pub fn poll_transient_task(
@@ -384,15 +407,9 @@ impl SimulationController {
             job.step(step, 0);
             // A preparation that panics ends as a failed job, which the
             // poll reports as a preparation that stopped unexpectedly.
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match view {
-                DerivedViewKind::EyeDiagram => {
-                    DerivedViewResultPayload::Eye(build_eye_diagram_data(&source))
-                }
-                DerivedViewKind::Fft => {
-                    DerivedViewResultPayload::Fft(build_fft_prepared_input(&source))
-                }
-            }))
-            .map_err(|_| JobStop::Failed(format!("{step} stopped unexpectedly")))?;
+            let payload =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| derive(view, &source)))
+                    .map_err(|_| JobStop::Failed(format!("{step} stopped unexpectedly")))?;
             job.check()?;
             Ok(DerivedViewTaskResult {
                 analysis: source.analysis,
@@ -437,22 +454,16 @@ impl SimulationController {
         }
     }
 
-    fn active_transient_analysis_key(
-        &self,
-        model: &Model,
-    ) -> Option<SpecializedViewerCacheProvenance> {
+    fn active_transient_analysis_key(model: &Model) -> Option<SpecializedViewerCacheProvenance> {
         let analysis = model.simulation.active_analysis()?;
         Self::analysis_supports_transient_derivation(analysis.analysis_type)
             .then(|| model.active_specialized_viewer_cache_provenance())
             .flatten()
     }
 
-    fn current_transient_waveform_source(
-        &self,
-        state: &impl ViewerHost,
-    ) -> Option<DerivedWaveformSource> {
+    fn current_transient_waveform_source(state: &impl ViewerHost) -> Option<DerivedWaveformSource> {
         let analysis = state.model().simulation.active_analysis()?;
-        let analysis_key = self.active_transient_analysis_key(state.model())?;
+        let analysis_key = Self::active_transient_analysis_key(state.model())?;
         let eye_fold = state.eye_fold_for(analysis_key);
         // The eye folds the signal its sheet names, or the spectrum's.
         let preferred_source = eye_fold
@@ -654,6 +665,15 @@ fn whole_source(
     values: &SharedWaveformValues,
 ) -> Result<SourceColumns, String> {
     Ok((time.fetch_whole_waiting()?, values.fetch_whole_waiting()?))
+}
+
+fn derive(view: DerivedViewKind, source: &DerivedWaveformSource) -> DerivedViewResultPayload {
+    match view {
+        DerivedViewKind::EyeDiagram => {
+            DerivedViewResultPayload::Eye(build_eye_diagram_data(source))
+        }
+        DerivedViewKind::Fft => DerivedViewResultPayload::Fft(build_fft_prepared_input(source)),
+    }
 }
 
 fn build_eye_diagram_data(source: &DerivedWaveformSource) -> EyeBuild {

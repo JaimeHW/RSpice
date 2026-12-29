@@ -30,6 +30,50 @@ const QUANTITIES: [CoefficientQuantity; 3] = [
 /// How many periods of its lowest line the rebuilt waveform spans.
 const WAVEFORM_PERIODS: f64 = 2.0;
 
+/// One strip of the spectrum with the points each of its curves draws.
+pub struct SpectrumStrip {
+    pub form: SignalForm,
+    pub unit: String,
+    pub curves: Vec<SpectrumCurve>,
+}
+
+pub struct SpectrumCurve {
+    pub name: String,
+    pub color: egui::Color32,
+    pub x: Arc<[f64]>,
+    pub y: Arc<[f64]>,
+}
+
+/// The strips the sheet draws for `model` at `settings`.
+#[must_use]
+pub fn drawn_strips(
+    model: &HarmonicBalanceModel,
+    settings: &CoefficientSettings,
+) -> Vec<SpectrumStrip> {
+    strips(model, settings)
+        .iter()
+        .map(|strip| {
+            let (form, curves) = curves(model, strip, settings);
+            SpectrumStrip {
+                form,
+                unit: strip
+                    .axes
+                    .first()
+                    .map_or_else(String::new, |axis| axis.unit.clone()),
+                curves: curves
+                    .into_iter()
+                    .map(|curve| SpectrumCurve {
+                        name: curve.trace.name.clone(),
+                        color: curve.trace.color,
+                        x: curve.x,
+                        y: curve.y,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// The strips the sheet draws: per quantity present, its levels, then its
 /// phase and its waveform when the reader asked for them.
 pub(super) fn strips(model: &HarmonicBalanceModel, settings: &CoefficientSettings) -> Vec<Strip> {

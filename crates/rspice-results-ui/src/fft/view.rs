@@ -53,21 +53,21 @@ pub struct FftViewResponse {
 
 /// Spectrum arrays + the analysis summary, with the arrays cached on the
 /// FFT state's spectrum revision.
-struct FftModel {
-    revision: u64,
-    source: String,
+pub struct FftModel {
+    pub revision: u64,
+    pub source: String,
     /// The transform length: how many samples of the record it read.
-    fft_size: usize,
-    resolution_bandwidth: Option<f64>,
-    normalization: crate::fft::data::SpectrumNormalization,
-    scale: SpectrumScale,
-    frequency: Arc<[f64]>,
-    level: Arc<[f64]>,
-    phase: Arc<[f64]>,
+    pub fft_size: usize,
+    pub resolution_bandwidth: Option<f64>,
+    pub normalization: crate::fft::data::SpectrumNormalization,
+    pub scale: SpectrumScale,
+    pub frequency: Arc<[f64]>,
+    pub level: Arc<[f64]>,
+    pub phase: Arc<[f64]>,
     /// The fundamental's frequency and its level in the drawn scale.
-    fundamental: Option<(f64, f64)>,
+    pub fundamental: Option<(f64, f64)>,
     /// Each measured harmonic: order, frequency and dBc.
-    harmonics: Vec<(usize, f64, f64)>,
+    pub harmonics: Vec<(usize, f64, f64)>,
 }
 
 /// One bin's level in `scale`: dB of the unit, the magnitude itself, or the
@@ -96,7 +96,63 @@ fn scaled_level(
     }
 }
 
-fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<FftModel> {
+impl FftModel {
+    /// The unit the levels are drawn in.
+    #[must_use]
+    pub fn level_unit(&self) -> &'static str {
+        ordinate_unit(&self.source, self.normalization, self.scale)
+    }
+
+    /// The frequencies the sheet opens on: to about eleven harmonics when a
+    /// fundamental is known, and on a logarithmic axis from the first bin
+    /// above DC. `None` when the transform has no positive bin.
+    #[must_use]
+    pub fn opening_span(&self, logarithmic: bool) -> Option<(f64, f64)> {
+        let data_max = *self.frequency.last()?;
+        let end = match self.fundamental {
+            Some((f0, _)) if f0 > 0.0 && !logarithmic => (f0 * 11.0).min(data_max),
+            _ => data_max,
+        };
+        let first_bin = self.frequency.get(1).copied().unwrap_or(end / 2.0);
+        (end > 0.0).then_some((if logarithmic { first_bin } else { 0.0 }, end))
+    }
+
+    /// The levels the sheet opens on, for the least and greatest in view.
+    #[must_use]
+    pub fn opening_levels(&self, (lo, hi): (f64, f64)) -> (f64, f64) {
+        // A magnitude stands on zero; a level takes the plot's fit headroom.
+        match self.scale {
+            SpectrumScale::Magnitude => (0.0, plot::padded_fit((0.0, hi)).1),
+            SpectrumScale::Db | SpectrumScale::Psd => plot::padded_fit((lo.max(-200.0), hi)),
+        }
+    }
+
+    /// The tag on the fundamental, then one on each harmonic, at its
+    /// frequency and level.
+    #[must_use]
+    pub fn tags(&self, digits: usize) -> Vec<(f64, f64, String)> {
+        let unit = self.level_unit();
+        let fundamental = self.fundamental.map(|(f0, level)| {
+            (
+                f0,
+                level,
+                format!("f₀ {}", fmt_column_reading(level, unit, digits)),
+            )
+        });
+        let harmonics = self.harmonics.iter().map(|&(order, frequency, dbc)| {
+            (
+                frequency,
+                sample_at(&self.frequency, &self.level, frequency),
+                format!("HD{order} {}", fmt_column_reading(dbc, "dBc", digits)),
+            )
+        });
+        fundamental.into_iter().chain(harmonics).collect()
+    }
+}
+
+/// The spectrum `fft` holds as its sheet draws it, or `None` before one has
+/// been taken. `series` keeps the drawn columns from one frame to the next.
+pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<FftModel> {
     if !fft.has_data() {
         return None;
     }
@@ -287,7 +343,7 @@ pub fn show(
         }
         return out;
     };
-    let level_unit = ordinate_unit(&model.source, model.normalization, model.scale);
+    let level_unit = model.level_unit();
 
     // The legend names the quantity that is plotted, which is the signal the
     // transform read. Nothing follows the kind: the window is the bar's
@@ -302,18 +358,11 @@ pub fn show(
         .maximizable(false)
         .show(ui);
 
-    // X: zoom to ~11 harmonics when a fundamental is known; a logarithmic
-    // axis starts at the first bin above DC.
-    let data_max = *model.frequency.last().unwrap_or(&1.0);
-    let x1 = match model.fundamental {
-        Some((f0, _)) if f0 > 0.0 && !fft.log_frequency => (f0 * 11.0).min(data_max),
-        _ => data_max,
-    };
-    if !matches!(x1.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater)) {
+    let Some(fitted_x) = model.opening_span(fft.log_frequency) else {
         well_hint(ui, NO_FREQUENCY_SPAN);
         return out;
-    }
-    let first_bin = model.frequency.get(1).copied().unwrap_or(x1 / 2.0);
+    };
+    let x1 = fitted_x.1;
 
     // Y: from the data within view, floored sensibly; the scan is cached on
     // (spectrum revision, scale, x1) so it never repeats per frame.
@@ -344,24 +393,15 @@ pub fn show(
         well_hint(ui, if silent { ZERO_SIGNAL } else { NO_FINITE_LEVEL });
         return out;
     };
-    // A magnitude stands on zero; a level takes the plot's fit headroom.
-    let (y_lo, y_hi) = view.y.unwrap_or_else(|| match model.scale {
-        SpectrumScale::Magnitude => (0.0, plot::padded_fit((0.0, hi)).1),
-        SpectrumScale::Db | SpectrumScale::Psd => plot::padded_fit((lo.max(-200.0), hi)),
-    });
+    let (y_lo, y_hi) = view.y.unwrap_or_else(|| model.opening_levels((lo, hi)));
     let y = Axis::linear_with(y_lo, y_hi, level_unit, 7);
 
     let (frequency_scale, frequency_offset, frequency_unit) =
         quantity_policy.frequency_axis_transform();
-    let fitted_x = if fft.log_frequency {
-        (first_bin, x1)
-    } else {
-        (0.0, x1)
-    };
     let (x_lo, x_hi) = view.x.unwrap_or(fitted_x);
     let (x_axis, x_scale) = if fft.log_frequency {
         (
-            Axis::log_decades(x_lo.max(first_bin), x_hi, "Hz"),
+            Axis::log_decades(x_lo.max(fitted_x.0), x_hi, "Hz"),
             XScale::Log10,
         )
     } else {
@@ -377,27 +417,21 @@ pub fn show(
             .cache_key(trace_cache_key(model.revision)),
     );
 
-    if let Some((f0, level0)) = model.fundamental {
+    let harmonics_from = usize::from(model.fundamental.is_some());
+    for (index, (x, y, label)) in model.tags(digits).into_iter().enumerate() {
+        let harmonic = index.checked_sub(harmonics_from);
         spec.markers.push(plot::Marker {
-            x: f0,
-            y: level0,
-            color: c.accent,
-            label: format!("f₀ {}", fmt_column_reading(level0, level_unit, digits)),
-            drop_line: false,
-            label_dy: 0.0,
-            shape: plot::MarkerShape::Point,
-        });
-    }
-    for (i, &(order, f, dbc)) in model.harmonics.iter().enumerate() {
-        let level = sample_at(&model.frequency, &model.level, f);
-        spec.markers.push(plot::Marker {
-            x: f,
-            y: level,
-            color: c.traces[2],
-            label: format!("HD{order} {}", fmt_column_reading(dbc, "dBc", digits)),
+            x,
+            y,
+            color: harmonic.map_or(c.accent, |_| c.traces[2]),
+            label,
             drop_line: false,
             // Stagger alternating tags so neighbours never collide.
-            label_dy: if i % 2 == 0 { -14.0 } else { 26.0 },
+            label_dy: match harmonic {
+                None => 0.0,
+                Some(harmonic) if harmonic % 2 == 0 => -14.0,
+                Some(_) => 26.0,
+            },
             shape: plot::MarkerShape::Point,
         });
     }

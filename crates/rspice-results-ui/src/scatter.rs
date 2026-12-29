@@ -78,6 +78,8 @@ fn column_index(plan: &PopulationData, name: Option<&str>, fallback: usize) -> u
         .unwrap_or(fallback)
 }
 
+const ONE_COLUMN_REASON: &str = "This Monte Carlo retained one column — a correlation needs two";
+
 /// Which two columns are on the axes this frame.
 fn active_pair(plan: &PopulationData, sheet: &ScatterSheetState) -> Option<Pair> {
     if plan.columns.len() < 2 {
@@ -133,6 +135,43 @@ fn axis_range(values: &[f64], column: &PopulationColumn) -> (f64, f64) {
     }
     let pad = (high - low) * 0.06;
     (low - pad, high + pad)
+}
+
+/// The cloud the sheet draws: one point for each trial that measured both
+/// columns.
+pub struct Cloud<'a> {
+    pub x: &'a PopulationColumn,
+    pub y: &'a PopulationColumn,
+    /// The trial's row in the population, then its x and y.
+    pub points: Vec<(usize, f64, f64)>,
+    pub x_range: (f64, f64),
+    pub y_range: (f64, f64),
+}
+
+/// What the sheet puts on its axes at `sheet`'s settings, or why it draws
+/// nothing.
+pub fn cloud<'a>(
+    plan: &'a PopulationData,
+    sheet: &ScatterSheetState,
+) -> Result<Cloud<'a>, &'static str> {
+    let pair = active_pair(plan, sheet).ok_or(ONE_COLUMN_REASON)?;
+    let (x, y) = (&plan.columns[pair.x], &plan.columns[pair.y]);
+    if !plan.columns_are_paired(x, y) {
+        return Err(UNPAIRED_REASON);
+    }
+    let points = paired_points(plan, &pair);
+    if points.len() < 2 {
+        return Err("Fewer than two trials measured both of these columns");
+    }
+    let xs = points.iter().map(|(_, x, _)| *x).collect::<Vec<_>>();
+    let ys = points.iter().map(|(_, _, y)| *y).collect::<Vec<_>>();
+    Ok(Cloud {
+        x_range: axis_range(&xs, x),
+        y_range: axis_range(&ys, y),
+        x,
+        y,
+        points,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -300,23 +339,19 @@ pub fn show(
     if let Some(note) = &plan.requirement_note {
         crate::presentation::panel_note(ui, note);
     }
-    let Some(pair) = active_pair(plan, state) else {
-        well_hint(
-            ui,
-            "This Monte Carlo retained one column — a correlation needs two",
-        );
-        return None;
+    let Cloud {
+        x: x_column,
+        y: y_column,
+        points,
+        x_range,
+        y_range,
+    } = match cloud(plan, state) {
+        Ok(cloud) => cloud,
+        Err(reason) => {
+            well_hint(ui, reason);
+            return None;
+        }
     };
-    let (x_column, y_column) = (&plan.columns[pair.x], &plan.columns[pair.y]);
-    if !plan.columns_are_paired(x_column, y_column) {
-        well_hint(ui, UNPAIRED_REASON);
-        return None;
-    }
-    let points = paired_points(plan, &pair);
-    if points.len() < 2 {
-        well_hint(ui, "Fewer than two trials measured both of these columns");
-        return None;
-    }
 
     let t = Tokens::get(ui.ctx());
     let c = t.color;
@@ -378,8 +413,8 @@ pub fn show(
 
     let xs = points.iter().map(|(_, x, _)| *x).collect::<Vec<_>>();
     let ys = points.iter().map(|(_, _, y)| *y).collect::<Vec<_>>();
-    let (x0, x1) = view.x.unwrap_or_else(|| axis_range(&xs, x_column));
-    let (y0, y1) = view.y.unwrap_or_else(|| axis_range(&ys, y_column));
+    let (x0, x1) = view.x.unwrap_or(x_range);
+    let (y0, y1) = view.y.unwrap_or(y_range);
 
     let accessible = format!(
         "{} against {}; {} trials, {failing} failing. \

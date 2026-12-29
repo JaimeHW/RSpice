@@ -127,6 +127,44 @@ impl Column {
     }
 }
 
+/// One box as the sheet draws it.
+pub struct DrawnBox {
+    pub name: String,
+    pub unit: String,
+    pub statistics: BoxStatistics,
+    /// The values beyond the whiskers, while the sheet shows them.
+    pub outliers: Vec<f64>,
+    /// The bounds of the requirement, on the box's own scale.
+    pub bounds: Vec<f64>,
+}
+
+/// The boxes the sheet draws at `sheet`'s settings, or why it draws none.
+pub fn drawn_boxes(
+    plan: &PopulationData,
+    sheet: &BoxViolinSheetState,
+) -> Result<Vec<DrawnBox>, &'static str> {
+    let columns = drawn_columns(plan, sheet)?;
+    Ok(columns
+        .into_iter()
+        .map(|column| DrawnBox {
+            bounds: column.bounds().into_iter().map(|(at, _)| at).collect(),
+            outliers: column
+                .sorted
+                .iter()
+                .copied()
+                .filter(|value| {
+                    sheet.outliers
+                        && (*value < column.statistics.whisker_low
+                            || *value > column.statistics.whisker_high)
+                })
+                .collect(),
+            name: column.name,
+            unit: column.unit,
+            statistics: column.statistics,
+        })
+        .collect())
+}
+
 /// Which columns the current grouping draws.
 fn drawn_columns(
     plan: &PopulationData,

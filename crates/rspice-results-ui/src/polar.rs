@@ -263,6 +263,19 @@ pub struct PolarLocus {
 }
 
 impl PolarLocus {
+    /// The curve as the plane draws it, in the trace colour `ink`.
+    pub fn drawn_in(self, ink: usize) -> crate::sheet_view::Locus {
+        crate::sheet_view::Locus {
+            name: self.label,
+            unit: self.unit,
+            ink,
+            frequencies: self.x,
+            real: self.real,
+            imaginary: self.imag,
+            marked: Vec::new(),
+        }
+    }
+
     /// The retained waveform the locus draws.
     pub fn name(&self) -> &str {
         &self.name

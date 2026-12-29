@@ -21,7 +21,7 @@ use std::sync::Arc;
 mod bar;
 mod details;
 pub mod recorded_fft;
-mod sheet;
+pub mod sheet;
 
 pub use bar::domain_bar;
 
