@@ -2,6 +2,7 @@
 //! judged over every point it was to solve.
 
 use super::*;
+use crate::analysis_result::STOPPED_BY_USER_MESSAGE;
 use crate::provenance::AnalysisResultTrial;
 use crate::run::PointsRan;
 use crate::run_facts::RunFacts;
@@ -12,6 +13,8 @@ use crate::verification::CellStatus;
 enum Solve {
     Gain(f64),
     Failed,
+    /// Stopped by the reader with this much of a gain.
+    Stopped(f64),
     NotRun,
 }
 
@@ -60,6 +63,12 @@ fn over(
             Solve::Failed => {
                 analysis.success = false;
                 analysis.error_message = Some(REFUSAL.to_owned());
+            }
+            Solve::Stopped(gain) => {
+                analysis = analysis
+                    .with_measurements(vec![rspice_core::MeasureResult::success("gain", *gain)]);
+                analysis.success = false;
+                analysis.error_message = Some(STOPPED_BY_USER_MESSAGE.to_owned());
             }
             Solve::NotRun => continue,
         }
@@ -165,6 +174,75 @@ fn a_run_that_was_stopped_is_not_a_pass() {
     let sheet = sheet_of(&specifications, &stopped(39.0));
     assert_eq!(sheet.rows[0].status, Some(RowStatus::Fail));
     assert_eq!(sheet.rows[0].points_ran, two_of_four);
+}
+
+/// The solves a run was in the middle of when it was stopped are as if they
+/// had never started: neither failed nor judged by the part they had solved.
+/// What had finished counts.
+#[test]
+fn a_solve_that_was_stopped_is_not_measured() {
+    use crate::point_readings::{PointValue, measured_by_point};
+
+    let specifications = gain_floor();
+    let stopped = |second: Solve| {
+        over(
+            &specifications,
+            &[
+                (temperature(27.0), Solve::Gain(45.0)),
+                (temperature(-40.0), second),
+                (temperature(85.0), Solve::Stopped(12.0)),
+                (temperature(125.0), Solve::NotRun),
+            ],
+        )
+    };
+    let run = stopped(Solve::Stopped(50.0));
+    let sheet = sheet_of(&specifications, &run);
+    let row = &sheet.rows[0];
+    assert_eq!(row.status, Some(RowStatus::NotMeasured));
+    assert_eq!(row.failure, None);
+    assert_eq!(
+        row.cells.iter().map(|cell| cell.status).collect::<Vec<_>>(),
+        [
+            CellStatus::Pass,
+            CellStatus::NotRun,
+            CellStatus::NotRun,
+            CellStatus::NotRun
+        ]
+    );
+    let count = row.points_ran.expect("three points are left");
+    assert_eq!((count.ran, count.planned), (1, 4));
+    let verdict = row.verdict.as_ref().expect("judged");
+    assert_eq!((verdict.evidence_count(), verdict.missing_count()), (1, 3));
+    let readings = measured_by_point(&run, "gain");
+    assert_eq!(readings.len(), 4);
+    assert_eq!(readings[0].number(), Some(45.0));
+    assert!(
+        readings[1..]
+            .iter()
+            .all(|reading| reading.value == PointValue::NotRun)
+    );
+
+    let sheet = sheet_of(&specifications, &stopped(Solve::Gain(39.0)));
+    assert_eq!(sheet.rows[0].status, Some(RowStatus::Fail));
+    assert_eq!(
+        sheet.rows[0].worst.as_ref().and_then(|worst| worst.value),
+        Some(39.0)
+    );
+
+    // A trial it stopped is no failed trial.
+    let trials = over(
+        &specifications,
+        &[
+            (trial(1), Solve::Gain(45.0)),
+            (trial(2), Solve::Gain(44.0)),
+            (trial(3), Solve::Stopped(12.0)),
+        ],
+    );
+    let sheet = sheet_of(&specifications, &trials);
+    let statistics = sheet.rows[0].statistics.as_ref().expect("trials");
+    let count = statistics.yield_count.expect("a yield");
+    assert_eq!((count.passing, count.total), (2, 2));
+    assert_eq!((statistics.draws, statistics.planned), (2, 3));
 }
 
 /// A trial that did not converge is one that did not hold: 8 good trials of

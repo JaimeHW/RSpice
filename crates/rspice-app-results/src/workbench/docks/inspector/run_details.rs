@@ -39,7 +39,9 @@ use crate::ui::accessibility::counted;
 use crate::ui::widgets::{Button, Dialog, DialogChoice, DialogSize};
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::result_document::ResultsParts;
-use crate::workbench::documents::result_document::operational_state::run_state_words;
+use crate::workbench::documents::result_document::operational_state::{
+    run_state_words, stopped_short_detail,
+};
 use rspice_results::number_format::fmt_si_significant;
 use rspice_ui_kit::panels::Problem;
 use rspice_ui_kit::widgets::table::{
@@ -1023,6 +1025,8 @@ fn analysis_words(
     };
     let (state, problem, why) = if analysis.is_live_partial() {
         ("Running".to_owned(), None, None)
+    } else if analysis.was_stopped() {
+        ("Stopped".to_owned(), None, stopped_short_detail(analysis))
     } else if !analysis.success {
         (
             "Failed".to_owned(),

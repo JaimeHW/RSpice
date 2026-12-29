@@ -1230,6 +1230,8 @@ pub(super) fn show_virtualized_result_signals(
                                     ("Listing signals\u{2026}", None)
                                 } else if analysis.total_signals == 0 && !analysis.success {
                                     ("It failed, so it has no signals", None)
+                                } else if analysis.total_signals == 0 && analysis.stopped {
+                                    ("It was stopped, so it has no signals", None)
                                 } else if analysis.total_signals == 0
                                     && analysis.domain == "scalar solution"
                                 {

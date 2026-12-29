@@ -207,22 +207,28 @@ impl Model {
         self.simulation.retained.kept_setups = KeptSetups::judged(against, changes);
     }
 
-    /// What has changed since the shown run; `None` where that cannot be
-    /// said, as of a deck's run or a run of another test.
+    /// What has changed since the run `run`; `None` where that cannot be
+    /// said, as of a deck's run or a run of another test. Of a result of the
+    /// host of a live session, their app says it.
+    #[must_use]
+    pub fn run_changes(&self, run: RunId) -> Option<&RunChanges> {
+        match self.live.hosts_results.get(&run) {
+            Some(of_the_host) => of_the_host.as_ref(),
+            None => self.simulation.retained.kept_setups.changes(run),
+        }
+    }
+
+    /// [`Self::run_changes`] of the shown run.
     #[must_use]
     pub fn shown_run_changes(&self) -> Option<&RunChanges> {
-        let run = self.simulation.active_run()?.run_id;
-        self.simulation.retained.kept_setups.changes(run)
+        self.run_changes(self.simulation.active_run()?.run_id)
     }
 
     /// What has changed since `run`, in a sentence that names it; `None`
     /// when nothing has, and where that cannot be said.
     #[must_use]
     pub fn changed_since(&self, run: &crate::state::SimulationRun) -> Option<String> {
-        self.simulation
-            .retained
-            .kept_setups
-            .changes(run.run_id)?
+        self.run_changes(run.run_id)?
             .sentence(&format!("Run {}", run.id))
     }
 

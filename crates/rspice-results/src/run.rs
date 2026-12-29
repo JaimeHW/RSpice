@@ -661,8 +661,9 @@ impl<A> SimulationRun<A> {
         Ok(())
     }
 
-    /// The solves the run was to make and has no result of, in the order it
-    /// declares them. A Monte Carlo run that ended itself once every yield was
+    /// The solves the run was to make and has not finished, in the order it
+    /// declares them: never started, stopped on the way, or solving still. A
+    /// Monte Carlo run that ended itself once every yield was
     /// known missed none of its trials.
     #[must_use]
     pub fn unrun_solves<W: AsRef<RetainedWaveform>>(&self) -> Vec<UnrunSolve<'_>>
@@ -675,7 +676,9 @@ impl<A> SimulationRun<A> {
         let ran: HashSet<_> = self
             .analyses
             .iter()
-            .filter_map(|analysis| analysis.as_ref().provenance())
+            .map(AsRef::as_ref)
+            .filter(|analysis| !analysis.is_unfinished())
+            .filter_map(AnalysisResult::provenance)
             .map(|provenance| provenance.source_instance_id())
             .collect();
         let enough = self

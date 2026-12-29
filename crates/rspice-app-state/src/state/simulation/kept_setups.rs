@@ -19,7 +19,7 @@ use rspice_design::projection::ReadVerilogASource;
 
 /// What has changed since a run: nothing, for a run that computes what a run
 /// of its test would now.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RunChanges {
     /// The circuit differs: a drawing, a cell it runs or a stimulus.
     pub circuit: bool,
@@ -123,8 +123,8 @@ impl KeptSetups {
 
     /// Every judgement: the runs of the open test that kept a setup.
     #[must_use]
-    pub const fn judgements(&self) -> &HashMap<RunId, bool> {
-        &self.current
+    pub const fn judgements(&self) -> &HashMap<RunId, RunChanges> {
+        &self.changes
     }
 
     /// Whether these judgements were made against `against`.

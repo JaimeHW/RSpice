@@ -365,8 +365,9 @@ pub(in crate::workbench) fn results(
                         label,
                         spoken,
                         short_label: analysis.analysis_type.short_label(),
-                        // A running analysis has not failed.
-                        success: analysis.success || analysis.is_live_partial(),
+                        // A running or stopped analysis has not failed.
+                        success: analysis.success || analysis.is_unfinished(),
+                        stopped: analysis.was_stopped(),
                         signals,
                         artifacts,
                     })
@@ -2682,6 +2683,8 @@ pub(super) struct ResultAnalysis {
     /// paints no word for it; it explains the retained fraction on the tooltip.
     pub(super) data_state: ResultAnalysisDataState,
     pub(super) success: bool,
+    /// Whether the reader stopped it before it finished.
+    pub(super) stopped: bool,
     /// The signals the filters let through, with the instance tree over them
     /// and `artifacts` in the tree layout.
     pub(super) signals: ListedSignals,

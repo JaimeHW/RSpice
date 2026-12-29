@@ -496,6 +496,25 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             )
     }
 
+    /// Whether the reader stopped its task before it finished. What it holds
+    /// is what the task had solved by then.
+    #[must_use]
+    pub fn was_stopped(&self) -> bool {
+        !self.success
+            && self
+                .error_message
+                .as_deref()
+                .is_some_and(|message| message.starts_with(STOPPED_BY_USER_MESSAGE))
+    }
+
+    /// Whether its task has not finished: it still solves, or the reader
+    /// stopped it. A part of a solve neither meets a limit nor fails one, so
+    /// nothing is judged by it.
+    #[must_use]
+    pub fn is_unfinished(&self) -> bool {
+        self.is_live_partial() || self.was_stopped()
+    }
+
     /// Exact prepared-task provenance for current retained results.
     #[must_use]
     pub fn provenance(&self) -> Option<&AnalysisResultProvenance> {

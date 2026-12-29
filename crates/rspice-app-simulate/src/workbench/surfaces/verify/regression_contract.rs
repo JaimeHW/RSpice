@@ -231,7 +231,7 @@ pub(super) fn validate_regression_run(
     let failed = run
         .analyses
         .iter()
-        .filter(|analysis| !analysis.success && !analysis.is_live_partial())
+        .filter(|analysis| !analysis.success && !analysis.is_unfinished())
         .count();
     let planned = receipt.tasks().len();
     if failed > 0 {
@@ -241,11 +241,12 @@ pub(super) fn validate_regression_run(
             format!("Run {number} failed at {failed} of its {planned} analyses.")
         });
     }
-    if !run.unrun_solves().is_empty() {
+    let unrun = run.unrun_solves().len();
+    if unrun > 0 {
         return Err(if run.lifecycle.is_terminal() {
             format!(
                 "Run {number} is incomplete: it has {} of its {planned} results.",
-                run.analyses.len(),
+                planned.saturating_sub(unrun),
             )
         } else {
             format!("Run {number} has not finished.")

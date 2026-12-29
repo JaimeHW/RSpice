@@ -525,7 +525,9 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
     let admitted = analyses
         .into_iter()
         .enumerate()
-        .filter(|(_, analysis)| specification.admits_analysis(analysis))
+        .filter(|(_, analysis)| {
+            !analysis.is_unfinished() && specification.admits_analysis(analysis)
+        })
         .collect::<Vec<_>>();
     let evidence = admitted
         .iter()

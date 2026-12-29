@@ -286,7 +286,7 @@ pub fn family_members<'a, W: AsRef<RetainedWaveform>>(
     let mut expanded: Vec<&AnalysisResult<W>> = siblings
         .into_iter()
         .filter(|sibling| {
-            !sibling.is_live_partial()
+            !sibling.is_unfinished()
                 && sibling.analysis_type == analysis.analysis_type
                 && sibling
                     .provenance()

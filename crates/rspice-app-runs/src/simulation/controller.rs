@@ -412,8 +412,7 @@ fn task_result<'a>(
 
 /// Take the outputs that are one number, and those that could not be had,
 /// from the partial result of a stopped task. A maximum or a delay of the
-/// part it solved is not the circuit's, and an output without a value would
-/// count the task as a point that failed its specification.
+/// part it solved is not the circuit's.
 fn forget_figures(analysis: &mut AnalysisResult) {
     use rspice_results::saved_output::SavedOutputMaterializationStatus as Status;
     analysis.saved_output_receipts.retain(|receipt| {
@@ -425,14 +424,13 @@ fn forget_figures(analysis: &mut AnalysisResult) {
 }
 
 /// What a run keeps in the place of a task Stop ended with nothing to keep,
-/// where a finished task follows it. It has no value for any of the test's
-/// outputs, so a specification does not count it as a point that failed.
+/// where a finished task follows it.
 fn stopped_analysis(
     analysis_type: AnalysisType,
     label: String,
     provenance: AnalysisResultProvenance,
 ) -> AnalysisResult {
-    AnalysisResult::failed(1, analysis_type, label, "Stopped before it finished")
+    AnalysisResult::failed(1, analysis_type, label, STOPPED_BY_USER_MESSAGE)
         .with_provenance(provenance)
 }
 

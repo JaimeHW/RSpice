@@ -462,14 +462,25 @@ fn a_run_of_the_host_is_a_result_of_the_guest() {
     assert_eq!(received, samples);
 
     // Whether it still is what a run would compute now, Ada's app says.
-    let says = |current: bool| {
-        move |room: &Room| room.max.state.model.live.hosts_results.get(&id) == Some(&Some(current))
+    let says = |changed: Option<&'static str>| {
+        move |room: &Room| {
+            let model = &room.max.state.model;
+            model
+                .live
+                .hosts_results
+                .get(&id)
+                .is_some_and(Option::is_some)
+                && model.changed_since_shown_run().as_deref() == changed
+        }
     };
     room.ada.state.model.refresh_kept_setups();
-    room.until("Max knows that the result is current", says(true));
+    room.until("Max knows that the result is current", says(None));
     draw(&mut room.ada, ComponentType::Capacitor, 6);
     room.ada.state.model.refresh_kept_setups();
-    room.until("Max knows that the result is old", says(false));
+    room.until(
+        "Max knows that the result is old",
+        says(Some("The circuit has changed since Run 1.")),
+    );
 
     // The next run shows at once.
     let next = finished_run(2, &[1.0, 0.5, 0.0]);

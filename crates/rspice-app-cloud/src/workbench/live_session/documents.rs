@@ -21,7 +21,7 @@ use crate::io::ProjectSnapshot;
 use crate::io::project_io::{load_project_text, serialize_project_file};
 use crate::io::schematic_io::{load_schematic_text, serialize_schematic_compact};
 use crate::product::RunId;
-use crate::state::{CellViewRef, OpenCellView, SchematicState, SheetId};
+use crate::state::{CellViewRef, OpenCellView, RunChanges, SchematicState, SheetId};
 
 pub(crate) const PROJECT: &str = "project";
 const SHEET: &str = "sheet/";
@@ -98,13 +98,13 @@ fn pack_in_order(mut value: Value) -> Result<Content, String> {
     pack(&value)
 }
 
-/// Which results the host's app holds for current, and which not.
-pub(crate) type Judged = HashMap<RunId, bool>;
+/// What the host's app says has changed since each of its results.
+pub(crate) type Judged = HashMap<RunId, RunChanges>;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct PackedProject {
     file: Value,
-    current_results: Judged,
+    changed_since: Judged,
 }
 
 /// The project without its sheets, which are shared one by one, and without
@@ -112,7 +112,7 @@ struct PackedProject {
 /// same as long as only what is on the sheets changes.
 pub(crate) fn from_project(
     mut project: ProjectSnapshot,
-    current_results: Judged,
+    changed_since: Judged,
 ) -> Result<(Digest, Vec<Document>), String> {
     let file = &mut project.file;
     file.simulation_results = Default::default();
@@ -196,7 +196,7 @@ pub(crate) fn from_project(
     let packed = |file| {
         let project = PackedProject {
             file,
-            current_results: current_results.clone(),
+            changed_since: changed_since.clone(),
         };
         pack_in_order(serde_json::to_value(project).map_err(|error| error.to_string())?)
     };
@@ -238,7 +238,7 @@ pub(crate) fn to_project(
     };
     let PackedProject {
         file: mut value,
-        current_results,
+        changed_since,
     } = unpack(project)?;
     let mut pages = HashMap::new();
     if let Some(Value::Object(sheets)) = value.pointer_mut("/workspace/schematic_buffers") {
@@ -279,7 +279,7 @@ pub(crate) fn to_project(
     let text = value.to_string();
     drop(value);
     load_project_text(&text, None)
-        .map(|project| Some((project, current_results)))
+        .map(|project| Some((project, changed_since)))
         .map_err(|error| error.to_string())
 }
 
@@ -497,7 +497,14 @@ mod tests {
             .unwrap();
         let _ = model.sync_active_schematic_to_workspace();
         let platform = PlatformState::default();
-        let judged = Judged::from([(RunId::new(), true), (RunId::new(), false)]);
+        let redrawn = RunChanges {
+            circuit: true,
+            ..RunChanges::default()
+        };
+        let judged = Judged::from([
+            (RunId::new(), RunChanges::default()),
+            (RunId::new(), redrawn),
+        ]);
         let share = |model: &Model| {
             let view = LifecycleView {
                 model,

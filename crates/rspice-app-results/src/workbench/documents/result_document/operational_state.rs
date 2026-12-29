@@ -14,7 +14,8 @@ use rspice_results_ui::operational::{
 
 use super::{AnalysisPresentationKey, ResultViewer, ResultsParts, ResultsReads, ResultsState};
 use crate::state::{
-    AnalysisResult, AnalysisResultSourceDomain, AnalysisType, SimulationRun, SimulationRunLifecycle,
+    AnalysisResult, AnalysisResultSourceDomain, AnalysisType, RunChanges, SimulationRun,
+    SimulationRunLifecycle,
 };
 #[cfg(test)]
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
@@ -218,15 +219,10 @@ pub(crate) fn analysis_currentness(
         // there. One stored before runs kept their setup is judged by the
         // test's edits since. Either way, outputs are read after a run, so
         // changes to them are left out.
-        // Of a result of the host of a live session, their app says it.
-        let judged = match state.model.live.hosts_results.get(&run.run_id) {
-            Some(of_the_host) => *of_the_host,
-            None => {
-                let kept = &state.model.simulation.retained.kept_setups;
-                kept.is_current(run.run_id)
-            }
-        };
-        let current = judged.unwrap_or_else(|| plan.is_current_for(provenance.source_revision()));
+        let current = state.model.run_changes(run.run_id).map_or_else(
+            || plan.is_current_for(provenance.source_revision()),
+            RunChanges::is_none,
+        );
         if current {
             ResultCurrentness::Current
         } else {
@@ -438,7 +434,7 @@ fn analysis_failure_detail(analysis: &AnalysisResult) -> Option<String> {
 
 /// What the waveforms of a stopped `analysis` leave out of what it solved, as
 /// the analysis says it; `None` for one that kept every point.
-fn stopped_short_detail(analysis: &AnalysisResult) -> Option<String> {
+pub(crate) fn stopped_short_detail(analysis: &AnalysisResult) -> Option<String> {
     let left_out = analysis
         .error_message
         .as_deref()?

@@ -183,8 +183,7 @@ fn evidence(ui: &mut Ui, model: &Model) {
         Some(LimitsSinceRun::NotSealed) | None => "Not sealed with this run",
     };
     property_row_wrapped(ui, "Limits", limits);
-    let kept = &model.simulation.retained.kept_setups;
-    let since = match (kept.is_current(run.run_id), &run.setup) {
+    let since = match (model.run_changes(run.run_id), &run.setup) {
         (Some(_), _) => model
             .changed_since(run)
             .unwrap_or_else(|| "Unchanged since this run".to_owned()),

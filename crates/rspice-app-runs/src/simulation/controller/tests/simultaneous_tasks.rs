@@ -563,7 +563,7 @@ fn stop_keeps_the_tasks_that_had_finished_in_their_order() {
     );
     assert_eq!(
         run.analyses[3].error_message.as_deref(),
-        Some("Stopped before it finished")
+        Some(rspice_results::analysis_result::STOPPED_BY_USER_MESSAGE)
     );
 }
 

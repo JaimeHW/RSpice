@@ -111,6 +111,8 @@ impl ManifestViewModel {
                             |analysis| {
                                 if is_live_partial(analysis) {
                                     "running · accepted samples · non-sign-off".to_owned()
+                                } else if analysis.as_ref().was_stopped() {
+                                    "stopped · non-sign-off".to_owned()
                                 } else if !analysis.as_ref().success {
                                     "failed · non-sign-off".to_owned()
                                 } else if task.canonical_kind().availability().blocks_sign_off() {

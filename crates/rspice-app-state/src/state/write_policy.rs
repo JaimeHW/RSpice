@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::RunChanges;
 use crate::product::RunId;
 
 /// Safe-mode controls requested for this process. Each option is one the
@@ -233,11 +234,11 @@ pub struct LiveEditing {
     /// What others are changing at the moment: for the sheet under each key,
     /// the objects, and who has them.
     pub held: HashMap<String, BTreeMap<u64, String>>,
-    /// The host's results that this guest's window has, and whether the host's
-    /// app holds them for current. A guest's copy of the project leaves out
-    /// what only the host's computer has, so it cannot say that itself.
+    /// The host's results that this guest's window has, and what the host's
+    /// app says has changed since each. A guest's copy of the project leaves
+    /// out what only the host's computer has, so it cannot say that itself.
     /// `None` until the host's app has said it.
-    pub hosts_results: HashMap<RunId, Option<bool>>,
+    pub hosts_results: HashMap<RunId, Option<RunChanges>>,
     /// Something that was drawn here has not reached the host.
     pub unsent: bool,
 }

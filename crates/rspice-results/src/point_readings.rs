@@ -143,13 +143,14 @@ pub fn by_point<W: AsRef<RetainedWaveform>, A: AsRef<AnalysisResult<W>>>(
     let mut readings = Vec::new();
     for (position, analysis) in run.analyses.iter().enumerate() {
         let analysis = analysis.as_ref();
-        if of.is_some_and(|of| of != source(analysis)) {
+        // The run lists what it has not finished itself.
+        if analysis.is_unfinished() || of.is_some_and(|of| of != source(analysis)) {
             continue;
         }
         let value = match read(position, analysis) {
             Some(Ok((value, unit))) => PointValue::Value(value, unit),
             Some(Err(why)) => PointValue::Failed(why),
-            None if !analysis.success && !analysis.is_live_partial() => {
+            None if !analysis.success => {
                 let why = analysis
                     .error_message
                     .clone()

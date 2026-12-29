@@ -493,7 +493,7 @@ impl GuestsProject {
         live.may_edit = guest.role() == LiveRole::Edits;
         live.hosts_results = (guest.documents())
             .filter_map(|entry| documents::run_of(&entry.name))
-            .map(|run| (run, self.judged.get(&run).copied()))
+            .map(|run| (run, self.judged.get(&run).cloned()))
             .collect();
     }
 }
