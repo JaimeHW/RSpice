@@ -731,7 +731,9 @@ fn a_systemverilog_real_nettype_doubler_runs_as_its_hdl_deck_twin() {
 
 #[test]
 fn ordered_unit_reopens_and_cancelling_a_rerun_preserves_the_first_result() {
-    use crate::simulation::controller::test_execution::{MockExportWorkflowIo, wait_until_settled};
+    use crate::simulation::controller::test_execution::{
+        MockExportWorkflowIo, poll_until_kept, wait_until_settled,
+    };
     use rspice_design::project_sources::{ProjectSourceDependency, ProjectSourceFile};
     use rspice_simulation::project_veriloga::build_profile::{
         RootLanguage, VerilogABuildProfile, VerilogAUnitRoot,
@@ -800,26 +802,60 @@ fn ordered_unit_reopens_and_cancelling_a_rerun_preserves_the_first_result() {
     assert_eq!(d.points[1].value_code, 1);
     assert!((d.points[1].time_s - 5e-9).abs() < 1e-15);
 
-    // Cancel after the worker finished but before its result was polled.
+    // Stop after the only task finished but before its result was polled.
+    // It has nothing left to cancel, so both complete results are kept.
+    let io = MockExportWorkflowIo::default();
     let mut controller = SimulationController::new();
     controller.preflight_run_set(&state).unwrap();
     controller.start_simulation(&mut state);
     wait_until_settled(&controller);
     state.model.simulation.request_abort_active_run().unwrap();
-    let cancelled = state.model.simulation.execution.abort_request.unwrap();
-    controller.update(&mut state, &MockExportWorkflowIo::default());
+    let late = state.model.simulation.execution.abort_request.unwrap();
+    controller.update(&mut state, &io);
+    poll_until_kept(&mut controller, &mut state, &io);
     let history = &state.model.simulation.retained;
-    let aborted = history.run_by_stable_id(cancelled.run_id).unwrap();
-    assert_eq!(aborted.lifecycle, SimulationRunLifecycle::Aborted);
-    assert_ne!(cancelled.run_id, first_id);
-    assert!(!aborted.success);
-    // A stopped transient may retain a prefix under the current save policy.
-    assert!(
-        aborted
-            .analyses
-            .iter()
-            .all(|a| !a.success && !a.is_live_partial())
+    let completed = history.run_by_stable_id(late.run_id).unwrap();
+    assert_ne!(late.run_id, first_id);
+    assert_eq!(completed.lifecycle, SimulationRunLifecycle::Completed);
+    assert!(completed.success);
+    assert_eq!(completed.analyses.len(), 1);
+    assert!(completed.analyses[0].success);
+    assert_eq!(
+        history.run_by_stable_id(first_id).unwrap().analyses[0].result_data_digest(),
+        digest
     );
+
+    // Hold the task before it solves so Stop always reaches an unfinished
+    // rerun, even on a fast machine with the unit already compiled.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pool = rspice_simulation::runner::TestTaskPool::new(1);
+        let hold = pool.hold();
+        controller.solve_tasks_in(&pool);
+        controller.preflight_run_set(&state).unwrap();
+        controller.start_simulation(&mut state);
+        assert!(controller.is_running());
+        state.model.simulation.request_abort_active_run().unwrap();
+        let cancelled = state.model.simulation.execution.abort_request.unwrap();
+        controller.update(&mut state, &io);
+        drop(hold);
+        wait_until_settled(&controller);
+        poll_until_kept(&mut controller, &mut state, &io);
+        let history = &state.model.simulation.retained;
+        let aborted = history.run_by_stable_id(cancelled.run_id).unwrap();
+        assert_eq!(aborted.lifecycle, SimulationRunLifecycle::Aborted);
+        assert_ne!(cancelled.run_id, first_id);
+        assert_ne!(cancelled.run_id, late.run_id);
+        assert!(!aborted.success);
+        // A stopped transient may retain a prefix under the current save policy.
+        assert!(
+            aborted
+                .analyses
+                .iter()
+                .all(|a| !a.success && !a.is_live_partial())
+        );
+    }
+    let history = &state.model.simulation.retained;
     let kept = history.run_by_stable_id(first_id).unwrap();
     assert_eq!(kept.lifecycle, SimulationRunLifecycle::Completed);
     assert_eq!(kept.analyses[0].result_data_digest(), digest);
