@@ -230,7 +230,7 @@ fn an_assertion_applies_to_the_analyses_that_produce_its_operands() {
          .ASSERT any EXPR='V(in)' MAX=2\n\
          .ASSERT tran_only EXPR='V(in)' MAX=2 ANALYSES=tran\n\
          .ASSERT events COND='D(q)==1'\n\
-         .ASSERT forced COND='D(q)==1' ANALYSES=op\n\
+         .ASSERT forced COND='D(qOut)==1' ANALYSES=op\n\
          .ASSERT missing EXPR='V(nowhere)' MAX=1\n.end\n",
     );
     let (op, devices) = Engine::new(SimulationConfig::default())
@@ -245,7 +245,7 @@ fn an_assertion_applies_to_the_analyses_that_produce_its_operands() {
     assert!(reports[0].violations.is_empty() && reports[0].error.is_none());
     let forced = reports[1].error.as_deref().expect("refused");
     assert!(
-        forced.contains("D(Q) is an event operand") && forced.contains("op"),
+        forced.contains("D(qOut) is an event operand") && forced.contains("op"),
         "{forced}"
     );
     let missing = reports[2].error.as_deref().expect("refused");
