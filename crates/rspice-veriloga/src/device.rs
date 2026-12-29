@@ -9245,17 +9245,21 @@ impl VerilogADevice {
         if self.needs_reactive_replay
             || (!self.one_step_dae_split_safe && !self.dynamic_charge_slots.is_empty())
         {
-            return self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
-                for (entry, value) in
-                    crate::small_signal::SmallSignalDynamics::reactive(base, run, transfer)?
-                {
-                    let (row, col) = layout.positions[entry];
-                    let value =
-                        Self::finite_result(value, || format!("reactive Jacobian {row}:{col}"))?;
-                    matrix.push((row, col, value));
-                }
-                Ok(())
-            });
+            return self.measure_small_signal::<false, _>(
+                circuit_voltages,
+                |layout, base, run, transfer| {
+                    for (entry, value) in
+                        crate::small_signal::SmallSignalDynamics::reactive(&base, run, transfer)?
+                    {
+                        let (row, col) = layout.positions[entry];
+                        let value = Self::finite_result(value, || {
+                            format!("reactive Jacobian {row}:{col}")
+                        })?;
+                        matrix.push((row, col, value));
+                    }
+                    Ok(())
+                },
+            );
         }
         self.try_update_all_voltages(circuit_voltages)?;
         // A direct charge read can be the first operation after switching
@@ -9377,11 +9381,11 @@ impl VerilogADevice {
                 self.context.analysis_type
             )));
         }
-        self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
-            let dynamics = crate::small_signal::SmallSignalDynamics::measure(base, run, transfer)?;
+        self.measure_small_signal::<false, _>(circuit_voltages, |layout, base, run, transfer| {
+            let dynamics = crate::small_signal::SmallSignalDynamics::measure(&base, run, transfer)?;
             crate::small_signal::SmallSignalModel::assemble(
-                layout.positions.clone(),
-                base.entries.clone(),
+                layout.positions,
+                base.entries,
                 dynamics,
             )
         })
@@ -9391,12 +9395,14 @@ impl VerilogADevice {
     /// the entry layout, the zero-seed run, a runner for further seeds and
     /// the transfer of each cut. The instance is left at its operating-point
     /// evaluation whatever `measure` returns.
-    fn measure_small_signal<T>(
+    /// Only a descriptor groups entries by equation. Ordinary AC and noise
+    /// take ownership of the positions and values for the whole sweep.
+    fn measure_small_signal<const DESCRIPTOR: bool, T>(
         &mut self,
         circuit_voltages: &[f64],
         measure: impl FnOnce(
-            &SmallSignalLayout,
-            &crate::small_signal::Run,
+            SmallSignalLayout,
+            crate::small_signal::Run,
             &mut dyn FnMut(crate::small_signal::Seed) -> Result<crate::small_signal::Run, VmError>,
             &dyn Fn(crate::small_signal::Cut) -> Result<crate::small_signal::Transfer, VmError>,
         ) -> Result<T, VmError>,
@@ -9446,49 +9452,51 @@ impl VerilogADevice {
             &mut structural,
             self.context.multiplicity,
         );
-        let mut layout = SmallSignalLayout {
-            positions: Vec::with_capacity(structural.len()),
-            keys: Vec::with_capacity(structural.len()),
-        };
-        for (index, &(row, col, _)) in structural.iter().enumerate() {
-            layout.positions.push((row, col));
-            layout.keys.push((usize::MAX, index, 0));
-        }
-        let structural_values = structural
+        // Count the positioned entries once. A sweep retains this allocation
+        // per device, and many Jacobians map one or both indices to ground.
+        let positioned = self
+            .matrix_indices
+            .jacobian
             .iter()
-            .map(|&(_, _, value)| value)
-            .collect::<Vec<_>>();
-        for (program_idx, entries) in self.matrix_indices.jacobian.iter().enumerate() {
-            if !self
-                .program_active
-                .get(program_idx)
-                .copied()
-                .unwrap_or(true)
-            {
-                continue;
+            .enumerate()
+            .filter(|(index, _)| self.program_active.get(*index).copied().unwrap_or(true))
+            .flat_map(|(_, entries)| entries)
+            .filter_map(|entry| Some((entry.row?, entry.col?, entry)));
+        let entry_count = structural.len() + positioned.clone().count();
+        let mut layout = SmallSignalLayout {
+            positions: Vec::with_capacity(entry_count),
+            keys: Vec::with_capacity(if DESCRIPTOR { entry_count } else { 0 }),
+        };
+        let mut structural_values = Vec::with_capacity(structural.len());
+        for (index, (row, col, value)) in structural.into_iter().enumerate() {
+            layout.positions.push((row, col));
+            structural_values.push(value);
+            if DESCRIPTOR {
+                layout.keys.push((usize::MAX, index, 0));
             }
-            let program = &self.model.stamp_programs[program_idx];
-            for entry in entries {
-                if let (Some(row), Some(col)) = (entry.row, entry.col) {
-                    // The row's kind in the top two bits, so the key is
-                    // one number on a 32-bit build as on a 64-bit one.
-                    const KIND: u32 = usize::BITS - 2;
-                    let model_row = match program.jacobian_programs[entry.jacobian_idx].row {
-                        StampIndex::Terminal(index) => index,
-                        StampIndex::Internal(index) => (1 << KIND) | index,
-                        StampIndex::Branch(index) => (2 << KIND) | index,
-                        StampIndex::Ground => 3 << KIND,
-                    };
-                    layout.positions.push((row, col));
-                    layout
-                        .keys
-                        .push((program_idx, model_row, entry.sign.to_bits()));
-                }
+        }
+        for (row, col, entry) in positioned {
+            layout.positions.push((row, col));
+            if DESCRIPTOR {
+                // The row's kind in the top two bits, so the key is
+                // one number on a 32-bit build as on a 64-bit one.
+                const KIND: u32 = usize::BITS - 2;
+                let program = &self.model.stamp_programs[entry.program_idx];
+                let model_row = match program.jacobian_programs[entry.jacobian_idx].row {
+                    StampIndex::Terminal(index) => index,
+                    StampIndex::Internal(index) => (1 << KIND) | index,
+                    StampIndex::Branch(index) => (2 << KIND) | index,
+                    StampIndex::Ground => 3 << KIND,
+                };
+                layout
+                    .keys
+                    .push((entry.program_idx, model_row, entry.sign.to_bits()));
             }
         }
 
         let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
+        let mut stack = Vec::new();
         let mut run = |device: &mut Self, seed: Seed, isolate: bool| -> Result<Run, VmError> {
             device.context.variables.clone_from(&variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
@@ -9500,7 +9508,8 @@ impl VerilogADevice {
             }
             let zero = matches!(seed, Seed::Zero);
             device.context.small_signal_tape = Some(replay.begin(seed));
-            let entries = Self::run_small_signal_entries(device, &structural_values);
+            let entries =
+                Self::run_small_signal_entries(device, &structural_values, entry_count, &mut stack);
             let mut tape = *device
                 .context
                 .small_signal_tape
@@ -9579,8 +9588,8 @@ impl VerilogADevice {
                 }
             }
             measure(
-                &layout,
-                &base,
+                layout,
+                base,
                 &mut |seed| run(&mut *self, seed, true),
                 &|cut| Transfer::freeze(cut, &laplace, &zi),
             )
@@ -9603,6 +9612,8 @@ impl VerilogADevice {
     fn run_small_signal_entries(
         device: &mut Self,
         structural: &[f64],
+        entry_count: usize,
+        stack: &mut Vec<f64>,
     ) -> Result<Vec<f64>, VmError> {
         let model = &device.model;
         let matrix_indices = &device.matrix_indices;
@@ -9612,6 +9623,7 @@ impl VerilogADevice {
         #[cfg(all(not(feature = "native"), feature = "wasm-jit", target_arch = "wasm32"))]
         let wasm = device.wasm_jit_model.as_ref();
         let mut vm = Vm::new(&mut device.context);
+        vm.stack = std::mem::take(stack);
         Self::run_assignment_pass(
             &mut vm,
             model,
@@ -9624,8 +9636,8 @@ impl VerilogADevice {
             tape.finish_entry(true);
         }
         let multiplicity = vm.context.multiplicity;
-        let mut entries = structural.to_vec();
-        let mut values: Vec<Option<f64>> = Vec::new();
+        let mut entries = Vec::with_capacity(entry_count);
+        entries.extend_from_slice(structural);
         for (program_idx, program) in model.stamp_programs.iter().enumerate() {
             if !program_active.get(program_idx).copied().unwrap_or(true) {
                 continue;
@@ -9635,45 +9647,38 @@ impl VerilogADevice {
             } else {
                 1.0
             };
-            values.clear();
-            values.resize(program.jacobian_programs.len(), None);
+            // rebuild_matrix_indices maps every program once, including
+            // unpositioned entries. Execute each one to retain the cut order.
             for mapped in &matrix_indices.jacobian[program_idx] {
-                let value = match values[mapped.jacobian_idx] {
-                    Some(value) => value,
-                    None => {
-                        let value = Self::run_value_program(
-                            &mut vm,
-                            &program.jacobian_programs[mapped.jacobian_idx].program,
-                            #[cfg(feature = "native")]
-                            native,
-                            #[cfg(feature = "native")]
-                            NativeValueEntry::Jacobian {
-                                stamp: program_idx,
-                                entry: mapped.jacobian_idx,
-                            },
-                            #[cfg(all(
-                                not(feature = "native"),
-                                feature = "wasm-jit",
-                                target_arch = "wasm32"
-                            ))]
-                            wasm,
-                            #[cfg(all(
-                                not(feature = "native"),
-                                feature = "wasm-jit",
-                                target_arch = "wasm32"
-                            ))]
-                            WasmJitExecutableEntry::Jacobian {
-                                stamp: program_idx,
-                                entry: mapped.jacobian_idx,
-                            },
-                        )?;
-                        if let Some(tape) = vm.context.small_signal_tape.as_deref_mut() {
-                            tape.finish_entry(false);
-                        }
-                        values[mapped.jacobian_idx] = Some(value);
-                        value
-                    }
-                };
+                let value = Self::run_value_program(
+                    &mut vm,
+                    &program.jacobian_programs[mapped.jacobian_idx].program,
+                    #[cfg(feature = "native")]
+                    native,
+                    #[cfg(feature = "native")]
+                    NativeValueEntry::Jacobian {
+                        stamp: program_idx,
+                        entry: mapped.jacobian_idx,
+                    },
+                    #[cfg(all(
+                        not(feature = "native"),
+                        feature = "wasm-jit",
+                        target_arch = "wasm32"
+                    ))]
+                    wasm,
+                    #[cfg(all(
+                        not(feature = "native"),
+                        feature = "wasm-jit",
+                        target_arch = "wasm32"
+                    ))]
+                    WasmJitExecutableEntry::Jacobian {
+                        stamp: program_idx,
+                        entry: mapped.jacobian_idx,
+                    },
+                )?;
+                if let Some(tape) = vm.context.small_signal_tape.as_deref_mut() {
+                    tape.finish_entry(false);
+                }
                 if mapped.row.is_some() && mapped.col.is_some() {
                     entries.push(value * mapped.sign * scale);
                 }
@@ -9682,6 +9687,8 @@ impl VerilogADevice {
         if let Some(tape) = vm.context.small_signal_tape.as_deref_mut() {
             tape.finish_matrix(|| device.facts.parallel_charges(model));
         }
+        vm.stack.clear();
+        *stack = vm.stack;
         Ok(entries)
     }
 
@@ -9756,7 +9763,7 @@ impl VerilogADevice {
         {
             return Err(VmError::NonRationalOperator(blocker));
         }
-        self.measure_small_signal(circuit_voltages, |layout, base, run, transfer| {
+        self.measure_small_signal::<true, _>(circuit_voltages, |layout, base, run, transfer| {
             if blockers.contains(&crate::vm::IDTMOD) {
                 base.tape.check_circular_linearization()?;
             }
@@ -9769,15 +9776,15 @@ impl VerilogADevice {
                 })
             };
             if let Some(method) = method {
-                let calls = Calls::measure(base, run, transfer)?;
+                let calls = Calls::measure(&base, run, transfer)?;
                 return calls.realize_study(&base.entries, place, method);
             }
-            let dynamics = SmallSignalDynamics::measure(base, &mut *run, transfer)?;
+            let dynamics = SmallSignalDynamics::measure(&base, &mut *run, transfer)?;
             if let Some(descriptor) = dynamics.capacitive(&base.entries, place, &[]) {
                 return Ok((descriptor?, Vec::new()));
             }
             Ok((
-                Calls::measure(base, run, transfer)?.realize(&base.entries, place, &[])?,
+                Calls::measure(&base, run, transfer)?.realize(&base.entries, place, &[])?,
                 Vec::new(),
             ))
         })
@@ -14290,9 +14297,9 @@ struct OutputGains {
     inputs: std::collections::BTreeMap<(usize, usize), f64>,
 }
 
-/// Where each entry of a small-signal run is stamped, and which equation
-/// value it differentiates: `(stamp program, model row, sign)`, or a
-/// structural entry's own index.
+/// Positions of the small-signal entries. Descriptors also retain the
+/// differentiated equation for each position as `(stamp program, model
+/// row, sign)` or a structural entry's own index.
 struct SmallSignalLayout {
     positions: Vec<(usize, usize)>,
     keys: Vec<(usize, usize, u64)>,

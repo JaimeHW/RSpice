@@ -1463,18 +1463,29 @@ impl SmallSignalDynamics {
             }
         }
         if !base.tape.summed_drives || cuts.iter().filter(|cut| driven(cut)).nth(2).is_none() {
-            let inputs: Box<[_]> = cuts
-                .iter()
-                .map(|&(cut, input)| {
-                    if cut.same_transfer(class) {
-                        input * Self::WIDE
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-            if inputs.iter().all(|input| input.is_finite())
-                && let Some(probe) = Self::probe(run, base, Seed::Class(inputs))?
+            // With only one cut the call seed carries the full class
+            // excitation inline. The driven check above proved membership.
+            let seed = if let [(_, input)] = cuts.as_slice() {
+                let value = input * Self::WIDE;
+                value.is_finite().then_some(Seed::Call { index: 0, value })
+            } else {
+                let inputs: Box<[_]> = cuts
+                    .iter()
+                    .map(|&(cut, input)| {
+                        if cut.same_transfer(class) {
+                            input * Self::WIDE
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                inputs
+                    .iter()
+                    .all(|input| input.is_finite())
+                    .then_some(Seed::Class(inputs))
+            };
+            if let Some(seed) = seed
+                && let Some(probe) = Self::probe(run, base, seed)?
             {
                 let mut keep_calls = probe.moves_input(origin);
                 let terms: EntryTerms = Self::deltas(origin, &probe.entries, Self::WIDE)
@@ -1551,19 +1562,21 @@ impl SmallSignalDynamics {
                     .collect(),
             }));
         }
-        let mut classes: Vec<Cut> = Vec::new();
-        for &(cut, _) in cuts {
-            if !classes.iter().any(|class| class.same_transfer(cut)) {
-                classes.push(cut);
+        // A charge bank, or a single filter, has only one class.
+        let first = cuts[0].0;
+        let mut others: Vec<Cut> = Vec::new();
+        for &(cut, _) in &cuts[1..] {
+            if !first.same_transfer(cut) && !others.iter().any(|class| class.same_transfer(cut)) {
+                others.push(cut);
             }
         }
 
         // Flat until a seeded run shows a cut's input moving.
-        let mut flat = Vec::with_capacity(classes.len());
+        let mut flat = Vec::with_capacity(1 + others.len());
         let mut entries = Vec::new();
         let mut scaled_inputs = Self::recover_inputs(base, &mut run)?;
         let mut nested = base.tape.has_products || !scaled_inputs.is_empty();
-        for &class in &classes {
+        for class in std::iter::once(first).chain(others) {
             if nested {
                 break;
             }
