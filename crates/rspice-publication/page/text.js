@@ -15,21 +15,22 @@ export class Source {
     this.places = places(lines);
     const digits = String(lines.length).length;
     const longest = lines.reduce((most, line) => Math.max(most, line.length), 0);
-    const colour = new IntersectionObserver((entries) => {
+    const colour = (part) => {
+      const from = +part.dataset.from;
+      part.lastChild.replaceChildren(
+        ...lines.slice(from, from + CHUNK).flatMap((line, i) => [
+          i ? '\n' : '',
+          ...pieces(line, language).map(([piece, kind]) => (kind ? h(`span.${kind}`, null, piece) : piece)),
+        ]),
+      );
+    };
+    this.near = new IntersectionObserver((entries) => {
       for (const { target, isIntersecting } of entries) {
         if (!isIntersecting) continue;
-        colour.unobserve(target);
-        const from = +target.dataset.from;
-        const code = target.lastChild;
-        code.replaceChildren(
-          ...lines.slice(from, from + CHUNK).flatMap((line, i) => [
-            i ? '\n' : '',
-            ...pieces(line, language).map(([piece, kind]) => (kind ? h(`span.${kind}`, null, piece) : piece)),
-          ]),
-        );
+        this.near.unobserve(target);
+        colour(target);
       }
     }, { root: host, rootMargin: '600px' });
-    this.colour = colour;
     // The sheet of lines is as wide as its longest line, so the numbers stay at the edge.
     const source = h('div.src', { style: { '--digits': digits, '--longest': longest } });
     for (let from = 0; from < lines.length; from += CHUNK) {
@@ -41,7 +42,9 @@ export class Source {
         h('pre', { dir: 'ltr' }, some.join('\n')),
       );
       source.append(part);
-      colour.observe(part);
+      // The first lines have their colours at once, and the others when they come near.
+      if (from) this.near.observe(part);
+      else colour(part);
     }
     host.replaceChildren(source);
   }
@@ -52,6 +55,6 @@ export class Source {
   }
 
   end() {
-    this.colour.disconnect();
+    this.near.disconnect();
   }
 }

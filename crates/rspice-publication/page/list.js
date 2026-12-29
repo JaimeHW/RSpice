@@ -84,6 +84,7 @@ export class List {
       .map(([title, height, entries]) => [title, height, query ? entries.filter((entry) => entry.find.includes(query)) : entries])
       .filter(([, , shown]) => shown.length);
     this.scroll.style.setProperty('--n', found.length);
+    let made = 0;
     found.forEach(([title, height, shown], i) => {
       const heading = h('h3', { style: { '--i': i } }, h('button', { onclick: () => this.#goTo(heading, i) }, title));
       this.scroll.append(heading);
@@ -92,6 +93,9 @@ export class List {
         const chunk = h('div.rows', { style: { '--rows': some.length, '--row': `var(--${height === 45 ? 'result' : 'entry'})` } });
         this.chunks.set(chunk, some);
         this.scroll.append(chunk);
+        // What a window can show is there at once. The observer hides what is out of sight.
+        if (made < 2 * CHUNK) this.#show(chunk);
+        made += some.length;
         this.near.observe(chunk);
       }
       this.scroll.append(h('div.end'));
