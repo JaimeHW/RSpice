@@ -290,11 +290,11 @@ test('a file is loaded once, and again after it failed', async (t) => {
   const { Store } = await import('../page/store.js');
   const answers = [new Response('', { status: 500 }), new Response('{"a":1}')];
   const fetch = t.mock.method(globalThis, 'fetch', async () => answers.shift());
-  const store = new Store('/c/slug/v1', [{ size: 7 }]);
+  const store = new Store('/slug/v1', [{ size: 7 }]);
   const both = await Promise.allSettled([store.json(0), store.json(0)]);
   assert.deepEqual(both.map(({ status }) => status), ['rejected', 'rejected']);
   assert.equal(fetch.mock.calls.length, 1);
   assert.deepEqual(await store.json(0), { a: 1 });
   assert.deepEqual(await store.json(0), { a: 1 });
-  assert.deepEqual(fetch.mock.calls.map(({ arguments: [address] }) => address), ['/c/slug/v1/f/0', '/c/slug/v1/f/0']);
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [address] }) => address), ['/slug/v1/f/0', '/slug/v1/f/0']);
 });

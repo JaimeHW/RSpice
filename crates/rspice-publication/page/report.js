@@ -22,7 +22,7 @@ export function reportWindow({ slug, version }) {
       send.disabled = true;
       say.textContent = '';
       try {
-        const response = await fetch(`/c/${slug}/report`, {
+        const response = await fetch(`/${slug}/report`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ reason: new FormData(form).get('reason'), text: text.value.trim(), email: email.value.trim(), version }),

@@ -57,7 +57,7 @@ export class List {
     this.element = h('aside', null,
       count > SEARCHED && h('label.find', null, icon('find'), seek),
       this.scroll,
-      page.based_on && h('p.based', { dir: 'auto' }, 'Based on ', h('a', { href: `/c/${page.based_on.slug}/` }, name(page.based_on.title)), ' by ', name(page.based_on.author)),
+      page.based_on && h('p.based', { dir: 'auto' }, 'Based on ', h('a', { href: `/${page.based_on.slug}` }, name(page.based_on.title)), ' by ', name(page.based_on.author)),
       h('footer', null, this.#licence(), h('button', { onclick: report }, 'Report')));
     this.#fill('');
     phone.addEventListener('change', () => this.#fill(seek.value.trim().toLowerCase()));

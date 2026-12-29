@@ -12,7 +12,7 @@ import { Store } from './store.js';
 import { View } from './view.js';
 
 const facts = JSON.parse($('#facts').textContent);
-const base = `/c/${facts.slug}/v${facts.version}`;
+const base = `/${facts.slug}/v${facts.version}`;
 const app = $('.app');
 const main = $('main');
 

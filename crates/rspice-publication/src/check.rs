@@ -138,7 +138,7 @@ pub fn check(page: &Page) -> Checked {
     Ok(())
 }
 
-/// Whether this can be the part of an address after `/c/`: twelve letters and
+/// Whether this can be the first part of a page's address: twelve letters and
 /// digits, without the ones that are easily taken for another.
 pub fn valid_slug(slug: &str) -> bool {
     slug.len() == 12 && slug.bytes().all(|b| SLUG_LETTERS.contains(&b))

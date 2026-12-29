@@ -10,7 +10,7 @@ export function fillBar(header, { facts, design, store, state }) {
   const { slug, version, versions } = facts;
   const newest = versions.find((each) => !each.removed)?.number ?? version;
   const old = version !== newest;
-  const page = `/c/${slug}/`;
+  const page = `/${slug}`;
   header.append(
     panel(h('button.ver', null, `Version ${version}`, icon('down')), versionMenu(page, version, versions, newest)),
     ...(old ? [h('p.old', null, icon('warning'), h('span', null, `Replaced by version ${newest}`), h('a', { href: page }, 'Open it'))] : []),
@@ -22,7 +22,7 @@ function versionMenu(page, version, versions, newest) {
   const row = ({ number, published, changes, removed }) => {
     const words = [h('span', null, `Version ${number}`), h('i', null, day.format(published * 1000)), h('i', { dir: 'auto', title: changes }, removed ? 'Removed' : changes)];
     if (removed) return h('div.removed', null, words);
-    return h('a', { class: number === version ? 'on' : null, 'aria-current': number === version ? 'true' : null, href: number === newest ? page : `${page}v${number}/` }, words);
+    return h('a', { class: number === version ? 'on' : null, 'aria-current': number === version ? 'true' : null, href: number === newest ? page : `${page}/v${number}` }, words);
   };
   return h('div.pop.vers', null, versions.map(row));
 }
@@ -34,7 +34,7 @@ function share({ page, version, old, state }) {
   const pin = h('input', { type: 'checkbox' });
   const fill = () => {
     // An older version stays what it is, so its link names it.
-    const address = `${location.origin}${page}${old || pin.checked ? `v${version}/` : ''}`;
+    const address = `${location.origin}${page}${old || pin.checked ? `/v${version}` : ''}`;
     const shown = now.checked && state() ? `#${state()}` : '';
     link.value = address + shown;
     frame.value = `<iframe src="${`${address}?embed${shown}`.replaceAll('&', '&amp;')}" width="800" height="560"></iframe>`;
@@ -88,7 +88,7 @@ function download(design, store) {
 function open(slug, version, design) {
   const what = design.texts.some((text) => text.name === 'Netlist' && text.file != null) ? 'netlist' : 'source files';
   return panel(
-    h('button.btn.main', { onclick: () => (location.href = `rspice://c/${slug}/v${version}`) }, icon('open'), h('span', null, 'Open in RSpice')),
+    h('button.btn.main', { onclick: () => (location.href = `rspice://share/${slug}/v${version}`) }, icon('open'), h('span', null, 'Open in RSpice')),
     h('div.pop.opened', null,
       h('p', null, 'RSpice should open now.'),
       missing(design),

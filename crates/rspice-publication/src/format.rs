@@ -81,8 +81,8 @@ pub enum Licence {
 pub struct BasedOn {
     pub title: String,
     pub author: String,
-    /// The address part after `/c/`. The page makes the link, so an author
-    /// cannot send readers to another site.
+    /// The first part of that page's address. The page makes the link, so an
+    /// author cannot send readers to another site.
     pub slug: String,
 }
 

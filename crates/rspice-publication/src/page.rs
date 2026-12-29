@@ -3,8 +3,11 @@
 //! The server and RSpice's Preview send the same page: the HTML of [`index`],
 //! and the files of the page's program from [`assets`]. The program is plain
 //! JavaScript in the crate's `page` folder. It reads the description at
-//! `/c/<slug>/v<N>/page.json` and loads the page's files from
-//! `/c/<slug>/v<N>/f/<index>` as a visitor asks for them.
+//! `/<slug>/v<N>/page.json` and loads the page's files from
+//! `/<slug>/v<N>/f/<index>` as a visitor asks for them.
+//!
+//! A page is at `/<slug>`, its newest version, and at `/<slug>/v<N>`. Neither
+//! ends with a slash, so every address in it starts with one.
 
 use std::{fmt::Write, sync::OnceLock};
 
@@ -49,7 +52,7 @@ impl Asset {
     /// Where the page asks for it. The address changes with the program, so a
     /// browser may keep the file for good.
     pub fn address(&self) -> String {
-        format!("/c/_page/{}/{}", hash(), self.name)
+        format!("/_page/{}/{}", hash(), self.name)
     }
 }
 
@@ -153,7 +156,7 @@ pub fn hash() -> &'static str {
 #[derive(Clone, Copy, Debug)]
 pub struct Front<'a> {
     pub page: &'a Page,
-    /// The address part after `/c/`.
+    /// The first part of the page's address.
     pub slug: &'a str,
     /// The version that is shown.
     pub version: u32,
@@ -196,7 +199,7 @@ struct Facts<'a> {
 /// search engine and a browser without JavaScript can read them.
 pub fn index(front: &Front) -> String {
     let page = front.page;
-    let base = format!("/c/{}/v{}", front.slug, front.version);
+    let base = format!("/{}/v{}", front.slug, front.version);
     let title = escape(&page.title);
     let author = escape(&page.author);
     let summary = match page.summary.trim() {
@@ -230,7 +233,7 @@ pub fn index(front: &Front) -> String {
     meta(
         "property",
         "og:url",
-        &format!("{}/c/{}/", front.origin, front.slug),
+        &format!("{}/{}", front.origin, front.slug),
     );
     if let Some(date) = &published {
         meta("property", "article:published_time", &date.iso());
@@ -247,7 +250,7 @@ pub fn index(front: &Front) -> String {
     }
     let _ = write!(
         head,
-        "<link rel=\"canonical\" href=\"{}/c/{}/\">\n\
+        "<link rel=\"canonical\" href=\"{}/{}\">\n\
          <link rel=\"preload\" href=\"{base}/page.json\" as=\"fetch\" crossorigin>\n",
         front.origin, front.slug,
     );
@@ -257,7 +260,7 @@ pub fn index(front: &Front) -> String {
     ] {
         let _ = writeln!(
             head,
-            "<link rel=\"preload\" href=\"/c/_page/{}/{name}\" as=\"font\" type=\"font/woff2\" crossorigin>",
+            "<link rel=\"preload\" href=\"/_page/{}/{name}\" as=\"font\" type=\"font/woff2\" crossorigin>",
             hash(),
         );
     }
@@ -270,7 +273,7 @@ pub fn index(front: &Front) -> String {
     }
     let _ = write!(
         head,
-        "<script type=\"module\" src=\"/c/_page/{}/main.js\"></script>",
+        "<script type=\"module\" src=\"/_page/{}/main.js\"></script>",
         hash()
     );
 
@@ -337,10 +340,7 @@ pub fn message(message: Message) -> String {
         ),
         Message::VersionRemoved { slug, version } => (
             format!("The author removed version {version} of this page"),
-            format!(
-                "<a href=\"/c/{}/\">Open the newest version</a>",
-                escape(slug)
-            ),
+            format!("<a href=\"/{}\">Open the newest version</a>", escape(slug)),
         ),
         Message::NotFound => (
             "There is no page at this address".to_owned(),
@@ -366,7 +366,7 @@ fn document(title: &str, head: &str, body: &str) -> String {
          <meta name=\"color-scheme\" content=\"dark\">\n\
          <meta name=\"theme-color\" content=\"#1a2024\">\n\
          <link rel=\"icon\" href=\"{}\" type=\"image/svg+xml\">\n\
-         <link rel=\"stylesheet\" href=\"/c/_page/{}/page.css\">\n\
+         <link rel=\"stylesheet\" href=\"/_page/{}/page.css\">\n\
          {head}\n</head>\n<body>\n{body}\n</body>\n</html>\n",
         LOGO.address(),
         hash(),

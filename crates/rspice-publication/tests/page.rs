@@ -110,8 +110,8 @@ fn links_and_search_engines_are_told_the_right_address() {
     let versions = versions();
     let mut front = front(&page, &versions);
     let html = index(&front);
-    assert!(html.contains("<link rel=\"canonical\" href=\"https://pages.test/c/k7q2m9xdabcd/\">"));
-    assert!(html.contains("content=\"https://pages.test/c/k7q2m9xdabcd/v3/f/0\""));
+    assert!(html.contains("<link rel=\"canonical\" href=\"https://pages.test/k7q2m9xdabcd\">"));
+    assert!(html.contains("content=\"https://pages.test/k7q2m9xdabcd/v3/f/0\""));
     assert!(html.contains("content=\"noindex\""));
     assert!(html.contains("<time datetime=\"2027-01-01\">1 January 2027</time>"));
     front.listed = true;
@@ -128,15 +128,26 @@ fn a_page_names_only_files_that_exist() {
     let names: Vec<_> = assets().map(|asset| asset.address()).collect();
     let page = page();
     let html = index(&front(&page, &versions())) + &message(Message::NotFound);
-    let marker = format!("/c/_page/{}/", hash());
-    for piece in html.split("/c/_page/").skip(1) {
-        let address = format!("/c/_page/{}", piece.split('"').next().unwrap());
+    let marker = format!("/_page/{}/", hash());
+    for piece in html.split("/_page/").skip(1) {
+        let address = format!("/_page/{}", piece.split('"').next().unwrap());
         assert!(
             address.starts_with(&marker) && names.contains(&address),
             "{address}"
         );
     }
     assert!(names.len() > 5);
+    // The address of a page has no slash at its end, so a relative one would
+    // lead to another page.
+    for mark in ["href=\"", "src=\""] {
+        for piece in html.split(mark).skip(1) {
+            let address = piece.split('"').next().unwrap();
+            assert!(
+                address.starts_with('/') || address.starts_with("https://"),
+                "{address}"
+            );
+        }
+    }
 }
 
 #[test]
