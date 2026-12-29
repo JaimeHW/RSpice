@@ -312,7 +312,11 @@ fn required_parameters<'a>(
         );
     }
     for routine in routines {
-        collect_routine_parameters(&routine.routine, &mut required);
+        collect_routine_parameters(
+            &routine.routine,
+            constant_functions::Requirement::Body,
+            &mut required,
+        );
     }
     for assignment in assignments {
         collect_expression_reads(&assignment.assignment.value, &mut required);
@@ -1127,6 +1131,7 @@ fn bind_expression_locals(
                 initial,
             )
         };
+        lowerer.locals[usize::from(id)].const_lifetime = local.const_lifetime;
         if let Some((bounds, _)) = local.array {
             let array = scope
                 .array_declaration(&name)
@@ -1376,7 +1381,11 @@ fn collect_parameters(
     }
 }
 
-fn collect_routine_parameters(routine: &crate::ast::DigitalRoutine, reads: &mut BTreeSet<String>) {
+fn collect_routine_parameters(
+    routine: &crate::ast::DigitalRoutine,
+    need: constant_functions::Requirement,
+    reads: &mut BTreeSet<String>,
+) {
     if let crate::ast::DigitalRoutineKind::Function(ty) = &routine.kind
         && let Some(range) = &ty.range
     {
@@ -1395,6 +1404,9 @@ fn collect_routine_parameters(routine: &crate::ast::DigitalRoutine, reads: &mut 
             }
         }
         locals.extend(group.iter().map(|arg| arg.name.to_string()));
+    }
+    if need == constant_functions::Requirement::Signature {
+        return;
     }
     locals.insert(routine.name.to_string());
     let sv = routine.language == SourceLanguage::SystemVerilog;
@@ -1506,8 +1518,8 @@ pub(crate) fn constant_function_reads(
     functions: &[crate::ast::DigitalRoutine],
     reads: &mut BTreeSet<String>,
 ) {
-    for function in constant_functions::reachable(functions, &[expression]) {
-        collect_routine_parameters(function, reads);
+    for (function, need) in constant_functions::reachable(functions, &[expression]) {
+        collect_routine_parameters(function, need, reads);
     }
 }
 

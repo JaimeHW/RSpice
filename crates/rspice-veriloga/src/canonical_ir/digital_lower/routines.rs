@@ -176,11 +176,28 @@ pub(super) fn module_signatures(
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
     diagnostics: &mut Vec<DigitalLoweringDiagnostic>,
+    packages: Option<&mut HashMap<SmolStr, DigitalRoutineId>>,
+) -> RoutineTable {
+    source_signatures(
+        routines.iter().map(|analyzed| &analyzed.routine),
+        next,
+        constants,
+        time_scale,
+        diagnostics,
+        packages,
+    )
+}
+
+pub(super) fn source_signatures<'a>(
+    routines: impl IntoIterator<Item = &'a crate::ast::DigitalRoutine>,
+    next: &mut u32,
+    constants: &ResolvedConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    diagnostics: &mut Vec<DigitalLoweringDiagnostic>,
     mut packages: Option<&mut HashMap<SmolStr, DigitalRoutineId>>,
 ) -> RoutineTable {
     let mut table = RoutineTable::new();
-    for analyzed in routines {
-        let routine = &analyzed.routine;
+    for routine in routines {
         let mut params = Vec::with_capacity(routine.arguments.len());
         let mut formals = Vec::new();
         let keep_types = routine.language == SourceLanguage::SystemVerilog

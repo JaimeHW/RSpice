@@ -189,16 +189,16 @@ pub(crate) use constants::{
 
 /// Each function of `functions` that the constant expressions `roots` call,
 /// directly or through another function (IEEE 1364-2005 section 10.4.5), with
-/// every expression its declarations and body hold.
+/// the expressions required for each signature or executed body.
 pub(crate) fn constant_function_expressions<'f>(
     functions: &'f [crate::ast::DigitalRoutine],
     roots: &[&Expression],
 ) -> Vec<(&'f crate::ast::DigitalRoutine, Vec<&'f Expression>)> {
     constant_functions::reachable(functions, roots)
         .into_iter()
-        .map(|function| {
+        .map(|(function, need)| {
             let mut expressions = Vec::new();
-            constant_functions::routine_expressions(function, &mut expressions);
+            constant_functions::routine_expressions(function, need, &mut expressions);
             (function, expressions)
         })
         .collect()

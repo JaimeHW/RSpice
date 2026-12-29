@@ -8,7 +8,7 @@
 //! variables whether the function is static or automatic. A system task in a
 //! body is ignored (rule d).
 use super::super::digital::{DigitalRoutine, DigitalScopeId};
-use super::routines::{RoutineScope, RoutineTable, lower_routine, signatures};
+use super::routines::{RoutineScope, RoutineTable, lower_routine, source_signatures};
 use super::*;
 use crate::ast::{DigitalLValue, DigitalRoutine as SourceRoutine};
 use crate::semantic::AnalyzedDigitalRoutine;
@@ -22,23 +22,34 @@ pub(super) struct ConstantRoutines {
     pub generated: Vec<bool>,
 }
 
-/// The functions of `functions` that `roots` call, directly or through other
-/// functions, in declaration order.
+/// A fixed-size query needs the function's type, even when its body would
+/// not be legal in a constant expression (IEEE 1800-2017 20.6.2, 20.7).
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(super) enum Requirement {
+    Signature,
+    Body,
+}
+
+/// Preserve declaration order. A call may first be seen under a query and
+/// later as an executable expression, including through another function.
 pub(super) fn reachable<'f>(
     functions: &'f [SourceRoutine],
     roots: &[&Expression],
-) -> Vec<&'f SourceRoutine> {
+) -> Vec<(&'f SourceRoutine, Requirement)> {
     if functions.is_empty() {
         return Vec::new();
     }
-    let mut reached = vec![false; functions.len()];
+    let mut reached = vec![None; functions.len()];
     let mut pending = Vec::new();
     for root in roots {
         mark_calls(functions, root, &mut reached, &mut pending);
     }
-    while let Some(index) = pending.pop() {
+    while let Some((index, need)) = pending.pop() {
+        if reached[index] != Some(need) {
+            continue;
+        }
         let mut expressions = Vec::new();
-        routine_expressions(&functions[index], &mut expressions);
+        routine_expressions(&functions[index], need, &mut expressions);
         for expression in expressions {
             mark_calls(functions, expression, &mut reached, &mut pending);
         }
@@ -46,43 +57,110 @@ pub(super) fn reachable<'f>(
     functions
         .iter()
         .zip(reached)
-        .filter_map(|(function, reached)| reached.then_some(function))
+        .filter_map(|(function, need)| Some((function, need?)))
         .collect()
 }
 
 fn mark_calls(
     functions: &[SourceRoutine],
     expression: &Expression,
-    reached: &mut [bool],
-    pending: &mut Vec<usize>,
+    reached: &mut [Option<Requirement>],
+    pending: &mut Vec<(usize, Requirement)>,
 ) {
-    crate::ast::visit_expression(expression, &mut |node| {
-        let Expression::Call(call) = node else {
-            return;
-        };
-        if call.resolved_builtin {
-            return;
-        }
-        if let Some(index) = functions
-            .iter()
-            .position(|function| function.name == call.name)
-            && !reached[index]
-        {
-            reached[index] = true;
-            pending.push(index);
-        }
-    });
+    use Requirement::{Body, Signature};
+    let mut nested = Vec::new();
+    let mut next = Some((expression, Body));
+    while let Some((root, need)) = next {
+        crate::ast::visit_expression_while(root, &mut |node| {
+            if let Expression::SystemFunction(call) = node {
+                if call.name == crate::ast::BITS_TYPE {
+                    nested.extend(call.args.iter().map(|bound| (bound, Body)));
+                    return false;
+                }
+                if (call.is_object_query() || call.name == crate::ast::PACKED_SUBARRAY)
+                    && let Some((operand, rest)) = call.args.split_first()
+                {
+                    nested.push((operand, Signature));
+                    nested.extend(rest.iter().map(|arg| (arg, need)));
+                    return false;
+                }
+            }
+            if need == Signature && split_width_operands(node, &mut nested) {
+                return false;
+            }
+            if let Expression::Call(call) = node
+                && !call.resolved_builtin
+                && let Some(index) = functions
+                    .iter()
+                    .position(|function| function.name == call.name)
+                && reached[index] < Some(need)
+            {
+                reached[index] = Some(need);
+                pending.push((index, need));
+            }
+            true
+        });
+        next = nested.pop();
+    }
 }
 
-/// Every expression a routine's declarations and body hold.
-pub(super) fn routine_expressions<'a>(routine: &'a SourceRoutine, out: &mut Vec<&'a Expression>) {
-    declaration_expressions(routine, out);
-    statement_expressions(&routine.body, out);
+/// Sizes, ranges and replication counts need constant values even when
+/// the data bits of the enclosing operand are never read.
+fn split_width_operands<'a>(
+    expression: &'a Expression,
+    nested: &mut Vec<(&'a Expression, Requirement)>,
+) -> bool {
+    use crate::ast::{DigitalExpr, IntegralCastTarget, PackedSelect};
+    use Requirement::{Body, Signature};
+    match expression {
+        Expression::ArrayLiteral(literal) => {
+            let mut items: Vec<_> = literal.elements.iter().collect();
+            while let Some(item) = items.pop() {
+                match item {
+                    ArrayLiteralElement::Value(value) => nested.push((value, Signature)),
+                    ArrayLiteralElement::Replication(rep) => {
+                        nested.push((&rep.count, Body));
+                        items.extend(&rep.elements);
+                    }
+                }
+            }
+        }
+        Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+            if let IntegralCastTarget::Width(width) = &cast.target {
+                nested.push((width, Body));
+            }
+            nested.push((&cast.operand, Signature));
+        }
+        Expression::Digital(DigitalExpr::PartSelect(part)) => {
+            nested.extend([(part.msb.as_ref(), Body), (part.lsb.as_ref(), Body)]);
+        }
+        Expression::Digital(DigitalExpr::IndexedPartSelect(part)) => {
+            nested.extend(part.indices.iter().map(|index| (index, Signature)));
+            nested.extend(part.dynamic_origin().map(|index| (index, Signature)));
+            nested.push((&part.base, Signature));
+            nested.push((&part.width, Body));
+        }
+        Expression::Digital(DigitalExpr::ArraySelect(array)) => {
+            let PackedSelect::Part { msb, lsb } = &array.select else {
+                return false;
+            };
+            nested.push((&array.index, Signature));
+            nested.extend(
+                array
+                    .additional_indices
+                    .iter()
+                    .map(|index| (index, Signature)),
+            );
+            nested.extend([(msb.as_ref(), Body), (lsb.as_ref(), Body)]);
+        }
+        _ => return false,
+    }
+    true
 }
 
-/// The expressions of a routine's argument, result and variable declarations.
-pub(super) fn declaration_expressions<'a>(
+pub(super) fn routine_expressions<'a>(
     routine: &'a SourceRoutine,
+    need: Requirement,
     out: &mut Vec<&'a Expression>,
 ) {
     let result = match &routine.kind {
@@ -98,7 +176,10 @@ pub(super) fn declaration_expressions<'a>(
     {
         out.extend([&range.msb, &range.lsb]);
     }
-    variable_expressions(&routine.variables, &routine.digital_variables, out);
+    if need == Requirement::Body {
+        variable_expressions(&routine.variables, &routine.digital_variables, out);
+        statement_expressions(&routine.body, out);
+    }
 }
 
 fn variable_expressions<'a>(
@@ -219,7 +300,10 @@ pub(super) fn lower(
     if reached.is_empty() {
         return Ok(ConstantRoutines::default());
     }
-    if let Some(function) = reached.iter().find(|f| {
+    let bodies = reached
+        .iter()
+        .filter_map(|&(routine, need)| (need == Requirement::Body).then_some(routine));
+    if let Some(function) = bodies.clone().find(|f| {
         f.arguments
             .iter()
             .any(|a| a.direction != crate::ast::PortDirection::Input)
@@ -232,15 +316,26 @@ pub(super) fn lower(
             function.span.into(),
         )]);
     }
-    let analyzed: Vec<_> = reached
-        .into_iter()
+    // Number executable bodies first. Query-only entries need no IR, no
+    // activation slots and no clone of the source statements.
+    let signatures = reached
+        .iter()
+        .filter_map(|&(routine, need)| (need == Requirement::Signature).then_some(routine));
+    let mut diagnostics = Vec::new();
+    let table = source_signatures(
+        bodies.clone().chain(signatures),
+        &mut 0,
+        constants,
+        time_scale,
+        &mut diagnostics,
+        None,
+    );
+    let analyzed: Vec<_> = bodies
         .map(|routine| AnalyzedDigitalRoutine {
             routine: routine.clone(),
             suspends: false,
         })
         .collect();
-    let mut diagnostics = Vec::new();
-    let table = signatures(&analyzed, &mut 0, constants, time_scale, &mut diagnostics);
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }

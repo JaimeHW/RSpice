@@ -13,6 +13,7 @@ pub(super) use dimensions::{check_foreach, lower as lower_dimensions};
 #[derive(Clone)]
 pub(super) struct Layout {
     pub(super) named: Option<crate::ast::SvIntegralType>,
+    writable: bool,
     element: Shape,
     packed: Vec<VectorBounds>,
     dimensions: Vec<VectorBounds>,
@@ -82,6 +83,7 @@ impl Object {
         }
         Some(Layout {
             named: self.named,
+            writable: self.writable,
             element: Shape {
                 width,
                 signed: self.signed,
@@ -153,6 +155,24 @@ fn unpacked_rank(lowerer: &ProcessLowerer<'_>, name: &str) -> usize {
     } else {
         lowerer.array_rank(name)
     }
+}
+
+// Parameter and generate expressions have no writable signal slots. An
+// unevaluated output argument still has to name variable storage.
+fn writable_argument(lowerer: &ProcessLowerer<'_>, argument: &Expression) -> bool {
+    let Some(target) = crate::semantic::digital_routines::expression_as_lvalue(argument) else {
+        return false;
+    };
+    target.written_names().into_iter().all(|(name, _)| {
+        if let Some(id) = lowerer.lookup_local(name) {
+            return lowerer.locals[usize::from(id)].const_lifetime.is_none();
+        }
+        lowerer
+            .constants
+            .layouts
+            .get(name)
+            .is_some_and(|object| object.writable)
+    })
 }
 
 // Shape inference uses a one-bit placeholder on a malformed operand. An
@@ -243,15 +263,19 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             Expression::Digital(node) => node.base_name().is_none_or(|name| known(name)),
             Expression::Call(call) => {
                 if let Some(sig) = lowerer.user_function(call) {
-                    for ((direction, shape), argument) in sig.params.iter().zip(&call.args) {
-                        if *direction == crate::ast::PortDirection::Input
-                            && shape.packed
-                            && crate::parser::assignment_pattern(argument)
-                        {
-                            pattern_widths.insert(argument, shape.width());
-                        }
-                    }
                     sig.params.len() == call.args.len()
+                        && sig.params.iter().zip(&call.args).all(
+                            |((direction, shape), argument)| {
+                                if *direction != crate::ast::PortDirection::Input {
+                                    return !lowerer.constant_expression
+                                        || writable_argument(lowerer, argument);
+                                }
+                                if shape.packed && crate::parser::assignment_pattern(argument) {
+                                    pattern_widths.insert(argument, shape.width());
+                                }
+                                true
+                            },
+                        )
                 } else {
                     super::super::digital_value::DigitalMathFunction::from_ams_name(&call.name)
                         .is_some_and(|function| function.arity() == call.args.len())

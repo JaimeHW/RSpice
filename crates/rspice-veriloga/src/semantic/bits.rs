@@ -10,6 +10,7 @@ pub(crate) struct ObjectTypes(Option<Arc<HashMap<SmolStr, Object>>>);
 #[derive(Debug, Clone)]
 pub(crate) struct Object {
     pub named: Option<SvIntegralType>,
+    pub writable: bool,
     pub width: u32,
     pub signed: bool,
     pub real: bool,
@@ -40,6 +41,7 @@ impl ObjectTypes {
                     name.clone(),
                     Object {
                         named: Some(data.integral),
+                        writable: false,
                         width: 1,
                         signed: data.signedness.is_signed(),
                         real: false,
@@ -99,6 +101,7 @@ impl ObjectTypes {
                        width,
                        signed,
                        real,
+                       writable,
                        span| {
             let packed = if let Some(axes) = module
                 .packed_query_axes
@@ -119,6 +122,7 @@ impl ObjectTypes {
                 name.clone(),
                 Object {
                     named: None,
+                    writable,
                     width,
                     signed,
                     real,
@@ -146,6 +150,7 @@ impl ObjectTypes {
                     width,
                     port.signedness.is_signed(),
                     real,
+                    false,
                     port.span,
                 );
             }
@@ -159,6 +164,7 @@ impl ObjectTypes {
                     1,
                     net.signedness.is_signed(),
                     net.kind.is_real(),
+                    false,
                     item.span,
                 );
             }
@@ -180,6 +186,7 @@ impl ObjectTypes {
                     width,
                     var.signedness.is_signed(),
                     var.kind.is_real(),
+                    var.const_lifetime.is_none(),
                     item.span,
                 );
             }
@@ -194,8 +201,20 @@ impl ObjectTypes {
                         32,
                         true,
                         var.var_type == VarType::Real,
+                        true,
                         item.span,
                     );
+                }
+            }
+        }
+        // An input variable has an implicit driver, including when its
+        // variable declaration was supplied separately from the port.
+        for port in &module.port_declarations {
+            if port.direction == PortDirection::Input {
+                for name in &port.names {
+                    if let Some(object) = types.get_mut(name) {
+                        object.writable = false;
+                    }
                 }
             }
         }

@@ -217,6 +217,46 @@ fn named_cast_queries_keep_all_target_axes() {
 }
 
 #[test]
+fn constant_queries_need_function_types_without_executing_bodies() {
+    let source = r#"module m;
+        logic pin=0;
+        logic [5:0] q;
+        localparam int W=$bits(f());
+        function automatic logic [3:0] f(); return pin ? W : 0; endfunction
+        function automatic logic [7:4] sample(output logic v);
+            v=1; return f();
+        endfunction
+        function automatic int dim(); return 1; endfunction
+        localparam int N=$size(sample(pin),dim());
+        localparam int BOTH=$bits(dim())+dim();
+        localparam int COUNT=$bits({dim(){f(),f()}});
+        if ($left(sample(pin))==7) begin : selected
+            initial q={W===4, N===4, BOTH===33, COUNT===8, pin===0, dim()===1};
+        end else initial q=0;
+    endmodule"#;
+    assert_eq!(execute(source, ["q"]), ["111111"]);
+}
+
+#[test]
+fn constant_queries_still_check_signature_cycles_writes_and_executed_calls() {
+    for body in [
+        "localparam int W=$bits(f()); function automatic logic [W:0] f(); return 0; endfunction",
+        "logic a; function int f(); return a; endfunction localparam int W=$bits(f())+f();",
+        "logic [1:0] a; function int f(); return a; endfunction localparam int W=$size(a,f());",
+        "logic a; function int f(); return a; endfunction localparam int W=$bits({f(){1'b1}});",
+        "function int f(output logic a); return 1; endfunction localparam int W=$bits(f(0));",
+        "wire a; function int f(output logic b); return 1; endfunction localparam int W=$bits(f(a));",
+        "const bit a=1; function int f(inout bit b); return 1; endfunction localparam int W=$bits(f(a));",
+    ] {
+        let source = format!("module m; {body} int result; initial result=W; endmodule");
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{body}");
+    }
+}
+
+#[test]
 fn query_a_function_result_using_its_declared_packed_range() {
     let source = r#"module m;
         logic [7:0] q;
