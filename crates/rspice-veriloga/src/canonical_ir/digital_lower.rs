@@ -4847,41 +4847,26 @@ impl ProcessLowerer<'_> {
         // IEEE 1364-2005 §§5.4.2 and 9.5. Resolve one comparison
         // context before lowering any expression. A late unsigned or
         // wider label can change an earlier label or the selector itself.
-        let mut context = Context::SELF_DETERMINED;
-        let mut real = false;
-        for operand in
-            std::iter::once(&case.selector).chain(case.items.iter().flat_map(|item| &item.labels))
-        {
-            let shape = expressions::shape(self, operand);
-            context.width = context.width.max(shape.width);
-            context.signed &= shape.signed;
-            real |= shape.real;
+        let mut shape = expressions::shape(self, &case.selector);
+        for label in case.items.iter().flat_map(|item| &item.labels) {
+            shape = shape.common(expressions::shape(self, label));
         }
         let inside = case.kind == crate::ast::CaseKind::Inside;
-        let selector = if real {
-            self.real_expression(block, &case.selector)
-        } else if inside {
-            expressions::lower(
-                self,
-                block,
-                &case.selector,
-                expressions::Mode::Operand(context),
-            )
+        let mode = if inside || shape.real {
+            shape.comparison_mode()
         } else {
-            self.sized(block, &case.selector, context)
+            expressions::Mode::Bits(Context {
+                width: shape.width,
+                signed: shape.signed,
+            })
         };
+        let selector = expressions::lower(self, block, &case.selector, mode);
         let compare = |this: &mut Self, current, label: &Expression| {
             if inside {
-                let shape = expressions::Shape {
-                    width: context.width,
-                    signed: context.signed,
-                    short: false,
-                    real,
-                };
                 return this.inside_case_item(current, shape, selector, label);
             }
-            let comparison = if real {
-                let right = this.real_expression(current, label);
+            let right = expressions::lower(this, current, label, mode);
+            let comparison = if shape.real {
                 CfgValueKind::DigitalRealCompare {
                     op: RealCompareOp::Eq,
                     left: selector,
@@ -4890,9 +4875,9 @@ impl ProcessLowerer<'_> {
             } else {
                 CfgValueKind::DigitalCaseMatch {
                     selector,
-                    label: this.sized(current, label, context),
+                    label: right,
                     kind: match_kind,
-                    signed: context.signed,
+                    signed: shape.signed,
                 }
             };
             this.builder
@@ -4900,7 +4885,7 @@ impl ProcessLowerer<'_> {
         };
         if let Some(qualifier) = case.qualifier
             && qualifier != crate::ast::DecisionQualifier::Priority
-            && (real || !qualified::disjoint_labels(case, context.width))
+            && (shape.real || !qualified::disjoint_labels(case, shape.width))
         {
             return self.unique_case(block, case, qualifier, compare);
         }

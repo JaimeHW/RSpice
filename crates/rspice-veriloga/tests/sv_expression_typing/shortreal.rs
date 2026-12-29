@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn case_uses_shortreal_precision_until_a_full_real_operand_participates() {
+    let source = r#"module m;
+        logic [31:0] word;
+        logic [5:0] result;
+        initial begin
+            word = 32'h4b800000;
+            result = '0;
+            case ($bitstoshortreal(word))
+                16777217: result[0] = 1;
+            endcase
+            case (16777217)
+                $bitstoshortreal(word): result[1] = 1;
+            endcase
+            case ($bitstoshortreal(word) + 1)
+                16777216: result[2] = 1;
+            endcase
+            case ($bitstoshortreal(word)) inside
+                [16777217:16777218]: result[3] = 1;
+            endcase
+            case ($bitstoshortreal(word))
+                16777217, 0.0: result[4] = 1;
+            endcase
+            case ($bitstoshortreal(word) + 1) inside
+                16777217, 0.0: result[5] = 1;
+            endcase
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["101111"]);
+}
+
+#[test]
 fn shortreal_patterns_have_fixed_width_and_are_not_integer_casts() {
     let source = r#"module m;
         logic [10:0] result;

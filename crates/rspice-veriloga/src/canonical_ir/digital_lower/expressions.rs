@@ -20,6 +20,26 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
+    pub(super) fn common(self, other: Self) -> Self {
+        Self {
+            width: self.width.max(other.width),
+            signed: self.signed && other.signed,
+            short: self.common_short(other),
+            real: self.real || other.real,
+        }
+    }
+
+    pub(super) fn comparison_mode(self) -> Mode {
+        if self.real {
+            value_mode(self)
+        } else {
+            Mode::Operand(Context {
+                width: self.width,
+                signed: self.signed,
+            })
+        }
+    }
+
     fn common_short(self, other: Self) -> bool {
         let full_precision = |operand: Self| operand.real && !operand.short;
         (self.short || other.short) && !full_precision(self) && !full_precision(other)
@@ -207,7 +227,7 @@ pub(crate) fn operator_shape(
                 real: false,
             };
             for bound in range.lower.iter().chain(&range.upper) {
-                shape = membership::common(shape, get(bound));
+                shape = shape.common(get(bound));
             }
             shape
         }
@@ -290,16 +310,7 @@ pub(crate) fn operator_shape(
                 UnaryOp::Pos | UnaryOp::Neg => input,
             }
         }
-        Expression::Conditional(value) => {
-            let left: Shape = get(&value.then_expr);
-            let right: Shape = get(&value.else_expr);
-            Shape {
-                width: left.width.max(right.width),
-                signed: left.signed && right.signed,
-                short: left.common_short(right),
-                real: left.real || right.real,
-            }
-        }
+        Expression::Conditional(value) => get(&value.then_expr).common(get(&value.else_expr)),
         _ => return None,
     })
 }
@@ -1855,10 +1866,10 @@ pub(super) fn lower_prepared(
                     .items
                     .iter()
                     .fold(shapes.get(&set.value), |shape, item| {
-                        membership::common(shape, shapes.get(item))
+                        shape.common(shapes.get(item))
                     });
                 pending.push(Work::Membership(block, shape, &set.items, None));
-                pending.push(Work::Expression(block, &set.value, membership::mode(shape)));
+                pending.push(Work::Expression(block, &set.value, shape.comparison_mode()));
             }
             Expression::Digital(DigitalExpr::ValueRange(range)) => {
                 lowerer.error(

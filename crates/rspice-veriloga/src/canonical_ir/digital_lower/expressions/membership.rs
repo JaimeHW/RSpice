@@ -6,26 +6,6 @@ mod arrays;
 
 const BIT: CfgValueType = CfgValueType::FourState { width: 1 };
 
-pub(super) fn common(a: Shape, b: Shape) -> Shape {
-    Shape {
-        width: a.width.max(b.width),
-        signed: a.signed && b.signed,
-        short: a.common_short(b),
-        real: a.real || b.real,
-    }
-}
-
-pub(super) fn mode(shape: Shape) -> Mode {
-    if shape.real {
-        super::value_mode(shape)
-    } else {
-        Mode::Operand(Context {
-            width: shape.width,
-            signed: shape.signed,
-        })
-    }
-}
-
 /// Mask only positions where the pattern is X or Z. Ordinary equality then
 /// produces zero on a known mismatch and X on a remaining unknown comparison.
 pub(super) fn wildcard(
@@ -134,7 +114,7 @@ pub(super) fn schedule<'a>(
         return Some(value);
     }
     pending.push(Work::Member(block, shape, label, needle));
-    let mode = mode(shape);
+    let mode = shape.comparison_mode();
     if let Expression::Digital(DigitalExpr::ValueRange(range)) = label {
         for bound in range.upper.iter().chain(&range.lower) {
             pending.push(Work::Expression(block, bound, mode));
@@ -180,7 +160,7 @@ impl ProcessLowerer<'_> {
             .array_membership(block, shape, selector, label)
             .unwrap_or_else(|| {
                 member(self, block, shape, selector, label, |this, expr| {
-                    lower(this, block, expr, mode(shape))
+                    lower(this, block, expr, shape.comparison_mode())
                 })
             });
         // The case form accepts only a known 1. An X comparison is a miss
