@@ -391,7 +391,20 @@ impl NoiseAnalysisConfig {
                     "Noise parameter columns need the table that holds them",
                 ));
             }
+            if frequencies.is_empty() {
+                errors.push(FieldRefusal::whole(
+                    "Noise DATA parameter columns require a frequency axis",
+                ));
+            }
+            let mut names = std::collections::BTreeSet::new();
             for column in &self.parameter_columns {
+                let name = column.name.to_ascii_uppercase();
+                if matches!(name.as_str(), "FREQ" | "HERTZ") || !names.insert(name) {
+                    errors.push(FieldRefusal::whole(format!(
+                        "Duplicate or reserved noise DATA column '{}'",
+                        column.name
+                    )));
+                }
                 if !rspice_core::netlist::data_table_parameter_name_is_valid(&column.name) {
                     errors.push(FieldRefusal::whole(format!(
                         "Invalid noise DATA parameter name '{}'",
@@ -700,6 +713,31 @@ mod tests {
         assert!(errors.iter().any(|error| error.contains("points")));
         assert!(errors.iter().any(|error| error.contains("Start frequency")));
         assert!(errors.iter().any(|error| error.contains("Temperature")));
+    }
+
+    #[test]
+    fn noise_data_columns_require_a_unique_name_and_rows() {
+        let column = |name: &str| crate::config::AcDataParameterColumn {
+            name: name.into(),
+            values: vec![2., 3.],
+        };
+        let mut config = NoiseAnalysisConfig {
+            output_node: "out".into(),
+            input_source: "Vin".into(),
+            data_table_name: Some("sweep".into()),
+            explicit_frequencies: Some(vec![10., 5.]),
+            parameter_columns: vec![column("p")],
+            ..NoiseAnalysisConfig::default()
+        };
+        assert!(config.validate().is_ok());
+        for name in ["P", "freq", "HertZ"] {
+            config.parameter_columns = vec![column("p"), column(name)];
+            assert!(config.validate().is_err(), "{name}");
+        }
+        config.explicit_frequencies = None;
+        config.parameter_columns = vec![column("p")];
+        config.parameter_columns[0].values.clear();
+        assert!(config.validate().is_err());
     }
 
     #[test]
