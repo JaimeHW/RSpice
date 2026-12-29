@@ -1046,7 +1046,7 @@ pub(super) fn beside_lead(
     other: bool,
 ) -> (ForeignPoint, ForeignPoint) {
     let side = if other { 1 } else { -1 };
-    let level = (lead.y == 0) == (turn.quarter_turns % 2 == 0);
+    let level = (lead.y == 0) == turn.quarter_turns.is_multiple_of(2);
     let off = unapply(
         turn,
         if level {
