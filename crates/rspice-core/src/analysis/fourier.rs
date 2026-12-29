@@ -552,12 +552,8 @@ impl FourierAnalysis {
         // samples, interpolate the boundary instead of silently lengthening
         // or shortening the integration interval and biasing every
         // coefficient.
-        let (window_time, window_values) = exact_window(time, values, t_start, t_stop, abort)?;
-        if window_time.len() < 3 {
-            return Err(FourierError::InsufficientWindowSamples {
-                samples: window_time.len(),
-            });
-        }
+        let (window_time, window_values, offset) =
+            exact_window(time, values, t_start, t_stop, abort)?;
 
         let highest_frequency = self.config.num_harmonics as Value * self.config.fundamental_freq;
         if !highest_frequency.is_finite() {
@@ -616,6 +612,7 @@ impl FourierAnalysis {
                     method,
                     (time, values),
                     (&window_time, &window_values),
+                    offset,
                     points,
                     abort,
                 )?;
@@ -634,7 +631,18 @@ impl FourierAnalysis {
                     frequency: freq,
                 });
             }
-            let (mag, phase) = quadrature.component_with_impulses(freq, n, impulses, abort)?;
+            // A constant contributes only to DC and to the exact DC aliases
+            // of the fixed-size ngspice and Xyce grids.
+            let constant = if n == 0
+                || (self.config.method != FourierMethod::Interpolant
+                    && n.is_multiple_of(FOURIER_GRID_POINTS_PER_PERIOD))
+            {
+                offset
+            } else {
+                0.0
+            };
+            let (mag, phase) =
+                quadrature.component_with_impulses(freq, n, constant, impulses, abort)?;
 
             harmonics.push(HarmonicComponent {
                 harmonic_number: n,
@@ -989,13 +997,14 @@ impl<'a> FourierQuadrature<'a> {
         harmonic: usize,
         abort: &dyn AbortSignal,
     ) -> Result<(Value, Value), FourierError> {
-        self.component_with_impulses(frequency, harmonic, &[], abort)
+        self.component_with_impulses(frequency, harmonic, 0.0, &[], abort)
     }
 
     fn component_with_impulses(
         &self,
         frequency: Value,
         harmonic: usize,
+        constant: Value,
         impulses: &[ImpulseContribution<'_>],
         abort: &dyn AbortSignal,
     ) -> Result<(Value, Value), FourierError> {
@@ -1003,7 +1012,7 @@ impl<'a> FourierQuadrature<'a> {
         // Normalize finite and singular contributions together. Choosing a
         // scale from the finite waveform alone can overflow a valid charge
         // contribution when that waveform is tiny or identically zero.
-        let mut scale = self.scale;
+        let mut scale = self.scale.max(constant.abs().min(1.0));
         for term in impulses {
             for (index, point) in term.trace.points().enumerate() {
                 if index.is_multiple_of(256) && abort.is_aborted() {
@@ -1042,7 +1051,7 @@ impl<'a> FourierQuadrature<'a> {
             return Ok((0.0, 0.0));
         }
 
-        let mut cosine_integral = 0.0;
+        let mut cosine_integral = constant / scale;
         let mut cosine_correction = 0.0;
         let mut sine_integral = 0.0;
         let mut sine_correction = 0.0;
@@ -1482,6 +1491,7 @@ fn uniform_grid(
     method: FourierMethod,
     (time, values): (&[Value], &[Value]),
     (window_time, window_values): (&[Value], &[Value]),
+    offset: Value,
     points: usize,
     abort: &dyn AbortSignal,
 ) -> Result<(Vec<Value>, Vec<Value>), FourierError> {
@@ -1506,6 +1516,7 @@ fn uniform_grid(
             natural_spline_grid(
                 &time[first..=last],
                 &values[first..=last],
+                offset,
                 start,
                 step,
                 points,
@@ -1555,6 +1566,7 @@ pub(super) fn binary_unit(peak: Value) -> Value {
 pub(crate) fn natural_spline_grid(
     time: &[Value],
     values: &[Value],
+    offset: Value,
     start: Value,
     step: Value,
     grid_size: usize,
@@ -1567,10 +1579,14 @@ pub(crate) fn natural_spline_grid(
     // A finite waveform can otherwise overflow a divided difference
     // or underflow the cubic coefficient long before evaluation.
     let clock = binary_unit(step).recip();
-    let unit = binary_unit(values.iter().fold(0.0_f64, |m, v| m.max(v.abs())));
+    let unit = binary_unit(
+        values
+            .iter()
+            .fold(0.0_f64, |m, v| m.max((v - offset).abs())),
+    );
     let gain = unit.recip();
     let width = |i: usize| (time[i + 1] - time[i]) * clock;
-    let sample = |i: usize| values[i] * gain;
+    let sample = |i: usize| (values[i] - offset) * gain;
 
     // Eliminate the tridiagonal system in one walk. Only the pivots
     // and transformed RHS are needed for back substitution. Reuse
@@ -1607,7 +1623,7 @@ pub(crate) fn natural_spline_grid(
             j += 1;
         }
         grid.push(if j == n - 1 {
-            values[j]
+            values[j] - offset
         } else {
             let h = width(j);
             let a = (z[j + 1] - z[j]) / (6.0 * h);
@@ -1775,74 +1791,62 @@ fn exact_window(
     t_start: Value,
     t_stop: Value,
     abort: &dyn AbortSignal,
-) -> Result<(Vec<Value>, Vec<Value>), FourierError> {
+) -> Result<(Vec<Value>, Vec<Value>, Value), FourierError> {
     if abort.is_aborted() {
         return Err(FourierError::Aborted);
     }
-    let first_retained = time.partition_point(|&sample| sample < t_start);
-    let past_last_retained = time.partition_point(|&sample| sample <= t_stop);
-    let interpolate_start = first_retained < time.len() && time[first_retained] != t_start;
-    let interpolate_stop = past_last_retained < time.len()
-        && past_last_retained > 0
-        && time[past_last_retained - 1] != t_stop;
-    let retained_samples = past_last_retained.saturating_sub(first_retained);
-    let window_samples = retained_samples
-        .checked_add(usize::from(interpolate_start) + usize::from(interpolate_stop))
-        .ok_or(FourierError::WindowCapacity {
-            samples: retained_samples,
-        })?;
+    let first = time
+        .partition_point(|&sample| sample <= t_start)
+        .saturating_sub(1);
+    let last = time
+        .partition_point(|&sample| sample < t_stop)
+        .min(time.len() - 1);
+    let time = &time[first..=last];
+    let values = &values[first..=last];
+    let samples = time.len();
+    if samples < 3 {
+        return Err(FourierError::InsufficientWindowSamples { samples });
+    }
+
+    // Subtract the common level before interpolation. Within a factor of
+    // two the subtraction is exact (Sterbenz), so a small ripple need
+    // never compete with the roundoff of the DC level in the basis sums.
+    let offset = common_level(values);
     let mut window_time = Vec::new();
     let mut window_values = Vec::new();
-    window_time
-        .try_reserve_exact(window_samples)
-        .map_err(|_| FourierError::WindowCapacity {
-            samples: window_samples,
-        })?;
-    window_values
-        .try_reserve_exact(window_samples)
-        .map_err(|_| FourierError::WindowCapacity {
-            samples: window_samples,
-        })?;
-
-    if interpolate_start {
-        let lower =
-            first_retained
-                .checked_sub(1)
-                .ok_or(FourierError::InsufficientWindowSamples {
-                    samples: retained_samples,
-                })?;
-        window_values.push(interpolated_boundary(
-            time,
-            values,
-            lower,
-            first_retained,
-            t_start,
-        )?);
-        window_time.push(t_start);
+    for buffer in [&mut window_time, &mut window_values] {
+        buffer
+            .try_reserve_exact(samples)
+            .map_err(|_| FourierError::WindowCapacity { samples })?;
     }
-    for (index, (&sample_time, &sample_value)) in time[first_retained..past_last_retained]
-        .iter()
-        .zip(&values[first_retained..past_last_retained])
-        .enumerate()
-    {
+    for (index, (&t, &v)) in time.iter().zip(values).enumerate() {
         if index.is_multiple_of(256) && abort.is_aborted() {
             return Err(FourierError::Aborted);
         }
-        window_time.push(sample_time);
-        window_values.push(sample_value);
+        window_time.push(t);
+        window_values.push(v - offset);
     }
-    if interpolate_stop {
-        window_values.push(interpolated_boundary(
-            time,
-            values,
-            past_last_retained - 1,
-            past_last_retained,
-            t_stop,
-        )?);
-        window_time.push(t_stop);
+    let end = samples - 1;
+    for (index, lower, at) in [(0, 0, t_start), (end, end - 1, t_stop)] {
+        if window_time[index] != at {
+            window_values[index] =
+                interpolated_boundary(time, &window_values, lower, lower + 1, at)?;
+            window_time[index] = at;
+        }
     }
+    Ok((window_time, window_values, offset))
+}
 
-    Ok((window_time, window_values))
+pub(super) fn common_level(values: &[Value]) -> Value {
+    let first = values[0];
+    let half = first * 0.5;
+    let twice = first * 2.0;
+    let range = half.min(twice)..=half.max(twice);
+    if first != 0.0 && values.iter().all(|v| range.contains(v)) {
+        first
+    } else {
+        0.0
+    }
 }
 
 /// Linear value at `boundary`, which lies strictly between `time[lower]` and

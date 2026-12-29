@@ -81,6 +81,7 @@ pub(super) fn xyce_total_harmonic_distortion(
     let grid = crate::analysis::fourier::natural_spline_grid(
         time,
         values,
+        0.0,
         last_period_start,
         step,
         grid_size,

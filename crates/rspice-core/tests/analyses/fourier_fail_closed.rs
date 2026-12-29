@@ -60,6 +60,50 @@ fn fourier_and_pss_share_finite_scale_invariant_quadrature() {
 }
 
 #[test]
+fn harmonics_of_a_small_ripple_are_independent_of_its_dc_level() {
+    // These integer samples are all represented exactly, even on the large bias.
+    // Clip the window inside two ramps to exercise boundary interpolation too.
+    let time: Vec<_> = (0..=48).map(|i| i as f64 / 47.).collect();
+    let wave: Vec<_> = (0..=48_i32).map(|i| (24 - (i - 24).abs()) as f64).collect();
+    for method in [
+        FourierMethod::Interpolant,
+        FourierMethod::LinearGrid,
+        FourierMethod::SplineGrid,
+    ] {
+        let mut config = FourierConfig::new(1.).with_harmonics(5).with_method(method);
+        config.window_stop = Some(1.01);
+        let analysis = FourierAnalysis::new(config);
+        let reference = analysis.analyze(&time, &wave).unwrap();
+        for level in [2_f64.powi(51), -2_f64.powi(51)] {
+            let flat = analysis.analyze(&time, &vec![level; time.len()]).unwrap();
+            assert_eq!(flat.dc_component, level);
+            assert!(flat.harmonics[1..].iter().all(|h| h.magnitude == 0.));
+            let biased: Vec<_> = wave.iter().map(|&v| level + v).collect();
+            let result = analysis.analyze(&time, &biased).unwrap();
+            for (actual, expected) in result.harmonics[1..].iter().zip(&reference.harmonics[1..]) {
+                assert!(
+                    (actual.magnitude - expected.magnitude).abs() < 2e-13,
+                    "{method:?} {actual:?} {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_constant_on_a_fixed_grid_still_aliases_at_the_sampling_frequency() {
+    for method in [FourierMethod::LinearGrid, FourierMethod::SplineGrid] {
+        let config = FourierConfig::new(1.)
+            .with_harmonics(200)
+            .with_method(method);
+        let result = FourierAnalysis::new(config)
+            .analyze(&[0., 0.5, 1.], &[2.; 3])
+            .unwrap();
+        assert_eq!(result.harmonics[200].magnitude, 4.);
+    }
+}
+
+#[test]
 fn fourier_dc_retains_small_terms_between_canceling_large_contributions() {
     let time = (0..=128)
         .map(|index| index as f64 / 128.0)
