@@ -433,8 +433,8 @@ impl SimulationController {
                 state.model_mut(),
                 LogSeverity::Info,
                 format!(
-                    "Monte Carlo stopped after {after} of {trials} trials: at {} confidence, \
-                     every specification's yield is known to lie above or below {target}.",
+                    "Monte Carlo stopped after {after} of {trials} trials: each specification's \
+                     yield is known, at {} confidence, to lie above or below {target}.",
                     percent(confidence),
                 ),
             );

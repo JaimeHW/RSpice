@@ -215,8 +215,9 @@ fn monte_carlo_runs_nominal_first_then_stops_once_the_yield_is_known() {
     );
 
     // Every trial passes, so a 90 % yield is known at 95 % confidence once
-    // 0.025^(1/n) clears 0.9: after 36 trials, and not one before.
-    assert_eq!(trials.len(), 36);
+    // (1 - 0.9^(n+1)) / ((n+1) 0.1 0.9^n) reaches 40: after 51 trials, and
+    // not one before.
+    assert_eq!(trials.len(), 51);
     let lines = runs[0]
         .log
         .lines()
@@ -225,8 +226,8 @@ fn monte_carlo_runs_nominal_first_then_stops_once_the_yield_is_known() {
         .collect::<Vec<_>>();
     assert!(
         lines.iter().any(|line| line
-            == "Monte Carlo stopped after 36 of 100 trials: at 95 % confidence, every \
-                specification's yield is known to lie above or below 90 %."),
+            == "Monte Carlo stopped after 51 of 100 trials: each specification's yield is \
+                known, at 95 % confidence, to lie above or below 90 %."),
         "{lines:#?}"
     );
 
@@ -380,25 +381,25 @@ fn log_of(run: &SimulationRun) -> Vec<String> {
         .collect()
 }
 
-/// A run that stopped at trial 36 and is run again adopts trials 1 to 36
+/// A run that stopped at trial 51 and is run again adopts trials 1 to 51
 /// and its nominal point, solves only the trials after them, and counts
 /// the adopted trials toward the yield it stops on; its members are those
 /// of one run straight through, at one solver worker and at four.
 #[test]
 fn monte_carlo_resumes_a_kept_campaign_and_solves_only_the_rest() {
     let mut straight = divider_trials();
-    gate_at(&mut straight, 95.0);
+    gate_at(&mut straight, 94.0);
     run(&mut straight);
     let whole = members(&straight.model.simulation.retained.runs[0]);
-    // A 95 % yield of trials that all pass is known once 0.025^(1/n)
-    // clears 0.95: after 72 trials.
-    assert_eq!(whole.len(), 73, "the nominal point and 72 trials");
+    // A 94 % yield of trials that all pass is known once
+    // (1 - 0.94^(n+1)) / ((n+1) 0.06 0.94^n) reaches 40: after 87 trials.
+    assert_eq!(whole.len(), 88, "the nominal point and 87 trials");
 
     for slots in [1, 4] {
         let mut state = kept_campaign_on(slots);
         run(&mut state);
         let first = &state.model.simulation.retained.runs[0];
-        assert_eq!(solved(first), (1..=36).collect::<Vec<_>>());
+        assert_eq!(solved(first), (1..=51).collect::<Vec<_>>());
         assert!(
             first
                 .facts
@@ -408,25 +409,25 @@ fn monte_carlo_resumes_a_kept_campaign_and_solves_only_the_rest() {
             "the run keeps its campaign"
         );
 
-        gate_at(&mut state, 95.0);
+        gate_at(&mut state, 94.0);
         run(&mut state);
         let resumed = &state.model.simulation.retained.runs[0];
         let lines = log_of(resumed);
         assert!(
             lines.iter().any(|line| line
-                == "Monte Carlo resumed at trial 37 of 100: the 36 trials Run 1 kept for this \
+                == "Monte Carlo resumed at trial 52 of 100: the 51 trials Run 1 kept for this \
                     campaign are adopted, not solved again."),
             "{lines:#?}"
         );
         assert_eq!(
             solved(resumed),
-            (37..=72).collect::<Vec<_>>(),
+            (52..=87).collect::<Vec<_>>(),
             "{slots} workers"
         );
         assert!(
             lines.iter().any(|line| line
-                == "Monte Carlo stopped after 72 of 100 trials: at 95 % confidence, every \
-                    specification's yield is known to lie above or below 95 %."),
+                == "Monte Carlo stopped after 87 of 100 trials: each specification's yield is \
+                    known, at 95 % confidence, to lie above or below 94 %."),
             "{lines:#?}"
         );
         assert_eq!(members(resumed), whole, "{slots} workers");
@@ -746,7 +747,7 @@ fn a_waiting_monte_carlo_run_is_judged_by_the_setup_it_was_prepared_from() {
     let [second, first] = &state.model.simulation.retained.runs[..] else {
         panic!("two runs");
     };
-    assert_eq!(solved(first), (1..=36).collect::<Vec<_>>());
+    assert_eq!(solved(first), (1..=51).collect::<Vec<_>>());
     // The second run is of the first one's campaign, not of the one the page
     // shows now, so it adopts the trials and its yield is known from them.
     assert_eq!(solved(second), Vec::<u64>::new(), "{:#?}", log_of(second));
@@ -760,7 +761,7 @@ fn a_waiting_monte_carlo_run_is_judged_by_the_setup_it_was_prepared_from() {
         assert!(
             lines
                 .iter()
-                .any(|line| line.starts_with("Monte Carlo stopped after 36 of 100 trials")),
+                .any(|line| line.starts_with("Monte Carlo stopped after 51 of 100 trials")),
             "{lines:#?}"
         );
         let campaign = run

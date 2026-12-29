@@ -123,27 +123,27 @@ fn monte_carlo_runs_every_trial_at_every_corner_drawing_it_alike() {
 
 /// A run that stops once its yield is known stops between trials, with
 /// every corner holding the same trials: every trial passes at every point,
-/// so a 90 % yield is known after 36 trials, as at one point.
+/// so a 90 % yield is known after 51 trials, as at one point.
 #[test]
 fn monte_carlo_at_corners_stops_between_trials_with_every_corner_alike() {
     let mut state = divider_at_corners(100);
     run(&mut state);
     let run = &state.model.simulation.retained.runs[0];
     let kept = at_corners(run);
-    assert_eq!(kept.len(), 3 + 36 * 3);
+    assert_eq!(kept.len(), 3 + 51 * 3);
     for at in ["low", "high", "1 V"] {
         let trials: Vec<u64> = kept
             .iter()
             .filter(|(point, trial, _, _)| point.as_deref() == Some(at) && trial.is_some())
             .filter_map(|(_, trial, _, _)| *trial)
             .collect();
-        assert_eq!(trials, (1..=36).collect::<Vec<_>>(), "{at}");
+        assert_eq!(trials, (1..=51).collect::<Vec<_>>(), "{at}");
     }
     let lines = log_of(run);
     assert!(
         lines.iter().any(|line| line
-            == "Monte Carlo stopped after 36 of 100 trials: at 95 % confidence, every \
-                specification's yield is known to lie above or below 90 %."),
+            == "Monte Carlo stopped after 51 of 100 trials: each specification's yield is \
+                known, at 95 % confidence, to lie above or below 90 %."),
         "{lines:#?}"
     );
 }

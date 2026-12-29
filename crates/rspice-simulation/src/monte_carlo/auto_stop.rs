@@ -1,13 +1,28 @@
 //! When a Monte Carlo run's yield is known.
 //!
 //! A specification's yield is the share of trials whose output met its
-//! limit. Its interval is the Clopper-Pearson interval at the run's
-//! confidence: the exact binomial interval, chosen over Wilson's because it
-//! never covers less than the stated confidence, so a run that stops on it
-//! has never stopped before the interval truly cleared. The yield is known
-//! once the interval lies wholly above or wholly below the yield target the
-//! plan sets in Verify (every trial, where it sets none), and the run stops
-//! once every specification's yield is known.
+//! limit. It is known once the trials show, at the run's confidence, that it
+//! lies above or below the yield target the plan sets in Verify (every
+//! trial, where it sets none), and the run stops once every specification's
+//! yield is known.
+//!
+//! The question is asked again after every trial, so it needs a test that
+//! holds however often it is asked. An interval made for one look at a fixed
+//! number of trials is not one: read after every trial against a yield that
+//! stands on its target, a 95 % interval clears the target by chance in 16 %
+//! of runs of 100 trials and in 34 % of runs of 1000. The test here weighs
+//! the trials seen under every yield above the target, each counted alike,
+//! against the target itself. For a yield no higher than the target that
+//! ratio is on average never above 1, and by Ville's inequality it reaches
+//! 2 / (1 - confidence) at any time, in a run of any length, with a
+//! probability of at most half of 1 - confidence. The same holds below the
+//! target, so a run states a wrong side for a specification no more often
+//! than its confidence allows. The trials must be independent, as random
+//! sampling draws them.
+//!
+//! [`clopper_pearson`] is the interval shown beside a yield: exact for the
+//! trials a run holds. It lies clear of the target wherever the yield is
+//! known, and may do so earlier.
 //!
 //! The rule reads the trials in their own order, from the first, and only
 //! a run of finished trials with no gap: trials that finish early on
@@ -46,7 +61,8 @@ pub fn clopper_pearson(passing: u64, total: u64, confidence_pct: f64) -> Option<
 }
 
 /// Whether the yield `passing` of `total` is known against `target` (a
-/// fraction) at `confidence_pct`, and on which side.
+/// fraction) at `confidence_pct`, and on which side. The answer keeps its
+/// confidence when it is asked after every trial.
 #[must_use]
 pub fn yield_known(
     passing: u64,
@@ -54,14 +70,38 @@ pub fn yield_known(
     target: f64,
     confidence_pct: f64,
 ) -> Option<YieldKnown> {
-    let (lower, upper) = clopper_pearson(passing, total, confidence_pct)?;
-    if lower > target {
+    if total == 0 || passing > total || !(0.0..100.0).contains(&confidence_pct) {
+        return None;
+    }
+    // Each side has half the error the confidence leaves.
+    let needed = (2.0 / (1.0 - confidence_pct / 100.0)).ln();
+    if ln_evidence_above(passing, total, target) >= needed {
         Some(YieldKnown::Above)
-    } else if upper < target {
+    } else if ln_evidence_above(total - passing, total, 1.0 - target) >= needed {
         Some(YieldKnown::Below)
     } else {
         None
     }
+}
+
+/// How strongly `hits` of `total` trials speak for a share above `share`:
+/// the logarithm of their probability averaged over every share from `share`
+/// to 1, relative to their probability at `share` itself.
+fn ln_evidence_above(hits: u64, total: u64, share: f64) -> f64 {
+    let misses = total - hits;
+    // No share lies above 1, and a share of 0 has no hits.
+    if share >= 1.0 {
+        return f64::NEG_INFINITY;
+    }
+    if share <= 0.0 {
+        return if hits == 0 { 0.0 } else { f64::INFINITY };
+    }
+    let rest = 1.0 - share;
+    let (x, y) = (hits as f64, misses as f64);
+    let ln_average = ln_gamma(x + 1.0) + ln_gamma(y + 1.0) - ln_gamma(x + y + 2.0)
+        + regularized_beta(rest, y + 1.0, x + 1.0).ln()
+        - rest.ln();
+    ln_average - x * share.ln() - y * rest.ln()
 }
 
 /// The yield counts of every specification over a run of trials.
@@ -301,11 +341,88 @@ mod tests {
         assert!(clopper_pearson(0, 0, 95.0).is_none());
     }
 
+    /// The chance that a run whose yield stands exactly on `target` states
+    /// a side within `trials` trials: above, and below. Every run is counted
+    /// by its binomial probability, none is drawn.
+    fn wrong_sides(target: f64, confidence_pct: f64, trials: usize) -> (f64, f64) {
+        let known = |passing: usize, total: usize| {
+            yield_known(passing as u64, total as u64, target, confidence_pct)
+        };
+        // The runs still going, by their passing trials. Both limits only
+        // move up as the trials add up.
+        let mut going = vec![0.0; trials + 1];
+        going[0] = 1.0;
+        let (mut below_until, mut above_from) = (0, 1);
+        let (mut above, mut below) = (0.0, 0.0);
+        for total in 1..=trials {
+            for passing in (1..=total).rev() {
+                going[passing] = going[passing] * (1.0 - target) + going[passing - 1] * target;
+            }
+            going[0] *= 1.0 - target;
+            while above_from <= total && known(above_from, total) != Some(YieldKnown::Above) {
+                above_from += 1;
+            }
+            while known(below_until, total) == Some(YieldKnown::Below) {
+                below_until += 1;
+            }
+            for passing in above_from..=total {
+                above += std::mem::take(&mut going[passing]);
+            }
+            for count in &mut going[..below_until] {
+                below += std::mem::take(count);
+            }
+        }
+        (above, below)
+    }
+
+    /// A yield exactly on its target lies on neither side, so whatever a run
+    /// states of it is wrong. Asked after every one of 2000 trials, that
+    /// happens no more often than the confidence allows, half on each side.
+    #[test]
+    fn a_run_asked_after_every_trial_states_a_wrong_side_no_more_often_than_it_says() {
+        for (target, confidence) in [(0.5, 95.0), (0.9, 95.0), (0.99, 95.0), (0.9, 80.0)] {
+            let (above, below) = wrong_sides(target, confidence, 2000);
+            let allowed = 0.5 * (1.0 - confidence / 100.0);
+            assert!(
+                above <= allowed && below <= allowed,
+                "{target} at {confidence} %: {above} above, {below} below, {allowed} allowed"
+            );
+            // It does decide: a rule that never spoke would pass as well.
+            assert!(above + below > 0.2 * allowed, "{above} {below}");
+        }
+    }
+
+    /// With every trial passing the average is
+    /// `(1 - t^(n+1)) / ((n+1) (1-t) t^n)` for a target `t`; the yield is
+    /// known at the first `n` where it reaches 40, for 95 %.
+    #[test]
+    fn a_yield_of_passing_trials_is_known_from_its_closed_form() {
+        for target in [0.5_f64, 0.9, 0.95, 0.99] {
+            let average = |n: i32| {
+                (1.0 - target.powi(n + 1)) / (f64::from(n + 1) * (1.0 - target) * target.powi(n))
+            };
+            let first = (1..).find(|n| average(*n) >= 40.0).expect("it grows");
+            let known = |n: i32| yield_known(n as u64, n as u64, target, 95.0);
+            assert_eq!(known(first), Some(YieldKnown::Above), "{target} at {first}");
+            assert_eq!(known(first - 1), None, "{target} before {first}");
+            // No trial passing says the same of the opposite target.
+            assert_eq!(
+                yield_known(0, first as u64, 1.0 - target, 95.0),
+                Some(YieldKnown::Below)
+            );
+        }
+        assert_eq!(yield_known(0, 0, 0.9, 95.0), None);
+        // One miss settles a target of every trial, one hit a target of none.
+        assert_eq!(yield_known(6, 7, 1.0, 95.0), Some(YieldKnown::Below));
+        assert_eq!(yield_known(7, 7, 1.0, 95.0), None);
+        assert_eq!(yield_known(1, 7, 0.0, 95.0), Some(YieldKnown::Above));
+    }
+
     /// A synthetic yield of 0.9 against a 0.8 target: trial `i` passes
     /// where the golden-ratio sequence's `i`-th point is below 0.9, a known
     /// pass fraction with no randomness.
     #[test]
-    fn monte_carlo_auto_stop_ends_once_the_interval_clears_and_never_before() {
+    fn monte_carlo_auto_stop_ends_once_the_yield_is_known_with_its_interval_clear() {
         let golden = 0.618_033_988_749_894_9_f64;
         let pass = |trial: usize| ((trial as f64 + 1.0) * golden).fract() < 0.9;
         let verdicts: Vec<Option<Vec<Option<bool>>>> = (0..2000)
@@ -318,9 +435,9 @@ mod tests {
             assert!(lower > 0.8, "stopped at {stop} with {lower}");
             for earlier in 1..stop {
                 let passing = (0..earlier).filter(|trial| pass(*trial)).count() as u64;
-                let (lower, upper) = clopper_pearson(passing, earlier as u64, confidence).unwrap();
-                assert!(
-                    lower <= 0.8 && upper >= 0.8,
+                assert_eq!(
+                    yield_known(passing, earlier as u64, 0.8, confidence),
+                    None,
                     "{confidence} %: known at {earlier}, before the stop at {stop}"
                 );
             }
