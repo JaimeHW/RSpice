@@ -473,7 +473,7 @@ fn expand_instance_arrays(module: &mut Module) -> Result<(), ParseError> {
             continue;
         };
         let (left, right) = (bound(left)?, bound(right)?);
-        let count = left.abs_diff(right) + 1;
+        let count = u128::from(left.abs_diff(right)) + 1;
         let Some(count) = u32::try_from(count).ok().filter(|count| *count <= 1 << 16) else {
             return Err(ParseError::new(
                 ParseErrorKind::UnsupportedConstruct {

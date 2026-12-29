@@ -1974,6 +1974,56 @@ fn an_instance_array_becomes_one_instance_per_element() {
     assert_eq!(names, ["g[1]", "g[0]", "g[-1]"]);
 }
 
+#[test]
+fn arrays_reject_a_full_signed_index_span_before_expansion() {
+    let first = "64'sh8000_0000_0000_0000";
+    let last = "64'sh7fff_ffff_ffff_ffff";
+    for range in [format!("{first}:{last}"), format!("{last}:{first}")] {
+        for declaration in [
+            format!("child inst[{range}]();"),
+            format!("buf g[{range}](y, x);"),
+        ] {
+            let error = parse_error(&format!("module m; wire x, y; {declaration} endmodule"));
+            assert!(
+                error.contains("more") && error.contains("instances"),
+                "{error}"
+            );
+        }
+        let error = parse_error(&format!(
+            "module m; wire [{range}] x; wire [1:0] y; buf g[1:0](y, x); endmodule"
+        ));
+        assert!(
+            error.contains("terminal") && error.contains("7.1.6"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn short_instance_arrays_at_signed_limits_keep_both_elements() {
+    for (range, first, last) in [
+        (
+            "64'sh8000_0000_0000_0000:64'sh8000_0000_0000_0001",
+            i64::MIN,
+            i64::MIN + 1,
+        ),
+        (
+            "64'sh7fff_ffff_ffff_ffff:64'sh7fff_ffff_ffff_fffe",
+            i64::MAX,
+            i64::MAX - 1,
+        ),
+    ] {
+        let file = parse(&format!(
+            "module m; wire [{range}] y; child inst[{range}](); buf g[{range}](y, 2'b10); endmodule"
+        ));
+        let module = parsed_module(&file);
+        assert_eq!(module.instances.len(), 2);
+        assert_eq!(module.instances[0].name, format!("inst[{first}]"));
+        assert_eq!(module.instances[1].name, format!("inst[{last}]"));
+        assert_eq!(module.continuous_assigns.len(), 2);
+    }
+}
+
 /// The bounds of an array of instances are constant expressions.
 #[test]
 fn an_instance_array_with_a_variable_bound_is_refused_by_name() {

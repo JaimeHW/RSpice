@@ -28,7 +28,7 @@ pub(super) fn expand(module: &mut Module, constants: &DigitalConstants) -> Resul
         let context = format!("`{}` gate array", array.primitive);
         let left = shapes.constant(&array.left, &context)?;
         let right = shapes.constant(&array.right, &context)?;
-        let Some(count) = u32::try_from(left.abs_diff(right) + 1)
+        let Some(count) = u32::try_from(u128::from(left.abs_diff(right)) + 1)
             .ok()
             .filter(|count| *count <= 1 << 16)
         else {
@@ -191,7 +191,7 @@ impl<'a> Shapes<'a> {
     }
 
     fn width(&self, expression: &Expression) -> Option<u64> {
-        let span_of = |(msb, lsb): (i64, i64)| Some(msb.abs_diff(lsb) + 1);
+        let span_of = |(msb, lsb): (i64, i64)| msb.abs_diff(lsb).checked_add(1);
         match expression {
             Expression::Identifier(identifier) => span_of(*self.ranges.get(&identifier.name)?),
             Expression::ArrayAccess(access) if access.packed.is_none() => {
