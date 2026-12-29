@@ -591,20 +591,30 @@ R1 in 0 1k
 ";
     let export_io = MockExportWorkflowIo::default();
     for (deck, converting) in [(THREE, false), (THREE, true), (ONE, false), (ONE, true)] {
-        let mut state = deck_host(deck, 1);
-        let mut controller = SimulationController::new();
-        press_run(&mut state, &mut controller);
-        frames_until(&mut state, &mut controller, |_, controller| {
-            controller.current_task_clock.is_some()
-        });
-        if controller.finishing.is_none() {
-            crate::simulation::controller::test_execution::wait_until_finished_unpolled(
-                &controller.runner,
-            );
-            if converting {
-                controller.update(&mut state, &export_io);
+        let deadline = Instant::now() + LIMIT;
+        let (mut state, mut controller) = loop {
+            let mut state = deck_host(deck, 1);
+            let mut controller = SimulationController::new();
+            press_run(&mut state, &mut controller);
+            frames_until(&mut state, &mut controller, |_, controller| {
+                controller.current_task_clock.is_some()
+            });
+            if controller.finishing.is_none() {
+                crate::simulation::controller::test_execution::wait_until_finished_unpolled(
+                    &controller.runner,
+                );
+                if converting {
+                    controller.update(&mut state, &export_io);
+                }
             }
-        }
+            // On a busy machine a task this quick can end within the update
+            // that starts it, which reads its result at once: the state with
+            // the result still unread is then reached by another run.
+            if converting || controller.finishing.is_none() {
+                break (state, controller);
+            }
+            assert!(Instant::now() < deadline, "every result was read at once");
+        };
         assert_eq!(controller.finishing.is_some(), converting);
         state
             .model
