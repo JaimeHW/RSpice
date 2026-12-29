@@ -172,6 +172,7 @@ impl NavigationParts<'_> {
                 .workspace
                 .open_as_root(reference.clone(), view_type),
         }
+        record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference.clone()));
         self.model
             .workspace
             .content
@@ -261,6 +262,7 @@ impl NavigationParts<'_> {
             },
         );
         if let Some(reference) = self.model.workspace.focus_breadcrumb(index) {
+            record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference.clone()));
             self.model.library_manager.select_view(
                 &reference.library,
                 &reference.cell,

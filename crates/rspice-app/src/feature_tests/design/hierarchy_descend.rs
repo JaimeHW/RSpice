@@ -55,6 +55,33 @@ pub(crate) fn hierarchy_state() -> (AppState, CellViewRef, CellViewRef) {
 }
 
 #[test]
+fn navigator_descent_and_return_activate_the_corresponding_design_tabs() {
+    use rspice_app_workbench::workbench::chrome::document_bar::active_document_id;
+    use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
+
+    let mut state = AppState::default();
+    state.workbench.activate(Workspace::Design);
+    let top = state.model.workspace.content.active_view.clone();
+    let (_, module) = super::context_menu::select_a_veriloga_instance(&mut state);
+    state.open_workspace_view(module.clone());
+    state.open_workspace_view(top.clone());
+    let tabs = state.model.workspace.content.open_views.len();
+    state
+        .navigation()
+        .descend_into_instance(Some("X1".to_owned()), module.clone());
+    assert_eq!(
+        active_document_id(&state),
+        Some(WorkspaceDocumentId::CellView(module))
+    );
+    assert_eq!(state.model.workspace.content.open_views.len(), tabs);
+    state.navigation().ascend_workspace_level();
+    assert_eq!(
+        active_document_id(&state),
+        Some(WorkspaceDocumentId::CellView(top))
+    );
+}
+
+#[test]
 fn menu_transaction_opens_without_navigating_and_rejects_selection_drift() {
     let (mut state, parent, _) = hierarchy_state();
     assert!(open_descend_hierarchy_dialog(
