@@ -183,7 +183,6 @@ fn vector(width: u32, span: Span) -> VectorRange {
 struct Shapes {
     constants: DigitalConstants,
     time: crate::time_scale::ModuleTimeScale,
-    remaining: usize,
 }
 
 fn parameter_shape(parameter: &mut ParameterDecl, ty: &SvPackedType) {
@@ -203,11 +202,26 @@ pub(in crate::semantic) fn constant_shape(module: &Module, parameter: &mut Param
         && parameter.packed_range.is_none()
         && let Some(types) = &module.sv_types
         && let Some(ty) = types.aliases.get(target.written().as_str())
-        && ty.aggregate.is_none()
+        && (ty.aggregate.is_none() || module.queries_bits)
         && ty.inner.is_empty()
         && ty.unpacked.is_empty()
     {
+        // Before layout, retain a dependency on the aggregate's packed
+        // range instead of giving its parameters the scalar default.
+        let left = (ty.aggregate.is_some() && ty.range.is_none()).then(|| {
+            Expression::SystemFunction(SystemFunction {
+                name: "$left".into(),
+                args: vec![Expression::Identifier(Identifier {
+                    name: target.written().into(),
+                    span: target.span,
+                })],
+                span: target.span,
+            })
+        });
         parameter_shape(parameter, ty);
+        if let (Some(left), Some(range)) = (left, &mut parameter.packed_range) {
+            range.msb = left;
+        }
     }
 }
 impl Shapes {
@@ -249,14 +263,18 @@ impl Shapes {
     fn bounds(&self, range: &VectorRange) -> Result<VectorBounds, SemanticError> {
         let msb = self.integer(&range.msb)?;
         let lsb = self.integer(&range.lsb)?;
-        if msb.abs_diff(lsb) >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
-            return Err(error(
-                "packed dimension exceeds the vector width limit".into(),
-                range.span,
-            ));
-        }
-        Ok(VectorBounds { msb, lsb })
+        checked_bounds(range, msb, lsb)
     }
+}
+
+fn checked_bounds(range: &VectorRange, msb: i64, lsb: i64) -> Result<VectorBounds, SemanticError> {
+    if msb.abs_diff(lsb) >= u64::from(MAX_DIGITAL_VECTOR_WIDTH) {
+        return Err(error(
+            "packed dimension exceeds the vector width limit".into(),
+            range.span,
+        ));
+    }
+    Ok(VectorBounds { msb, lsb })
 }
 
 struct Layout {
@@ -275,12 +293,43 @@ struct Member {
     data: Layout,
 }
 
-impl Shapes {
+// Both an early type query and final storage use the same packed layout.
+// Field aliases and member offsets are only needed for final storage.
+struct LayoutBuilder<'a> {
+    bounds: &'a dyn Fn(&VectorRange) -> Result<VectorBounds, SemanticError>,
+    aliases: Option<&'a mut BTreeMap<SmolStr, SvPackedType>>,
+    remaining: usize,
+}
+
+pub(crate) fn query_range(
+    ty: &SvPackedType,
+    bound: impl Fn(&Expression) -> Option<i64>,
+) -> Option<VectorBounds> {
+    let span = ty.aggregate.as_ref()?.span;
+    let bounds = |range: &VectorRange| {
+        let (Some(msb), Some(lsb)) = (bound(&range.msb), bound(&range.lsb)) else {
+            return Err(error(
+                "expected a constant integer array bound".into(),
+                range.span,
+            ));
+        };
+        checked_bounds(range, msb, lsb)
+    };
+    LayoutBuilder {
+        bounds: &bounds,
+        aliases: None,
+        remaining: MAX_FIELDS,
+    }
+    .layout(SmolStr::default(), &mut ty.clone(), 0, span)
+    .ok()
+    .map(|layout| layout.bounds)
+}
+
+impl LayoutBuilder<'_> {
     fn layout(
         &mut self,
         key: SmolStr,
         ty: &mut SvPackedType,
-        aliases: &mut BTreeMap<SmolStr, SvPackedType>,
         depth: usize,
         span: Span,
     ) -> Result<Layout, SemanticError> {
@@ -317,19 +366,22 @@ impl Shapes {
                 let mut inner = (**field_type).clone();
                 // The space is not a source identifier character. A field
                 // cast uses the exact same conversion as a named type cast.
-                let name: SmolStr = format!("{key} {}", field.name).into();
-                let mut child =
-                    self.layout(name.clone(), &mut inner, aliases, depth + 1, field.span)?;
+                let name: SmolStr = if self.aliases.is_some() {
+                    format!("{key} {}", field.name).into()
+                } else {
+                    SmolStr::default()
+                };
+                let mut child = self.layout(name.clone(), &mut inner, depth + 1, field.span)?;
                 if !field.packed.is_empty() || !inner.inner.is_empty() {
                     let mut axes = Vec::with_capacity(field.packed.len() + inner.inner.len() + 1);
                     for range in &field.packed {
-                        axes.push(self.bounds(range)?);
+                        axes.push((self.bounds)(range)?);
                     }
                     if inner.range.is_some() {
                         axes.push(child.bounds);
                     }
                     for range in &inner.inner {
-                        axes.push(self.bounds(range)?);
+                        axes.push((self.bounds)(range)?);
                     }
                     let (shape, width) = crate::parser::PackedShape::member(
                         axes,
@@ -354,7 +406,9 @@ impl Shapes {
                     inner.aggregate = None;
                     inner.enumeration = None;
                 }
-                aliases.insert(name, inner);
+                if let Some(aliases) = &mut self.aliases {
+                    aliases.insert(name, inner);
+                }
                 let size = child.bounds.width();
                 let offset = if union { 0 } else { width };
                 if union && width != 0 && width != size {
@@ -375,11 +429,13 @@ impl Shapes {
                             field.span,
                         )
                     })?;
-                members.push(Member {
-                    name: field.name.clone(),
-                    offset,
-                    data: child,
-                });
+                if self.aliases.is_some() {
+                    members.push(Member {
+                        name: field.name.clone(),
+                        offset,
+                        data: child,
+                    });
+                }
             }
             members.reverse();
             ty.range = Some(vector(width, data.span));
@@ -388,7 +444,7 @@ impl Shapes {
                 lsb: 0,
             }
         } else if let Some(range) = &ty.range {
-            self.bounds(range)?
+            (self.bounds)(range)?
         } else {
             VectorBounds { msb: 0, lsb: 0 }
         };
@@ -436,7 +492,6 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
                 let shapes = arrays.get_or_insert_with(|| Shapes {
                     constants: DigitalConstants::from_module(module),
                     time: module.time_scale,
-                    remaining: MAX_FIELDS,
                 });
                 shapes.check_array(data)?;
             }
@@ -455,17 +510,21 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
     // Bind after generate expansion, including each fresh specialization.
     // The unexpanded template still holds authored member paths.
     super::records::bind_module(module)?;
-    let mut shapes = Shapes {
+    let shapes = Shapes {
         constants: DigitalConstants::from_module(module),
         time: module.time_scale,
-        remaining: MAX_FIELDS,
     };
     let mut layouts = BTreeMap::new();
     let mut field_types = BTreeMap::new();
+    let mut builder = LayoutBuilder {
+        bounds: &|range| shapes.bounds(range),
+        aliases: Some(&mut field_types),
+        remaining: MAX_FIELDS,
+    };
     let types = Arc::make_mut(module.sv_types.get_or_insert_with(Default::default));
     for (key, ty) in &mut types.aliases {
         if ty.aggregate.is_some() {
-            let layout = shapes.layout(key.clone(), ty, &mut field_types, 0, module.span)?;
+            let layout = builder.layout(key.clone(), ty, 0, module.span)?;
             layouts.insert(key.clone(), layout);
         }
     }

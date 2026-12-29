@@ -23,6 +23,7 @@ pub(crate) struct Object {
 pub(crate) enum PackedRanges {
     Declared(Vec<VectorRange>),
     Resolved(Arc<[(i64, i64)]>),
+    Aggregate(Arc<SvPackedType>),
 }
 
 impl ObjectTypes {
@@ -45,9 +46,13 @@ impl ObjectTypes {
                         width: 1,
                         signed: data.signedness.is_signed(),
                         real: false,
-                        packed: PackedRanges::Declared(
-                            data.range.iter().chain(&data.inner).cloned().collect(),
-                        ),
+                        packed: if data.aggregate.is_some() && data.range.is_none() {
+                            PackedRanges::Aggregate(Arc::new(data.clone()))
+                        } else {
+                            PackedRanges::Declared(
+                                data.range.iter().chain(&data.inner).cloned().collect(),
+                            )
+                        },
                         unpacked: data.unpacked.clone(),
                         span: module.span,
                     },
@@ -92,10 +97,17 @@ impl ObjectTypes {
                 }
             }
         }
+        let mut aggregates = HashMap::new();
         // Generated variables have no entry in the unexpanded template.
         if let Some(table) = &module.sv_types {
             for (name, key) in &table.objects {
-                if let Some(data) = table.aliases.get(key)
+                if let Some(Object {
+                    packed: PackedRanges::Aggregate(data),
+                    ..
+                }) = types.get(key)
+                {
+                    aggregates.insert(name, Arc::clone(data));
+                } else if let Some(data) = table.aliases.get(key)
                     && !data.inner.is_empty()
                     && let Some(outer) = &data.range
                 {
@@ -111,7 +123,9 @@ impl ObjectTypes {
                        real,
                        writable,
                        span| {
-            let packed = if let Some(axes) = module
+            let packed = if let Some(data) = aggregates.get(name) {
+                PackedRanges::Aggregate(Arc::clone(data))
+            } else if let Some(axes) = module
                 .packed_query_axes
                 .as_ref()
                 .and_then(|rows| rows.get(name))

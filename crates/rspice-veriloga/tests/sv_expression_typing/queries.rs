@@ -233,6 +233,39 @@ fn circular_function_bounds_fail_without_reentering_elaboration() {
 }
 
 #[test]
+fn packed_member_bounds_follow_type_and_object_query_dependencies() {
+    let source = r#"module m;
+        typedef struct packed { logic [2:0] data; bit valid; } z_t;
+        z_t word;
+        localparam int W=$bits(z_t);
+        typedef union packed { z_t payload; logic [W-1:0] raw; } u_t;
+        typedef struct packed {
+            logic [$size(z_t)-1:0] left_field;
+            logic [$bits(word)-1:0] right_field;
+            bit valid;
+        } a_t;
+        localparam int OUTER=$bits(a_t);
+        logic [3:0] result;
+        initial result={W===4, $bits(u_t)===4, OUTER===9, $left(a_t)===8};
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111"]);
+}
+
+#[test]
+fn a_packed_type_cannot_determine_its_width_from_its_own_object() {
+    let source = "module m;
+        typedef struct packed {logic [$bits(item)-1:0] v;} word_t;
+        word_t item;
+        int result;
+        initial result=$bits(item);
+    endmodule";
+    let result = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("bad.sv".into(), source.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")));
+    assert!(result.is_err());
+}
+
+#[test]
 fn nested_generate_queries_use_each_enclosing_declaration() {
     let source = r#"module m;
         logic [12:0] word;

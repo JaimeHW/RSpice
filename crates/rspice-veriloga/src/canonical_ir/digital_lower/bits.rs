@@ -25,12 +25,31 @@ fn extent(left: i64, right: i64) -> Option<u32> {
 
 impl Object {
     pub(super) fn bounds(&self) -> impl Iterator<Item = &Expression> {
+        // Before specialization a packed struct or union still depends on
+        // its member ranges. Include them in normal constant cycle checks.
+        let mut members = Vec::new();
         let ranges: &[crate::ast::VectorRange] = match &self.packed {
             PackedRanges::Declared(ranges) => ranges,
             PackedRanges::Resolved(_) => &[],
+            PackedRanges::Aggregate(data) => {
+                let mut pending = vec![data.as_ref()];
+                while let Some(ty) = pending.pop() {
+                    members.extend(ty.range.iter().chain(&ty.inner));
+                    if let Some(aggregate) = &ty.aggregate {
+                        for field in &aggregate.fields {
+                            members.extend(&field.packed);
+                            if let crate::ast::SvTypeSpec::Integral(nested) = &field.ty {
+                                pending.push(nested);
+                            }
+                        }
+                    }
+                }
+                &[]
+            }
         };
         ranges
             .iter()
+            .chain(members)
             .flat_map(|range| [&range.msb, &range.lsb])
             .chain(self.unpacked.iter().flat_map(|d| [&d.start, &d.end]))
     }
@@ -40,7 +59,7 @@ impl Object {
         resolved: &ResolvedConstants,
         time_scale: crate::time_scale::ModuleTimeScale,
     ) -> Option<Layout> {
-        let bound = |expr| match constants::scalar(expr, resolved, time_scale)? {
+        let bound = |expr: &Expression| match constants::scalar(expr, resolved, time_scale)? {
             Integer(n) => Some(n),
             _ => None,
         };
@@ -48,6 +67,7 @@ impl Object {
         let count = match &self.packed {
             PackedRanges::Declared(ranges) => ranges.len(),
             PackedRanges::Resolved(axes) => axes.len(),
+            PackedRanges::Aggregate(_) => 1,
         };
         let mut packed = Vec::with_capacity(count);
         if width > 1 && !self.real {
@@ -62,6 +82,10 @@ impl Object {
                     (bound(&ranges[index].msb)?, bound(&ranges[index].lsb)?)
                 }
                 PackedRanges::Resolved(axes) => axes[index],
+                PackedRanges::Aggregate(data) => {
+                    let bounds = crate::semantic::packages::aggregates::query_range(data, bound)?;
+                    (bounds.msb, bounds.lsb)
+                }
             };
             width = width.checked_mul(extent(msb, lsb)?)?;
             packed.push(VectorBounds { msb, lsb });
