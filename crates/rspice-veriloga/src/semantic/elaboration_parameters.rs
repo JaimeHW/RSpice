@@ -144,8 +144,10 @@ impl HierarchyElaborator<'_> {
         for index in indices {
             let declaration = &source.parameters[index];
             let expression = &overrides[&index];
-            let value = crate::semantic::instance_parameters::close_override(
-                declaration,
+            let value = crate::semantic::instance_parameters::close_instance_override(
+                source,
+                index,
+                &values,
                 expression.clone(),
                 &constants,
                 parent.time_scale,

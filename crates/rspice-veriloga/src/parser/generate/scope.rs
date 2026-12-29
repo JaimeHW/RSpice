@@ -171,6 +171,9 @@ impl Unroller<'_> {
                 if let Some(access) = self.aggregates {
                     access.initializer(&item.name, value);
                 }
+                if !self.packed.is_empty() {
+                    self.packed_initializer(&item.name, value);
+                }
                 self.substitute(value);
             }
         }

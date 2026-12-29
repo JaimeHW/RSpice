@@ -914,8 +914,10 @@ impl Resolver {
         let value_start = specialization.len();
         let mut child = crate::semantic::packages::type_parameters::instantiate(source, types)?;
         for (index, expression) in overrides {
-            let value = super::instance_parameters::close_override(
-                &source.parameters[index],
+            let value = super::instance_parameters::close_instance_override(
+                &child,
+                index,
+                &[],
                 expression,
                 &constants,
                 parent_source.time_scale,

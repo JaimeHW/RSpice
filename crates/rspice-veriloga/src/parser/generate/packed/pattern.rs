@@ -1,0 +1,317 @@
+//! Size assignment-pattern elements before joining them into one packed word.
+//! A plain concatenation keeps its operands' own widths.
+
+use super::*;
+
+impl Unroller<'_> {
+    pub(in crate::parser::generate) fn packed_initializer(
+        &self,
+        name: &SmolStr,
+        value: &mut Expression,
+    ) {
+        if has_pattern(value)
+            && let Some(shape) = self.packed.get(name)
+            && shape.unpacked == 0
+            && let Err(error) = self.pattern(value, &shape.axes, None, shape.two_state)
+        {
+            self.packed_error.borrow_mut().get_or_insert(error);
+        }
+    }
+
+    pub(in crate::parser::generate) fn packed_assignment(
+        &self,
+        target: &DigitalLValue,
+        value: &mut Expression,
+    ) {
+        if !has_pattern(value) {
+            return;
+        }
+        let (name, depth, part) = match target {
+            DigitalLValue::Identifier { name, .. } => (name, 0, None),
+            DigitalLValue::BitSelect { name, .. } => (name, 1, None),
+            DigitalLValue::PartSelect { name, msb, lsb, .. } => {
+                (name, 0, Some(Tail::Part(msb, lsb)))
+            }
+            DigitalLValue::ArraySelect(s) => match &s.select {
+                PackedSelect::Bit(_) => (&s.name, 2 + s.additional_indices.len(), None),
+                PackedSelect::Part { msb, lsb } => (
+                    &s.name,
+                    1 + s.additional_indices.len(),
+                    Some(Tail::Part(msb, lsb)),
+                ),
+            },
+            DigitalLValue::IndexedPartSelect(s) => {
+                (&s.name, s.indices.len(), Some(Tail::Indexed(s)))
+            }
+            DigitalLValue::Concat { .. } => return,
+        };
+        let Some(shape) = self.packed.get(name) else {
+            return;
+        };
+        let Some(consumed) = depth.checked_sub(shape.unpacked) else {
+            return;
+        };
+        let Some(axes) = shape.axes.get(consumed..) else {
+            return;
+        };
+        let width = match part {
+            Some(Tail::Part(a, b)) => self
+                .packed_bound(a)
+                .ok()
+                .zip(self.packed_bound(b).ok())
+                .and_then(|(a, b)| u32::try_from(a.abs_diff(b)).ok()?.checked_add(1)),
+            Some(Tail::Indexed(s)) => self
+                .packed_bound(&s.width)
+                .ok()
+                .and_then(|w| u32::try_from(w).ok()),
+            _ => None,
+        };
+        if let Err(error) = self.pattern(value, axes, width, shape.two_state) {
+            self.packed_error.borrow_mut().get_or_insert(error);
+        }
+    }
+
+    fn pattern(
+        &self,
+        value: &mut Expression,
+        axes: &[Axis],
+        width: Option<u32>,
+        two_state: bool,
+    ) -> Result<(), ParseError> {
+        let literal = match value {
+            Expression::Conditional(branch) => {
+                self.pattern(&mut branch.then_expr, axes, width, two_state)?;
+                return self.pattern(&mut branch.else_expr, axes, width, two_state);
+            }
+            Expression::ArrayLiteral(lit) if lit.assignment_pattern => lit,
+            _ => return Ok(()),
+        };
+        let span = literal.span;
+        let Some((axis, rest)) = axes.split_first() else {
+            return Err(error(span, "assignment pattern for a single bit"));
+        };
+        let extent = width.unwrap_or_else(|| axis.range.width());
+        if let Some(keys) = literal.keys.take() {
+            if keys.len() != 1 || keys[0] != "default" {
+                return Err(error(
+                    span,
+                    "only a single default key is supported in a packed array pattern",
+                ));
+            }
+            // A scalar default fills every innermost vector. Keep it in
+            // replicated form even for a very large outer dimension.
+            let mut elements = std::mem::take(&mut literal.elements);
+            let inner = if let Some(last) = rest.last() {
+                last.range.width()
+            } else {
+                1
+            };
+            let nested =
+                matches!(elements.first(),Some(ArrayLiteralElement::Value(v)) if has_pattern(v));
+            let size = if nested { axis.stride } else { inner };
+            let copies = extent
+                .checked_mul(axis.stride)
+                .filter(|&w| w <= MAX_DIGITAL_VECTOR_WIDTH)
+                .ok_or_else(|| error(span, "assignment pattern exceeds the vector width limit"))?
+                / size;
+            self.pattern_elements(&mut elements, rest, size, two_state, 0)?;
+            literal
+                .elements
+                .push(ArrayLiteralElement::Replication(ReplicationExpr {
+                    count: Box::new(integer(i64::from(copies), span)),
+                    elements,
+                    span,
+                }));
+        } else {
+            let count =
+                self.pattern_elements(&mut literal.elements, rest, axis.stride, two_state, 0)?;
+            if count != extent {
+                return Err(error(
+                    span,
+                    &format!("packed assignment pattern needs {extent} elements, got {count}"),
+                ));
+            }
+        }
+        literal.assignment_pattern = false;
+        if literal
+            .elements
+            .iter()
+            .any(|item| matches!(item, ArrayLiteralElement::Replication(_)))
+        {
+            expand_effects(value)?;
+        }
+        Ok(())
+    }
+
+    fn pattern_elements(
+        &self,
+        elements: &mut [ArrayLiteralElement],
+        rest: &[Axis],
+        stride: u32,
+        two_state: bool,
+        depth: usize,
+    ) -> Result<u32, ParseError> {
+        let mut total = 0u32;
+        for item in elements {
+            let (size, span) = match item {
+                ArrayLiteralElement::Value(value) => {
+                    self.pattern(value, rest, None, two_state)?;
+                    let span = value.span();
+                    let original = std::mem::replace(value, integer(0, span));
+                    *value = IntegralCastTarget::RecordField {
+                        width: stride,
+                        signed: false,
+                        two_state,
+                    }
+                    .apply(original);
+                    (1, span)
+                }
+                ArrayLiteralElement::Replication(rep) => {
+                    if depth >= crate::array_values::MAX_REPLICATION_NESTING {
+                        return Err(error(
+                            rep.span,
+                            "packed assignment pattern replication nesting limit exceeded",
+                        ));
+                    }
+                    let mut count = (*rep.count).clone();
+                    self.substitute(&mut count);
+                    let copies = u32::try_from(self.packed_bound(&count)?)
+                        .ok()
+                        .filter(|&n| n > 0)
+                        .ok_or_else(|| error(rep.span, "expected a positive replication count"))?;
+                    // A count can refer to names local to this specialization.
+                    *rep.count = integer(i64::from(copies), rep.count.span());
+                    let body = self.pattern_elements(
+                        &mut rep.elements,
+                        rest,
+                        stride,
+                        two_state,
+                        depth + 1,
+                    )?;
+                    (
+                        copies.checked_mul(body).ok_or_else(|| {
+                            error(
+                                rep.span,
+                                "packed assignment pattern replication is too large",
+                            )
+                        })?,
+                        rep.span,
+                    )
+                }
+            };
+            total = total
+                .checked_add(size)
+                .ok_or_else(|| error(span, "packed assignment pattern is too large"))?;
+        }
+        Ok(total)
+    }
+}
+
+pub(super) fn has_pattern(value: &Expression) -> bool {
+    match value {
+        Expression::ArrayLiteral(lit) => lit.assignment_pattern,
+        Expression::Conditional(branch) => {
+            has_pattern(&branch.then_expr) || has_pattern(&branch.else_expr)
+        }
+        _ => false,
+    }
+}
+
+/// In a pattern each copy is a separate evaluation. A concatenation
+/// replication evaluates its operand only once. Keep the compact form
+/// for pure values, including wide default fills.
+fn expand_effects(value: &mut Expression) -> Result<(), ParseError> {
+    let mut effects = false;
+    crate::ast::visit_expression(value, &mut |e| match e {
+        Expression::Call(_) => effects = true,
+        Expression::SystemFunction(f) if f.digital_pure_arity().is_none() => effects = true,
+        _ => {}
+    });
+    if !effects {
+        return Ok(());
+    }
+    let Expression::ArrayLiteral(literal) = value else {
+        unreachable!()
+    };
+    let values = crate::array_values::dimension_elements(
+        &literal.elements,
+        MAX_DIGITAL_VECTOR_WIDTH as usize,
+        &mut |e| match e {
+            Expression::Number(n) => Some(n.value as i64),
+            _ => None,
+        },
+        0,
+    )
+    .map_err(|detail| error(literal.span, &detail))?;
+    let mut budget = crate::semantic::max_replication_work();
+    for value in &values {
+        crate::ast::visit_expression(value, &mut |_| budget = budget.saturating_sub(1));
+        if budget == 0 {
+            return Err(error(
+                literal.span,
+                "packed pattern expansion exceeds the replication work limit",
+            ));
+        }
+    }
+    literal.elements = values
+        .into_iter()
+        .cloned()
+        .map(ArrayLiteralElement::Value)
+        .collect();
+    Ok(())
+}
+
+/// The operand belongs to the parent, while its row widths belong to the
+/// child. Size it before folding in the parent, using earlier overrides
+/// in declaration order, even when their named arguments came later.
+pub(crate) fn size_packed_override(
+    child: &Module,
+    slot: usize,
+    previous: &[(usize, Expression)],
+    parent: &DigitalConstants,
+    time: crate::time_scale::ModuleTimeScale,
+    value: &mut Expression,
+) -> Result<(), ParseError> {
+    let Some(template) = &child.generate_template else {
+        return Ok(());
+    };
+    let raw = &template.module;
+    let name = &child.parameters[slot].name;
+    if raw.packed_rows.is_empty() || !has_pattern(value) || !raw.packed_rows.contains_key(name) {
+        return Ok(());
+    }
+    let mut id = 0;
+    let mut receiver = Unroller::for_bindings(&mut id);
+    receiver.constants = super::super::module_constants(raw);
+    receiver.time_scale = raw.time_scale;
+    for (index, current) in child.parameters[..slot].iter().enumerate() {
+        if current.is_given {
+            receiver.constants.definitions[index].default = current.default.clone();
+        }
+    }
+    for (index, closed) in previous {
+        receiver.constants.definitions[*index].default = Some(closed.clone());
+    }
+    for index in 0..=slot {
+        let mut parameter = receiver.constants.definitions[index].clone();
+        if index == slot {
+            parameter.default = None;
+        }
+        let inner = raw.packed_rows.get(&parameter.name).cloned();
+        prepare_one(&mut receiver, index, &mut parameter, inner)?;
+    }
+    if let Some(e) = receiver.packed_error.into_inner() {
+        return Err(e);
+    }
+    let Some(shape) = receiver.packed.get(name) else {
+        return Err(error(value.span(), "missing packed parameter shape"));
+    };
+    let mut id = 0;
+    let mut caller = Unroller::for_bindings(&mut id);
+    // Only explicit replication counts need constant lookup in the caller.
+    if !matches!(value,Expression::ArrayLiteral(a) if a.first_replication().is_none()) {
+        caller.constants = parent.clone();
+    }
+    caller.time_scale = time;
+    caller.pattern(value, &shape.axes, None, shape.two_state)
+}

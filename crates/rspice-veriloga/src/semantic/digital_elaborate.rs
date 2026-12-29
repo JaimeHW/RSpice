@@ -1480,8 +1480,10 @@ pub(super) fn specialize_module(
     for (index, expression) in overrides {
         let declaration = &source.parameters[index];
         let span = expression.span();
-        let value = super::instance_parameters::close_override(
-            declaration,
+        let value = super::instance_parameters::close_instance_override(
+            source,
+            index,
+            &values,
             expression.clone(),
             constants,
             time_scale,

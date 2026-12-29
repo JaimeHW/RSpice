@@ -97,11 +97,19 @@ fn specialize(parent: &Module, instance: &ModuleInstance, child: &Module) -> Com
         &mut Vec::new(),
     )?;
     let mut result = crate::semantic::packages::type_parameters::instantiate(child, types)?;
+    let mut values: Vec<_> = values.into_iter().collect();
+    values.sort_by_key(|(index, _)| *index);
     for (index, value) in values {
+        let value = instance_parameters::close_instance_override(
+            &result,
+            index,
+            &[],
+            value,
+            &constants,
+            parent.time_scale,
+        )
+        .map_err(|detail| invalid(detail, instance.span))?;
         let parameter = &mut result.parameters[index];
-        let value =
-            instance_parameters::close_override(parameter, value, &constants, parent.time_scale)
-                .map_err(|detail| invalid(detail, instance.span))?;
         parameter.default = Some(value);
         parameter.is_given = true;
     }

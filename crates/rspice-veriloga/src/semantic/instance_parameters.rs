@@ -191,6 +191,38 @@ pub(super) fn override_operand_error(
     found
 }
 
+pub(super) fn close_instance_override(
+    source: &Module,
+    index: usize,
+    previous: &[(usize, Expression)],
+    mut expression: Expression,
+    parent: &DigitalConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+) -> Result<Expression, String> {
+    crate::parser::size_packed_override(
+        source,
+        index,
+        previous,
+        parent,
+        time_scale,
+        &mut expression,
+    )
+    .map_err(|error| error.to_string())?;
+    if matches!(
+        expression,
+        Expression::ArrayLiteral(_) | Expression::Conditional(_)
+    ) {
+        let mut unresolved = false;
+        crate::ast::visit_expression(&expression, &mut |expr| {
+            unresolved |= matches!(expr, Expression::ArrayLiteral(lit) if lit.keys.is_some());
+        });
+        if unresolved {
+            return Err("named assignment pattern requires a matching parameter type".into());
+        }
+    }
+    close_override(&source.parameters[index], expression, parent, time_scale)
+}
+
 pub(super) fn close_override(
     declaration: &ParameterDecl,
     expression: Expression,

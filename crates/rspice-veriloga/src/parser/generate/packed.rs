@@ -3,6 +3,9 @@
 //! one flat vector. This preserves one driver, one event identity and the
 //! existing four-state arithmetic, including X/Z rows and dynamic writes.
 
+mod pattern;
+pub(crate) use pattern::size_packed_override;
+
 use super::*;
 use crate::semantic::{DigitalConstants, MAX_DIGITAL_VECTOR_WIDTH, VectorBounds};
 
@@ -185,38 +188,8 @@ pub(super) fn prepare_parameters(
         .chain(&mut module.localparams)
         .enumerate()
     {
-        // Fold bounds against the processed prefix. Leave default expressions
-        // in the source tree untouched until the single rewrite below.
-        if !resolver.packed.is_empty() {
-            let mut definition = resolver.constants.definitions[slot].clone();
-            resolver.substitute_range(&mut definition.packed_range);
-            if let Some(value) = &mut definition.default {
-                resolver.substitute(value);
-            }
-            resolver.constants.definitions[slot] = definition;
-        }
-        let Some(mut inner) = module.packed_rows.remove(&parameter.name) else {
-            continue;
-        };
-        let Some(outer) = &mut parameter.packed_range else {
-            return Err(error(inner[0].span, "missing outer packed range"));
-        };
-        for range in std::iter::once(&mut *outer).chain(&mut inner) {
-            resolver.substitute(&mut range.msb);
-            resolver.substitute(&mut range.lsb);
-        }
-        let axes = flatten_range(outer, &inner, &resolver.constants, module.time_scale)?;
-        resolver.constants.definitions[slot].packed_range = Some(outer.clone());
-        resolver.packed.insert(
-            parameter.name.clone(),
-            Shape {
-                axes,
-                unpacked: 0,
-                two_state: parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
-                parameter: true,
-                signed_element: None,
-            },
-        );
+        let inner = module.packed_rows.remove(&parameter.name);
+        prepare_one(&mut resolver, slot, parameter, inner)?;
     }
     for range in module.packed_rows.values_mut().flatten() {
         resolver.substitute(&mut range.msb);
@@ -227,6 +200,55 @@ pub(super) fn prepare_parameters(
         return Err(error);
     }
     Ok(resolver.packed)
+}
+
+fn prepare_one(
+    resolver: &mut Unroller<'_>,
+    slot: usize,
+    parameter: &mut ParameterDecl,
+    inner: Option<Vec<VectorRange>>,
+) -> Result<(), ParseError> {
+    // Fold bounds against the processed prefix. Leave default expressions
+    // in the source tree untouched until the single rewrite below.
+    if !resolver.packed.is_empty() {
+        let mut definition = resolver.constants.definitions[slot].clone();
+        resolver.substitute_range(&mut definition.packed_range);
+        if let Some(value) = &mut definition.default {
+            resolver.substitute(value);
+        }
+        resolver.constants.definitions[slot] = definition;
+    }
+    let Some(mut inner) = inner else {
+        return Ok(());
+    };
+    let Some(outer) = &mut parameter.packed_range else {
+        return Err(error(inner[0].span, "missing outer packed range"));
+    };
+    for range in std::iter::once(&mut *outer).chain(&mut inner) {
+        resolver.substitute(&mut range.msb);
+        resolver.substitute(&mut range.lsb);
+    }
+    let axes = flatten_range(outer, &inner, &resolver.constants, resolver.time_scale)?;
+    resolver.constants.definitions[slot].packed_range = Some(outer.clone());
+    resolver.packed.insert(
+        parameter.name.clone(),
+        Shape {
+            axes,
+            unpacked: 0,
+            two_state: parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
+            parameter: true,
+            signed_element: None,
+        },
+    );
+    if let Some(value) = &mut parameter.default
+        && pattern::has_pattern(value)
+    {
+        resolver.packed_initializer(&parameter.name, value);
+        let mut default = value.clone();
+        resolver.substitute(&mut default);
+        resolver.constants.definitions[slot].default = Some(default);
+    }
+    Ok(())
 }
 
 pub(super) fn flatten(

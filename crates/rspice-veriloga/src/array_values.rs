@@ -176,7 +176,7 @@ pub(crate) fn initializer_elements<'a>(
 /// scalar expression and assignment context; packed leaf concatenations are left
 /// to ordinary expression lowering. Never allocate proportional to an unchecked
 /// source count, including a huge count of an empty (zero-replicated) body.
-fn dimension_elements<'a>(
+pub(crate) fn dimension_elements<'a>(
     items: &'a [ArrayLiteralElement],
     limit: usize,
     count: &mut impl FnMut(&Expression) -> Option<i64>,

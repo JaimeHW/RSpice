@@ -372,6 +372,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
 
     let mut unroller = Unroller {
         aggregates: None,
+        parameter_actual: false,
         records: None,
         calls: None,
         package_name: None,
@@ -508,6 +509,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     let mut next_process_id = 0;
     let mut unroller = Unroller {
         aggregates: None,
+        parameter_actual: false,
         records: None,
         calls: None,
         package_name: None,
@@ -651,6 +653,7 @@ impl<'a> Unroller<'a> {
     fn for_bindings(next_process_id: &'a mut u32) -> Self {
         Unroller {
             aggregates: None,
+            parameter_actual: false,
             records: None,
             calls: None,
             package_name: None,
@@ -674,6 +677,7 @@ impl<'a> Unroller<'a> {
 
 struct Unroller<'a> {
     aggregates: Option<&'a Access<'a>>,
+    parameter_actual: bool,
     records: Option<&'a RecordAccess>,
     calls: Option<&'a calls::Bindings<'a>>,
     package_name: Option<&'a dyn Fn(&mut SmolStr)>,
@@ -1043,7 +1047,11 @@ impl Unroller<'_> {
                 }
             }
             for override_ in &mut copy.parameters {
+                // Bind references in the caller, but defer assignment-pattern
+                // keys until the callee's formal dimensions are available.
+                self.parameter_actual = true;
                 self.substitute(&mut override_.value);
+                self.parameter_actual = false;
                 if let Some(ty) = &mut override_.data_type {
                     self.substitute_type(ty);
                 }
@@ -1065,6 +1073,9 @@ impl Unroller<'_> {
             }
             if let Some(access) = self.aggregates {
                 access.assignment(&copy.target, &mut copy.value);
+            }
+            if !self.packed.is_empty() {
+                self.packed_assignment(&copy.target, &mut copy.value);
             }
             self.substitute_lvalue(&mut copy.target);
             self.substitute(&mut copy.value);
@@ -1455,7 +1466,9 @@ impl Unroller<'_> {
         if let Some(access) = self.records {
             access.read(expression);
         }
-        if let Some(access) = self.aggregates {
+        if let Some(access) = self.aggregates
+            && !(self.parameter_actual && matches!(expression, Expression::ArrayLiteral(_)))
+        {
             access.read(expression, &self.scoped_names);
         }
     }
@@ -1699,6 +1712,9 @@ impl Unroller<'_> {
         }
         if let Some(access) = self.aggregates {
             access.assignment(&assign.target, &mut assign.value);
+        }
+        if !self.packed.is_empty() {
+            self.packed_assignment(&assign.target, &mut assign.value);
         }
         self.substitute_lvalue(&mut assign.target);
         if let Some(timing) = &mut assign.timing {
