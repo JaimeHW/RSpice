@@ -1172,20 +1172,35 @@ impl Unroller<'_> {
         if let crate::ast::DigitalRoutineKind::Function(ty) = &mut routine.kind {
             self.substitute_range(&mut ty.range);
         }
+        let sv = routine.language == SourceLanguage::SystemVerilog;
+        let first = routine
+            .arguments
+            .first()
+            .map_or(routine.span, |arg| arg.span);
+        // Bind defaults and inherited types in the declaring scope. Only
+        // inline SV ranges may refer to earlier argument declarations.
         for argument in &mut routine.arguments {
-            self.substitute_range(&mut argument.ty.range);
+            if !sv || !argument.range_reads_formals(first) {
+                self.substitute_range(&mut argument.ty.range);
+            }
             if let Some(value) = &mut argument.default {
                 self.substitute(value);
             }
         }
-        let sv = routine.language == SourceLanguage::SystemVerilog;
-        let arguments = routine
+        let mut shadows = Vec::with_capacity(routine.arguments.len());
+        for group in routine
             .arguments
-            .iter()
-            .map(|argument| argument.name.clone())
-            .collect();
+            .chunk_by_mut(DigitalRoutineArgument::shares_range)
+        {
+            if sv && group[0].range_reads_formals(first) {
+                for argument in &mut *group {
+                    self.substitute_range(&mut argument.ty.range);
+                }
+            }
+            shadows.extend(group.iter().map(|arg| self.hide_name(arg.name.clone())));
+        }
         let shadows = self.substitute_locals(
-            arguments,
+            shadows,
             &mut routine.variables,
             &mut routine.digital_variables,
             sv,

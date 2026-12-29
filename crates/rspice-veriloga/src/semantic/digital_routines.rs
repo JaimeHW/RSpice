@@ -31,6 +31,30 @@ pub struct AnalyzedDigitalRoutine {
     pub suspends: bool,
 }
 
+impl DigitalRoutineArgument {
+    pub(crate) fn shares_range(&self, other: &Self) -> bool {
+        self.ty.kind == other.ty.kind
+            && self.ty.signedness == other.ty.signedness
+            && self
+                .ty
+                .range
+                .as_ref()
+                .zip(other.ty.range.as_ref())
+                .is_some_and(|(a, b)| a.span == b.span)
+    }
+
+    pub(crate) fn range_reads_formals(&self, first: crate::source::Span) -> bool {
+        self.ty.range.as_ref().is_some_and(|range| {
+            range.span.source == first.source
+                && range.span.start > first.start
+                && !matches!(
+                    (&range.msb, &range.lsb),
+                    (Expression::Number(_), Expression::Number(_))
+                )
+        })
+    }
+}
+
 impl DigitalRoutine {
     /// The parser copies a shared packed range to each name in its
     /// declaration. Resolve the range once, before any of those names
@@ -40,27 +64,12 @@ impl DigitalRoutine {
     ) -> impl Iterator<Item = (&[DigitalRoutineArgument], bool)> {
         let sv = self.language == SourceLanguage::SystemVerilog;
         self.arguments
-            .chunk_by(move |a, b| {
-                sv && a.ty.kind == b.ty.kind
-                    && a.ty.signedness == b.ty.signedness
-                    && a.ty
-                        .range
-                        .as_ref()
-                        .zip(b.ty.range.as_ref())
-                        .is_some_and(|(a, b)| a.span == b.span)
-            })
+            .chunk_by(move |a, b| sv && a.shares_range(b))
             .map(move |args| {
-                let scoped = sv
-                    && args[0].ty.range.as_ref().is_some_and(|range| {
-                        let first = self.arguments[0].span;
-                        range.span.source == first.source
-                            && range.span.start > first.start
-                            && !matches!(
-                                (&range.msb, &range.lsb),
-                                (Expression::Number(_), Expression::Number(_))
-                            )
-                    });
-                (args, scoped)
+                (
+                    args,
+                    sv && args[0].range_reads_formals(self.arguments[0].span),
+                )
             })
     }
 }

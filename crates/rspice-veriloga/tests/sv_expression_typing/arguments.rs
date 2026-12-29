@@ -502,6 +502,40 @@ fn routine_arguments_query_earlier_formals_in_their_own_scope() {
 }
 
 #[test]
+fn generated_argument_ranges_see_earlier_formals_before_outer_constants() {
+    let src = r#"module m;
+        logic [7:0] width, task_value, inherited_width;
+        generate for(genvar W=4; W<5; W++) begin : row
+            function automatic int f(input byte W, input logic [$bits(W)-1:0] b, c);
+                return $bits(b)+$bits(c);
+            endfunction
+            function automatic int inherited(input logic [W-1:0] W, b);
+                return $bits(b);
+            endfunction
+            task automatic set_value(input logic [6:0] W, output logic [$size(W)-1:0] y);
+                y='1;
+            endtask
+            initial begin
+                width=f(0,0,0);
+                inherited_width=inherited(0,0);
+                set_value(0, task_value);
+            end
+        end endgenerate
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["width", "task_value", "inherited_width"]),
+        ["00010000", "01111111", "00000100"]
+    );
+    refused(
+        "module m; generate if(1) begin : row localparam W=4;
+         function int f(input logic [5:3] W, input logic [W-1:0] x); return x; endfunction
+         end endgenerate endmodule",
+        "must be constants",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

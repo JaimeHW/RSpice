@@ -183,7 +183,7 @@ impl Unroller<'_> {
 
     pub(super) fn substitute_locals(
         &mut self,
-        mut names: Vec<SmolStr>,
+        mut shadows: Vec<Shadow>,
         variables: &mut [VariableDecl],
         digital: &mut [DigitalVariableDecl],
         sv: bool,
@@ -191,18 +191,18 @@ impl Unroller<'_> {
         // Keep the Verilog block-wide bindings. In SV, bounds see preceding
         // items and an initializer also sees the name it declares.
         if !sv {
-            names.extend(
-                variables
-                    .iter()
-                    .flat_map(|d| d.items.iter().map(|item| item.name.clone())),
-            );
-            names.extend(
-                digital
-                    .iter()
-                    .flat_map(|d| d.items.iter().map(|item| item.name.clone())),
+            let numeric = variables
+                .iter()
+                .flat_map(|d| d.items.iter().map(|item| &item.name));
+            let packed = digital
+                .iter()
+                .flat_map(|d| d.items.iter().map(|item| &item.name));
+            shadows.extend(
+                numeric
+                    .chain(packed)
+                    .map(|name| self.hide_name(name.clone())),
             );
         }
-        let mut shadows = self.hide(names);
         let mut numeric = variables.iter_mut().peekable();
         let mut packed = digital.iter_mut().peekable();
         // Merge the two lists in the same order as BlockDeclaration::ordered.
@@ -239,7 +239,7 @@ impl Unroller<'_> {
         names.into_iter().map(|name| self.hide_name(name)).collect()
     }
 
-    fn hide_name(&mut self, name: SmolStr) -> Shadow {
+    pub(super) fn hide_name(&mut self, name: SmolStr) -> Shadow {
         if let Some(access) = self.records {
             access.hide(&name);
         }
