@@ -1193,6 +1193,15 @@ fn a_differential_network_nothing_connects_to_ground_is_solved_from_its_negative
 }
 
 #[test]
+fn one_ohm_lead_keeps_the_gigaohm_return_in_both_node_orders() {
+    for leads in ["R1 out a 1\nR2 a 0 1G", "R2 0 a 1G\nR1 a out 1"] {
+        let point = solve_one(&format!("weak return\n{leads}\nI1 0 out AC 1\n.end"));
+        assert!((voltage(&point, "out") - 1_000_000_001.).norm() < 1e-3);
+        assert!((voltage(&point, "a") - 1_000_000_000.).norm() < 1e-3);
+    }
+}
+
+#[test]
 fn only_a_physical_return_can_carry_a_single_ended_drive() {
     let leads = "R1 out x 1m\nR2 x a 1m\nR3 out y 1m\nR4 y a 1m";
     assert_solver_singular(&format!("floating\nI1 0 out AC 1\n{leads}\n.end"));

@@ -7710,6 +7710,9 @@ fn solve_folded<T: Copy + Into<Complex64>>(
                 (b, a)
             });
         } else if let (Some((a, p)), None, None) = terms
+            // A two-node common reference also combines both KCL rows,
+            // preserving a sub-ulp shunt on the driven terminal.
+            && (n != 2 || weak_reference.is_none())
             && !used[j]
             && !used[a]
             && values[p].into().re < 0.0
@@ -7868,7 +7871,7 @@ fn weak_resistive_network(
     values: &[Complex64],
 ) -> Option<(Option<usize>, usize)> {
     let n = csc.ncols();
-    if n < 3 {
+    if n < 2 {
         return None;
     }
     // Either a metered resistor or a conductive node must end the
@@ -7981,6 +7984,17 @@ fn grounded_rc_reference(
     values: &[Complex64],
     real_tails: Option<(&[Value], &[Value])>,
 ) -> Result<Option<CommonVoltage>, SolverError> {
+    if csc.ncols() == 2 {
+        // The two-node case requires a full two-by-two lead stamp.
+        // Reject ordinary loads before walking the pattern.
+        let [a, g, _, b] = values else {
+            return Ok(None);
+        };
+        if real_tails.is_none() || !weak_lead_return(b.re, -g.re) || !weak_lead_return(a.re, -g.re)
+        {
+            return Ok(None);
+        }
+    }
     let Some((reactive, nodes)) = weak_resistive_network(csc, layout, values) else {
         return Ok(None);
     };
@@ -15042,6 +15056,23 @@ mod tests {
             assert_eq!(selected(&matrix), None);
             matrix.add(i, j, -x);
         }
+    }
+
+    #[test]
+    fn a_weak_rc_shunt_on_the_driven_terminal_sets_both_voltages() {
+        let entries = [(0, 0, 0.1), (1, 1, 0.1), (0, 1, -0.1), (1, 0, -0.1)];
+        let real = StaticMatrix::from_triplets(2, 2, &entries).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        for (i, j, g) in entries {
+            matrix.add_real(i, j, g);
+        }
+        let shunt = Complex64::new(1.1, 0.01) * 1e-18;
+        matrix.add(0, 0, shunt);
+        let rhs = [Complex64::ONE, Complex64::ZERO];
+        let mut x = matrix.solve(&rhs).unwrap();
+        assert!(x.iter().all(|&v| (v * shunt - 1.).norm() < 1e-12));
+        matrix.solve_transpose_into(&rhs, &mut x).unwrap();
+        assert!(x.iter().all(|&v| (v * shunt - 1.).norm() < 1e-12));
     }
 
     #[test]
