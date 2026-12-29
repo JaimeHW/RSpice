@@ -459,16 +459,15 @@ impl RSpiceApp {
         thread_preparations::take()
     }
 
-    /// Stop the run a dispatch started and wait for the engine to let it go.
+    /// Press Stop on the run a dispatch started, and let every task of it
+    /// end, as the frames after it would.
     fn stop_the_run(&mut self) {
-        self.simulation_controller.abort();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-        while self.simulation_controller.is_running() {
-            assert!(std::time::Instant::now() < deadline, "the run did not stop");
-            self.simulation_controller
-                .update(&mut self.state, &*self.export_workflow_io);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        self.state
+            .model
+            .simulation
+            .request_abort_active_run()
+            .expect("the run a dispatch started can be stopped");
+        self.finish_the_run();
     }
 }
 
