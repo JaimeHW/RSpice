@@ -290,7 +290,7 @@ impl ExpTrain {
                 return Err("EXP: all N1 pulses must start within TPERIOD".to_owned());
             }
         }
-        let Some(shift) = self.shift_to_level(self.period)? else {
+        let Some(shift) = self.shift_to_level(self.period, 0.0)? else {
             // The first replacement returns to V1. Subsequent pulses
             // cannot change it. A later burst starts fresh.
             self.settled = SettledRepeat::Pulse;
@@ -300,7 +300,7 @@ impl ExpTrain {
         self.pulse_shift = shift;
         if let (Some(burst), Some(pulses)) = (self.burst, self.pulses) {
             let elapsed = burst - (pulses - 1) as Value * self.period;
-            if let Some(shift) = self.shift_to_level(elapsed + self.pulse_shift)? {
+            if let Some(shift) = self.shift_to_level(elapsed, self.pulse_shift)? {
                 self.burst_shift = shift;
             } else {
                 self.settled = SettledRepeat::Burst;
@@ -309,12 +309,19 @@ impl ExpTrain {
         Ok(())
     }
 
-    /// Where on the rise a pulse reaches the level the first pulse had `s`
-    /// after it began. QSPICE applies the fall term here at any `s`, even
-    /// ahead of `TD2`, unlike on the curve itself.
-    fn shift_to_level(&self, s: Value) -> Result<Option<Value>, String> {
-        let rise = -(-s / self.tau1).exp_m1();
-        let fall = -(-(s - self.td2) / self.tau2).exp_m1();
+    /// Where on the rise a pulse reaches the first curve's level at
+    /// `elapsed + advance`. QSPICE includes the fall term in this
+    /// calculation even ahead of `TD2`.
+    fn shift_to_level(&self, elapsed: Value, advance: Value) -> Result<Option<Value>, String> {
+        let s = elapsed + advance;
+        let (rise_age, fall_age, scale) = if s.is_infinite() || (s - self.td2).is_infinite() {
+            let quarter = elapsed * 0.25 + advance * 0.25;
+            (quarter, quarter - self.td2 * 0.25, 4.0)
+        } else {
+            (s, s - self.td2, 1.0)
+        };
+        let rise = -(-rise_age / self.tau1 * scale).exp_m1();
+        let fall = -(-fall_age / self.tau2 * scale).exp_m1();
         // QSPICE tests the rounded unit response, independently of V1
         // and V2. Passing the plateau still gives an invalid logarithm.
         let remaining = 1.0 - (rise - fall);
@@ -573,7 +580,7 @@ impl ExpTrain {
     // pulse. Only the first pulse starts at the burst boundary. Later
     // replacements are on the shifted clock and carry their own shift.
     fn qspice_row(&self, train: u64) -> (Value, Value) {
-        let start = self.td1 + train as Value * self.burst.unwrap_or(0.0);
+        let start = repeated_clock(self.td1, train as Value, self.burst.unwrap_or(0.0));
         let shift = if train == 0 { 0.0 } else { self.burst_shift };
         (start, start - shift)
     }
@@ -742,13 +749,19 @@ impl ExpTrain {
             if index == 0 {
                 start
             } else {
-                origin + index as Value * self.period
+                repeated_clock(origin, index as Value, self.period)
             },
         )
     }
 
     fn qspice_onsets(&self, start: Value, shift: Value) -> [Value; 2] {
-        [start - shift, start + self.td2 - shift]
+        let fall = start + self.td2;
+        let shifted = if fall.is_infinite() && shift != 0.0 {
+            (start * 0.25 + self.td2 * 0.25 - shift * 0.25) * 4.0
+        } else {
+            fall - shift
+        };
+        [start - shift, shifted]
     }
 
     /// The first pulse's curve. A repeat that picks up below `V1`, on a tail
@@ -1251,23 +1264,26 @@ impl ExpTrain {
             let pulses = |trigger: Value, shift: Value| {
                 let start = trigger - shift;
                 let end = self.pulses.map_or(stop, |count| {
-                    stop.min(start + (count - 1) as Value * self.period)
+                    stop.min(repeated_clock(start, (count - 1) as Value, self.period))
                 });
                 let end = self.burst.map_or(end, |spacing| end.min(trigger + spacing));
-                (end - trigger.max(start).max(from)).max(0.0) / self.period
+                elapsed_periods(trigger.max(start).max(from), end, self.period)
             };
             let Some(burst) = self.burst else {
                 return pulses(origin, 0.0);
             };
-            let row = ((from - origin) / burst).floor().max(0.0);
-            let current = origin + row * burst;
-            let trains = (stop - origin.max(from)).max(0.0) / burst;
+            let row = elapsed_periods(origin, from, burst).floor();
+            let current = repeated_clock(origin, row, burst);
+            let trains = elapsed_periods(origin.max(from), stop, burst);
             trains
                 .max(pulses(
                     current,
                     if row == 0.0 { 0.0 } else { self.burst_shift },
                 ))
-                .max(pulses(origin + (row + 1.0) * burst, self.burst_shift))
+                .max(pulses(
+                    repeated_clock(origin, row + 1.0, burst),
+                    self.burst_shift,
+                ))
         };
         match self.dialect {
             ExpTrainDialect::Qspice => starts(self.td1),
@@ -1301,11 +1317,10 @@ impl ExpTrain {
         let rows = if terminal_burst { 2 } else { grid.rows };
         window_indices(origins, grid.spacing, tail, rows, from, stop)
             .flat_map(move |train| {
-                let train_offset = train as Value * grid.spacing;
-                let starts = origins.map(|edge| edge + train_offset);
+                let starts = origins.map(|edge| repeated_clock(edge, train as Value, grid.spacing));
                 let indices = if train != 0 && burst_shift != 0.0 {
                     let trigger = starts[0];
-                    let next = origins[0] + (train as Value + 1.0) * grid.spacing;
+                    let next = repeated_clock(origins[0], train as Value + 1.0, grid.spacing);
                     let origin = trigger - burst_shift;
                     let lo = from.max(trigger);
                     let hi = stop.min(next);
@@ -1358,10 +1373,10 @@ impl ExpTrain {
         let (trigger, origin) = self.qspice_row(train);
         let start = start.max(trigger);
         let mut next = self.burst.map_or(Value::INFINITY, |spacing| {
-            self.td1 + (train as Value + 1.0) * spacing
+            repeated_clock(self.td1, train as Value + 1.0, spacing)
         });
         if self.pulses.is_none_or(|count| index < count - 1) {
-            next = next.min(origin + (index as Value + 1.0) * self.period);
+            next = next.min(repeated_clock(origin, index as Value + 1.0, self.period));
         }
         [
             Some(start),
@@ -1378,7 +1393,7 @@ impl ExpTrain {
                 let start = if index == 0 {
                     trigger
                 } else {
-                    origin + index as Value * self.period
+                    repeated_clock(origin, index as Value, self.period)
                 };
                 if self.settled_repeat(train, index) {
                     return [start, start];
@@ -1482,10 +1497,42 @@ fn onset(x: Value, tau: Value, left: bool) -> (Value, Value, bool) {
     )
 }
 
+// When an advance offsets a huge period, the offset can overflow
+// before being added to the origin. Keep the ordinary clock's order
+// of operations while changing units exactly on the overflow path.
+#[inline]
+fn repeated_clock(origin: Value, index: Value, period: Value) -> Value {
+    let offset = index * period;
+    if offset == Value::INFINITY && origin < 0.0 {
+        (origin * 0.25 + index * (period * 0.25)) * 4.0
+    } else {
+        origin + offset
+    }
+}
+
+#[inline]
+fn elapsed_periods(from: Value, stop: Value, period: Value) -> Value {
+    let age = (stop - from).max(0.0);
+    if age == Value::INFINITY && from < 0.0 {
+        (stop * 0.25 - from * 0.25) / (period * 0.25)
+    } else {
+        age / period
+    }
+}
+
 /// The last index whose start `base + index * period` has been reached at
 /// `time`. The division can round across a boundary, so the answer is settled
 /// on the same sum the breakpoints land on.
 fn latest_index(time: Value, base: Value, period: Value, left: bool) -> u64 {
+    if base < 0.0 && time - base == Value::INFINITY && period > 0.0 {
+        return latest_offset_index(
+            time * 0.25,
+            base * 0.25,
+            0.0,
+            (period * 0.25).max(Value::from_bits(1)),
+            left,
+        );
+    }
     latest_offset_index(time, base, 0.0, period, left)
 }
 
@@ -1935,6 +1982,47 @@ mod tests {
         let copies = tiny.active_gap(at, false, gap).unwrap();
         assert!(tiny.long_ltspice_history(copies.grid, at));
         assert!(tiny.value_and_slope(at, false).0.is_finite());
+    }
+
+    #[test]
+    fn qspice_exp_clock_windows_survive_overflow_before_cancellation() {
+        // Power-of-two rescaling preserves the exact represented seams.
+        // Both the elapsed time and the offset of the second replacement
+        // can overflow before the negative delay cancels.
+        let scale = 2_f64.powi(1023);
+        for (delay, fall, burst) in [(-0.75, 0.9, false), (-1.25, 1., true)] {
+            let make = |unit| {
+                ExpTrain::new(
+                    ExpTrainDialect::Qspice,
+                    [0., 1.],
+                    [delay * unit, 0.75 * unit, fall * unit, 0.875 * unit, unit],
+                    burst.then_some(1),
+                    burst.then_some(unit),
+                )
+                .unwrap()
+            };
+            let regular = make(1.);
+            let huge = make(scale);
+            let stop = 1.875;
+            let index = latest_index(stop * scale, huge.td1, scale, false);
+            assert_eq!(index, latest_index(stop, delay, 1., false));
+            assert_eq!(
+                huge.complete_cycles_between(huge.td1, stop * scale),
+                regular.complete_cycles_between(delay, stop)
+            );
+            let clocks = huge
+                .edges_between(0., stop * scale)
+                .map(|t| t / scale)
+                .collect::<Vec<_>>();
+            assert_eq!(clocks, regular.edges_between(0., stop).collect::<Vec<_>>());
+            for time in clocks {
+                assert_eq!(
+                    huge.recent_edges(time * scale)
+                        .map(|edge| edge.map(|t| t / scale)),
+                    regular.recent_edges(time)
+                );
+            }
+        }
     }
 
     #[test]
