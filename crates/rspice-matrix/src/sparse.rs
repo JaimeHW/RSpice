@@ -7881,6 +7881,7 @@ fn driven_branch_component(
     let mut used = vec![false; rhs.len()];
     let mut pending = vec![start];
     let mut controls = Vec::new();
+    let mut merged_control: Option<(usize, bool, Complex64, Value)> = None;
     used[start] = true;
     while let Some(node) = pending.pop() {
         if observer == Some(node) {
@@ -7976,6 +7977,25 @@ fn driven_branch_component(
             count_load(j, x);
         }
         if load >= 32. * Value::EPSILON.sqrt() * strong {
+            if adjoint && terms == 1 && strong > 0. {
+                // A voltage-controlled current returning to one sensed
+                // terminal can split one row across two folded columns.
+                // The physical shunt is in the diagonal of that row.
+                let row = cross.map_or(node, |(i, _)| i);
+                if let Some((other, on_diagonal, x, strength)) = merged_control.take() {
+                    if other != row
+                        || on_diagonal == cross.is_none()
+                        || complex_abs1(net + x)
+                            >= 32. * Value::EPSILON.sqrt() * strong.min(strength)
+                    {
+                        return None;
+                    }
+                    linked = true;
+                } else {
+                    merged_control = Some((row, cross.is_none(), net, strong));
+                }
+                continue;
+            }
             // A control or a floating output load on the shared reference
             // contributes opposing terms. Verify a reciprocal load on
             // the far diagonal, or on this one if the metered branch
@@ -7993,7 +8013,9 @@ fn driven_branch_component(
             linked = true;
         }
     }
-    if !linked && scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale {
+    if merged_control.is_some()
+        || (!linked && scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale)
+    {
         return None;
     }
     for j in controls {
