@@ -837,6 +837,29 @@ fn physical_source_slopes_do_not_invent_higher_distributional_derivatives() {
 }
 
 #[test]
+fn overlapping_pat_ramps_keep_distinct_sides_at_reset() {
+    let pair = sources(
+        SourceSpec::Pat {
+            vhi: 1.0,
+            vlo: 0.0,
+            delay: -2.0,
+            rise: 1.0,
+            fall: 4.0,
+            sample: 1.0,
+            data: "B10".into(),
+            repeat_count: -1,
+        },
+        SpiceDialect::Xyce,
+    );
+    // The fall from local -1 to 3 is still in progress at the 2 s reset.
+    check(&pair, 0.0, [0.25, 0.5]);
+    check_slopes(&pair, 0.0, [-0.25, 1.0]);
+    check(&pair, 0.5, [1.0, 0.625]);
+    check_slopes(&pair, 0.5, [1.0, -0.25]);
+    check(&pair, 1.5, [0.375; 2]);
+}
+
+#[test]
 fn physical_source_slopes_refuse_missing_files_invalid_patterns_and_invalid_times() {
     let specs = [
         SourceSpec::PwlFile {

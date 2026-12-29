@@ -669,6 +669,30 @@ fn adjacent_voltage_and_current_jumps_preserve_both_capacitor_charges() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn overlapping_pat_edges_keep_the_clipped_ramp_charge() {
+    // At 1 ns the falling ramp has already traversed a quarter of its
+    // span. Its tail meets either the next rise or the finite final hold.
+    for (repeats, end, step) in [(-1, 2.5e-9, 0.25e-12), (0, 2e-9, -0.25e-12)] {
+        let deck = Netlist::parse(&format!(
+            "overlap\nV1 a 0 PAT(1 0 0 2n 2n 1.5n b10) R={repeats}\n\
+             C1 a 0 1p\nR1 a 0 1k\n.tran 10p 3n\n.end"
+        ))
+        .unwrap();
+        let run = Engine::default().run_tran(&deck, 3e-9, 10e-12).unwrap();
+        let trace = action_current(&run, "C1");
+        assert_eq!(trace.points.len(), 2);
+        for (p, (time, charge)) in trace.points.iter().zip([(1e-9, -0.25e-12), (end, step)]) {
+            action_close(p.time, time);
+            action_close(p.charge_coulombs, charge);
+        }
+        let current = run.try_branch_current_waveform_named("C1").unwrap();
+        let i = run.time.partition_point(|t| *t < 1.5e-9);
+        action_close(current[i], -0.5e-3);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents_separate() {
     for (source, final_voltage, step) in [
         ("PAT(1 0 0 100p 100p 1n b10) R=0", 0.0, false),
