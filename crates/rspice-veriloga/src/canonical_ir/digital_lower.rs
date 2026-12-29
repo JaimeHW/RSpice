@@ -5655,6 +5655,7 @@ impl ProcessLowerer<'_> {
                     input: value,
                     msb: i64::from(width) - 1,
                     lsb: 0,
+                    resize: true,
                 },
             );
         }
@@ -5667,6 +5668,7 @@ impl ProcessLowerer<'_> {
                     input: value,
                     msb: i64::from(current) - 1,
                     lsb: i64::from(current) - 1,
+                    resize: true,
                 },
             );
             parts.resize(usize::try_from(width - current).unwrap_or(0), sign);
@@ -5947,6 +5949,7 @@ impl ProcessLowerer<'_> {
                     input: value,
                     msb: i64::from(offset + width - 1),
                     lsb: i64::from(offset),
+                    resize: false,
                 },
             );
             emit(self, element, slice);
@@ -7789,6 +7792,7 @@ impl ProcessLowerer<'_> {
                     input,
                     msb: i64::from(index),
                     lsb: i64::from(index),
+                    resize: false,
                 },
             )
         };

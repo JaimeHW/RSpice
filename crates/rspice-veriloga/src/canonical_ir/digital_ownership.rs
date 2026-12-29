@@ -109,7 +109,9 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
         DigitalShift { op, value, count } => {
             digital_value::shift(*op, &bits(*value)?, &bits(*count)?)
         }
-        DigitalPartSelect { input, msb, lsb } if msb.abs_diff(*lsb) == u64::from(width - 1) => {
+        DigitalPartSelect {
+            input, msb, lsb, ..
+        } if msb.abs_diff(*lsb) == u64::from(width - 1) => {
             digital_value::part_select(&bits(*input)?, *msb, *lsb)
         }
         DigitalConcat { parts } if parts.len() <= width as usize => {

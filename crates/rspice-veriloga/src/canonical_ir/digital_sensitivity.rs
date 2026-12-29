@@ -315,9 +315,12 @@ fn projections(function: &CfgFunction) -> HashMap<ValueId, std::ops::Range<i64>>
     let mut selected = HashMap::new();
     for node in &function.values {
         let (input, positions) = match node.kind {
-            Kind::DigitalPartSelect { input, msb, lsb } => {
-                (input, msb.min(lsb)..msb.max(lsb).saturating_add(1))
-            }
+            Kind::DigitalPartSelect {
+                input,
+                msb,
+                lsb,
+                resize: false,
+            } => (input, msb.min(lsb)..msb.max(lsb).saturating_add(1)),
             Kind::DigitalBitSelect {
                 input,
                 index,

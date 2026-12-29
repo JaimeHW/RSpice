@@ -3928,7 +3928,9 @@ impl<'a, 's, E: DigitalEnvironment + ?Sized> Interpreter<'a, 's, E> {
                 *ascending,
                 *origin,
             ),
-            CfgValueKind::DigitalPartSelect { input, msb, lsb } => {
+            CfgValueKind::DigitalPartSelect {
+                input, msb, lsb, ..
+            } => {
                 let (input, msb, lsb) = (*input, *msb, *lsb);
                 let input = self.four_state(input)?;
                 Ok(DigitalScalar::FourState(digital_value::part_select(

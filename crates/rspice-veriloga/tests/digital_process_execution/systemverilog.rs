@@ -252,6 +252,36 @@ fn nested_function_nonlocal_reads_include_indices_and_exclude_private_storage() 
 }
 
 #[test]
+fn narrowing_a_value_does_not_narrow_the_read_that_supplied_it() {
+    for (expr, high) in [
+        ("4'(x)", 8),
+        ("logic'(x)", 8),
+        ("bit'(x)", 8),
+        ("4'(x[6:2])", 7),
+        ("x[3:0]", 4),
+    ] {
+        let mut h = fixture(&format!(
+            "logic [7:0] x; logic [3:0] out;
+             always_comb begin out={expr}; x[3:0]='1; end"
+        ));
+        let stop = expect_suspended(h.run());
+        if high == 4 {
+            assert!(event(&stop).is_empty());
+        } else {
+            assert_eq!(
+                event(&stop),
+                [DigitalSensitivityTerm {
+                    signal: h.signal("x"),
+                    edge: None,
+                    bits: Some((4, high))
+                }],
+                "{expr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn static_reads_and_writes_are_subtracted_in_storage_order() {
     for (range, write) in [("7:0", "5:2"), ("0:7", "2:5")] {
         let mut h = fixture(&format!(

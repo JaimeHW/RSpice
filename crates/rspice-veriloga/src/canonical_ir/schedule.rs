@@ -2674,6 +2674,7 @@ mod digital_leaf_class {
                 input: value,
                 msb: 3,
                 lsb: 0,
+                resize: false,
             },
             CfgValueKind::DigitalConcat {
                 parts: vec![value, value],

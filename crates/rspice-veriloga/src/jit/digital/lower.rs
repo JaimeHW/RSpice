@@ -988,9 +988,9 @@ impl<'p> Lowering<'p> {
                 then_value,
                 else_value,
             } => self.select(id, kind, *condition, *then_value, *else_value),
-            CfgValueKind::DigitalPartSelect { input, msb, lsb } => {
-                self.part_select(id, *input, *msb, *lsb)
-            }
+            CfgValueKind::DigitalPartSelect {
+                input, msb, lsb, ..
+            } => self.part_select(id, *input, *msb, *lsb),
             CfgValueKind::DigitalConcat { parts } => self.concat(id, parts),
             CfgValueKind::DigitalRealArithmetic { op, left, right } => {
                 self.real_arithmetic(id, *op, *left, *right)
@@ -2142,7 +2142,9 @@ impl<'p> Lowering<'p> {
                     origin,
                 )
             }),
-            CfgValueKind::DigitalPartSelect { input, msb, lsb } => self.node(id, move |cx| {
+            CfgValueKind::DigitalPartSelect {
+                input, msb, lsb, ..
+            } => self.node(id, move |cx| {
                 let input = cx.ops().four_state(input)?.into_owned();
                 Ok(DigitalScalar::FourState(digital_value::part_select(
                     &input, msb, lsb,

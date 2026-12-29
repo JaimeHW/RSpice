@@ -1017,6 +1017,17 @@ fn a_bit_select_target_is_a_one_bit_context() {
     );
 }
 
+#[test]
+fn legacy_part_selects_keep_their_encoding_and_source_semantics() {
+    let legacy = r#"{"DigitalPartSelect":{"input":1,"msb":3,"lsb":0}}"#;
+    let select: CfgValueKind = serde_json::from_str(legacy).unwrap();
+    assert!(matches!(
+        select,
+        CfgValueKind::DigitalPartSelect { resize: false, .. }
+    ));
+    assert_eq!(serde_json::to_string(&select).unwrap(), legacy);
+}
+
 /// A part select keeps the bounds as written, so it agrees with the direction
 /// its signal was declared in.
 #[test]
@@ -1112,11 +1123,9 @@ fn extension_of(
         CfgValueKind::FourStateConstant(constant) if !constant.spelling().contains('1') => {
             Extension::Zero
         }
-        CfgValueKind::DigitalPartSelect { input, msb, lsb }
-            if input == source
-                && msb == lsb
-                && *msb == i64::from(width_of(process, *source)) - 1 =>
-        {
+        CfgValueKind::DigitalPartSelect {
+            input, msb, lsb, ..
+        } if input == source && msb == lsb && *msb == i64::from(width_of(process, *source)) - 1 => {
             Extension::Sign
         }
         _ => Extension::None,

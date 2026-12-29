@@ -2045,7 +2045,12 @@ fn part_read(
     lowerer.builder.push(
         block,
         CfgValueType::FourState { width },
-        CfgValueKind::DigitalPartSelect { input, msb, lsb },
+        CfgValueKind::DigitalPartSelect {
+            input,
+            msb,
+            lsb,
+            resize: false,
+        },
     )
 }
 

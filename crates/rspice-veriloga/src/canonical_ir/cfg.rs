@@ -1251,6 +1251,10 @@ pub enum CfgValueKind {
         input: ValueId,
         msb: i64,
         lsb: i64,
+        /// Value sizing reads the original operand. Its truncation or sign
+        /// extraction does not change that operand's longest static prefix.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resize: bool,
     },
     /// One declared bit selected by a runtime integer expression.
     DigitalBitSelect {
