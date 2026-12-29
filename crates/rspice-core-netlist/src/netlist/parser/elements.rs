@@ -9029,8 +9029,7 @@ fn collect_expression_argument(
         {
             break;
         }
-        append_behavioral_expr_token(&mut expression, &stream.peek().kind);
-        stream.advance();
+        take_behavioral_expr_token(&mut expression, stream);
     }
 
     let expression = expression.trim().to_string();
@@ -9076,8 +9075,7 @@ fn collect_chebyshev_input_expression(
             TokenKind::RParen => parenthesis_depth = parenthesis_depth.saturating_sub(1),
             _ => {}
         }
-        append_behavioral_expr_token(&mut expression, &stream.peek().kind);
-        stream.advance();
+        take_behavioral_expr_token(&mut expression, stream);
     }
 
     let expression = expression.trim().to_string();
@@ -9269,8 +9267,7 @@ fn collect_source_expression_argument(
         {
             break;
         }
-        append_behavioral_expr_token(&mut expression, &stream.peek().kind);
-        stream.advance();
+        take_behavioral_expr_token(&mut expression, stream);
     }
 
     let expression = expression.trim().to_string();
@@ -10886,8 +10883,6 @@ pub(super) fn parse_behavioral(
     stream.consume(&TokenKind::Equals);
 
     // Collect the expression text with token-aware reconstruction.
-    // Important: TokenKind::Expression already stores the inner content and must
-    // not be wrapped back into braces.
     let mut expression = String::new();
     if !inline_expr.is_empty() {
         expression.push_str(inline_expr);
@@ -10896,8 +10891,7 @@ pub(super) fn parse_behavioral(
         if behavioral_trailing_assignment(stream) {
             break;
         }
-        append_behavioral_expr_token(&mut expression, &stream.peek().kind);
-        stream.advance();
+        take_behavioral_expr_token(&mut expression, stream);
     }
     let expression = expression.trim().to_string();
     if expression.is_empty() {
@@ -11504,8 +11498,7 @@ fn take_unbraced_value_expression(stream: &mut TokenStream) -> Option<String> {
     }
     let mut expression = String::new();
     for _ in 0..count {
-        append_behavioral_expr_token(&mut expression, &stream.peek().kind);
-        stream.advance();
+        take_behavioral_expr_token(&mut expression, stream);
     }
     Some(expression)
 }
@@ -11614,6 +11607,34 @@ pub(super) fn take_tokens_as_expression(stream: &mut TokenStream, count: usize) 
         stream.advance();
     }
     expression
+}
+
+/// Move the next token into a behavioral expression. Braces group what they
+/// hold, so `V(a)*{1+V(a)}` multiplies the whole sum.
+fn take_behavioral_expr_token(expression: &mut String, stream: &mut TokenStream) {
+    match &stream.peek().kind {
+        TokenKind::Expression(inner)
+            if !braced_part_stands_alone(expression, &stream.peek_n(1).kind) =>
+        {
+            append_behavioral_expr_fragment(expression, &format!("({inner})"));
+        }
+        token => append_behavioral_expr_token(expression, token),
+    }
+    stream.advance();
+}
+
+/// Whether a braced part, read after `before` and followed by `next`, is a
+/// whole expression or a whole argument, which nothing outside can split.
+pub(super) fn braced_part_stands_alone(before: &str, next: &TokenKind) -> bool {
+    matches!(before.trim_end().chars().last(), None | Some('(' | ','))
+        && matches!(
+            next,
+            TokenKind::Newline
+                | TokenKind::Eof
+                | TokenKind::RParen
+                | TokenKind::Comma
+                | TokenKind::Ident(_)
+        )
 }
 
 fn append_behavioral_expr_token(expression: &mut String, token: &TokenKind) {

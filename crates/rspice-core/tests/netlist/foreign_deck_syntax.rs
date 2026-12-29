@@ -1561,6 +1561,32 @@ r4 o4 0 1k
     }
 }
 
+// LTspice 26: braces group what they hold wherever they stand in a source's
+// expression (v(a) = 2, k = 3).
+#[test]
+fn a_braced_part_of_a_source_expression_is_one_operand() {
+    let cards = [
+        ("b1 o 0 v=v(a)*{1+v(a)}", 6.0),
+        ("b1 o 0 v={1+v(a)}*v(a)", 6.0),
+        ("b1 o 0 v={1+v(a)}*{k-1}", 6.0),
+        ("b1 o 0 v=v(a)-{1-v(a)}", 3.0),
+        ("b1 o 0 v={k-1}**{k-1}", 4.0),
+        ("b1 o 0 v=v(a)/{k-1}/{k-1}", 0.5),
+        ("b1 o 0 v={k>2?1:0}-3", -2.0),
+        ("b1 o 0 v=limit(v(a),{k-3},{k-2})", 1.0),
+        ("b1 0 o i=1m*{1+v(a)}", 3.0),
+        ("e1 o 0 value={1+v(a)}*2", 6.0),
+        ("e1 o 0 v=v(a)*{1+v(a)}", 6.0),
+        ("g1 0 o value=1m*{1+v(a)} m=2", 6.0),
+    ];
+    for (card, expected) in cards {
+        let netlist = parse(&format!(
+            "* braced part\n.param k=3\nva a 0 2\n{card}\nro o 0 1k\n.op\n.end\n"
+        ));
+        assert_close(card, op_voltage(&netlist, "o"), expected, 1e-9);
+    }
+}
+
 // ngspice-46 reads any card that starts `.param` as one, and then takes the
 // `.elseif` branch: V(m) = 5k / (2k + 5k).
 #[test]
