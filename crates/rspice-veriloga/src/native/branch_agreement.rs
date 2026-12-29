@@ -110,9 +110,14 @@ use super::census_models::{CensusModel, SHIPPED_CENSUS_MODELS, shipped_census_mo
 /// The postfix filter at 6ad3236bd5 skipped 129,498 comparisons on
 /// programs with shared values. Filtering the lifted instructions restores
 /// them. Checked scalar operations add 4,911 more comparisons. The same
-/// 1,942,750 programs now include 1,708,478 run at three operating points.
+/// 1,942,750 programs then included 1,708,478 run at three operating points.
+///
+/// At 7065740c9a, removing inactive power guards made 20 BSIM-CMG 108
+/// programs unconditional. That removes 60 comparisons at three operating
+/// points. The other 59 models retain their counts. All 1,708,458 eligible
+/// programs agree with the select form, with zero select-only failures.
 const CENSUS_PROGRAMS: usize = 1_942_750;
-const CENSUS_EXECUTIONS: usize = 5_125_434;
+const CENSUS_EXECUTIONS: usize = 5_125_374;
 use crate::jit::expr::{NativeOp, NativeProgram};
 use crate::jit::plan_builder::build_model_plan_with_canonical_ir;
 use crate::jit::plan_program::PlanProgram;
