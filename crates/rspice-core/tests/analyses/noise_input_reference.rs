@@ -174,12 +174,7 @@ fn metered_outputs_preserve_the_sensed_branch_current() {
             "G2 ref y out ref 100m\nRout out 0 100",
             0.01.into(),
         ),
-        (
-            1e-4,
-            1e-12,
-            "G2 ref y out ref 10m\nCout out 0 1n",
-            capacitor,
-        ),
+        (1e-6, 1e-12, "G2 ref y out ref 1\nCout out 0 1n", capacitor),
         (
             1e-3,
             1e-12,
