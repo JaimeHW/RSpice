@@ -1028,9 +1028,17 @@ fn net_title(
     // voltage's button is filled while that trace is on the plot. The band
     // names the net, so the button says only the quantity; read out, it
     // names the trace ("Plot V(vdd)").
+    let member = rspice_schematic_editor::view::cross_probe::bus_bit_segments(
+        cx.model.schematic.document(),
+        net_name,
+    )
+    .next()
+    .and_then(|bus| bus.declaration.as_ref())
+    .and_then(|bus| rspice_design::connectivity::display_bit_name(net_name, bus.notation));
+    let shown = member.as_deref().unwrap_or(net_name);
     let spoken = probes
         .iter()
-        .map(|quantity| format!("Plot {quantity}({net_name})"))
+        .map(|quantity| format!("Plot {quantity}({shown})"))
         .collect::<Vec<_>>();
     // A trace there is nothing to plot of is greyed, saying why: a drawing
     // outside the design the test simulates, a net with no run shown and no
@@ -1059,10 +1067,10 @@ fn net_title(
     if !routes.is_empty() {
         buttons.push(crate::workbench::design_system::title_menu_button());
     }
-    let pressed = object_title_with(ui, net_name, Some("Net"), None, buttons);
+    let pressed = object_title_with(ui, shown, Some("Net"), None, buttons);
     let mut taken = None;
     for (&quantity, response) in probes.iter().zip(&pressed) {
-        let display = format!("{quantity}({net_name})");
+        let display = format!("{quantity}({shown})");
         let hover = if quantity == 'V' && plotted {
             format!("{display} is on the plot. Press to take it off.")
         } else {
