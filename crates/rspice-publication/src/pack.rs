@@ -211,6 +211,6 @@ fn json(value: &impl Serialize) -> Result<Vec<u8>, PageError> {
     serde_json::to_vec(value).map_err(|error| PageError::Unreadable(error.to_string()))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

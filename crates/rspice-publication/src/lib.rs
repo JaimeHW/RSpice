@@ -10,6 +10,7 @@
 //! - [`numbers`] writes curves of any length as binary numbers, with coarser
 //!   levels, so a page can draw a million points without loading them.
 //! - [`check`] is what the server runs before it accepts a page.
+//! - [`page`] is the web page itself: its HTML and the program that draws it.
 //!
 //! Every text in a page is plain text. The page escapes it, so nothing an
 //! author writes can become markup or a link.
@@ -18,6 +19,7 @@ pub mod check;
 pub mod format;
 pub mod numbers;
 pub mod pack;
+pub mod page;
 
 pub use check::PageError;
 pub use format::Page;

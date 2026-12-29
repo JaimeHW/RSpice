@@ -37,6 +37,10 @@ tests/mixed-corpus/** text eol=lf
 # CRLF materialization on Windows would fail the byte-exactness gate.
 crates/rspice-publication-contract/tests/fixtures/** text eol=lf
 
+# The program of a published page is compiled into the binary, and its address
+# is a digest of these bytes, so it must be the same on Windows and Unix.
+crates/rspice-publication/page/** text eol=lf
+
 # The hydration loader is include_str!'d and emitted byte-for-byte into
 # deterministic bundles; its subresource-integrity digest is computed from
 # exactly these bytes, so CRLF materialization would change every bundle.
