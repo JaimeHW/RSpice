@@ -9,7 +9,8 @@ use super::{EngineBridge, ensure_not_aborted};
 use crate::error::SimulationError;
 use crate::results::{SampledWaveform, SimulationResult};
 use rspice_simulation_contract::config::{
-    AcAnalysisConfig, NoiseAnalysisConfig, NoiseContributionDetail, NoiseIntegrationMode,
+    AcAnalysisConfig, AcDataParameterColumn, NoiseAnalysisConfig, NoiseContributionDetail,
+    NoiseIntegrationMode,
 };
 
 impl EngineBridge {
@@ -74,61 +75,40 @@ impl EngineBridge {
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         ensure_not_aborted(abort)?;
-        let config = table_options.config(table_name, frequencies.clone());
+        let config = table_options.config(table_name, frequencies);
         config
             .validate()
             .map_err(|errors| SimulationError::InvalidConfig(errors.join("; ")))?;
         // Older direct worker requests carry only an axis, without a table in
         // their source. A present table is authoritative and must match it.
-        if !netlist
+        let authored;
+        let netlist = if let Some(table) = netlist
             .data_tables
             .iter()
-            .any(|table| table.name.eq_ignore_ascii_case(table_name))
+            .find(|table| table.name.eq_ignore_ascii_case(table_name))
         {
+            check_frequency_table(
+                "AC",
+                table,
+                (!config.frequencies.is_empty()).then_some(config.frequencies.as_slice()),
+                &config.parameter_columns,
+                abort,
+            )?;
+            netlist
+        } else {
             if table_options.from_netlist {
                 return Err(SimulationError::InvalidConfig(format!(
                     "AC DATA references unknown .DATA table '{table_name}'"
                 )));
             }
-            if !table_options.parameter_columns.is_empty() {
-                let mut netlist = netlist.clone();
-                netlist.data_tables.push(config.authored_table());
-                return self.run_ac_data(&netlist, table_name, frequencies, table_options, abort);
+            if config.parameter_columns.is_empty() {
+                return self.run_ac_frequencies(netlist, config.frequencies, abort);
             }
-            return self.run_ac_frequencies(netlist, frequencies, abort);
-        }
-        let rows = netlist
-            .frequency_data_table_points(table_name)
-            .map_err(|error| SimulationError::InvalidConfig(format!("AC DATA {error}")))?;
-        if (!table_options.from_netlist || !frequencies.is_empty())
-            && (rows.len() != frequencies.len()
-                || rows
-                    .iter()
-                    .zip(&frequencies)
-                    .any(|(row, frequency)| row.frequency.to_bits() != frequency.to_bits()))
-        {
-            return Err(SimulationError::InvalidConfig(
-                "AC DATA table does not match the configured frequency axis".into(),
-            ));
-        }
-        if !table_options.parameter_columns.is_empty() {
-            for (index, row) in rows.iter().enumerate() {
-                // Core overrides include the frequency column checked above.
-                if row.overrides.len() != table_options.parameter_columns.len() + 1
-                    || table_options.parameter_columns.iter().any(|column| {
-                        !row.overrides.iter().any(|(name, value)| {
-                            name.eq_ignore_ascii_case(&column.name)
-                                && value.to_bits() == column.values[index].to_bits()
-                        })
-                    })
-                {
-                    return Err(SimulationError::InvalidConfig(format!(
-                        "AC DATA table row {} does not match the configured parameter values",
-                        index + 1
-                    )));
-                }
-            }
-        }
+            let mut with_table = netlist.clone();
+            with_table.data_tables.push(config.authored_table());
+            authored = with_table;
+            &authored
+        };
         let table = self
             .engine_for_netlist(netlist)
             .run_ac_table_with_abort(netlist, table_name, abort)
@@ -245,20 +225,30 @@ impl EngineBridge {
 
         // A table the run authored travels with its request; a request that
         // reached the engine without it in the deck brings it along.
-        let authored;
-        let netlist = match (&config.data_table_name, &config.explicit_frequencies) {
-            (Some(table_name), Some(frequencies))
-                if !config.parameter_columns.is_empty()
-                    && !netlist
-                        .data_tables
-                        .iter()
-                        .any(|table| table.name.eq_ignore_ascii_case(table_name)) =>
+        if let Some(table_name) = config.data_table_name.as_deref() {
+            let authored;
+            let netlist = if let Some(table) = netlist
+                .data_tables
+                .iter()
+                .find(|table| table.name.eq_ignore_ascii_case(table_name))
             {
+                check_frequency_table(
+                    "Noise",
+                    table,
+                    config.explicit_frequencies.as_deref(),
+                    &config.parameter_columns,
+                    abort,
+                )?;
+                netlist
+            } else if !config.parameter_columns.is_empty() {
+                config
+                    .validate()
+                    .map_err(|errors| SimulationError::InvalidConfig(errors.join("; ")))?;
                 let mut with_table = netlist.clone();
                 with_table.data_tables.push(
                     rspice_simulation_contract::config::AcDataAnalysisConfig {
-                        table_name: table_name.clone(),
-                        frequencies: frequencies.clone(),
+                        table_name: table_name.to_owned(),
+                        frequencies: config.generate_frequencies(),
                         authored: true,
                         parameter_columns: config.parameter_columns.clone(),
                     }
@@ -266,10 +256,9 @@ impl EngineBridge {
                 );
                 authored = with_table;
                 &authored
-            }
-            _ => netlist,
-        };
-        if let Some(table_name) = config.data_table_name.as_deref() {
+            } else {
+                netlist
+            };
             let table = engine
                 .run_noise_table_named_with_input_source_and_abort(
                     netlist,
@@ -419,6 +408,70 @@ impl EngineBridge {
 fn nonempty_trimmed(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// A request can carry a snapshot of the same table as the deck. Check it
+/// before solving, without copying every name and override into every row.
+fn check_frequency_table(
+    analysis: &str,
+    table: &rspice_core::netlist::DataTable,
+    frequencies: Option<&[f64]>,
+    columns: &[AcDataParameterColumn],
+    abort: &dyn AbortSignal,
+) -> Result<(), SimulationError> {
+    let invalid = |error| SimulationError::InvalidConfig(format!("{analysis} DATA {error}"));
+    let axis = table.frequency_column().map_err(invalid)?;
+    let axis_mismatch = || {
+        SimulationError::InvalidConfig(format!(
+            "{analysis} DATA table does not match the configured frequency axis"
+        ))
+    };
+    if frequencies.is_some_and(|values| table.rows.len() != values.len()) {
+        return Err(axis_mismatch());
+    }
+    let mut bindings = Vec::with_capacity(columns.len());
+    if !columns.is_empty() {
+        let positions = table
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name.to_ascii_uppercase(), index))
+            .collect::<HashMap<_, _>>();
+        if positions.len() != columns.len() + 1 {
+            return Err(SimulationError::InvalidConfig(format!(
+                "{analysis} DATA table does not match the configured parameter columns"
+            )));
+        }
+        for column in columns {
+            let Some(&position) = positions.get(&column.name.to_ascii_uppercase()) else {
+                return Err(SimulationError::InvalidConfig(format!(
+                    "{analysis} DATA table is missing parameter '{}'",
+                    column.name
+                )));
+            };
+            bindings.push((position, &column.values));
+        }
+    }
+    for (index, row) in table.rows.iter().enumerate() {
+        ensure_not_aborted(abort)?;
+        let frequency = table
+            .validate_frequency_row(index, row, axis)
+            .map_err(invalid)?;
+        if frequencies.is_some_and(|values| frequency.to_bits() != values[index].to_bits()) {
+            return Err(axis_mismatch());
+        }
+        if bindings.iter().any(|&(position, values)| {
+            values
+                .get(index)
+                .is_none_or(|v| row[position].to_bits() != v.to_bits())
+        }) {
+            return Err(SimulationError::InvalidConfig(format!(
+                "{analysis} DATA table row {} does not match the configured parameter values",
+                index + 1
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_ac_results(
@@ -861,6 +914,49 @@ R3 n 0 3k
         };
         assert_eq!(frequencies, axis);
         assert_eq!(measurements[0].value, Some(10.));
+    }
+
+    #[test]
+    fn noise_data_matches_the_requested_axis_and_parameter_columns_before_solving() {
+        let deck = rspice_core::Netlist::parse(
+            "table identity\n.param p=1 q=2\nV1 in 0 AC 1\nR1 in out {p*1k}\nR2 out 0 {q*1k}\n\
+             .data SWEEP q HERTZ p\n2 10 1\n3 20 4\n.enddata\n.end\n",
+        )
+        .unwrap();
+        let bridge = EngineBridge::new();
+        let mut noise = NoiseAnalysisConfig {
+            output_node: "out".into(),
+            input_source: "V1".into(),
+            data_table_name: Some("sweep".into()),
+            explicit_frequencies: Some(vec![10., 20.]),
+            parameter_columns: vec![
+                AcDataParameterColumn {
+                    name: "P".into(),
+                    values: vec![1., 4.],
+                },
+                AcDataParameterColumn {
+                    name: "q".into(),
+                    values: vec![2., 3.],
+                },
+            ],
+            ..NoiseAnalysisConfig::default()
+        };
+        bridge.run_noise(&deck, &noise, &NoAbort).unwrap();
+        let mut missing = deck.clone();
+        missing.data_tables.clear();
+        bridge.run_noise(&missing, &noise, &NoAbort).unwrap();
+        let mismatch = |noise: &NoiseAnalysisConfig, reason: &str| {
+            let error = bridge.run_noise(&deck, noise, &NoAbort).unwrap_err();
+            assert!(matches!(error, SimulationError::InvalidConfig(_)));
+            assert!(error.to_string().contains(reason), "{error}");
+        };
+        noise.explicit_frequencies = Some(vec![10., 20.0_f64.next_up()]);
+        mismatch(&noise, "frequency axis");
+        noise.explicit_frequencies = Some(vec![10., 20.]);
+        noise.parameter_columns[0].values[1] = 4.0_f64.next_up();
+        mismatch(&noise, "row 2");
+        noise.parameter_columns.pop();
+        mismatch(&noise, "columns");
     }
 
     #[test]
