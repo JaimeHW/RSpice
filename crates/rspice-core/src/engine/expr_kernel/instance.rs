@@ -248,6 +248,30 @@ impl InstalledKernel {
         dialect == self.dialect && domain == self.domain
     }
 
+    // A changed input layout needs its own binding. Keep the original
+    // source's derivative entries, rounding policy and cache budget.
+    #[cold]
+    fn compile_variant(
+        &self,
+        program: &CompiledExpr,
+        dialect: ExpressionDialect,
+        domain: LogarithmDomain,
+    ) -> Option<Arc<Self>> {
+        let entries = self.entries(&[Entry::Value, Entry::Linearize, Entry::Direction])?;
+        compile_entries(
+            program,
+            Binding {
+                dialect,
+                domain,
+                entries,
+                derivatives: Derivatives::Ordinary,
+                rounding: self.rounding.is_some(),
+                cache_bytes: self.cache_bytes,
+            },
+            "Behavioural source",
+        )
+    }
+
     /// This expression's kernel in `dialect` and `domain`, which differ
     /// from its own, with the entries this one has, compiled from `program`
     /// when a call first asks; `None`, the decline counted, where it does
@@ -259,21 +283,8 @@ impl InstalledKernel {
         dialect: ExpressionDialect,
         domain: LogarithmDomain,
     ) -> Option<&InstalledKernel> {
-        let kernel = self.siblings[sibling_place(dialect, domain)].get_or_init(|| {
-            let entries = self.entries(&[Entry::Value, Entry::Linearize, Entry::Direction])?;
-            compile_entries(
-                program,
-                Binding {
-                    dialect,
-                    domain,
-                    entries,
-                    derivatives: Derivatives::Ordinary,
-                    rounding: self.rounding.is_some(),
-                    cache_bytes: self.cache_bytes,
-                },
-                "Behavioural source",
-            )
-        });
+        let kernel = self.siblings[sibling_place(dialect, domain)]
+            .get_or_init(|| self.compile_variant(program, dialect, domain));
         match kernel {
             Some(kernel) => Some(kernel),
             None => {
@@ -688,6 +699,10 @@ impl InstalledKernel {
 }
 
 impl ExpressionKernel for InstalledKernel {
+    fn compile_dc_projection(&self, program: &CompiledExpr) -> Option<crate::expr::ExprKernelRef> {
+        Some(self.compile_variant(program, self.dialect, self.domain)?)
+    }
+
     fn execute_raw(
         &self,
         program: &CompiledExpr,

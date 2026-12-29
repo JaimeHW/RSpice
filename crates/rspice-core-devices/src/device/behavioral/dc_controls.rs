@@ -115,6 +115,11 @@ impl Projection {
                 |branch| BehavioralBranchResolution::Branch(nodes + program.branch_map[branch]),
             )
             .expect("projected references come from a bound program");
+        if let Some(kernel) = program.kernel()
+            && let Some(projected) = kernel.compile_dc_projection(&expression.program)
+        {
+            Arc::make_mut(&mut expression.program).install_kernel(projected);
+        }
         let inputs = vec![0.; offset + pairs.len()];
         Self {
             expression,

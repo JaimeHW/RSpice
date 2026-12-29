@@ -52,6 +52,12 @@ pub(super) fn value_kernel_installer() -> Option<ValueKernelInstaller> {
 /// derivative family declines that family. A kernel declines before it
 /// changes any state.
 pub trait ExpressionKernel: Debug + Send + Sync {
+    /// Bind a separate program whose imposed DC drops are explicit inputs.
+    /// Only a source using this projection needs the second kernel.
+    fn compile_dc_projection(&self, _program: &CompiledExpr) -> Option<ExprKernelRef> {
+        None
+    }
+
     /// What the bytecode VM's raw evaluation of `program` returns at
     /// `context`, before Xyce's boundary rule, leaving `sdt` exactly as the
     /// VM leaves its trial state. `sdt` holds a slot for each of the
