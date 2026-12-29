@@ -6,9 +6,10 @@
 //! run but the last, a run of equal neighbours under one span, and the head
 //! row itself stating the last coordinate. Transposed, as the Detail-Transpose
 //! view, a point is a row, under section bands, the nominal point first:
-//! each point's mark and coordinates lead its row, every specification is a
-//! column to sort by, and each one's limit, worst, least and greatest value
-//! are pinned under the rows.
+//! each point's mark and coordinates lead its row, and every specification is
+//! a column to sort by, headed by its name over its limit. What the run gave a
+//! specification as a whole is the right panel's, which has one for its
+//! subject whatever is selected.
 //!
 //! Nothing here judges a value. Every cell is the verification sheet's, and
 //! its colour is the sheet's status for it: a failure, an error and a value
@@ -27,7 +28,8 @@ use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line}
 use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::ui::widgets::table::{
-    Cell, Column, ContextRequest, DataTable, RowKey, Selection, SortKey, Span, TableState, TextRun,
+    Cell, Column, ContextRequest, CopiedOnly, DataTable, RowKey, Selection, SortKey, Span,
+    TableState, TextRun,
 };
 use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::requests::{SetFamilyFilter, ShowSweepOutput};
@@ -36,7 +38,6 @@ use crate::workbench::simulate::commands::SimulateCommand;
 mod grouped;
 
 use grouped::points_table;
-pub(crate) use grouped::specification_facts;
 pub(super) use grouped::{
     MARK_COLUMN_W, failure_wash, limit_runs, reading, reading_cell, used_fraction,
 };
@@ -44,12 +45,10 @@ pub(super) use grouped::{
 /// The transposed arrangement's table: a specification a row.
 const SPECIFICATIONS_ID: &str = "verify.corners";
 
-/// The transposed arrangement's leading columns: Specification, Limit, Min,
-/// Max.
-/// All four stay put while the points scroll, as ADE Assembler's Detail view
-/// reads a specification's spread across the run before its corners: the
-/// worst case is the row's answer, so it never scrolls out of view.
-pub(super) const LEADING: usize = 4;
+/// The transposed arrangement's leading columns: Specification and Limit.
+/// Both stay put while the points scroll. The row's worst, least and
+/// greatest value are the right panel's.
+pub(super) const LEADING: usize = 2;
 /// Least width of a point or specification column.
 const VALUE_COLUMN_MIN_W: f32 = 88.0;
 /// The word the nominal point's head starts with.
@@ -370,26 +369,32 @@ pub(crate) fn limit_text(row: &Row) -> String {
 /// What a tracked specification's empty limit says on hover.
 pub(super) const TRACKED_HINT: &str = "Tracked: recorded, not judged.";
 
-/// A limit's cell: its words in mono, the guard band on hover when it has
-/// one, nothing for a specification that only tracks its value.
-fn limit_cell(row: &Row) -> Cell {
-    let text = limit_text(row);
-    if text.is_empty() {
-        return Cell::empty().hint(TRACKED_HINT);
+/// What a limit says on hover: that it is tightened by its guard band where
+/// it has one, or that there is none to judge by.
+fn limit_hint(row: &Row) -> Option<String> {
+    if limit_text(row).is_empty() {
+        Some(TRACKED_HINT.to_owned())
+    } else {
+        (row.guard_band > 0.0).then(|| {
+            format!(
+                "Judged against the limit tightened by its guard band of {}.",
+                format_bound(row.guard_band, &row.unit)
+            )
+        })
     }
-    with_guard_band(row, Cell::number(text))
 }
 
-/// `cell`, a limit's, saying on hover that the limit is tightened by its
-/// guard band when it has one.
+/// A limit's cell: its words in mono, nothing for a specification that only
+/// tracks its value, and on hover what [`limit_hint`] says of it.
+fn limit_cell(row: &Row) -> Cell {
+    with_guard_band(row, Cell::number(limit_text(row)))
+}
+
+/// `cell`, a limit's, saying on hover what [`limit_hint`] says of it.
 pub(super) fn with_guard_band(row: &Row, cell: Cell) -> Cell {
-    if row.guard_band > 0.0 {
-        cell.hint(format!(
-            "Judged against the limit tightened by its guard band of {}.",
-            format_bound(row.guard_band, &row.unit)
-        ))
-    } else {
-        cell
+    match limit_hint(row) {
+        Some(hint) => cell.hint(hint),
+        None => cell,
     }
 }
 
@@ -671,6 +676,17 @@ pub(crate) fn selected_point(
     }
 }
 
+/// The specification whose row the reader selected by its name or its limit,
+/// so at no point: a row of the transposed arrangement.
+fn selected_specification(sheet: &Sheet, session: &VerificationSessionState) -> Option<usize> {
+    let selection = session.corners_table.selection.as_ref()?;
+    let Some(RowKey::Number(key)) = selection.key else {
+        return None;
+    };
+    let row = usize::try_from(key).ok()?;
+    (!session.corners_by_point && row < sheet.rows.len()).then_some(row)
+}
+
 /// The same cell selected in the other arrangement, once the reader turns the
 /// table: a point with no specification has no cell in the transposed one.
 pub(super) fn turned_selection(
@@ -817,15 +833,39 @@ pub(crate) const fn status_word(status: CellStatus) -> &'static str {
     }
 }
 
-/// What the inspector states of the selected Corners cell: the point's
-/// conditions, then what it gave the specification and where that came from.
-pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> Vec<FactSection> {
+/// What the inspector states of what is selected in Corners: the
+/// specification's answer across the run, then what the selected point is and
+/// what it gave. With nothing selected, the first failing specification's
+/// answer, else the first's.
+pub(crate) fn corners_facts(model: &Model, session: &VerificationSessionState) -> Vec<FactSection> {
     let Some(sheet) = model.simulation.verification_sheet() else {
         return Vec::new();
     };
-    let Some(selected) = selected_point(sheet, session) else {
-        return Vec::new();
+    let selected = selected_point(sheet, session);
+    let specification = match selected {
+        Some(selected) => selected.row,
+        None => selected_specification(sheet, session).or_else(|| {
+            sheet
+                .rows
+                .iter()
+                .position(|row| matches!(row.status, Some(RowStatus::Fail | RowStatus::Error)))
+                .or_else(|| (!sheet.rows.is_empty()).then_some(0))
+        }),
     };
+    let mut sections = Vec::new();
+    if let Some(row) = specification.and_then(|row| sheet.rows.get(row)) {
+        sections.push(specification_facts(sheet, row));
+    }
+    if let Some(selected) = selected {
+        sections.extend(point_facts(model, sheet, selected));
+    }
+    sections
+}
+
+/// The point `selected` names: what it gave its specification and where that
+/// came from, then its conditions; a point no specification of which is
+/// selected, its conditions, then what it gave every one.
+fn point_facts(model: &Model, sheet: &Sheet, selected: SelectedPoint) -> Vec<FactSection> {
     let point = &sheet.points[selected.point];
     // Each file the point read sections from, where its record says which.
     let mut axes = point
@@ -854,71 +894,112 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         NOMINAL.to_owned(),
         if point.nominal { "Yes" } else { "No" }.to_owned(),
     ));
-    let mut sections = vec![FactSection {
-        title: point_name(point),
-        rows: conditions,
-    }];
-    if selected.row.is_none() && !sheet.rows.is_empty() {
-        // The whole point: what it gave every specification, against the
-        // limit and by the margin.
-        sections.push(FactSection {
-            title: "Values".to_owned(),
-            rows: sheet
-                .rows
-                .iter()
-                .map(|row| {
-                    let cell = &row.cells[selected.point];
-                    let value = reading_words(row, cell)
-                        .unwrap_or_else(|| status_word(cell.status).to_owned());
-                    (row.name.clone(), value)
-                })
-                .collect(),
-        });
-    }
-    if let Some(row_index) = selected.row {
-        let row = &sheet.rows[row_index];
-        let cell = &row.cells[selected.point];
-        let mut rows = vec![(
-            "Value".to_owned(),
-            cell.value.map_or_else(
-                || status_word(cell.status).to_owned(),
-                |value| format_value(value, &row.unit),
-            ),
-        )];
-        if let Some((value, margin)) = cell.value.zip(cell.signed_margin) {
-            rows.push((
-                "Margin".to_owned(),
-                difference_text(margin, value, &row.unit),
-            ));
-        }
-        let limit = limit_text(row);
-        if !limit.is_empty() {
-            rows.push(("Limit".to_owned(), limit));
-        }
-        if let Some(status) = judged_status(row, cell) {
-            rows.push(("Status".to_owned(), status_word(status).to_owned()));
-        }
-        if let Some((analysis, evidence)) = cell.evidence.and_then(|evidence| {
-            let run = model.simulation.active_run()?;
-            Some((run.analyses.get(evidence.analysis)?, evidence))
-        }) {
-            rows.push(("Analysis".to_owned(), analysis.label.clone()));
-            // Of many trials at the point, the one whose value stands there.
-            let trial = analysis.trial().map(|trial| trial.member()).or_else(|| {
-                let family = analysis.family_metadata.as_ref()?;
-                let member = &family.member_measurements().get(evidence.sample?)?.member;
-                Some(member.clone())
+    let title = point_name(point);
+    let Some(row) = selected.row.and_then(|row| sheet.rows.get(row)) else {
+        let mut sections = vec![FactSection {
+            title,
+            rows: conditions,
+        }];
+        if !sheet.rows.is_empty() {
+            // The whole point: what it gave every specification, against the
+            // limit and by the margin.
+            sections.push(FactSection {
+                title: "Values".to_owned(),
+                rows: sheet
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        let cell = &row.cells[selected.point];
+                        let value = reading_words(row, cell)
+                            .unwrap_or_else(|| status_word(cell.status).to_owned());
+                        (row.name.clone(), value)
+                    })
+                    .collect(),
             });
-            if let Some(number) = trial.and_then(|member| member.trial_number()) {
-                rows.push(("Trial".to_owned(), number.to_string()));
-            }
         }
-        sections.push(FactSection {
-            title: row.name.clone(),
-            rows,
-        });
+        return sections;
+    };
+    let cell = &row.cells[selected.point];
+    let mut rows = vec![(
+        "Value".to_owned(),
+        cell.value.map_or_else(
+            || status_word(cell.status).to_owned(),
+            |value| format_value(value, &row.unit),
+        ),
+    )];
+    if let Some((value, margin)) = cell.value.zip(cell.signed_margin) {
+        rows.push((
+            "Margin".to_owned(),
+            difference_text(margin, value, &row.unit),
+        ));
     }
-    sections
+    if let Some(status) = judged_status(row, cell) {
+        rows.push(("Status".to_owned(), status_word(status).to_owned()));
+    }
+    if let Some((analysis, evidence)) = cell.evidence.and_then(|evidence| {
+        let run = model.simulation.active_run()?;
+        Some((run.analyses.get(evidence.analysis)?, evidence))
+    }) {
+        rows.push(("Analysis".to_owned(), analysis.label.clone()));
+        // Of many trials at the point, the one whose value stands there.
+        let trial = analysis.trial().map(|trial| trial.member()).or_else(|| {
+            let family = analysis.family_metadata.as_ref()?;
+            let member = &family.member_measurements().get(evidence.sample?)?.member;
+            Some(member.clone())
+        });
+        if let Some(number) = trial.and_then(|member| member.trial_number()) {
+            rows.push(("Trial".to_owned(), number.to_string()));
+        }
+    }
+    rows.extend(conditions);
+    vec![FactSection { title, rows }]
+}
+
+/// What the run gave one specification: its worst value and where it fell,
+/// its least and its greatest, its limit, and how many of the points it
+/// judged pass.
+fn specification_facts(sheet: &Sheet, row: &Row) -> FactSection {
+    let mut rows = Vec::new();
+    let mut state = |label: &str, value: String| rows.push((label.to_owned(), value));
+    if let Some(value) = row.worst.as_ref().and_then(|worst| worst.value) {
+        state("Worst", format_value(value, &row.unit));
+        if let Some(point) = row.worst.as_ref().and_then(|worst| worst.point)
+            && let Some(point) = sheet.points.get(point)
+        {
+            state("Worst at", point_name(point));
+        }
+    }
+    if let Some((low, high)) = extremes(row) {
+        state("Min", format_value(low, &row.unit));
+        state("Max", format_value(high, &row.unit));
+    }
+    let limit = limit_text(row);
+    if !limit.is_empty() {
+        state("Limit", limit);
+    }
+    let judged = row
+        .cells
+        .iter()
+        .filter_map(|cell| judged_status(row, cell))
+        .collect::<Vec<_>>();
+    if !judged.is_empty() {
+        let passing = judged
+            .iter()
+            .filter(|status| matches!(status, CellStatus::Pass | CellStatus::Near))
+            .count();
+        state(
+            "Passing",
+            format!(
+                "{} of {}",
+                grouped_count(passing),
+                grouped_count(judged.len())
+            ),
+        );
+    }
+    FactSection {
+        title: row.name.clone(),
+        rows,
+    }
 }
 
 /// The sheet as Corners shows it, as comma-separated values: values in the
@@ -1290,8 +1371,6 @@ fn specifications_table(
     let mut columns = vec![
         Column::name("Specification", 160.0),
         Column::number("Limit", 112.0),
-        Column::number("Min", 96.0),
-        Column::number("Max", 96.0),
     ];
     columns.extend(sheet.points.iter().zip(&heads.heads).map(|(point, head)| {
         Column::number(head, value_column_width(ui, head)).tooltip(point_detail(point))
@@ -1301,6 +1380,15 @@ fn specifications_table(
         .map(|row| RowKey::Number(*row as u64))
         .collect::<Vec<_>>();
     let copy = copy_asked(ui, SPECIFICATIONS_ID);
+    // A copied row carries its least and its greatest value, as the exported
+    // file does.
+    let spread = |index: usize| {
+        let row = &sheet.rows[rows[index]];
+        let (low, high) = extremes(row).unzip();
+        [low, high]
+            .map(|value| value.map_or_else(String::new, |value| format_value(value, &row.unit)))
+            .to_vec()
+    };
     let response = DataTable::new(SPECIFICATIONS_ID, &columns, rows.len())
         .state(state)
         .keys(&keys)
@@ -1309,15 +1397,13 @@ fn specifications_table(
         .cell_selection()
         .max_height(ui.available_height())
         .copy_selection(copy)
+        .copied_only(CopiedOnly {
+            after: LEADING - 1,
+            heads: &["Min", "Max"],
+            words: &spread,
+        })
         .show(ui, |index| {
             let row = &sheet.rows[rows[index]];
-            let number = |value: f64| {
-                Cell::number(format_value(value, &row.unit)).sort_by(SortKey::Number(value))
-            };
-            let (low, high) = extremes(row)
-                .map_or((Cell::absent(), Cell::absent()), |(low, high)| {
-                    (number(low), number(high))
-                });
             let name = Cell::text(&row.name);
             let mut cells = vec![
                 if row.name == row.measurement {
@@ -1326,8 +1412,6 @@ fn specifications_table(
                     name.hint(&row.measurement)
                 },
                 limit_cell(row),
-                low,
-                high,
             ];
             cells.extend(row.cells.iter().map(|cell| value_cell(row, cell)));
             cells

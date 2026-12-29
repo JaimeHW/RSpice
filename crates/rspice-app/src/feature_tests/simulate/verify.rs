@@ -54,12 +54,12 @@ fn the_inspector_and_the_toolbar_name_each_view_by_its_label() {
     }
 }
 
-/// A wide run keeps Corners' worst-case summary in view: transposed, a
-/// specification a row, in a 1440 x 900 window with both docks open, a
-/// twelve-point sweep scrolled to its last point still shows Min and Max
-/// beside Specification and Limit, every one of them inside the table.
+/// A wide run keeps in view what each row of Corners is judged by:
+/// transposed, a specification a row, in a 1440 x 900 window with both docks
+/// open, a twelve-point sweep scrolled to its last point still shows
+/// Specification and Limit, both inside the table.
 #[test]
-fn corners_keeps_its_summary_in_view_on_a_wide_run() {
+fn corners_keeps_its_specification_and_limit_in_view_on_a_wide_run() {
     use rspice_app_simulate::workbench::surfaces::verify::raster::{
         PageGeometry, page_pass, seed_run_set,
     };
@@ -102,7 +102,7 @@ fn corners_keeps_its_summary_in_view_on_a_wide_run() {
         }
         geometry
     };
-    let last = 4 + points - 1;
+    let last = 2 + points - 1;
     let opened = window(&mut app);
     assert!(
         opened.one(&format!("table.head.{last}")).is_none(),
@@ -111,13 +111,7 @@ fn corners_keeps_its_summary_in_view_on_a_wide_run() {
     app.state.simulate.verification.corners_table.scroll_x = 1.0e5;
     let scrolled = window(&mut app);
     let table = scrolled.one("table.head").expect("the table's head");
-    for (column, head) in [
-        (0, "Specification"),
-        (1, "Limit"),
-        (2, "Min"),
-        (3, "Max"),
-        (last, "the last point"),
-    ] {
+    for (column, head) in [(0, "Specification"), (1, "Limit"), (last, "the last point")] {
         let cell = scrolled
             .one(&format!("table.head.{column}"))
             .unwrap_or_else(|| panic!("{head} scrolled out of view"));

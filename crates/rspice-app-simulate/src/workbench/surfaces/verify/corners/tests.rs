@@ -336,10 +336,10 @@ fn transpose_and_failing_only_rearrange_the_same_cells() {
     };
     assert_eq!(
         rows(&mut harness, false, false),
-        (18 + 4, 0),
-        "a point per row, then the Summary's four, and no band over the specifications"
+        (18, 0),
+        "a point per row, and no band over the specifications"
     );
-    assert_eq!(rows(&mut harness, false, true), (1 + 4, 0));
+    assert_eq!(rows(&mut harness, false, true), (1, 0));
     assert_eq!(rows(&mut harness, true, false), (2, 2));
     assert_eq!(rows(&mut harness, true, true), (1, 2));
 }
@@ -692,11 +692,12 @@ fn the_selected_cell_states_its_point_value_margin_and_analysis() {
         key: Some(RowKey::Number(0)),
         column: Some(LEADING + point),
     });
-    let facts = point_facts(&harness.model, &harness.state.verification);
+    let facts = corners_facts(&harness.model, &harness.state.verification);
     assert_eq!(facts.len(), 2);
-    assert_eq!(facts[0].title, "SS 1.62 V 125 \u{00b0}C");
+    assert_eq!(facts[0].title, "gain");
+    assert_eq!(facts[1].title, "SS 1.62 V 125 \u{00b0}C");
     assert_eq!(
-        facts[0].rows,
+        facts[1].rows[facts[1].rows.len() - 4..],
         [
             ("Model sections".to_owned(), "SS".to_owned()),
             ("Supply".to_owned(), "1.62 V".to_owned()),
@@ -704,7 +705,6 @@ fn the_selected_cell_states_its_point_value_margin_and_analysis() {
             ("Nominal".to_owned(), "No".to_owned()),
         ]
     );
-    assert_eq!(facts[1].title, "gain");
     let value = |label: &str| {
         facts[1]
             .rows
@@ -718,12 +718,8 @@ fn the_selected_cell_states_its_point_value_margin_and_analysis() {
         .expect("a judged value has a margin");
     assert!(margin < 0.0);
     assert_eq!(value("Margin"), Some("\u{2212}0.6 dB"));
-    assert_eq!(value("Limit"), Some("\u{2265} 40 dB"));
     assert_eq!(value("Status"), Some("Fail"));
     assert_eq!(value("Analysis"), Some("Transient"));
-
-    harness.state.verification.corners_table.selection = None;
-    assert!(point_facts(&harness.model, &harness.state.verification).is_empty());
 }
 
 /// The file holds the sheet as the page shows it: values at full precision,
@@ -865,7 +861,7 @@ fn a_selected_point_states_its_conditions_and_every_value_limit_and_margin() {
         key: Some(RowKey::Number(point as u64)),
         column: Some(0),
     });
-    let facts = point_facts(&harness.model, &harness.state.verification);
+    let facts = corners_facts(&harness.model, &harness.state.verification);
     assert_eq!(facts.len(), 2, "{facts:?}");
     assert_eq!(
         facts[0].rows,
@@ -989,7 +985,7 @@ fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() 
     let ctx = context();
     let (output, geometry) = settled(&ctx, &mut harness);
     let painted = painted(&output);
-    for band in ["Nominal", "Sweep points", "Summary"] {
+    for band in ["Nominal", "Sweep points"] {
         assert!(
             painted.iter().any(|(words, _)| words == band),
             "{band}: {painted:?}"
@@ -1002,45 +998,21 @@ fn the_turned_table_groups_the_nominal_point_the_named_corners_then_the_sweep() 
     );
 }
 
-/// The Summary rows pin each specification's limit, its worst value, then
-/// its least and its greatest value across the run; the worst names its
-/// point on hover.
+/// A specification's head states its limit under its name.
 #[test]
-fn the_summary_rows_state_each_limit_worst_min_and_max() {
-    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
-    let sheet = sheet(&harness);
-    let axes = point_axes(sheet).len().max(1);
-    let rows = grouped::summary_rows(sheet, axes);
-    let labels = rows
-        .iter()
-        .map(|cells| cells[1].text.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(labels, ["Limit", "Worst", "Min", "Max"]);
-    for cells in &rows {
-        assert_eq!(cells.len(), 1 + axes + sheet.rows.len() + 1);
-    }
-    for (index, row) in sheet.rows.iter().enumerate() {
-        let column = 1 + axes + index;
-        let worst = row.worst.as_ref().expect("each specification has a worst");
-        let value = worst.value.expect("the worst has a value");
-        assert_eq!(rows[0][column].text, limit_text(row), "{}", row.name);
-        assert_eq!(
-            rows[1][column].text,
-            format_value(value, &row.unit),
-            "{}",
-            row.name
+fn a_specifications_head_states_its_limit() {
+    let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+    let ctx = context();
+    let (output, _) = settled(&ctx, &mut harness);
+    let painted = painted(&output);
+    for row in &sheet(&harness).rows {
+        let limit = limit_text(row);
+        assert!(!limit.is_empty(), "{} has a limit", row.name);
+        assert!(
+            painted.iter().any(|(words, _)| *words == limit),
+            "{limit}: {painted:?}"
         );
-        let (low, high) = extremes(row).expect("every point measured");
-        assert_eq!(rows[2][column].text, format_value(low, &row.unit));
-        assert_eq!(rows[3][column].text, format_value(high, &row.unit));
     }
-    let gain = &sheet.rows[0];
-    assert_eq!(gain.name, "gain");
-    assert_eq!(
-        grouped::worst_point(sheet, gain).as_deref(),
-        Some("SS 1.62 V 125 \u{00b0}C"),
-        "gain's worst is the point that fails it"
-    );
 }
 
 /// The point of a run-set sweep at `process`, `volts` and `celsius`.
@@ -1088,36 +1060,58 @@ fn a_value_states_its_limit_and_its_margin_on_hover() {
     );
 }
 
-/// With no point selected, the inspector states each specification: its
-/// worst value and the point it fell at, and how many of the points it
-/// judged pass; its limit is the table's Limit row, not the inspector's.
+/// The right panel states one specification's answer across the run: the
+/// first failing one's while nothing is selected, and the one whose row or
+/// column is.
 #[test]
-fn with_no_point_selected_the_inspector_states_each_specification() {
-    let harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
+fn the_panel_states_the_selected_specifications_answer() {
+    let mut harness = run_set_app(&["TT", "SS", "FF"], &SUPPLIES, &[27.0, 125.0]);
     assert!(harness.state.verification.corners_table.selection.is_none());
-    assert!(point_facts(&harness.model, &harness.state.verification).is_empty());
-    let facts = specification_facts(&harness.model);
-    let sheet = sheet(&harness);
-    assert_eq!(
+    let facts = corners_facts(&harness.model, &harness.state.verification);
+    let titles = |facts: &[FactSection]| {
         facts
             .iter()
-            .map(|facts| facts.title.as_str())
-            .collect::<Vec<_>>(),
-        ["gain", "idd"]
-    );
-    let gain = &sheet.rows[0];
+            .map(|facts| facts.title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&facts), ["gain"], "gain is the one that fails");
+    let gain = sheet(&harness).rows[0].clone();
     let worst = gain.worst.as_ref().expect("gain has a worst");
+    let (low, high) = extremes(&gain).expect("every point measured");
+    let row = |label: &str, value: String| (label.to_owned(), value);
     assert_eq!(
         facts[0].rows,
         [
-            (
-                "Worst".to_owned(),
+            row(
+                "Worst",
                 format_value(worst.value.expect("a value"), &gain.unit)
             ),
-            ("Worst at".to_owned(), "SS 1.62 V 125 \u{00b0}C".to_owned()),
-            ("Passing".to_owned(), "17 of 18".to_owned()),
+            row("Worst at", "SS 1.62 V 125 \u{00b0}C".to_owned()),
+            row("Min", format_value(low, &gain.unit)),
+            row("Max", format_value(high, &gain.unit)),
+            row("Limit", limit_text(&gain)),
+            row("Passing", "17 of 18".to_owned()),
         ]
     );
+    // The row of a specification, chosen by its name.
+    harness.state.verification.corners_by_point = false;
+    harness.state.verification.corners_table.selection = Some(Selection {
+        row: 1,
+        key: Some(RowKey::Number(1)),
+        column: Some(0),
+    });
+    let facts = corners_facts(&harness.model, &harness.state.verification);
+    assert_eq!(titles(&facts), ["idd"]);
+    // A cell of its column, with the point it is at.
+    harness.state.verification.corners_by_point = true;
+    harness.state.verification.corners_table.selection = Some(Selection {
+        row: 0,
+        key: Some(RowKey::Number(0)),
+        column: Some(point_leading(sheet(&harness)) + 1),
+    });
+    let facts = corners_facts(&harness.model, &harness.state.verification);
+    assert_eq!(titles(&facts)[0], "idd");
+    assert_eq!(facts.len(), 2);
 }
 
 /// The points table's first point, the nominal one, and the centre of its
@@ -1278,4 +1272,35 @@ fn a_points_menu_opens_plots_and_copies_it() {
         .collect::<Vec<_>>()
         .join("\t");
     assert_eq!(copied(&output), Some(format!("{heads}\n{line}")));
+}
+
+/// A specification's copied row carries its least and its greatest value
+/// after its limit, though the table has no column for them.
+#[test]
+fn a_copied_specification_row_carries_its_min_and_max() {
+    let mut harness = run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
+    harness.state.verification.corners_by_point = false;
+    let ctx = context();
+    let (_, geometry) = settled(&ctx, &mut harness);
+    let at = geometry.all("table.row")[0].left_center() + egui::vec2(20.0, 0.0);
+    let _ = take_from_menu(&ctx, &mut harness, at, 2);
+    let (output, _) = frame(&ctx, &mut harness, Vec::new());
+    let copied = copied(&output).expect("the row is copied");
+    let lines = copied
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    assert_eq!(lines[0][..4], ["Specification", "Limit", "Min", "Max"]);
+    let row = &sheet(&harness).rows[0];
+    let (low, high) = extremes(row).expect("every point measured");
+    assert_eq!(
+        lines[1][..4],
+        [
+            "gain".to_owned(),
+            limit_text(row),
+            format_value(low, &row.unit),
+            format_value(high, &row.unit),
+        ]
+    );
+    assert_eq!(lines[1].len(), 4 + sheet(&harness).points.len());
 }

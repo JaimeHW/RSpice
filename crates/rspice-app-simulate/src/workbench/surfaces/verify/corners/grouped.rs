@@ -4,21 +4,19 @@
 //! A row leads with its point's mark, where it has something to say, then
 //! its coordinates, then each specification's value: the number bright and its unit muted, over a
 //! meter of how much of its limit it uses, washed red where it fails. A
-//! specification's head names it, its limit on hover. Under the rows the
-//! Summary band pins each specification's limit, its worst value, red where
-//! it fails and the point it fell at on hover, then its least and its
-//! greatest.
+//! specification's head names it over its limit. What the run gave a
+//! specification as a whole, its worst, its least and its greatest value, is
+//! the right panel's.
 
 use super::*;
 use crate::ui::widgets::table::{
-    CELL_PAD, Group, LineHeights, TABLE_EDGE_INSET, Tone, fitted_standard_width, reading_runs,
+    CELL_PAD, Group, TABLE_EDGE_INSET, Tone, fitted_standard_width, reading_runs,
 };
 use crate::ui::widgets::{Outcome, PROBLEM_MARK_SIDE};
 
 /// Width of the leading column: its mark between the table's edge inset and
 /// a cell's pad.
 pub(in super::super) const MARK_COLUMN_W: f32 = TABLE_EDGE_INSET + PROBLEM_MARK_SIDE + CELL_PAD;
-/// The id the Summary rows continue.
 const TABLE_ID: &str = "verify.corners.points";
 
 /// The rows the table lists, in the order it lists them, and the section
@@ -178,65 +176,9 @@ pub(in super::super) fn limit_runs(text: &str) -> Vec<TextRun> {
     runs
 }
 
-/// A specification's limit as the Summary states it, its guard band on
-/// hover; nothing for a specification that only tracks its value.
-fn limit_summary(row: &Row) -> Cell {
-    let text = limit_text(row);
-    if text.is_empty() {
-        return Cell::empty().hint(TRACKED_HINT);
-    }
-    with_guard_band(row, Cell::runs(limit_runs(&text)))
-}
-
-/// The point whose cell holds a row's worst value, by its name.
-pub(super) fn worst_point(sheet: &Sheet, row: &Row) -> Option<String> {
-    let point = row.worst.as_ref()?.point?;
-    sheet.points.get(point).map(point_name)
-}
-
-/// The Summary rows: each specification's limit, its worst value with the
-/// point it fell at on hover, then its least and its greatest, a row each;
-/// `axes` columns stand between the mark and the first specification.
-pub(super) fn summary_rows(sheet: &Sheet, axes: usize) -> Vec<Vec<Cell>> {
-    let lead = |label: &str| {
-        let mut cells = vec![Cell::empty(), Cell::text(label)];
-        cells.extend((1..axes).map(|_| Cell::empty()));
-        cells
-    };
-    let mut limit = lead("Limit");
-    let mut worst = lead("Worst");
-    let mut least = lead("Min");
-    let mut most = lead("Max");
-    for row in &sheet.rows {
-        limit.push(limit_summary(row));
-        let status = row.worst.as_ref().and_then(|worst| {
-            let point = worst.point?;
-            judged_status(row, row.cells.get(point)?)
-        });
-        worst.push(match row.worst.as_ref().and_then(|worst| worst.value) {
-            Some(value) => {
-                let cell = toned(reading(value, &row.unit), tone_of(status));
-                match worst_point(sheet, row) {
-                    Some(name) => cell.hint(format!("Worst at {name}")),
-                    None => cell,
-                }
-            }
-            None => Cell::empty(),
-        });
-        let (low, high) = extremes(row).unzip();
-        least.push(low.map_or_else(Cell::empty, |low| Cell::runs(reading(low, &row.unit))));
-        most.push(high.map_or_else(Cell::empty, |high| Cell::runs(reading(high, &row.unit))));
-    }
-    for cells in [&mut limit, &mut worst, &mut least, &mut most] {
-        cells.push(Cell::empty());
-    }
-    vec![limit, worst, least, most]
-}
-
-/// The points table over `shown` points, then its Summary rows: every
-/// column as wide as the widest of its head and its cells, the Summary's
-/// among them, with no least width, and a last one taking the rest so the
-/// table and its head meet both edges.
+/// The points table over `shown` points: every column as wide as the widest
+/// of its head, its limit and its cells, with no least width, and a last one
+/// taking the rest so the table and its head meet both edges.
 pub(super) fn points_table(
     ui: &mut Ui,
     (run, sheet): (Option<&crate::state::SimulationRun>, &Sheet),
@@ -268,15 +210,8 @@ pub(super) fn points_table(
             cells
         })
         .collect();
-    let summary = summary_rows(sheet, axes.len().max(1));
     let fit = |ui: &Ui, head: &str, column: usize| {
-        fitted_standard_width(
-            ui,
-            head,
-            rows.iter()
-                .chain(summary.iter())
-                .filter_map(|cells| cells.get(column)),
-        )
+        fitted_standard_width(ui, head, rows.iter().filter_map(|cells| cells.get(column)))
     };
     let mut columns = vec![Column::words("", MARK_COLUMN_W)];
     if axes.is_empty() {
@@ -294,10 +229,12 @@ pub(super) fn points_table(
         }));
     }
     columns.extend(sheet.rows.iter().enumerate().map(|(index, row)| {
-        let column = Column::number(&row.name, fit(ui, &row.name, leading + index));
-        match limit_text(row) {
-            limit if limit.is_empty() => column,
-            limit => column.tooltip(format!("Limit {limit}")),
+        let limit = limit_text(row);
+        let width = fit(ui, &row.name, leading + index).max(fitted_standard_width(ui, &limit, []));
+        let column = Column::number(&row.name, width).under(limit);
+        match limit_hint(row) {
+            Some(hint) => column.tooltip(hint),
+            None => column,
         }
     }));
     columns.push(Column::name("", 0.0).unsortable());
@@ -305,8 +242,6 @@ pub(super) fn points_table(
         .iter()
         .map(|point| RowKey::Number(*point as u64))
         .collect::<Vec<_>>();
-    // The Summary band and its rows.
-    let summary_h = LineHeights::standard(&t).row * (summary.len() + 1) as f32;
     let copy = copy_asked(ui, TABLE_ID);
     let response = DataTable::new(TABLE_ID, &columns, order.len())
         .state(state)
@@ -314,18 +249,10 @@ pub(super) fn points_table(
         .groups(&groups)
         .freeze(leading)
         .cell_selection()
-        .max_height(ui.available_height() - summary_h)
+        .max_height(ui.available_height())
         .standard_rows()
         .copy_selection(copy)
         .show(ui, |index| rows[index].clone());
-    // The Summary's rows are four views of each specification, not a set
-    // of like things, so its band states no count.
-    let band = [Group::new("Summary", 0).uncounted()];
-    let _ = DataTable::new("verify.corners.summary", &columns, summary.len())
-        .continues(TABLE_ID)
-        .groups(&band)
-        .standard_rows()
-        .show(ui, |index| summary[index].clone());
     // A value's cell names its specification; the mark and the coordinates,
     // the specification the point's mark speaks for.
     let column = state
@@ -348,51 +275,4 @@ pub(super) fn points_table(
     Asked {
         act: opened.or(menu),
     }
-}
-
-/// What the run gave each specification, for the inspector while no point
-/// is selected: its worst value and where it fell, and how many of the
-/// points it judged pass. Its limit is the table's Limit row.
-pub(crate) fn specification_facts(model: &Model) -> Vec<FactSection> {
-    let Some(sheet) = model.simulation.verification_sheet() else {
-        return Vec::new();
-    };
-    sheet
-        .rows
-        .iter()
-        .map(|row| {
-            let mut rows = Vec::new();
-            if let Some(value) = row.worst.as_ref().and_then(|worst| worst.value) {
-                rows.push(("Worst".to_owned(), format_value(value, &row.unit)));
-                // On a row of its own: a point named by several values is
-                // longer than the room beside a reading.
-                if let Some(name) = worst_point(sheet, row) {
-                    rows.push(("Worst at".to_owned(), name));
-                }
-            }
-            let judged = row
-                .cells
-                .iter()
-                .filter_map(|cell| judged_status(row, cell))
-                .collect::<Vec<_>>();
-            if !judged.is_empty() {
-                let passing = judged
-                    .iter()
-                    .filter(|status| matches!(status, CellStatus::Pass | CellStatus::Near))
-                    .count();
-                rows.push((
-                    "Passing".to_owned(),
-                    format!(
-                        "{} of {}",
-                        grouped_count(passing),
-                        grouped_count(judged.len())
-                    ),
-                ));
-            }
-            FactSection {
-                title: row.name.clone(),
-                rows,
-            }
-        })
-        .collect()
 }

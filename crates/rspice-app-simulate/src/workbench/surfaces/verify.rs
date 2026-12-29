@@ -42,9 +42,7 @@ use reference::reference_view;
 use regression_contract::*;
 use specifications::specifications;
 
-pub(crate) use corners::{
-    FactSection, corners_line, failing_points, point_facts, specification_facts,
-};
+pub(crate) use corners::{FactSection, corners_facts, corners_line, failing_points};
 pub(crate) use monte_carlo::contributors::ContributorsState;
 pub(crate) use monte_carlo::inspector as monte_carlo_inspector;
 pub(crate) use monte_carlo::{monte_carlo_gate, yields_below_gate};

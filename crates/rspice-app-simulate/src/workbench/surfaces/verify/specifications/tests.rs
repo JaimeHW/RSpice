@@ -815,7 +815,7 @@ fn the_worst_value_opens_the_trial_that_gave_it() {
         },
         !harness.state.verification.corners_by_point,
     );
-    let facts = super::super::corners::point_facts(&harness.model, &harness.state.verification);
+    let facts = super::super::corners::corners_facts(&harness.model, &harness.state.verification);
     assert!(
         facts
             .iter()
