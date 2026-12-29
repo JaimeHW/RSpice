@@ -4342,7 +4342,7 @@ impl<'a> Parser<'a> {
         let mut arms = Vec::new();
         let tail = loop {
             let start = self.current_span();
-            let condition = self.parse_or()?;
+            let condition = self.parse_binary(1)?;
             if !self.match_token(TokenKind::Question) {
                 break condition;
             }
@@ -4358,156 +4358,104 @@ impl<'a> Parser<'a> {
         Ok(ConditionalExpr::from_arms(arms, tail))
     }
 
-    /// Parse logical or
-    fn parse_or(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_and()?;
-
-        while self.match_token(TokenKind::Or) {
-            self.operator_attributes()?;
-            let right = self.parse_and()?;
-            left = Expression::Binary(BinaryExpr {
-                op: BinaryOp::Or,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
+    /// Climb only the precedence levels the expression uses. This keeps a
+    /// single binary parser frame per nested call or parenthesis when its
+    /// operand is a simple name, even on the browser's fixed stack.
+    /// All binary tiers associate to the left, including power (VAMS-2023
+    /// section 4.2.2). Equal precedence continues this loop. Only a tighter
+    /// operator can extend the right operand.
+    fn parse_binary(&mut self, minimum: u8) -> Result<Expression, ParseError> {
+        enum Infix {
+            Binary(BinaryOp),
+            Xnor,
+            ArithmeticShiftRight,
+            Equality { negate: bool, wildcard: bool },
         }
+        use Infix::Binary;
+        use TokenKind as T;
 
-        Ok(left)
-    }
-
-    /// Parse logical and
-    fn parse_and(&mut self) -> Result<Expression, ParseError> {
+        const RELATIONAL: u8 = 7;
         let start = self.current_span();
-        let mut left = self.parse_bit_or()?;
-
-        while self.match_token(TokenKind::And) {
-            self.operator_attributes()?;
-            let right = self.parse_bit_or()?;
-            left = Expression::Binary(BinaryExpr {
-                op: BinaryOp::And,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse bitwise or (|)
-    fn parse_bit_or(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_bit_xor()?;
-
-        while self.match_token(TokenKind::BitOr) {
-            self.operator_attributes()?;
-            let right = self.parse_bit_xor()?;
-            left = Expression::Binary(BinaryExpr {
-                op: BinaryOp::BitOr,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse bitwise xor and xnor (`^`, `~^`, `^~`)
-    ///
-    /// One tier, because IEEE 1364-2005 table 4-2 gives XOR and XNOR the same
-    /// precedence, and left-associative like every other binary tier here.
-    fn parse_bit_xor(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_bit_and()?;
-
+        let mut left = self.parse_unary()?;
         loop {
-            let xnor = match self.current().kind {
-                TokenKind::BitXor => false,
-                TokenKind::BitXnor => true,
+            if minimum <= RELATIONAL && self.match_inside() {
+                self.expect(T::LBrace)?;
+                let items = self.parse_value_list(true)?;
+                self.expect(T::RBrace)?;
+                left = Expression::Digital(DigitalExpr::Inside(InsideExpr {
+                    value: Box::new(left),
+                    items,
+                    span: start.extend(self.previous_span()),
+                }));
+                continue;
+            }
+            let kind = self.current().kind;
+            let (precedence, op) = match kind {
+                T::Or => (1, Binary(BinaryOp::Or)),
+                T::And => (2, Binary(BinaryOp::And)),
+                T::BitOr => (3, Binary(BinaryOp::BitOr)),
+                T::BitXor => (4, Binary(BinaryOp::BitXor)),
+                T::BitXnor => (4, Infix::Xnor),
+                T::BitAnd => (5, Binary(BinaryOp::BitAnd)),
+                T::Eq => (6, Binary(BinaryOp::Eq)),
+                T::Ne => (6, Binary(BinaryOp::Ne)),
+                T::CaseEq | T::CaseNe | T::WildcardEq | T::WildcardNe => (
+                    6,
+                    Infix::Equality {
+                        negate: matches!(kind, T::CaseNe | T::WildcardNe),
+                        wildcard: matches!(kind, T::WildcardEq | T::WildcardNe),
+                    },
+                ),
+                T::Lt => (RELATIONAL, Binary(BinaryOp::Lt)),
+                T::Le => (RELATIONAL, Binary(BinaryOp::Le)),
+                T::Gt => (RELATIONAL, Binary(BinaryOp::Gt)),
+                T::Ge => (RELATIONAL, Binary(BinaryOp::Ge)),
+                T::Shl => (8, Binary(BinaryOp::Shl)),
+                T::Shr => (8, Binary(BinaryOp::Shr)),
+                T::ArithShr => (8, Infix::ArithmeticShiftRight),
+                // The bracket owns the +: or -: of an indexed part select.
+                T::Plus | T::Minus if self.indexed_part_select_follows().is_some() => break,
+                T::Plus => (9, Binary(BinaryOp::Add)),
+                T::Minus => (9, Binary(BinaryOp::Sub)),
+                // The closing *) of an attribute follows its final value.
+                T::Star if !self.peek_is(T::RParen) => (10, Binary(BinaryOp::Mul)),
+                T::Slash => (10, Binary(BinaryOp::Div)),
+                T::Percent => (10, Binary(BinaryOp::Mod)),
+                T::StarStar => (11, Binary(BinaryOp::Pow)),
                 _ => break,
             };
+            if precedence < minimum {
+                break;
+            }
             self.advance();
             self.operator_attributes()?;
-            let right = self.parse_bit_and()?;
+            let right = Box::new(self.parse_binary(precedence + 1)?);
             let span = start.extend(self.previous_span());
-            left = if xnor {
-                Expression::Digital(DigitalExpr::Xnor(XnorExpr {
-                    left: Box::new(left),
-                    right: Box::new(right),
-                    span,
-                }))
-            } else {
-                Expression::Binary(BinaryExpr {
-                    op: BinaryOp::BitXor,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                    span,
-                })
-            };
-        }
-
-        Ok(left)
-    }
-
-    /// Parse bitwise and (&)
-    fn parse_bit_and(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_equality()?;
-
-        while self.match_token(TokenKind::BitAnd) {
-            self.operator_attributes()?;
-            let right = self.parse_equality()?;
-            left = Expression::Binary(BinaryExpr {
-                op: BinaryOp::BitAnd,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse equality (`==`, `!=`, `===`, `!==`, `==?`, `!=?`) below relational comparisons.
-    ///
-    /// The case and wildcard forms have the precedence of ordinary equality
-    /// (IEEE 1800-2017 11.4.6). All associate to the left.
-    fn parse_equality(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_relational()?;
-
-        loop {
-            // `None` is a digital-only equality operator.
-            let op = match self.current().kind {
-                TokenKind::Eq => Some(BinaryOp::Eq),
-                TokenKind::Ne => Some(BinaryOp::Ne),
-                TokenKind::CaseEq
-                | TokenKind::CaseNe
-                | TokenKind::WildcardEq
-                | TokenKind::WildcardNe => None,
-                _ => break,
-            };
-            let negate = self.check(TokenKind::CaseNe) || self.check(TokenKind::WildcardNe);
-            let wildcard = self.check(TokenKind::WildcardEq) || self.check(TokenKind::WildcardNe);
-            self.advance();
-
-            self.operator_attributes()?;
-            let right = self.parse_relational()?;
-            let span = start.extend(self.previous_span());
+            let lhs = Box::new(left);
             left = match op {
-                Some(op) => Expression::Binary(BinaryExpr {
+                Binary(op) => Expression::Binary(BinaryExpr {
                     op,
-                    left: Box::new(left),
-                    right: Box::new(right),
+                    left: lhs,
+                    right,
                     span,
                 }),
-                None => {
+                Infix::Xnor => Expression::Digital(DigitalExpr::Xnor(XnorExpr {
+                    left: lhs,
+                    right,
+                    span,
+                })),
+                // Keep the digital fill rule out of continuous-domain shifts.
+                Infix::ArithmeticShiftRight => {
+                    Expression::Digital(DigitalExpr::ArithmeticShiftRight(ArithmeticShiftExpr {
+                        left: lhs,
+                        right,
+                        span,
+                    }))
+                }
+                Infix::Equality { negate, wildcard } => {
                     let expr = CaseEqualityExpr {
-                        left: Box::new(left),
-                        right: Box::new(right),
+                        left: lhs,
+                        right,
                         negate,
                         span,
                     };
@@ -4519,194 +4467,6 @@ impl<'a> Parser<'a> {
                 }
             };
         }
-
-        Ok(left)
-    }
-
-    /// Parse relational comparisons (`<`, `<=`, `>`, `>=`) above equality.
-    fn parse_relational(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_shift()?;
-
-        loop {
-            if self.match_inside() {
-                self.expect(TokenKind::LBrace)?;
-                let items = self.parse_value_list(true)?;
-                self.expect(TokenKind::RBrace)?;
-                left = Expression::Digital(DigitalExpr::Inside(InsideExpr {
-                    value: Box::new(left),
-                    items,
-                    span: start.extend(self.previous_span()),
-                }));
-                continue;
-            }
-            let op = match self.current().kind {
-                TokenKind::Lt => {
-                    self.advance();
-                    BinaryOp::Lt
-                }
-                TokenKind::Le => {
-                    self.advance();
-                    BinaryOp::Le
-                }
-                TokenKind::Gt => {
-                    self.advance();
-                    BinaryOp::Gt
-                }
-                TokenKind::Ge => {
-                    self.advance();
-                    BinaryOp::Ge
-                }
-                _ => break,
-            };
-
-            self.operator_attributes()?;
-            let right = self.parse_shift()?;
-            left = Expression::Binary(BinaryExpr {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse shifts (`<<`, `>>`, `>>>`; `<<<` lexes as `<<`)
-    fn parse_shift(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_additive()?;
-
-        loop {
-            // `>>>` is not a `BinaryOp`. IEEE 1364-2005 section 5.1.12 gives it
-            // a fill rule the continuous domain has no operator for, so it is a
-            // `DigitalExpr` — which is also what makes an analog expression
-            // holding one refuse by name rather than shift the wrong bits in.
-            if matches!(self.current().kind, TokenKind::ArithShr) {
-                self.advance();
-                self.operator_attributes()?;
-                let right = self.parse_additive()?;
-                left =
-                    Expression::Digital(DigitalExpr::ArithmeticShiftRight(ArithmeticShiftExpr {
-                        left: Box::new(left),
-                        right: Box::new(right),
-                        span: start.extend(self.previous_span()),
-                    }));
-                continue;
-            }
-            let op = match self.current().kind {
-                TokenKind::Shl => {
-                    self.advance();
-                    BinaryOp::Shl
-                }
-                TokenKind::Shr => {
-                    self.advance();
-                    BinaryOp::Shr
-                }
-                _ => break,
-            };
-
-            self.operator_attributes()?;
-            let right = self.parse_additive()?;
-            left = Expression::Binary(BinaryExpr {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse additive (+ -)
-    fn parse_additive(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_multiplicative()?;
-
-        loop {
-            // `base +: width` ends the base here; the bracket parses the rest.
-            if self.indexed_part_select_follows().is_some() {
-                break;
-            }
-            let op = match self.current().kind {
-                TokenKind::Plus => {
-                    self.advance();
-                    BinaryOp::Add
-                }
-                TokenKind::Minus => {
-                    self.advance();
-                    BinaryOp::Sub
-                }
-                _ => break,
-            };
-
-            self.operator_attributes()?;
-            let right = self.parse_multiplicative()?;
-            left = Expression::Binary(BinaryExpr {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse multiplicative (* / %)
-    fn parse_multiplicative(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_power()?;
-
-        loop {
-            let op = match self.current().kind {
-                // The closing `*)` of an attribute follows its final value.
-                TokenKind::Star if !self.peek_is(TokenKind::RParen) => {
-                    self.advance();
-                    BinaryOp::Mul
-                }
-                TokenKind::Slash => {
-                    self.advance();
-                    BinaryOp::Div
-                }
-                TokenKind::Percent => {
-                    self.advance();
-                    BinaryOp::Mod
-                }
-                _ => break,
-            };
-
-            self.operator_attributes()?;
-            let right = self.parse_power()?;
-            left = Expression::Binary(BinaryExpr {
-                op,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
-        Ok(left)
-    }
-
-    /// Parse power (**), left-associative under VAMS-2023 section 4.2.2.
-    fn parse_power(&mut self) -> Result<Expression, ParseError> {
-        let start = self.current_span();
-        let mut left = self.parse_unary()?;
-
-        while self.match_token(TokenKind::StarStar) {
-            self.operator_attributes()?;
-            let right = self.parse_unary()?;
-            left = Expression::Binary(BinaryExpr {
-                op: BinaryOp::Pow,
-                left: Box::new(left),
-                right: Box::new(right),
-                span: start.extend(self.previous_span()),
-            });
-        }
-
         Ok(left)
     }
 
@@ -6934,6 +6694,35 @@ mod tests {
             call.args[1],
             Expression::ArrayLiteral(ref array) if array.assignment_pattern
         ));
+    }
+
+    #[test]
+    fn binary_tiers_preserve_grouping_and_operand_spans() {
+        let tiers = ["||", "&&", "|", "^", "&", "==", "<", "<<", "+", "*", "**"];
+        for (i, first) in tiers.iter().enumerate() {
+            for (j, second) in tiers.iter().enumerate() {
+                let source = format!("a {first} b {second} c");
+                let tokens = Lexer::new(&source, SourceId::new(0))
+                    .collect_tokens()
+                    .unwrap();
+                let mut parser = Parser::new(&tokens);
+                let Expression::Binary(root) = parser.parse_expression().unwrap() else {
+                    panic!("expected binary expression for {source}");
+                };
+                assert!(parser.at_end(), "{source}");
+                let text = |expr: &Expression| {
+                    let span = expr.span();
+                    &source[span.start as usize..span.end as usize]
+                };
+                if i >= j {
+                    assert_eq!(text(&root.left), format!("a {first} b"), "{source}");
+                    assert_eq!(text(&root.right), "c", "{source}");
+                } else {
+                    assert_eq!(text(&root.left), "a", "{source}");
+                    assert_eq!(text(&root.right), format!("b {second} c"), "{source}");
+                }
+            }
+        }
     }
 
     #[test]
