@@ -1346,7 +1346,7 @@ struct EventQueues {
     /// Sequences cancelled out of `future` and not yet skipped.
     ///
     /// Supersession cannot reach into a heap, so a cancelled future event is
-    /// tombstoned here and dropped when it surfaces. A set of sequences rather
+    /// tombstoned here until it surfaces or the heap is compacted. A set rather
     /// than a flag in the event or a bitmap over a moving base, because the
     /// set is *empty* in the steady state — a driver supersedes an output it
     /// has already delivered, which cancels nothing — so every reader can skip
@@ -1600,6 +1600,16 @@ impl EventQueues {
             };
             let sequence = top.0.sequence;
             if !self.cancelled.remove(&sequence) {
+                // A live earlier edge can hide arbitrarily many replacements
+                // of a later one. Rebuild only when the cancelled entries
+                // can pay for a full scan. Queued::key preserves all ties.
+                if self.cancelled.len() >= 128
+                    && self.cancelled.len() >= self.future.len().div_ceil(2)
+                {
+                    self.future
+                        .retain(|Reverse(entry)| !self.cancelled.remove(&entry.0.sequence));
+                    debug_assert!(self.cancelled.is_empty());
+                }
                 return;
             }
             self.future.pop();
@@ -2751,6 +2761,53 @@ impl SchedulerContext<'_> {
         let target = self.queues.intern(target);
         self.queues
             .insert(Some(self.current), at, region, target, value)
+    }
+}
+
+#[test]
+fn a_live_earlier_edge_cannot_pin_unbounded_superseded_events() {
+    let mut scheduler = EventScheduler::new(SchedulerLimits::default());
+    let mut last = [None; 9];
+    let mut seed = 0x35u32;
+    for sequence in 0..4096u64 {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let driver = if sequence == 0 {
+            0
+        } else {
+            1 + (seed >> 24) as usize % 8
+        };
+        let at = Instant::from_seconds(if driver == 0 { 1.0 } else { 2.0 }).unwrap();
+        let region = SchedulerRegion::ORDERED[(seed >> 16) as usize % 4];
+        let cancelled = scheduler.schedule_superseding_at(
+            at,
+            region,
+            EventTarget {
+                node_id: 0,
+                port_name: "q".into(),
+                driver_index: driver,
+                instance: "d".into(),
+            },
+            EventValue::Real(sequence as f64),
+        );
+        assert_eq!(cancelled, usize::from(last[driver].is_some()));
+        last[driver] = Some((at, region, sequence));
+    }
+    assert!(scheduler.queues.future.len() < 256);
+    let mut expected: Vec<_> = last.into_iter().flatten().collect();
+    expected.sort_unstable();
+    let image = scheduler.checkpoint(Default::default()).unwrap();
+    let mut restored = EventScheduler::new(SchedulerLimits::default());
+    restored
+        .restore_checkpoint(&image, Default::default())
+        .unwrap();
+    for queue in [&mut scheduler, &mut restored] {
+        let mut actual = Vec::new();
+        queue
+            .run_due_events(Instant::from_seconds(2.0).unwrap(), |event, _| {
+                actual.push((event.at, event.region, event.sequence));
+            })
+            .unwrap();
+        assert_eq!(actual, expected);
     }
 }
 
