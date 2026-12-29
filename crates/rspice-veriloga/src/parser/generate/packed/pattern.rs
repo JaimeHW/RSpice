@@ -409,6 +409,29 @@ impl Unroller<'_> {
         Ok(())
     }
 
+    fn local_replication(&self, value: &Expression) -> bool {
+        match value {
+            Expression::Conditional(branch) => {
+                self.local_replication(&branch.then_expr)
+                    || self.local_replication(&branch.else_expr)
+            }
+            Expression::ArrayLiteral(literal) if literal.assignment_pattern => {
+                literal.elements.iter().any(|item| {
+                    let Some(rep) = item.first_replication() else {
+                        return false;
+                    };
+                    let mut local = false;
+                    crate::ast::visit_expression(&rep.count, &mut |expr| {
+                        local |= super::super::default_read(expr)
+                            .is_some_and(|name| self.scoped_names.contains_key(name));
+                    });
+                    local
+                })
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn pattern(
         &self,
         value: &mut Expression,
@@ -416,6 +439,16 @@ impl Unroller<'_> {
         width: Option<u32>,
         two_state: bool,
     ) -> Result<(), ParseError> {
+        // A replication count can query a procedural local which has no
+        // entry in the module constant environment. The assignment lowering
+        // pass knows the lexical scope and can size a flat vector there.
+        if axes.len() == 1
+            && self.patterns.is_some()
+            && !self.scoped_names.is_empty()
+            && self.local_replication(value)
+        {
+            return Ok(());
+        }
         let count = |source: &Expression| {
             let mut count = source.clone();
             self.substitute(&mut count);
