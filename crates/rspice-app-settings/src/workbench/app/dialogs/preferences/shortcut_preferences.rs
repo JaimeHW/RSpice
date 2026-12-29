@@ -18,7 +18,7 @@ use crate::state::shortcuts::{
 use crate::ui::theme::{self, FontWeight, mix};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    Button, Dialog, DialogChoice, DialogSize, DialogTransactionTone, Problem, select,
+    Button, Dialog, DialogChoice, DialogSize, DialogTransactionTone, Problem, select, text_field,
 };
 use crate::workbench::app::dialogs::review_primitives::problem_note;
 use crate::workbench::framework::command_registry::Registry;
@@ -304,16 +304,11 @@ fn table_text_cell(
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = (width - 16.0).max(1.0);
     job.append(
-        &if header {
-            text.to_uppercase()
-        } else {
-            text.to_owned()
-        },
+        text,
         0.0,
         egui::TextFormat {
             font_id: font,
             color,
-            extra_letter_spacing: if header { 0.04 * tokens::FS_0 } else { 0.0 },
             ..Default::default()
         },
     );
@@ -518,11 +513,13 @@ fn toolbar_controls(
     } else {
         ui.available_width().min(300.0)
     };
-    let search = ui.add_sized(
-        [control_width, Tokens::get(ui.ctx()).metrics.ctl_h.max(28.0)],
+    let search = text_field(
+        ui,
         egui::TextEdit::singleline(&mut editor.query)
             .hint_text("Command, context, or key\u{2026}")
-            .font(theme::field_sans()),
+            .font(theme::field_sans())
+            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4)),
+        control_width,
     );
     search.widget_info(|| {
         WidgetInfo::labeled(WidgetType::TextEdit, true, "Filter keyboard commands")
@@ -1024,10 +1021,11 @@ fn platform_summary(
         .join(" / ")
 }
 
+/// What is wrong with the command's keys; nothing where they work.
 fn editor_status(audit: &ShortcutProfileAudit, command: CommandKey) -> &str {
     audit_issues_for_command(audit, command)
         .next()
-        .map_or("available", ShortcutProfileIssue::message)
+        .map_or("", ShortcutProfileIssue::message)
 }
 
 fn editor_status_tone(audit: &ShortcutProfileAudit, command: CommandKey) -> TableCellTone {

@@ -263,6 +263,7 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
             ui,
             egui::TextEdit::singleline(&mut draft.name)
                 .font(theme::field_mono())
+                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4))
                 .hint_text("NAME"),
             full,
         );
@@ -284,6 +285,7 @@ fn table(ui: &mut Ui, variables: &[Variable], draft: &mut Draft) -> Option<Edit>
                     ui,
                     egui::TextEdit::singleline(&mut draft.value)
                         .font(theme::field_mono())
+                        .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4))
                         .hint_text("Folder"),
                     (full - browse_width).max(0.0),
                 );

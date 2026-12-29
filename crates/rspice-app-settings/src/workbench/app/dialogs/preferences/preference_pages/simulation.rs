@@ -237,6 +237,7 @@ fn results_folder_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                         ui,
                         egui::TextEdit::singleline(&mut text)
                             .font(theme::field_mono())
+                            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4))
                             .hint_text("Your cache folder"),
                         width.max(0.0),
                     );
