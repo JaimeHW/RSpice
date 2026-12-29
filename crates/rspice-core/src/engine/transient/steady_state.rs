@@ -251,8 +251,8 @@ impl SteadyStateMonitor {
                     common_period(&periods, tstop - origin.max(hold)).ok_or_else(|| {
                         refuse(format!(
                             "A .TRAN STEADY run counts cycles by the sources' common period, but \
-                         the periods of this circuit's sources ({}) share none that repeats \
-                         before the stop time. Name the switching node with \
+                         no common cycle could be verified before the stop time for these \
+                         periods ({}). Name the switching node with \
                          .OPTIONS STSTNODE=<node> to count cycles by its crossings instead.",
                             periods
                                 .iter()
@@ -777,24 +777,107 @@ fn first_source_edge(origin: Value, period: Value, hold: Value) -> Option<Value>
     (edge.is_finite() && edge >= hold).then_some(edge)
 }
 
+/// Two periods share an edge after `multiple` turns of the longer one.
+/// When the rounding interval of a cycle count is wider than the 1e-10
+/// cycle allowance, division alone can manufacture an integer. Compare
+/// both products' residuals at the same represented edge as well.
+fn shares_edge(longest: Value, multiple: u64, period: Value) -> bool {
+    let turns = multiple as Value;
+    let span = longest * turns;
+    let cycles = span / period;
+    if !is_integral_cycle_count(cycles) {
+        return false;
+    }
+    let count = cycles.round();
+    count.next_up() - count <= 2e-10
+        || (longest.mul_add(turns, -span) - period.mul_add(count, -span)).abs() / period <= 1e-10
+}
+
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Recover a whole-Hz clock only when that frequency maps back to the exact
+/// period and neither adjacent frequency does.
+fn whole_hertz(period: Value) -> Option<u64> {
+    let hz = period.recip().round();
+    ((1.0..(1_u64 << 53) as Value).contains(&hz)
+        && hz.recip() == period
+        && (hz + 1.0).recip() != period
+        && (hz - 1.0).recip() != period)
+        .then_some(hz as u64)
+}
+
+/// Denominator of the reduced ratio longest/period. Euclidean remainders
+/// give its continued-fraction candidates without walking the time axis.
+fn period_multiple(longest: Value, period: Value, horizon: Value) -> Option<u64> {
+    if shares_edge(longest, 1, period) {
+        return Some(1);
+    }
+    let (mut a, mut b) = (longest, period);
+    let (mut previous, mut denominator) = (1_u64, 0_u64);
+    while b > 0.0 {
+        let mut digit = (a / b).floor() as u64;
+        // Division may have rounded up to the next digit.
+        if b.mul_add(digit as Value, -a) > 0.0 {
+            digit -= 1;
+        }
+        let next = denominator.checked_mul(digit)?.checked_add(previous)?;
+        let span = next as Value * longest;
+        // Distinct fractions with denominators up to d are at least 1/d²
+        // apart. Stop before two such ratios could fit the ±32ε relative
+        // tolerance of is_integral_cycle_count.
+        if span > horizon || 64.0 * Value::EPSILON * next as Value * (span / period) >= 1.0 {
+            return None;
+        }
+        if shares_edge(longest, next, period) {
+            return Some(next);
+        }
+        (previous, denominator) = (denominator, next);
+        (a, b) = (b, a % b);
+    }
+    None
+}
+
 /// The smallest span every one of `periods` repeats in, if one fits in `horizon`.
 pub(super) fn common_period(periods: &[Value], horizon: Value) -> Option<Value> {
     let longest = periods.iter().copied().fold(0.0, Value::max);
-    if longest <= 0.0 {
+    if longest <= 0.0 || periods.iter().any(|p| !p.is_finite() || *p <= 0.0) {
         return None;
     }
-    let mut multiple = 1.0;
-    while multiple * longest <= horizon.max(longest) {
-        let span = multiple * longest;
-        if periods
-            .iter()
-            .all(|&period| is_integral_cycle_count(span / period))
-        {
-            return Some(span);
-        }
-        multiple += 1.0;
+    if periods.iter().all(|&p| p == longest) {
+        return Some(longest);
     }
-    None
+    let horizon = horizon.max(longest);
+    // A 1 Hz beat on MHz or GHz carriers can be lost in the rounded
+    // period ratio. Use exact integer frequencies where recoverable,
+    // then check each forward clock against the shared edge.
+    if let Some(hz) = periods.iter().try_fold(0, |common, &period| {
+        whole_hertz(period).map(|rate| gcd(common, rate))
+    }) {
+        let span = 1.0 / hz as Value;
+        return (span <= horizon
+            && periods.iter().all(|&p| {
+                let cycles = p.recip().round() / hz as Value;
+                p.mul_add(cycles, -span).abs() <= Value::EPSILON * span
+            }))
+        .then_some(span);
+    }
+    let mut multiple = 1_u64;
+    for &period in periods {
+        let factor = period_multiple(longest, period, horizon)?;
+        multiple = multiple.checked_mul(factor / gcd(multiple, factor))?;
+        if multiple > 1 << 53 || longest * multiple as Value > horizon {
+            return None;
+        }
+    }
+    periods
+        .iter()
+        .all(|&p| shares_edge(longest, multiple, p))
+        .then_some(longest * multiple as Value)
 }
 
 /// A time in seconds as an engineer reads it, to four significant digits.
@@ -853,6 +936,30 @@ mod tests {
         assert_eq!(common_period(&[1e-6], 1.0), Some(1e-6));
         // 1 us and the square root of 2 us never line up.
         assert_eq!(common_period(&[1e-6, 2f64.sqrt() * 1e-6], 1e-3), None);
+    }
+
+    #[test]
+    fn common_period_certifies_beats_without_counting_every_cycle() {
+        for hz in [1e6, 1e9, 1e12] {
+            let clocks = [1.0 / hz, 1.0 / (hz + 1.0)];
+            assert_eq!(common_period(&clocks, 1.0), Some(1.0));
+            assert_eq!(common_period(&clocks, 1.0_f64.next_down()), None);
+        }
+        assert_eq!(common_period(&[0.1, 0.25, 0.3], 2.0), Some(1.5));
+        let tiny = Value::from_bits(1);
+        assert_eq!(
+            common_period(&[2.0 * tiny, 3.0 * tiny], 8.0 * tiny),
+            Some(6.0 * tiny)
+        );
+        for ratio in [
+            2.0_f64.sqrt(),
+            std::f64::consts::PI,
+            std::f64::consts::E,
+            1.0 + 1e-10,
+        ] {
+            assert_eq!(common_period(&[1.0, 1.0 / ratio], Value::MAX), None);
+        }
+        assert_eq!(common_period(&[1.0, tiny], Value::MAX), None);
     }
 
     #[test]
