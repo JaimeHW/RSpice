@@ -328,6 +328,7 @@ fn node_index(circuit: &CircuitData, name: &str) -> Result<Option<usize>, Simula
 pub(super) struct DirectionPoint<'a, V> {
     pub(super) solution: &'a [Complex64],
     pub(super) frequency: Option<Value>,
+    pub(super) rshunt: Option<Value>,
     pub(super) voltage: V,
 }
 
@@ -521,6 +522,7 @@ impl MeteredRows {
 /// conversion, so a very large forcing can yield a representable output.
 fn add_element_direction(
     mut add: impl FnMut(usize, ComplexDirection),
+    mut project: impl FnMut([usize; 2], ComplexDirection) -> bool,
     circuit: &CircuitData,
     meters: &MeteredRows,
     element: &Element,
@@ -531,6 +533,7 @@ fn add_element_direction(
         solution,
         frequency,
         voltage,
+        ..
     } = point;
     let voltage = |pair: [Option<usize>; 2]| voltage(pair.map(|i| i.map_or(0, |i| i + 1)));
     let terminals = match meters.nodes.get(&element.name) {
@@ -552,6 +555,13 @@ fn add_element_direction(
             })
     };
     let mut inject = |current: ComplexDirection| {
+        // Keep a nodal pair intact until its possible adjoint projection.
+        // Positive terminal current leaves p, so the RHS is +i at n, -i at p.
+        if let [Some(p), Some(n)] = terminals
+            && (p == n || project([n, p], current))
+        {
+            return;
+        }
         if let Some(index) = terminals[0] {
             add(index, -current);
         }
@@ -692,10 +702,10 @@ fn add_element_direction(
 /// operating-point equations.
 pub(super) fn add_parameter_forcing(
     rhs: &mut [ComplexDirection],
+    mut project: impl FnMut([usize; 2], ComplexDirection) -> bool,
     circuit: &CircuitData,
     meters: &MeteredRows,
     capture: &crate::netlist::ParameterDirectionCapture,
-    rshunt: Option<Value>,
     point: DirectionPoint<'_, impl Fn([usize; 2]) -> Complex64 + Copy>,
     abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
@@ -705,6 +715,7 @@ pub(super) fn add_parameter_forcing(
         }
         add_element_direction(
             |row, term| rhs[row] = rhs[row] + term,
+            &mut project,
             circuit,
             meters,
             element,
@@ -715,6 +726,7 @@ pub(super) fn add_parameter_forcing(
     let DirectionPoint {
         solution,
         frequency,
+        rshunt,
         ..
     } = point;
     if let (Some(direction), Some(resistance)) = (capture.rshunt, rshunt)
@@ -1205,6 +1217,7 @@ impl Engine {
                 let point = DirectionPoint {
                     solution: &solution,
                     frequency: frequencies.map(|_| frequency),
+                    rshunt: netlist.options.rshunt,
                     voltage: |nodes: [usize; 2]| {
                         if let Some(drops) = &dc_drops {
                             Complex64::new(
@@ -1222,24 +1235,42 @@ impl Engine {
                         }
                     },
                 };
+                // Contract each recoverable pair before other owners merge
+                // into its rows. Keep its contribution separate from the
+                // residual RHS, which can still need a direct unit solve.
+                let mut projected = ComplexDirection::zero();
+                let mut project = |[p, n]: [usize; 2], forcing| {
+                    if cancellation(adjoint[p], adjoint[n])
+                        && let Some(drop) = adjoint_branch_drop(
+                            &matrix,
+                            &prepared.circuit,
+                            [p, n],
+                            &adjoint,
+                            observed_row.as_slice(),
+                        )
+                    {
+                        projected = projected + weighted(forcing, drop);
+                        return true;
+                    }
+                    false
+                };
                 let parameter = match direction {
                     Direction::Parameter(capture, name) => {
                         rhs.resize(size, ComplexDirection::zero());
                         rhs.fill(ComplexDirection::zero());
                         add_parameter_forcing(
                             &mut rhs,
+                            &mut project,
                             &prepared.circuit,
                             &meters,
                             capture,
-                            netlist.options.rshunt,
                             point,
                             abort,
                         )?;
                         for (&forcing, &weight) in rhs.iter().zip(&adjoint) {
                             derivative = derivative + weighted(forcing, weight);
                         }
-                        // The capture may combine several owners. Only a whole
-                        // RHS with two opposite nodal terms is a current drive.
+                        // Only a residual with two opposite nodal terms is a current drive.
                         let mut active = rhs
                             .iter()
                             .enumerate()
@@ -1285,36 +1316,17 @@ impl Engine {
                                 }
                                 return Ok(());
                             }
-                            let mut first: Option<(usize, ComplexDirection)> = None;
                             add_element_direction(
                                 |row, forcing| {
-                                    let Some((other, previous)) = first.take() else {
-                                        first = Some((row, forcing));
-                                        return;
-                                    };
-                                    if forcing == -previous {
-                                        if row == other {
-                                            return;
-                                        }
-                                        if matches!(element.kind, ElementKind::CurrentSource(_)) {
-                                            injection = Some(([row, other], forcing));
-                                        } else if row.max(other) < prepared.circuit.num_nodes()
-                                            && cancellation(adjoint[row], adjoint[other])
-                                            && let Some(drop) = adjoint_branch_drop(
-                                                &matrix,
-                                                &prepared.circuit,
-                                                [row, other],
-                                                &adjoint,
-                                                observed_row.as_slice(),
-                                            )
-                                        {
-                                            derivative = derivative + weighted(forcing, drop);
-                                            return;
-                                        }
+                                    derivative = derivative + weighted(forcing, adjoint[row])
+                                },
+                                |nodes, forcing| {
+                                    if matches!(element.kind, ElementKind::CurrentSource(_)) {
+                                        injection = Some((nodes, forcing));
+                                        false
+                                    } else {
+                                        project(nodes, forcing)
                                     }
-                                    derivative = derivative
-                                        + weighted(previous, adjoint[other])
-                                        + weighted(forcing, adjoint[row]);
                                 },
                                 &prepared.circuit,
                                 &meters,
@@ -1322,9 +1334,6 @@ impl Engine {
                                 direction,
                                 point,
                             )?;
-                            if let Some((row, forcing)) = first {
-                                derivative = derivative + weighted(forcing, adjoint[row]);
-                            }
                             Ok::<_, SimulationError>(())
                         };
                         contribute(element, *direction)?;
@@ -1368,6 +1377,7 @@ impl Engine {
                     )?;
                     derivative = weighted(forcing, transfer);
                 }
+                let derivative = derivative + projected;
                 let result = derivative.binary64();
                 if !result.re.is_finite()
                     || !result.im.is_finite()

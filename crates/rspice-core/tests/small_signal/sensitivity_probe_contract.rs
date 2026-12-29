@@ -67,6 +67,51 @@ fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn shared_parameter_preserves_controlled_drops_and_the_remaining_drive() {
+    let engine = Engine::default();
+    let deck = Netlist::parse(
+        "Mixed owners\n.param p=1\nV1 d s .1 AC .1\nV2 s e -.2 AC .2 -90\n\
+         R1 s d {p}\nR3 e s {p}\nC1 d s {p*1n}\nR2 s 0 1e9\nI2 0 s 1e-9 AC 1e-9\n\
+         H1 x s V1 1e-9\nH2 y x V2 2e-9\nV3 out y {p*5e-10} AC {p*5e-10} 180\n.end\n",
+    )
+    .unwrap();
+    let node = engine
+        .build_circuit(&deck)
+        .unwrap()
+        .get_node_by_name("out")
+        .unwrap();
+    // V(out) = V(s) + 1e-9 I(V1) + 2e-9 I(V2) + V3. The reversed V2
+    // has dI/dp = -0.2 in DC and -0.2j in AC. V3 adds its own drive.
+    let capacitive = std::f64::consts::TAU * 1e-7;
+    let filters = ["PARAM:p".into()];
+    for (output, dc, ac) in [
+        (
+            AcSensitivityOutput::Voltage {
+                positive: node,
+                negative: None,
+            },
+            2e-10,
+            ComplexValue::new(-4e-10, -1e-9 * (0.4 + capacitive)),
+        ),
+        (
+            AcSensitivityOutput::BranchCurrent("V1".into()),
+            0.1,
+            ComplexValue::new(0.1, -capacitive),
+        ),
+    ] {
+        let bias = engine
+            .run_sensitivity_dc_complete_with_abort(&deck, output.clone(), &filters, &NoAbort)
+            .unwrap();
+        let sweep = engine
+            .run_sensitivity_ac_complete(&deck, output, &[1e3], &filters)
+            .unwrap();
+        close(bias.get("PARAM:P").unwrap().absolute.into(), dc.into());
+        close(sweep.get("PARAM:P").unwrap().absolute[0], ac);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn complete_sensitivity_preserves_small_controlled_voltage_slopes() {
     let engine = Engine::default();
     let netlist = Netlist::parse(

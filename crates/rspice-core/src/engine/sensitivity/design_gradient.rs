@@ -575,13 +575,14 @@ impl Engine {
         let mut forcing = vec![ComplexDirection::zero(); solution.len()];
         if sensitivity_trial(add_parameter_forcing(
             &mut forcing,
+            |_, _| false, // Forward solve needs the entire RHS.
             &built,
             &super::parameter::MeteredRows::new(&built),
             &capture,
-            directed.options.rshunt,
             super::parameter::DirectionPoint {
                 solution: &at,
                 frequency: None,
+                rshunt: directed.options.rshunt,
                 voltage: |[p, n]: [usize; 2]| Complex64::new(drops.voltage(solution, p, n), 0.),
             },
             abort,
