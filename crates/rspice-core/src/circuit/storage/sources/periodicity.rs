@@ -230,7 +230,7 @@ impl VoltageSources {
                     SteadyDrive::Settles { at: delay + rise }
                 } else if !(period.is_finite() && period > 0.0) {
                     SteadyDrive::Settles {
-                        at: delay + rise + width + fall,
+                        at: Self::pulse_event_clocks(delay, rise, fall, width)[3],
                     }
                 } else if *pulse_count > 0.0 {
                     SteadyDrive::Settles {

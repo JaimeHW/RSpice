@@ -674,6 +674,26 @@ impl VoltageSources {
                 {
                     return if DERIVATIVE { 0.0 } else { *v1 };
                 }
+                let breakpoint_tolerance = || {
+                    context
+                        .and_then(|context| context.xyce_breakpoint_tolerance)
+                        .unwrap_or_else(|| 2.0 * crate::numerics::xyce_hard_min_timestep(time))
+                };
+                if Self::narrow_advanced_fall(delay, fall)
+                    && let Some(value) = Self::advanced_pulse_fall::<DERIVATIVE>(
+                        [*v1, *v2],
+                        [delay, rise, fall, width, period],
+                        time,
+                        side,
+                        if xyce_boundaries && !DERIVATIVE {
+                            breakpoint_tolerance()
+                        } else {
+                            0.0
+                        },
+                    )
+                {
+                    return value;
+                }
                 let t_rel = Self::pulse_elapsed(time, delay, period);
                 let repeating_period = if xyce_boundaries {
                     period.is_finite() && period != 0.0
@@ -725,9 +745,7 @@ impl VoltageSources {
                     // real transient supplies that accepted controller state;
                     // only stateless waveform previews derive a target-time
                     // fallback because they have no accepted state.
-                    let breakpoint_tolerance = context
-                        .and_then(|context| context.xyce_breakpoint_tolerance)
-                        .unwrap_or_else(|| 2.0 * crate::numerics::xyce_hard_min_timestep(time));
+                    let breakpoint_tolerance = breakpoint_tolerance();
                     let rise_width = rise + width;
                     let end = rise_width + fall;
                     if t <= 0.0 || (t > end && (t - end).abs() > breakpoint_tolerance) {

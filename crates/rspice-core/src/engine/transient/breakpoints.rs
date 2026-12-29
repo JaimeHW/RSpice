@@ -703,15 +703,16 @@ impl Engine {
                         )));
                     }
                     previous_cycle_start = Some(cycle_start);
-                    for offset in edge_offsets {
-                        if (per_valid && offset > per) || cycle_start + offset > train_end {
+                    let clocks =
+                        crate::circuit::VoltageSources::pulse_event_clocks(cycle_start, tr, tf, pw);
+                    for (offset, clock) in edge_offsets.into_iter().zip(clocks) {
+                        if (per_valid
+                            && (offset > per || (cycle_start < 0.0 && clock > cycle_start + per)))
+                            || clock > train_end
+                        {
                             continue;
                         }
-                        Self::add_source_clock_if_in_range(
-                            breakpoints,
-                            cycle_start + offset,
-                            tstop,
-                        );
+                        Self::add_source_clock_if_in_range(breakpoints, clock, tstop);
                     }
                     if !per_valid {
                         break;
@@ -2595,6 +2596,22 @@ mod tests {
                 0.0, 1.0e-5, 5.1e-4, 5.2e-4, 1.0e-3, 1.01e-3, 1.51e-3, 1.52e-3, 2.0e-3,
             ],
         );
+    }
+
+    #[test]
+    fn advanced_pulse_fall_keeps_both_clocks_after_a_large_advance() {
+        let tick = 2.0_f64.powi(-42);
+        let fall = 2.0_f64.powi(-50);
+        for delay in [-1024.0, -3072.0] {
+            let times = source_breakpoints(
+                1.0e-25,
+                &pulse([0.0, 1.0, delay, 0.5, fall, 1023.5 + tick, 2048.0, 0.0]),
+                2.0 * tick,
+                fall / 8.0,
+                crate::engine::SpiceDialect::BestAvailable,
+            );
+            assert_eq!(times, [tick, tick + fall]);
+        }
     }
 
     #[test]

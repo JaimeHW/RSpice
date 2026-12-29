@@ -103,6 +103,39 @@ fn check_slopes(pair: &(VoltageSources, CurrentSources), time: Value, expected: 
 }
 
 #[test]
+fn advanced_pulse_fall_resolves_a_ramp_shorter_than_the_delay_ulp() {
+    let tick = 2.0_f64.powi(-42);
+    let fall = 2.0_f64.powi(-50);
+    for (delay, period, dialect) in [
+        (-1024.0, 2048.0, SpiceDialect::BestAvailable),
+        (-3072.0, 2048.0, SpiceDialect::Ngspice),
+        (-1024.0, 0.0, SpiceDialect::Xyce),
+    ] {
+        for start in [0.0, tick] {
+            let pair = sources(
+                pulse([delay, 0.5, fall, 1023.5 + start, period], 0.0),
+                dialect,
+            );
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let time = start + fraction * fall;
+                check(&pair, time, [1.0 - fraction; 2]);
+                assert_eq!(pair.0.transient_value_at(0, time), 1.0 - fraction);
+            }
+            check_slopes(&pair, start, [0.0, -1.0 / fall]);
+            check_slopes(&pair, start + fall, [-1.0 / fall, 0.0]);
+        }
+    }
+    // If the next cycle resets the pulse at the start of the fall,
+    // the first published endpoint still belongs to the old cycle.
+    let reset = sources(
+        pulse([-1024.0, 0.5, fall, 1023.5, 1024.0], 0.0),
+        SpiceDialect::BestAvailable,
+    );
+    check(&reset, 0.0, [1.0, 0.0]);
+    assert_eq!(reset.0.transient_value_at(0, 0.0), 1.0);
+}
+
+#[test]
 fn pulse_ramps_use_the_plateau_clock_and_preserve_finite_slopes() {
     for dialect in [
         SpiceDialect::BestAvailable,

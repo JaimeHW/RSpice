@@ -118,6 +118,85 @@ impl VoltageSources {
         }
     }
 
+    #[inline]
+    pub(super) fn narrow_advanced_fall(base: Value, fall: Value) -> bool {
+        base < 0.0 && fall > 0.0 && fall < -base * Value::EPSILON.sqrt()
+    }
+
+    /// Clocks for one PULSE cycle, including a short fall brought into
+    /// view by a negative delay. Preserve its duration until the large
+    /// offset of that first cycle has cancelled.
+    #[doc(hidden)]
+    #[inline]
+    pub fn pulse_event_clocks(base: Value, rise: Value, fall: Value, width: Value) -> [Value; 4] {
+        let plateau = rise + width;
+        if Self::narrow_advanced_fall(base, fall) {
+            let at = |dt| {
+                rspice_veriloga_runtime::arithmetic::sum_products(
+                    [(base, 1.0), (rise, 1.0), (width, 1.0), (dt, 1.0)].into_iter(),
+                )
+                .unwrap_or(base + (plateau + dt))
+            };
+            return [base, base + rise, at(0.0), at(fall)];
+        }
+        [base, base + rise, base + plateau, base + (plateau + fall)]
+    }
+
+    // Near the end of a cycle already active at zero, even a correctly
+    // reduced phase can be too coarse to resolve the falling segment.
+    #[inline]
+    pub(super) fn advanced_pulse_fall<const DERIVATIVE: bool>(
+        levels: [Value; 2],
+        timing: [Value; 5],
+        time: Value,
+        side: SourceTimeSide,
+        xyce_tolerance: Value,
+    ) -> Option<Value> {
+        let [delay, rise, fall, width, period] = timing;
+        if !Self::narrow_advanced_fall(delay, fall)
+            || time < 0.0
+            || width < 0.0
+            || period < 0.0
+            || (period > 0.0 && time >= period)
+        {
+            return None;
+        }
+        let base = Self::first_pulse_event_cycle(delay, period, rise + width + fall);
+        // Only the first exact wrap can publish the previous endpoint.
+        let first_end = side == SourceTimeSide::Published
+            && !DERIVATIVE
+            && base == delay
+            && time == base + period;
+        if !Self::narrow_advanced_fall(base, fall)
+            || before(time, base + rise, side)
+            || (period > 0.0 && !first_end && !before(time, base + period, side))
+        {
+            return None;
+        }
+        let [low, high] = levels;
+        let [_, _, start, end] = Self::pulse_event_clocks(base, rise, fall, width);
+        if before(time, start, side) || (time - start < xyce_tolerance && time <= end) {
+            return Some(if DERIVATIVE { 0.0 } else { high });
+        }
+        if !before(time, end, side) {
+            return Some(if DERIVATIVE { 0.0 } else { low });
+        }
+        Some(if DERIVATIVE {
+            pulse_slope(high, low, fall)
+        } else if time == start {
+            high
+        } else if time == end {
+            low
+        } else {
+            crate::numerics::interpolate_projected_segment(
+                (0.0, high),
+                (fall, low),
+                1.0,
+                [(time, 1.0), (-base, 1.0), (-rise, 1.0), (-width, 1.0)],
+            )
+        })
+    }
+
     /// A narrow ramp or a sample sufficiently close to a corner can
     /// lose its local coordinate when subtracting whole periods. Only
     /// resolve those samples on the same clocks as the physical sides.
@@ -244,6 +323,12 @@ impl VoltageSources {
         if !before(time, train_end, side) {
             return if DERIVATIVE { 0.0 } else { low };
         }
+        if let Some(value) =
+            Self::advanced_pulse_fall::<DERIVATIVE>(levels, timing, time, side, 0.0)
+        {
+            return value;
+        }
+
         let elapsed = Self::pulse_elapsed(time, delay, period);
         let mut phase = elapsed;
         if repeating && elapsed >= period {
