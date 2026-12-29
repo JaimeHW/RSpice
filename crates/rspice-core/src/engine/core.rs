@@ -88,6 +88,24 @@ pub(super) struct ReplayTemperature {
     pub(super) fallback: Option<crate::netlist::DefaultTemperature>,
 }
 
+/// The input that selected both the circuit and its options for this run.
+/// Keep the uncommon replay boxed so the netlist stays off the solver stack.
+pub(super) enum RunNetlist<'a> {
+    Parsed(&'a Netlist),
+    Replayed(Box<Netlist>),
+}
+
+impl std::ops::Deref for RunNetlist<'_> {
+    type Target = Netlist;
+
+    fn deref(&self) -> &Netlist {
+        match self {
+            Self::Parsed(netlist) => netlist,
+            Self::Replayed(netlist) => netlist,
+        }
+    }
+}
+
 /// Main simulation engine
 pub struct Engine {
     pub(super) converter_observer: Option<ConverterObserver>,
@@ -876,6 +894,28 @@ impl Engine {
         resolved_engine.retained_topology =
             std::sync::Mutex::new(self.built_topology_record(netlist));
         resolved_engine
+    }
+
+    pub(super) fn netlist_for_run<'a>(
+        &self,
+        netlist: &'a Netlist,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<RunNetlist<'a>, SimulationError> {
+        Ok(match self.ambient_deck(netlist, abort)? {
+            Some(replayed) => RunNetlist::Replayed(replayed),
+            None => RunNetlist::Parsed(netlist),
+        })
+    }
+
+    /// A temperature conditional can select new options as well as new
+    /// elements. Resolve both together, before checkpointing or validation.
+    pub(super) fn resolved_for_run<'a>(
+        &self,
+        netlist: &'a Netlist,
+        abort: &dyn crate::abort_signal::AbortSignal,
+    ) -> Result<(Self, RunNetlist<'a>), SimulationError> {
+        let active = self.netlist_for_run(netlist, abort)?;
+        Ok((self.resolved_for_netlist(&active), active))
     }
 
     /// [`Self::resolved_for_netlist`] for a periodic analysis.

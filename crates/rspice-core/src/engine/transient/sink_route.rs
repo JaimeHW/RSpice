@@ -128,7 +128,7 @@ impl Engine {
         sink: &mut dyn ResultSink,
     ) -> Result<(SinkTransient, TransientEnd), SimulationError> {
         validate_transient_window(tstop, max_step)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let window = TransientRunWindow {
             tstop,
             max_step,
@@ -192,7 +192,7 @@ impl Engine {
     ) -> Result<(SinkTransient, Vec<ScheduledTransientCheckpoint>), SimulationError> {
         validate_transient_window(tstop, max_step)?;
         self.validate_transient_checkpoint_schedule(0.0, tstop, checkpoint_times)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let (run, _, scheduled) = engine.tran_into_sink(
             netlist,
             TransientRunWindow {
@@ -227,7 +227,7 @@ impl Engine {
                 checkpoint.time
             )));
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let window = TransientRunWindow {
             tstop,
             max_step,
@@ -363,7 +363,7 @@ impl Engine {
         prefix: Option<&super::TransientFftHistory>,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         // A `.FFT` card may transform a lead power.
         let requests = lead_power::requested_lead_power(netlist, None)?;
         lead_power::record_lead_power(&requests, result);

@@ -3835,7 +3835,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine.transient_source_event_times_resolved(netlist, tstop, max_step, source_names, abort)
     }
 
@@ -3859,7 +3859,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
         Ok(Self::elaborated_transient_source_names(&circuit))
     }
@@ -3875,7 +3875,7 @@ impl Engine {
         &self,
         netlist: &Netlist,
     ) -> Result<Vec<String>, SimulationError> {
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, &NoAbort)?;
         let circuit = engine.build_circuit_with_abort(netlist, &NoAbort)?;
         let names = Self::elaborated_transient_source_names(&circuit);
         if names.is_empty() {
@@ -3937,7 +3937,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
         Self::validated_transient_source_selection(&circuit, source_names)?;
         Ok(())
@@ -3997,7 +3997,7 @@ impl Engine {
             ));
         }
         config.validate().map_err(SimulationError::Circuit)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
         let sources = circuit
             .voltage_sources
@@ -4208,6 +4208,7 @@ impl Engine {
         max_step: Value,
         abort: &dyn AbortSignal,
     ) -> Result<TransientResult, SimulationError> {
+        let netlist = &*self.netlist_for_run(netlist, abort)?;
         let startup_mode = Self::inferred_transient_startup_mode(netlist)?;
         self.run_tran_with_startup_mode_and_abort(netlist, tstop, max_step, startup_mode, abort)
     }
@@ -4224,7 +4225,7 @@ impl Engine {
     ) -> Result<TransientResult, SimulationError> {
         validate_transient_window(tstop, max_step)?;
         self.reset_convergence_quality();
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine.run_tran_with_abort_resolved(netlist, tstop, max_step, startup_mode, abort)
     }
 
@@ -4258,7 +4259,7 @@ impl Engine {
     ) -> Result<SinkTransient, SimulationError> {
         validate_transient_window(tstop, max_step)?;
         self.reset_convergence_quality();
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine
             .tran_into_sink(
                 netlist,
@@ -4287,6 +4288,7 @@ impl Engine {
         abort: &dyn AbortSignal,
         sink: &mut dyn crate::result_sink::ResultSink,
     ) -> Result<SinkTransient, SimulationError> {
+        let netlist = &*self.netlist_for_run(netlist, abort)?;
         let startup_mode = Self::inferred_transient_startup_mode(netlist)?;
         self.run_tran_into_sink_with_startup_mode_and_abort(
             netlist,
@@ -4330,7 +4332,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
         Self::transient_checkpoint_capability_for_circuit(&circuit, abort)
     }
@@ -4356,6 +4358,7 @@ impl Engine {
         max_step: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(TransientResult, TransientEnd), SimulationError> {
+        let netlist = &*self.netlist_for_run(netlist, abort)?;
         let startup_mode = Self::inferred_transient_startup_mode(netlist)?;
         self.run_tran_checkpointed_with_startup_mode_and_abort(
             netlist,
@@ -4379,7 +4382,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<(TransientResult, TransientEnd), SimulationError> {
         validate_transient_window(tstop, max_step)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine
             .run_tran_resolved_with_resume(
                 netlist,
@@ -4451,7 +4454,7 @@ impl Engine {
         validate_transient_window(tstop, max_step)?;
         self.validate_transient_checkpoint_schedule(0.0, tstop, checkpoint_times)?;
 
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine
             .run_tran_resolved_with_resume(
                 netlist,
@@ -4567,7 +4570,7 @@ impl Engine {
         }
         let startup_mode = checkpoint.startup_mode();
 
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine
             .run_tran_resolved_with_resume(
                 netlist,

@@ -357,7 +357,7 @@ impl Engine {
         validate_transient_window(tstop, max_step)?;
         let capture = TransientStateCapture::through_stop(times, tstop)?;
         self.reset_convergence_quality();
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let (run, _, _) = engine.tran_into_sink(
             netlist,
             TransientRunWindow {
@@ -402,7 +402,7 @@ impl Engine {
     ) -> Result<(TransientResult, Vec<CapturedTransientState>), SimulationError> {
         let requested = capture.times().len();
         self.reset_convergence_quality();
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let (result, _, _) = engine.run_tran_resolved_with_resume(
             netlist,
             netlist,
@@ -465,7 +465,7 @@ impl Engine {
         capture.built = RefCell::new(built);
         capture.sources = sources;
         let requested = times.len();
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let mut stepped = AcceptedTimes::default();
         engine.tran_into_sink(
             netlist,
@@ -551,6 +551,7 @@ impl Engine {
                 image.time
             )));
         }
+        let (mut engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         if netlist.options.transient_noise.is_some() {
             return Err(SimulationError::Circuit(
                 "a transient segment from a live image cannot continue transient noise: the \
@@ -562,7 +563,6 @@ impl Engine {
         let times = [tstop];
         let mut capture = TransientStateCapture::from_image(&times, tstop, image)?;
         capture.observer = observer;
-        let mut engine = self.resolved_for_netlist(netlist);
         engine.small_signal_state = None;
         engine.config.locked_time_grid = Some(std::sync::Arc::new(mesh.to_vec()));
         engine.config.locked_time_step_sizes =
@@ -570,7 +570,7 @@ impl Engine {
         // The segment's waveform is the engine's own, read by index for every
         // node and branch: it records them all, whatever the deck prints,
         // saves or measures, and writes none of the deck's files.
-        let mut recorded = netlist.clone();
+        let mut recorded = Netlist::clone(netlist);
         recorded.saves = Default::default();
         recorded.output_requests.clear();
         recorded.measurements.clear();
@@ -631,7 +631,7 @@ impl Engine {
         let times = [checkpoint.time];
         let capture = TransientStateCapture::new(&times, tstop)?;
         self.reset_convergence_quality();
-        let mut engine = self.resolved_for_netlist(netlist);
+        let (mut engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         engine.small_signal_state = None;
         engine.run_tran_resolved_with_resume(
             netlist,

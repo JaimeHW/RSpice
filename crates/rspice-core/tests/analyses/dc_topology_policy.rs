@@ -53,16 +53,29 @@ fn floating_resistive_loop_cannot_load_an_independent_petaohm_divider() {
 
 #[test]
 fn run_temperature_selects_the_same_branch_for_bias_and_transient() {
-    let deck =
-        parse("Thermal branch\n.if (TEMP > 50)\nV1 x 0 {TEMP}\n.else\nV2 x 0 1\n.endif\n.end");
+    let deck = parse(
+        "Thermal branch\n.if (TEMP > 50)\n.options rshunt=1k\nV1 in 0 {TEMP}\n\
+         .else\nV2 in 0 1\n.endif\nR1 in x 1k\n.end",
+    );
     let engine = Engine::new(SimulationConfig {
         temperature: 348.15,
         ..Default::default()
     });
-    assert!((voltage(&engine.run_dc_op(&deck).unwrap(), "x") - 75.).abs() < 1e-10);
-    let tran = engine.run_tran(&deck, 1e-6, 1e-7).unwrap();
-    let values = waveform(&tran, "x");
-    assert!(!values.is_empty() && values.iter().all(|&v| (v - 75.).abs() < 1e-10));
+    assert!((voltage(&engine.run_dc_op(&deck).unwrap(), "x") - 37.5).abs() < 1e-10);
+    let check = |tran: &rspice_core::engine::TransientResult| {
+        let values = waveform(tran, "x");
+        assert!(!values.is_empty() && values.iter().all(|&v| (v - 37.5).abs() < 1e-10));
+    };
+    check(&engine.run_tran(&deck, 1e-6, 1e-7).unwrap());
+    let (first, end) = engine
+        .run_tran_checkpointed_with_abort(&deck, 5e-7, 1e-7, &NoAbort)
+        .unwrap();
+    check(&first);
+    let checkpoint = end.into_checkpoint().unwrap();
+    let (last, _) = engine
+        .run_tran_resume_with_abort(&deck, &checkpoint, 1e-6, 1e-7, &NoAbort)
+        .unwrap();
+    check(&last);
 }
 
 fn check_cancelling_currents(sources: &str, resistance: &str) {

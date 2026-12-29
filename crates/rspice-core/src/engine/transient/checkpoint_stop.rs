@@ -80,7 +80,7 @@ impl Engine {
         // Stop after the scheduled checkpoint takes the next step's proposal.
         let times = [stop];
         let capture = TransientStateCapture::checkpoint(&times, tstop)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let (result, end, continued) = engine.run_tran_resolved_with_resume(
             netlist,
             netlist,
@@ -120,7 +120,7 @@ impl Engine {
         check_interruption(tstop, max_step, stop)?;
         let times = [stop];
         let capture = TransientStateCapture::checkpoint(&times, tstop)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let (run, end, continued) = engine.tran_into_sink(
             netlist,
             TransientRunWindow {

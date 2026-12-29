@@ -119,6 +119,7 @@ impl Engine {
         stop: Value,
         abort: &dyn AbortSignal,
     ) -> Result<(TransientResult, Option<TransientStop>), SimulationError> {
+        let netlist = &*self.netlist_for_run(netlist, abort)?;
         // The live image for alter/resume has no noise realization.
         if netlist.options.transient_noise.is_some() {
             return Err(Self::transient_noise_checkpoint_refusal(
@@ -174,6 +175,7 @@ impl Engine {
         stop: Option<Value>,
         abort: &dyn AbortSignal,
     ) -> Result<(TransientResult, Option<TransientStop>), SimulationError> {
+        let netlist = &*self.netlist_for_run(netlist, abort)?;
         let TransientStop {
             origin,
             ran,

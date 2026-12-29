@@ -223,6 +223,7 @@ impl Engine {
         history: (Value, Value),
         prefix: Option<&TransientFftHistory>,
     ) -> Result<Option<TransientFftStream>, SimulationError> {
+        let (engine, ref netlist) = self.resolved_for_run(netlist, &crate::NoAbort)?;
         if shell.current_impulses.is_some()
             || shell.voltage_impulses.is_some()
             || (0..netlist.fft_analyses.len()).any(|index| {
@@ -231,7 +232,6 @@ impl Engine {
         {
             return Ok(None);
         }
-        let engine = self.resolved_for_netlist(netlist);
         let prefix = history::matching(prefix, netlist, transient_stop, history.0)?;
         let history = if prefix.is_some() {
             (0.0, history.1)

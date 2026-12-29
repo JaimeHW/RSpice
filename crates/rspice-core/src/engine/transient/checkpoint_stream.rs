@@ -43,7 +43,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         Self::ensure_model_run_active(abort)?;
         validate_transient_window(tstop, max_step)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let accepted_time = match start {
             TransientCheckpointStart::Fresh(_) => 0.0,
             TransientCheckpointStart::Resume(checkpoint)
@@ -128,7 +128,7 @@ impl Engine {
             }
         };
         self.validate_transient_checkpoint_schedule(start, tstop, stream.times)?;
-        let engine = self.resolved_for_netlist(netlist);
+        let (engine, ref netlist) = self.resolved_for_run(netlist, abort)?;
         let observe = |point: &ScheduledTransientCheckpoint| {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
