@@ -62,10 +62,10 @@ impl BehavioralSources {
             }
         };
         if held.is_some() && plan.is_none() {
-            *plan = Some(Box::new(Projection::new(name, ast, program)));
+            *plan = Some(Arc::new(Projection::new(name, ast, program)));
         }
         if let Some(plan) = plan
-            && let Some(pair) = plan
+            && let Some(pair) = Arc::make_mut(plan)
                 .pairs
                 .iter_mut()
                 .find(|pair| pair.local == control.local)
@@ -81,6 +81,8 @@ struct Pair {
     held: Option<([Value; 2], Value)>,
 }
 
+// Keep the bound program across rollback images. Clones share it until
+// one of them changes a held input or computes its own tangent.
 #[derive(Debug, Clone)]
 pub(super) struct Projection {
     // Reuse the ordinary evaluator including all dialect and derivative
@@ -190,13 +192,7 @@ impl Projection {
     }
 }
 
-// A transient rollback only needs a held bias, never the inactive workspace
-// left by a previous DC solve.
-pub(super) fn held_inputs(plan: &Option<Box<Projection>>) -> Option<Box<Projection>> {
-    plan.as_ref().filter(|plan| plan.active()).cloned()
-}
-
-pub(super) fn correction_value(plan: &Option<Box<Projection>>, value: Value) -> Value {
+pub(super) fn correction_value(plan: &Option<Arc<Projection>>, value: Value) -> Value {
     match plan {
         Some(plan) if plan.active() => plan.correction,
         _ => value,

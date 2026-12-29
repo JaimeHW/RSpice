@@ -250,7 +250,7 @@ pub struct BehavioralVoltageSource {
     branch_partials: Vec<Value>,
     /// Affine term for the most recent expression linearization.
     linearized_affine: Value,
-    dc_inputs: Option<Box<Projection>>,
+    dc_inputs: Option<Arc<Projection>>,
     /// The expression value the most recent finite linearization formed
     /// that affine term from.
     linearized_value: Value,
@@ -339,7 +339,7 @@ impl Clone for BehavioralVoltageSource {
             node_partials: node_partials.clone(),
             branch_partials: branch_partials.clone(),
             linearized_affine: *linearized_affine,
-            dc_inputs: dc_controls::held_inputs(dc_inputs),
+            dc_inputs: dc_inputs.clone(),
             linearized_value: *linearized_value,
             stamps: stamps.clone(),
             cached_exact_constraint: *cached_exact_constraint,
@@ -403,7 +403,7 @@ impl Clone for BehavioralVoltageSource {
         self.node_partials.clone_from(node_partials);
         self.branch_partials.clone_from(branch_partials);
         self.linearized_affine = *linearized_affine;
-        self.dc_inputs = dc_controls::held_inputs(dc_inputs);
+        self.dc_inputs.clone_from(dc_inputs);
         self.linearized_value = *linearized_value;
         self.stamps.clone_from(stamps);
         self.cached_exact_constraint = *cached_exact_constraint;
@@ -963,7 +963,7 @@ impl BehavioralVoltageSource {
     ) -> Result<Value, BehavioralEvaluationError> {
         self.invalidate_cached_exact_constraint();
         self.refresh_expression_inputs(solution);
-        if let Some(plan) = self.dc_inputs.as_deref_mut()
+        if let Some(plan) = self.dc_inputs.as_mut()
             && plan.active()
         {
             let context = Context::transient(&self.node_values, &self.branch_values, time)
@@ -971,7 +971,7 @@ impl BehavioralVoltageSource {
                 .with_temperature(self.temperature)
                 .with_gmin(self.gmin)
                 .with_expression_dialect(self.expression_dialect);
-            let (value, affine) = plan.linearize(
+            let (value, affine) = Arc::make_mut(plan).linearize(
                 context,
                 self.jacobian,
                 &mut self.node_partials,
@@ -1957,7 +1957,7 @@ pub struct BehavioralCurrentSource {
     branch_partials: Vec<Value>,
     /// Affine term for the most recent expression linearization.
     linearized_affine: Value,
-    dc_inputs: Option<Box<Projection>>,
+    dc_inputs: Option<Arc<Projection>>,
     /// The expression value the most recent finite linearization formed
     /// that affine term from.
     linearized_value: Value,
@@ -2038,7 +2038,7 @@ impl Clone for BehavioralCurrentSource {
             node_partials: node_partials.clone(),
             branch_partials: branch_partials.clone(),
             linearized_affine: *linearized_affine,
-            dc_inputs: dc_controls::held_inputs(dc_inputs),
+            dc_inputs: dc_inputs.clone(),
             linearized_value: *linearized_value,
             linearized_at: *linearized_at,
             stamps: stamps.clone(),
@@ -2100,7 +2100,7 @@ impl Clone for BehavioralCurrentSource {
         self.node_partials.clone_from(node_partials);
         self.branch_partials.clone_from(branch_partials);
         self.linearized_affine = *linearized_affine;
-        self.dc_inputs = dc_controls::held_inputs(dc_inputs);
+        self.dc_inputs.clone_from(dc_inputs);
         self.linearized_value = *linearized_value;
         self.linearized_at = *linearized_at;
         self.stamps.clone_from(stamps);
@@ -2626,7 +2626,7 @@ impl BehavioralCurrentSource {
         time: Value,
     ) -> Result<Value, BehavioralEvaluationError> {
         self.refresh_expression_inputs(solution);
-        if let Some(plan) = self.dc_inputs.as_deref_mut()
+        if let Some(plan) = self.dc_inputs.as_mut()
             && plan.active()
         {
             let context = Context::transient(&self.node_values, &self.branch_values, time)
@@ -2634,7 +2634,7 @@ impl BehavioralCurrentSource {
                 .with_temperature(self.temperature)
                 .with_gmin(self.gmin)
                 .with_expression_dialect(self.expression_dialect);
-            let (value, affine) = plan.linearize(
+            let (value, affine) = Arc::make_mut(plan).linearize(
                 context,
                 self.jacobian,
                 &mut self.node_partials,
@@ -3763,9 +3763,35 @@ mod tests {
         }
         let mut next = sources.clone();
         let src = &mut next.voltage_sources[0];
-        assert!(src.dc_inputs.is_none());
+        let retained = sources.voltage_sources[0].dc_inputs.as_ref().unwrap();
+        assert!(Arc::ptr_eq(src.dc_inputs.as_ref().unwrap(), retained));
+        assert!(!retained.active());
         assert_eq!(src.linearize_expression(&inputs, 2.).unwrap(), 0.);
         assert_eq!(src.linearized_value, 0.);
+        next.hold_dc_control(pair, Some(([inputs[1], inputs[2]], 0.75)));
+        let mut saved = next.clone();
+        next.hold_dc_control(pair, None);
+        assert!(!retained.active());
+        assert_eq!(
+            next.voltage_sources[0]
+                .linearize_expression(&inputs, 0.)
+                .unwrap(),
+            0.
+        );
+        assert_eq!(
+            saved.voltage_sources[0]
+                .linearize_expression(&inputs, 0.)
+                .unwrap(),
+            -0.75 * 0.75
+        );
+        next.clone_from(&saved);
+        saved.hold_dc_control(pair, None);
+        assert_eq!(
+            next.voltage_sources[0]
+                .linearize_expression(&inputs, 0.)
+                .unwrap(),
+            -0.75 * 0.75
+        );
     }
 
     fn partial_bits(source: &BehavioralVoltageSource) -> Vec<(usize, u64)> {
