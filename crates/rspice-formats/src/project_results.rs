@@ -1096,6 +1096,10 @@ pub struct ProjectAnalysisResultPvtPoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_contract: Option<ContentDigest>,
     pub nominal: bool,
+    /// Whether the nominal point only stands in for the test's own
+    /// conditions, some of which the run set does not list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stands_in: bool,
     /// The design-variable and source values the point was solved at, in the
     /// run set's declaration order. Absent for a point that swept neither.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1119,6 +1123,7 @@ impl PartialEq for ProjectAnalysisResultPvtPoint {
             && self.temperature_celsius.to_bits() == other.temperature_celsius.to_bits()
             && self.corner_contract == other.corner_contract
             && self.nominal == other.nominal
+            && self.stands_in == other.stands_in
             && self.swept_values == other.swept_values
             && self.corner == other.corner
             && self.trial == other.trial
@@ -1139,7 +1144,7 @@ impl ProjectAnalysisResultPvtPoint {
         .with_swept_values(self.swept_values)?
         .with_corner(self.corner)
         .map(|point| {
-            let point = point.with_trial(self.trial);
+            let point = point.with_trial(self.trial).standing_in(self.stands_in);
             if self.sections_by_file.is_chosen() {
                 point
             } else {
@@ -1158,6 +1163,7 @@ impl From<&AnalysisResultPvtPoint> for ProjectAnalysisResultPvtPoint {
             temperature_celsius: point.temperature_celsius(),
             corner_contract: point.corner_contract(),
             nominal: point.is_nominal(),
+            stands_in: point.stands_in(),
             swept_values: point.swept_values().to_vec(),
             corner: point.corner().map(str::to_owned),
             trial: point.trial(),

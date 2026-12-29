@@ -111,6 +111,28 @@ fn a_run_at_one_point_answers_to_the_nominal_corner() {
     assert_eq!(found(&corners, 1, &one), Ok("Transient"));
     assert_eq!(found(&corners, 2, &one), Err(NoCounterpart::Point));
 
+    // A run with no points of its own ran at the test's own temperature. The
+    // nominal point answers to it only where the run set lists that one.
+    let mut plain = run(4);
+    let solved = solve(authored, "", "Transient", point(27.0));
+    let nowhere = solved.provenance.clone().unwrap().with_pvt_point(None);
+    plain.add_analysis(solved.with_provenance(nowhere));
+    let set = |number: u64, stands_in: bool| {
+        let mut set = run(number);
+        let nominal = AnalysisResultPvtPoint::new("", None, -40.0, None, true)
+            .unwrap()
+            .standing_in(stands_in);
+        set.add_analysis(solve(authored, "a", "Nominal", nominal));
+        set.add_analysis(solve(authored, "b", "Hot", point(125.0)));
+        set
+    };
+    let (own, first_listed) = (set(5, false), set(6, true));
+    assert_eq!(found(&plain, 0, &own), Ok("Nominal"));
+    assert_eq!(found(&own, 0, &plain), Ok("Transient"));
+    let absent = Err(NoCounterpart::Point);
+    assert_eq!(found(&plain, 0, &first_listed), absent);
+    assert_eq!(found(&first_listed, 0, &plain), absent);
+
     // Two runs of one point each compare whatever their conditions are.
     let mut hot = run(3);
     hot.add_analysis(solve(authored, "", "Transient", point(85.0)));

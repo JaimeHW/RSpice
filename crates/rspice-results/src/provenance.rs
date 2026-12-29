@@ -32,9 +32,10 @@ pub enum AnalysisResultSourceDomain {
 /// evidence that was never attributed to a point must not answer a question
 /// asked about one.
 ///
-/// `nominal` is decided where the run's reference point is known, not
-/// reconstructed later from the triple, because "nominal" means *this run's*
-/// reference temperature and sections and not a fixed convention.
+/// `nominal` is decided where the run's points are prepared, not
+/// reconstructed later from the triple, because "nominal" means the values
+/// *this run's* test uses of what its run set varies and not a fixed
+/// convention.
 ///
 /// A run set that also sweeps a design variable or a source value solves
 /// several points that share one choice of sections, supply and temperature; the swept
@@ -59,6 +60,9 @@ pub struct AnalysisResultPvtPoint {
     temperature_celsius: f64,
     corner_contract: Option<ContentDigest>,
     nominal: bool,
+    /// Whether the nominal point only stands in for the test's own
+    /// conditions, some of which its run set does not list.
+    stands_in: bool,
     swept_values: Vec<AnalysisResultSweptValue>,
     corner: Option<String>,
     trial: Option<AnalysisResultTrial>,
@@ -163,6 +167,7 @@ impl PartialEq for AnalysisResultPvtPoint {
             && self.temperature_celsius.to_bits() == other.temperature_celsius.to_bits()
             && self.corner_contract == other.corner_contract
             && self.nominal == other.nominal
+            && self.stands_in == other.stands_in
             && self.swept_values == other.swept_values
             && self.corner == other.corner
             && self.trial == other.trial
@@ -219,10 +224,33 @@ impl AnalysisResultPvtPoint {
             temperature_celsius,
             corner_contract,
             nominal,
+            stands_in: false,
             swept_values: Vec::new(),
             corner: None,
             trial: None,
         })
+    }
+
+    /// Record whether this nominal point only stands in for the test's own
+    /// conditions.
+    #[must_use]
+    pub const fn standing_in(mut self, stands_in: bool) -> Self {
+        self.stands_in = stands_in;
+        self
+    }
+
+    /// Whether this nominal point holds a value its test does not use, in
+    /// place of the test's own that the run set does not list.
+    #[must_use]
+    pub const fn stands_in(&self) -> bool {
+        self.stands_in
+    }
+
+    /// Whether this point is at the conditions the test runs at with no run
+    /// set: the nominal point, where every value it holds is the test's own.
+    #[must_use]
+    pub const fn is_at_own_conditions(&self) -> bool {
+        self.nominal && !self.stands_in
     }
 
     /// Record the Monte Carlo trial this point drew.
@@ -342,7 +370,8 @@ impl AnalysisResultPvtPoint {
         self.corner_contract
     }
 
-    /// Whether this point is the run's own reference point.
+    /// Whether this point is the run's nominal one, which one point at most
+    /// of a run set is.
     #[must_use]
     pub const fn is_nominal(&self) -> bool {
         self.nominal

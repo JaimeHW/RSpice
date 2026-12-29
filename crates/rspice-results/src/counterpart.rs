@@ -409,9 +409,9 @@ fn same_point(
         (None, None) => return true,
         (Some(own), Some(theirs)) => (own, theirs),
         // A solve with no point ran at the design's own conditions, which is
-        // what the nominal point of a run set is.
+        // what the nominal point of a run set is where the set lists them.
         (Some(point), None) | (None, Some(point)) => {
-            return point.is_nominal()
+            return point.is_at_own_conditions()
                 && point.trial().is_none()
                 && point.swept_values().is_empty();
         }
@@ -424,8 +424,8 @@ fn same_point(
         (None, None) => true,
         (Some(own), Some(theirs)) => same_number(own, theirs),
         // No supply set is the design's own, the nominal one of the other.
-        (Some(_), None) => own.is_nominal(),
-        (None, Some(_)) => theirs.is_nominal(),
+        (Some(_), None) => own.is_at_own_conditions(),
+        (None, Some(_)) => theirs.is_at_own_conditions(),
     };
     same_sections
         && same_supply
@@ -499,13 +499,13 @@ fn marks(kind: AnalysisType, provenance: &AnalysisResultProvenance) -> Vec<u64> 
     // them: the nominal point is the design's own conditions too, whatever it
     // says they are, and no supply set is the nominal one.
     let mut conditions = Vec::new();
-    if point.is_none_or(AnalysisResultPvtPoint::is_nominal) {
+    if point.is_none_or(AnalysisResultPvtPoint::is_at_own_conditions) {
         conditions.push(None);
     }
     if let Some(point) = point {
         let supply = point.supply_voltage();
         conditions.push(Some((point, supply)));
-        if point.is_nominal() && supply.is_some() {
+        if point.is_at_own_conditions() && supply.is_some() {
             conditions.push(Some((point, None)));
         }
     }

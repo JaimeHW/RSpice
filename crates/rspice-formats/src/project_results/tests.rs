@@ -138,7 +138,9 @@ fn a_pvt_points_swept_values_survive_the_project_file() {
     assert_eq!(small.swept_values(), swept("2p").as_slice());
     assert_ne!(small, large);
 
-    let plain = AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, true).unwrap();
+    let plain = AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, true)
+        .unwrap()
+        .standing_in(true);
     let (text, _) = round_trip(plain);
     assert!(!text.contains("swept_values"), "{text}");
     assert!(!text.contains("sections_by_file"), "{text}");
@@ -172,6 +174,7 @@ fn a_pvt_points_swept_values_survive_the_project_file() {
         temperature_celsius: 27.0,
         corner_contract: None,
         nominal: false,
+        stands_in: false,
         swept_values: unnamed,
         corner: None,
         trial: None,
