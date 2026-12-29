@@ -14,6 +14,11 @@ use rspice_hardcopy_contract::HardcopyScope;
 /// The active run printed as File > Print takes it from the Results
 /// workspace.
 pub(super) fn printed(state: &AppState) -> ResolvedHardcopyDocument {
+    print_of(state).expect("the sheet prints")
+}
+
+/// The same, or why the sheet cannot be printed now.
+pub(super) fn print_of(state: &AppState) -> Result<ResolvedHardcopyDocument, String> {
     let dataset_id = state
         .model
         .simulation
@@ -31,7 +36,7 @@ pub(super) fn printed(state: &AppState) -> ResolvedHardcopyDocument {
         shown.model.workspace.content.project.id().as_uuid()
     );
     resolve_retained_hardcopy_source(&shown, &source_key, HardcopyScope::ActivePlotDocument)
-        .expect("the sheet prints")
+        .map_err(|error| format!("{error:?}"))
 }
 
 /// Whether File > Print offers the sheet shown.

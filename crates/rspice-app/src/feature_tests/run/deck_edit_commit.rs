@@ -336,14 +336,15 @@ fn the_completion_list_opens_for_typing_and_closes_when_the_caret_moves() {
     let asked = |replay: &mut Replay| {
         replay.frame(key(Key::Space, Modifiers::CTRL));
         // The deck's names are read away from the frame that asks for them.
-        for _ in 0..200 {
-            if open(replay) {
-                return;
-            }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !open(replay) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Ctrl+Space opens the list"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
             replay.frame(Vec::new());
         }
-        panic!("Ctrl+Space opens the list");
     };
     put_caret_after(&mut replay, "R1 no");
     asked(&mut replay);

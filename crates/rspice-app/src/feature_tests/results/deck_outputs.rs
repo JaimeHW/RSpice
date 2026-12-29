@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use egui::accesskit::{Role, Toggled, TreeUpdate};
 use egui::{Context, Pos2, Rect, vec2};
 
-use super::sheet_print::printed;
+use super::sheet_print::{print_of, printed};
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::documents::netlist_document::edit_deck_file;
 use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
@@ -719,8 +719,17 @@ fn a_printed_sheet_holds_its_other_run_its_calculated_curve_and_its_note() {
     );
     window.app.state.results.results.session.viewer = ResultViewer::Waves;
     window.results();
-
-    let page = printed(&window.app.state);
+    // The curve is calculated away from the frame that asks for it.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let page = loop {
+        match print_of(&window.app.state) {
+            Ok(page) => break page,
+            Err(why) => assert!(why.contains("still being calculated"), "{why}"),
+        }
+        assert!(Instant::now() < deadline, "the curve is calculated");
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    };
     let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
         panic!("one strip is one page")
     };
