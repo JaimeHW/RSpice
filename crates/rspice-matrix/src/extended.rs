@@ -34,6 +34,9 @@ const LEAST_PIVOT: Value = Value::EPSILON * CANCELLED_PIVOT_RATIO;
 /// that needs more has a pivot good for less than two bits.
 const MAX_PASSES: usize = 30;
 
+/// Room for the four terms of a residual below the smallest normal double.
+const RESIDUAL_LIFT: Value = Value::from_bits((1023 + 256) << 52);
+
 /// A number as the unevaluated sum of two doubles, the second at most half a
 /// unit in the last place of the first.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -354,8 +357,15 @@ impl ExtendedLu {
         self.answer.resize(rhs.len(), LongSum::default());
         let exact = !values_lo.is_empty();
         let mut moved_before = Value::INFINITY;
+        let mut lifted = false;
         for pass in 0..MAX_PASSES {
             self.substitute::<FMA>(side);
+            if lifted {
+                for correction in &mut self.correction {
+                    *correction = correction.scaled(RESIDUAL_LIFT.recip());
+                }
+                lifted = false;
+            }
             let mut largest: Value = 0.0;
             for (value, correction) in self.answer.iter_mut().zip(&self.correction) {
                 value.add(correction.hi);
@@ -388,10 +398,20 @@ impl ExtendedLu {
             }
             let moved = self.equilibrated_size(side, |factors, index| factors.correction[index].hi);
             self.find_residual::<FMA>((values, values_lo), rhs, scale, side);
-            if self.resolve_small_currents && self.settled_rows(rhs, scale, side, steady) && steady
-            {
-                self.publish(scale, solution);
-                return Ok(());
+            if self.resolve_small_currents {
+                if self.settled_rows(rhs, scale, side, steady) && steady {
+                    self.publish(scale, solution);
+                    return Ok(());
+                }
+                if steady
+                    && !exact
+                    && self
+                        .residual
+                        .iter()
+                        .all(|r| r.hi.abs() < Value::MIN_POSITIVE)
+                {
+                    lifted = self.lift_residual::<FMA>(values, rhs, scale, side, largest);
+                }
             }
             // The pivots of exact sums have been held against their rounding,
             // so a pass that gains nothing more has reached it.
@@ -402,6 +422,38 @@ impl ExtendedLu {
             moved_before = moved;
         }
         Err(SolverError::SingularMatrix)
+    }
+
+    /// Equilibration can round a subnormal residual to zero before it
+    /// reaches the factors. Recompute the products too, since rounding a
+    /// single one here can reverse the sign of the remaining correction.
+    /// Return to the original units before checking convergence again.
+    fn lift_residual<const FMA: bool>(
+        &mut self,
+        values: &[Value],
+        rhs: &[Value],
+        scale: Value,
+        side: Side,
+        largest: Value,
+    ) -> bool {
+        // Leave room for the split in the unfused product as well.
+        const LIMIT: Value = Value::MAX / RESIDUAL_LIFT / 268_435_456.0;
+        if scale > LIMIT || largest > LIMIT || !self.sums.iter().all(|sum| sum.0[0] <= LIMIT) {
+            return false;
+        }
+        let rescale = |answer: &mut [LongSum], factor: Value| {
+            for value in answer {
+                for part in &mut value.0 {
+                    *part *= factor;
+                }
+            }
+        };
+        rescale(&mut self.answer, RESIDUAL_LIFT);
+        let scale = scale * RESIDUAL_LIFT;
+        self.find_residual::<FMA>((values, &[]), rhs, scale, side);
+        self.settled_rows(rhs, scale, side, true);
+        rescale(&mut self.answer, RESIDUAL_LIFT.recip());
+        true
     }
 
     fn publish(&self, scale: Value, solution: &mut [Value]) {
@@ -778,6 +830,22 @@ impl ExtendedLu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subnormal_correction_survives_equilibration_on_both_sides() {
+        let mut lu = ExtendedLu::new(3, &[0, 1, 3, 4], &[0, 1, 2, 2]).unwrap();
+        lu.resolve_small_currents = true;
+        let tiny = Value::from_bits(1);
+        for (side, rhs) in [
+            (Side::Normal, [1., tiny, 4. * tiny]),
+            (Side::Transpose, [1., 4. * tiny, tiny]),
+        ] {
+            let mut answer = [0.; 3];
+            lu.solve((&[1., 1., 3., 1.], &[]), &rhs, side, &mut answer)
+                .unwrap();
+            assert_eq!(answer, [1., tiny, tiny]);
+        }
+    }
 
     #[test]
     fn cancelled_solution_keeps_its_next_residual_visible() {
