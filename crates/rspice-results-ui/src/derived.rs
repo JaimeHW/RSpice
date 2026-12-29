@@ -105,6 +105,9 @@ pub struct DerivedSeries {
     /// arrived: a pane's answer kept while some of its traces were being
     /// measured stands until more arrive.
     measured_arrivals: u64,
+    /// Why the first column that could not be read could not be, until
+    /// [`Self::take_refusal`] takes it.
+    refusal: Option<String>,
 }
 
 /// Which pane an answer is of: its strip, the strip's revision, and a digest
@@ -639,8 +642,17 @@ impl DerivedSeries {
                     .or_insert_with(|| values.clone());
                 None
             }
-            Fetched::Refused(_) => None,
+            Fetched::Refused(reason) => {
+                self.refusal.get_or_insert(reason);
+                None
+            }
         }
+    }
+
+    /// Why a column a build asked for since this was last taken could not be read, if one could
+    /// not: the first one's reason.
+    pub(crate) fn take_refusal(&mut self) -> Option<String> {
+        self.refusal.take()
     }
 
     /// How many times a build did without a column so far: what was made while this grew waits

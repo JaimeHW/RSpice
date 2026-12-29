@@ -603,6 +603,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
 
         let mut traces = Vec::new();
         let strip_misses = derived.misses();
+        let _ = derived.take_refusal();
         let event_lanes = event_lanes_of(derived, analysis_key, analysis);
         let mut lane_traces = Vec::new();
         // A trace's place in the palette's cycle is its rank among the curves
@@ -1100,6 +1101,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             subtitle,
             incomplete: incomplete_reason(analysis_index),
             reading: derived.misses() > strip_misses,
+            unread: derived.take_refusal(),
             x_scale,
             x_dimension_key: x_dimension_key.to_owned(),
             x_label: x_label.to_owned(),

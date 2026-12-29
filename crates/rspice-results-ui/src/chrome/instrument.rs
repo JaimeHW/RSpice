@@ -746,7 +746,7 @@ fn strip_phrase(host: &impl WaveInstrumentHost) -> String {
 }
 
 /// `text` with its first letter a capital, as a sentence opens.
-fn capitalized(text: &str) -> String {
+pub(crate) fn capitalized(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()

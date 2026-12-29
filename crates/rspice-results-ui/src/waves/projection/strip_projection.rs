@@ -780,6 +780,7 @@ pub fn project_strips<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulati
             phase_continuous: model.phase_continuous,
         };
         let misses = derived.misses();
+        let _ = derived.take_refusal();
         let sources = model.complex_sources.clone();
         let listed: Vec<&StripMember> = arranged.iter().flat_map(Strip::members).collect();
         let drawn: Vec<StripMember> = (0..model.signal_trace_count)
@@ -842,6 +843,9 @@ pub fn project_strips<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulati
             projected.push(source);
         }
         model.reading |= derived.misses() > misses;
+        if let Some(reason) = derived.take_refusal() {
+            model.unread.get_or_insert(reason);
+        }
         if added.is_empty() && added_overlays.is_empty() {
             continue;
         }

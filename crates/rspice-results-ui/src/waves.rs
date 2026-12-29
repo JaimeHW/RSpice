@@ -370,6 +370,9 @@ pub struct StripModel {
     /// Whether samples the strip was made without are still being read off
     /// the frame: it is made again once they have arrived.
     pub reading: bool,
+    /// Why samples the strip was made without could not be read, if some
+    /// could not.
+    pub unread: Option<String>,
     pub x_scale: XScale,
     pub x_dimension_key: String,
     pub x_label: String,

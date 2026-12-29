@@ -32,6 +32,7 @@ use crate::derived::DerivedSeries;
 pub fn resolve_x_ranges(models: &mut [StripModel], derived: &mut DerivedSeries) {
     for model in models {
         let misses = derived.misses();
+        let _ = derived.take_refusal();
         if model.x_bounds.is_none() {
             model.x_bounds = super::stack::visible_x_bounds(model, derived);
         }
@@ -47,6 +48,9 @@ pub fn resolve_x_ranges(models: &mut [StripModel], derived: &mut DerivedSeries) 
             x_range(model, derived)
         };
         model.reading |= derived.misses() > misses;
+        if let Some(reason) = derived.take_refusal() {
+            model.unread.get_or_insert(reason);
+        }
         // A running transient's strip spans the run from start to stop while it runs, so the
         // trace grows across a still axis rather than the axis stretching under it.
         model.x_range = match model.live_frame {

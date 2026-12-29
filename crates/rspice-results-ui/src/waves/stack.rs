@@ -917,12 +917,52 @@ const NO_SAMPLES: &str = "Nothing plotted — the analysis has no samples";
 /// store.
 const SAMPLES_BEING_READ: &str = "The samples of this plot are still being read";
 
-/// What a plot of `model` says when none of its traces has a value to draw.
-fn no_value_hint(host: &impl StackHost, model: &StripModel) -> &'static str {
+/// The title of a plot that has nothing to draw because its samples could not
+/// be read.
+const SAMPLES_NOT_READ: &str = "The samples of this plot could not be read";
+
+/// The least height of a plot that also says why: below it the reason would
+/// run out of the plot, and the title stands alone.
+const UNREAD_REASON_HEIGHT: f32 = 140.0;
+
+/// Why the curves of `model` on the plot show nothing, when it is that their
+/// samples could not be read.
+fn unread_samples(model: &StripModel) -> Option<&str> {
+    let mut plotted = model.traces.iter().filter(|trace| trace.visible).peekable();
+    plotted.peek()?;
+    plotted
+        .flat_map(|trace| [&trace.x, &trace.y])
+        .find_map(|values| values.read_failure())
+        .map(|failure| failure.cause.as_str())
+        .or(model.unread.as_deref())
+}
+
+/// The plot of `model` says that its samples could not be read, and why, when
+/// that is why it has nothing to draw. Whether it did.
+fn says_unread(ui: &mut Ui, model: &StripModel) -> bool {
+    let Some(reason) = unread_samples(model) else {
+        return false;
+    };
+    if ui.available_height() < UNREAD_REASON_HEIGHT {
+        well_hint(ui, SAMPLES_NOT_READ);
+        return true;
+    }
+    rspice_ui_kit::panels::empty_state(
+        ui,
+        rspice_ui_kit::panels::WorkbenchIcon::Warning,
+        SAMPLES_NOT_READ,
+        &format!("{}.", crate::chrome::instrument::capitalized(reason)),
+    );
+    true
+}
+
+/// What stands on a plot of `model` when none of its traces has a value to
+/// draw.
+fn no_value_to_draw(ui: &mut Ui, host: &impl StackHost, model: &StripModel) {
     if model.reading || host.session().derived.measuring_extents() {
-        SAMPLES_BEING_READ
-    } else {
-        NO_VISIBLE_TRACE
+        well_hint(ui, SAMPLES_BEING_READ);
+    } else if !says_unread(ui, model) {
+        well_hint(ui, NO_VISIBLE_TRACE);
     }
 }
 
@@ -947,7 +987,7 @@ fn nothing_plotted(ui: &mut Ui, host: &impl StackHost) {
 fn nothing_to_draw(ui: &mut Ui, host: &impl StackHost, model: &StripModel) {
     if model.reading {
         well_hint(ui, SAMPLES_BEING_READ);
-    } else {
+    } else if !says_unread(ui, model) {
         nothing_plotted(ui, host);
     }
 }
@@ -2198,6 +2238,9 @@ fn show_xy_strip(
         if pane_header::against_tag_row(ui, model, &against, options.pane_chrome) {
             return true;
         }
+        if model.x_range.is_none() && !model.reading && says_unread(ui, model) {
+            return false;
+        }
         let hint = match model.x_range {
             None if model.reading => SAMPLES_BEING_READ.to_owned(),
             None => NO_SAMPLES.to_owned(),
@@ -2286,7 +2329,7 @@ fn show_xy_strip(
             );
         });
     } else if ui.available_height() >= WAVE_MIN_PLOT_HEIGHT {
-        well_hint(ui, no_value_hint(host, model));
+        no_value_to_draw(ui, host, model);
     }
     false
 }
@@ -2619,7 +2662,7 @@ fn show_unit_pane(
         // A pane with nothing plotted is its header alone; the hint is for a
         // pane whose plotted traces hold no finite value to fit.
         if ui.available_height() >= WAVE_MIN_PLOT_HEIGHT {
-            well_hint(ui, no_value_hint(host, model));
+            no_value_to_draw(ui, host, model);
         }
         return;
     };
