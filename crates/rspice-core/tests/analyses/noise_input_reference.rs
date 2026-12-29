@@ -52,6 +52,50 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn winding_loss_sets_ac_power_and_thermal_noise_near_parallel_resonance() {
+    // For a unit current the power is R / |1 - X B + j R B|²,
+    // where X and B are the winding reactance and capacitor susceptance.
+    let r = 6.283185307179586e-6;
+    let c = 2.5330295908051415e-11;
+    let frequency = 1e6;
+    let omega = std::f64::consts::TAU * frequency;
+    let (x, b) = (omega * 1e-3, omega * c);
+    let loss = r / ((-x).mul_add(b, 1.0).powi(2) + (r * b).powi(2));
+    let expected = 4.0 * PhysicalConstants::CODATA_2018.boltzmann * 300.15 * loss;
+    let engine = Engine::default();
+    for winding in [
+        format!("L1 out 0 1m Rser={r} Rpar=0"),
+        format!("R1 out a {r}\nL1 a 0 1m"),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "resonator\nI1 0 out AC 1\n{winding}\nC1 out 0 {c}\n.end"
+        ))
+        .unwrap();
+        let ac = engine.run_ac(&deck, &[frequency]).unwrap();
+        let out = ac[0]
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("out"))
+            .unwrap();
+        relative(ac[0].voltages[out].re, loss);
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "I1",
+                &[frequency],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        relative(noise[0].output_noise_density, expected);
+        relative(noise[0].contributions[0].output_contribution, expected);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn norton_output_power_is_independent_of_the_selected_input() {
     // The equal returns split the current from R2. The parallel 1 ohm
     // branch retains that drop when the two terminal gains round together.

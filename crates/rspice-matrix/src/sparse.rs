@@ -7638,6 +7638,37 @@ fn solve_folded<T: Copy + Into<Complex64>>(
 ) -> Option<Vec<Complex64>> {
     let n = rhs.len();
     let entries = |j| system_column(csc, layout, operation, j);
+    // A lead can terminate in a small admittance, or connect a
+    // capacitor to a winding. Near resonance even an observation on
+    // the winding side needs the change of coordinates.
+    let weak_lead = |j: usize, a: usize, conductance: Value| {
+        let diagonal = |i| find_csc_offset(csc, i, i).map(|k| values[k].into());
+        let (Some(lead), Some(load)) = (diagonal(j), diagonal(a)) else {
+            return false;
+        };
+        let tolerance = Value::EPSILON.sqrt() * conductance;
+        if lead.re != conductance || load.re != conductance {
+            return false;
+        }
+        if lead.im == 0.0 {
+            return rhs[j].into() != Complex64::default()
+                && load.im != 0.0
+                && load.im.abs() < tolerance
+                && weak_terminal_return((csc, layout, values), operation, j, a);
+        }
+        if lead.im.abs() >= tolerance || load.im != 0.0 {
+            return false;
+        }
+        let mut incident = entries(a)
+            .filter(|&(i, k)| i != j && i != a && values[k].into() != Complex64::default());
+        let (Some((branch, k)), None) = (incident.next(), incident.next()) else {
+            return false;
+        };
+        let incidence = values[k].into();
+        incidence.re.abs() == 1.0
+            && incidence.im == 0.0
+            && diagonal(branch).is_some_and(|z| z.re == 0.0 && z.im.abs().recip() < tolerance)
+    };
     // Each terminal participates at most once, even at a high fan-out
     // node. Branch currents have two opposite off-diagonal incidences.
     let mut pairs = Vec::new();
@@ -7667,22 +7698,12 @@ fn solve_folded<T: Copy + Into<Complex64>>(
         } else if let (Some((a, p)), None, None) = terms
             && !used[j]
             && !used[a]
-            && rhs[j].into() != Complex64::default()
             && values[p].into().re < 0.0
             && values[p].into().im == 0.0
-            && find_csc_offset(csc, a, a).is_some_and(|k| {
-                let load = values[k].into();
-                load.re == -values[p].into().re
-                    && load.im != 0.0
-                    && load.im.abs() < Value::EPSILON.sqrt() * load.re
-            })
-            && find_csc_offset(csc, j, j).is_some_and(|k| values[k].into() == -values[p].into())
-            && weak_terminal_return((csc, layout, values), operation, j, a)
+            && weak_lead(j, a, -values[p].into().re)
         {
-            // A current drives a single resistive lead into a much
-            // smaller reactive admittance. Its terminal voltages can
-            // agree so closely that repeated residual solves stall.
-            // Solve for the lead drop and the load voltage directly.
+            // Solve directly for the drop and the load voltage when
+            // the two voltages agree too closely for residual solves.
             used[j] = true;
             used[a] = true;
             pairs.push((j, a));
@@ -14654,6 +14675,52 @@ mod tests {
         let answer = matrix.solve(&rhs).unwrap();
         assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
         assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
+    }
+
+    #[test]
+    fn a_parallel_resonance_retains_the_winding_loss_from_both_terminals() {
+        // Unit inductive reactance behind a nanohm of lead resistance,
+        // in parallel with a capacitor close to resonance.
+        let unit = Complex64::ONE;
+        let r = 1e-9;
+        let g = unit * (1.0 / r);
+        let b = 1.0 - 1e-10;
+        let entries = [
+            (0, 0, g + Complex64::I * b),
+            (0, 1, -g),
+            (1, 0, -g),
+            (1, 1, g),
+            (1, 2, unit),
+            (2, 1, unit),
+            (2, 2, -Complex64::I),
+        ];
+        let pattern = entries.map(|(i, j, _)| (i, j, 0.0));
+        let real = StaticMatrix::from_triplets(3, 3, &pattern).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        for (i, j, value) in entries {
+            matrix.add(i, j, value);
+        }
+        let denominator = Complex64::new(1.0 - b, r * b);
+        let mut x = Vec::new();
+        for (drive, numerator) in [Complex64::new(r, 1.0), Complex64::I, unit]
+            .into_iter()
+            .enumerate()
+        {
+            let mut rhs = [Complex64::ZERO; 3];
+            rhs[drive] = unit;
+            let expected = numerator / denominator;
+            for transpose in [false, true] {
+                if transpose {
+                    matrix.solve_transpose_into(&rhs, &mut x).unwrap();
+                } else {
+                    matrix.solve_into(&rhs, &mut x).unwrap();
+                }
+                assert!(
+                    (x[0] - expected).norm() < 1e-10 * expected.norm(),
+                    "{x:?} vs {expected:?}"
+                );
+            }
+        }
     }
 
     #[test]
