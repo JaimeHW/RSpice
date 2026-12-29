@@ -1439,19 +1439,19 @@ fn browser_selected_sources_remain_generic_project_imports() {
         ModelSourceAuthority::RetainedImport { .. }
     ));
 
-    let collision = manager
+    let another = manager
         .load_library_bundle_from_root(
             "discretes.lib",
             "lib/discretes.lib",
             vec![("lib/discretes.lib".to_owned(), bytes.clone())],
             None,
         )
-        .expect_err("an existing import cannot be overwritten implicitly");
-    assert!(collision.contains("already has a model file named"));
-    assert!(
-        manager.get_library(&library).is_some(),
-        "a rejected import must leave the prior generic snapshot intact"
+        .expect("another file of the name is kept beside the first");
+    assert_eq!(
+        (library.as_str(), another.as_str()),
+        ("discretes", "discretes.lib-2")
     );
+    manager.remove_library(&another);
 
     let mut extra_manager = ModelLibraryManager::new();
     let imported_with_unrelated_source = extra_manager
@@ -1503,4 +1503,41 @@ fn the_gf180_top_file_loads_with_its_sections() {
             .any(|model| model.to_ascii_lowercase().starts_with("nmos_3p3")),
         "typical reaches the 3.3 V transistors"
     );
+}
+
+/// A library keeps its name when it is copied into the project, whatever its
+/// file is called now, and its place in the order and its datasheet points.
+#[test]
+fn a_library_located_under_another_file_name_is_copied_under_its_own() {
+    let folder = crate::fixture_root::canonical_temp_dir().join(format!(
+        "rspice-copy-of-a-located-file-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&folder).expect("the folder is made");
+    let first = folder.join("first.lib");
+    let old = folder.join("old.lib");
+    let new = folder.join("new-2026.lib");
+    fs::write(&first, ".model other NMOS (LEVEL=1)\n").expect("the first file");
+    fs::write(&old, ".model nch NMOS (LEVEL=1)\n").expect("the old file");
+    fs::write(&new, ".model nch NMOS (LEVEL=1 VTO=0.5)\n").expect("the new file");
+    let mut manager = ModelLibraryManager::new();
+    manager.load_library_file(&old, None).expect("the old file");
+    manager
+        .load_library_file(&first, None)
+        .expect("the first file");
+    manager
+        .read_library_file_as("old", &new, None)
+        .expect("the file is located under its new name");
+    manager
+        .copy_library_into_project("old")
+        .expect("it is copied into the project");
+    let copy = manager.get_library("old").expect("it keeps its name");
+    assert!(copy.source_authority.uses_retained_bytes());
+    assert_eq!(
+        copy.models["nch"].parameters.get("vto"),
+        Some(&0.5),
+        "the copy is of the file it reads now"
+    );
+    assert_eq!(manager.catalog().library_order(), ["old", "first"]);
+    fs::remove_dir_all(folder).ok();
 }

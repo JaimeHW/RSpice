@@ -207,30 +207,28 @@ fn read_handed_file(
     let mut read = if is_veriloga(Path::new(entry)) {
         read_handed_veriloga(handed, entry)?
     } else {
-        handed_library(catalog, read_handed_model_file(handed, entry)?)?
+        handed_library(catalog, read_handed_model_file(handed, entry)?)
     };
     read.handed = Some(handed.naming());
     Ok(read)
 }
 
-/// What `read` becomes in `catalog`, which keeps one model file by a name.
+/// What `read` becomes in `catalog`, under a name none of its files has.
 fn handed_library(
     catalog: &ModelLibraryManager,
     read: rspice_simulation::model_import::ReadModelFile,
-) -> Result<ReadModelFile, String> {
-    if catalog.get_library(&read.library.name).is_some() {
-        return Err(format!(
-            "the project already has a model file named {}; remove that one first",
-            read.library.name
-        ));
+) -> ReadModelFile {
+    let mut library = read.library;
+    if let Some(root) = &library.root_path {
+        library.name = catalog.catalog().free_name(root);
     }
-    Ok(ReadModelFile {
+    ReadModelFile {
         contents: read.contents,
-        library: Some(read.library),
+        library: Some(library),
         veriloga: None,
         handed_sources: Vec::new(),
         handed: None,
-    })
+    }
 }
 
 /// A Verilog-A file handed over, read as one on this computer is, with its
@@ -590,11 +588,12 @@ mod tests {
 
         catalog.add_library(library);
         let again = read_handed(picked, &catalog);
-        let refused = again[0].outcome.as_ref().expect_err("it is there already");
-        assert!(
-            refused.contains("already has a model file named opa"),
-            "{refused}"
-        );
+        let another = again[0].outcome.as_ref().expect("it is read again");
+        let named = another
+            .library
+            .as_ref()
+            .map(|library| library.name.as_str());
+        assert_eq!(named, Some("opa.lib-2"), "under a name of its own");
         assert!(again[1].outcome.is_ok());
     }
 

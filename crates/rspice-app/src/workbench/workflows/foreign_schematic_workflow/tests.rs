@@ -923,10 +923,11 @@ fn two_drawings_that_define_one_name_each_run_their_own() {
                 diode(2e-9) + 0.3 / 1e3,
             ),
         ],
-        &[],
+        false,
     );
     // The same two diodes, each from a file beside its drawing. The two
-    // files bear one name, so the project calls the later one otherwise.
+    // files bear one name, so the project calls the later one by its folder
+    // too.
     each_drawing_runs_as_it_says(
         &[
             (
@@ -942,14 +943,15 @@ fn two_drawings_that_define_one_name_each_run_their_own() {
                 diode(2e-9) + 0.3 / 1e3,
             ),
         ],
-        &["parts", "parts_2"],
+        true,
     );
 }
 
 /// Import two drawings, each a name, its text and the text of the `parts.lib`
 /// beside it, into one project in either order, and run both: each draws its
-/// own current from V1. `files` are the project's model files afterwards.
-fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files: &[&str]) {
+/// own current from V1. With `files` the drawings read their models from
+/// those files, which the project then has.
+fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files: bool) {
     for order in [[0, 1], [1, 0]] {
         let folder = drawing_folder();
         let mut app = RSpiceApp::test_instance();
@@ -977,7 +979,13 @@ fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files
                     .id(),
             );
         }
-        assert_eq!(model_files(&app), files);
+        let later = format!("parts.lib ({})", drawings[order[1]].0);
+        let named = if files {
+            vec!["parts", later.as_str()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(model_files(&app), named);
         for place in [1, 0] {
             let (name, _, _, expected) = &drawings[order[place]];
             // The first drawing's test runs it again without the project's

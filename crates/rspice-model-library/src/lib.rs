@@ -36,6 +36,7 @@ pub use bin_family::{
     BinFamily, BinRow, BindableModel, bin_range_text, bin_size_text, model_bin_family,
 };
 pub use binding::CornerModelBinding;
+pub use catalog::{model_file_name, same_file_name};
 #[cfg(any(test, feature = "catalog-test-observation"))]
 pub use catalog::{CATALOG_LIBRARY_SERIALIZATIONS, CATALOG_SORTS};
 pub use catalog::{

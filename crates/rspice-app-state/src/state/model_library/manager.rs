@@ -284,41 +284,26 @@ impl ModelLibraryManager {
         path: &std::path::Path,
         section: Option<&str>,
     ) -> Result<(), String> {
-        let stem = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("unnamed")
-            .to_owned();
         let mut scratch = Self::new();
         if let Some(held) = self
             .get_library(name)
             .filter(|held| held.root_path.as_deref() == Some(path))
         {
-            let mut held = held.clone();
-            held.name.clone_from(&stem);
-            scratch.add_library(held);
+            scratch.add_library(held.clone());
         }
         let read = scratch.load_library_file(path, section)?;
-        let mut library = scratch
+        let library = scratch
             .remove_library(&read)
             .ok_or_else(|| format!("its library {read} did not load"))?;
-        name.clone_into(&mut library.name);
-        // The datasheet points are the project's, so they stay with the
-        // library wherever its file is now.
-        if let Some(held) = self.get_library(name) {
-            library.datasheets.clone_from(&held.datasheets);
-        }
-        let place = self
-            .catalog
-            .library_order()
-            .iter()
-            .position(|listed| listed == name);
-        self.catalog.remove_library(name);
-        self.catalog.add_library(library);
-        match place {
-            Some(place) => self.catalog.move_library(name, place),
-            None => Ok(()),
-        }
+        self.catalog.replace_library(name, library);
+        Ok(())
+    }
+
+    /// Put `library` in the place of the project's model file `name`: under
+    /// that name, in its place in the order, with the datasheet points the
+    /// project keeps for its parts.
+    pub fn replace_library(&mut self, name: &str, library: ModelLibrary) {
+        self.catalog.replace_library(name, library);
     }
 
     /// The library `name`, which the project holds as `held`, read again
@@ -354,65 +339,21 @@ impl ModelLibraryManager {
                 "The model file '{name}' is already copied into the project."
             ));
         }
-        let root = library.root_path.clone().ok_or_else(|| {
-            format!("The model file '{name}' does not say where it is read from.")
-        })?;
-        let (root_member, files) = copied_members(&root, &library.source_contents)?;
-        let place = self
-            .catalog
-            .library_order()
-            .iter()
-            .position(|listed| listed == name);
-        self.catalog.remove_library(name);
-        let result = match self.load_library_bundle_from_root(
-            &root_member,
-            &root_member,
-            files,
-            None,
-        ) {
-            Ok(copied) if copied == name => {
-                if let Some(copy) = self.catalog.get_library_mut(name) {
-                    copy.datasheets = library.datasheets;
-                }
-                Ok(())
-            }
-            Ok(copied) => {
-                self.catalog.remove_library(&copied);
-                self.catalog.add_library(library);
-                Err(format!(
-                    "The copy of the model file '{name}' would be named '{copied}', so it was left linked."
-                ))
-            }
-            Err(error) => {
-                self.catalog.add_library(library);
-                Err(error)
-            }
-        };
-        // A run looks a name up in the same order as before.
-        if let Some(place) = place {
-            self.catalog.move_library(name, place)?;
-        }
-        result
+        self.catalog.add_library(copy_of(&library)?);
+        Ok(())
     }
 
     /// Copy `library`, read from disk and no file of the project yet, into
     /// the project: the bytes of every file it reads, under their paths from
     /// the folder that holds them all. It goes last in the order, named for
-    /// its file, with a number after it where the project has another file of
-    /// that name. Returns the name.
+    /// its file. Returns the name.
     pub fn add_copy_of(&mut self, library: &ModelLibrary) -> Result<String, String> {
-        let root = library.root_path.as_deref().ok_or_else(|| {
-            format!(
-                "The model file '{}' does not say where it is read from.",
-                library.name
-            )
-        })?;
-        let (root_member, files) = copied_members(root, &library.source_contents)?;
-        let (name, mut copy) = source_bundle::build(&root_member, Some(&root_member), files, None)?;
-        copy.name = std::iter::once(name.clone())
-            .chain((2..).map(|number| format!("{name}-{number}")))
-            .find(|name| !self.catalog.contains_library(name))
-            .unwrap_or(name);
+        let mut copy = copy_of(library)?;
+        let file = library
+            .root_path
+            .as_deref()
+            .unwrap_or(std::path::Path::new(""));
+        copy.name = self.catalog.free_name(file);
         let name = copy.name.clone();
         self.catalog.add_library(copy);
         Ok(name)
@@ -478,14 +419,13 @@ impl ModelLibraryManager {
         files: Vec<(String, Vec<u8>)>,
         section: Option<&str>,
     ) -> Result<String, String> {
-        let (lib_name, library) = source_bundle::build(display_name, root_member, files, section)?;
-        if self.catalog.contains_library(&lib_name) {
-            return Err(format!(
-                "The project already has a model file named '{lib_name}'; remove it before adding another"
-            ));
+        let (_, mut library) = source_bundle::build(display_name, root_member, files, section)?;
+        if let Some(root) = &library.root_path {
+            library.name = self.catalog.free_name(root);
         }
+        let name = library.name.clone();
         self.catalog.add_library(library);
-        Ok(lib_name)
+        Ok(name)
     }
 
     /// Every executable library's cards at its chosen section.
@@ -504,6 +444,24 @@ impl ModelLibraryManager {
         self.seal_execution_sources()?
             .corner_model_bindings(section_sets)
     }
+}
+
+/// `library`, read from disk, as the project keeps a copy of it: the bytes
+/// of every file it reads, under their paths from the folder that holds them
+/// all. It keeps its name, whatever its file is called, and its datasheet
+/// points.
+pub fn copy_of(library: &ModelLibrary) -> Result<ModelLibrary, String> {
+    let root = library.root_path.as_deref().ok_or_else(|| {
+        format!(
+            "The model file '{}' does not say where it is read from.",
+            library.name
+        )
+    })?;
+    let (root_member, files) = copied_members(root, &library.source_contents)?;
+    let (_, mut copy) = source_bundle::build(&root_member, Some(&root_member), files, None)?;
+    copy.name.clone_from(&library.name);
+    copy.datasheets.clone_from(&library.datasheets);
+    Ok(copy)
 }
 
 /// The path of a copied library's own file among its files, and each file

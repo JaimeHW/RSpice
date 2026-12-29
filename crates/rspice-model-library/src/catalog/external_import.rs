@@ -35,12 +35,6 @@ impl ModelCatalog {
         limits: ImportLimits,
         mut capture_hdl: impl FnMut(&Path) -> Result<CapturedHdlSources, String>,
     ) -> Result<String, String> {
-        let lib_name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unnamed")
-            .to_string();
-
         refuse_unimportable_parse(&result, &format!("'{}'", display_source_path(path)))?;
         if let Some(source) = result
             .resolved_sources
@@ -123,22 +117,17 @@ impl ModelCatalog {
             ));
         }
 
-        if let Some(existing) = self.get_library(&lib_name)
-            && existing.root_path.as_deref() != Some(path)
-        {
-            return Err(format!(
-                "The project already has a model file named {lib_name}. Remove that one from \
-                 the project, or rename this file, and add it again."
-            ));
-        }
-
         // Build a complete replacement and publish it only after every parse
         // and section check succeeds. A failed refresh never leaves a partly
         // updated model catalog behind.
+        // The library that reads this file already is read again, under
+        // the name it has.
         let mut library = self
-            .get_library(&lib_name)
+            .libraries()
+            .find(|library| library.root_path.as_deref() == Some(path))
             .cloned()
-            .unwrap_or_else(|| ModelLibrary::new(&lib_name));
+            .unwrap_or_else(|| ModelLibrary::new(&self.free_name(path)));
+        let lib_name = library.name.clone();
         library.root_path = Some(path.to_path_buf());
         library.source_authority = ModelSourceAuthority::External;
         library.source_closure = source_closure;

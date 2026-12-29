@@ -1643,8 +1643,7 @@ fn read_model_libraries(
         }
     }
     if !text.is_empty() {
-        let name = free_model_file_name(&files, cell);
-        let file = format!("{name}.lib");
+        let file = format!("{cell}.lib");
         match files.load_library_bundle_from_root(
             &file,
             &file,
@@ -1674,13 +1673,9 @@ fn read_model_libraries(
             .into_iter()
             .find(|library| library.root_path.as_deref() == Some(path.as_path()))
             .cloned();
-        let name = held.as_ref().map_or_else(
-            || {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                free_model_file_name(&files, &stem)
-            },
-            |held| held.name.clone(),
-        );
+        let name = held
+            .as_ref()
+            .map_or_else(|| files.catalog().free_name(path), |held| held.name.clone());
         match files.read_library_file_as(&name, path, section.as_deref()) {
             Ok(()) => {
                 if files.get_library(&name) != held.as_ref() {
@@ -1725,15 +1720,6 @@ fn read_model_libraries(
         choices,
         names,
     }
-}
-
-/// `wanted`, or the first of `wanted_2`, `wanted_3`, … no model file of the
-/// project is called.
-fn free_model_file_name(files: &ModelLibraryManager, wanted: &str) -> String {
-    std::iter::once(wanted.to_owned())
-        .chain((2..).map(|suffix| format!("{wanted}_{suffix}")))
-        .find(|name| files.get_library(name).is_none())
-        .expect("an unbounded suffix range finds a free name")
 }
 
 /// A name a part of the drawing takes from a model file of the drawing's,

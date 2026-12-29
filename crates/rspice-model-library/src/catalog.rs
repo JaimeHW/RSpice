@@ -3,7 +3,7 @@
 //! The serialized representation remains the library-name map used by projects.
 //! Host discovery, presentation selection, and execution services are separate.
 
-use crate::shipped::ProjectDevices;
+use crate::shipped::{ProjectDevices, RSPICE_LIBRARY};
 use crate::{
     ModelLibrary, ModelSourceAuthority, ProjectModelDefinition, ProjectModelRevisionDefinition,
 };
@@ -11,6 +11,7 @@ use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 
 mod bindings;
 pub use bindings::{corners_read, sections_read};
@@ -72,6 +73,47 @@ impl Serialize for ModelCatalog {
     }
 }
 
+/// What a project calls the model file `file`, where `taken` says which
+/// names it has: the file's name without the extension; where that is taken,
+/// its whole name; where another file it holds is called the same, as
+/// `alike` says, the whole name with the folder the file is in, for a file
+/// that stands in one on this computer; and else the whole name with the first
+/// free number after it. The name, once given, is the library's own and stays
+/// when the file moves or is replaced.
+#[must_use]
+pub fn model_file_name(file: &Path, alike: bool, taken: impl Fn(&str) -> bool) -> String {
+    let text = |part: Option<&std::ffi::OsStr>| {
+        part.map(|part| part.to_string_lossy().into_owned())
+            .filter(|part| !part.is_empty())
+    };
+    let whole = text(file.file_name()).unwrap_or_else(|| "unnamed".to_owned());
+    let on_disk = file.has_root() && !crate::is_kept_source_path(file);
+    let folder = file.parent().filter(|_| on_disk);
+    let folder = folder.and_then(|folder| text(folder.file_name()));
+    [
+        text(file.file_stem()),
+        (!alike).then(|| whole.clone()),
+        folder.map(|folder| format!("{whole} ({folder})")),
+    ]
+    .into_iter()
+    .flatten()
+    .chain((2..).map(|number| format!("{whole}-{number}")))
+    .find(|name| !taken(name))
+    .unwrap_or(whole)
+}
+
+/// Whether two model files are called the same, in whatever letter case and
+/// folder.
+#[must_use]
+pub fn same_file_name(one: &Path, other: &Path) -> bool {
+    match (one.file_name(), other.file_name()) {
+        (Some(one), Some(other)) => one
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&other.to_string_lossy()),
+        _ => false,
+    }
+}
+
 impl ModelCatalog {
     /// Add `library`, after every library the catalogue lists, or in the
     /// place of the library of its name.
@@ -80,6 +122,45 @@ impl ModelCatalog {
         if self.libraries.insert(name.clone(), library).is_none() {
             self.order.push(name);
         }
+    }
+
+    /// Put `library` in the place of the library `name`: under that name,
+    /// where that one stands in the order, with the datasheet points the
+    /// project keeps for its parts. Every model bound to the name, and every
+    /// section a test chose of it, still finds it. A name the project does
+    /// not hold goes last.
+    pub fn replace_library(&mut self, name: &str, mut library: ModelLibrary) {
+        name.clone_into(&mut library.name);
+        if let Some(held) = self.libraries.get(name) {
+            library.datasheets.clone_from(&held.datasheets);
+        }
+        self.add_library(library);
+    }
+
+    /// The name a library of the model file `file` takes here, as
+    /// [`model_file_name`] gives it.
+    #[must_use]
+    pub fn free_name(&self, file: &Path) -> String {
+        model_file_name(file, self.has_file_called(file), |name| self.has_name(name))
+    }
+
+    /// Whether a library's file is called what `file` is.
+    #[must_use]
+    pub fn has_file_called(&self, file: &Path) -> bool {
+        let mut roots = self.libraries.values();
+        roots.any(|library| {
+            let root = library.root_path.as_deref();
+            root.is_some_and(|root| same_file_name(root, file))
+        })
+    }
+
+    /// Whether a library has the name `name`, in whatever letter case: a
+    /// lookup reads the two as one.
+    #[must_use]
+    pub fn has_name(&self, name: &str) -> bool {
+        let mut names = self.libraries.keys().map(String::as_str);
+        name.eq_ignore_ascii_case(RSPICE_LIBRARY)
+            || names.any(|held| held.eq_ignore_ascii_case(name))
     }
 
     pub fn remove_library(&mut self, name: &str) -> Option<ModelLibrary> {

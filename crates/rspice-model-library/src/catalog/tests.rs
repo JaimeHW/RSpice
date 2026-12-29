@@ -80,15 +80,45 @@ fn external_refresh_keeps_the_catalog_on_projection_limits_or_name_failure() {
             .contains("over the project limit")
     );
     assert_eq!(serde_json::to_value(&catalog).unwrap(), before);
-    let other = Path::new("/other/owned.lib");
-    let other_parse = captured_parse(other, ".model nch NMOS (LEVEL=1)\n");
-    assert!(
+}
+
+/// Files of one name are all held, each under a name that tells it apart: a
+/// second one takes its whole file name, one called as another file is takes
+/// its folder's name with it, and a number where that is taken too. A name
+/// that differs in letter case only is taken. A file read again keeps the
+/// name it has.
+#[test]
+fn model_files_of_one_name_are_all_held() {
+    let limits = ImportLimits {
+        max_total_bytes: usize::MAX,
+    };
+    let mut catalog = ModelCatalog::default();
+    let mut import = |path: &str| {
+        let path = Path::new(path);
+        let parsed = captured_parse(path, ".model nch NMOS (LEVEL=1)\n");
         catalog
-            .import_external_library(other, other_parse, None, limits, |_| panic!("no HDL root"))
-            .unwrap_err()
-            .contains("already has a model file named")
+            .import_external_library(path, parsed, None, limits, |_| panic!("no HDL root"))
+            .expect("the file is taken")
+    };
+    let names = [
+        "/a/standard.mos",
+        "/a/standard.dio",
+        "/b/Standard.dio",
+        "/c/b/standard.dio",
+        "/b/Standard.dio",
+    ]
+    .map(&mut import);
+    assert_eq!(
+        names,
+        [
+            "standard",
+            "standard.dio",
+            "Standard.dio (b)",
+            "standard.dio-2",
+            "Standard.dio (b)"
+        ]
     );
-    assert_eq!(serde_json::to_value(&catalog).unwrap(), before);
+    assert_eq!(catalog.library_count(), 4);
 }
 
 #[test]
