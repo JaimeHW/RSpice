@@ -303,6 +303,21 @@ fn same_width_record_specializations_retain_their_own_field_conversions() {
 }
 
 #[test]
+fn vector_patterns_are_checked_on_the_active_type() {
+    let source = r#"module leaf #(type T=logic[7:0])();
+        T x='{1,0};
+    endmodule
+    module top; leaf #(logic [1:0]) u(); endmodule"#;
+    let plan = compile(source).unwrap();
+    assert_eq!(initial(&plan, "u.x"), "10");
+    for instance in ["leaf u()", "leaf #(logic [2:0]) u()"] {
+        let invalid = source.replace("leaf #(logic [1:0]) u()", instance);
+        let error = compile(&invalid).unwrap_err().to_string();
+        assert!(error.contains("assignment pattern needs"), "{error}");
+    }
+}
+
+#[test]
 fn packed_type_arguments_keep_each_axis_and_close_at_the_call_site() {
     let plan = compile(
         "module leaf #(type T=logic [0:1][3:0])();

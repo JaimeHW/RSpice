@@ -34,6 +34,10 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "localparam int [3:0] illegal='0;",
         "localparam [1:0][3:0] short_table='{8'h12};",
         "logic [1:0][3:0] x; initial x='{3{1}};",
+        "logic [7:0] v; initial v='{1,0};",
+        "logic scalar; initial scalar='{1};",
+        "localparam logic scalar='{1};",
+        "logic [7:0] v; initial v[0]='{default:1};",
         "initial data='{'{1},'{2,3}};",
         "initial data='{default:1,default:2};",
     ] {
@@ -453,4 +457,59 @@ fn unpacked_patterns_preserve_their_shape_and_size_each_packed_word() {
         execute(source, ["x", "y", "z"]),
         ["0001010100110100", "0001010100110100", "0001010100010101"]
     );
+}
+
+#[test]
+fn vector_patterns_leave_authored_ranges_queries_and_slices_intact() {
+    let source = r#"module m;
+        localparam logic [1:8] P='{1,0,1,0,1,1,0,0};
+        localparam logic [0:0] single='{1};
+        logic [1:8] a,b;
+        logic [7:0] c[0:1];
+        logic [15:0] words;
+        logic [31:0] bounds;
+        initial begin
+            a=P; b=0;
+            b[3:5]='{1,0,1}; b[6+:3]='{3{single}};
+            bounds={8'($left(a)),8'($right(a)),8'($size(P)),a};
+            c='{'{1,0,1,0,1,1,0,0},'{4{0,1}}};
+            words={c[0],c[1]};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["bounds", "b", "words"]),
+        [
+            "00000001000010000000100010101100",
+            "00101111",
+            "1010110001010101"
+        ]
+    );
+}
+
+#[test]
+fn vector_override_is_sized_without_a_pattern_or_generate_in_the_child() {
+    let source = r#"module leaf #(parameter int W=2, parameter logic [W-1:0] V=0)();
+        logic [W-1:0] result;
+        initial result=V;
+    endmodule
+    module m;
+        localparam int W=8;
+        leaf #(.V('{W/2{1,0}}),.W(W)) u();
+    endmodule"#;
+    assert_eq!(execute(source, ["u.result"]), ["10101010"]);
+}
+
+#[test]
+fn named_vector_patterns_wait_for_typedef_binding() {
+    let source = r#"package p; typedef logic [0:7] byte_t; endpackage
+    module m;
+        p::byte_t v;
+        byte b;
+        logic [7:0] a;
+        initial begin
+            v='{1,0,1,0,1,1,0,0};
+            b='{default:1}; a=v;
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["a", "b"]), ["10101100", "11111111"]);
 }
