@@ -418,7 +418,7 @@ impl ProcessLowerer<'_> {
                 let slot = layout
                     .declaration_slot(offset)
                     .expect("initializer element");
-                let signal = &mut self.signals[usize::from(array.base) + slot];
+                let signal = &self.signals[usize::from(array.base) + slot];
                 match constants::static_initializer(
                     &signal.name,
                     source.width,
@@ -426,6 +426,7 @@ impl ProcessLowerer<'_> {
                     element.span(),
                     constants,
                     self.time_scale,
+                    self.sv_visible_through.map(|_| &*self),
                 ) {
                     Ok(mut value) => {
                         if source.two_state
@@ -434,7 +435,7 @@ impl ProcessLowerer<'_> {
                         {
                             bits.coerce_two_state();
                         }
-                        signal.initial_value = Some(value);
+                        self.signals[usize::from(array.base) + slot].initial_value = Some(value);
                     }
                     Err(errors) => {
                         self.diagnostics.extend(errors);
@@ -509,6 +510,12 @@ impl ProcessLowerer<'_> {
         index: ValueId,
         signed: bool,
     ) -> ValueId {
+        // A static initializer has no frame. Static routine arrays cannot
+        // have declaration assignments, so every element still holds the
+        // same type default. An invalid index also reads that default.
+        if self.constant_expression && self.locals[usize::from(id)].slot.is_none() {
+            return self.read_local(block, id);
+        }
         let (slot, index) = self.frame_element(id, index, signed);
         let ty = if self.local_is_real(id) {
             CfgValueType::Real

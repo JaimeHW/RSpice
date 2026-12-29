@@ -218,6 +218,45 @@ fn sv_initializers_see_earlier_and_own_names_but_not_later_locals() {
 }
 
 #[test]
+fn static_initializers_bind_local_storage_once_before_the_first_call() {
+    let src = r#"module m;
+        parameter integer W=4;
+        function automatic integer plus(input integer x); return x+W; endfunction
+        function static integer next_value();
+            static logic signed [6:3] W=-3;
+            static integer v=plus(W)+W[6:5];
+            v=v+1;
+            return v;
+        endfunction
+        function static integer own();
+            static integer W=W;
+            return W;
+        endfunction
+        function static integer typed();
+            static bit [3:0] W=4'bxz11;
+            static real x=W-0.5;
+            static integer a[2:3];
+            static integer v=x;
+            static integer result=v+$size(a)+(a[3] === 'x);
+            return result;
+        endfunction
+        logic [7:0] first, second, unknown, value;
+        initial begin
+            first=next_value(); second=next_value(); unknown=own(); value=typed();
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["first", "second", "unknown", "value"]),
+        ["00000101", "00000110", "xxxxxxxx", "00000110"]
+    );
+    refused(
+        "module m; function static integer f(); static integer v=W; integer W; return v; endfunction endmodule",
+        "visible at this initializer",
+        SystemVerilog,
+    );
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;

@@ -910,8 +910,75 @@ pub(super) fn initializer(
         signal.span,
         constants,
         time_scale,
+        None,
     )
     .map(Some)
+}
+
+/// A static routine initializes its storage once, before any call.
+/// Bind only directly referenced locals here. Functions called by the
+/// expression still see their own declaring module's constants.
+fn bind_static_locals(
+    lowerer: &mut ProcessLowerer<'_>,
+    entry: BlockId,
+    expression: &Expression,
+    scope: &ProcessLowerer<'_>,
+) {
+    use super::super::digital::DigitalInitialValue;
+    lowerer.sv_visible_through = scope.sv_visible_through;
+    let mut names = BTreeSet::new();
+    collect_expression_reads(expression, &mut names);
+    lowerer.scopes.push(Vec::new());
+    for name in names {
+        let Some(local) = scope.lookup_local(&name) else {
+            continue;
+        };
+        let local = &scope.locals[usize::from(local)];
+        let initial = local
+            .shared
+            .and_then(|signal| scope.signals[usize::from(signal)].initial_value.as_ref())
+            .map(|value| match value {
+                DigitalInitialValue::Real(value) => lowerer.real_constant(*value),
+                DigitalInitialValue::FourState(bits) => lowerer.builder.push_leaf(
+                    CfgValueType::FourState {
+                        width: bits.width(),
+                    },
+                    CfgValueKind::FourStateConstant(bits.clone()),
+                ),
+            })
+            .or_else(|| {
+                let bits = local.static_const.as_deref()?;
+                Some(lowerer.builder.push_leaf(
+                    CfgValueType::FourState {
+                        width: bits.width(),
+                    },
+                    CfgValueKind::FourStateConstant(bits.clone()),
+                ))
+            });
+        let id = if local.real {
+            lowerer.declare_real_local(entry, local.name.clone(), local.span, initial)
+        } else {
+            lowerer.declare_local(
+                entry,
+                local.name.clone(),
+                local.routine_shape(),
+                local.span,
+                initial,
+            )
+        };
+        if let Some((bounds, _)) = local.array {
+            let array = scope
+                .array_declaration(&name)
+                .expect("static array declaration");
+            lowerer.locals[usize::from(id)].frame_array =
+                Some(Box::new(local_arrays::RoutineArray {
+                    whole_values: true,
+                    layout: array.layout().expect("checked array dimensions"),
+                    dimensions: array.declared_dimensions().to_vec(),
+                    bounds,
+                }));
+        }
+    }
 }
 
 pub(super) fn static_initializer(
@@ -921,6 +988,7 @@ pub(super) fn static_initializer(
     span: Span,
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
+    scope: Option<&ProcessLowerer<'_>>,
 ) -> Result<super::super::digital::DigitalInitialValue, Vec<DigitalLoweringDiagnostic>> {
     use super::super::digital::DigitalInitialValue;
     let real = width == 0;
@@ -965,6 +1033,9 @@ pub(super) fn static_initializer(
     };
     let entry = lowerer.builder.create_block();
     lowerer.builder.seal_block(entry);
+    if let Some(scope) = scope {
+        bind_static_locals(&mut lowerer, entry, expression, scope);
+    }
     let value = if real {
         lowerer.real_expression(entry, expression)
     } else {

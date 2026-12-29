@@ -27,6 +27,19 @@ pub(super) struct RoutineShape {
     pub signed: bool,
 }
 
+impl ProcessLocal {
+    pub(super) fn routine_shape(&self) -> RoutineShape {
+        RoutineShape {
+            real: self.real,
+            two_state: self.two_state,
+            integer: self.integer,
+            packed: self.packed,
+            bounds: self.bounds,
+            signed: self.signed,
+        }
+    }
+}
+
 impl RoutineShape {
     pub(super) fn bits(bounds: VectorBounds, signed: bool, two_state: bool) -> Self {
         Self {
@@ -670,14 +683,7 @@ pub(super) fn lower_routine(
         if local.shared.is_some() {
             continue;
         }
-        let shape = RoutineShape {
-            real: local.real,
-            two_state: local.two_state,
-            integer: local.integer,
-            packed: local.packed,
-            bounds: local.bounds,
-            signed: local.signed,
-        };
+        let shape = local.routine_shape();
         if routine.automatic
             || constant
             || local.const_lifetime == Some(crate::ast::ConstLifetime::Automatic)

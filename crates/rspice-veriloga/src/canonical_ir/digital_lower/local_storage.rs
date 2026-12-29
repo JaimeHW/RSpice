@@ -146,13 +146,9 @@ impl ProcessLowerer<'_> {
         for read in reads {
             if let Some(id) = self.lookup_local(&read) {
                 let source = &self.locals[usize::from(id)];
-                if let Some(bits) = source.static_const.as_deref() {
-                    values.to_mut().initialize_local_const(
-                        &SmolStr::from(read),
-                        bits,
-                        source.packed.then_some(source.bounds),
-                        source.signed,
-                    );
+                if source.static_const.is_some() {
+                    // Pass local values through the lexical scope so a call in
+                    // this initializer still sees its own module parameters.
                     continue;
                 }
             } else if let Some(id) = self.index.get(read.as_str()) {
@@ -193,7 +189,7 @@ impl ProcessLowerer<'_> {
         init: &Expression,
         constants: &ResolvedConstants,
     ) {
-        let declaration = &mut self.locals[usize::from(local)];
+        let declaration = &self.locals[usize::from(local)];
         let mut value = match constants::static_initializer(
             name,
             declaration.width,
@@ -201,6 +197,7 @@ impl ProcessLowerer<'_> {
             declaration.span,
             constants,
             self.time_scale,
+            self.sv_visible_through.map(|_| &*self),
         ) {
             Ok(value) => value,
             Err(errors) => {
@@ -208,6 +205,7 @@ impl ProcessLowerer<'_> {
                 return;
             }
         };
+        let declaration = &mut self.locals[usize::from(local)];
         if let DigitalInitialValue::FourState(bits) = &mut value {
             if declaration.two_state {
                 bits.coerce_two_state();
