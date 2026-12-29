@@ -333,7 +333,9 @@ pub struct SimulationController {
     /// What looking a result over away from the frame found of the analysis
     /// a completion kept it as, told to the viewers at the end of the update
     /// that kept it, once the runs have changed for the last time.
-    looked_over: Option<RunEvent>,
+    looked_over: Vec<RunEvent>,
+    /// How long of an update after Stop may go to keeping results.
+    keeping_budget: std::time::Duration,
     /// The run whose last completion left the view showing it as it is kept.
     view_current_for: Option<u64>,
     /// The task running, counted from 1.
@@ -394,6 +396,10 @@ impl Default for SimulationController {
         Self::new()
     }
 }
+
+/// How long of an update goes to keeping the results a stopped run had
+/// solved: half a frame at 60 a second.
+const KEEPING_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// The result the prepared task `provenance` names left in `run`, live or
 /// terminal. A task is one point of its analysis, so it is found by its own
@@ -478,7 +484,8 @@ impl SimulationController {
             partial: None,
             partial_view: None,
             filling: None,
-            looked_over: None,
+            looked_over: Vec::new(),
+            keeping_budget: KEEPING_BUDGET,
             view_current_for: None,
             current_analysis_idx: 0,
             total_analyses: 0,
@@ -657,9 +664,9 @@ impl SimulationController {
         execution.is_running = is_running;
         execution.preparing_candidate = preparing_candidate;
 
-        // The runs stand as the viewers will next read them: what the
+        // The runs stand as the viewers will next read them: what each
         // analysis kept this frame was found to hold is theirs while they do.
-        if let Some(looked_over) = self.looked_over.take() {
+        for looked_over in std::mem::take(&mut self.looked_over) {
             state.apply_run_event(looked_over);
         }
     }
@@ -2723,14 +2730,38 @@ impl SimulationController {
         state.model_mut().simulation.execution.task_progress = progress;
     }
 
-    /// Observe runner status and drain final checkpoint evidence before applying completion.
+    /// Keep the result of the followed task once it has one. A stopped run
+    /// solves nothing more, and only the results of the tasks that had
+    /// finished stand between the reader and the next run, so an update takes
+    /// as many of those as its budget allows.
     fn poll_completion(
         &mut self,
         state: &mut impl RunHost,
         export_io: &(impl ExportWorkflowIo + ?Sized),
     ) {
-        if self.finish_converted(state, export_io) {
-            return;
+        let now = crate::time_compat::Instant::now;
+        let until = state
+            .model()
+            .simulation
+            .cancellation_is_pending()
+            .then(|| now() + self.keeping_budget);
+        while self.keep_next_result(state, export_io, until)
+            && until.is_some_and(|until| now() < until)
+        {}
+    }
+
+    /// Observe runner status and drain final checkpoint evidence before
+    /// applying completion. A result being converted is waited for until
+    /// `until`. Says whether a result was taken, so that the next task's may
+    /// be ready too.
+    fn keep_next_result(
+        &mut self,
+        state: &mut impl RunHost,
+        export_io: &(impl ExportWorkflowIo + ?Sized),
+        until: Option<crate::time_compat::Instant>,
+    ) -> bool {
+        if self.finish_converted(state, export_io, until) {
+            return false;
         }
         // Update status display with multi-analysis progress
         let status = self.runner.status();
@@ -2756,27 +2787,29 @@ impl SimulationController {
         }
 
         // Check for completion
-        if let Some(result) = self.runner.poll_result() {
-            // What the task took is what the tasks after it are measured by.
-            if let Some(analysis) = self.running_task.take()
-                && let Some(clock) = &self.current_task_clock
-            {
-                self.task_paces.push((analysis, clock.elapsed()));
-            }
-            // Polling may observe completion after the frame's first stream
-            // drain. Adopt its final journal and its last engine lines before
-            // taking provenance or dispatching the next task (which clears the
-            // runner queue): the task's sink has dropped by now, so the row
-            // closing a bounded log is in the queue too.
-            self.publish_transient_checkpoint(model);
-            self.publish_engine_log(model);
-            self.absorb_engine_log_tally(model);
-            let result = match self.current_transient_checkpoint_error.take() {
-                Some(error) => Err(SimulationError::InvalidConfig(error)),
-                None => result,
-            };
-            self.accept_completion_off_frame(state, export_io, result);
+        let Some(result) = self.runner.poll_result() else {
+            return false;
+        };
+        // What the task took is what the tasks after it are measured by.
+        if let Some(analysis) = self.running_task.take()
+            && let Some(clock) = &self.current_task_clock
+        {
+            self.task_paces.push((analysis, clock.elapsed()));
         }
+        // Polling may observe completion after the frame's first stream
+        // drain. Adopt its final journal and its last engine lines before
+        // taking provenance or dispatching the next task (which clears the
+        // runner queue): the task's sink has dropped by now, so the row
+        // closing a bounded log is in the queue too.
+        self.publish_transient_checkpoint(model);
+        self.publish_engine_log(model);
+        self.absorb_engine_log_tally(model);
+        let result = match self.current_transient_checkpoint_error.take() {
+            Some(error) => Err(SimulationError::InvalidConfig(error)),
+            None => result,
+        };
+        self.accept_completion_off_frame(state, export_io, result);
+        true
     }
 
     /// Check if a simulation is currently running

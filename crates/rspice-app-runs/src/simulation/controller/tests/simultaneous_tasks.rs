@@ -567,6 +567,59 @@ fn stop_keeps_the_tasks_that_had_finished_in_their_order() {
     );
 }
 
+/// The tasks that had finished when Stop was pressed are kept in one update,
+/// however many they are, as long as its budget lasts: the page is not held
+/// for a frame by each. None of them is lost.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stop_keeps_every_finished_task_in_one_update() {
+    const QUICK: usize = 24;
+    if cores() < 2 {
+        use std::io::Write;
+        writeln!(
+            std::io::stderr(),
+            "skipped: two tasks at once need two cores"
+        )
+        .expect("announce the missing core count");
+        return;
+    }
+    let quick = ".op\n.ac dec 20 1 1meg\n".repeat(QUICK / 2);
+    let deck = format!(
+        "* quick tasks behind an endless one\n\
+         V1 in 0 DC 1 AC 1 SIN(0 1 1k)\n\
+         R1 in out 1k\n\
+         C1 out 0 100n\n\
+         .tran 10u 20\n\
+         {quick}.end\n"
+    );
+    let mut state = deck_host(&deck, 2);
+    let mut controller = SimulationController::new();
+    controller.keeping_budget = LIMIT;
+    press_run(&mut state, &mut controller);
+    frames_until(&mut state, &mut controller, |state, _| {
+        let record = &state.model.simulation.execution.started_tasks;
+        record.iter().filter(|task| task.finished.is_some()).count() == QUICK
+    });
+    state
+        .model
+        .simulation
+        .request_abort_active_run()
+        .expect("the run is stoppable");
+    let export_io = MockExportWorkflowIo::default();
+    // The first update tells the endless task to stop; the one after it has
+    // stopped keeps everything.
+    controller.update(&mut state, &export_io);
+    if controller.has_active_batch() {
+        crate::simulation::controller::test_execution::wait_until_settled(&controller);
+        controller.update(&mut state, &export_io);
+    }
+    assert!(!controller.has_active_batch(), "one update was enough");
+    let run = stopped_run(&state);
+    assert_eq!(run.analyses.len(), QUICK + 1);
+    assert!(run.analyses[0].was_stopped());
+    assert!(run.analyses[1..].iter().all(|analysis| analysis.success));
+}
+
 /// Stop pressed between a task's end and its result being kept, whether the
 /// result has not been read or is being converted, keeps that result and
 /// ends the run as stopped, because tasks were left. A run whose last task

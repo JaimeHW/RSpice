@@ -82,21 +82,23 @@ impl SimulationController {
         self.end_completion(state, export_io, head, converted);
     }
 
-    /// Keep the result converted away from the frame, once it has been: says
-    /// whether a completion is still being converted.
+    /// Keep the result converted away from the frame, once it has been,
+    /// waiting for it until `until`: says whether a completion is still being
+    /// converted.
     pub(super) fn finish_converted(
         &mut self,
         state: &mut impl RunHost,
         export_io: &(impl ExportWorkflowIo + ?Sized),
+        until: Option<crate::time_compat::Instant>,
     ) -> bool {
         let Some(finishing) = self.finishing.take() else {
             return false;
         };
-        if !finishing.is_converted() {
+        if !finishing.is_converted() && !until.is_some_and(|until| finishing.converts_by(until)) {
             self.finishing = Some(finishing);
             return true;
         }
-        match finishing.converting.join() {
+        match finishing.converting.thread.join() {
             Ok(converted) => {
                 match finishing.ending {
                     Ending::Result(head) => {
@@ -565,7 +567,7 @@ impl SimulationController {
         if let (Some(index), Some(looked_over)) = (index, looked_over)
             && let Some(run) = state.model().simulation.retained.run_by_sequence(run_id)
         {
-            self.looked_over = Some(looked_over.found_of(run, index));
+            self.looked_over.push(looked_over.found_of(run, index));
         }
         match (index, shown) {
             (Some(index), Some(shown)) => {
@@ -1084,13 +1086,27 @@ enum Ending {
 /// A completion whose result is being converted away from the frame.
 pub(super) struct Finishing {
     ending: Ending,
-    converting: std::thread::JoinHandle<Converted>,
+    converting: Converting,
+}
+
+/// A result being converted on a thread of its own.
+struct Converting {
+    thread: std::thread::JoinHandle<Converted>,
+    /// Nothing is sent on it: it closes as the conversion ends, so a frame
+    /// can wait for that and no longer than it may.
+    ended: std::sync::mpsc::Receiver<std::convert::Infallible>,
 }
 
 impl Finishing {
     /// Whether the result is converted, ready for a frame to keep.
     pub(super) fn is_converted(&self) -> bool {
-        self.converting.is_finished()
+        self.converting.thread.is_finished()
+    }
+
+    /// Wait for the conversion until `until`: whether it has ended by then.
+    fn converts_by(&self, until: crate::time_compat::Instant) -> bool {
+        let left = until.saturating_duration_since(crate::time_compat::Instant::now());
+        self.converting.ended.recv_timeout(left) != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     }
 }
 
@@ -1098,16 +1114,16 @@ impl Finishing {
 /// progress ask the thread for it. Without a thread, the conversion comes
 /// back unconverted.
 #[cfg(not(target_arch = "wasm32"))]
-fn convert_off_frame(
-    conversion: Conversion,
-) -> Result<std::thread::JoinHandle<Converted>, Box<Conversion>> {
+fn convert_off_frame(conversion: Conversion) -> Result<Converting, Box<Conversion>> {
     // The thread takes the conversion from here, so a thread that could not
     // start leaves it to be handed back.
     let job = Arc::new(std::sync::Mutex::new(Some(Box::new(conversion))));
     let taken = Arc::clone(&job);
+    let (running, ended) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("run completion".to_owned())
         .spawn(move || {
+            let _running = running;
             let conversion = *taken
                 .lock()
                 .ok()
@@ -1115,7 +1131,8 @@ fn convert_off_frame(
                 .expect("a started thread holds its conversion");
             conversion.convert_and_look_over()
         });
-    spawned.map_err(|_| {
+    let converting = spawned.map(|thread| Converting { thread, ended });
+    converting.map_err(|_| {
         job.lock()
             .ok()
             .and_then(|mut job| job.take())
@@ -1125,9 +1142,7 @@ fn convert_off_frame(
 
 /// The page has one thread: a result is converted on the frame.
 #[cfg(target_arch = "wasm32")]
-fn convert_off_frame(
-    conversion: Conversion,
-) -> Result<std::thread::JoinHandle<Converted>, Box<Conversion>> {
+fn convert_off_frame(conversion: Conversion) -> Result<Converting, Box<Conversion>> {
     Err(Box::new(conversion))
 }
 
