@@ -7881,6 +7881,8 @@ impl ComplexFactors {
 /// Reusable complex sparse-LU workspace (see [`LuWorkspace`]).
 struct ComplexLuWorkspace {
     factors: ComplexFactors,
+    /// Purely reactive diagonal entries, refreshed with the numeric factors.
+    reactive_columns: Vec<usize>,
     rhs: Mat<Complex64>,
     branch_correction: Mat<Complex64>,
     scaled_values: Vec<Complex64>,
@@ -8019,7 +8021,29 @@ impl ComplexLuWorkspace {
                 && complex_abs1(x) * impedance * scale
                     < 32.0 * Value::EPSILON.sqrt() * self.denominator[j])
         });
-        if !weak {
+        // A winding current can also enter other windings' flux
+        // equations or control another source. Those extra terms
+        // leave its unit incidence in KCL intact. Its small in-phase
+        // voltage can lose precision twice, first in KCL and then in
+        // multiplying the resulting current by the reactance. Guard
+        // the squared ratio to the usual sqrt(epsilon) threshold.
+        if !weak
+            && !self.reactive_columns.iter().any(|&j| {
+                let check = |i: usize, value: Complex64| {
+                    value.re.abs() == 1.0
+                        && value.im == 0.0
+                        && self.row_nnz[i] >= 3
+                        && complex_abs1(solution[j]) * (if scaled_weights { row[i] } else { 1.0 })
+                            < Value::EPSILON.sqrt().sqrt() * self.denominator[i]
+                };
+                match operation {
+                    ComplexSolveOp::Normal => (csc.col_ptr()[j]..csc.col_ptr()[j + 1])
+                        .any(|k| check(csc.row_idx()[k], values[k])),
+                    ComplexSolveOp::Transpose => (layout.row_ptr[j]..layout.row_ptr[j + 1])
+                        .any(|k| check(layout.col_idx[k], values[layout.csc_idx[k]])),
+                }
+            })
+        {
             return;
         }
 
@@ -8234,6 +8258,7 @@ fn equilibrate_complex_matrix(
     scaled_values: &mut Vec<Complex64>,
     row_scale: &mut Vec<Value>,
     col_scale: &mut Vec<Value>,
+    reactive_columns: &mut Vec<usize>,
 ) -> Result<(), SolverError> {
     let nrows = csc.nrows();
     let ncols = csc.ncols();
@@ -8244,6 +8269,7 @@ fn equilibrate_complex_matrix(
     }
 
     scaled_values.resize(values.len(), Complex64::new(0.0, 0.0));
+    reactive_columns.clear();
     row_scale.resize(nrows, 1.0);
     col_scale.resize(ncols, 1.0);
 
@@ -8252,7 +8278,10 @@ fn equilibrate_complex_matrix(
     for col in 0..ncols {
         let mut max_abs: Value = 0.0;
         let span = col_ptr[col]..col_ptr[col + 1];
-        for &value in &values[span.clone()] {
+        for (&value, &row) in values[span.clone()].iter().zip(&row_idx[span.clone()]) {
+            if row == col && value.re == 0.0 && value.im != 0.0 {
+                reactive_columns.push(col);
+            }
             if !complex_is_finite(value) {
                 return Err(SolverError::Overflow);
             }
@@ -9064,6 +9093,7 @@ impl ComplexMatrix {
         };
         self.lu = Some(ComplexLuWorkspace {
             factors,
+            reactive_columns: Vec::new(),
             rhs: Mat::zeros(self.nrows, 1),
             branch_correction: Mat::zeros(0, 1),
             scaled_values: Vec::new(),
@@ -9667,6 +9697,7 @@ impl ComplexMatrix {
                     &mut ws.scaled_values,
                     &mut ws.row_scale,
                     &mut ws.col_scale,
+                    &mut ws.reactive_columns,
                 )?;
                 ws.factors.factor(csc, &ws.scaled_values)?;
                 *factorization_valid = true;
@@ -10004,6 +10035,7 @@ impl ComplexMatrix {
                 &mut ws.scaled_values,
                 &mut ws.row_scale,
                 &mut ws.col_scale,
+                &mut ws.reactive_columns,
             )?;
             ws.factors.factor(csc, &ws.scaled_values)?;
             *factorization_valid = true;
@@ -14474,6 +14506,106 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn coupling_preserves_the_reflected_loss_beside_a_large_reactance() {
+        // A unit current drives two coupled windings with milliohm
+        // series resistances. The secondary has a 50 milliohm load.
+        let unit = Complex64::ONE;
+        let g = 1000.0;
+        let entries = [
+            (0, 0, g),
+            (0, 1, -g),
+            (1, 0, -g),
+            (1, 1, g),
+            (2, 2, g + 20.0),
+            (2, 3, -g),
+            (3, 2, -g),
+            (3, 3, g),
+            (1, 4, 1.0),
+            (4, 1, 1.0),
+            (3, 5, 1.0),
+            (5, 3, 1.0),
+            (4, 4, 0.0),
+            (5, 5, 0.0),
+            (4, 5, 0.0),
+            (5, 4, 0.0),
+        ];
+        let real = StaticMatrix::from_triplets(6, 6, &entries).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        let mut rhs = [Complex64::ZERO; 6];
+        rhs[0] = unit;
+        let mut batch = Vec::new();
+        let drives = [rhs, rhs.map(|x| -x)].concat();
+        for frequency in [1e6, 1e9] {
+            matrix.clear_values();
+            for (i, j, v) in entries {
+                matrix.add(i, j, v.into());
+            }
+            let x = std::f64::consts::TAU * frequency * 1e-3;
+            let xm = 0.5 * (x * (2.0 * x)).sqrt();
+            matrix.add(4, 4, -Complex64::I * x);
+            matrix.add(5, 5, -Complex64::I * (2.0 * x));
+            matrix.add(4, 5, -Complex64::I * xm);
+            matrix.add(5, 4, -Complex64::I * xm);
+            let expected = Complex64::new(0.001, x) + xm * xm / Complex64::new(0.051, 2.0 * x);
+            for transpose in [false, true] {
+                let mut one = Vec::new();
+                if transpose {
+                    matrix.solve_transpose_into(&rhs, &mut one).unwrap();
+                    matrix
+                        .solve_many_transpose_into(&drives, 2, &mut batch)
+                        .unwrap();
+                } else {
+                    matrix.solve_into(&rhs, &mut one).unwrap();
+                    matrix.solve_many_into(&drives, 2, &mut batch).unwrap();
+                }
+                for z in [one[0], batch[0], -batch[6]] {
+                    assert!(
+                        (z.re / expected.re - 1.0).abs() < 1e-12,
+                        "{z:?} vs {expected:?}"
+                    );
+                    assert!(
+                        (z.im / expected.im - 1.0).abs() < 1e-12,
+                        "{z:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_current_control_preserves_the_loss_of_the_winding_it_senses() {
+        // Node 2 is an open lead. A CCCS reads the winding current
+        // without changing the real input impedance of one milliohm.
+        let g = 1e3;
+        let h = 5e5;
+        let entries = [
+            (0, 0, g),
+            (0, 1, -g),
+            (1, 0, -g),
+            (1, 1, g + h),
+            (1, 2, -h),
+            (2, 1, -h),
+            (2, 2, h),
+            (3, 3, 1.0),
+            (3, 4, -2.0),
+            (1, 4, 1.0),
+            (4, 1, 1.0),
+            (4, 4, 0.0),
+        ];
+        let real = StaticMatrix::from_triplets(5, 5, &entries).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        for (i, j, value) in entries {
+            matrix.add(i, j, value.into());
+        }
+        matrix.add(4, 4, -Complex64::I * (std::f64::consts::TAU * 1e6));
+        let mut rhs = [Complex64::ZERO; 5];
+        rhs[0] = Complex64::ONE;
+        let answer = matrix.solve(&rhs).unwrap();
+        assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
+        assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
     }
 
     #[test]
