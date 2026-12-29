@@ -301,6 +301,7 @@ impl Engine {
             return Err(error("RSHUNT conductance must be finite and nonnegative"));
         }
         if shunt > 0.0 {
+            let owner = circuit.global_shunt_noise_owner();
             let q = checked_scaled_positive_product(&[4.0, kb, ambient, shunt], "QPNOISE RSHUNT")?;
             for node in 0..nodes {
                 check_abort(abort)?;
@@ -314,7 +315,7 @@ impl Engine {
                 catalog.push(
                     self,
                     white(
-                        format!("RSHUNT:{name} thermal"),
+                        format!("{owner}:{name} thermal"),
                         vec![(node, Complex64::ONE)],
                         q,
                     ),

@@ -82,6 +82,43 @@ impl CircuitData {
             && !self.device_is_noiseless(&self.resistor_branches.names[index])
     }
 
+    /// Keep a noiseless or noisy authored RSHUNT distinct from the option.
+    /// Periodic labels append ":node", so reserve those prefixes too.
+    pub(in crate::engine) fn global_shunt_noise_owner(&self) -> std::borrow::Cow<'static, str> {
+        const BASE: &str = "RSHUNT";
+        let names = self
+            .resistors
+            .names
+            .iter()
+            .chain(&self.resistor_branches.names)
+            .chain(&self.noiseless_devices)
+            .map(String::as_str)
+            .chain(
+                self.behavioral_resistors
+                    .values()
+                    .map(|resistor| resistor.law().name.as_str()),
+            )
+            .map(|name| name.split_once(':').map_or(name, |(owner, _)| owner));
+        if !names.clone().any(|name| name.eq_ignore_ascii_case(BASE)) {
+            return std::borrow::Cow::Borrowed(BASE);
+        }
+        let mut taken = HashSet::new();
+        for name in names {
+            if let Some((base, suffix)) = name.split_once('_')
+                && base.eq_ignore_ascii_case(BASE)
+                && !suffix.starts_with(['+', '0'])
+                && let Ok(index) = suffix.parse::<usize>()
+            {
+                taken.insert(index);
+            }
+        }
+        let mut index = 1;
+        while taken.contains(&index) {
+            index += 1;
+        }
+        std::borrow::Cow::Owned(format!("{BASE}_{index}"))
+    }
+
     /// Keep an externalized semiconductor resistance under its device for
     /// DNO and DNI. Only add_device_series records an owner, so a resistor
     /// with a similar user-authored name keeps its own identity.
@@ -825,11 +862,14 @@ impl Engine {
 
     /// Give each physical `.OPTIONS RSHUNT` resistor a stable contributor
     /// identity without inventing an authored element.  All node shunts are
-    /// mechanisms of the synthetic `RSHUNT` owner, so `DNO(RSHUNT)` remains a
-    /// useful whole-option sum.  The readable stem comes from the canonical
+    /// mechanisms of one synthetic owner, normally `RSHUNT`, so DNO can
+    /// sum the whole option. The readable stem comes from the canonical
     /// node spelling while the domain-separated digest prevents punctuation
     /// normalization or truncation from merging distinct nodes.
-    fn global_shunt_noise_identity(node_name: &str) -> crate::analysis::NoiseSourceIdentity {
+    fn global_shunt_noise_identity(
+        owner: &str,
+        node_name: &str,
+    ) -> crate::analysis::NoiseSourceIdentity {
         const MAX_READABLE_BYTES: usize = 80;
         let mut readable = String::with_capacity(MAX_READABLE_BYTES);
         for byte in node_name.bytes() {
@@ -859,7 +899,7 @@ impl Engine {
         let digest = hasher.finalize().to_hex();
         let mechanism = format!("NODE_{readable}_{}", &digest.as_str()[..16]);
         debug_assert!(crate::analysis::is_persistable_noise_mechanism(&mechanism));
-        crate::analysis::NoiseSourceIdentity::mechanism("RSHUNT", mechanism)
+        crate::analysis::NoiseSourceIdentity::mechanism(owner, mechanism)
     }
 
     /// Evaluate one elementary PSD without allowing invalid numerical
@@ -2700,6 +2740,7 @@ impl Engine {
                     "RSHUNT resistance is not representable for conductance {shunt_conductance:e} S"
                 )));
             }
+            let owner = circuit.global_shunt_noise_owner();
             let node_names = circuit.node_names_sorted();
             for node_index in 0..circuit.num_nodes() {
                 if !circuit.has_global_shunt_at(node_index) {
@@ -2714,8 +2755,8 @@ impl Engine {
                     &fallback_name
                 };
                 noise_sources.push(
-                    NoiseSource::thermal("RSHUNT".to_owned(), node, 0, shunt_resistance)
-                        .with_identity(Self::global_shunt_noise_identity(node_name)),
+                    NoiseSource::thermal(owner.to_string(), node, 0, shunt_resistance)
+                        .with_identity(Self::global_shunt_noise_identity(&owner, node_name)),
                 );
             }
         }

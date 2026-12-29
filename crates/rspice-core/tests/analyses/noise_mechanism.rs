@@ -245,6 +245,83 @@ fn the_mosfet_and_bipolar_mechanisms_are_the_model_s_own() {
 }
 
 #[test]
+fn the_physical_shunt_keeps_its_noise_when_a_resistor_claims_its_name() {
+    use rspice_core::analysis::{NoiseContributionProbe, NoiseContributionProbeError};
+    let engine = Engine::default();
+    let current = 4.0 * 1.380_649e-23 * 300.15 / 1000.0;
+    // The two 1k resistors and a noiseless 2k load present 400 ohms.
+    let voltage = current * 400.0 * 400.0;
+    for (spec, noisy) in [
+        ("1k noiseless", false),
+        ("1k rm\n.model rm R noiseless", false),
+        ("1k", true),
+        ("1k\n.options device zeroresistancetol=1k", true),
+        ("R={1k+v(out)}", true),
+    ] {
+        let deck = |drive| {
+            Netlist::parse(&format!(
+                "shunt owners\n{drive}\nrShUnT out 0 {spec}\nRshunt_1 out 0 2k noiseless\n\
+             .options rshunt=1k\n.end"
+            ))
+            .unwrap()
+        };
+        let input = deck("I1 0 out AC 1");
+        let result = engine
+            .run_noise_named_with_input_source_and_abort(
+                &input,
+                "out",
+                None,
+                "I1",
+                &[1e3],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let point = &result[0];
+        let probe = |name| point.contribution(&NoiseContributionProbe::parse(name).unwrap());
+        let check = |got: f64, want: f64| {
+            assert!(
+                (got / want - 1.0).abs() < 1e-10,
+                "{spec}: {got:e} vs {want:e}"
+            );
+        };
+        let copies = if noisy { 2.0 } else { 1.0 };
+        check(point.output_noise_density, copies * voltage);
+        check(probe("DNO(Rshunt_2)").unwrap(), voltage);
+        check(probe("DNI(RSHUNT_2)").unwrap(), current);
+        if noisy {
+            check(probe("DNO(rshunt)").unwrap(), voltage);
+        } else {
+            assert!(matches!(
+                probe("DNO(rshunt)"),
+                Err(NoiseContributionProbeError::UnknownDevice(_))
+            ));
+        }
+        if spec == "1k noiseless" {
+            let periodic = engine
+                .run_pnoise(&input, 1e6, &[1e3], "out", None, None, 0)
+                .unwrap();
+            assert!(
+                periodic.contributors[0]
+                    .0
+                    .eq_ignore_ascii_case("RSHUNT_2:out thermal")
+            );
+            check(periodic.output_noise[0], voltage);
+        }
+        let cy = engine
+            .run_port_noise_correlation_with_abort(
+                &deck("V1 out 0 0"),
+                &["V1".into()],
+                &[1e3],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        check(cy[0].current_correlation[0][0].re, copies * current);
+    }
+}
+
+#[test]
 fn fet_series_noise_is_addressable_by_the_authored_device_and_lead() {
     use rspice_core::analysis::NoiseContributionProbe;
     let run = |body: &str| {

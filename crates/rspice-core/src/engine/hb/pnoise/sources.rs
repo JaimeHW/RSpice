@@ -112,6 +112,7 @@ impl Engine {
             )));
         }
         if shunt_conductance > 0.0 {
+            let owner = circuit.global_shunt_noise_owner();
             let shunt_density = checked_scaled_positive_product(
                 &[4.0, k_b, temperature, shunt_conductance],
                 "pnoise .OPTIONS RSHUNT thermal-noise density",
@@ -130,7 +131,7 @@ impl Engine {
                 })?;
                 sources.push(PeriodicNoiseSource {
                     correlated: None,
-                    name: format!("RSHUNT:{node_name} thermal"),
+                    name: format!("{owner}:{node_name} thermal"),
                     node_pos: node_index,
                     node_neg: usize::MAX,
                     further_rows: Vec::new(),

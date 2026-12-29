@@ -366,6 +366,28 @@ fn qpnoise_catalog_includes_physical_shunts_and_observes_cancellation() {
     assert_eq!(abort.count(), 21);
 }
 
+#[test]
+fn qpnoise_keeps_the_same_unclaimed_owner_for_the_physical_shunt() {
+    let netlist = Netlist::parse(
+        "shunt owners\nV1 out 0 1\nrShunt out 0 1k\nRshunt_1 out 0 2k noiseless\n\
+         .options RSHUNT=1k\n.end",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let point = engine.run_qpss(&netlist, config()).unwrap();
+    let sources = engine
+        .qpss_noise_sources_with_abort(&netlist, &point, &NoAbort)
+        .unwrap();
+    assert_eq!(sources.len(), 2);
+    for name in ["RSHUNT_2:out thermal", "rShunt thermal"] {
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.name.eq_ignore_ascii_case(name))
+        );
+    }
+}
+
 /// A generated model's unlabelled noise calls on one branch share a label;
 /// each repeat takes the first ordinal no earlier source holds, ignoring case.
 #[test]
