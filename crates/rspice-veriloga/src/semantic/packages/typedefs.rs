@@ -314,6 +314,9 @@ impl<'u> ModuleScope<'_, 'u> {
                     target.span,
                 ));
             }
+            if net.kind != DigitalNetKind::UNBOUND_NETTYPE {
+                types.explicit_net_types.push((name.clone(), target.span));
+            }
             for item in &net.items {
                 types.objects.insert(item.name.clone(), name.clone());
             }
@@ -325,6 +328,42 @@ impl<'u> ModuleScope<'_, 'u> {
 }
 
 impl SvTypes {
+    // Generic defaults can be replaced at every use. Only the active type
+    // argument determines whether the built-in net has a legal data type.
+    pub(crate) fn check_net_types(&self, module: &Module) -> Result<(), SemanticError> {
+        for (name, span) in &self.explicit_net_types {
+            if self
+                .aliases
+                .get(name)
+                .is_some_and(|data| data.integral.is_two_state() || data.record.is_some())
+            {
+                return Err(error(
+                    format!(
+                        "a built-in net requires a four-state integral data type, found `{name}`"
+                    ),
+                    *span,
+                ));
+            }
+        }
+        for port in &module.port_declarations {
+            if port.direction == PortDirection::Inout
+                && port.nettype.is_none()
+                && let Some(name) = port.names.first()
+                && let Some(ty) = self.objects.get(name)
+                && self
+                    .aliases
+                    .get(ty)
+                    .is_some_and(|data| data.integral.is_two_state())
+            {
+                return Err(error(
+                    format!("inout port requires a four-state net, found `{ty}`"),
+                    port.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply(&self, module: &mut Module) -> Result<(), SemanticError> {
         let mut wires = BTreeSet::new();
         let mut error_at = None;
@@ -335,26 +374,23 @@ impl SvTypes {
             let Some(data) = self.aliases.get(target.written().as_str()) else {
                 continue;
             };
-            let explicit = matches!(port.net_type, Some(PortNetType::Wire(_)));
-            let variable = !explicit
-                && (port.direction == PortDirection::Output || data.integral.is_two_state());
-            if variable && port.direction == PortDirection::Inout {
-                return Err(error(
-                    format!(
-                        "inout port requires a four-state net, found `{}`",
-                        target.written()
-                    ),
-                    target.span,
-                ));
-            }
-            if !explicit {
-                port.net_type = Some(if variable {
-                    PortNetType::Variable(data.integral)
-                } else {
-                    wires.extend(port.names.iter().cloned());
-                    PortNetType::Wire(DigitalNetKind::Wire)
-                });
-            }
+            let variable = match port.net_type {
+                Some(PortNetType::Variable(_)) => true,
+                Some(PortNetType::Wire(_)) => false,
+                _ => {
+                    port.direction == PortDirection::Output
+                        || (port.direction == PortDirection::Input && data.integral.is_two_state())
+                }
+            };
+            port.net_type = Some(if variable {
+                PortNetType::Variable(data.integral)
+            } else {
+                wires.extend(port.names.iter().cloned());
+                match port.net_type {
+                    Some(kind @ PortNetType::Wire(_)) => kind,
+                    _ => PortNetType::Wire(DigitalNetKind::Wire),
+                }
+            });
             port.nettype = None;
             port.range = data.range.clone();
             port.signedness = data.signedness;
@@ -385,16 +421,6 @@ impl SvTypes {
                     .first()
                     .is_some_and(|item| wires.contains(&item.name))
             {
-                if explicit && (data.integral.is_two_state() || data.record.is_some()) {
-                    error_at = Some(error(
-                        format!(
-                            "a built-in net requires a four-state integral data type, found `{}`",
-                            target.written()
-                        ),
-                        target.span,
-                    ));
-                    return true;
-                }
                 if !explicit {
                     net.kind = DigitalNetKind::Wire;
                 }

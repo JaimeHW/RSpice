@@ -304,6 +304,8 @@ pub(crate) struct SvTypes {
     /// Enumerators actually visible here, including scoped spellings.
     pub enumerators: std::collections::BTreeMap<SmolStr, Span>,
     pub aliases: std::collections::BTreeMap<SmolStr, SvPackedType>,
+    /// Built-in nets declared with a named data type, before specialization.
+    pub explicit_net_types: Vec<(SmolStr, Span)>,
     pub objects: std::collections::BTreeMap<SmolStr, SmolStr>,
 }
 

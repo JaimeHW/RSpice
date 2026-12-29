@@ -2273,6 +2273,26 @@ impl<'a> Parser<'a> {
             });
         }
 
+        // A named variable's integral type is bound with the other aliases.
+        if self.sv_var() {
+            let saved = self.pos;
+            self.advance();
+            if let Some(target) = self.parse_named_net_or_port_type()? {
+                if direction == PortDirection::Inout {
+                    return Err(self.error(ParseErrorKind::InvalidPort));
+                }
+                return Ok(PortContext {
+                    direction,
+                    discipline: None,
+                    signedness: Signedness::Unsigned,
+                    range: None,
+                    inner: Vec::new(),
+                    net_type: Some(PortNetType::Variable(SvIntegralType::Logic)),
+                    nettype: Some(target),
+                });
+            }
+            self.pos = saved;
+        }
         let explicit_net =
             if self.language == SourceLanguage::SystemVerilog && self.check(TokenKind::Wire) {
                 self.parse_port_storage_type()
@@ -2617,6 +2637,14 @@ impl<'a> Parser<'a> {
                 span: declaration.span,
             })
             .collect();
+        // Named variable types use the same deferred declaration as a
+        // bare type name. The port retains its explicit variable kind.
+        let net_type =
+            if declaration.nettype.is_some() && matches!(net_type, PortNetType::Variable(_)) {
+                PortNetType::Nettype
+            } else {
+                net_type
+            };
         match net_type {
             PortNetType::Wire(kind) => module.digital_nets.push(DigitalNetDecl {
                 nettype: declaration.nettype.clone(),

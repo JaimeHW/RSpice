@@ -212,6 +212,75 @@ fn named_output_initializers_follow_the_resolved_type() {
 }
 
 #[test]
+fn explicit_port_kinds_survive_named_type_binding() {
+    for source in [
+        "module top #(type T=logic signed [0:3])(
+            input wire T a,b, input var T c,d,
+            output var T q=-2, output wire T y, inout tri T z); endmodule",
+        "module top(a,b,c,d,q,y,z); typedef logic signed [0:3] T;
+            input wire T a,b; input var T c,d;
+            output var T q=-2; output wire T y; inout tri T z; endmodule",
+        "package p; typedef logic signed [0:3] T; endpackage
+            module top import p::*; (input wire p::T a,b, input var T c,d,
+            output var p::T q=-2, output wire T y, inout tri T z); endmodule",
+    ] {
+        let plan = compile(source).unwrap();
+        for name in ["a", "b", "c", "d", "q", "y", "z"] {
+            let s = signal(&plan, name);
+            assert_eq!(s.bounds, Some((0, 3)));
+            assert!(s.signed);
+            assert_eq!(s.procedurally_assignable, matches!(name, "c" | "d" | "q"));
+            assert_eq!(s.input_variable, matches!(name, "c" | "d"));
+        }
+        assert_eq!(initial(&plan, "q"), "1110");
+    }
+
+    let source = "module child #(type T=logic)(inout wand T x); endmodule
+        module top; wand x; child u(.*); endmodule";
+    compile(source).unwrap();
+    assert!(compile(&source.replace("wand x", "wire x")).is_err());
+    compile("module top(input wire thermal a); endmodule").unwrap();
+}
+
+#[test]
+fn explicit_port_kinds_check_the_resolved_data_type_and_ownership() {
+    let plan = compile(
+        "module leaf #(type T=logic)(output var T q=8'b1x0z1010); endmodule
+         module top; leaf #(bit signed [7:0]) a(); leaf #(logic signed [7:0]) b(); endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&plan, "a.q"), "10001010");
+    assert_eq!(initial(&plan, "b.q"), "1x0z1010");
+    for source in [
+        "module top #(type T=logic)(input var T a); initial a=1; endmodule",
+        "module top #(type T=logic)(output wire T a); initial a=1; endmodule",
+        "module top #(type T=logic)(inout var T a); endmodule",
+        "module top #(type T=bit)(input wire T a); endmodule",
+        "module top #(type T=bit)(output wire T a); endmodule",
+        "nettype logic net_t; module top(output var net_t a); endmodule",
+        "nettype logic net_t; module top(input wire net_t a); endmodule",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn net_port_kinds_use_active_type_arguments() {
+    for kind in ["input wire", "output wire", "inout", "inout wire"] {
+        let source = format!(
+            "module leaf #(type T=bit)({kind} T a); endmodule
+            module top; leaf #(logic [7:0]) u(); endmodule"
+        );
+        let plan = compile(&source).unwrap();
+        assert_eq!(signal(&plan, "u.a").width, 8);
+        for actual in ["", "#(bit [7:0])"] {
+            let error = compile(&source.replace("#(logic [7:0])", actual)).unwrap_err();
+            assert!(error.to_string().contains("four-state"), "{error}");
+        }
+    }
+}
+
+#[test]
 fn same_width_record_specializations_retain_their_own_field_conversions() {
     for order in [
         "leaf #(A) a(); leaf #(B) b();",
@@ -368,6 +437,7 @@ fn a_named_data_type_does_not_override_an_explicit_net_kind() {
     }
     for decl in [
         "typedef bit [7:0] t; wire t w;",
+        "wire unknown_t w;",
         "nettype logic [7:0] t; wire t w;",
         "typedef logic [7:0] t; wire t w; initial w=0;",
     ] {

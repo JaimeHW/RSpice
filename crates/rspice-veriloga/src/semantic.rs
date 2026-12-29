@@ -1791,6 +1791,9 @@ impl SemanticAnalyzer {
     ) -> CompileResult<AnalyzedModule> {
         crate::compile_stack::reading_module(&module.name, module.span);
         self.sv_types = module.sv_types.clone();
+        if let Some(types) = &self.sv_types {
+            types.check_net_types(module)?;
+        }
         self.modport_inputs = module.modport_inputs.clone();
         let enums = crate::canonical_ir::digital_lower::validate_enums(module)?;
         self.sv_word_layouts = packages::aggregates::word_layouts(module, &enums)?;

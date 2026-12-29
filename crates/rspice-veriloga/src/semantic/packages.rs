@@ -573,10 +573,25 @@ impl Unit {
             let bound = def.bind(&mut parameters, &mut resolvers)?;
             net_resolutions.insert(nettype.name.clone(), bound);
         }
+        let mut wire_disciplines = std::collections::HashSet::new();
         for net in &module.digital_nets {
             let Some(target) = &net.nettype else { continue };
             let written: SmolStr = target.written().into();
             if types_in_scope.is_some_and(|types| types.aliases.contains_key(&written)) {
+                continue;
+            }
+            // A plain name after a wire kind can also be an AMS discipline.
+            // Keep the existing discipline lookup when no SV type bound it.
+            if net.kind != DigitalNetKind::UNBOUND_NETTYPE
+                && target.package.is_none()
+                && module
+                    .port_declarations
+                    .iter()
+                    .any(|port| port.nettype.as_ref() == Some(target))
+                && !nettypes.contains_key(written.as_str())
+                && !matches!(bound.get(written.as_str()), Some((_, Declared::Nettype(_))))
+            {
+                wire_disciplines.insert(target.span);
                 continue;
             }
             if net.kind != DigitalNetKind::UNBOUND_NETTYPE {
@@ -650,6 +665,7 @@ impl Unit {
         }
         Ok(BoundModule {
             types,
+            wire_disciplines,
             functions: std::mem::take(&mut parameters.functions)
                 .into_values()
                 .collect(),
@@ -663,6 +679,7 @@ impl Unit {
 /// What binding one module left to apply to it.
 struct BoundModule {
     types: Option<std::sync::Arc<SvTypes>>,
+    wire_disciplines: std::collections::HashSet<Span>,
     functions: Vec<DigitalRoutine>,
     /// The local parameters its uses of package and unit parameters stand
     /// for.
@@ -688,6 +705,14 @@ impl BoundModule {
             module.sv_types = Some(types.clone());
         }
         for net in &mut module.digital_nets {
+            if net
+                .nettype
+                .as_ref()
+                .is_some_and(|target| self.wire_disciplines.contains(&target.span))
+            {
+                net.nettype = None;
+                continue;
+            }
             if let Some(target) = &net.nettype
                 && let Some(bound) = self.net_resolutions.get(target.written().as_str())
             {
@@ -700,8 +725,21 @@ impl BoundModule {
         }
         for port in &mut module.port_declarations {
             if let Some(target) = &port.nettype
+                && self.wire_disciplines.contains(&target.span)
+            {
+                port.discipline = Some(target.name.clone());
+                port.nettype = None;
+                continue;
+            }
+            if let Some(target) = &port.nettype
                 && let Some(bound) = self.net_resolutions.get(target.written().as_str())
             {
+                if !matches!(port.net_type, Some(PortNetType::Nettype)) {
+                    return Err(error(
+                        "a nettype cannot have an additional port kind".into(),
+                        target.span,
+                    ));
+                }
                 if port.direction == PortDirection::Output && !port.initializers.is_empty() {
                     return Err(error(
                         "a nettype output cannot have a variable initializer".into(),
