@@ -7881,7 +7881,7 @@ impl ComplexFactors {
 /// Reusable complex sparse-LU workspace (see [`LuWorkspace`]).
 struct ComplexLuWorkspace {
     factors: ComplexFactors,
-    /// Purely reactive diagonal entries, refreshed with the numeric factors.
+    /// Columns at risk of losing a small in-phase or quadrature term.
     reactive_columns: Vec<usize>,
     rhs: Mat<Complex64>,
     branch_correction: Mat<Complex64>,
@@ -8029,19 +8029,22 @@ impl ComplexLuWorkspace {
         // the squared ratio to the usual sqrt(epsilon) threshold.
         if !weak
             && !self.reactive_columns.iter().any(|&j| {
-                let check = |i: usize, value: Complex64| {
-                    value.re.abs() == 1.0
+                let guard = Value::EPSILON.sqrt().sqrt();
+                let drive = complex_abs1(solution[j]);
+                system_column(csc, layout, operation, j).any(|(i, k)| {
+                    let value = values[k];
+                    let scale = if scaled_weights { row[i] } else { 1.0 };
+                    let winding = value.re.abs() == 1.0
                         && value.im == 0.0
                         && self.row_nnz[i] >= 3
-                        && complex_abs1(solution[j]) * (if scaled_weights { row[i] } else { 1.0 })
-                            < Value::EPSILON.sqrt().sqrt() * self.denominator[i]
-                };
-                match operation {
-                    ComplexSolveOp::Normal => (csc.col_ptr()[j]..csc.col_ptr()[j + 1])
-                        .any(|k| check(csc.row_idx()[k], values[k])),
-                    ComplexSolveOp::Transpose => (layout.row_ptr[j]..layout.row_ptr[j + 1])
-                        .any(|k| check(layout.col_idx[k], values[layout.csc_idx[k]])),
-                }
+                        && drive * scale < guard * self.denominator[i];
+                    // A series RC link suffers the same double loss when
+                    // the dominant pair of voltage terms nearly cancels.
+                    winding
+                        || (i != j
+                            && complex_abs1(solution[i] - solution[j]) < guard * drive
+                            && complex_abs1(value) * scale * drive > 0.25 * self.denominator[i])
+                })
             })
         {
             return;
@@ -8138,8 +8141,16 @@ impl ComplexLuWorkspace {
             for ((v, &x), &scale) in candidate.iter_mut().zip(base).zip(col) {
                 let delta = *v * scale;
                 *v = x + delta;
+                // A large quadrature term can hide a material change
+                // in the real part, and vice versa. Ignore corrections
+                // below roundoff at the scale of the whole phasor.
+                let significant = |update: Value, y: Value| {
+                    update.abs() > Value::EPSILON.sqrt() * y.abs()
+                        && update.abs() > Value::EPSILON * complex_abs1(*v)
+                };
                 changed |= (pass == 0 && *v != x)
-                    || complex_abs1(delta) > Value::EPSILON.sqrt() * complex_abs1(*v);
+                    || significant(delta.re, v.re)
+                    || significant(delta.im, v.im);
             }
             if complex_componentwise_backward_error(
                 csc,
@@ -8279,8 +8290,21 @@ fn equilibrate_complex_matrix(
         let mut max_abs: Value = 0.0;
         let span = col_ptr[col]..col_ptr[col + 1];
         for (&value, &row) in values[span.clone()].iter().zip(&row_idx[span.clone()]) {
-            if row == col && value.re == 0.0 && value.im != 0.0 {
-                reactive_columns.push(col);
+            if row == col && value.im != 0.0 {
+                // Besides winding impedances, keep highly unbalanced
+                // mixed diagonals with both real and reactive links
+                // to other nodes. A grounded shunt alone cannot qualify.
+                let (g, b) = (value.re.abs(), value.im.abs());
+                let opposed =
+                    |a: Value, z: Value| z != 0.0 && a.is_sign_negative() != z.is_sign_negative();
+                let entries = &values[span.clone()];
+                if g == 0.0
+                    || (g.min(b) < 32.0 * Value::EPSILON.sqrt().sqrt() * g.max(b)
+                        && entries.iter().any(|x| opposed(value.im, x.im))
+                        && entries.iter().any(|x| opposed(value.re, x.re)))
+                {
+                    reactive_columns.push(col);
+                }
             }
             if !complex_is_finite(value) {
                 return Err(SolverError::Overflow);
@@ -14606,6 +14630,59 @@ mod tests {
         let answer = matrix.solve(&rhs).unwrap();
         assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
         assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
+    }
+
+    #[test]
+    fn series_rc_preserves_both_components_of_the_driving_point_impedance() {
+        // A capacitor lies between 1 and 50 equal units of resistance.
+        // At one extreme it hides the real loss, at the other the sign
+        // of the quadrature term. The second circuit has a DC return.
+        for (r, b, shunt) in [
+            (1.0, std::f64::consts::TAU * 1e-12, 0.0),
+            (1e3, std::f64::consts::TAU * 1e3, 1e-7),
+            (1e3, std::f64::consts::TAU * 1e6, 1e-7),
+        ] {
+            let g = 1.0 / r;
+            let entries = [
+                (0, 0, g),
+                (0, 1, -g),
+                (1, 0, -g),
+                (1, 1, g),
+                (1, 2, 0.0),
+                (2, 1, 0.0),
+                (2, 2, g / 50.0),
+            ];
+            let real = StaticMatrix::from_triplets(3, 3, &entries).unwrap();
+            let mut matrix = ComplexMatrix::from_real_structure(&real);
+            for (i, j, value) in entries {
+                matrix.add(i, j, value.into());
+            }
+            matrix.add(0, 0, shunt.into());
+            let y = Complex64::I * b;
+            for (i, j, v) in [(1, 1, y), (2, 2, y), (1, 2, -y), (2, 1, -y)] {
+                matrix.add(i, j, v);
+            }
+            let expected =
+                Complex64::ONE / (shunt + Complex64::ONE / (51.0 * r + Complex64::ONE / y));
+            let rhs = [Complex64::ONE, Complex64::ZERO, Complex64::ZERO];
+            let mut x = Vec::new();
+            for transpose in [false, true] {
+                if transpose {
+                    matrix.solve_transpose_into(&rhs, &mut x).unwrap();
+                } else {
+                    matrix.solve_into(&rhs, &mut x).unwrap();
+                }
+                let z = x[0];
+                assert!(
+                    (z.re / expected.re - 1.0).abs() < 1e-8,
+                    "{z:?} vs {expected:?}"
+                );
+                assert!(
+                    (z.im / expected.im - 1.0).abs() < 1e-8,
+                    "{z:?} vs {expected:?}"
+                );
+            }
+        }
     }
 
     #[test]
