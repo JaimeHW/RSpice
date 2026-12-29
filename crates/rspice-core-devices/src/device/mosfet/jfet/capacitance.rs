@@ -696,9 +696,7 @@ impl Jfet {
             return Ok(None);
         }
 
-        let vd = Self::node_voltage(voltages, self.drain);
-        let vg = Self::node_voltage(voltages, self.gate);
-        let vs = Self::node_voltage(voltages, self.source);
+        let [vd, vg, vs] = self.bias_terminals_at(voltages);
         let vgs = vg - vs;
         let vgd = vg - vd;
         let vds = self
@@ -722,9 +720,7 @@ impl Jfet {
         // AC is linearized at the accepted operating-point solution. Newton
         // limiter/bypass state may legitimately lag that solution by one
         // iteration and must not perturb the small-signal Jacobian.
-        let vd = Self::node_voltage(voltages, self.drain);
-        let vg = Self::node_voltage(voltages, self.gate);
-        let vs = Self::node_voltage(voltages, self.source);
+        let [vd, vg, vs] = self.bias_terminals_at(voltages);
         let vgs = vg - vs;
         let vgd = vg - vd;
         let vds = self
@@ -742,11 +738,7 @@ impl Jfet {
 
         let nodes = [self.drain, self.gate, self.source];
         let jacobian = Self::terminal_jacobian(nodes, gm, gds, ggs, ggd, gmg, gmd);
-        for (row, &node) in nodes.iter().enumerate() {
-            for (column, &other) in nodes.iter().enumerate() {
-                matrix.stamp(node, other, jacobian[row][column]);
-            }
-        }
+        self.stamp_terminal_rows(matrix, jacobian, None);
         Ok(())
     }
 

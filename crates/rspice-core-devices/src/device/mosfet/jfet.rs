@@ -788,6 +788,8 @@ pub struct Jfet {
     /// Kept after the model resistance is externalized so reports use the
     /// actual solved lead current without searching resistor storage.
     pub(crate) external_lead_conductances: [Value; 3],
+    // Direct DC excitations at this exact (D,G,S) solution only.
+    held_bias: Option<([Value; 3], [Value; 2])>,
     charge_returns: [Option<NodeId>; 2],
     /// Model parameters
     pub params: JfetParams,

@@ -3327,9 +3327,7 @@ impl Engine {
         // leaves the whole-device query nothing to sum over. The names are the
         // ones the MOS ports already export for the same physical branches.
         for jfet in &circuit.jfets {
-            let vd = Self::noise_node_voltage(dc_solution, jfet.drain);
-            let vg = Self::noise_node_voltage(dc_solution, jfet.gate);
-            let vs = Self::noise_node_voltage(dc_solution, jfet.source);
+            let [vd, vg, vs] = jfet.bias_terminals_at(dc_solution);
             let vgs = vg - vs;
             let vds = vd - vs;
             let vgd = vg - vd;

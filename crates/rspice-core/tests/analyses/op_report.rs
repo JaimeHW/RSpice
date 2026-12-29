@@ -57,7 +57,7 @@ m1 d g 0 0 nmod w=10u l=1u
 }
 
 #[test]
-fn directly_driven_floating_mos_retains_its_dc_ac_and_noise_bias() {
+fn directly_driven_floating_fets_retain_their_dc_ac_and_noise_bias() {
     let engine = Engine::default();
     for (level, kind, vds, vgs, vto, common) in [
         (1, "NMOS", 1e-9, 1.5, 0.3, 1e3),
@@ -65,32 +65,40 @@ fn directly_driven_floating_mos_retains_its_dc_ac_and_noise_bias() {
         (3, "NMOS", -0.05, 1.5, 0.3, -1e18),
         (6, "NMOS", 0.05, 1.5, 0.3, 1e18),
         (9, "PMOS", 0.05, -1.5, -0.3, 1e18),
+        (1, "NJF", 1e-12, -0.25, -2., 1e3),
+        (1, "PJF", 0.1, 0.25, -2., -1e18),
+        (2, "NJF", -0.1, -0.25, -2., 1e18),
+        (2, "PJF", -1e-12, 0.25, -2., -1e3),
     ] {
-        let channel = if level == 6 {
-            "KC=500u KV=1 NV=1"
-        } else {
-            "KP=1m"
+        let (name, device, channel) = match kind {
+            "NJF" | "PJF" => (
+                "J1",
+                "J1 d g s m\n.options gmin=0",
+                "BETA=1m LAMBDA=.03 IS=0 CGD=.5p CGS=2p",
+            ),
+            _ if level == 6 => ("M1", "M1 d g s s m W=10u L=1u", "KC=500u KV=1 NV=1"),
+            _ => ("M1", "M1 d g s s m W=10u L=1u", "KP=1m"),
         };
         let sample = |bias| {
             let netlist = Netlist::parse(&format!(
-                "Floating MOS\nV1 d s {vds} AC 1\nV2 s 0 {bias}\nVG s g {}\n\
-                 M1 d g s s m W=10u L=1u\n.model m {kind}(LEVEL={level} VTO={vto} {channel} KF=1e-20)\n\
+                "Floating FET\nV1 d s {vds} AC 1\nV2 s 0 {bias}\nVG s g {}\n\
+                 {device}\n.model m {kind}(LEVEL={level} VTO={vto} {channel} KF=1e-20)\n\
                  F1 0 out V1 1\nRout out 0 1 noiseless\n.end\n",
                 -vgs
             ))
             .unwrap();
             let (op, report) = engine.run_dc_op_with_report(&netlist).unwrap();
-            let mos = report
+            let fet = report
                 .entries
                 .iter()
-                .find(|d| d.name.eq_ignore_ascii_case("m1"))
+                .find(|d| d.name.eq_ignore_ascii_case(name))
                 .unwrap();
-            let get = |label: &str| mos.params.iter().find(|(k, _)| *k == label).unwrap().1;
+            let get = |label: &str| fet.params.iter().find(|(k, _)| *k == label).unwrap().1;
             let id = get("id");
             let drive = -op.branch_current_named("V1").unwrap();
             assert!(
                 (id / drive - 1.).abs() < 1e-8,
-                "MOS{level}: {id} vs {drive} at {bias}"
+                "{kind}{level}: {id} vs {drive} at {bias}"
             );
             assert_eq!(get("vds_intrinsic"), vds);
             assert_eq!(get("vgs_intrinsic"), vgs);
@@ -123,7 +131,7 @@ fn directly_driven_floating_mos_retains_its_dc_ac_and_noise_bias() {
         for (actual, expected) in sample(common).into_iter().zip(sample(0.)) {
             assert!(
                 (actual / expected - 1.).abs() < 1e-8,
-                "MOS{level}: {actual} vs {expected}"
+                "{kind}{level}: {actual} vs {expected}"
             );
         }
     }

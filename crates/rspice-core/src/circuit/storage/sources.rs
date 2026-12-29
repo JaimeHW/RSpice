@@ -305,7 +305,9 @@ pub struct VoltageSources {
     /// MOS devices with source-referenced independent drives on every
     /// untied terminal (gate, drain, bulk). None denotes a source tie.
     pub(in crate::circuit) mos_drives: Vec<(usize, [Option<usize>; 3])>,
-    pub(in crate::circuit) mos_drives_active: bool,
+    /// JFET drives refer to the intrinsic gate and drain, in that order.
+    pub(in crate::circuit) jfet_drives: Vec<(usize, [Option<usize>; 2])>,
+    pub(in crate::circuit) fet_drives_active: bool,
     pub(in crate::circuit) behavioral_pairs: Vec<(crate::device::behavioral::DcControl, usize)>,
     pub(in crate::circuit) behavioral_drives_active: bool,
 }
@@ -1190,7 +1192,8 @@ impl VoltageSources {
     pub(crate) fn invalidate_constraint_projection(&mut self) {
         self.diode_pairs.clear();
         self.mos_drives.clear();
-        self.mos_drives_active = false;
+        self.jfet_drives.clear();
+        self.fet_drives_active = false;
         self.behavioral_pairs.clear();
         self.behavioral_drives_active = false;
         self.constraint_projection = VoltageConstraintProjectionState::Uninitialized;

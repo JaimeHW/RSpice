@@ -1194,8 +1194,8 @@ impl CircuitData {
         let mut report = self.device_op_report();
         self.add_electronic_load_entries(&mut report, solution)?;
         self.add_nport_entries(&mut report, solution)?;
-        self.replace_jfet_report_currents(&mut report, solution, None)?;
         self.with_dc_terminal_drives(solution, |held| {
+            held.replace_jfet_report_currents(&mut report, solution, None)?;
             held.replace_mosfet_report_currents(&mut report, solution, None)?;
             held.apply_veriloga_terminal_meters(&mut report, solution)?;
             held.add_conductive_power_observations(&mut report, solution, true)?;

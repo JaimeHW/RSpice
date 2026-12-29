@@ -427,6 +427,7 @@ impl CircuitData {
                 let vd = voltage(jfet.drain)?;
                 let vg = voltage(jfet.gate)?;
                 let vs = voltage(jfet.source)?;
+                let [vd, vg, vs] = jfet.local_terminals([vd, vg, vs]);
                 let [ids, igs, igd] = jfet.conductive_branch_currents_at(solution);
                 powers.insert(
                     &jfet.name,

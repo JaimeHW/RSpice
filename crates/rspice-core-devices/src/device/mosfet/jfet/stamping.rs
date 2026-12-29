@@ -80,9 +80,7 @@ impl Jfet {
     /// evaluated at their actual terminal voltages.
     #[doc(hidden)]
     pub fn update_static_linearization(&mut self, voltages: &[Value]) {
-        let vd = Self::node_voltage(voltages, self.drain);
-        let vg = Self::node_voltage(voltages, self.gate);
-        let vs = Self::node_voltage(voltages, self.source);
+        let [vd, vg, vs] = self.bias_terminals_at(voltages);
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
         let vgs = vg - vs;
         let vgd = vg - vd;
@@ -226,9 +224,7 @@ impl Jfet {
         // Cached evaluations can be anchored away from accepted voltages.
         // Include the same movement from that anchor that supplied KCL.
         let stamp = self.linearized_branch_stamp(solution);
-        let vd = Self::node_voltage(solution, self.drain);
-        let vg = Self::node_voltage(solution, self.gate);
-        let vs = Self::node_voltage(solution, self.source);
+        let [vd, vg, vs] = self.bias_terminals_at(solution);
         let vgs = vg - vs;
         let vgd = vg - vd;
         let vds = vd - vs;
@@ -375,6 +371,40 @@ impl Jfet {
         )
     }
 
+    // A common terminal shift must leave every current unchanged. Retain
+    // the low part lost when the dependent slope rounded in the row.
+    fn source_column_balance(row: &[Value; 3]) -> Value {
+        let (mut sum, mut tail) = (0., 0.);
+        for &entry in row {
+            crate::numerics::compensated_add(&mut sum, &mut tail, entry);
+        }
+        -(sum + tail)
+    }
+
+    pub(super) fn stamp_terminal_rows(
+        &self,
+        matrix: &mut impl MatrixStamper,
+        jacobian: [[Value; 3]; 3],
+        injections: Option<[Value; 3]>,
+    ) {
+        let nodes = [self.drain, self.gate, self.source];
+        for (row, &node) in nodes.iter().enumerate() {
+            for (column, &other) in nodes.iter().enumerate() {
+                matrix.stamp(node, other, jacobian[row][column]);
+            }
+            if self.held_bias.is_some() {
+                matrix.stamp(
+                    node,
+                    self.source,
+                    Self::source_column_balance(&jacobian[row]),
+                );
+            }
+            if let Some(currents) = injections {
+                matrix.stamp_rhs(node, currents[row]);
+            }
+        }
+    }
+
     /// Stamp using O(1) direct indexing (call after `link`).
     pub fn stamp_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value], voltages: &[Value]) {
         // The load closes the iterate: an update at the same raw voltages
@@ -391,6 +421,11 @@ impl Jfet {
                 if let Some(index) = index {
                     matrix.stamp_direct(index, value);
                 }
+            }
+            if self.held_bias.is_some()
+                && let Some(source) = entries[2]
+            {
+                matrix.stamp_direct(source, Self::source_column_balance(row));
             }
         }
         for (node, current) in [self.drain, self.gate, self.source]
@@ -437,9 +472,7 @@ impl NonlinearDevice for Jfet {
     }
 
     fn update(&mut self, voltages: &[Value]) {
-        let vd = Self::node_voltage(voltages, self.drain);
-        let vg = Self::node_voltage(voltages, self.gate);
-        let vs = Self::node_voltage(voltages, self.source);
+        let [vd, vg, vs] = self.bias_terminals_at(voltages);
         let (external_vd, external_vs) = self.external_terminal_voltages(voltages);
         let vgs_raw = vg - vs;
         let vgd_raw = vg - vd;
@@ -651,13 +684,7 @@ impl NonlinearDevice for Jfet {
     ) {
         self.update_open.set(false);
         let (jacobian, injections) = self.linearized_terminal_stamp(voltages);
-        let nodes = [self.drain, self.gate, self.source];
-        for (row, &node) in nodes.iter().enumerate() {
-            for (column, &other) in nodes.iter().enumerate() {
-                matrix.stamp(node, other, jacobian[row][column]);
-            }
-            matrix.stamp_rhs(node, injections[row]);
-        }
+        self.stamp_terminal_rows(matrix, jacobian, Some(injections));
     }
 
     fn is_converged(&self, criteria: NonlinearConvergenceCriteria) -> bool {

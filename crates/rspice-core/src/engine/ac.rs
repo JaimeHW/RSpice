@@ -2397,9 +2397,7 @@ impl Engine {
 
         // JFET gate-source and gate-drain depletion capacitances.
         for jfet in &circuit.jfets {
-            let vd = Self::ac_node_voltage(op_voltages, jfet.drain);
-            let vg = Self::ac_node_voltage(op_voltages, jfet.gate);
-            let vs = Self::ac_node_voltage(op_voltages, jfet.source);
+            let [vd, vg, vs] = jfet.bias_terminals_at(op_voltages);
             let (cgs, cgd, cds) =
                 jfet.ac_capacitances(vg - vs, vg - vd, jfet.analysis_temperature());
             let [cs, cd] = jfet.gate_charge_nodes();

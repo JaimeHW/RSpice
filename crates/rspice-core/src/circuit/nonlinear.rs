@@ -1556,14 +1556,18 @@ impl CircuitData {
     /// Link only independent drives directly on intrinsic terminals.
     /// A lead resistance, for example, puts the device on a different node.
     pub(super) fn link_dc_terminal_drives(&mut self) {
-        if self.voltage_sources.mos_drives_active || self.voltage_sources.behavioral_drives_active {
+        if self.voltage_sources.fet_drives_active || self.voltage_sources.behavioral_drives_active {
             self.release_dc_terminal_drives();
         }
         let sources = &mut self.voltage_sources;
         sources.diode_pairs.clear();
         sources.mos_drives.clear();
+        sources.jfet_drives.clear();
         sources.behavioral_pairs.clear();
-        if (self.diodes.is_empty() && self.mosfets.is_empty() && self.behavioral_sources.is_empty())
+        if (self.diodes.is_empty()
+            && self.mosfets.is_empty()
+            && self.jfets.is_empty()
+            && self.behavioral_sources.is_empty())
             || sources.is_empty()
         {
             return;
@@ -1589,6 +1593,15 @@ impl CircuitData {
                 sources.diode_pairs.push((index, source));
             }
         }
+        let driven = |[g, d, s, b]: [usize; 4]| {
+            let nodes = [g, d, b];
+            let drivers = nodes.map(|p| floating.get(&(p.min(s), p.max(s))).copied());
+            nodes
+                .into_iter()
+                .zip(drivers)
+                .all(|(p, src)| p == s || src.is_some())
+                .then_some(drivers)
+        };
         for (index, mos) in self.mosfets.devices.iter().enumerate() {
             let s = mos.node_source;
             if s == 0
@@ -1598,14 +1611,25 @@ impl CircuitData {
             {
                 continue;
             }
-            let nodes = [mos.node_gate, mos.node_drain, mos.node_bulk];
-            let drivers = nodes.map(|p| floating.get(&(p.min(s), p.max(s))).copied());
-            if nodes
-                .into_iter()
-                .zip(drivers)
-                .all(|(p, src)| p == s || src.is_some())
-            {
+            if let Some(drivers) = driven([mos.node_gate, mos.node_drain, s, mos.node_bulk]) {
                 sources.mos_drives.push((index, drivers));
+            }
+        }
+        for (index, jfet) in self.jfets.iter().enumerate() {
+            use crate::device::JfetChannelModel;
+            let s = jfet.source;
+            if s == 0
+                || !matches!(
+                    jfet.params.channel_model,
+                    JfetChannelModel::ShichmanHodges
+                        | JfetChannelModel::XyceSydney
+                        | JfetChannelModel::ParkerSkellern
+                )
+            {
+                continue;
+            }
+            if let Some([gate, drain, _]) = driven([jfet.gate, jfet.drain, s, s]) {
+                sources.jfet_drives.push((index, [gate, drain]));
             }
         }
     }
@@ -1620,7 +1644,11 @@ impl CircuitData {
             .iter()
             .flat_map(|&(_, drivers)| drivers.into_iter().flatten());
         let behavioral = sources.behavioral_pairs.iter().map(|&(_, source)| source);
-        for source in diode.chain(mos).chain(behavioral) {
+        let jfet = sources
+            .jfet_drives
+            .iter()
+            .flat_map(|&(_, drivers)| drivers.into_iter().flatten());
+        for source in diode.chain(mos).chain(jfet).chain(behavioral) {
             rhs[self.num_nodes + sources.branch_indices[source] - 1] = sources.dc_values[source];
         }
     }
@@ -1633,7 +1661,7 @@ impl CircuitData {
         solution: &[Value],
         drive: impl Fn(usize, Value) -> Value,
     ) {
-        if self.voltage_sources.mos_drives_active || self.voltage_sources.behavioral_drives_active {
+        if self.voltage_sources.fet_drives_active || self.voltage_sources.behavioral_drives_active {
             self.release_dc_terminal_drives();
         }
         let sources = &mut self.voltage_sources;
@@ -1667,24 +1695,16 @@ impl CircuitData {
             let vd = imposed(p, source);
             diode.hold_terminal_voltage(DcVoltageDrops::improves(a, b, vd).then_some(([a, b], vd)));
         }
-        if sources.mos_drives.is_empty() {
+        if sources.mos_drives.is_empty() && sources.jfet_drives.is_empty() {
             return;
         }
-        let mut active = false;
-        for &(index, drivers) in &sources.mos_drives {
-            let mos = &mut self.mosfets.devices[index];
-            let (g, d, s, b) = (
-                mos.node_gate,
-                mos.node_drain,
-                mos.node_source,
-                mos.node_bulk,
-            );
+        let resolved = |[g, d, s, b]: [usize; 4], drivers: [Option<usize>; 3]| {
             let vs = solution[s - 1];
             // Do not read the drive rows or touch the cold model state
             // unless an untied terminal is close to its source.
             let close = |n: usize| n != s && DcVoltageDrops::needs_resolution(solution[n - 1], vs);
             if !close(d) && !close(g) && !close(b) {
-                continue;
+                return None;
             }
             let mut needed = false;
             let mut consistent = true;
@@ -1696,13 +1716,31 @@ impl CircuitData {
                 consistent &= (v - vs - drop).abs() <= 64. * Value::EPSILON * v.abs().max(vs.abs());
                 drop
             });
-            if needed && consistent {
-                let anchor = [d, g, s, b].map(|n| solution[n - 1]);
-                mos.hold_terminal_bias(Some((anchor, bias)));
+            (needed && consistent).then(|| ([d, g, s, b].map(|n| solution[n - 1]), bias))
+        };
+        let mut active = false;
+        for &(index, drivers) in &sources.mos_drives {
+            let mos = &mut self.mosfets.devices[index];
+            let nodes = [
+                mos.node_gate,
+                mos.node_drain,
+                mos.node_source,
+                mos.node_bulk,
+            ];
+            if let Some(held) = resolved(nodes, drivers) {
+                mos.hold_terminal_bias(Some(held));
                 active = true;
             }
         }
-        self.voltage_sources.mos_drives_active = active;
+        for &(index, [gate, drain]) in &sources.jfet_drives {
+            let jfet = &mut self.jfets[index];
+            let nodes = [jfet.gate, jfet.drain, jfet.source, jfet.source];
+            if let Some(([d, g, s, _], [vgs, vds, _])) = resolved(nodes, [gate, drain, None]) {
+                jfet.hold_terminal_bias(Some(([d, g, s], [vgs, vds])));
+                active = true;
+            }
+        }
+        self.voltage_sources.fet_drives_active = active;
     }
 
     pub(crate) fn release_dc_terminal_drives(&mut self) {
@@ -1715,11 +1753,14 @@ impl CircuitData {
         for &(index, _) in &self.voltage_sources.diode_pairs {
             self.diodes.devices[index].hold_terminal_voltage(None);
         }
-        if self.voltage_sources.mos_drives_active {
+        if self.voltage_sources.fet_drives_active {
             for &(index, _) in &self.voltage_sources.mos_drives {
                 self.mosfets.devices[index].hold_terminal_bias(None);
             }
-            self.voltage_sources.mos_drives_active = false;
+            for &(index, _) in &self.voltage_sources.jfet_drives {
+                self.jfets[index].hold_terminal_bias(None);
+            }
+            self.voltage_sources.fet_drives_active = false;
         }
     }
 

@@ -1248,6 +1248,33 @@ impl Jfet {
         1.0 + 0.5 * self.params.hfet_kappa * (1.0 + ((frequency_hz - fgds) / delf).tanh())
     }
 
+    #[doc(hidden)]
+    pub fn hold_terminal_bias(&mut self, held: Option<([Value; 3], [Value; 2])>) {
+        self.held_bias = held;
+    }
+
+    /// Preserve the imposed Vgs and Vds in source-relative coordinates
+    /// when the absolute terminal voltages cannot represent the bias.
+    #[doc(hidden)]
+    #[inline]
+    pub fn local_terminals(&self, raw: [Value; 3]) -> [Value; 3] {
+        if let Some((anchor, [vgs, vds])) = self.held_bias
+            && anchor == raw
+        {
+            [vds, vgs, 0.]
+        } else {
+            raw
+        }
+    }
+
+    #[inline]
+    #[doc(hidden)]
+    pub fn bias_terminals_at(&self, voltages: &[Value]) -> [Value; 3] {
+        self.local_terminals(
+            [self.drain, self.gate, self.source].map(|n| Self::node_voltage(voltages, n)),
+        )
+    }
+
     /// Resolve branch voltages used for nonlinear stamping.
     ///
     /// A near-zero channel voltage can disappear from both gate biases.
@@ -1281,9 +1308,7 @@ impl Jfet {
             return (vgs, vds, vgd);
         }
 
-        let vd = Self::node_voltage(voltages, self.drain);
-        let vg = Self::node_voltage(voltages, self.gate);
-        let vs = Self::node_voltage(voltages, self.source);
+        let [vd, vg, vs] = self.bias_terminals_at(voltages);
 
         let vgs = vg - vs;
         let vgd = vg - vd;
