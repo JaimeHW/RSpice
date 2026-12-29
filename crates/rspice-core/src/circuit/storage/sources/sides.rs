@@ -657,26 +657,34 @@ impl VoltageSources {
         if before(time, first, side) {
             return if DERIVATIVE { 0.0 } else { low };
         }
+        let decay_exponent = |td: Value, tau: Value| {
+            let age = time - td;
+            if age.is_infinite() && td.is_finite() {
+                td / tau - time / tau
+            } else {
+                -age / tau
+            }
+        };
         let (weight, numerator, divisor) = if first < td1
             && (before(time, td1, side) || (!DERIVATIVE && time == td1 && tau1 != 0.0))
         {
             if tau2 == 0.0 {
                 (-1.0, 0.0, 1.0)
             } else {
-                let exponent = -(time - td2) / tau2;
+                let exponent = decay_exponent(td2, tau2);
                 (exponent.exp_m1(), -exponent.exp(), tau2)
             }
         } else if before(time, td2, side) || (!DERIVATIVE && time == td2 && tau2 != 0.0) {
             if tau1 == 0.0 {
                 return if DERIVATIVE { 0.0 } else { high };
             }
-            let exponent = -(time - td1) / tau1;
+            let exponent = decay_exponent(td1, tau1);
             if !DERIVATIVE && exponent < -0.5 {
                 return interpolate(high, low, exponent.exp());
             }
             (-exponent.exp_m1(), exponent.exp(), tau1)
         } else {
-            crate::netlist::ExpTrain::exp_tail([time - td1, tau1, time - td2, tau2], td2 - td1)
+            crate::netlist::ExpTrain::exp_tail_at(timing, time)
         };
         if DERIVATIVE {
             use rspice_veriloga_runtime::arithmetic::ScaledValue as S;
@@ -691,11 +699,11 @@ impl VoltageSources {
         // round to one while the residual still matters at the output.
         if weight >= 1.0 - Value::EPSILON.sqrt() && low.abs() > high.abs() && tau2 > 0.0 {
             let rise = if tau1 > 0.0 {
-                (-(time - td1) / tau1).exp()
+                decay_exponent(td1, tau1).exp()
             } else {
                 0.0
             };
-            let fall = -(-(time - td2) / tau2).exp_m1();
+            let fall = -decay_exponent(td2, tau2).exp_m1();
             return interpolate(high, low, rise + fall);
         }
         interpolate(low, high, weight)

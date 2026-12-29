@@ -38,6 +38,12 @@ impl SampleSide {
     }
 }
 
+struct QspicePhase {
+    age: Value,
+    falling: bool,
+    quartered: bool,
+}
+
 /// A QSPICE replacement whose normalized level rounds to one has no
 /// finite recovery time. It holds V1 until the next outer train, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -701,9 +707,19 @@ impl ExpTrain {
     }
 
     fn qspice_shape(&self, time: Value, side: SampleSide) -> (Value, Value, Value) {
-        let Some((s, falling)) = self.qspice_elapsed(time, side) else {
+        let Some(phase) = self.qspice_elapsed(time, side) else {
             return (self.v1, 0.0, 0.0);
         };
+        if phase.quartered {
+            let (base, shape, slope) = self
+                .quarter_clock()
+                .qspice_response(phase.age, phase.falling);
+            return (base, shape, slope * 0.25);
+        }
+        self.qspice_response(phase.age, phase.falling)
+    }
+
+    fn qspice_response(&self, s: Value, falling: bool) -> (Value, Value, Value) {
         if falling {
             let fall_age = (s - self.td2).max(0.0);
             let (weight, slope, tau) =
@@ -766,7 +782,7 @@ impl ExpTrain {
 
     /// The first pulse's curve. A repeat that picks up below `V1`, on a tail
     /// that undershot, holds `V1` until its shifted time reaches zero.
-    fn qspice_elapsed(&self, time: Value, side: SampleSide) -> Option<(Value, bool)> {
+    fn qspice_elapsed(&self, time: Value, side: SampleSide) -> Option<QspicePhase> {
         let left = side == SampleSide::Incoming;
         if time < self.td1 || (left && time == self.td1) {
             return None;
@@ -789,7 +805,22 @@ impl ExpTrain {
         } else {
             (time - start + shift).max(0.0)
         };
-        Some((s, time > fall || (!left && time == fall)))
+        let falling = time > fall || (!left && time == fall);
+        if (s - self.td2).is_infinite() {
+            // The local age includes both the elapsed clock and the
+            // recovery shift. Reduce both before projecting that sum.
+            let quarter = (time * 0.25 - start * 0.25 + shift * 0.25).max(0.0);
+            return Some(QspicePhase {
+                age: quarter,
+                falling,
+                quartered: true,
+            });
+        }
+        Some(QspicePhase {
+            age: s,
+            falling,
+            quartered: false,
+        })
     }
 
     /// Unit response after both EXP onsets. Leave the derivative as a
@@ -797,28 +828,58 @@ impl ExpTrain {
     /// before dividing by an arbitrarily small time constant.
     #[doc(hidden)]
     #[inline]
-    pub fn exp_tail(
+    pub fn exp_tail(ages: [Value; 4], onset_gap: Value) -> (Value, Value, Value) {
+        Self::scaled_exp_tail(ages, onset_gap, 1.0)
+    }
+
+    /// Unit response on absolute clocks, including opposite-signed
+    /// finite clocks farther apart than the largest representable age.
+    #[doc(hidden)]
+    #[inline]
+    pub fn exp_tail_at([td1, tau1, td2, tau2]: [Value; 4], time: Value) -> (Value, Value, Value) {
+        let rise_age = time - td1;
+        let fall_age = time - td2;
+        if rise_age.is_infinite() || fall_age.is_infinite() {
+            // Scale the ages only. Keeping the original time constants
+            // preserves the slope at a concurrent, arbitrarily fast edge.
+            return Self::scaled_exp_tail(
+                [
+                    time * 0.25 - td1 * 0.25,
+                    tau1,
+                    time * 0.25 - td2 * 0.25,
+                    tau2,
+                ],
+                td2 * 0.25 - td1 * 0.25,
+                4.0,
+            );
+        }
+        Self::exp_tail([rise_age, tau1, fall_age, tau2], td2 - td1)
+    }
+
+    #[inline]
+    fn scaled_exp_tail(
         [rise_age, tau1, fall_age, tau2]: [Value; 4],
         onset_gap: Value,
+        age_scale: Value,
     ) -> (Value, Value, Value) {
         if tau1 == 0.0 && tau2 == 0.0 {
             return (0.0, 0.0, 1.0);
         }
         if tau1 == 0.0 {
-            let fall = (-fall_age / tau2).exp();
+            let fall = (-fall_age / tau2 * age_scale).exp();
             return (fall, -fall, tau2);
         }
         if tau2 == 0.0 {
-            let rise = (-rise_age / tau1).exp();
+            let rise = (-rise_age / tau1 * age_scale).exp();
             return (-rise, rise, tau1);
         }
-        let a = -rise_age / tau1;
-        let b = -fall_age / tau2;
+        let a = -rise_age / tau1 * age_scale;
+        let b = -fall_age / tau2 * age_scale;
         // The two step responses can both round to one. Subtract the
         // decays instead, preserving a small onset gap even when the ages
         // themselves round to the same number.
         if tau1 == tau2 {
-            let delta = -onset_gap / tau1;
+            let delta = -onset_gap / tau1 * age_scale;
             let weight = if delta > 0.0 {
                 a.exp() * (-delta).exp_m1()
             } else {
@@ -830,7 +891,7 @@ impl ExpTrain {
         let fall = b.exp();
         let close = (tau2 - tau1).abs() <= 0.25 * tau1 && a.is_finite() && b.is_finite();
         let delta = if close {
-            (-onset_gap - ((tau2 - tau1) / tau2) * fall_age) / tau1
+            (-onset_gap - ((tau2 - tau1) / tau2) * fall_age) / tau1 * age_scale
         } else {
             a - b
         };
@@ -1982,6 +2043,25 @@ mod tests {
         let copies = tiny.active_gap(at, false, gap).unwrap();
         assert!(tiny.long_ltspice_history(copies.grid, at));
         assert!(tiny.value_and_slope(at, false).0.is_finite());
+    }
+
+    #[test]
+    fn qspice_exp_keeps_the_level_and_regular_derivatives_for_large_ages() {
+        let t = ExpTrain::new(
+            ExpTrainDialect::Qspice,
+            [0., 1e308],
+            [-1e308, 1e308, 5e307, 1.25e308, 1.25e308],
+            Some(1),
+            None,
+        )
+        .unwrap();
+        let rise = (-2_f64).exp();
+        let fall = (-1.2_f64).exp();
+        let (level, slope) = t.value_and_slope(1e308, false);
+        assert!((level / 1e308 - (fall - rise)).abs() < 1e-14);
+        assert!((slope - (rise - fall / 1.25)).abs() < 1e-14);
+        let curvature = t.higher_derivative(1e308, false, 2).unwrap();
+        assert!((curvature * 1e308 - (fall / (1.25 * 1.25) - rise)).abs() < 1e-14);
     }
 
     #[test]

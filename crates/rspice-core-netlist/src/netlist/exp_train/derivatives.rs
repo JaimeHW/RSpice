@@ -111,16 +111,22 @@ impl ExpTrain {
     pub(super) fn scaled_derivative(&self, time: Value, left: bool, order: u32) -> Option<Value> {
         let weight = match self.dialect {
             ExpTrainDialect::Qspice => {
-                let Some((s, falling)) = self.qspice_elapsed(time, super::SampleSide::limit(left))
-                else {
+                let Some(phase) = self.qspice_elapsed(time, super::SampleSide::limit(left)) else {
                     return Some(0.0);
                 };
-                pulse(
-                    [0.0, self.tau1, self.td2, self.tau2],
-                    s,
-                    [true, falling],
-                    order,
-                )
+                let term = |t: &Self| {
+                    pulse(
+                        [0.0, t.tau1, t.td2, t.tau2],
+                        phase.age,
+                        [true, phase.falling],
+                        order,
+                    )
+                };
+                if phase.quartered {
+                    term(&self.quarter_clock()).multiply(S::new(0.25).powu(order))
+                } else {
+                    term(self)
+                }
             }
             ExpTrainDialect::Ltspice if self.large_ltspice_clock(time) => self
                 .quarter_clock()

@@ -515,6 +515,39 @@ fn negative_exp_fall_publishes_the_profile_side_at_the_rise() {
 }
 
 #[test]
+fn physical_exp_preserves_finite_decay_when_the_age_overflows() {
+    use crate::netlist::ExpTimingRule::Dialect;
+    let right = SourceTimeSide::RightLimit;
+    let rise = (-2_f64).exp();
+    for (td2, tau2, expected) in [
+        (Value::INFINITY, Value::INFINITY, 1. - rise),
+        (-5e307, 1.25e308, (-1.2_f64).exp() - rise),
+    ] {
+        let value = VoltageSources::exp_limit::<false>(
+            [0., 1.],
+            [-1e308, 1e308, td2, tau2],
+            Dialect,
+            1e308,
+            right,
+        );
+        assert!((value - expected).abs() < 1e-14);
+    }
+
+    // The other edge can be arbitrarily fast at that same instant.
+    let tiny = Value::from_bits(1);
+    assert_eq!(
+        VoltageSources::exp_limit::<true>(
+            [0., tiny],
+            [-1e308, 1e308, 1e308, tiny],
+            Dialect,
+            1e308,
+            right
+        ),
+        -1.
+    );
+}
+
+#[test]
 fn physical_exp_keeps_the_small_residual_at_a_slow_return() {
     use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
 
