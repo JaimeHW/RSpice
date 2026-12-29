@@ -1558,16 +1558,14 @@ fn onset(x: Value, tau: Value, left: bool) -> (Value, Value, bool) {
     )
 }
 
-// When an advance offsets a huge period, the offset can overflow
-// before being added to the origin. Keep the ordinary clock's order
-// of operations while changing units exactly on the overflow path.
+// Project an advanced clock with one rounding. For example, starting
+// at -PER and adding 3*PER must hit 2*PER even if 3*PER rounds up.
 #[inline]
 fn repeated_clock(origin: Value, index: Value, period: Value) -> Value {
-    let offset = index * period;
-    if offset == Value::INFINITY && origin < 0.0 {
-        (origin * 0.25 + index * (period * 0.25)) * 4.0
+    if origin < 0.0 {
+        index.mul_add(period, origin)
     } else {
-        origin + offset
+        origin + index * period
     }
 }
 
@@ -1605,7 +1603,11 @@ fn latest_offset_index(time: Value, base: Value, offset: Value, period: Value, l
         return 0;
     }
     let reached = |index: u64| {
-        let boundary = base + (offset + index as Value * period);
+        let boundary = if base < 0.0 && offset == 0.0 {
+            repeated_clock(base, index as Value, period)
+        } else {
+            base + (offset + index as Value * period)
+        };
         time > boundary || (time == boundary && !left)
     };
     let index = ((time - (base + offset)) / period).floor() as u64;
@@ -2130,6 +2132,39 @@ mod tests {
                     t.higher_derivative(time, false, 2),
                     unshifted.higher_derivative(21. + time, false, 2)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn qspice_advanced_replacements_stay_on_the_period_clock() {
+        // QSPICE64 and QSPICE80 publish 0.3678340412416802 at 20 ns
+        // for EXP(0 1 -10n 1n 9n 1n 10n). Rounding 3*PER before adding
+        // the delay would put the replacement one clock tick later.
+        let period = 10e-9;
+        let outgoing = (-1_f64).exp() - (-10_f64).exp();
+        let incoming = outgoing * (1. - outgoing);
+        for advance in [1., 2., 100_000.] {
+            let t = ExpTrain::new(
+                ExpTrainDialect::Qspice,
+                [0., 1.],
+                [-advance * period, 1e-9, 9e-9, 1e-9, period],
+                None,
+                None,
+            )
+            .unwrap();
+            for time in [period, 2. * period, 5. * period] {
+                assert_eq!(t.edges_between(time, time).next(), Some(time));
+                assert_eq!(t.recent_edges(time), [Some(time), None]);
+                assert!((t.published_value(time.next_down()) - incoming).abs() < 1e-14);
+                assert!((t.published_value(time) - outgoing).abs() < 1e-14);
+                assert!((t.published_value(time.next_up()) - outgoing).abs() < 1e-14);
+                for (left, slope) in [(true, -incoming), (false, 1. - outgoing)] {
+                    let (_, rate) = t.value_and_slope(time, left);
+                    assert!((rate * 1e-9 - slope).abs() < 1e-14);
+                    let curvature = t.higher_derivative(time, left, 2).unwrap();
+                    assert!((curvature * 1e-18 + slope).abs() < 1e-14);
+                }
             }
         }
     }
