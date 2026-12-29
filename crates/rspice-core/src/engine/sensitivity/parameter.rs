@@ -3,7 +3,7 @@
 //! eligible primitive-value fields contribute their native unit direction.
 
 use super::*;
-use crate::engine::transfer::{DirectTransfer, TerminalProbe, cancellation};
+use crate::engine::transfer::{DirectTransfer, TerminalProbe, adjoint_branch_drop, cancellation};
 use crate::expr::Derivative;
 use crate::netlist::expr::ComplexDirection;
 use crate::netlist::{Element, ElementParameterDirection, ElementProvenance};
@@ -1100,6 +1100,11 @@ impl Engine {
                 [row + 1, 0]
             }
         };
+        // A branch-current observation drives its own transposed row.
+        // Only use homogeneous rows to recover adjoint differences.
+        let observed_row = selector[0]
+            .checked_sub(1)
+            .filter(|&row| row >= circuit.num_nodes());
         let mut matrix = Self::try_build_small_signal_ac_matrix(
             circuit,
             &prepared.matrix,
@@ -1280,22 +1285,47 @@ impl Engine {
                                 }
                                 return Ok(());
                             }
-                            let mut source_row = None;
+                            let mut first: Option<(usize, ComplexDirection)> = None;
                             add_element_direction(
                                 |row, forcing| {
-                                    if matches!(element.kind, ElementKind::CurrentSource(_))
-                                        && let Some(other) = source_row.replace(row)
-                                    {
-                                        injection = Some(([row, other], forcing));
+                                    let Some((other, previous)) = first.take() else {
+                                        first = Some((row, forcing));
+                                        return;
+                                    };
+                                    if forcing == -previous {
+                                        if row == other {
+                                            return;
+                                        }
+                                        if matches!(element.kind, ElementKind::CurrentSource(_)) {
+                                            injection = Some(([row, other], forcing));
+                                        } else if row.max(other) < prepared.circuit.num_nodes()
+                                            && cancellation(adjoint[row], adjoint[other])
+                                            && let Some(drop) = adjoint_branch_drop(
+                                                &matrix,
+                                                &prepared.circuit,
+                                                [row, other],
+                                                &adjoint,
+                                                observed_row.as_slice(),
+                                            )
+                                        {
+                                            derivative = derivative + weighted(forcing, drop);
+                                            return;
+                                        }
                                     }
-                                    derivative = derivative + weighted(forcing, adjoint[row])
+                                    derivative = derivative
+                                        + weighted(previous, adjoint[other])
+                                        + weighted(forcing, adjoint[row]);
                                 },
                                 &prepared.circuit,
                                 &meters,
                                 element,
                                 direction,
                                 point,
-                            )
+                            )?;
+                            if let Some((row, forcing)) = first {
+                                derivative = derivative + weighted(forcing, adjoint[row]);
+                            }
+                            Ok::<_, SimulationError>(())
                         };
                         contribute(element, *direction)?;
                         if let Some((helpers, multiplier)) = copies {

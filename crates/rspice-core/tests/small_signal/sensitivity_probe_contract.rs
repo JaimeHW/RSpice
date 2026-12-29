@@ -67,6 +67,54 @@ fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn complete_sensitivity_preserves_small_controlled_voltage_slopes() {
+    let engine = Engine::default();
+    let netlist = Netlist::parse(
+        "Floating RC\nV1 d s .1 AC .1 90\nR1 s d 1\nC1 d s 1n\nR2 s 0 1e9\n\
+         I2 0 s 1e-9 AC 1e-9\nH1 out s V1 -1e-9\n.end\n",
+    )
+    .unwrap();
+    let node = engine
+        .build_circuit(&netlist)
+        .unwrap()
+        .get_node_by_name("out")
+        .unwrap();
+    let voltage = |negative| AcSensitivityOutput::Voltage {
+        positive: node,
+        negative,
+    };
+    for (output, gain) in [
+        (voltage(None), -1e-9),
+        (voltage(Some(node)), 0.),
+        (AcSensitivityOutput::BranchCurrent("V1".into()), 1.),
+    ] {
+        // H1 observes I(V1) = -V1 (1/R + jwC). Its output also carries
+        // the much larger source voltage, independent of R and C.
+        let dc = engine
+            .run_sensitivity_dc_complete_with_abort(
+                &netlist,
+                output.clone(),
+                &["R1".into()],
+                &NoAbort,
+            )
+            .unwrap();
+        let ac = engine
+            .run_sensitivity_ac_complete(&netlist, output, &[1e3], &["R1".into(), "C1".into()])
+            .unwrap();
+        close(dc.get("R1").unwrap().absolute.into(), (0.1 * gain).into());
+        close(
+            ac.get("R1").unwrap().absolute[0],
+            ComplexValue::new(0., 0.1 * gain),
+        );
+        close(
+            ac.get("C1").unwrap().absolute[0],
+            (100. * std::f64::consts::TAU * gain).into(),
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn linearized_sensitivity_reads_cancelled_bias_and_adjoint_drops_from_branches() {
     let engine = Engine::default();
     let netlist = Netlist::parse(
