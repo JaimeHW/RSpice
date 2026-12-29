@@ -7624,6 +7624,12 @@ fn weak_terminal_return<T: Copy + Into<Complex64>>(
     true
 }
 
+// A small real return can be present on either side of a series lead.
+// Apply the same margin here and when testing the complete pair of columns.
+fn weak_lead_return(diagonal: Value, conductance: Value) -> bool {
+    (diagonal - conductance).abs() < 32.0 * Value::EPSILON.sqrt() * conductance
+}
+
 /// Recover a differential signal on a pair of nearly floating terminals.
 /// A parallel admittance can dwarf both returns. Even a certified solve
 /// then leaves the common voltage, and hence the return current, arbitrary.
@@ -7647,14 +7653,17 @@ fn solve_folded<T: Copy + Into<Complex64>>(
             return false;
         };
         let tolerance = Value::EPSILON.sqrt() * conductance;
+        if lead.im == 0.0 {
+            return (rhs[j].into() != Complex64::default()
+                || rhs[a].into() != Complex64::default())
+                && weak_lead_return(lead.re, conductance)
+                && weak_lead_return(load.re, conductance)
+                && load.im != 0.0
+                && load.im.abs() < 32.0 * tolerance
+                && weak_terminal_return((csc, layout, values), operation, j, a);
+        }
         if lead.re != conductance || load.re != conductance {
             return false;
-        }
-        if lead.im == 0.0 {
-            return rhs[j].into() != Complex64::default()
-                && load.im != 0.0
-                && load.im.abs() < tolerance
-                && weak_terminal_return((csc, layout, values), operation, j, a);
         }
         // Near parallel resonance the two terminal currents also
         // cancel. Reserve two guard bits for the resulting loss.
@@ -8088,10 +8097,18 @@ impl ComplexLuWorkspace {
                         && drive * scale < guard * self.denominator[i];
                     // A series RC link suffers the same double loss when
                     // the dominant pair of voltage terms nearly cancels.
+                    // A differential drive can lose the common voltage
+                    // even if the lead drop is accurate. For a lead into
+                    // a junction, its share of that junction's current
+                    // can also be small regardless of cancellation.
+                    let lead = i != j && value.im == 0.0 && value.re < 0.0;
                     winding
+                        || (lead && rhs[j] != Complex64::default() && rhs[i] == -rhs[j])
                         || (i != j
                             && complex_abs1(solution[i] - solution[j]) < guard * drive
-                            && complex_abs1(value) * scale * drive > 0.25 * self.denominator[i])
+                            && ((lead && self.row_nnz[j] == 2)
+                                || complex_abs1(value) * scale * drive
+                                    > 0.25 * self.denominator[i]))
                 })
             })
         {
@@ -8312,6 +8329,43 @@ fn complex_abs1(value: Complex64) -> Value {
     (value.re.abs() + value.im.abs()).min(Value::MAX)
 }
 
+// A grounded capacitor can expose a weak return under a series
+// conductance. If this end has no visible return, only a matching
+// lead at the other end qualifies, avoiding ordinary RC ladders.
+fn grounded_series_load(
+    csc: &SymbolicSparseColMat<usize>,
+    values: &[Complex64],
+    col: usize,
+    diagonal: Complex64,
+) -> bool {
+    let guard = Value::EPSILON.sqrt().sqrt() * diagonal.re;
+    if diagonal.im.abs() >= guard {
+        return false;
+    }
+    (csc.col_ptr()[col]..csc.col_ptr()[col + 1]).any(|k| {
+        let x = values[k];
+        let shunt = diagonal.re + x.re;
+        if x.im != 0.0 || shunt.abs() >= guard {
+            return false;
+        }
+        let i = csc.row_idx()[k];
+        find_csc_offset(csc, i, i).is_some_and(|p| {
+            let lead = values[p];
+            if lead.im != 0.0 {
+                return false;
+            }
+            let isolated = csc.col_ptr()[i + 1] - csc.col_ptr()[i] == 2;
+            if weak_lead_return(lead.re, -x.re) {
+                // An additional branch can hold this voltage directly.
+                isolated
+            } else {
+                // A resistive chain or junction needs a visible return.
+                !isolated && shunt != 0.0
+            }
+        })
+    })
+}
+
 /// Build `D_r * A * D_c` for a complex matrix. Positive real diagonal
 /// scalings preserve phase while bringing both axes into a numerically safe
 /// range for sparse pivoting.
@@ -8345,15 +8399,16 @@ fn equilibrate_complex_matrix(
             if row == col && value.im != 0.0 {
                 // Besides winding impedances, keep highly unbalanced
                 // mixed diagonals with both real and reactive links
-                // to other nodes. A grounded shunt alone cannot qualify.
+                // to other nodes, or with a weak grounded load.
                 let (g, b) = (value.re.abs(), value.im.abs());
                 let opposed =
                     |a: Value, z: Value| z != 0.0 && a.is_sign_negative() != z.is_sign_negative();
                 let entries = &values[span.clone()];
                 if g == 0.0
                     || (g.min(b) < 32.0 * Value::EPSILON.sqrt().sqrt() * g.max(b)
-                        && entries.iter().any(|x| opposed(value.im, x.im))
-                        && entries.iter().any(|x| opposed(value.re, x.re)))
+                        && ((entries.iter().any(|x| opposed(value.im, x.im))
+                            && entries.iter().any(|x| opposed(value.re, x.re)))
+                            || grounded_series_load(csc, values, col, value)))
                 {
                     reactive_columns.push(col);
                 }
@@ -14696,6 +14751,35 @@ mod tests {
         let answer = matrix.solve(&rhs).unwrap();
         assert!((answer[0].re - 1e-3).abs() < 1e-10, "{answer:?}");
         assert!((answer[3] - 2.0).norm() < 1e-12, "{answer:?}");
+    }
+
+    #[test]
+    fn a_differential_drive_keeps_the_grounded_rc_return() {
+        let entries = [(0, 0, 1e3), (1, 1, 1e3), (0, 1, -1e3), (1, 0, -1e3)];
+        let real = StaticMatrix::from_triplets(2, 2, &entries).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        for (i, j, g) in entries {
+            matrix.add_real(i, j, g);
+        }
+        // The shunt is entirely in the rounding remainder of the lead.
+        let g = 1e-15;
+        let b = Complex64::I * 1e-14;
+        matrix.add_real(0, 0, g);
+        matrix.add(1, 1, b);
+        let drive = Complex64::new(0.25, -0.75);
+        let scale = drive * 1e-3 / (g + b + 1e-3 * g * b);
+        let mut x = Vec::new();
+        for transpose in [false, true] {
+            if transpose {
+                matrix
+                    .solve_transpose_into(&[drive, -drive], &mut x)
+                    .unwrap();
+            } else {
+                matrix.solve_into(&[drive, -drive], &mut x).unwrap();
+            }
+            assert!((x[0] - scale * b).norm() < 1e-15, "{x:?}");
+            assert!((x[1] + scale * g).norm() < 1e-15, "{x:?}");
+        }
     }
 
     #[test]

@@ -52,6 +52,42 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_resistive_feed_preserves_the_grounded_rc_load_and_its_noise() {
+    let engine = Engine::default();
+    for (feed, resistance) in [("R1 out a 10", 10.), ("R1 out b 10\nR2 b a 10", 20.)] {
+        let deck = Netlist::parse(&format!(
+            "weak return\nI1 0 out AC 1\n{feed}\nC1 a 0 1f\nR3 a 0 1e10\n.end"
+        ))
+        .unwrap();
+        let b = std::f64::consts::TAU * 1e-15;
+        let real = resistance + 1e-10 / (1e-20 + b * b);
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "out",
+                None,
+                "I1",
+                &[1.],
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        let out = noise[0]
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("out"))
+            .unwrap();
+        relative(noise[0].voltages[out].re, real);
+        relative(noise[0].voltages[out].im, -b / (1e-20 + b * b));
+        relative(
+            noise[0].output_noise_density,
+            4. * PhysicalConstants::CODATA_2018.boltzmann * 300.15 * real,
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn winding_loss_sets_ac_power_and_thermal_noise_near_parallel_resonance() {
     resonator_noise(1e6, 6.283185307179586e-6, 2.5330295908051415e-11);
     resonator_noise(1e3, 6.283185307179586e-12, 2.533029590805142e-5);
