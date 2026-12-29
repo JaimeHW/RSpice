@@ -14,11 +14,13 @@ use crate::project_veriloga::worker::WasmJitWorkerArtifact;
 use rspice_design::project_sources::ProjectSourceBundle;
 use rspice_veriloga::ExternalCell;
 use rspice_veriloga::canonical_ir::digital::DigitalDelaySelect;
+use rspice_veriloga::canonical_ir::hir::HirRegion;
 
 /// 3: a request carries the cells the design is compiled against.
 /// 4: a request carries the min:typ:max selection the design is compiled
 ///    under when that is not `typ`.
-const VERILOGA_WORKER_PROTOCOL_VERSION: u32 = 4;
+/// 5: deep analog control flow travels in bounded-depth pieces.
+const VERILOGA_WORKER_PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +86,8 @@ pub(crate) struct VerilogAWorkerResponse {
     protocol: u32,
     id: u32,
     outcome: VerilogACompileOutcome,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    region_blocks: Vec<Vec<HirRegion>>,
     #[serde(rename = "wasmJitArtifact", skip_serializing_if = "Option::is_none")]
     wasm_jit_artifact: Option<WasmJitWorkerArtifact>,
     #[serde(rename = "wasmJitError", skip_serializing_if = "Option::is_none")]
@@ -109,19 +113,26 @@ impl VerilogAWorkerResponse {
         };
         #[cfg(not(feature = "wasm-jit"))]
         let (wasm_jit_artifact, wasm_jit_error) = (None, None);
-        let outcome =
+        let mut outcome =
             project_compile_outcome(&request.bundle, compiled.map(|compiled| compiled.report));
+        let region_blocks = match &mut outcome {
+            VerilogACompileOutcome::Success(report) => {
+                split_regions(&mut report.canonical_ir.hir.body)
+            }
+            VerilogACompileOutcome::Failure(_) => Vec::new(),
+        };
         let response = Self {
             protocol: VERILOGA_WORKER_PROTOCOL_VERSION,
             id: request.id,
             outcome,
+            region_blocks,
             wasm_jit_artifact,
             wasm_jit_error,
         };
         Ok(response)
     }
 
-    fn into_outcome(self, expected_id: u32) -> Result<VerilogACompileOutcome, String> {
+    fn into_outcome(mut self, expected_id: u32) -> Result<VerilogACompileOutcome, String> {
         if self.protocol != VERILOGA_WORKER_PROTOCOL_VERSION {
             return Err(format!(
                 "Unsupported Verilog-A worker response protocol {}; expected {}.",
@@ -134,13 +145,93 @@ impl VerilogAWorkerResponse {
                 self.id, expected_id
             ));
         }
-        if let VerilogACompileOutcome::Success(report) = &self.outcome {
+        if let VerilogACompileOutcome::Success(report) = &mut self.outcome {
+            join_regions(&mut report.canonical_ir.hir.body, self.region_blocks)?;
             report.validate_integrity().map_err(|error| {
                 format!("Verilog-A worker returned an invalid runtime artifact: {error}")
             })?;
+        } else if !self.region_blocks.is_empty() {
+            return Err("Unexpected control flow on a failed Verilog-A compile.".into());
         }
         Ok(self.outcome)
     }
+}
+
+// Structured cloning a deep else-if chain can throw in postMessage or
+// silently deliver null in Chromium. Visit only the boundaries of a small
+// piece of the tree. Both arms, including empty ones, occupy a slot.
+fn boundaries<'a>(
+    body: &'a mut [HirRegion],
+    depth: usize,
+    visit: &mut impl FnMut(&'a mut Vec<HirRegion>),
+) {
+    for region in body {
+        let mut child = |nodes: &'a mut Vec<HirRegion>| {
+            if depth == 1 {
+                visit(nodes);
+            } else {
+                boundaries(nodes, depth - 1, visit);
+            }
+        };
+        match region {
+            HirRegion::Conditional {
+                then_body,
+                else_body,
+                ..
+            } => {
+                child(then_body);
+                child(else_body);
+            }
+            HirRegion::Loop { body, .. } | HirRegion::Initialization { body, .. } => child(body),
+            HirRegion::Assignment(_) | HirRegion::Contribution(_) | HirRegion::Task(_) => {}
+        }
+    }
+}
+
+const REGION_BLOCK_DEPTH: usize = 16;
+
+/// Move the child lists out in breadth-first order. Shallow reports keep
+/// their ordinary shape without allocating any extra storage.
+fn split_regions(body: &mut [HirRegion]) -> Vec<Vec<HirRegion>> {
+    let mut blocks = Vec::new();
+    boundaries(body, REGION_BLOCK_DEPTH, &mut |child| {
+        blocks.push(std::mem::take(child))
+    });
+    let mut i = 0;
+    while i < blocks.len() {
+        let mut block = std::mem::take(&mut blocks[i]);
+        boundaries(&mut block, REGION_BLOCK_DEPTH, &mut |child| {
+            blocks.push(std::mem::take(child))
+        });
+        blocks[i] = block;
+        i += 1;
+    }
+    blocks
+}
+
+/// Rebuild the exact tree before validating the artifact. The queue holds
+/// disjoint destinations, so the depth of the full tree never reaches the
+/// stack of either the decoder or the structured clone implementation.
+fn join_regions(body: &mut [HirRegion], blocks: Vec<Vec<HirRegion>>) -> Result<(), String> {
+    const INVALID: &str = "Invalid control flow in the Verilog-A worker response.";
+    let mut slots = std::collections::VecDeque::new();
+    boundaries(body, REGION_BLOCK_DEPTH, &mut |child| {
+        slots.push_back(child)
+    });
+    for block in blocks {
+        let slot = slots.pop_front().ok_or(INVALID)?;
+        if !slot.is_empty() {
+            return Err(INVALID.into());
+        }
+        *slot = block;
+        boundaries(slot, REGION_BLOCK_DEPTH, &mut |child| {
+            slots.push_back(child)
+        });
+    }
+    if !slots.is_empty() {
+        return Err(INVALID.into());
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -225,6 +316,14 @@ mod browser {
             move |event: web_sys::MessageEvent| {
                 let data = event.data();
                 match string_property(&data, "type").as_deref() {
+                    None => complete_once(
+                        &completion_sender,
+                        &completion_wake,
+                        &completion_guard,
+                        Err(
+                            "The browser could not deliver the Verilog-A compiler response.".into(),
+                        ),
+                    ),
                     Some("veriloga-result") => {
                         if numeric_property(&data, "id") != Some(id) {
                             return;
@@ -465,14 +564,50 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
         let response =
             VerilogAWorkerResponse::from_request(request, WorkerCompileTarget::Bytecode).unwrap();
-        let response: VerilogAWorkerResponse =
-            serde_json::from_slice(&serde_json::to_vec(&response).unwrap()).unwrap();
+        let encoded = serde_json::to_value(&response).unwrap();
+        assert!(encoded.get("region_blocks").is_none());
+        let response: VerilogAWorkerResponse = serde_json::from_value(encoded).unwrap();
 
         let VerilogACompileOutcome::Success(report) = response.into_outcome(7).unwrap() else {
             panic!("valid worker fixture must compile");
         };
         assert_eq!(report.abi.module_name.as_str(), "worker");
         report.validate_integrity().unwrap();
+    }
+
+    #[test]
+    fn nested_control_flow_crosses_multiple_worker_blocks_and_keeps_its_digest() {
+        let source = format!(
+            "module worker(p); inout p; electrical p; real x,y;
+             analog begin x=V(p); y=0; {} y=x; I(p)<+y*1e-6; end endmodule",
+            "if(x) y=-x; else ".repeat(3 * REGION_BLOCK_DEPTH + 1)
+        );
+        let bundle = ProjectSourceBundle::try_new(
+            ProjectSourceOwner::ProjectWide,
+            "worker.va",
+            &source,
+            [],
+            [],
+        )
+        .unwrap();
+        let request =
+            VerilogAWorkerRequest::try_new(8, &bundle, Some("worker"), None, TYP).unwrap();
+        let response =
+            VerilogAWorkerResponse::from_request(request, WorkerCompileTarget::Bytecode).unwrap();
+        assert!(response.region_blocks.len() >= 6);
+        // The unsplit tree exceeds even the JSON decoder's normal depth limit.
+        let bytes = serde_json::to_vec(&response).unwrap();
+        let decode = || serde_json::from_slice::<VerilogAWorkerResponse>(&bytes).unwrap();
+        let VerilogACompileOutcome::Success(report) = decode().into_outcome(8).unwrap() else {
+            panic!("the nested worker module should compile");
+        };
+        report.validate_integrity().unwrap();
+        let mut truncated = decode();
+        truncated.region_blocks.pop();
+        assert!(truncated.into_outcome(8).is_err());
+        let mut extra = decode();
+        extra.region_blocks.push(Vec::new());
+        assert!(extra.into_outcome(8).is_err());
     }
 
     #[test]
@@ -612,12 +747,11 @@ mod tests {
         assert_undefined(through_worker(22, &design_over("missing")), "missing");
     }
 
-    /// A request of the protocol before the cell table, or of the one before
-    /// the min:typ:max selection, is refused by its protocol, as every
-    /// earlier protocol's request is.
+    /// Older requests may omit cells or min:typ:max selection. Protocol
+    /// four also predates transport of nested analog blocks.
     #[test]
     fn a_request_of_an_earlier_protocol_is_refused() {
-        for (protocol, dropped) in [(2, "cells"), (3, "delay_select")] {
+        for (protocol, dropped) in [(2, Some("cells")), (3, Some("delay_select")), (4, None)] {
             let request = VerilogAWorkerRequest::try_new(
                 23,
                 &design_over("half"),
@@ -628,7 +762,9 @@ mod tests {
             .unwrap();
             let mut encoded = serde_json::to_value(request).unwrap();
             encoded["protocol"] = serde_json::json!(protocol);
-            encoded.as_object_mut().unwrap().remove(dropped);
+            if let Some(field) = dropped {
+                encoded.as_object_mut().unwrap().remove(field);
+            }
             let request: VerilogAWorkerRequest = serde_json::from_value(encoded).unwrap();
 
             let error =
@@ -636,7 +772,7 @@ mod tests {
                     .unwrap_err();
             assert_eq!(
                 error,
-                format!("Unsupported Verilog-A worker protocol {protocol}; expected 4.")
+                format!("Unsupported Verilog-A worker protocol {protocol}; expected 5.")
             );
         }
     }
