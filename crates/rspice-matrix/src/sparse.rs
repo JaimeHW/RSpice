@@ -7799,47 +7799,74 @@ fn driven_branch_component(
             .map(|k| values[k])
             .unwrap_or_default()
     };
-    let (start, end, observer) = match (drives.next(), drives.next(), drives.next()) {
-        (Some((start, p)), Some((end, q)), None) if p == -q => (start, end, None),
-        (Some((source, _)), None, None) if matches!(operation, ComplexSolveOp::Transpose) => {
-            // A single output selector can drive a differential pair through
-            // a controlled source. Follow only an unambiguous chain: the
-            // output, its source branch and at most one current sensor.
-            let mut node = source;
-            let mut prior = None;
-            let mut pair = None;
-            for _ in 0..3 {
-                let mut neighbors =
-                    entries(operation, node).filter(|&(i, _)| i != node && Some(i) != prior);
-                let (a, x) = neighbors.next()?;
-                if let Some((b, y)) = neighbors.next() {
-                    if x != -y || neighbors.next().is_some() {
-                        return None;
-                    }
-                    pair = Some((a, b));
-                    break;
-                }
-                prior = Some(node);
-                node = a;
-            }
-            let (start, end) = pair?;
-            // Ordinary dividers and held nodes need no component workspace.
-            let shunt = complex_abs1(diagonal(start));
-            if !entries(rows, start).any(|(j, x)| {
-                let z = diagonal(j);
-                j != start
-                    && x.re.abs() == 1.
-                    && x.im == 0.
-                    && z.re < 0.
-                    && z.im == 0.
-                    && shunt * -z.re < 32. * Value::EPSILON.sqrt()
-            }) {
-                return None;
-            }
-            (start, end, Some(source))
-        }
+    let adjoint = matches!(operation, ComplexSolveOp::Transpose);
+    let (source, mate) = match (drives.next(), drives.next(), drives.next()) {
+        (Some((start, p)), Some((end, q)), None) if p == -q => (start, Some(end)),
+        (Some((source, _)), None, None) if adjoint => (source, None),
         _ => return None,
     };
+    let metered = |node, shunt| {
+        entries(rows, node).any(|(j, x)| {
+            if j == node || x.re.abs() != 1. || x.im != 0. {
+                return false;
+            }
+            let z = diagonal(j);
+            z.re < 0. && z.im == 0. && shunt * -z.re < 32. * Value::EPSILON.sqrt()
+        })
+    };
+    let direct = mate.and_then(|other| {
+        if !adjoint {
+            return Some((source, other, None));
+        }
+        let (seed, observer) = match (metered(source, 0.), metered(other, 0.)) {
+            (true, true) => return Some((source, other, None)),
+            (false, false) => return None,
+            (true, false) => (source, other),
+            (false, true) => (other, source),
+        };
+        // One output terminal can also be the sensed reference. Only
+        // fold its network when the opposite terminal has a unique
+        // controlled drive or an ideal branch across the pair.
+        let mut extra = entries(operation, observer).filter(|&(i, _)| i != seed && i != observer);
+        if let (Some((j, x)), None) = (extra.next(), extra.next())
+            && (find_csc_offset(csc, j, observer).is_none_or(|k| values[k] != x)
+                || (diagonal(j) == Complex64::ZERO
+                    && find_csc_offset(csc, seed, j).is_some_and(|k| values[k] == -x)))
+        {
+            return Some((seed, seed, Some(observer)));
+        }
+        Some((source, other, None))
+    });
+    let (start, end, observer) = if let Some(pair) = direct {
+        pair
+    } else {
+        // Follow the output, its source branch and at most one current
+        // sensor. A load between the selector terminals does not alter
+        // the differential pair driven through the controller.
+        let mut node = source;
+        let mut prior = None;
+        let mut pair = None;
+        for _ in 0..3 {
+            let mut neighbors = entries(operation, node)
+                .filter(|&(i, _)| i != node && Some(i) != prior && Some(i) != mate);
+            let (a, x) = neighbors.next()?;
+            if let Some((b, y)) = neighbors.next() {
+                if x != -y || neighbors.next().is_some() {
+                    return None;
+                }
+                pair = Some((a, b));
+                break;
+            }
+            prior = Some(node);
+            node = a;
+        }
+        let (start, end) = pair?;
+        if !metered(start, complex_abs1(diagonal(start))) {
+            return None;
+        }
+        (start, end, Some(source))
+    };
+    let mut linked = start == end;
     let mut root = None;
     let mut largest = 0.;
     // Internal branch currents cancel in the sum of the component's
@@ -7860,11 +7887,29 @@ fn driven_branch_component(
             return None;
         }
         let mut load = 0.;
+        let mut net = Complex64::ZERO;
+        let mut terms = 0;
+        let mut cross = None;
         let mut strong: Value = 0.;
         for (j, x) in entries(rows, node) {
             if node == j && complex_abs1(x) > largest {
                 root = Some(node);
                 largest = complex_abs1(x);
+            }
+            // An ideal controlled output can share a sensed terminal.
+            // Its two KCL incidences no longer describe an isolated meter
+            // when the voltage equation also includes a control.
+            if adjoint && j != node && diagonal(j) == Complex64::ZERO {
+                let mut kcl = entries(rows, j);
+                if let (Some(a), Some(b), None) = (kcl.next(), kcl.next(), kcl.next())
+                    && a.1 == -b.1
+                    && a.1.im == 0.
+                    && a.1.re.abs() == 1.
+                    && !entries(operation, j).eq([a, b])
+                {
+                    linked = true;
+                    continue;
+                }
             }
             let unit = j != node && x.re.abs() == 1. && x.im == 0.;
             if unit {
@@ -7923,13 +7968,29 @@ fn driven_branch_component(
                 return None;
             }
             load += complex_abs1(x);
+            net += x;
+            terms += 1;
+            if j != node {
+                cross = Some((j, x));
+            }
             count_load(j, x);
         }
         if load >= 32. * Value::EPSILON.sqrt() * strong {
-            return None;
+            // A transconductance into the shared reference contributes
+            // opposing terms, one merged into the diagonal. Only their
+            // net value loads the common voltage in the adjoint.
+            let (j, x) = cross?;
+            if !adjoint
+                || terms != 2
+                || complex_abs1(net) >= 32. * Value::EPSILON.sqrt() * strong
+                || find_csc_offset(csc, node, j).is_some_and(|k| values[k] == x)
+            {
+                return None;
+            }
+            linked = true;
         }
     }
-    if scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale {
+    if !linked && scale > 0. && complex_abs1(sum) <= 128. * Value::EPSILON * scale {
         return None;
     }
     for j in controls {
