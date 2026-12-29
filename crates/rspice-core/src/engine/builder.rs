@@ -7430,6 +7430,7 @@ impl Engine {
         let mut statistical_base;
         let mut statistical_process = BTreeMap::new();
         let mut statistical_coordinate = None;
+        let mut statistical_temperature = self.config.temperature;
         let requested_coordinate = spectre_statistical_coordinate_for_build(netlist);
         // A trial the deck names draws only the variations it asks for.
         let scoped_trial;
@@ -7454,12 +7455,24 @@ impl Engine {
             netlist
         } else if let Some(coordinate) = requested_coordinate {
             check_build_abort(abort)?;
+            // An explicit coordinate carries the sweep's temperature. A
+            // deck-named trial keeps its seed at every corner, but spread
+            // expressions still see the temperature being solved.
+            let celsius = if netlist.spectre_statistical_coordinate.is_some() {
+                coordinate.temperature_celsius
+            } else {
+                self.resolved_temperature_celsius(netlist)
+            };
+            statistical_temperature = crate::constants::celsius_to_kelvin(celsius);
+            statistical_base = netlist.clone();
+            if celsius != netlist.options.temp.unwrap_or(27.0) {
+                statistical_base.params.set_temperature_defaults(celsius);
+            }
             statistical_process = netlist
                 .spectre_statistics
-                .sample_process(&netlist.params, &coordinate)
+                .sample_process(&statistical_base.params, &coordinate)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
             check_build_abort(abort)?;
-            statistical_base = netlist.clone();
             if !tolerances.variations.is_empty() {
                 // The parameter is global only so its value can travel
                 // through the X arguments. It represents device mismatch.
@@ -7472,7 +7485,7 @@ impl Engine {
                 }
                 statistical_process.extend(
                     tolerances
-                        .sample_process(&netlist.params, &part_coordinate)
+                        .sample_process(&statistical_base.params, &part_coordinate)
                         .map_err(|error| SimulationError::Circuit(error.to_string()))?,
                 );
                 statistical_base
@@ -7682,26 +7695,12 @@ impl Engine {
             effective_model_netlist = netlist.clone();
             effective_model_netlist.models.extend(scoped_models);
             if requires_statistical_materialization {
-                // A coordinate the deck stamps for its own sweep is solved at
-                // its temperature. A trial the deck names is drawn at one
-                // fixed temperature but solved at the deck's own, so an
-                // expression that reads `temper` sees the corner it runs at.
-                let temperature_kelvin = match statistical_coordinate.as_ref() {
-                    Some(coordinate) if netlist.spectre_statistical_coordinate.is_some() => {
-                        crate::constants::celsius_to_kelvin(coordinate.temperature_celsius)
-                    }
-                    Some(_) => netlist
-                        .options
-                        .temp
-                        .map_or(self.config.temperature, crate::constants::celsius_to_kelvin),
-                    None => self.config.temperature,
-                };
                 materialize_spectre_statistics_after_flattening(
                     &mut effective_model_netlist,
                     &mut flat_elements,
                     &statistical_process,
                     statistical_coordinate.as_ref(),
-                    temperature_kelvin,
+                    statistical_temperature,
                     abort,
                 )?;
             }

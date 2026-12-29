@@ -513,9 +513,7 @@ impl<'a> DeckPlanMaterializer<'a> {
                 }
             }
         }
-        let temperature_celsius = netlist.options.temp.unwrap_or_else(|| {
-            crate::constants::kelvin_to_celsius(self.engine.config().temperature)
-        });
+        let temperature_celsius = self.engine.resolved_temperature_celsius(netlist);
         Ok(crate::netlist::SpectreStatisticalCoordinate {
             seed: 0,
             monte_carlo_run: 0,

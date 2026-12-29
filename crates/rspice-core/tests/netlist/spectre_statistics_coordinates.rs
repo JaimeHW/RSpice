@@ -111,6 +111,38 @@ fn swept_output_bits(netlist: &Netlist) -> Vec<u64> {
 }
 
 #[test]
+fn a_statistical_coordinate_uses_the_host_temperature_unless_the_plan_moves_it() {
+    let directory = TempDeckDir::new("temperature_override");
+    let engine = Engine::new_with_resolved_config(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    for (card, expected) in [
+        (".options temp=40", &[75.0][..]),
+        (".temp 17 25", &[17.0, 25.0]),
+        (".step temp list 17 25", &[17.0, 25.0]),
+    ] {
+        let deck = swept_statistical_deck(directory.path(), card);
+        let plan = DeckPlan::from_netlist(&deck, &engine.config().resource_limits).unwrap();
+        let materializer = engine
+            .prepare_deck_plan_materializer_with_abort(&deck, &plan, &NoAbort)
+            .unwrap();
+        assert_eq!(materializer.len(), expected.len());
+        for (index, &celsius) in expected.iter().enumerate() {
+            let row = materializer
+                .materialize_coordinate_with_abort(index, &NoAbort)
+                .unwrap();
+            let coordinate = row
+                .netlist()
+                .spectre_statistical_coordinate
+                .as_ref()
+                .unwrap();
+            assert_eq!(coordinate.temperature_celsius, celsius);
+        }
+    }
+}
+
+#[test]
 fn temperature_sweep_draws_one_sample_per_coordinate_and_replays_exactly() {
     let directory = TempDeckDir::new("temp_sweep");
     let netlist = swept_statistical_deck(directory.path(), ".TEMP 20 40 60");

@@ -958,6 +958,20 @@ impl Engine {
         engine
     }
 
+    /// Statistical coordinates hash Celsius bits. Reuse a physical sweep
+    /// binding or the original Celsius reading whenever it matches the run.
+    pub(crate) fn resolved_temperature_celsius(&self, netlist: &Netlist) -> Value {
+        if let Some(&temperature) = netlist.ast_overlay().parameters.get("TEMP") {
+            return temperature;
+        }
+        let kelvin = self.config_for_deck(netlist).temperature;
+        netlist
+            .options
+            .temp
+            .filter(|&c| crate::constants::celsius_to_kelvin(c) == kelvin)
+            .unwrap_or_else(|| crate::constants::kelvin_to_celsius(kelvin))
+    }
+
     /// Keep the fallback below authored options even when a conditional
     /// adds or removes a TEMP card as the coordinate changes.
     pub(super) fn replay_temperature(

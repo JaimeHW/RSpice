@@ -460,7 +460,7 @@ impl Engine {
                 .is_some_and(|filter| filter.contains("TEMP"))
             && netlist.params.is_temperature_default("TEMP")
         {
-            let nominal = self.monte_carlo_temperature(netlist);
+            let nominal = self.resolved_temperature_celsius(netlist);
             if nominal.is_finite() && nominal != 0.0 {
                 all_eligible_params.push(("TEMP".into(), nominal));
             }
@@ -484,7 +484,7 @@ impl Engine {
                 ));
             } else if tolerance.parameter == "TEMP" && netlist.params.is_temperature_default("TEMP")
             {
-                self.monte_carlo_temperature(netlist)
+                self.resolved_temperature_celsius(netlist)
             } else {
                 netlist
                     .params
@@ -663,7 +663,7 @@ impl Engine {
                 }
                 if has_spectre_statistics {
                     let temperature_celsius = physical_temperature(offset)
-                        .unwrap_or_else(|| self.monte_carlo_temperature(&trial));
+                        .unwrap_or_else(|| self.resolved_temperature_celsius(&trial));
                     trial.to_mut().spectre_statistical_coordinate =
                         Some(crate::netlist::SpectreStatisticalCoordinate {
                             seed,
@@ -838,17 +838,6 @@ impl Engine {
             },
             (!draws.quantities.is_empty()).then_some(draws),
         ))
-    }
-
-    fn monte_carlo_temperature(&self, netlist: &Netlist) -> Value {
-        let kelvin = self.config_for_deck(netlist).temperature;
-        // The coordinate hashes Celsius bits. Keep an exact authored
-        // reading when it agrees with the resolved device temperature.
-        netlist
-            .options
-            .temp
-            .filter(|&c| crate::constants::celsius_to_kelvin(c) == kelvin)
-            .unwrap_or_else(|| crate::constants::kelvin_to_celsius(kelvin))
     }
 
     fn apply_monte_carlo_environment(

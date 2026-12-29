@@ -255,6 +255,11 @@ impl Engine {
         };
         base.spectre_statistical_coordinate = None;
         base.set_spectre_mismatch_override(None);
+        // The spread or its bounds can be the only expressions that read TEMP.
+        let temperature = self.resolved_temperature_celsius(&base);
+        if temperature != base.options.temp.unwrap_or(27.0) {
+            base.params.set_temperature_defaults(temperature);
+        }
 
         let nominal_process = BTreeMap::new();
         let compute_moments = |scope| {

@@ -300,6 +300,60 @@ fn differential_pair(vcm: Value) -> Netlist {
 }
 
 #[test]
+fn a_statistical_spread_can_be_the_only_expression_that_reads_temperature() {
+    let engine = Engine::new_with_resolved_config(SimulationConfig {
+        temperature: 348.15,
+        ..Default::default()
+    });
+    for (scope, flags) in [
+        (SpectreVariationScope::Mismatch, "MISMATCH=YES PROCESS=NO"),
+        (SpectreVariationScope::Process, "MISMATCH=NO PROCESS=YES"),
+    ] {
+        for (binding, spread) in [("", 75.0), (".param TEMP=42", 42.0)] {
+            let plan = SpectreStatisticsPlan {
+                variations: vec![variation(scope, "rtop", "TEMP")],
+                ..Default::default()
+            };
+            let mut netlist = deck(
+                &plan,
+                &format!(
+                    ".options temp=40\n{binding}\n.param rtop=1k\nV1 in 0 1 AC 1\n\
+                 R1 in out {{rtop}}\nR2 out 0 1k\n.dcmatch OUT=V(out) {flags}"
+                ),
+            );
+            let [AnalysisCommand::DcMatch(card)] = netlist.analyses.as_slice() else {
+                unreachable!()
+            };
+            let ac = engine
+                .run_ac_match_with_abort(&netlist, &at(1.0, card.as_ref().clone()), &NoAbort)
+                .unwrap();
+            let sigma = 500.0 / (2000.0 - spread) - 500.0 / (2000.0 + spread);
+            assert!(relative(ac.points[0].sigma_deviation, sigma) < 1e-10);
+
+            // A seeded trial must use the same spread as the moment calculation.
+            netlist.spectre_statistical_coordinate =
+                Some(crate::netlist::SpectreStatisticalCoordinate {
+                    temperature_celsius: 75.0,
+                    seed: 17,
+                    ..Default::default()
+                });
+            let sample = |deck: &Netlist| {
+                engine
+                    .run_dc_op(deck)
+                    .unwrap()
+                    .try_voltage_named("out")
+                    .unwrap()
+            };
+            let actual = sample(&netlist);
+            netlist.spectre_statistics.variations[0].spread =
+                SpectreSpread::StandardDeviation(spread.to_string());
+            assert_eq!(actual, sample(&netlist));
+            assert!((actual - 0.5).abs() > 1e-6);
+        }
+    }
+}
+
+#[test]
 fn mismatch_displacements_follow_the_selected_run_temperature() {
     let engine = Engine::new(SimulationConfig {
         temperature: 348.15,
