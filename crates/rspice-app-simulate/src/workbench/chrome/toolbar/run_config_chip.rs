@@ -91,6 +91,9 @@ pub(in crate::workbench) enum ChipState<'a> {
         tasks: usize,
         seconds: f64,
         known_after: Option<(usize, u32)>,
+        /// How many of its specifications it does not meet, where there are
+        /// any: said in place of its tasks and their time.
+        unmet: Option<rspice_results::run::UnmetSpecifications>,
     },
     /// The test's last run failed: how many of its tasks, and the first
     /// error its log holds.
@@ -240,17 +243,27 @@ fn run_config_chip_copy(
             tasks,
             seconds,
             known_after,
+            unmet,
         } => (
-            ChipLead::Icon(WorkbenchIcon::Check),
+            if unmet.is_some() {
+                ChipLead::Problem(Problem::Failure)
+            } else {
+                ChipLead::Icon(WorkbenchIcon::Check)
+            },
             // A run with a name of its own is named by it, not its test's.
             format!("Run {run} \u{00b7} {}", name.unwrap_or(&test)),
-            plain(format!(
-                "{} \u{00b7} {}",
-                known_after.map_or_else(
-                    || counted(*tasks, "task", "tasks"),
-                    |(ran, trials)| format!("Yield known after {ran} of {trials} trials"),
-                ),
-                rspice_vocabulary::quantity::format_elapsed(*seconds)
+            plain(unmet.map_or_else(
+                || {
+                    format!(
+                        "{} \u{00b7} {}",
+                        known_after.map_or_else(
+                            || counted(*tasks, "task", "tasks"),
+                            |(ran, trials)| format!("Yield known after {ran} of {trials} trials"),
+                        ),
+                        rspice_vocabulary::quantity::format_elapsed(*seconds)
+                    )
+                },
+                |unmet| capitalised(&unmet.count_words()),
             )),
         ),
         ChipState::Failed {
@@ -1827,10 +1840,30 @@ mod tests {
                 tasks: 90,
                 seconds: 252.0,
                 known_after: None,
+                unmet: None,
             },
         );
         assert_eq!(finished.title, format!("Run 6 \u{00b7} {test}"));
         assert_eq!(finished.summary, "90 tasks \u{00b7} 4 min 12 s");
+        assert!(matches!(finished.lead, ChipLead::Icon(_)));
+
+        // A run that misses a limit carries the mark the tests list and the
+        // status bar give it, and says how many it misses.
+        let missed = run_config_chip_copy(
+            &model,
+            &modes_runs(&model),
+            &ChipState::Finished {
+                run: 6,
+                name: None,
+                tasks: 90,
+                seconds: 252.0,
+                known_after: None,
+                unmet: Some(rspice_results::run::UnmetSpecifications { unmet: 1, of: 3 }),
+            },
+        );
+        assert_eq!(missed.title, finished.title);
+        assert_eq!(missed.summary, "1 of 3 specifications not met");
+        assert!(matches!(missed.lead, ChipLead::Problem(Problem::Failure)));
 
         let failed = run_config_chip_copy(
             &model,
@@ -1875,6 +1908,7 @@ mod tests {
                 tasks: 1,
                 seconds: 0.5,
                 known_after: None,
+                unmet: None,
             },
         );
         assert_eq!(finished.title, format!("Run 6 \u{00b7} {rerun}"));

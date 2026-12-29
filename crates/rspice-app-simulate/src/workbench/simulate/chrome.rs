@@ -285,6 +285,7 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
             tasks,
             seconds: run.elapsed_time,
             known_after: known_after(model, run),
+            unmet: run.unmet_specifications(),
         };
     }
     if run.lifecycle == crate::state::SimulationRunLifecycle::Aborted {
