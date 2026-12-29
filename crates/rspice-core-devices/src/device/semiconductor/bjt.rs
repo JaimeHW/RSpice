@@ -217,6 +217,15 @@ struct IntrinsicTerminalState {
     vrth: Value,
 }
 
+impl IntrinsicTerminalState {
+    #[inline]
+    fn internal_voltages(self) -> [Value; INTERNAL_DIM] {
+        [
+            self.vcx, self.vci, self.vbx, self.vbi, self.vei, self.vbp, self.vsi, self.vrth,
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct VbicNonlinearBranchVoltages {
     vbei: Value,
@@ -2710,8 +2719,7 @@ impl NonlinearDevice for Bjt {
                 && self.initial_off
                 && !previous_iterate_available)
         {
-            let raw_vbe = state.vbi - state.vei;
-            let raw_vbc = state.vbi - state.vci;
+            let raw = state.internal_voltages();
             state =
                 self.limit_legacy_terminal_state_against_iterate(state, previous_iterate_available);
             // A replaced iterate is a non-converged one, and the MODEINITJCT
@@ -2723,8 +2731,8 @@ impl NonlinearDevice for Bjt {
             // pin sees its own first load again as an unchanged candidate, and
             // the advance above would then settle it on the startup state
             // instead of on its bias.
-            self.legacy_junction_limited = (state.vbi - state.vei - raw_vbe).abs() > 1e-12
-                || (state.vbi - state.vci - raw_vbc).abs() > 1e-12;
+            self.legacy_junction_limited =
+                self.legacy_junctions_moved(raw, state.internal_voltages());
             if !Self::series_active(self.rcx) && !Self::series_active(self.rci) {
                 anchor[EXT_C] = state.vci;
             }

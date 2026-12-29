@@ -1199,22 +1199,8 @@ impl Bjt {
                     self.intrinsic_state_from_internal_vector(raw),
                     previous_iteration_available,
                 );
-                state = [
-                    limited.vcx,
-                    limited.vci,
-                    limited.vbx,
-                    limited.vbi,
-                    limited.vei,
-                    limited.vbp,
-                    limited.vsi,
-                    limited.vrth,
-                ];
-                let before = self.legacy_nonlinear_branch_voltages(raw);
-                let after = self.legacy_nonlinear_branch_voltages(state);
-                self.legacy_junction_limited = (before.vbe - after.vbe).abs() > 1e-12
-                    || (before.vbc - after.vbc).abs() > 1e-12
-                    || (before.vbcx - after.vbcx).abs() > 1e-12
-                    || (before.vsub - after.vsub).abs() > 1e-12;
+                state = limited.internal_voltages();
+                self.legacy_junction_limited = self.legacy_junctions_moved(raw, state);
                 // Collapsed intrinsic and terminal coordinates share the limited
                 // anchor; the correction stamp retains the raw matrix candidate.
                 if !Self::series_active(self.rcx) && !Self::series_active(self.rci) {

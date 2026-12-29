@@ -3,6 +3,22 @@
 use super::*;
 
 impl Bjt {
+    /// Every junction held away from its actual bias needs another iteration,
+    /// including a substrate diode driven independently of the base.
+    #[inline]
+    pub(in crate::device::semiconductor::bjt) fn legacy_junctions_moved(
+        &self,
+        raw: [Value; INTERNAL_DIM],
+        limited: [Value; INTERNAL_DIM],
+    ) -> bool {
+        let before = self.legacy_nonlinear_branch_voltages(raw);
+        let after = self.legacy_nonlinear_branch_voltages(limited);
+        (before.vbe - after.vbe).abs() > 1e-12
+            || (before.vbc - after.vbc).abs() > 1e-12
+            || (before.vbcx - after.vbcx).abs() > 1e-12
+            || (before.vsub - after.vsub).abs() > 1e-12
+    }
+
     #[inline]
     pub(in crate::device::semiconductor::bjt) fn limit_logarithmic_step(
         vnew: Value,
@@ -511,9 +527,7 @@ impl Bjt {
         state: IntrinsicTerminalState,
         previous_iterate_available: bool,
     ) -> IntrinsicTerminalState {
-        let raw = [
-            state.vcx, state.vci, state.vbx, state.vbi, state.vei, state.vbp, state.vsi, state.vrth,
-        ];
+        let raw = state.internal_voltages();
         // Operating-point initialization is an explicit device state, not
         // merely the history supplied to pnjlim. Both references assign the
         // first-load junction voltages outright and only then invoke pnjlim

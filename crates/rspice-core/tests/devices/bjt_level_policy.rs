@@ -2309,6 +2309,40 @@ fn vbic13_zero_resistance_floor_matches_xyce710() {
 }
 
 #[test]
+fn gp_substrate_junction_must_leave_its_limited_bias_before_convergence() {
+    let vt = gp_thermal_voltage(300.15);
+    for (kind, p) in [("NPN", 1.), ("PNP", -1.)] {
+        for (subs, connection) in [(1., 0.2), (-1., 0.1)] {
+            for bias in [0.8, -5.] {
+                // SUBS=1 connects the junction to C, SUBS=-1 to B with opposite polarity.
+                let deck = format!(
+                    "Substrate diode\nVC c 0 {}\nVB b 0 {}\nVS s 0 {} AC 1\nQ1 c b 0 s qm\n\
+                     .model qm {kind}(BF=100 BR=10 IS=1e-14 ISS=1e-14 SUBS={subs})\n.end\n",
+                    p * 0.2,
+                    p * 0.1,
+                    p * (connection + subs * bias),
+                );
+                let (op, report) = Engine::default()
+                    .run_dc_op_with_report(&Netlist::parse(&deck).unwrap())
+                    .unwrap();
+                let q = report.entries.iter().find(|d| d.name == "Q1").unwrap();
+                let isub = q.params.iter().find(|(k, _)| *k == "is").unwrap().1;
+                let expected = p * subs * (1e-14 * (bias / vt).exp_m1() + 1e-12 * bias);
+                let slope = 1e-14 * (bias / vt).exp() / vt + 1e-12;
+                for current in [isub, -op.branch_current_named("VS").unwrap()] {
+                    assert!(
+                        (current / expected - 1.).abs() < 1e-7,
+                        "{deck}: {current} vs {expected}"
+                    );
+                }
+                let ac = -ac_branch_current(&deck, "VS", 1.).re;
+                assert!((ac / slope - 1.).abs() < 1e-7, "{deck}: {ac} vs {slope}");
+            }
+        }
+    }
+}
+
+#[test]
 fn stationary_zero_bjt_bias_leaves_the_startup_junction_state() {
     for dialect in [
         SpiceDialect::BestAvailable,
