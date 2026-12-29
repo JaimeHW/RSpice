@@ -746,17 +746,8 @@ impl Engine {
         // A fixed host ambient selects the device temperature. Only a
         // physical TEMP coordinate replaces an authored parameter binding.
         retained_parameters.extend(param_overrides.iter().cloned());
-        let effective_overrides: Vec<_> = retained_parameters
-            .iter()
-            .map(|(name, value)| crate::netlist::ParameterOverride {
-                name: name.clone(),
-                value: *value,
-                global: !netlist.params.has_parameter_binding(name)
-                    && netlist.params.has_any_parameter_binding(name),
-                direction: direction.is_some_and(|target| name.eq_ignore_ascii_case(target)),
-                reach: reach.is_some_and(|target| name.eq_ignore_ascii_case(target)),
-            })
-            .collect();
+        let (mut parse_options, effective_overrides) =
+            netlist.replay_bindings(&retained_parameters, direction, reach, resource_limits);
         // A netlist with its source is replayed from it, and a copy with the
         // overrides set in place is then needed only to check the device
         // overrides against the netlist as it stands before the replay.
@@ -808,23 +799,8 @@ impl Engine {
             let perturbed = perturbed.expect("a netlist without its source is copied");
             return Ok((perturbed, defined_parameters + applied_device_overrides));
         };
-        let parse_options = crate::netlist::NetlistParseOptions {
-            explicit_search_paths_only: netlist.ast_overlay().explicit_search_paths_only,
-            default_temperature: temperature.parser_default(netlist)?,
-            retain_control_script: netlist.control_script.is_some(),
-            statistical_mode: netlist.params.statistical_mode(),
-            statistical_seed: Some(statistical_seed.unwrap_or(netlist.params.random().seed())),
-            expression_dialect: netlist.ast_overlay().caller_expressions,
-            spice_dialect: netlist.ast_overlay().caller_dialect,
-            spice_profile: netlist.ast_overlay().caller_profile,
-            parameter_redefinition_policy: netlist.params.parameter_redefinition_policy(),
-            parameter_redefinition_diagnostic_policy: netlist
-                .params
-                .parameter_redefinition_diagnostic_policy(),
-            resource_limits,
-            skip_unreferenced_models: netlist.skips_unreferenced_models(),
-            read_as_include: false,
-        };
+        parse_options.default_temperature = temperature.parser_default(netlist)?;
+        parse_options.statistical_seed = statistical_seed.or(parse_options.statistical_seed);
         let mut reparsed = netlist
             .replay_root_source_with_parameter_overrides_and_abort(
                 source,

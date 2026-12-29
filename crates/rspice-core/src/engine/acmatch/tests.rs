@@ -402,6 +402,35 @@ fn mismatch_displacements_follow_the_selected_run_temperature() {
 }
 
 #[test]
+fn a_plan_attached_to_a_plain_divider_reaches_dc_and_ac_match() {
+    for (scope, flags) in [
+        (SpectreVariationScope::Mismatch, "MISMATCH=YES PROCESS=NO"),
+        (SpectreVariationScope::Process, "MISMATCH=NO PROCESS=YES"),
+    ] {
+        let mut netlist = Netlist::parse(&format!(
+            "late match\n.param rtop=1k\nV1 in 0 1 AC 1\nR1 in out {{rtop}}\nR2 out 0 1k\n.dcmatch OUT=V(out) {flags}\n.end"
+        )).unwrap();
+        netlist
+            .spectre_statistics
+            .variations
+            .push(variation(scope, "rtop", "100"));
+        let [AnalysisCommand::DcMatch(card)] = netlist.analyses.as_slice() else {
+            unreachable!()
+        };
+        let engine = Engine::default();
+        let dc = engine
+            .run_dc_match_with_abort(&netlist, card, &NoAbort)
+            .unwrap();
+        let ac = engine
+            .run_ac_match_with_abort(&netlist, &at(1.0, card.as_ref().clone()), &NoAbort)
+            .unwrap();
+        let sigma = 500. / 1900. - 500. / 2100.;
+        assert!(relative(dc.sigma_total, sigma) < 1e-10);
+        assert!(relative(ac.points[0].sigma_deviation, sigma) < 1e-10);
+    }
+}
+
+#[test]
 fn ac_match_keeps_spread_across_a_weakly_loaded_differential_port() {
     let netlist = deck(
         &mismatch(&[("dr", "0.01")]),

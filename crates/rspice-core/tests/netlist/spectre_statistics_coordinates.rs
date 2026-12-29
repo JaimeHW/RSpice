@@ -212,6 +212,83 @@ fn parameter_step_draws_one_sample_per_coordinate_and_replays_exactly() {
 }
 
 #[test]
+fn a_plan_attached_after_parsing_reaches_folded_values_and_keeps_typed_edits() {
+    use rspice_core::netlist::{ElementKind, SpectreStatisticalCoordinate};
+    let directory = TempDeckDir::new("attached");
+    let plan = swept_statistical_deck(directory.path(), "").spectre_statistics;
+    let coordinate = SpectreStatisticalCoordinate {
+        seed: 17,
+        ..Default::default()
+    };
+    let sample = |deck: &Netlist| {
+        engine()
+            .run_dc_op(deck)
+            .unwrap()
+            .try_voltage_named("out")
+            .unwrap()
+    };
+    for value in ["{rtop}", "{alias}", "1k"] {
+        let source = format!(
+            "late plan\n.param rtop=1k alias={{rtop}}\nV1 in 0 1\nR1 in out {value}\nR2 out 0 1k\n.end"
+        );
+        let mut deck = Netlist::parse(&source).unwrap();
+        deck.spectre_statistics = plan.clone();
+        assert_eq!(sample(&deck), 0.5);
+        let ElementKind::Resistor { value: load, .. } = &mut deck.elements[2].kind else {
+            unreachable!()
+        };
+        *load = 2000.;
+        deck.spectre_statistical_coordinate = Some(coordinate.clone());
+        let draw = plan.sample_process(&deck.params, &coordinate).unwrap()["RTOP"];
+        assert!((draw - 1000.).abs() > 1.);
+        let top = if value == "1k" { 1000. } else { draw };
+        let actual = sample(&deck);
+        assert!(
+            (actual - 2000. / (2000. + top)).abs() < 1e-12,
+            "{value} {actual}"
+        );
+        assert_eq!(actual, sample(&deck));
+    }
+}
+
+#[test]
+fn an_attached_plan_reuses_the_parsed_include_and_respects_replay_limits() {
+    let directory = TempDeckDir::new("attached_include");
+    let plan = swept_statistical_deck(directory.path(), "").spectre_statistics;
+    let include = directory.path().join("cell.inc");
+    fs::write(&include, "R1 in out {rtop}\n").unwrap();
+    let source = "late include\n.param rtop=1k\nV1 in 0 1\n.include cell.inc\nR2 out 0 1k\n.end";
+    let deck = Netlist::parse_with_path(source, &directory.path().join("root.cir")).unwrap();
+    fs::remove_file(include).unwrap();
+    let (mut deck, _) = Engine::create_perturbed_netlist_multi_with_limits_and_abort(
+        &deck,
+        &[("rtop".into(), 2e3), ("R2:R".into(), 4e3)],
+        Default::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    let coordinate = rspice_core::netlist::SpectreStatisticalCoordinate {
+        seed: 17,
+        ..Default::default()
+    };
+    let draw = plan.sample_process(&deck.params, &coordinate).unwrap()["RTOP"];
+    deck.spectre_statistics = plan;
+    deck.spectre_statistical_coordinate = Some(coordinate);
+    let actual = engine()
+        .run_dc_op(&deck)
+        .unwrap()
+        .try_voltage_named("out")
+        .unwrap();
+    assert!((actual - 4000. / (4000. + draw)).abs() < 1e-12, "{actual}");
+    let mut limited = SimulationConfig::default();
+    limited.resource_limits.max_netlist_bytes = source.len() - 1;
+    assert!(matches!(
+        Engine::new(limited).run_dc_op(&deck),
+        Err(rspice_core::SimulationError::ResourceLimit(_))
+    ));
+}
+
+#[test]
 fn a_deck_without_a_statistics_block_is_untouched_by_coordinate_stamping() {
     let directory = TempDeckDir::new("no_statistics");
     let deck = directory.path().join("plain.cir");

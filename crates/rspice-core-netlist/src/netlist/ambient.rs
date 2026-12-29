@@ -119,6 +119,37 @@ fn stamp_passive(hash: &mut blake3::Hasher, element: &Element) -> bool {
     true
 }
 
+struct Digest<'a> {
+    abort: &'a dyn AbortSignal,
+    hash: blake3::Hasher,
+    written: usize,
+}
+impl Write for Digest<'_> {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.written += value.len();
+        if self.written >= 8192 {
+            self.written = 0;
+            if self.abort.is_aborted() {
+                return Err(fmt::Error);
+            }
+        }
+        self.hash.update(value.as_bytes());
+        Ok(())
+    }
+}
+fn fingerprint(
+    item: &impl fmt::Debug,
+    abort: &dyn AbortSignal,
+) -> Result<blake3::Hash, ParseWithAbortError> {
+    let mut digest = Digest {
+        abort,
+        hash: blake3::Hasher::new(),
+        written: 0,
+    };
+    write!(digest, "{item:?}").map_err(|_| ParseWithAbortError::Aborted)?;
+    Ok(digest.hash.finalize())
+}
+
 /// Electrical fields remain publicly editable. Stream the guard without
 /// allocating a full-deck string or observing any swept parameter reads.
 fn stamp(
@@ -126,24 +157,6 @@ fn stamp(
     parsed_statistics: bool,
     abort: &dyn AbortSignal,
 ) -> Result<blake3::Hash, ParseWithAbortError> {
-    struct Digest<'a> {
-        abort: &'a dyn AbortSignal,
-        hash: blake3::Hasher,
-        written: usize,
-    }
-    impl Write for Digest<'_> {
-        fn write_str(&mut self, value: &str) -> fmt::Result {
-            self.written += value.len();
-            if self.written >= 8192 {
-                self.written = 0;
-                if self.abort.is_aborted() {
-                    return Err(fmt::Error);
-                }
-            }
-            self.hash.update(value.as_bytes());
-            Ok(())
-        }
-    }
     let mut digest = Digest {
         abort,
         hash: blake3::Hasher::new(),
@@ -194,6 +207,110 @@ fn stamp(
 }
 
 impl Netlist {
+    /// A host may attach statistical variables after parsing a plain source.
+    /// Read it with and without those names in scope, using the same bytes,
+    /// parameter overrides and seed. The caller applies the live overlays to
+    /// both before comparing them.
+    #[doc(hidden)]
+    pub fn attached_statistics_readings(
+        &self,
+        limits: crate::resource::ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<[Box<Self>; 2]>, ParseWithAbortError> {
+        if self.spectre_statistics.variations.is_empty() || self.params.has_statistical_names() {
+            return Ok(None);
+        }
+        let Some(input) = self.source_text.as_deref() else {
+            return Ok(None);
+        };
+        ensure_parse_not_aborted(abort)?;
+        let (options, overrides) =
+            self.replay_bindings(&self.ast_overlay.parameters, None, None, limits);
+        Ok(Some([
+            self.replay_cached(input, options, &overrides, None, abort)?,
+            self.replay_cached(
+                input,
+                options,
+                &overrides,
+                Some(&self.spectre_statistics),
+                abort,
+            )?,
+        ]))
+    }
+
+    /// Restore only cards that the plan would have kept as expressions.
+    /// Unrelated typed edits and the caller's statistical coordinate survive.
+    #[doc(hidden)]
+    pub fn bind_attached_statistics(
+        &self,
+        [plain, bound]: [Box<Self>; 2],
+        abort: &dyn AbortSignal,
+    ) -> Result<Box<Self>, ParseWithAbortError> {
+        fn conflict() -> ParseWithAbortError {
+            ParseError::Syntax {
+                line: 0,
+                message: "Cannot bind the attached statistics plan across edits to the same cards"
+                    .into(),
+            }
+            .into()
+        }
+        fn restore<T: fmt::Debug>(
+            live: &mut T,
+            plain: &T,
+            bound: T,
+            abort: &dyn AbortSignal,
+        ) -> Result<(), ParseWithAbortError> {
+            let original = fingerprint(plain, abort)?;
+            let replacement = fingerprint(&bound, abort)?;
+            if original != replacement {
+                let current = fingerprint(live, abort)?;
+                if current != original && current != replacement {
+                    return Err(conflict());
+                }
+                *live = bound;
+            }
+            Ok(())
+        }
+        ensure_parse_not_aborted(abort)?;
+        let mut next = Box::new(self.clone());
+        if plain.elements.len() != bound.elements.len() || plain.models.len() != bound.models.len()
+        {
+            return Err(conflict());
+        }
+        next.params
+            .take_statistical_bindings(&plain.params, bound.params);
+        for (index, (before, after)) in plain.elements.iter().zip(bound.elements).enumerate() {
+            poll_parse_abort(abort, index)?;
+            if before.name != after.name || before.nodes != after.nodes {
+                return Err(conflict());
+            }
+            if let Some(live) = next
+                .elements
+                .get_mut(index)
+                .filter(|live| live.name == before.name)
+            {
+                restore(&mut live.kind, &before.kind, after.kind, abort)?;
+            } else if fingerprint(&before.kind, abort)? != fingerprint(&after.kind, abort)? {
+                return Err(conflict());
+            }
+        }
+        // Subcircuit cards already defer their values until instance
+        // elaboration. Restore eagerly read model cards at the root only.
+        for (index, (before, after)) in plain.models.iter().zip(bound.models).enumerate() {
+            poll_parse_abort(abort, index)?;
+            if let Some(live) = next
+                .models
+                .get_mut(index)
+                .filter(|live| live.name == before.name)
+            {
+                restore(live, before, after, abort)?;
+            } else if fingerprint(before, abort)? != fingerprint(&after, abort)? {
+                return Err(conflict());
+            }
+        }
+        Ok(next)
+    }
+
     /// Ambient in kelvins of the root parser's eager readings, if any.
     #[doc(hidden)]
     pub fn eager_temperature_kelvin(&self) -> Option<Value> {
@@ -255,24 +372,33 @@ impl Netlist {
             .transpose()?
             .or(options.default_temperature)
             .or(fallback);
-        Self::enforce_root_source_limits_with_abort(input, limits, abort)?;
+        let statistics = (!reading.parsed_statistics
+            && !self.spectre_statistics.variations.is_empty())
+        .then_some(&self.spectre_statistics);
+        let mut next = self.replay_cached(input, options, &[], statistics, abort)?;
+        restore_statistics(&mut next)?;
+        Ok(next)
+    }
+
+    pub(super) fn replay_cached(
+        &self,
+        input: &str,
+        options: NetlistParseOptions,
+        overrides: &[ParameterOverride],
+        statistics: Option<&SpectreStatisticsPlan>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Box<Self>, ParseWithAbortError> {
+        Self::enforce_root_source_limits_with_abort(input, options.resource_limits, abort)?;
         let (Some(source), Some(path)) = (&self.replay_source, &self.source_path) else {
-            let mut next = Box::new(Self::parse_with_parameter_overrides_and_abort(
-                input,
-                options,
-                &[],
-                abort,
-            )?);
-            restore_statistics(&mut next)?;
-            return Ok(next);
+            return Self::parse_with_parameter_overrides_and_abort(
+                input, options, overrides, statistics, abort,
+            )
+            .map(Box::new);
         };
         // The stored expansion owns the include and .lib bytes. A second
         // resolution of external data after parsing could yield different data.
         let mut next = Box::new(Self::parse_read_source_with_abort(
-            source,
-            options,
-            &[],
-            abort,
+            source, options, overrides, statistics, abort,
         )?);
         if !next.spef_includes.is_empty()
             || !next.veriloga_includes.is_empty()
@@ -282,7 +408,12 @@ impl Netlist {
                 matches!(card.source, DeviceInitialConditionSource::File { .. })
             })
         {
-            return Err(refusal("without resolving external files again").into());
+            return Err(ParseError::Syntax {
+                line: 0,
+                message: "Cannot rebind the parsed deck without resolving external files again"
+                    .into(),
+            }
+            .into());
         }
         next.normalize_model_string_paths_with_abort(path, abort)?;
         next.normalize_source_file_paths_with_abort(path, abort)?;
@@ -295,7 +426,6 @@ impl Netlist {
         next.included_source_paths
             .clone_from(&self.included_source_paths);
         next.resolved_includes.clone_from(&self.resolved_includes);
-        restore_statistics(&mut next)?;
         Ok(next)
     }
 }

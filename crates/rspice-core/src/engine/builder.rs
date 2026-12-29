@@ -7163,6 +7163,28 @@ impl Engine {
         Ok(Some(rebound))
     }
 
+    pub(super) fn statistical_deck(
+        &self,
+        netlist: &Netlist,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Box<Netlist>>, SimulationError> {
+        let ambient = self.ambient_deck(netlist, abort)?;
+        let active = ambient.as_deref().unwrap_or(netlist);
+        let Some(mut readings) = active
+            .attached_statistics_readings(self.config.resource_limits, abort)
+            .map_err(|error| map_build_parse_error("statistical binding", error))?
+        else {
+            return Ok(ambient);
+        };
+        for reading in &mut readings {
+            Self::reapply_ast_overlay_with_abort(reading, active.ast_overlay(), abort)?;
+        }
+        active
+            .bind_attached_statistics(readings, abort)
+            .map(Some)
+            .map_err(|error| map_build_parse_error("statistical binding", error))
+    }
+
     /// Build a circuit from a netlist, using a non-cancellable compatibility path.
     pub fn build_circuit(&self, netlist: &Netlist) -> Result<CircuitData, SimulationError> {
         self.build_circuit_with_abort(netlist, &NoAbort)
@@ -7245,7 +7267,13 @@ impl Engine {
     ) -> Result<BuiltRfCircuit, SimulationError> {
         // Covers RF ports, transient stop times and branch requests too.
         // FlattenedDeck::reusable_for checks the actual root by identity.
-        let rebound = self.ambient_deck(netlist, abort)?;
+        let rebound = if netlist.spectre_statistical_coordinate.is_some()
+            || netlist.spectre_statistics.trial.is_some()
+        {
+            self.statistical_deck(netlist, abort)?
+        } else {
+            self.ambient_deck(netlist, abort)?
+        };
         let netlist = rebound.as_deref().unwrap_or(netlist);
         self.settle_circuit(
             netlist,

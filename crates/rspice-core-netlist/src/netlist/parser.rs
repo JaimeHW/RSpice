@@ -760,6 +760,16 @@ pub(crate) fn parse_netlist_with_parameter_overrides_and_abort(
     overrides: &[ParameterOverride],
     abort: &dyn AbortSignal,
 ) -> Result<Netlist, ParseWithAbortError> {
+    parse_with_bindings(input, options, overrides, None, abort)
+}
+
+pub(super) fn parse_with_bindings(
+    input: &str,
+    options: NetlistParseOptions,
+    overrides: &[ParameterOverride],
+    statistics: Option<&SpectreStatisticsPlan>,
+    abort: &dyn AbortSignal,
+) -> Result<Netlist, ParseWithAbortError> {
     parse_reading_reachable_models(options, |options| {
         parse_with_consistent_random_seed(|seed| {
             parse_with_consistent_temperatures(|temperatures| {
@@ -774,6 +784,7 @@ pub(crate) fn parse_netlist_with_parameter_overrides_and_abort(
                             temperatures,
                             redefinitions: Some(redefinitions),
                             scans: None,
+                            statistics,
                         },
                         overrides,
                         abort,
@@ -814,6 +825,7 @@ pub(crate) fn parse_expanded_netlist_with_parameter_overrides_and_abort(
     scans: &RootScansCell,
     options: NetlistParseOptions,
     overrides: &[ParameterOverride],
+    statistics: Option<&SpectreStatisticsPlan>,
     abort: &dyn AbortSignal,
 ) -> Result<Netlist, ParseWithAbortError> {
     let rendered = expanded.render();
@@ -831,6 +843,7 @@ pub(crate) fn parse_expanded_netlist_with_parameter_overrides_and_abort(
                             temperatures,
                             redefinitions: Some(redefinitions),
                             scans: Some(scans),
+                            statistics,
                         },
                         overrides,
                         abort,
@@ -945,6 +958,8 @@ struct ParserReplay<'a> {
     redefinitions: Option<&'a mut RootRedefinitions>,
     /// The scans of the reading this pass parses, when it keeps them.
     scans: Option<&'a RootScansCell>,
+    /// A host may attach a plan after parsing a plain source.
+    statistics: Option<&'a SpectreStatisticsPlan>,
 }
 
 fn parse_netlist_impl(
@@ -1111,6 +1126,16 @@ fn parse_netlist_impl(
     );
     let scans = root_scans::root_scans(replay.scans, &lines, body_start, xyce_syntax, abort)?;
     state.spectre_statistics = scans.spectre_statistics.clone();
+    if let Some(plan) = replay.statistics
+        && state.spectre_statistics == SpectreStatisticsPlan::default()
+    {
+        plan.validate_structure()
+            .map_err(|error| ParseError::Syntax {
+                line: 0,
+                message: error.to_string(),
+            })?;
+        state.spectre_statistics.clone_from(plan);
+    }
     state.params.set_spectre_statistical_parameters(
         state
             .spectre_statistics

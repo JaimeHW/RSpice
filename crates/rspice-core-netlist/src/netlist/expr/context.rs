@@ -1219,6 +1219,27 @@ impl ParamContext {
         self.statistical_mode
     }
 
+    pub(in crate::netlist) fn has_statistical_names(&self) -> bool {
+        !self.spectre_statistical_parameters.is_empty()
+    }
+
+    /// Keep the live scalar values, including any host edits. An alias
+    /// captured other bindings by value and needs its original environment.
+    pub(in crate::netlist) fn take_statistical_bindings(&mut self, plain: &Self, bound: Self) {
+        self.spectre_statistical_parameters = bound.spectre_statistical_parameters;
+        for (name, capture) in bound.statistical_captures.iter() {
+            // A typed value installed after parsing supersedes its alias,
+            // just as ParamContext::set drops a retained capture.
+            if self.params.get(name) == plain.params.get(name)
+                && self.complex_params.get(name) == plain.complex_params.get(name)
+                && self.parameter_expressions.get(name) == plain.parameter_expressions.get(name)
+            {
+                self.statistical_captures
+                    .insert(name.clone(), capture.clone());
+            }
+        }
+    }
+
     pub(crate) fn set_spectre_statistical_parameters(
         &mut self,
         parameters: impl IntoIterator<Item = String>,

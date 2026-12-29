@@ -108,6 +108,14 @@ impl RootScans {
 #[derive(Debug, Default)]
 pub(crate) struct RootScansCell(OnceLock<Arc<RootScans>>);
 
+impl RootScansCell {
+    pub(in crate::netlist) fn plain_statistics(&self) -> bool {
+        self.0
+            .get()
+            .is_some_and(|scan| scan.spectre_statistics == SpectreStatisticsPlan::default())
+    }
+}
+
 /// The scans of `lines`, taken from `cell` when it holds those of lines read
 /// the same way, and otherwise scanned, and kept in `cell` for the parses
 /// after this one.

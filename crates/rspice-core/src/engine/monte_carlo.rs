@@ -393,7 +393,7 @@ impl Engine {
                 self.step_temperature_netlist(netlist, point.temperature_celsius, abort)?
                     .0,
             )),
-            None => self.ambient_deck(netlist, abort)?,
+            None => self.statistical_deck(netlist, abort)?,
         };
         let netlist = temperature_netlist.as_deref().unwrap_or(netlist);
         let normalized_filter: Option<HashSet<String>> = parameter_filter.and_then(|params| {

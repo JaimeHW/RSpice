@@ -2748,13 +2748,14 @@ impl Netlist {
         options: NetlistParseOptions,
         abort: &dyn AbortSignal,
     ) -> Result<Self, ParseWithAbortError> {
-        Self::parse_with_parameter_overrides_and_abort(input, options, &[], abort)
+        Self::parse_with_parameter_overrides_and_abort(input, options, &[], None, abort)
     }
 
     fn parse_with_parameter_overrides_and_abort(
         input: &str,
         options: NetlistParseOptions,
         overrides: &[parser::ParameterOverride],
+        statistics: Option<&SpectreStatisticsPlan>,
         abort: &dyn AbortSignal,
     ) -> Result<Self, ParseWithAbortError> {
         Self::enforce_root_source_limits_with_abort(input, options.resource_limits, abort)?;
@@ -2768,9 +2769,8 @@ impl Netlist {
         let (sanitized, mut diagnostics, dispositions) =
             Self::sanitize_control_regions_with_abort(&declarative, preload, abort)?;
         let ambient = ambient::Probe::begin();
-        let mut netlist = parser::parse_netlist_with_parameter_overrides_and_abort(
-            &sanitized, options, overrides, abort,
-        )?;
+        let mut netlist =
+            parser::parse_with_bindings(&sanitized, options, overrides, statistics, abort)?;
         diagnostics.extend(netlist.diagnostics);
         netlist.diagnostics = diagnostics;
         netlist.control_dispositions = dispositions;
@@ -3030,7 +3030,8 @@ impl Netlist {
             abort,
         )?;
         let ambient = ambient::Probe::begin();
-        let mut netlist = Self::parse_read_source_with_abort(&source, options, overrides, abort)?;
+        let mut netlist =
+            Self::parse_read_source_with_abort(&source, options, overrides, None, abort)?;
         netlist.resolve_nport_files_with_abort(&include_processor, file_path, abort)?;
         Self::normalize_model_string_paths_with_abort(&mut netlist, file_path, abort)?;
         Self::normalize_source_file_paths_with_abort(&mut netlist, file_path, abort)?;
@@ -3071,6 +3072,7 @@ impl Netlist {
         source: &replay_source::ReplaySource,
         options: NetlistParseOptions,
         overrides: &[parser::ParameterOverride],
+        statistics: Option<&SpectreStatisticsPlan>,
         abort: &dyn AbortSignal,
     ) -> Result<Self, ParseWithAbortError> {
         let options = options.with_control_script(source.control_script.is_some());
@@ -3079,6 +3081,7 @@ impl Netlist {
             &source.scans,
             options,
             overrides,
+            statistics,
             abort,
         )?;
         let mut diagnostics = source.diagnostics.clone();
@@ -3087,6 +3090,47 @@ impl Netlist {
         netlist.control_dispositions = source.dispositions.clone();
         netlist.control_script = source.control_script.clone();
         Ok(netlist)
+    }
+
+    /// The original parser policy and effective bindings for a parameter
+    /// replay, before a caller selects a different seed or ambient.
+    #[doc(hidden)]
+    pub fn replay_bindings(
+        &self,
+        parameters: &BTreeMap<String, Value>,
+        direction: Option<&str>,
+        reach: Option<&str>,
+        resource_limits: crate::resource::ResourceLimits,
+    ) -> (NetlistParseOptions, Vec<parser::ParameterOverride>) {
+        let options = NetlistParseOptions {
+            explicit_search_paths_only: self.ast_overlay.explicit_search_paths_only,
+            default_temperature: self.ast_overlay.default_temperature,
+            retain_control_script: self.control_script.is_some(),
+            statistical_mode: self.params.statistical_mode(),
+            statistical_seed: Some(self.params.random().seed()),
+            expression_dialect: self.ast_overlay.caller_expressions,
+            spice_dialect: self.ast_overlay.caller_dialect,
+            spice_profile: self.ast_overlay.caller_profile,
+            parameter_redefinition_policy: self.params.parameter_redefinition_policy(),
+            parameter_redefinition_diagnostic_policy: self
+                .params
+                .parameter_redefinition_diagnostic_policy(),
+            resource_limits,
+            skip_unreferenced_models: self.skips_unreferenced_models(),
+            read_as_include: false,
+        };
+        let overrides = parameters
+            .iter()
+            .map(|(name, value)| parser::ParameterOverride {
+                name: name.clone(),
+                value: *value,
+                global: !self.params.has_parameter_binding(name)
+                    && self.params.has_any_parameter_binding(name),
+                direction: direction.is_some_and(|target| name.eq_ignore_ascii_case(target)),
+                reach: reach.is_some_and(|target| name.eq_ignore_ascii_case(target)),
+            })
+            .collect();
+        (options, overrides)
     }
 
     /// Reparse a rewritten root source through the same resolver contract that
@@ -3119,9 +3163,28 @@ impl Netlist {
         if options.spice_dialect.is_none() && options.expression_dialect == Default::default() {
             options.expression_dialect = self.ast_overlay.caller_expressions;
         }
+        if !self.spectre_statistics.variations.is_empty()
+            && self.source_text.as_deref() == Some(input)
+            && self
+                .replay_source
+                .as_ref()
+                .is_none_or(|source| source.scans.plain_statistics())
+        {
+            return self
+                .replay_cached(
+                    input,
+                    options,
+                    overrides,
+                    Some(&self.spectre_statistics),
+                    abort,
+                )
+                .map(|deck| *deck);
+        }
         match (&self.replay_context, self.source_path.as_deref()) {
             (Some(NetlistReplayContext::InMemory), _) | (None, None) => {
-                Self::parse_with_parameter_overrides_and_abort(input, options, overrides, abort)
+                Self::parse_with_parameter_overrides_and_abort(
+                    input, options, overrides, None, abort,
+                )
             }
             (Some(NetlistReplayContext::Sealed(sources)), Some(path)) => {
                 Self::parse_with_sealed_sources_and_parameter_overrides_and_abort(
@@ -3512,7 +3575,8 @@ impl Netlist {
             abort,
         )?;
         let ambient = ambient::Probe::begin();
-        let mut netlist = Self::parse_read_source_with_abort(&source, options, overrides, abort)?;
+        let mut netlist =
+            Self::parse_read_source_with_abort(&source, options, overrides, None, abort)?;
         netlist.resolve_nport_files_with_abort(&processor, path, abort)?;
         Self::normalize_model_string_paths_with_abort(&mut netlist, path, abort)?;
         Self::normalize_source_file_paths_with_abort(&mut netlist, path, abort)?;

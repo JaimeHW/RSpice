@@ -232,7 +232,7 @@ impl Engine {
     ) -> Result<MismatchStudy, SimulationError> {
         // Resolve the nominal thermal branch before discovering variables.
         // A later replay would discard the per-instance displacement.
-        let rebound = self.ambient_deck(netlist, abort)?;
+        let rebound = self.statistical_deck(netlist, abort)?;
         if rebound
             .as_deref()
             .unwrap_or(netlist)
