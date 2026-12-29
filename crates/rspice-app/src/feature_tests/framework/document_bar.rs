@@ -896,9 +896,7 @@ fn a_crowded_strip_fills_with_whole_tabs_up_to_the_hidden_tabs_button() {
 }
 
 /// A tab too narrow for its name keeps its kind whole and the start of its
-/// cell name, and its library goes first: a block open from two libraries reads
-/// "band…" and "band… · symbol" twice, not the library's first characters
-/// or a kind cut short.
+/// cell name. Drop the library before truncating the cell name.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
@@ -958,11 +956,12 @@ fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
     for text in &cut {
         let (kept, rest) = text.split_once('\u{2026}').expect("an ellipsis");
         assert!(
-            kept.chars().count() >= 4 && "bandgap_reference".starts_with(kept),
+            kept.chars().count() >= if rest == " \u{b7} Schematic" { 3 } else { 4 }
+                && "bandgap_reference".starts_with(kept),
             "{text} keeps the cell name's start, not its library's"
         );
         assert!(
-            rest.is_empty() || rest == " \u{b7} symbol",
+            matches!(rest, " \u{b7} Schematic" | " \u{b7} symbol"),
             "{text} keeps its kind whole"
         );
     }
@@ -1138,7 +1137,9 @@ fn the_hidden_tabs_button_lists_the_tabs_out_of_view_and_opens_one() {
         .nodes
         .into_iter()
         .map(|(_, node)| node)
-        .find(|node| node.role() != egui::accesskit::Role::Tab && name(node) == Some("top"))
+        .find(|node| {
+            node.role() != egui::accesskit::Role::Tab && name(node) == Some("top \u{b7} Schematic")
+        })
         .expect("the scrolled-out first tab is in the menu");
     let bounds = row.bounds().expect("the menu row has bounds");
     let at = egui::pos2(
@@ -1151,7 +1152,7 @@ fn the_hidden_tabs_button_lists_the_tabs_out_of_view_and_opens_one() {
     let nodes = settled_strip(&ctx, &mut app);
     let first = tab_nodes(&nodes)
         .into_iter()
-        .find(|tab| name(tab) == Some("top"))
+        .find(|tab| name(tab) == Some("top \u{b7} Schematic"))
         .and_then(egui::accesskit::Node::bounds)
         .expect("the opened document has a tab");
     assert!(
