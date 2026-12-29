@@ -1587,6 +1587,25 @@ fn a_braced_part_of_a_source_expression_is_one_operand() {
     }
 }
 
+// LTspice 26 starts all four capacitors at 8 V.
+#[test]
+fn a_start_voltage_is_read_as_a_whole_expression() {
+    for value in ["2*{1+q}", "{1+q}*2", "2*(1+q)", "4+q+1"] {
+        let netlist = parse(&format!(
+            "* start voltages\n.param q=3\nc1 top 0 1\nr1 top 0 1g\nx1 in cell q=3\n\
+             .subckt cell in q=1\nc1 in 0 1\nr1 in 0 1g\n.ic v(in)={value}\n.ends\n\
+             c2 last 0 1\nr2 last 0 1g\n.ic v(top)={value} v(last)=5\n.end\n"
+        ));
+        let started = tran_voltages(&netlist, 1e-6, 0.0, &["top", "in", "last"]);
+        for (node, (actual, expected)) in ["top", "in", "last"]
+            .iter()
+            .zip(started.into_iter().zip([8.0, 8.0, 5.0]))
+        {
+            assert_close(&format!("{value}: {node}"), actual, expected, 1e-6);
+        }
+    }
+}
+
 // ngspice-46 reads any card that starts `.param` as one, and then takes the
 // `.elseif` branch: V(m) = 5k / (2k + 5k).
 #[test]

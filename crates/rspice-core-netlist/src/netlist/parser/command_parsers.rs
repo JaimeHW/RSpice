@@ -2513,7 +2513,7 @@ fn parse_voltage_hint_value(
         };
         let end = stream.checkpoint();
         stream.restore_checkpoint(start);
-        let voltage = match expect_value(stream, line_num, params) {
+        let voltage = match expect_voltage_hint_level(stream, line_num, params) {
             Ok(value) => value,
             Err(err) if !stream.binding_numeric_values() && parameter_error_can_defer(&err) => {
                 Value::NAN
@@ -2527,7 +2527,7 @@ fn parse_voltage_hint_value(
         return Ok((voltage, Some(expression)));
     }
 
-    match expect_value(stream, line_num, params) {
+    match expect_voltage_hint_level(stream, line_num, params) {
         Ok(value) => Ok((value, None)),
         Err(err) => {
             // Rewind only the cursor. Deferred numeric reads retain their
@@ -2536,6 +2536,27 @@ fn parse_voltage_hint_value(
             Err(err)
         }
     }
+}
+
+/// Read one voltage of an `.IC` or `.NODESET` card. LTspice reads arithmetic
+/// written without outer braces, `V(out)=2*{1+gain}`, as one expression.
+fn expect_voltage_hint_level(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &ParamContext,
+) -> Result<Value, ParseError> {
+    let start = stream.checkpoint();
+    let Some(expression) = take_unbraced_arithmetic(stream, params, |_| false) else {
+        return expect_value(stream, line_num, params);
+    };
+    // A retried read finds the numbers it has bound by where they start.
+    let end = stream.checkpoint();
+    stream.restore_checkpoint(start);
+    let value = stream
+        .numeric_expression(&expression, params)
+        .map_err(|error| ParseError::InvalidValue(error.to_string()))?;
+    stream.restore_checkpoint(end);
+    Ok(value)
 }
 
 fn collect_voltage_hint_expression(
@@ -2558,7 +2579,12 @@ fn collect_voltage_hint_expression(
 
         let token = stream.peek().clone();
         let fragment = match &token.kind {
-            TokenKind::Expression(expr) => expr.clone(),
+            TokenKind::Expression(expr)
+                if braced_part_stands_alone(&expression, &stream.peek_n(1).kind) =>
+            {
+                expr.clone()
+            }
+            TokenKind::Expression(expr) => format!("({expr})"),
             TokenKind::Ident(_)
             | TokenKind::Number(_)
             | TokenKind::Equals
