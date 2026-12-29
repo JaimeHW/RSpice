@@ -401,6 +401,51 @@ fn classic_mos_gate_slope_retains_a_small_unlimited_drain_bias() {
 }
 
 #[test]
+fn level6_body_slope_survives_square_root_clamping() {
+    let engine = Engine::new(SimulationConfig::default());
+    for (kind, p) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+        // The local body bias exceeds 2 PHI in saturation and both channel directions.
+        for (drain, body) in [(2.0, 0.25), (0.25, 0.25), (-0.25, 0.0)] {
+            let deck = |vb: f64| {
+                format!(
+                    "Body slope\nVD d 0 {}\nVG g 0 {}\nVB b 0 {vb} AC 1\nM1 d g 0 b m W=10u L=1u\n\
+                 .model m {kind}(LEVEL=6 VTO={} KC=500u KV=1 NC=1 NV=1 PHI=.1 GAMMA=.1 GAMMA1=.3 IS=0)\n.end\n",
+                    p * drain,
+                    p * 1.5,
+                    p * 0.3,
+                )
+            };
+            let current = |v| {
+                engine
+                    .run_dc_op(&parse(&deck(v)))
+                    .unwrap()
+                    .branch_current_named("VD")
+                    .unwrap()
+            };
+            let bias = p * body;
+            let expected = (current(bias + 1e-6) - current(bias - 1e-6)) / 2e-6;
+            assert!(expected.abs() > 1e-5);
+            let text = deck(bias);
+            let ac = branch_current(&solve_one(&text), "VD").re;
+            let sensitivity = engine
+                .run_sensitivity_dc_complete_with_abort(
+                    &parse(&text),
+                    rspice_core::analysis::AcSensitivityOutput::BranchCurrent("VD".into()),
+                    &["VB".into()],
+                    &rspice_core::NoAbort,
+                )
+                .unwrap();
+            for slope in [ac, sensitivity.get("VB").unwrap().absolute] {
+                assert!(
+                    (slope / expected - 1.0).abs() < 1e-7,
+                    "{kind} {drain} V: {slope} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn reverse_mos_channel_retains_small_output_conductance_beside_large_transconductance() {
     use rspice_core::engine::SpiceDialect;
     for dialect in [

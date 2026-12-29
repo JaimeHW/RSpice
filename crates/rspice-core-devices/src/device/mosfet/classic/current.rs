@@ -510,7 +510,8 @@ impl Mosfet {
         }
 
         let vonbm = if sarg1 <= 0.0 {
-            0.0
+            // Only the square-root term clamps. VON still contains -GAMMA1 * Vbs.
+            self.gamma1
         } else if vbsvbd <= 0.0 {
             self.gamma1 + self.gamma / (2.0 * sarg1)
         } else {
