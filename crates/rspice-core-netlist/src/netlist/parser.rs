@@ -1265,6 +1265,7 @@ fn parse_netlist_impl(
     if let Some(seed) = options.statistical_seed {
         state.options.seed = Some(seed);
     }
+    let drawn_by_lines = state.params.statistical_draw_count();
     let completion = (|| -> Result<(), ParseWithAbortError> {
         named_parts::read(&mut state, abort)?;
         let refusals = resolve_pending_ako_models(
@@ -1350,11 +1351,11 @@ fn parse_netlist_impl(
                 names: read.names.clone(),
             });
         }
-        // The elements draw after everything the deck drew as it was read, so
-        // none of them repeats a number a parameter or a model has.
-        state.params.mark_parse_statistical_draws();
         Ok(())
     })();
+    if state.params.statistical_draw_count() != drawn_by_lines {
+        state.params.mark_parse_statistical_draws();
+    }
     let completion_error = completion
         .err()
         .map(|error| state.temperature_options.prefer_error(error));
@@ -5989,7 +5990,28 @@ fn for_each_card_line_with_abort(
 /// Dispatch one logical line through the conditional gate: conditional
 /// directives update the block stack, lines inside false branches are
 /// skipped, and everything else flows to `process_line`.
+///
+/// The build draws after what a line outside a subcircuit drew, so no element
+/// repeats a number a parameter or a model has. What a subcircuit's own lines
+/// draw here is kept by nobody: each instance draws them again.
 fn process_line_gated(
+    line: &str,
+    line_num: usize,
+    origin: &NetlistSourceLocation,
+    state: &mut ParseState,
+    source_is_included: bool,
+    abort: &dyn AbortSignal,
+) -> Result<(), ParseWithAbortError> {
+    let outside = state.subckt_stack.is_empty();
+    let drawn = state.params.statistical_draw_count();
+    let processed = process_followed_line(line, line_num, origin, state, source_is_included, abort);
+    if outside && state.subckt_stack.is_empty() && state.params.statistical_draw_count() != drawn {
+        state.params.mark_parse_statistical_draws();
+    }
+    processed
+}
+
+fn process_followed_line(
     line: &str,
     line_num: usize,
     origin: &NetlistSourceLocation,
