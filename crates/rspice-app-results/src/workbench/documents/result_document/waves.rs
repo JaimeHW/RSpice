@@ -577,7 +577,12 @@ fn nothing_plotted_hint(state: &ResultsParts<'_>) -> &'static str {
             "Drag signals here from the Data browser, or click this pane and tick them."
         };
     }
-    let from_deck = state.model.simulation.active_run().is_some_and(|run| {
+    let run = state.model.simulation.active_run();
+    // Nothing runs again to save more signals of an imported run.
+    if run.is_some_and(|run| run.lifecycle == crate::state::SimulationRunLifecycle::Imported) {
+        return "Tick signals in the Data browser.";
+    }
+    let from_deck = run.is_some_and(|run| {
         run.analyses.iter().any(|analysis| {
             analysis.provenance().is_some_and(|provenance| {
                 provenance.source_domain() == crate::state::AnalysisResultSourceDomain::ManualDeck
