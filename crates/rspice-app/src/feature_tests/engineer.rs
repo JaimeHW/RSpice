@@ -301,10 +301,9 @@ impl Engineer {
         self.cell_sheet("top");
     }
 
-    /// The tab of the cell `cell`'s schematic, which its cell names alone,
-    /// as [`Self::top_sheet`].
+    /// Switch to the cell's schematic tab, even when its symbol is also open.
     pub(super) fn cell_sheet(&mut self, cell: &str) {
-        let tab = cell.to_owned();
+        let tab = format!("{cell} \u{b7} Schematic");
         if !self
             .step(Vec::new())
             .iter()

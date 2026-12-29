@@ -557,7 +557,7 @@ impl InPlace {
 fn leaving_by_the_sheet_tab_closes_the_tab_the_session_opened() {
     let mut fixture = InPlace::new();
     fixture.enter();
-    fixture.replay.click("top", Role::Tab);
+    fixture.replay.click("top \u{b7} Schematic", Role::Tab);
     let state = &fixture.replay.app.state;
     assert_eq!(state.model.workspace.content.active_view, fixture.parent);
     assert!(state.design.symbol.in_place.is_none());
