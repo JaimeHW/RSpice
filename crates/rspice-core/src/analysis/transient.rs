@@ -499,7 +499,28 @@ pub(crate) fn compare_output_times(left: Value, right: Value) -> std::cmp::Order
 pub struct TransientOutputProjection {
     source_len: usize,
     times: Vec<Value>,
-    coordinates: Vec<TransientOutputCoordinate>,
+    coordinates: OutputRows,
+}
+
+/// A contiguous span reads one slice per signal and needs no per-row coordinates.
+#[derive(Debug, Clone, PartialEq)]
+enum OutputRows {
+    Accepted(std::ops::Range<usize>),
+    Scheduled(Vec<TransientOutputCoordinate>),
+}
+
+impl OutputRows {
+    fn scheduled(coordinates: Vec<TransientOutputCoordinate>) -> Self {
+        if let Some(&TransientOutputCoordinate::Accepted(first)) = coordinates.first()
+            && coordinates
+                .iter()
+                .zip(first..)
+                .all(|(row, index)| *row == TransientOutputCoordinate::Accepted(index))
+        {
+            return Self::Accepted(first..first + coordinates.len());
+        }
+        Self::Scheduled(coordinates)
+    }
 }
 
 impl TransientOutputProjection {
@@ -534,7 +555,7 @@ impl TransientOutputProjection {
             return Ok(TransientOutputProjection {
                 source_len: source_times.len(),
                 times,
-                coordinates,
+                coordinates: OutputRows::scheduled(coordinates),
             });
         }
         check_output_window(start_time, stop_time)?;
@@ -558,9 +579,7 @@ impl TransientOutputProjection {
         Ok(TransientOutputProjection {
             source_len: source_times.len(),
             times: source_times[first..last].to_vec(),
-            coordinates: (first..last)
-                .map(TransientOutputCoordinate::Accepted)
-                .collect(),
+            coordinates: OutputRows::Accepted(first..last),
         })
     }
 
@@ -589,6 +608,14 @@ impl TransientOutputProjection {
             requested.len(),
             max_points,
         )?;
+        let first = source_times.partition_point(|time| *time < requested[0]);
+        if source_times[first..].starts_with(requested) {
+            return Ok(Self {
+                source_len: source_times.len(),
+                times: requested.to_vec(),
+                coordinates: OutputRows::Accepted(first..first + requested.len()),
+            });
+        }
         let mut coordinates = Vec::with_capacity(requested.len());
         for &time in requested {
             let coordinate = match source_times
@@ -615,7 +642,7 @@ impl TransientOutputProjection {
         Ok(Self {
             source_len: source_times.len(),
             times: requested.to_vec(),
-            coordinates,
+            coordinates: OutputRows::Scheduled(coordinates),
         })
     }
 
@@ -634,12 +661,16 @@ impl TransientOutputProjection {
                 self.source_len
             ));
         }
-        Ok(self
-            .coordinates
-            .iter()
-            .enumerate()
-            .map(|(row, coordinate)| coordinate.sample(|| self.times[row], |index| values[index]))
-            .collect())
+        Ok(match &self.coordinates {
+            OutputRows::Accepted(rows) => values[rows.clone()].to_vec(),
+            OutputRows::Scheduled(coordinates) => coordinates
+                .iter()
+                .enumerate()
+                .map(|(row, coordinate)| {
+                    coordinate.sample(|| self.times[row], |index| values[index])
+                })
+                .collect(),
+        })
     }
 }
 
@@ -3125,6 +3156,42 @@ mod tests {
         assert_eq!(result.try_voltage_at(1, 1), Some(2.0));
         assert_eq!(result.try_voltage_at(1, 2), None);
         assert_eq!(result.try_voltage_at(2, 0), None);
+    }
+
+    #[test]
+    fn contiguous_output_spans_copy_the_requested_slice_of_every_signal() {
+        let times = [0., 1., 2., 3., 4.];
+        let signal = [2., -0., 7., 1., -3.];
+        for range in [0..5, 1..5, 0..4, 1..4, 3..4] {
+            let requested = &times[range.clone()];
+            let start = requested[0];
+            let stop = requested[requested.len() - 1];
+            let project = |points: &[Value]| {
+                TransientOutputProjection::from_accepted_times(
+                    &times,
+                    points,
+                    None,
+                    start,
+                    stop,
+                    requested.len(),
+                )
+                .unwrap()
+            };
+            let span = project(&[]);
+            assert_eq!(span, project(requested));
+            assert_eq!(
+                span,
+                TransientOutputProjection::interpolate_times(&times, requested, requested.len(),)
+                    .unwrap()
+            );
+            assert_eq!(span.times(), requested);
+            assert_eq!(span.project(&signal).unwrap(), signal[range]);
+            assert!(span.project(&signal[..4]).is_err());
+            assert!(span.project(&[0.; 6]).is_err());
+        }
+
+        let sparse = TransientOutputProjection::interpolate_times(&times, &[1., 3.], 2).unwrap();
+        assert_eq!(sparse.project(&signal).unwrap(), [-0., 1.]);
     }
 
     #[test]
