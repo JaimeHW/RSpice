@@ -801,8 +801,11 @@ impl Engine {
                         )));
                     }
                     previous_cycle_start = Some(cycle_start);
-                    let clocks =
-                        crate::circuit::VoltageSources::pulse_event_clocks(cycle_start, tr, tf, pw);
+                    let clocks = crate::circuit::VoltageSources::repeated_pulse_clocks(
+                        [td, tr, tf, pw, per],
+                        cycle as Value,
+                        cycle_start,
+                    );
                     // The reset is independently projected. Adding PER
                     // to a rounded start can land a clock past it.
                     let reset = if per_valid {

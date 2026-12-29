@@ -172,6 +172,41 @@ fn pulse_ramps_use_the_plateau_clock_and_preserve_finite_slopes() {
 }
 
 #[test]
+fn delayed_pulse_falls_preserve_the_period_boundary_and_its_neighbors() {
+    let period = 1e-8;
+    let rate = 1. / 1e-9;
+    // Adding the span to the rounded cycle start lands a tick late at
+    // 2 us and a tick early at 5 us. Nearby delays must stay in order.
+    for (count, offsets) in [
+        (200_f64, [-2., -0.125, 0., 0.125]),
+        (500., [-0.125, 0., 0.125, 2.]),
+    ] {
+        let seam = count * period;
+        let tick = seam.next_up() - seam;
+        for (offset, end) in offsets
+            .into_iter()
+            .zip([seam.next_down(), seam, seam, seam.next_up()])
+        {
+            let delay = 2e-9 + offset * tick;
+            let timing = [delay, 1e-9, 1e-9, 6e-9, period];
+            let base = period.mul_add(count - 1., delay);
+            assert_eq!(
+                VoltageSources::repeated_pulse_clocks(timing, count - 1., base)[3],
+                end
+            );
+            let pair = sources(pulse(timing, 0.), SpiceDialect::BestAvailable);
+            check_slopes(&pair, end.next_down(), [-rate, -rate]);
+            check_slopes(&pair, end, [-rate, 0.]);
+            check_slopes(&pair, end.next_up(), [0., 0.]);
+            check(&pair, end, [0., 0.]);
+            assert!(pair.0.transient_value_at(0, end.next_down()) > 0.);
+            assert_eq!(pair.0.transient_value_at(0, end), 0.);
+            assert_eq!(pair.0.transient_value_at(0, end.next_up()), 0.);
+        }
+    }
+}
+
+#[test]
 fn physical_source_slopes_select_both_pulse_corners_without_clock_perturbation() {
     for scale in [2.0_f64.powi(-900), 1.0, 2.0_f64.powi(900)] {
         let pair = sources(

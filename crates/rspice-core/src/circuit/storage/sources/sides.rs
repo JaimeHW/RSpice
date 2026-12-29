@@ -142,6 +142,36 @@ impl VoltageSources {
         [base, base + rise, base + plateau, base + (plateau + fall)]
     }
 
+    /// Repeat the first cycle's fall endpoint on a whole-period clock
+    /// when it landed there exactly. Adding the span to the rounded base
+    /// otherwise moves a later endpoint one tick ahead or behind.
+    #[doc(hidden)]
+    #[inline]
+    pub fn repeated_pulse_clocks(
+        [delay, rise, fall, width, period]: [Value; 5],
+        cycle: Value,
+        base: Value,
+    ) -> [Value; 4] {
+        let mut clocks = Self::pulse_event_clocks(base, rise, fall, width);
+        if cycle > 0.0 && delay > 0.0 && delay < period {
+            let seam = (cycle + 1.0) * period;
+            let plateau = rise + width;
+            let span = plateau + fall;
+            let first = delay + span;
+            // A neighboring delay may land on the seam. It cannot put
+            // the end on the opposite side of it. Move only coincident
+            // corners or ones that would otherwise cross the new end.
+            if (first <= period && clocks[3] > seam) || (first >= period && clocks[3] < seam) {
+                let preceding =
+                    |offset, at: Value| if offset == span { seam } else { at.min(seam) };
+                clocks[1] = preceding(rise, clocks[1]);
+                clocks[2] = preceding(plateau, clocks[2]);
+                clocks[3] = seam;
+            }
+        }
+        clocks
+    }
+
     // Near the end of a cycle already active at zero, even a correctly
     // reduced phase can be too coarse to resolve the falling segment.
     #[inline]
@@ -222,7 +252,10 @@ impl VoltageSources {
             } else {
                 (rise + width, rise + width + fall)
             };
-            if phase <= start || phase >= end || (phase - start > margin && end - phase > margin) {
+            if phase <= start
+                || phase > end + margin
+                || (phase - start > margin && end - phase > margin)
+            {
                 return phase;
             }
         }
@@ -261,7 +294,7 @@ impl VoltageSources {
             0.0
         };
         let mut selected: Option<(Value, Value)> = None;
-        let mut preceding_start: Option<Value> = None;
+        let mut preceding_start: Option<(Value, Value)> = None;
         for delta in [-1.0, 0.0, 1.0] {
             let cycle = center + delta;
             if !cycle.is_finite() || cycle < 0.0 || (!repeating && cycle != 0.0) {
@@ -279,11 +312,12 @@ impl VoltageSources {
             };
             // A late endpoint of the previous cycle can round a clock
             // past its reset. Only the next pulse owns that instant.
-            if time > reset {
+            if time > reset || time < base {
                 continue;
             }
-            if base <= time && preceding_start.is_none_or(|old| base > old) {
-                preceding_start = Some(base);
+            let clocks = Self::repeated_pulse_clocks(timing, cycle, base);
+            if preceding_start.is_none_or(|(old, _)| base > old) {
+                preceding_start = Some((base, clocks[3]));
             }
             for (index, offset) in offsets
                 .into_iter()
@@ -297,7 +331,7 @@ impl VoltageSources {
                 {
                     continue;
                 }
-                let event = if index == 4 { reset } else { base + offset };
+                let event = if index == 4 { reset } else { clocks[index] };
                 if event != time {
                     continue;
                 }
@@ -313,9 +347,21 @@ impl VoltageSources {
                 }
             }
         }
-        selected
-            .map(|(_, phase)| phase)
-            .or_else(|| preceding_start.map(|base| time - base))
+        selected.map(|(_, phase)| phase).or_else(|| {
+            preceding_start.map(|(base, end)| {
+                // A corrected endpoint can put the rounded local phase
+                // across a corner from the physical clock. Respect its side.
+                let phase = time - base;
+                let span = offsets[3];
+                if time > end && phase < span {
+                    span
+                } else if time < end && phase >= span {
+                    span - (end - time)
+                } else {
+                    phase
+                }
+            })
+        })
     }
 
     // Project the neighboring cycle starts on the scheduler clock. The
@@ -326,7 +372,7 @@ impl VoltageSources {
         period: Value,
         time: Value,
         side: SourceTimeSide,
-    ) -> Option<Value> {
+    ) -> Option<(Value, Value)> {
         let cycle = ((time - origin) / period).floor();
         if !cycle.is_finite() || cycle.abs() >= (1_u64 << 52) as Value {
             return None;
@@ -335,13 +381,13 @@ impl VoltageSources {
         let base = at(0.0);
         if before(time, base, side) {
             let previous = at(-1.0);
-            (!before(time, previous, side)).then_some(previous)
+            (!before(time, previous, side)).then_some((cycle - 1.0, previous))
         } else {
             let next = at(1.0);
             if before(time, next, side) {
-                Some(base)
+                Some((cycle, base))
             } else {
-                before(time, at(2.0), side).then_some(next)
+                before(time, at(2.0), side).then_some((cycle + 1.0, next))
             }
         }
     }
@@ -368,13 +414,13 @@ impl VoltageSources {
         if before(time, origin, side) || !before(time, train_end, side) {
             return Some(0.0);
         }
-        let base = if period.is_finite() && period > 0.0 {
+        let (cycle, base) = if period.is_finite() && period > 0.0 {
             Self::pulse_cycle_on_side(origin, period, time, side)?
         } else {
-            origin
+            (0.0, origin)
         };
         let [low, high] = levels;
-        let [_, up, plateau, end] = Self::pulse_event_clocks(base, rise, fall, width);
+        let [_, up, plateau, end] = Self::repeated_pulse_clocks(timing, cycle, base);
         Some(if before(time, up, side) {
             pulse_slope(low, high, rise)
         } else if !before(time, plateau, side) && before(time, end, side) {

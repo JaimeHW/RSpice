@@ -621,7 +621,7 @@ impl VoltageSources {
             return cutoff;
         }
         let origin = Self::first_pulse_event_cycle(delay, period, span);
-        let Some(mut last) =
+        let Some((cycle, mut last)) =
             Self::pulse_cycle_on_side(origin, period, cutoff, SourceTimeSide::LeftLimit)
         else {
             return cutoff;
@@ -634,7 +634,7 @@ impl VoltageSources {
         if last < delay {
             return cutoff;
         }
-        cutoff.min(Self::pulse_event_clocks(last, rise, fall, width)[3])
+        cutoff.min(Self::repeated_pulse_clocks(timing, cycle, last)[3])
     }
 
     /// Only a completed, finite burst can be dropped from the PSS clocks.
