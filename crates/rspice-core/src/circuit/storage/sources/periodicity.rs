@@ -491,30 +491,28 @@ impl VoltageSources {
                 if reverse {
                     // In reverse the first changing segment plays last
                     // and finishes at its earlier authored knot.
-                    last_change.get_or_insert(last);
+                    last_change.get_or_insert((last, time));
                 } else {
-                    last_change = Some(time);
+                    last_change = Some((time, last));
                 }
                 previous = value;
             }
             last = time;
         }
-        let Some(last_change) = last_change else {
+        let Some((last_change, change_start)) = last_change else {
             return if zero_before_delay && delay > 0.0 && first_value != 0.0 {
                 SteadyDrive::Settles { at: delay }
             } else {
                 SteadyDrive::Constant
             };
         };
-        // A negative table offset can move every knot before TD. A
-        // source held at zero until TD has yet to make its first change.
+        let project =
+            |time: Value| file.map_or_else(|| delay + time, |file| file.project_time(time, delay));
+        let masked = zero_before_delay && delay > 0.0;
+        let final_value = if reverse { first_value } else { previous };
         let active_from = |time: Value| {
-            let at = file.map_or_else(|| delay + time, |file| file.project_time(time, delay));
-            if zero_before_delay && delay > 0.0 {
-                at.max(delay)
-            } else {
-                at
-            }
+            let at = project(time);
+            if masked { at.max(delay) } else { at }
         };
         // Replaying a hold adds no clock. Compare in authored time,
         // before a large shift can round adjacent knots together.
@@ -526,6 +524,15 @@ impl VoltageSources {
                 } else {
                     SteadyDrive::Aperiodic
                 }
+            }
+            // A hidden ramp ending at zero by TD never changes the
+            // masked source. Keep any vertical step on TD itself.
+            _ if masked
+                && final_value == 0.0
+                && project(last_change) <= delay
+                && project(change_start) < delay =>
+            {
+                SteadyDrive::Constant
             }
             _ => SteadyDrive::Settles {
                 at: active_from(last_change),
@@ -1302,6 +1309,39 @@ mod tests {
             assert_ne!(at(end - 1.0), at(end));
             assert_eq!(at(end), at(end + 1.0));
         }
+    }
+
+    #[test]
+    fn steady_pwl_drive_skips_only_hidden_returns_to_zero() {
+        use SteadyDrive::{Constant, Settles};
+        let points = [(0., 1.), (1., 0.), (3., 0.)];
+        for offset in [-2.0, -1.0, -0.75] {
+            let wave = crate::device::pwl_file::PwlWaveform::new(points.to_vec())
+                .unwrap()
+                .with_scaling(1., 1., offset, 0.);
+            for repeat in [None, Some(1.25)] {
+                let drive = VoltageSources::steady_pwl_drive(
+                    wave.raw_time_points(),
+                    5.,
+                    Some(&wave),
+                    repeat,
+                    true,
+                );
+                assert_eq!(
+                    drive,
+                    if offset <= -1.0 {
+                        Constant
+                    } else {
+                        Settles { at: 5.25 }
+                    }
+                );
+            }
+        }
+        let spike = [(-1., 0.), (0., 1.), (0., 0.), (1., 0.)];
+        assert_eq!(
+            VoltageSources::steady_pwl_drive(spike.into_iter(), 5., None, None, true),
+            Settles { at: 5. }
+        );
     }
 
     #[test]
