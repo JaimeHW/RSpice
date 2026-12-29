@@ -629,10 +629,7 @@ fn vcd_imports_initialized_digital_events() {
     let parsed = parse_vcd(vcd, ResultImportFormat::Vcd).expect("VCD");
     assert_eq!(
         parsed.notes,
-        vec![
-            "1 vector variable is retained as a declared digital bus over its member traces."
-                .to_owned()
-        ],
+        vec!["1 vector variable is also kept as a bus.".to_owned()],
         "a two-state file decides nothing about its samples; it does state what it declared"
     );
     assert_eq!(
@@ -1018,7 +1015,7 @@ fn a_two_bus_dump_imports_as_two_declarations_over_their_members() {
         parsed
             .notes
             .iter()
-            .any(|note| note == "2 vector variables are retained as declared digital buses over their member traces."),
+            .any(|note| note == "2 vector variables are also kept as buses."),
         "unexpected notes: {:?}",
         parsed.notes
     );
@@ -1059,7 +1056,7 @@ fn a_vector_wider_than_an_exact_f64_integer_imports_as_a_bus() {
     assert_eq!(parsed.waveforms.len(), 64);
     assert!(
         parsed.notes.iter().any(|note| note.starts_with(
-            "1 vector variable is wider than 53 bits, which no f64 sample holds exactly"
+            "1 vector variable is wider than 53 bits. Each is plotted as one signal per bit"
         )),
         "unexpected notes: {:?}",
         parsed.notes

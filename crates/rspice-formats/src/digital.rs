@@ -355,6 +355,7 @@ fn present_document(
     let rows = TickRows::of(&document);
     let time = rows.seconds(timescale_seconds, format, policy.samples)?;
     let mut signals: Vec<(String, SampleChanges)> = Vec::new();
+    let mut logic = Vec::new();
     let mut aliases = Vec::new();
     let mut change_count = 0_usize;
     let mut unknown_changes = 0_usize;
@@ -435,12 +436,24 @@ fn present_document(
                 Some((change.tick, value))
             });
             signals.push((name, rows.column(changes, format)?));
+            logic.push(signal.kind == rspice_core::io::VcdSignalKind::Logic);
         }
     }
 
+    let mut data = assemble_imported_changes(format, time, signals, policy.samples)
+        .map_err(DigitalReadError::ResultData)?;
+    // A level or a word's code is a bare number; unstated, a transient's
+    // signal reads as a voltage. What a real variable measures stays open.
+    for (waveform, _) in data
+        .waveforms
+        .iter_mut()
+        .zip(logic)
+        .filter(|(_, logic)| *logic)
+    {
+        waveform.unit = Some("1".to_owned());
+    }
     let mut parsed = DecodedDigital {
-        data: assemble_imported_changes(format, time, signals, policy.samples)
-            .map_err(DigitalReadError::ResultData)?,
+        data,
         notes: Vec::new(),
         event_payload: None,
         event_dump: None,
@@ -449,9 +462,8 @@ fn present_document(
     parsed.notes.extend(unknown_values_note(unknown_changes));
     if expanded_vectors > 0 {
         parsed.notes.push(format!(
-            "{} wider than {MAX_EXACT_VECTOR_BITS} bits, which no f64 sample holds exactly; each \
-             is plotted as one column per bit. The retained event history carries them whole, as \
-             declared buses.",
+            "{} wider than {MAX_EXACT_VECTOR_BITS} bits. Each is plotted as one signal per bit, \
+             and the run keeps it whole as a bus.",
             vector_variables(expanded_vectors)
         ));
     }
@@ -460,11 +472,10 @@ fn present_document(
             && !digital_buses.is_empty()
         {
             parsed.notes.push(if digital_buses.len() == 1 {
-                "1 vector variable is retained as a declared digital bus over its member traces."
-                    .to_owned()
+                "1 vector variable is also kept as a bus.".to_owned()
             } else {
                 format!(
-                    "{} retained as declared digital buses over their member traces.",
+                    "{} also kept as buses.",
                     vector_variables(digital_buses.len())
                 )
             });
