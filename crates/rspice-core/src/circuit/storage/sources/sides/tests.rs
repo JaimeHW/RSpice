@@ -209,6 +209,37 @@ fn advanced_fractional_pulse_ends_on_its_residual_clock() {
 }
 
 #[test]
+fn a_bounded_pulse_stops_on_the_projected_reset_without_a_partial_restart() {
+    use crate::netlist::PulseTimingRule::{Dialect, Qspice};
+
+    let period = 0.1_f64;
+    let width = 0.0005;
+    let fall = 0.0005;
+    for (delay, count, reset) in [(0.1, 12.0, 1.3_f64), (-0.0015, 3.0, 0.2985)] {
+        let rise = 2.0 * (reset.next_up() - reset);
+        for rule in [Dialect, Qspice] {
+            let bounds =
+                |n| VoltageSources::pulse_event_bounds(delay, period, rise + width + fall, n, rule);
+            assert_eq!(bounds(count).1, reset);
+            let fraction = count + 1.0 / 512.0;
+            assert_eq!(bounds(fraction).1, period.mul_add(fraction, delay));
+
+            let mut spec = pulse([delay, rise, fall, width, period], count);
+            let SourceSpec::Pulse { timing_rule, .. } = &mut spec else {
+                unreachable!()
+            };
+            *timing_rule = rule;
+            let pair = sources(spec, SpiceDialect::BestAvailable);
+            for time in [reset.next_down(), reset, reset.next_up()] {
+                check(&pair, time, [0.0; 2]);
+                assert_eq!(pair.0.transient_value_at(0, time), 0.0);
+                assert_eq!(pair.0.right_derivative_at_time(0, time), 0.0);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_collapsed_rise_cannot_restart_a_completed_pulse() {
     for delay in [0.0, -1.0] {
         for (count, incoming) in [(2.0, 0.0), (2.25, 1.0)] {

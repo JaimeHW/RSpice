@@ -313,7 +313,14 @@ impl VoltageSources {
                     SteadyDrive::Settles {
                         at: Self::pulse_last_change(
                             [delay, rise, fall, width, period],
-                            Self::pulse_train_end(delay, period, *pulse_count, *timing_rule),
+                            Self::pulse_train_end(
+                                delay,
+                                period,
+                                rise + width + fall,
+                                *pulse_count,
+                                *timing_rule,
+                                None,
+                            ),
                         ),
                     }
                 } else {

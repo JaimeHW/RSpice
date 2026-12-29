@@ -2435,7 +2435,14 @@ impl VoltageSources {
     ) -> (Value, Value) {
         (
             Self::first_pulse_event_cycle(delay, period, maximum_offset),
-            Self::pulse_train_end(delay, period, pulse_count, timing_rule),
+            Self::pulse_train_end(
+                delay,
+                period,
+                maximum_offset,
+                pulse_count,
+                timing_rule,
+                None,
+            ),
         )
     }
 
@@ -2445,28 +2452,44 @@ impl VoltageSources {
     pub(crate) fn pulse_train_end(
         delay: Value,
         period: Value,
+        maximum_offset: Value,
         pulse_count: Value,
         timing_rule: crate::netlist::PulseTimingRule,
+        sample: Option<Value>,
     ) -> Value {
-        if pulse_count > 0.0 && period.is_finite() && period > 0.0 {
-            if delay < 0.0 {
-                // QSPICE considers the pulse expired at startup when the
-                // rounded duration exactly equals the advance. A fused
-                // residual here could invent a short pulse after zero.
-                let end = period.mul_add(pulse_count, delay);
-                if end > 0.0
-                    && timing_rule == crate::netlist::PulseTimingRule::Qspice
-                    && period * pulse_count == -delay
-                {
-                    return 0.0;
-                }
-                end
-            } else {
-                delay + pulse_count * period
-            }
-        } else {
-            Value::INFINITY
+        if !(pulse_count > 0.0 && period.is_finite() && period > 0.0) {
+            return Value::INFINITY;
         }
+        let end = period.mul_add(pulse_count, delay);
+        if delay >= 0.0 || end <= 0.0 {
+            return end;
+        }
+        // QSPICE considers the pulse expired at startup when the
+        // rounded duration exactly equals the advance. A fused
+        // residual here could invent a short pulse after zero.
+        if timing_rule == crate::netlist::PulseTimingRule::Qspice && period * pulse_count == -delay
+        {
+            return 0.0;
+        }
+        // After dropping negative cycles, the first positive start can
+        // itself be rounded. An integer count must stop on that grid's
+        // reset, or the next pulse can start for a single clock.
+        // During sampling the adjustment matters only in the final period.
+        if delay < -maximum_offset
+            && sample.is_none_or(|time| time + period >= end)
+            && pulse_count.fract() == 0.0
+        {
+            let origin = Self::first_pulse_event_cycle(delay, period, maximum_offset);
+            if origin > 0.0 {
+                let cycle = ((end - origin) / period).round();
+                // Allow for rounding in the endpoint, subtraction and
+                // quotient. Beyond this range keep the fused endpoint.
+                if (0.0..(1_u64 << 50) as Value).contains(&cycle) {
+                    return period.mul_add(cycle, origin);
+                }
+            }
+        }
+        end
     }
 
     #[inline]

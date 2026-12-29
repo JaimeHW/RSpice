@@ -652,7 +652,14 @@ impl VoltageSources {
                 {
                     return if DERIVATIVE { 0.0 } else { *v2 };
                 }
-                let end = Self::pulse_train_end(delay, period, *pulse_count, *timing_rule);
+                let end = Self::pulse_train_end(
+                    delay,
+                    period,
+                    rise + width + fall,
+                    *pulse_count,
+                    *timing_rule,
+                    Some(time),
+                );
                 if DERIVATIVE
                     && let Some(rate) = Self::pulse_rate_on_side(
                         [*v1, *v2],
