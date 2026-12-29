@@ -853,3 +853,38 @@ fn a_constant_function_can_supply_a_later_routines_pattern_width() {
     endmodule"#;
     assert_eq!(execute(source, ["result"]), ["01111111"]);
 }
+
+#[test]
+fn unpacked_defaults_follow_specialized_extents_and_packed_element_types() {
+    let source = r#"module leaf #(parameter int D=1)();
+        logic [0:1][3:0] rows[D];
+        bit [3:0] bits[2:1][-3:-2];
+        logic [15:0] packed_rows, words;
+        initial begin
+            rows='{default:'{1,0,0,1}};
+            packed_rows={rows[0],rows[D-1]};
+            bits='{'{default:4'bx1z1},'{default:4'ha}};
+            words={bits[2][-3],bits[2][-2],bits[1][-3],bits[1][-2]};
+        end
+    endmodule
+    module m; leaf #(.D(4)) u(); endmodule"#;
+    assert_eq!(
+        execute(source, ["u.packed_rows", "u.words"]),
+        ["1001100110011001", "0101010110101010"]
+    );
+}
+
+#[test]
+fn unpacked_defaults_evaluate_once_per_element_in_declaration_order() {
+    let source = r#"module m;
+        logic [11:0] result;
+        initial begin
+            int i;
+            logic [3:0] words[2:1];
+            i=5;
+            words='{default:i++};
+            result={words[2],words[1],i[3:0]};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["010101100111"]);
+}

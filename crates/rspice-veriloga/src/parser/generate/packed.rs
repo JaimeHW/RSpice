@@ -27,7 +27,7 @@ enum ShapeUse {
 #[derive(Clone)]
 pub(crate) struct Shape {
     axes: std::sync::Arc<[Axis]>,
-    unpacked: usize,
+    unpacked: Unpacked,
     two_state: bool,
     usage: ShapeUse,
     signed_element: Option<usize>,
@@ -40,8 +40,54 @@ pub(crate) struct MemberOrigin<'a> {
     pub index: Option<&'a Expression>,
 }
 
+// Ordinary selections and positional patterns need only the rank. Evaluate
+// extents only for declarations that may have a named array default.
+#[derive(Clone)]
+enum Unpacked {
+    Rank(usize),
+    Extents(std::sync::Arc<[u32]>),
+}
+
+impl Unpacked {
+    fn len(&self) -> usize {
+        match self {
+            Self::Rank(n) => *n,
+            Self::Extents(axes) => axes.len(),
+        }
+    }
+
+    fn resolve(
+        dims: &[ArrayDimension],
+        defaults: bool,
+        constants: &DigitalConstants,
+        time: crate::time_scale::ModuleTimeScale,
+    ) -> Self {
+        let rank = Self::Rank(dims.len());
+        if dims.is_empty() || !defaults {
+            return rank;
+        }
+        let extent = |dim: &ArrayDimension| {
+            let right = bound(&dim.end, constants, time).ok()?;
+            let size = if dim.by_size {
+                u64::try_from(right).ok()?
+            } else {
+                bound(&dim.start, constants, time)
+                    .ok()?
+                    .abs_diff(right)
+                    .checked_add(1)?
+            };
+            u32::try_from(size).ok().filter(|&n| n > 0)
+        };
+        // Leave errors on a shape without defaults to the normal array checker.
+        match dims.iter().map(extent).collect::<Option<Vec<_>>>() {
+            Some(extents) => Self::Extents(extents.into()),
+            None => rank,
+        }
+    }
+}
+
 impl Shape {
-    fn integer(unpacked: usize) -> Self {
+    fn integer(unpacked: Unpacked) -> Self {
         Self {
             axes: std::sync::Arc::from([Axis {
                 range: VectorBounds { msb: 31, lsb: 0 },
@@ -73,7 +119,7 @@ impl Shape {
         Some((
             Self {
                 axes: axes.into(),
-                unpacked: 0,
+                unpacked: Unpacked::Rank(0),
                 two_state,
                 usage: ShapeUse::Data,
                 signed_element,
@@ -95,7 +141,7 @@ impl Shape {
                 },
             ]
             .into(),
-            unpacked: 0,
+            unpacked: Unpacked::Rank(0),
             two_state: false,
             usage: ShapeUse::Data,
             signed_element: None,
@@ -368,7 +414,7 @@ fn vector_axes(
     } else if !inner.is_empty() {
         return Err(error(span, "missing outer packed range"));
     } else if kind == Some(DigitalVariableKind::Integer) {
-        Shape::integer(0).axes
+        Shape::integer(Unpacked::Rank(0)).axes
     } else {
         std::sync::Arc::from([])
     })
@@ -417,7 +463,7 @@ fn prepare_one(
         parameter.name.clone(),
         Shape {
             axes,
-            unpacked: 0,
+            unpacked: Unpacked::Rank(0),
             two_state: parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
             usage: if inner.is_empty() {
                 ShapeUse::PatternOnly
@@ -443,6 +489,14 @@ pub(super) fn flatten(
     constants: &DigitalConstants,
 ) -> Result<HashMap<SmolStr, Shape>, ParseError> {
     let packed = std::mem::take(&mut module.packed_rows);
+    let unpacked = |dims: &[ArrayDimension]| {
+        Unpacked::resolve(
+            dims,
+            module.needs_pattern_types,
+            constants,
+            module.time_scale,
+        )
+    };
     let mut shapes = HashMap::new();
     let nets = module
         .digital_nets
@@ -485,7 +539,7 @@ pub(super) fn flatten(
                 item.name.clone(),
                 Shape {
                     axes: axes.clone(),
-                    unpacked: item.dimensions.len(),
+                    unpacked: unpacked(&item.dimensions),
                     two_state,
                     usage: if inner.is_empty() {
                         ShapeUse::PatternOnly
@@ -497,17 +551,20 @@ pub(super) fn flatten(
             );
         }
     }
-    // A typed port and its corresponding storage declaration must see the
-    // same specialized width. Keep individual axes on the source template.
     for decl in &module.variables {
         if decl.var_type == VarType::Integer {
             for item in &decl.items {
                 if packed.contains_key(&item.name) {
-                    shapes.insert(item.name.clone(), Shape::integer(item.dimensions.len()));
+                    shapes.insert(
+                        item.name.clone(),
+                        Shape::integer(unpacked(&item.dimensions)),
+                    );
                 }
             }
         }
     }
+    // A typed port and its corresponding storage declaration must see the
+    // same specialized width. Keep individual axes on the source template.
     for port in &mut module.port_declarations {
         if let Some(shape) = port.names.first().and_then(|name| shapes.get(name))
             && shape.usage != ShapeUse::PatternOnly
@@ -617,7 +674,7 @@ impl Unroller<'_> {
         {
             return;
         }
-        let Some(consumed) = depth.checked_sub(shape.unpacked) else {
+        let Some(consumed) = depth.checked_sub(shape.unpacked.len()) else {
             return;
         };
         if consumed == 0 && depth != 0 && slice.is_none() {
@@ -725,7 +782,7 @@ impl Unroller<'_> {
     ) -> Option<DigitalLValue> {
         let shape = self.packed.get(name)?;
         if shape.usage == ShapeUse::PatternOnly
-            || (selection.depth() <= shape.unpacked && selection.single())
+            || (selection.depth() <= shape.unpacked.len() && selection.single())
         {
             return None;
         }
@@ -835,7 +892,7 @@ impl Shape {
                 Tail::Indexed(s)
             }
         };
-        let Some(packed) = coordinates.get(self.unpacked..) else {
+        let Some(packed) = coordinates.get(self.unpacked.len()..) else {
             return Err(error(
                 span,
                 "a packed slice must follow all unpacked coordinates",
@@ -844,7 +901,7 @@ impl Shape {
         let Some(&axis) = self.axes.get(packed.len()) else {
             return Err(error(span, "too many packed coordinates"));
         };
-        let mut indices = coordinates[..self.unpacked]
+        let mut indices = coordinates[..self.unpacked.len()]
             .iter()
             .map(|x| (*x).clone())
             .collect::<Vec<_>>();

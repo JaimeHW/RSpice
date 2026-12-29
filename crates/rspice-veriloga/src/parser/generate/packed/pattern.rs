@@ -194,7 +194,7 @@ impl Unroller<'_> {
             Ok(axes) => Some(Shape {
                 axes,
                 two_state: kind.is_two_state(),
-                unpacked: 0,
+                unpacked: Unpacked::Rank(0),
                 usage: ShapeUse::PatternOnly,
                 signed_element: None,
             }),
@@ -215,8 +215,15 @@ impl Unroller<'_> {
             .as_ref()
             .is_some_and(|p| p.targets.contains(name))
         {
-            self.packed
-                .insert(name.clone(), Shape::integer(dimensions.len()));
+            self.packed.insert(
+                name.clone(),
+                Shape::integer(Unpacked::resolve(
+                    dimensions,
+                    true,
+                    &self.constants,
+                    self.time_scale,
+                )),
+            );
         }
     }
 
@@ -244,7 +251,8 @@ impl Unroller<'_> {
         item: &DigitalDeclItem,
     ) {
         let mut shape = shape.clone();
-        shape.unpacked = item.dimensions.len();
+        shape.unpacked =
+            Unpacked::resolve(&item.dimensions, true, &self.constants, self.time_scale);
         self.packed.insert(item.name.clone(), shape);
     }
 
@@ -254,7 +262,7 @@ impl Unroller<'_> {
         value: &mut Expression,
     ) {
         if let Some(shape) = self.packed.get(name)
-            && let Err(error) = self.packed_value(value, shape, shape.unpacked)
+            && let Err(error) = self.packed_value(value, shape, shape.unpacked.len())
         {
             self.packed_error.borrow_mut().get_or_insert(error);
         }
@@ -277,9 +285,9 @@ impl Unroller<'_> {
         let Some(shape) = self.packed.get(name) else {
             return;
         };
-        let Some(consumed) = depth.checked_sub(shape.unpacked) else {
+        let Some(consumed) = depth.checked_sub(shape.unpacked.len()) else {
             if part.is_none()
-                && let Err(error) = self.packed_value(value, shape, shape.unpacked - depth)
+                && let Err(error) = self.packed_value(value, shape, shape.unpacked.len() - depth)
             {
                 self.packed_error.borrow_mut().get_or_insert(error);
             }
@@ -323,6 +331,55 @@ impl Unroller<'_> {
             }
             Expression::ArrayLiteral(a) if a.keys.is_none() => {
                 self.unpacked_elements(&mut a.elements, shape, rank - 1, 0)
+            }
+            Expression::ArrayLiteral(a)
+                if a.assignment_pattern
+                    && a.keys
+                        .as_deref()
+                        .is_some_and(|keys| matches!(keys, [key] if key == "default")) =>
+            {
+                let span = a.span;
+                let Unpacked::Extents(axes) = &shape.unpacked else {
+                    return Err(error(
+                        span,
+                        "an unpacked default requires fixed positive dimensions",
+                    ));
+                };
+                let mut total = 1usize;
+                let extents = &axes[axes.len() - rank..];
+                for &extent in extents {
+                    total = total
+                        .checked_mul(extent as usize)
+                        .filter(|&size| size <= crate::semantic::max_array_elements())
+                        .ok_or_else(|| {
+                            error(span, "unpacked default exceeds the array element limit")
+                        })?;
+                }
+                // A default descends through every remaining unpacked axis
+                // and through packed rows to the innermost packed word.
+                if shape.axes.len() > 1 {
+                    self.pattern(value, &shape.axes, None, shape.two_state)?;
+                } else {
+                    let Some(ArrayLiteralElement::Value(mut leaf)) = a.elements.pop() else {
+                        return Err(error(span, "expected an unpacked default value"));
+                    };
+                    self.pattern(&mut leaf, &shape.axes, None, shape.two_state)?;
+                    *value = leaf;
+                }
+                for &extent in extents.iter().rev() {
+                    let item = std::mem::replace(value, integer(0, span));
+                    *value = Expression::ArrayLiteral(ArrayLiteralExpr {
+                        elements: vec![ArrayLiteralElement::Replication(ReplicationExpr {
+                            count: Box::new(integer(i64::from(extent), span)),
+                            elements: vec![ArrayLiteralElement::Value(item)],
+                            span,
+                        })],
+                        keys: None,
+                        assignment_pattern: true,
+                        span,
+                    });
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
