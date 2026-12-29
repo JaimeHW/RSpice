@@ -1589,38 +1589,24 @@ impl ArithmeticSharing {
                 | Node::Voltage(..)
                 | Node::Current(..)
                 | Node::BranchCurrent(_)
+                | Node::SimParamValue(_)
+                | Node::SimParamPresent(_)
+                | Node::PortConnected(_)
+                | Node::Analysis(_)
                 | Node::Temperature
                 | Node::Vt
                 | Node::VtPerKelvin
                 | Node::Mfactor
                 | Node::Time => continue,
-                Node::Binary(
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Pow
-                    | BinaryOp::Gt
-                    | BinaryOp::Lt
-                    | BinaryOp::Ge
-                    | BinaryOp::Le
-                    | BinaryOp::Eq
-                    | BinaryOp::Ne
-                    | BinaryOp::Mod
-                    | BinaryOp::And
-                    | BinaryOp::Or,
-                    ..,
-                )
+                Node::Binary(..)
+                | Node::Unary(..)
                 | Node::FreezeDerivative(_)
-                | Node::Unary(
-                    IrUnaryOp::Neg | IrUnaryOp::Not | IrUnaryOp::Pos | IrUnaryOp::ToReal,
-                    _,
-                )
                 | Node::Call { .. }
                 | Node::CallSpilled { .. }
                 | Node::Limexp(_)
                 | Node::ArrayIndex { .. }
                 | Node::VarIndexed { .. }
+                | Node::VarPackedIndexed { .. }
                 | Node::Conditional(..) => false,
                 Node::Ddt(_)
                 | Node::DdtDerivative { .. }

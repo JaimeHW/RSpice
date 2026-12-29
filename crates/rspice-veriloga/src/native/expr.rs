@@ -87,6 +87,10 @@ fn postfix_bytecode(
                         | Instruction::PushVoltage(..)
                         | Instruction::PushCurrent(..)
                         | Instruction::PushBranchCurrent(_)
+                        | Instruction::PushSimParamValue(_)
+                        | Instruction::PushSimParamPresent(_)
+                        | Instruction::PushPortConnected(_)
+                        | Instruction::Analysis(_)
                         | Instruction::PushTemperature
                         | Instruction::PushTime
                         | Instruction::PushVt
@@ -99,7 +103,15 @@ fn postfix_bytecode(
                         | Instruction::ArrayIndex { .. }
                         | Instruction::PushVariableDyn(_)
                         | Instruction::PushDiscreteVariableDyn(_) => 1,
-                        Instruction::CheckedValue => 2,
+                        Instruction::CheckedValue
+                        | Instruction::DiscreteValue
+                        | Instruction::PushPackedVariableDyn(_)
+                        | Instruction::IntegerArithmetic(_)
+                        | Instruction::Shl
+                        | Instruction::Shr
+                        | Instruction::BitAnd
+                        | Instruction::BitOr
+                        | Instruction::BitXor => 2,
                         other => crate::device::pure_parameter_arity(other)
                             .ok_or("impure saved assignment")?,
                     };

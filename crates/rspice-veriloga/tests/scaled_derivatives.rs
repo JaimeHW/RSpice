@@ -135,6 +135,7 @@ fn shared_slopes_next_to_charge_keep_rejected_trials_out_of_history() {
     let power = "**2.0".repeat(7);
     for body in [
         format!("I(p)<+V(p){power}+ddt(V(p){power});"),
+        format!("k=(V(p)<0); I(p)<+(V(p)*(1-2*(k&1))){power}+ddt(V(p){power});"),
         format!("a[0]=V(p); a[1]=-V(p); k=(V(p)<0); y=a[k]{power}+ddt(V(p){power}); I(p)<+y;"),
     ] {
         let fixture = DeviceFixture::compile(&format!(
