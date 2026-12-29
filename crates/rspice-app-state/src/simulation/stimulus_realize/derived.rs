@@ -959,6 +959,12 @@ pub(super) fn breakpoints_between(
                         *timing_rule,
                     );
                     let mut cycle = ((from - origin) / period).floor().max(0.0);
+                    // Subtracting a large advance can round a zoomed start
+                    // up to the next cycle. The previous fall can still be
+                    // visible before that reset.
+                    if cycle > 0.0 && period.mul_add(cycle, origin) > from {
+                        cycle -= 1.0;
+                    }
                     while !collector.full() {
                         let base = period.mul_add(cycle, origin);
                         if !base.is_finite() || base > to || base > ends {
@@ -1766,6 +1772,31 @@ mod tests {
             );
             assert_eq!(evaluate_at(&spec, start + fall / 2.0, timing), 0.5);
         }
+    }
+
+    #[test]
+    fn advanced_pulse_fall_preview_keeps_the_cycle_active_at_the_zoom_start() {
+        let reset = 2.0_f64.powi(-42);
+        let start = reset - reset / 32.0;
+        let fall = reset / 256.0;
+        let spec = SourceSpec::Pulse {
+            v1: 0.0,
+            v2: 1.0,
+            delay: -1024.0,
+            rise: 0.5 - reset / 32.0,
+            fall,
+            width: 1023.5 + reset,
+            period: 1024.0 + reset,
+            pulse_count: 0.0,
+            width_defaults_to_zero: false,
+            timing_rule: Default::default(),
+        };
+        let in_window =
+            |from, budget| breakpoints_between(&spec, timing(1e-11), from, 1e-11, budget);
+        let from = reset - reset / 16.0;
+        assert_eq!(in_window(from, 3).times, [start, start + fall, reset]);
+        assert!(in_window(from, 2).saturated);
+        assert_eq!(in_window(reset, 1).times, [reset]);
     }
 
     #[test]
