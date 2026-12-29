@@ -176,11 +176,7 @@ impl std::fmt::Display for IdentityError {
 /// every identity request through Fetch in [`identity_request`] instead, because
 /// reqwest's wasm backend cannot express `redirect: error` and this flow has
 /// to reject a redirect before a credential can be forwarded — so on that
-/// target there is no client to carry, and the type says so. Writing
-/// `reqwest::Client` into these shared signatures instead meant the browser
-/// built a client that every wasm arm went on to ignore, and that could fail
-/// the sign-in with "client construction failed" for a client nothing would
-/// have used.
+/// target there is no client to carry, and the type says so.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) type IdentityHttpClient = reqwest::Client;
 #[cfg(target_arch = "wasm32")]
@@ -192,17 +188,18 @@ pub(super) type IdentityHttpClient = BrowserIdentityTransport;
 #[derive(Clone, Debug)]
 pub(super) struct BrowserIdentityTransport;
 
-/// HTTP client for identity traffic: no redirects, bounded time.
-pub(super) fn identity_http_client() -> Result<IdentityHttpClient, IdentityError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return reqwest::Client::builder()
+/// HTTP client for identity traffic: no redirects, bounded time, and the
+/// system's proxy unless the issuer is the loopback development stack.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn identity_http_client(development: bool) -> Option<IdentityHttpClient> {
+    let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
-        .user_agent(concat!("rspice/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| IdentityError::Contract("client construction failed"));
-    #[cfg(target_arch = "wasm32")]
-    return Ok(BrowserIdentityTransport);
+        .user_agent(concat!("rspice/", env!("CARGO_PKG_VERSION")));
+    if development {
+        client = client.no_proxy();
+    }
+    client.build().ok()
 }
 
 /// Fetch and validate `/.well-known/openid-configuration` for `issuer`.

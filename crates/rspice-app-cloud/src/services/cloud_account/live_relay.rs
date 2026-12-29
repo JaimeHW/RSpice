@@ -11,6 +11,9 @@
 use std::sync::mpsc::{SyncSender, TrySendError};
 
 use futures_util::{SinkExt, StreamExt};
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::proxy::matcher::Matcher;
 use rspice_cloud_client::contract::LIVE_SESSION_PROTOCOL;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -18,6 +21,7 @@ use tokio_tungstenite::tungstenite::http;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tower::ServiceExt as _;
 
 use super::contract_mapping::session_over_message;
 use super::{CloudAccountCommand, LiveRelayClosure, MAX_LIVE_RELAY_WIRE_BYTES};
@@ -99,6 +103,28 @@ pub(super) fn spawn(
     }
 }
 
+/// Connect to the relay at `origin`, tunnelled through the proxy `proxies`
+/// names for it. A plain-HTTP origin is the loopback development stack, which
+/// no proxy stands in front of.
+async fn connect(origin: &str, proxies: &Matcher) -> Option<tokio::net::TcpStream> {
+    let origin: http::Uri = origin.parse().ok()?;
+    let mut connector = HttpConnector::new();
+    let proxy = proxies
+        .intercept(&origin)
+        .filter(|_| origin.scheme() == Some(&http::uri::Scheme::HTTPS));
+    let stream = if let Some(proxy) = proxy {
+        let mut tunnel = Tunnel::new(proxy.uri().clone(), connector);
+        if let Some(credentials) = proxy.basic_auth() {
+            tunnel = tunnel.with_auth(credentials.clone());
+        }
+        tunnel.oneshot(origin).await.ok()?
+    } else {
+        connector.enforce_http(false);
+        connector.oneshot(origin).await.ok()?
+    };
+    Some(stream.into_inner())
+}
+
 async fn pump(
     connection: LiveRelayConnection,
     mut outbound: tokio::sync::mpsc::Receiver<LiveFrame>,
@@ -107,6 +133,9 @@ async fn pump(
     commands: &SyncSender<CloudAccountCommand>,
     repaint: Option<egui::Context>,
 ) -> LiveRelayClosure {
+    let Some(stream) = connect(&connection.origin, &Matcher::from_system()).await else {
+        return LiveRelayClosure::Interrupted;
+    };
     let mut request = match connection.url.as_str().into_client_request() {
         Ok(request) => request,
         Err(_) => return LiveRelayClosure::Rejected,
@@ -129,13 +158,12 @@ async fn pump(
         .max_frame_size(Some(MAX_LIVE_RELAY_WIRE_BYTES))
         .max_message_size(Some(MAX_LIVE_RELAY_WIRE_BYTES))
         .max_write_buffer_size(MAX_LIVE_RELAY_WIRE_BYTES.saturating_mul(2));
-    let (mut socket, response) =
-        match tokio_tungstenite::connect_async_with_config(request, Some(socket_config), false)
+    let Ok((mut socket, response)) =
+        tokio_tungstenite::client_async_tls_with_config(request, stream, Some(socket_config), None)
             .await
-        {
-            Ok(connected) => connected,
-            Err(_) => return LiveRelayClosure::Interrupted,
-        };
+    else {
+        return LiveRelayClosure::Interrupted;
+    };
     let selected = response
         .headers()
         .get(http::header::SEC_WEBSOCKET_PROTOCOL)
@@ -315,6 +343,58 @@ mod tests {
         assert_eq!(close(CloseCode::Size, ""), LiveRelayClosure::Rejected);
         assert_eq!(close(CloseCode::Away, ""), LiveRelayClosure::Interrupted);
         assert_eq!(closure_from_close(None), LiveRelayClosure::Interrupted);
+    }
+
+    /// The relay is reached through the system's proxy, which is asked for a
+    /// tunnel to the relay itself and given the credentials set for it.
+    #[test]
+    fn relay_connects_through_a_proxy_tunnel() {
+        use std::io::{Read as _, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let proxy = format!(
+            "http://user:pass@{}",
+            listener.local_addr().expect("address")
+        );
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).expect("request");
+                request.push(byte[0]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\n\r\nrelay")
+                .expect("tunnel");
+            String::from_utf8(request)
+                .expect("text")
+                .to_ascii_lowercase()
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let mut received = [0; 5];
+        runtime.block_on(async {
+            let proxies = Matcher::builder().https(proxy).build();
+            let mut stream = connect("https://api.rspice.app", &proxies)
+                .await
+                .expect("tunnel");
+            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut received)
+                .await
+                .expect("relay bytes");
+        });
+        assert_eq!(&received, b"relay");
+        let request = server.join().expect("proxy");
+        assert!(
+            request.starts_with("connect api.rspice.app:443 "),
+            "{request}"
+        );
+        assert!(
+            request.contains("proxy-authorization: basic dxnlcjpwyxnz\r\n"),
+            "{request}"
+        );
     }
 
     /// Full pump exercise against a local mock relay: handshake headers,

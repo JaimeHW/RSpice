@@ -55,8 +55,7 @@ pub(super) fn spawn(
     let (events, event_receiver) = cloud_account_event_mailbox();
     let (ports, port_receiver) = live_relay_port_mailbox();
     wasm_bindgen_futures::spawn_local(async move {
-        let client_config = build_client_config(&configuration);
-        let (Ok(client_config), Ok(http)) = (client_config, oidc::identity_http_client()) else {
+        let Ok(client_config) = build_client_config(&configuration) else {
             let _ = events.send(CloudAccountEvent::Snapshot(Box::new(
                 CloudSessionSnapshot {
                     phase: CloudSessionPhase::SignedOut {
@@ -72,7 +71,7 @@ pub(super) fn spawn(
         };
         let mut executor = BrowserExecutor {
             configuration,
-            http,
+            http: oidc::BrowserIdentityTransport,
             cloud,
             endpoints: None,
             access: None,

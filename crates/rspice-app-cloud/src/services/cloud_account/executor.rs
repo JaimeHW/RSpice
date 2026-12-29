@@ -220,7 +220,7 @@ impl Executor {
         repaint: Option<egui::Context>,
     ) -> Option<Self> {
         Some(Self {
-            http: oidc::identity_http_client().ok()?,
+            http: oidc::identity_http_client(configuration.development)?,
             cloud: CloudClient::new(client_config).ok()?,
             configuration,
             endpoints: None,
