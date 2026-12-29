@@ -172,6 +172,10 @@ fn encode(locals: &[(u32, ValType)], code: &[Instruction<'static>]) -> Function 
     let mut remaining = code;
     while let [first, rest @ ..] = remaining {
         remaining = match (first, rest) {
+            (
+                Instruction::LocalGet(_) | Instruction::F64Const(_),
+                [Instruction::Drop, tail @ ..],
+            ) => tail,
             (Instruction::LocalGet(src), [Instruction::LocalSet(dst), tail @ ..]) if src == dst => {
                 tail
             }
@@ -220,13 +224,27 @@ fn allocate_locals(
     let declared: Vec<ValType> = locals
         .iter()
         .flat_map(|(count, ty)| std::iter::repeat_n(*ty, *count as usize))
+        .chain([ValType::F64])
         .collect();
+    // A read-only, zero-initialized local in place of nine bytes for
+    // each +0 literal (common in helper arguments and comparisons).
+    // The allocator omits this last slot if unused and restores it on
+    // entry if spilled. Leave -0 as a literal to preserve its sign.
+    let zero_slot = u32::try_from(declared.len() - 1)
+        .ok()
+        .and_then(|slot| params.checked_add(slot));
     let mut first = vec![UNUSED; declared.len()];
     let mut last = vec![0_usize; declared.len()];
     let mut pinned = vec![false; declared.len()];
     let mut loops = Vec::new();
     let mut open = Vec::new();
-    for (position, instruction) in code.iter().enumerate() {
+    for (position, instruction) in code.iter_mut().enumerate() {
+        if let Instruction::F64Const(value) = instruction
+            && value.bits() == 0
+            && let Some(slot) = zero_slot
+        {
+            *instruction = Instruction::LocalGet(slot);
+        }
         match instruction {
             Instruction::LocalGet(index)
             | Instruction::LocalSet(index)
@@ -289,6 +307,13 @@ fn allocate_locals(
     order.sort_by_key(|&local| (first[local], local));
     let mut assigned = vec![(0_usize, 0_u32); declared.len()];
     for local in order {
+        // A write with no other access still has to evaluate its producer
+        // (it might store into the frame or return an error). Discard just
+        // the unused result, without reserving a slot or spilling it.
+        if first[local] == last[local] && matches!(code[first[local]], Instruction::LocalSet(_)) {
+            code[first[local]] = Instruction::Drop;
+            continue;
+        }
         let ty = declared[local];
         let pool_index = match pools.iter().position(|pool| pool.ty == ty) {
             Some(index) => index,
@@ -519,6 +544,7 @@ mod tests {
             LocalSet(1),
             Nop,
             LocalGet(1),
+            F64Neg,
             Drop,
             End,
         ];
@@ -529,6 +555,7 @@ mod tests {
             LocalSet(1),
             Nop,
             LocalGet(1),
+            F64Neg,
             Drop,
             End,
         ] {
@@ -701,6 +728,37 @@ mod tests {
             body.instruction(instruction);
         }
         body
+    }
+
+    #[test]
+    fn dead_assignments_keep_their_producers_and_zero_preserves_its_sign() {
+        use Instruction::*;
+        let code = [
+            F64Const(3.0.into()),
+            LocalTee(0),
+            LocalSet(1), // dead, but the tee must still write slot zero
+            LocalGet(0),
+            F64Const(0.0.into()),
+            F64Add,
+            End,
+        ];
+        let body = parameterless(&[(2, ValType::F64)], &code);
+        let (locals, code) = rewritten_within(&body, 0, &mut SpillGlobals::default());
+        assert!(locals.is_empty());
+        assert!(code.iter().any(|op| matches!(op, Drop)));
+        assert_eq!(run_within(&body, 0, 2).0, [3.0, 3.0]);
+
+        for zero in [0.0_f64, -0.0] {
+            let body = parameterless(&[], &[F64Const(zero.into()), End]);
+            for limit in [0, MAX_FUNCTION_LOCALS] {
+                let (values, globals) = run_within(&body, limit, 2);
+                assert!(values.iter().all(|x| x.to_bits() == zero.to_bits()));
+                assert_eq!(
+                    globals.len(),
+                    usize::from(limit == 0 && zero.is_sign_positive())
+                );
+            }
+        }
     }
 
     #[test]

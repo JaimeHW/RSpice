@@ -246,7 +246,8 @@ pub const WASM_JIT_ABI_VERSION: u32 = 28;
 /// Version 99 follows mixed ddx directions and noise through assignments.
 /// Version 100 keeps helper results on the operand stack and folds
 /// redundant copies after local allocation.
-pub const WASM_JIT_EMITTER_VERSION: u32 = 100;
+/// Version 101 shares positive zero and discards unused local writes.
+pub const WASM_JIT_EMITTER_VERSION: u32 = 101;
 
 /// The largest module the browsers compile: the WebAssembly JavaScript API's
 /// implementation limit (<https://webassembly.github.io/spec/js-api/#limits>),
