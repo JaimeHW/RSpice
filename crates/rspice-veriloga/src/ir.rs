@@ -5086,20 +5086,9 @@ pub mod autodiff {
 
     /// Differentiate an expression, chaining through shadowed variables
     ///
-    /// # The primal operands are named, not copied
-    ///
-    /// Every rule that used to write `left.clone()` writes `left`: the
-    /// derivative and the primal share one arena node. That is what makes this
-    /// the memory step — more than half of every shipped model's shadow forest
-    /// was a verbatim copy of a primal subtree — and it changes no emitted
-    /// program, because every consumer *unfolds*: a shared subtree is walked
-    /// once per path and the emitter allocates its per-emission state slot at
-    /// the visit, so a shared `ddt` still takes one slot per occurrence in the
-    /// program exactly as a copied one did.
-    ///
-    /// Nothing here may memoize by [`NodeId`] for the same reason a site walk
-    /// may not: the result is stored once but read along every path, and the
-    /// identity that matters is the unfolded one.
+    /// A derivative points back to its primal operands, including the
+    /// original operator sites. Reusing a tangent for one node on one axis
+    /// leaves the site-ordinal walks free to visit each occurrence.
     pub fn differentiate_with_shadows(
         arena: &mut ExprArena,
         expr: NodeId,
@@ -5454,6 +5443,20 @@ pub mod autodiff {
         }
     }
 
+    /// Differentiate a shared expression once per node for this direction.
+    /// A second ddx can revisit the same tangent in a scale test, a divisor
+    /// and a product. Keep the original primal boundary across all of those
+    /// visits, including when simplifying a previously computed exponent.
+    struct Direction<'a> {
+        wrt: &'a DerivativeWrt,
+        shadows: &'a ShadowContext,
+        variable_derivatives: Option<&'a HashMap<crate::ir::arena::NameId, NodeId>>,
+        physical_seed: Option<NodeId>,
+        primal_len: u32,
+        remaining: usize,
+        values: rustc_hash::FxHashMap<NodeId, NodeId>,
+    }
+
     fn differentiate_raw(
         arena: &mut ExprArena,
         expr: NodeId,
@@ -5462,7 +5465,50 @@ pub mod autodiff {
         variable_derivatives: Option<&HashMap<crate::ir::arena::NameId, NodeId>>,
         physical_seed: Option<NodeId>,
     ) -> NodeId {
-        let primal_len = arena.len();
+        let mut direction = Direction {
+            wrt,
+            shadows,
+            variable_derivatives,
+            physical_seed,
+            primal_len: arena.len(),
+            // First-order source trees rarely share any internal nodes.
+            remaining: if arena.has_ddx() || variable_derivatives.is_some() {
+                48
+            } else {
+                usize::MAX
+            },
+            values: rustc_hash::FxHashMap::default(),
+        };
+        differentiate_node(arena, expr, &mut direction)
+    }
+
+    fn differentiate_cached(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        direction: &mut Direction<'_>,
+    ) -> NodeId {
+        if direction.remaining != 0 {
+            direction.remaining -= 1;
+        } else if let Some(&value) = direction.values.get(&expr) {
+            return value;
+        }
+        let value = differentiate_node(arena, expr, direction);
+        if direction.remaining == 0 {
+            direction.values.insert(expr, value);
+        }
+        value
+    }
+
+    fn differentiate_node(
+        arena: &mut ExprArena,
+        expr: NodeId,
+        direction: &mut Direction<'_>,
+    ) -> NodeId {
+        let wrt = direction.wrt;
+        let shadows = direction.shadows;
+        let variable_derivatives = direction.variable_derivatives;
+        let physical_seed = direction.physical_seed;
+        let primal_len = direction.primal_len;
         macro_rules! constant {
             ($value:expr) => {
                 arena.push(Node::Const($value))
@@ -5475,14 +5521,7 @@ pub mod autodiff {
         }
         macro_rules! differentiate {
             ($child:expr) => {
-                differentiate_raw(
-                    arena,
-                    $child,
-                    wrt,
-                    shadows,
-                    variable_derivatives,
-                    physical_seed,
-                )
+                differentiate_cached(arena, $child, direction)
             };
         }
 

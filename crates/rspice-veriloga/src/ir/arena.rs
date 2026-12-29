@@ -18,41 +18,23 @@
 //! the emitter reads them. The `IrExpr`/`ExprArena::import`/`ExprArena::export`
 //! bridge the port was staged across is gone with the last of its callers.
 //!
-//! # What a consumer of the arena owes
+//! # Identity of shared operands
 //!
-//! Under `Box` trees a subtree has exactly one parent. In the arena it can
-//! have several: the eighty-six `.clone()` sites in the shadow builder become
-//! id copies, which is where the memory goes. Sharing is identity-neutral for
-//! a walk that unfolds the tree (it visits a shared node once per path, as the
-//! copies are visited today) and for a pure function of the subtree (the same
-//! answer however often it is computed). It is *not* neutral for anything
-//! else, and no digest in this crate hashes the forest, so these four rules
-//! are the whole of what keeps the compiler's output byte-identical:
+//! A derivative can refer to the same primal operand along many paths.
+//! Each consumer preserves the distinction between a node and a use.
 //!
-//! 1. **The emitter reproduces `emit_expr`'s post-order.** Children in field
-//!    order, then the node's own instruction — never the reverse, never a
-//!    child skipped because its id was seen before. The order is not merely
-//!    the instruction stream: the per-emission state slots (`limit_state_count`,
-//!    `cross_detector_count`, `timer_state_count`) and a Zi site's sub-programs
-//!    are allocated *at the visit*, so a visit that happens once instead of
-//!    twice renumbers them.
-//! 2. **The five `assign_*_site_ordinals` walks stay tree-unfolding path
-//!    walks.** They carry a preorder counter, so a site reached by two paths
-//!    must take two ordinals, exactly as its two copies do today. Never
-//!    memoize them by [`NodeId`] — that is the one rewrite whose result is not
-//!    a function of the subtree alone.
-//! 3. **Pure rewrites may memoize by [`NodeId`].** `simplify`, `resolve_ddx`,
-//!    `rename_variable_reads`, `simplified_constant`
-//!    and the noise-axis collector all answer a question about a subtree, so
-//!    computing the answer once and reusing it is the same answer. The two
-//!    memos keyed by node address today become [`NodeId`]-keyed.
-//! 4. **Hash-consing, if it comes, applies to pure kinds only.** Never to a
-//!    site-bearing node (`AbsDelay`, `Transition`, `Slew`, the Laplace and Zi
-//!    filters, the noise processes) and never to a state-allocating one
-//!    (`Ddt`, `Idt`, `IdtMod`, `Limit`, `NamedLimit`, `Cross`, `Above`,
-//!    `LastCrossing`, `Timer`): merging two of those merges two slots, two
-//!    candidates or two ordinals into one. That is why [`ExprArena::push`]
-//!    deduplicates nothing.
+//! 1. Emit operands in field order before the parent. A saved value can
+//!    replace a later use of the same [`NodeId`] only where its definition
+//!    dominates that use and the operator sees the same candidate. Event
+//!    counters and reads of a named limiter's history are path dependent.
+//! 2. The `assign_*_site_ordinals` walks visit every occurrence in preorder.
+//!    A shared site reached by two paths takes two ordinals.
+//! 3. Pure rewrites can cache by [`NodeId`] within one context. In particular,
+//!    differentiating on a different axis or with a different seed starts a
+//!    fresh cache.
+//! 4. [`ExprArena::push`] preserves distinct source nodes. Two independently
+//!    authored calls with identical arguments can own separate histories,
+//!    noise processes or event detectors.
 
 use crate::ast::{BinaryOp, UnaryOp};
 use smol_str::SmolStr;

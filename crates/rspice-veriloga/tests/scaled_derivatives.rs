@@ -309,6 +309,42 @@ fn shared_limiter_values_keep_each_calls_previous_iterate() {
 }
 
 #[test]
+fn nested_ddx_reuses_the_inner_direction_in_the_newton_derivative() {
+    let mut term = "x".to_owned();
+    for _ in 0..6 {
+        term = format!("tanh({term})");
+    }
+    let fixture = DeviceFixture::compile(&format!(
+        "module m(p); inout p; electrical p; real x; analog begin
+         x=V(p); I(p)<+ddx(ddx({term},V(p)),V(p)); end endmodule"
+    ));
+    let jacobians = &fixture.model.stamp_programs[0].jacobian_programs;
+    let size: usize = jacobians.iter().map(|j| j.program.instructions.len()).sum();
+    assert!(size < 80_000, "{size}");
+    let mut device = fixture.device("X", &[1]);
+    for bias in [-0.375_f64, 0.0, 0.125] {
+        let (mut y, mut first, mut second, mut third) = (bias, 1.0, 0.0, 0.0);
+        for _ in 0..6 {
+            y = y.tanh();
+            let a = 1.0 - y * y;
+            let b = -2.0 * y * a;
+            let c = 2.0 * a * (3.0 * y * y - 1.0);
+            third = a * third + 3.0 * b * first * second + c * first * first * first;
+            second = a * second + b * first * first;
+            first *= a;
+        }
+        device.update_voltages(&[bias]);
+        let current = device.try_evaluate().unwrap()[0];
+        let (matrix, _) = support::collect_stamps(&mut device, &[bias]);
+        assert!(close(current, second, 2.0), "{bias} {current} {second}");
+        assert!(
+            close(matrix[&(0, 0)], third, 12.0),
+            "{bias} {matrix:?} {third}"
+        );
+    }
+}
+
+#[test]
 fn resolved_ddx_scales_the_charge_without_differentiating_its_gain() {
     let mut term = "x+$limit(x,0.25)".to_owned();
     for _ in 0..12 {
