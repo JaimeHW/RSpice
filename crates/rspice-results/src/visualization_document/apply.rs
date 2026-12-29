@@ -2082,7 +2082,7 @@ impl VisualizationDocument {
 
     /// Take out the panes `pane_ids`, in that order, and everything on
     /// them: each list is passed once for them all.
-    fn remove_panes_cascade(
+    pub(super) fn remove_panes_cascade(
         &mut self,
         pane_ids: Vec<PaneId>,
         revision: ObjectRevision,

@@ -119,6 +119,19 @@ impl std::fmt::Display for WaiverEditRefusal {
 impl std::error::Error for WaiverEditRefusal {}
 
 impl DrcWaivers {
+    /// Whether any waiver says who made it.
+    #[must_use]
+    pub fn names_authors(&self) -> bool {
+        self.entries.iter().any(|waiver| !waiver.author.is_empty())
+    }
+
+    /// Take out who made each waiver, for a project another person opens.
+    pub fn forget_authors(&mut self) {
+        for waiver in &mut self.entries {
+            waiver.author.clear();
+        }
+    }
+
     /// Whether this document stores nothing at all. A list this build could
     /// not read is not empty: it is written back.
     pub fn is_empty(&self) -> bool {

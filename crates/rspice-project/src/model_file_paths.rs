@@ -26,6 +26,10 @@ use crate::{ProjectExecutionContext, ProjectModelLibrary};
 /// `$NAME/...` again.
 const PATH_VARIABLE_FOLDER: &str = "/__rspice_path_variable__";
 
+/// Where a file is named that a project for another person reads beside
+/// itself: a place no file is, which a save writes as the file's name alone.
+pub(crate) const BESIDE_PROJECT_FOLDER: &str = "/__rspice_beside_project__";
+
 impl ProjectModelLibrary {
     /// Whether the library reads its files where they are, rather than from
     /// a copy the project keeps.
@@ -220,6 +224,9 @@ fn environment_variable(name: &str) -> Option<String> {
 fn written(path: &Path, folder: Option<&Path>, defined: &[(String, String)]) -> PathBuf {
     if let Some(written) = variable_path(path) {
         return PathBuf::from(written);
+    }
+    if let Ok(name) = path.strip_prefix(BESIDE_PROJECT_FOLDER) {
+        return name.to_path_buf();
     }
     match choose_library_path(path, folder, defined, HostPlatform::current()) {
         Ok(choice) if choice.stored.form() != LibraryPathForm::Absolute => {

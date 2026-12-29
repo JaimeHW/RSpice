@@ -4,6 +4,14 @@ use super::{DocumentEdit, Schematic};
 use crate::drc::{DrcWaiver, WaiverEditRefusal};
 
 impl Schematic {
+    /// Take out who recorded each waiver, for a project another person
+    /// opens. It is no step of the document's history.
+    pub fn forget_waiver_authors(&mut self) {
+        if self.document.waivers.names_authors() {
+            self.document.waivers.forget_authors();
+        }
+    }
+
     /// Record `waiver` on this document, as one undoable edit.
     ///
     /// Refused before an operation opens, so a refused waiver leaves no step

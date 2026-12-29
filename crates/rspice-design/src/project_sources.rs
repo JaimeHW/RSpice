@@ -1360,6 +1360,19 @@ impl ProjectSourceRegistry {
         Ok(())
     }
 
+    /// Keep every source as text, for a project another person opens: the
+    /// files stay on this computer.
+    pub fn keep_all_as_text(&mut self) -> Result<(), ProjectSourceError> {
+        let mut candidate = self.clone();
+        for bundle in candidate.bundles.iter_mut() {
+            if bundle.file().is_some() {
+                bundle.keep_as_text()?;
+            }
+        }
+        *self = candidate;
+        Ok(())
+    }
+
     /// Keep each source kept in files where it is when the project moves
     /// from the folder `from` to the folder `to`, as a deck is kept.
     pub fn rebase_files(&mut self, from: Option<&std::path::Path>, to: Option<&std::path::Path>) {

@@ -163,6 +163,22 @@ impl ProjectWorkspace {
         }
     }
 
+    /// Take out what only this computer and the people at it have: see
+    /// [`crate::ProjectFile::leave_this_computer`].
+    pub(crate) fn leave_this_computer(&mut self) -> Result<(), ProjectSourceError> {
+        self.project.leave_this_computer();
+        self.publication = ProjectPublication {
+            based_on: self.publication.based_on.take(),
+            ..Default::default()
+        };
+        self.hardcopy_receipts = Default::default();
+        self.hardcopy_source_sets.clear();
+        for drawing in self.schematic_buffers.values_mut() {
+            drawing.forget_waiver_authors();
+        }
+        self.project_sources.keep_all_as_text()
+    }
+
     /// Take the sheets of the drawing `reference` back from `saved`.
     pub fn restore_sheets_from(
         &mut self,

@@ -349,6 +349,15 @@ impl ProjectDescriptor {
         Ok(())
     }
 
+    /// Take out the folders of this computer and the page the project is
+    /// published as, for a copy another person opens.
+    pub fn leave_this_computer(&mut self) {
+        self.path = None;
+        self.cloud_publication = None;
+        self.include_search_paths
+            .retain(|folder| folder.is_relative() && !folder.starts_with(".."));
+    }
+
     #[must_use]
     pub fn cloud_publication(&self) -> Option<&ProjectCloudPublicationBinding> {
         self.cloud_publication.as_ref()

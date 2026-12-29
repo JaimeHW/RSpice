@@ -459,6 +459,13 @@ impl RunSource {
         &self.run_label
     }
 
+    /// Leaves the other analyses out, and the samples kept from the run.
+    pub(super) fn keep_analyses(&mut self, kept: &HashSet<AnalysisInstanceId>) {
+        self.analyses.retain(|analysis| kept.contains(&analysis.id));
+        self.archive = None;
+        self.figure_samples.clear();
+    }
+
     #[must_use]
     pub fn analyses(&self) -> &[RunSourceAnalysis] {
         &self.analyses

@@ -1,0 +1,299 @@
+//! A project for another person: without what only this computer and the
+//! person at it have, and without the models and results left out of it.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rspice_formats::project_results::{
+    PersistedField, ProjectAnalysisResult, ProjectSimulationRun,
+};
+use rspice_model_library::{ModelSourceAuthority, is_portable_absolute_path};
+use rspice_results::visualization_document::KeptRun;
+use rspice_vocabulary::product::{ContentDigest, DatasetId};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest as _, Sha256};
+
+use crate::file_names::{name_files_only, without_folders};
+use crate::model_file_paths::BESIDE_PROJECT_FOLDER;
+use crate::{ProjectFile, ProjectIoError, ProjectModelLibrary};
+
+impl ProjectFile {
+    /// Takes out the folders of this computer, edits not saved, the page the
+    /// project is published as, and the names of the people who worked on it.
+    /// Libraries kept in folders of their own are put in the project, since
+    /// the folders do not go with it.
+    pub fn leave_this_computer(&mut self) -> Result<(), ProjectIoError> {
+        self.workspace
+            .leave_this_computer()
+            .map_err(|error| ProjectIoError::InvalidData(error.to_string()))?;
+        self.simulation_results_warning = None;
+        self.load_repair_warning = None;
+        self.unsaved_library_files.clear();
+        self.unsaved_model_edit = None;
+        self.path_variables.clear();
+        let referenced: Vec<String> = (self.libraries.references())
+            .map(|reference| reference.name.clone())
+            .collect();
+        for name in referenced {
+            self.libraries.remove_reference(&name);
+        }
+        self.libraries.sanitize_views_for_persistence();
+        let models = self.execution_context.iter_mut();
+        for library in models.flat_map(|context| &mut context.model_libraries) {
+            library.leave_this_computer();
+        }
+        let results = std::mem::take(&mut self.simulation_results);
+        *self = files_by_name(self)?;
+        self.simulation_results = results;
+        for run in self.simulation_results.runs.iter_mut() {
+            leave_this_computer(run)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the text and the values of a model file out of the project. The
+    /// project still names the file, and reads it where the person who opens
+    /// the project puts it: beside the project file.
+    pub fn leave_out_model_file(&mut self, library: &str) {
+        let models = self.execution_context.iter_mut();
+        for library in models
+            .flat_map(|context| &mut context.model_libraries)
+            .filter(|held| held.name == library)
+        {
+            library.leave_out_text();
+        }
+    }
+
+    /// Keeps the results `keep` answers for, with the views of them, and
+    /// nothing a run says of itself besides.
+    pub fn keep_results(
+        &mut self,
+        keep: impl Fn(&ProjectSimulationRun, &ProjectAnalysisResult) -> bool,
+    ) -> Result<(), String> {
+        let results = &mut *self.simulation_results;
+        results.runs.left_out.clear();
+        results.executed_decks = Default::default();
+        results.imported_transient_checkpoints = Default::default();
+        for run in results.runs.iter_mut() {
+            let kept: Vec<bool> = (run.analyses.iter())
+                .map(|analysis| keep(run, analysis))
+                .collect();
+            run.note.clear();
+            if kept.iter().all(|kept| *kept) {
+                continue;
+            }
+            let mut kept = kept.into_iter();
+            run.analyses.retain(|_| kept.next().unwrap_or(false));
+            if !run.analyses.is_empty() {
+                forget_left_out_tasks(run);
+                rspice_formats::project_results::seal_project_result_digests(run)?;
+            }
+        }
+        results.runs.retain(|run| !run.analyses.is_empty());
+        let held: HashSet<_> = (results.runs.iter())
+            .filter_map(|run| run.dataset_id)
+            .collect();
+        results.overlay_dataset_ids.retain(|id| held.contains(id));
+        if results
+            .active_dataset_id
+            .is_none_or(|id| !held.contains(&id))
+        {
+            let first = results.runs.iter().next();
+            let ids = first.map(|run| (run.run_id, run.dataset_id));
+            (results.active_run_stable_id, results.active_dataset_id) = ids.unwrap_or_default();
+            results.active_analysis_sequence = None;
+        }
+        let kept: HashMap<DatasetId, KeptRun> = results.runs.iter().filter_map(kept_run).collect();
+        (self.workspace.visualization_documents)
+            .retain_mut(|view| view.keep_analyses(&kept).unwrap_or(false));
+        self.result_signal_sets.clear();
+        Ok(())
+    }
+}
+
+/// The run as the views of it read it.
+fn kept_run(run: &ProjectSimulationRun) -> Option<(DatasetId, KeptRun)> {
+    let PersistedField::Value(content_digest) = run.dataset_content_digest else {
+        return None;
+    };
+    let analyses = (run.analyses.iter())
+        .filter_map(|analysis| analysis.provenance.as_ref())
+        .flat_map(|from| {
+            let authored = from.authored_source_instance_id;
+            std::iter::once(from.source_instance_id).chain(authored)
+        })
+        .collect();
+    Some((
+        run.dataset_id?,
+        KeptRun {
+            content_digest,
+            analyses,
+        },
+    ))
+}
+
+/// `held` with every file it names in a text named without its folders.
+fn files_by_name<T: Serialize + DeserializeOwned>(held: &T) -> Result<T, ProjectIoError> {
+    let mut value = serde_json::to_value(held)
+        .map_err(|error| ProjectIoError::SerializeError(error.to_string()))?;
+    name_files_only(&mut value);
+    serde_json::from_value(value).map_err(|error| ProjectIoError::InvalidData(error.to_string()))
+}
+
+fn leave_this_computer(run: &mut ProjectSimulationRun) -> Result<(), ProjectIoError> {
+    run.log = Default::default();
+    run.facts = files_by_name(&run.facts)?;
+    run.setup = files_by_name(&run.setup)?;
+    let mut changed = false;
+    for analysis in &mut run.analyses {
+        let source = match &mut analysis.import_source {
+            PersistedField::Value(source) => Some(&mut source.source_name),
+            PersistedField::Missing | PersistedField::Null => None,
+        };
+        for text in source.into_iter().chain(&mut analysis.error_message) {
+            if let Cow::Owned(named) = without_folders(text) {
+                *text = named;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        rspice_formats::project_results::seal_project_result_digests(run)
+            .map_err(ProjectIoError::InvalidData)?;
+    }
+    Ok(())
+}
+
+/// Takes the tasks whose results are left out of `run` out of its account of
+/// what it ran, and out of what the results kept say they were made from.
+fn forget_left_out_tasks(run: &mut ProjectSimulationRun) {
+    let kept: HashSet<_> = (run.analyses.iter())
+        .filter_map(|analysis| analysis.provenance.as_ref())
+        .map(|from| from.source_instance_id)
+        .collect();
+    if let PersistedField::Value(receipt) = &mut run.prepared_receipt {
+        (receipt.tasks).retain(|task| kept.contains(&task.source_instance_id));
+        for task in &mut receipt.tasks {
+            task.dependency_ids.retain(|id| kept.contains(id));
+        }
+    }
+    for from in (run.analyses.iter_mut()).filter_map(|analysis| analysis.provenance.as_mut()) {
+        let made_from = from.dependency_ids.len();
+        from.dependency_ids.retain(|id| kept.contains(id));
+        if from.dependency_ids.len() < made_from {
+            from.transient_state = None;
+        }
+    }
+    if (run.analyses.iter()).all(|analysis| analysis.monte_carlo_draws.is_none()) {
+        run.monte_carlo_draws.clear();
+    }
+}
+
+/// The name a file goes by, on any kind of computer.
+fn file_name(path: &str) -> &str {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if name.is_empty() { "file" } else { name }
+}
+
+/// Gives each file a name of its own in one folder.
+#[derive(Default)]
+struct OneFolder {
+    names: HashMap<PathBuf, String>,
+    taken: HashSet<String>,
+}
+
+impl OneFolder {
+    fn place(&mut self, path: &Path) -> PathBuf {
+        let name = match self.names.get(path) {
+            Some(name) => name.clone(),
+            None => {
+                let given = file_name(&path.to_string_lossy()).to_owned();
+                let mut name = given.clone();
+                let mut number = 2;
+                while !self.taken.insert(name.to_lowercase()) {
+                    name = format!("{number}-{given}");
+                    number += 1;
+                }
+                self.names.insert(path.to_path_buf(), name.clone());
+                name
+            }
+        };
+        PathBuf::from(format!("{BESIDE_PROJECT_FOLDER}/{name}"))
+    }
+}
+
+impl ProjectModelLibrary {
+    fn leave_this_computer(&mut self) {
+        if self.source_authority.is_project_owned() {
+            return;
+        }
+        self.name_includes_by_file();
+        let mut folder = OneFolder::default();
+        self.map_source_paths(|path| folder.place(path));
+        for skipped in &mut self.skipped_definitions {
+            if let Some(path) = skipped.file.as_mut() {
+                *path = PathBuf::from(file_name(&path.to_string_lossy()));
+            }
+        }
+    }
+
+    /// Names every file the text reads by a full path by its file name, in
+    /// the text as well: the file stands beside the one that reads it.
+    fn name_includes_by_file(&mut self) {
+        let mut rewritten = HashMap::<PathBuf, ContentDigest>::new();
+        for content in &mut self.source_contents {
+            let Ok(mut text) = std::str::from_utf8(&content.bytes).map(str::to_owned) else {
+                continue;
+            };
+            let mut changed = false;
+            for edge in &mut self.source_edges {
+                let full = Path::new(&edge.requested_path);
+                if edge.owner != content.path || !is_portable_absolute_path(full) {
+                    continue;
+                }
+                let name = file_name(&edge.requested_path).to_owned();
+                text = text.replace(&edge.requested_path, &name);
+                edge.requested_path = name;
+                changed = true;
+            }
+            if changed {
+                content.bytes = text.into_bytes();
+                let digest = ContentDigest::from_bytes(Sha256::digest(&content.bytes).into());
+                rewritten.insert(content.path.clone(), digest);
+            }
+        }
+        for pin in &mut self.source_closure {
+            if let Some(digest) = rewritten.get(&pin.path) {
+                pin.digest = *digest;
+            }
+        }
+        if let ModelSourceAuthority::RetainedImport { digest, .. } = &mut self.source_authority
+            && let Some(root) = self.root_path.as_ref().and_then(|root| rewritten.get(root))
+        {
+            *digest = *root;
+        }
+    }
+
+    fn leave_out_text(&mut self) {
+        let name = self.root_path.as_deref().map_or_else(
+            || self.name.clone(),
+            |path| file_name(&path.to_string_lossy()).to_owned(),
+        );
+        self.root_path = Some(PathBuf::from(format!("{BESIDE_PROJECT_FOLDER}/{name}")));
+        self.source_authority = ModelSourceAuthority::External;
+        self.source_closure.clear();
+        self.source_contents.clear();
+        self.source_edges.clear();
+        self.models.clear();
+        self.top_level_models.clear();
+        self.section_models.clear();
+        self.subcircuits.clear();
+        self.model_definition_metadata.clear();
+        self.datasheets.clear();
+        self.corners.clear();
+        self.declared_sections.clear();
+        self.skipped_definitions.clear();
+    }
+}
