@@ -244,7 +244,13 @@ impl InterfaceNodeAliasProjection {
                 if dependency_index.is_multiple_of(64) && abort.is_aborted() {
                     return Err(InterfaceNodeAliasProjectionError::Aborted);
                 }
-                let accessor = dependency.operator.to_ascii_uppercase();
+                // N(symbol) looks up a node before a device parameter. Provide
+                // the same physical voltage for hierarchical interface pins.
+                let accessor = if dependency.operator.eq_ignore_ascii_case("N") {
+                    "V".to_owned()
+                } else {
+                    dependency.operator.to_ascii_uppercase()
+                };
                 if dependency.kind == crate::netlist::OutputSymbolKind::Node
                     && domain.supports_voltage_accessor(&accessor)
                 {
@@ -842,7 +848,7 @@ pub(crate) fn transient_integrand_reads(
             continue;
         };
         // Evaluation reports invalid expressions on their own statement.
-        let Ok(expression) = crate::netlist::expr::parse_expression(body) else {
+        let Ok(expression) = netlist.params.parse_expression(body) else {
             continue;
         };
         let prepared =
@@ -7612,7 +7618,10 @@ fn materialize_measure_expression_signals_from_index(
             limits.max_result_values,
         )?;
         if !(name.starts_with('{') && name.ends_with('}')) {
-            let Some(probe) = crate::netlist::parse_save_probe(&name) else {
+            let Some(probe) = crate::netlist::parse_save_probe(&name).or_else(|| {
+                // A simple N(node) has no device or parameter separator.
+                n_probe_voltage_name(&name).map(|_| SaveSignal::Raw(name.clone()))
+            }) else {
                 continue;
             };
             match evaluate_output_operand(
@@ -8074,7 +8083,15 @@ fn outgoing_expressions(
             MeasureType::Integ { signal, .. }
             | MeasureType::Avg { signal, .. }
             | MeasureType::Rms { signal, .. } => {
-                differential_voltage_nodes(signal).is_some() || signal.starts_with('{')
+                // IM/IR and the other projections must be applied to the
+                // outgoing current, just as they are in a braced expression.
+                signal.starts_with('{')
+                    || differential_voltage_nodes(signal).is_some()
+                    || signal.split_once('(').is_some_and(|(prefix, _)| {
+                        let prefix = prefix.trim();
+                        prefix.eq_ignore_ascii_case("N")
+                            || (prefix.len() > 1 && is_equation_probe_accessor(prefix))
+                    })
             }
             _ => false,
         })

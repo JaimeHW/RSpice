@@ -69,8 +69,15 @@ pub(super) fn plan(
     let mut power_reads = rustc_hash::FxHashSet::default();
     for read in &reads {
         match read.strip_suffix(')').and_then(|r| r.split_once('(')) {
-            Some(("V", arguments)) => voltage_reads.extend(arguments.split(',')),
-            Some(("I", branch)) => {
+            Some(("V" | "VR" | "VI" | "VM" | "VP" | "VDB", arguments)) => {
+                voltage_reads.extend(arguments.split(','));
+            }
+            Some(("N", node)) => {
+                voltage_reads.insert(node);
+            }
+            Some((operator, branch))
+                if crate::netlist::is_current_projection_accessor(operator) =>
+            {
                 current_reads.insert(branch);
             }
             Some(("P" | "W", device)) => {

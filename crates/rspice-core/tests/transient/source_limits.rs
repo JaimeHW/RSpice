@@ -545,6 +545,35 @@ fn differential_averages_and_expressions_share_outgoing_node_values() {
 }
 
 #[test]
+fn derived_current_and_internal_node_probes_observe_the_outgoing_side() {
+    for (probe, expected) in [
+        ("IM(V1)", 1e-15),
+        ("{IR(V1)}", -1e-15),
+        ("{IM(X1:R2)}", 1e-15),
+        ("N(a)", 1e-12),
+        ("N(X1:p)", 1e-12),
+        ("{N(X1.p)}", 1e-12),
+        ("{N(a)*IR(V1)}", -1e-15),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "derived probes\nV1 a 0 PWL(0 0 1n 0 1n 1 1001p 1 1001p 0)\n\
+             X1 a 0 cell\n.subckt cell p n\nR2 p n 1k\n.ends\n\
+             .tran 100p 10n 0 100p\n.meas tran value INTEG {probe}\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&deck, STOP, MAX_STEP).unwrap();
+        let values = rspice_core::analysis::evaluate_tran_measurements(&deck, &result);
+        assert!(
+            values[0]
+                .value
+                .is_some_and(|v| (v / expected - 1.).abs() < 1e-6),
+            "{probe} {:?}",
+            values[0]
+        );
+    }
+}
+
+#[test]
 fn measured_power_uses_outgoing_voltage_and_current_without_extra_probe_requests() {
     for (source, name) in [
         ("I1 0 a PWL(0 0 1n 0 1n 1m 1001p 1m 1001p 0)", "I1"),
