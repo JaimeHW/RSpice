@@ -421,12 +421,14 @@ impl Toasts {
     /// screen would invite a second click that lands on the same place.
     ///
     /// `bottom_chrome_height` is the height of the chrome along the window's
-    /// bottom edge, which the stack stands on.
+    /// bottom edge, which the stack stands on. An offer `leads_on` refuses is
+    /// not drawn: the page it leads to is the one in front.
     pub fn show(
         &mut self,
         ctx: &Context,
         bottom_chrome_height: f32,
         large_targets: bool,
+        leads_on: impl Fn(NotificationAction) -> bool,
     ) -> Option<NotificationAction> {
         let now = ctx.input(|i| i.time);
         // Another application has the keyboard, or the window cannot be
@@ -499,7 +501,8 @@ impl Toasts {
                                 })
                                 .show(ui, |ui| {
                                     ui.set_min_height(TOAST_MIN_HEIGHT - 23.0 - 2.0);
-                                    let outcome = toast_contents(ui, toast, large_targets);
+                                    let action = toast.action.filter(|action| leads_on(*action));
+                                    let outcome = toast_contents(ui, toast, action, large_targets);
                                     if outcome.taken.is_some() {
                                         taken = outcome.taken;
                                     }
@@ -670,7 +673,12 @@ fn toast_entry_opacity(age: f64, animate_entry: bool) -> f32 {
     }
 }
 
-fn toast_contents(ui: &mut Ui, toast: &Toast, large_targets: bool) -> ToastOutcome {
+fn toast_contents(
+    ui: &mut Ui,
+    toast: &Toast,
+    action: Option<NotificationAction>,
+    large_targets: bool,
+) -> ToastOutcome {
     let t = Tokens::get(ui.ctx());
     let mut dismissed = false;
     let mut taken = None;
@@ -717,7 +725,7 @@ fn toast_contents(ui: &mut Ui, toast: &Toast, large_targets: bool) -> ToastOutco
             // The offer sits under the detail rather than beside the close
             // mark: it is the notice's one positive action, and putting it in
             // the corner strip would make it a second dismissal.
-            if let Some(action) = toast.action {
+            if let Some(action) = action {
                 ui.add_space(1.0);
                 let offer = notice::offer_link(ui, action.label(), &toast.title, large_targets);
                 focused |= offer.has_focus();
@@ -912,7 +920,7 @@ mod tests {
         };
         input.viewports.insert(egui::ViewportId::ROOT, viewport);
         ctx.run_headless(input, |ui| {
-            let _ = toasts.show(ui.ctx(), 24.0, false);
+            let _ = toasts.show(ui.ctx(), 24.0, false, |_| true);
         })
     }
 

@@ -352,10 +352,25 @@ fn show_toasts(
         0.0
     };
     let bottom_chrome = bottom_bar + dock_strip;
+    let workspace = state.workbench.workspace;
     state
         .workbench
         .toasts
-        .show(ctx, bottom_chrome, large_targets)
+        .show(ctx, bottom_chrome, large_targets, leads_on_from(workspace))
+}
+
+/// Whether a notice's offer leads anywhere from `workspace`: on Verify, "Open
+/// in Verify" does not.
+fn leads_on_from(
+    workspace: rspice_app_state::workbench::workspace::Workspace,
+) -> impl Fn(rspice_app_workbench::ui::widgets::NotificationAction) -> bool {
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::ui::widgets::NotificationAction;
+
+    move |action| {
+        workspace != Workspace::Verify
+            || !matches!(action, NotificationAction::OpenRunInVerify { .. })
+    }
 }
 
 fn outbox(app: &mut RSpiceApp) -> &mut Outbox {
@@ -1188,7 +1203,9 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
     // A detached window with the keyboard draws the toasts instead.
     if toast_window(ctx) == ctx.viewport_id() {
         let large_targets = toast_large_targets(ctx);
-        if let Some(action) = app.state.workbench.toasts.show(ctx, 0.0, large_targets) {
+        let leads_on = leads_on_from(app.state.workbench.workspace);
+        let toasts = &mut app.state.workbench.toasts;
+        if let Some(action) = toasts.show(ctx, 0.0, large_targets, leads_on) {
             ResultsFeature::perform_notification_action(&mut features::cx(app), action);
             app.after_contribution();
         }
@@ -2661,7 +2678,7 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                toasts.show(ctx, 24.0, false);
+                toasts.show(ctx, 24.0, false, |_| true);
             },
         );
         output
