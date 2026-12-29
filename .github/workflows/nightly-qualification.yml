@@ -1069,6 +1069,30 @@ jobs:
           cargo run --locked -p rspice-conformance --release
           --bin rspice-ivtest -- run --ams
 
+      - name: Check all selected SystemVerilog cases in their original Icarus editions
+        if: ${{ !cancelled() && steps.icarus.outcome == 'success' }}
+        run: >-
+          cargo run --locked -p rspice-conformance --release
+          --bin rspice-ivtest -- oracle --sv
+      # Keep supported simulations mandatory by name. Each also runs on
+      # Icarus. Compiler refusals and edition-specific errors earn no passes.
+      - name: Compare SystemVerilog simulations with live Icarus
+        if: ${{ !cancelled() && steps.icarus.outcome == 'success' }}
+        run: >-
+          cargo run --locked -p rspice-conformance --release
+          --bin rspice-ivtest -- run --sv
+          --only array_packed_write_read,bits4,bitsel11,br_gh1001,br_gh1018
+          --only br_gh1074a,br_gh1074b,br_gh1097,br_gh1143a,br_gh1143b,br_gh1143c,br_gh1143d
+          --only br_gh1256a,br_gh1256b,br_gh1286,br_gh315,br_gh703
+          --only constfunc16,constfunc17,constfunc18,constfunc19,constfunc20,constfunccall2
+          --only final3,module_ordered_list1,module_port_array_init1,module_port_array1,pv_wr_fn_vec2
+          --only struct_enum_partsel,struct_field_left_right,struct_nested1,struct_packed_write_read2
+          --only sv_2state_array_init_prop,sv_ap_uarray1,sv_ap_uarray2,sv_ap_uarray3,sv_ap_uarray4,sv_ap_uarray5
+          --only sv_argumentless_func,sv_array_cassign6,sv_array_cassign7,sv_array_cassign8,sv_automatic_2state
+          --only sv_const1,sv_const2,sv_const3,sv_const4,sv_const5,sv_default_port_value1,sv_default_port_value2
+          --only sv_foreach9,sv_literals,sv_module_port1,sv_module_port2,sv_module_port4,sv_parameter_type
+          --only sv_wildcard_import8,task_return1,task_return2
+
       - name: Build the Verilator 5.020 reference compiler
         if: ${{ !cancelled() }}
         id: verilator
