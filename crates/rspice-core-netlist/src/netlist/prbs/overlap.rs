@@ -152,6 +152,7 @@ impl Prbs {
         };
         let mut counts = [0_u64; 2];
         let mut correction = 0.0;
+        let mut projected = [0.0; 2];
         // Time spent at each bit level in the most recent short window.
         let mut dwell = [0.0; 2];
         for (start, end, recent) in [(first, split, false), (split, latest, true)] {
@@ -161,9 +162,35 @@ impl Prbs {
             }
             let mut widths = [0_u64; 2];
             let mut prior_age = short;
-            // Many logical starts can share a handful of late clocks.
-            // Integrate their actual occupied intervals when the entire
-            // window spans at most DIRECT_BITS representable instants.
+            if self.ideal && time.abs().max(short) * (2.0 * Value::EPSILON) >= bit_period {
+                let (changes, occupied, delta) =
+                    self.projected_overlap(start, end, period, time, recent);
+                if long == short {
+                    // With equal durations only the endpoint bits determine
+                    // the slope, even if a tick hides many transitions.
+                    let before = self.bit(if left {
+                        self.latest_corner(time, true, short)
+                    } else {
+                        start
+                    });
+                    let after = self.bit(incoming);
+                    let rates = [u64::from(before && !after), u64::from(!before && after)];
+                    return self.ramp_output(
+                        [occupied[1] / short, occupied[0] / short],
+                        rates,
+                        left,
+                    );
+                }
+                counts[0] += changes[0];
+                counts[1] += changes[1];
+                if recent {
+                    dwell = occupied;
+                }
+                projected[usize::from(recent)] = delta;
+                continue;
+            }
+            // With jitter we must visit the actual projected clocks. A
+            // small window can still contain many logical starts.
             if time.abs().max(short) * Value::EPSILON >= bit_period
                 && self
                     .edge_time(start + 1)
@@ -194,33 +221,6 @@ impl Prbs {
                 if recent {
                     dwell[usize::from(self.bit(end))] += prior_age;
                 }
-                continue;
-            }
-            if self.ideal && time.abs().max(short) * (2.0 * Value::EPSILON) >= bit_period {
-                let (changes, occupied, delta) =
-                    self.projected_overlap(start, end, period, time, recent);
-                if long == short {
-                    // With equal durations only the endpoint bits determine
-                    // the slope, even if a tick hides many transitions.
-                    let before = self.bit(if left {
-                        self.latest_corner(time, true, short)
-                    } else {
-                        start
-                    });
-                    let after = self.bit(incoming);
-                    let rates = [u64::from(before && !after), u64::from(!before && after)];
-                    return self.ramp_output(
-                        [occupied[1] / short, occupied[0] / short],
-                        rates,
-                        left,
-                    );
-                }
-                counts[0] += changes[0];
-                counts[1] += changes[1];
-                if recent {
-                    dwell = occupied;
-                }
-                correction += delta;
                 continue;
             }
             // Over complete periods the same transition repeats with
@@ -280,6 +280,10 @@ impl Prbs {
                 counts[usize::from(up)] += self.transitions(previous, done, up);
                 counts[usize::from(up)] -= self.transitions(incoming, latest, up);
             }
+        }
+        if projected != [0.0; 2] {
+            let levels = projection::projected_levels(short, long, rising, dwell, projected);
+            return self.ramp_output(levels, counts, left);
         }
         let signed = if rising { -correction } else { correction };
         let from_low = dwell[1] / short + signed;

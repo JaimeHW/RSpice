@@ -6,6 +6,41 @@ use super::{Prbs, Value};
 // Walk short patterns directly. Longer ones benefit from counting words.
 const DIRECT_PHASES: u64 = 1 << 16;
 
+// Normalize ages by a power of two to keep even u64::MAX simultaneous
+// ramps finite without rounding the duration ratio before summation.
+fn time_unit(duration: Value) -> Value {
+    Value::from_bits(duration.to_bits() & (u64::MAX << 52)).max(Value::MIN_POSITIVE)
+}
+
+pub(super) fn projected_levels(
+    short: Value,
+    long: Value,
+    rising: bool,
+    dwell: [Value; 2],
+    [older, recent]: [Value; 2],
+) -> [Value; 2] {
+    // Keep the corrections over a common denominator. Dividing the
+    // three terms separately can move an exact rail crossing by a
+    // fraction of an ulp and leave a nonzero slope on the clipped side.
+    let s = short / time_unit(short);
+    let l = long / time_unit(long);
+    let gap = (long - short) / time_unit(long);
+    let level = |duration: Value, sign: Value| {
+        rspice_veriloga_runtime::arithmetic::sum_products_ratio(
+            [
+                (duration / time_unit(short), l),
+                (sign * older, s),
+                (sign * recent, gap),
+            ]
+            .into_iter(),
+            [(s, l)].into_iter(),
+        )
+        .unwrap_or_else(|_| duration / short + sign * (older / l + (recent / s) * (gap / l)))
+    };
+    let sign = if rising { -1.0 } else { 1.0 };
+    [level(dwell[1], sign), level(dwell[0], -sign)]
+}
+
 #[derive(Default)]
 struct Moments {
     counts: [u64; 2],
@@ -339,7 +374,7 @@ impl Prbs {
         let fall = self.timing.fall;
         let (short, long) = (rise.min(fall), rise.max(fall));
         let rising = rise > fall;
-        let fraction = (long - short) / long;
+        let unit = time_unit(if recent { short } else { long });
         let mut counts = [0, 0];
         let mut dwell = [0.0, 0.0];
         let mut correction = 0.0;
@@ -435,11 +470,9 @@ impl Prbs {
                 let pos = moments.positions[usize::from(rising)];
                 correction += if recent {
                     let remaining = u128::from(n) * u128::from(span) - pos;
-                    fraction
-                        * (n as Value * ((time - last) / short)
-                            + remaining as Value * (tick / short))
+                    n as Value * ((time - last) / unit) + remaining as Value * (tick / unit)
                 } else {
-                    n as Value * ((long - (time - at)) / long) + pos as Value * (tick / long)
+                    n as Value * ((long - (time - at)) / unit) + pos as Value * (tick / unit)
                 };
             }
             start = finish;

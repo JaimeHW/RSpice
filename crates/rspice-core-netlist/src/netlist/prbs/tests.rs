@@ -575,6 +575,43 @@ fn projected_prbs_clocks_keep_the_correction_for_unequal_ramps() {
 }
 
 #[test]
+fn grouped_prbs_ramps_keep_only_the_interior_slope_at_an_exact_rail() {
+    for exponent in [-950, 56, 1023] {
+        let delay = 1.375 * 2.0_f64.powi(exponent);
+        let tick = delay.next_up() - delay;
+        let upper = Prbs::new(
+            [0.0, 1.0],
+            timing(delay, tick / 4.0, 6.125 * tick, 7.0 * tick),
+            &[2, 5],
+            3,
+            Jitter::default(),
+        )
+        .unwrap();
+        // The active ramps reach 1 + 14 / 6.125 - 16 / 7 = 1.
+        let time = delay + 107.0 * tick;
+        assert_eq!(upper.value_and_slope(time, true), (1.0, 0.0));
+        let (level, slope) = upper.value_and_slope(time, false);
+        assert_eq!(level, 1.0);
+        assert!((slope * tick - (6.0 / 6.125 - 1.0)).abs() < 1e-14);
+
+        let lower = Prbs::new(
+            [0.0, 1.0],
+            timing(delay, tick / 15.5, 7.5 * tick, 7.0 * tick),
+            &[1, 3, 5, 6],
+            3,
+            Jitter::default(),
+        )
+        .unwrap();
+        // The opposite crossing reaches 60 / 7.5 - 56 / 7 = 0.
+        let time = delay + 7.0 * tick;
+        assert_eq!(lower.value_and_slope(time, false), (0.0, 0.0));
+        let (level, slope) = lower.value_and_slope(time, true);
+        assert_eq!(level, 0.0);
+        assert!((slope * tick - (16.0 / 7.5 - 17.0 / 7.0)).abs() < 1e-14);
+    }
+}
+
+#[test]
 fn short_overlap_does_not_search_a_large_register_for_its_period() {
     let prbs = Prbs::new(
         [0.0, 1.0],
