@@ -312,6 +312,72 @@ impl VoltageSources {
             .or_else(|| preceding_start.map(|base| time - base))
     }
 
+    // Project the neighboring cycle starts on the scheduler clock. The
+    // quotient can round across a wrap or back onto the previous cycle.
+    // Require a real bracket before using it for a one-sided decision.
+    pub(super) fn pulse_cycle_on_side(
+        origin: Value,
+        period: Value,
+        time: Value,
+        side: SourceTimeSide,
+    ) -> Option<Value> {
+        let cycle = ((time - origin) / period).floor();
+        if !cycle.is_finite() || cycle.abs() >= (1_u64 << 52) as Value {
+            return None;
+        }
+        let at = |offset| period.mul_add(cycle + offset, origin);
+        let base = at(0.0);
+        if before(time, base, side) {
+            let previous = at(-1.0);
+            (!before(time, previous, side)).then_some(previous)
+        } else {
+            let next = at(1.0);
+            if before(time, next, side) {
+                Some(base)
+            } else {
+                before(time, at(2.0), side).then_some(next)
+            }
+        }
+    }
+
+    // Select the slope on the projected clocks themselves. Subtracting a
+    // distant origin can turn a neighbor into an exact corner or wrap.
+    pub(super) fn pulse_rate_on_side(
+        levels: [Value; 2],
+        timing: [Value; 5],
+        train_end: Value,
+        time: Value,
+        side: SourceTimeSide,
+    ) -> Option<Value> {
+        let [delay, rise, fall, width, period] = timing;
+        // Keep the published jump convention for ideal edges.
+        if rise <= 0.0 || fall <= 0.0 || width < 0.0 || period < 0.0 {
+            return None;
+        }
+        let origin = if time >= 0.0 {
+            Self::first_pulse_event_cycle(delay, period, rise + width + fall)
+        } else {
+            delay
+        };
+        if before(time, origin, side) || !before(time, train_end, side) {
+            return Some(0.0);
+        }
+        let base = if period.is_finite() && period > 0.0 {
+            Self::pulse_cycle_on_side(origin, period, time, side)?
+        } else {
+            origin
+        };
+        let [low, high] = levels;
+        let [_, up, plateau, end] = Self::pulse_event_clocks(base, rise, fall, width);
+        Some(if before(time, up, side) {
+            pulse_slope(low, high, rise)
+        } else if !before(time, plateau, side) && before(time, end, side) {
+            pulse_slope(high, low, fall)
+        } else {
+            0.0
+        })
+    }
+
     pub(super) fn pulse_limit<const DERIVATIVE: bool>(
         levels: [Value; 2],
         timing: [Value; 5],

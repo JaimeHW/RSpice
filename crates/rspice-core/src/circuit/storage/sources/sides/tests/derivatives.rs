@@ -209,6 +209,38 @@ fn physical_source_slopes_select_both_pulse_corners_without_clock_perturbation()
 }
 
 #[test]
+fn pulse_slopes_change_on_projected_clocks_only() {
+    let [delay, rise, fall, width, period] = [-0.75, 0.23, 0.07, 0.65, 1.0_f64];
+    let pair = sources(
+        pulse([delay, rise, fall, width, period], 0.0),
+        SpiceDialect::BestAvailable,
+    );
+    // In the advanced cycle a neighbor can round onto the same phase
+    // as the corner even though their physical clocks are distinct.
+    for (clock, incoming, outgoing) in [
+        (delay + (rise + width), 0.0, -1.0 / fall),
+        (delay + (rise + width + fall), -1.0 / fall, 0.0),
+        (delay + period, 0.0, 1.0 / rise),
+    ] {
+        for (time, expected) in [
+            (clock.next_down(), [incoming; 2]),
+            (clock, [incoming, outgoing]),
+            (clock.next_up(), [outgoing; 2]),
+        ] {
+            check_slopes(&pair, time, expected);
+            assert_eq!(pair.0.time_derivative_at(0, time, 1), Some(expected[1]));
+        }
+    }
+    // A positive rise can finish on the same clock as its start.
+    let pair = sources(
+        pulse([1e12, 1e-8, 0.25, 0.5, 1.0], 0.0),
+        SpiceDialect::BestAvailable,
+    );
+    check_slopes(&pair, 1e12, [0.0; 2]);
+    assert_eq!(pair.0.time_derivative_at(0, 1e12, 1), Some(0.0));
+}
+
+#[test]
 fn physical_source_slopes_preserve_pwl_jumps_and_fractional_repeat_seams() {
     for dialect in [SpiceDialect::Ngspice, SpiceDialect::Xyce] {
         let pair = sources(
