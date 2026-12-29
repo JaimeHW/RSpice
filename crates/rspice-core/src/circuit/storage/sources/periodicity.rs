@@ -91,10 +91,16 @@ fn periodic_linear_points(
     };
     let start = start.max(first_time);
     let &(last, _) = points.last().unwrap();
-    (!zero_before_delay || delay <= 0.0)
-        && delay + start <= 0.0
-        && last > start
+    let begins_at_origin = (!zero_before_delay || delay <= 0.0) && delay + start <= 0.0;
+    last > start
         && integral_cycles(period / (last - start))
+        && (begins_at_origin
+            || matches!(
+                VoltageSources::steady_pwl_drive(
+                    points.iter().copied(), delay, None, repeat_from, zero_before_delay,
+                ),
+                SteadyDrive::Periodic { from, .. } if from <= 0.0
+            ))
         && (!require_continuity || continuous_repeat(points, start))
 }
 
@@ -515,9 +521,11 @@ impl VoltageSources {
         let mut last = first_time;
         let reverse = file.is_some_and(|file| file.time_scale < 0.0);
         let mut previous = first_value;
+        let mut first_change = None;
         let mut last_change = None;
         for (time, value) in points {
             if value != previous {
+                first_change.get_or_insert((last, time));
                 if reverse {
                     // In reverse the first changing segment plays last
                     // and finishes at its earlier authored knot.
@@ -550,7 +558,20 @@ impl VoltageSources {
             Some(start) if last > start && (reverse || start < last_change) => {
                 let period = (last - start) * file.map_or(1.0, |file| file.time_scale);
                 if period.is_finite() && period > 0.0 {
-                    SteadyDrive::periodic([period], active_from(start))
+                    let from = active_from(start);
+                    // A delayed prefix can already be the tail of the
+                    // preceding period. It must hold the final level up to
+                    // the repeat mark, with the last ramp finished by one
+                    // period. A vertical step on that boundary still counts.
+                    let covered = from > 0.0
+                        && from < period
+                        && first_change
+                            .is_some_and(|(left, right)| left >= start && project(right) > from)
+                        && first_value == final_value
+                        && (!masked || (first_value == 0.0 && project(start) >= delay))
+                        && project(last_change) <= period
+                        && project(change_start) < period;
+                    SteadyDrive::periodic([period], if covered { 0.0 } else { from })
                 } else {
                     SteadyDrive::Aperiodic
                 }
@@ -1330,6 +1351,39 @@ mod tests {
             let spike = format!("PWL(-1 0 {at} 0 {at} 1 {at} 0 2 0)");
             assert!(!quiet(&spike, 1.0, BestAvailable));
         }
+    }
+
+    #[test]
+    fn delayed_pwl_prefix_must_match_the_repeated_tail() {
+        let periodic = |points: &[_], delay, start, masked| {
+            periodic_linear_points(points, 1.0, delay, Some(start), false, masked)
+        };
+        let points = [(-0.125, 0.), (0., 0.), (0.125, 1.), (0.75, 0.), (1., 0.)];
+        let file = crate::device::pwl_file::PwlWaveform::new(points.to_vec())
+            .unwrap()
+            .with_scaling(2.0, 1.0, 0.0, 0.0);
+        let late = 0.25 + f64::EPSILON;
+        for (delay, covered) in [(-0.25, true), (0.125, true), (0.25, true), (late, false)] {
+            for masked in [false, true] {
+                assert_eq!(periodic(&points, delay, 0.0, masked), covered);
+                let drive = VoltageSources::steady_pwl_drive(
+                    file.raw_time_points(),
+                    2.0 * delay,
+                    Some(&file),
+                    Some(0.0),
+                    masked,
+                );
+                let from_zero = matches!(drive, SteadyDrive::Periodic { from, .. } if from <= 0.0);
+                assert_eq!(from_zero, covered);
+            }
+        }
+        // A nonzero prefix conflicts with a zero hold before TD.
+        let shifted = points.map(|(time, value)| (time, value + 1.0));
+        assert!(periodic(&shifted, 0.125, 0.0, false));
+        assert!(!periodic(&shifted, 0.125, 0.0, true));
+        // A jump on the mark changes the first pass.
+        let jump = [(0., 0.), (0.25, 0.), (0.25, 1.), (0.75, 0.), (1.25, 0.)];
+        assert!(!periodic(&jump, 0.0, 0.25, false));
     }
 
     #[test]
