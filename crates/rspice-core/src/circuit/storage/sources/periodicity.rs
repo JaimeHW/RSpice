@@ -150,7 +150,7 @@ pub(crate) enum SteadyDrive {
     /// Approaches a constant from `from` on (EXP, a damped SIN), which the
     /// run's own convergence test judges.
     Decays { from: Value },
-    /// Never repeats: noise, a random source, an EXP train, a growing SIN.
+    /// No certified period for noise, a repeating EXP train or a growing SIN.
     Aperiodic,
 }
 
@@ -408,8 +408,10 @@ impl VoltageSources {
                 }
             }
             SourceSpec::ExpTrain(train) => {
-                if train.v1 == train.v2 {
+                if train.is_constant() {
                     SteadyDrive::Constant
+                } else if let Some(from) = train.last_edge() {
+                    SteadyDrive::Decays { from }
                 } else {
                     SteadyDrive::Aperiodic
                 }
@@ -880,7 +882,7 @@ impl VoltageSources {
                 timing_rule.first_edge(td1, td2) > period
                     || Self::steady_drive(spec, context, pwl) == SteadyDrive::Constant
             }
-            SourceSpec::ExpTrain(train) => train.v1 == train.v2 || train.first_edge() > period,
+            SourceSpec::ExpTrain(train) => train.is_constant() || train.first_edge() > period,
             SourceSpec::Prbs(prbs) => prbs.first_ramp().is_none_or(|first| first > period),
             SourceSpec::Pwl {
                 points,
@@ -1196,7 +1198,7 @@ impl VoltageSources {
             SourceSpec::Exp { .. } => {
                 Self::steady_drive(spec, context, pwl) == SteadyDrive::Constant
             }
-            SourceSpec::ExpTrain(train) => train.v1 == train.v2,
+            SourceSpec::ExpTrain(train) => train.is_constant(),
             // Periodic analyses refuse a changing bit sequence by name.
             SourceSpec::Prbs(prbs) => prbs.is_constant(),
             SourceSpec::Sffm {
@@ -1797,6 +1799,10 @@ mod tests {
             ("qspice", "EXP(1 2 .25u .1u .25u .1u)", false),
             ("ltspice", "EXP(1 2 .25u .1u 0 .1u)", false),
             ("ltspice", "EXP(1 2 .25u .1u .25u .1u)", true),
+            ("rspice", "EXP(1 2 .25u .1u 0 .1u 1u)", true),
+            ("qspice", "EXP(1 2 .25u .1u 0 .100001u 1u)", false),
+            ("ltspice", "EXP(1 2 .25u .1u .25u .1u 1u)", true),
+            ("ltspice", "EXP(1 2 .25u .1u .25u .100001u 1u)", false),
             ("rspice", "PAT(1 0 -3u .1u .1u .5u b10) R=1", true),
             ("rspice", "PAT(1 0 -1u .1u .1u .5u b10) R=1", false),
         ] {

@@ -287,6 +287,31 @@ impl ExpTrain {
         -self.tau1 * (1.0 - (rise - fall)).ln()
     }
 
+    /// Equal exponential responses cancel at every repeat. QSPICE
+    /// measures the fall delay relative to the rise.
+    #[doc(hidden)]
+    pub fn is_constant(&self) -> bool {
+        self.v1 == self.v2
+            || (self.tau1 == self.tau2
+                && match self.dialect {
+                    ExpTrainDialect::Qspice => self.td2 == 0.0,
+                    ExpTrainDialect::Ltspice => self.td2 == self.td1,
+                })
+    }
+
+    /// Last onset of a finite train with no further bursts. Only
+    /// decaying tails remain after this clock.
+    #[doc(hidden)]
+    pub fn last_edge(&self) -> Option<Value> {
+        if self.burst.is_some() || self.pulses.is_none() {
+            return None;
+        }
+        let active = self.advanced_playback(0.0);
+        let train = active.as_ref().unwrap_or(self);
+        let [rise, fall] = train.pulse_edges(0, train.pulses? - 1);
+        Some(rise.max(fall))
+    }
+
     /// The earliest time this source can differ from `V1`.
     #[doc(hidden)]
     pub fn first_edge(&self) -> Value {
@@ -1191,6 +1216,28 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn finite_train_ends_on_the_last_played_edge() {
+        for train in [
+            qspice([0., 1., 0.5, 2., 2.], Some(3), None),
+            qspice([-4.75, 0.25, 0.25, 0.75, 1.], Some(8), None),
+            ltspice([1., 0.25, 0.75, 0.5, 1.], Some(3), None),
+            ltspice([1., 0.25, 1.5, 0.5, 1.], Some(3), None),
+        ] {
+            let last = train.last_edge().unwrap();
+            assert_eq!(
+                train.edges_between(0., 100. * US).reduce(Value::max),
+                Some(last)
+            );
+            for time in [last.next_down(), last, last.next_up()] {
+                assert_eq!(train.recent_edges(time).contains(&Some(last)), time >= last);
+            }
+        }
+        let timing = [0., 1., 0.5, 2., 2.];
+        assert_eq!(ltspice(timing, None, None).last_edge(), None);
+        assert_eq!(qspice(timing, Some(3), Some(10.)).last_edge(), None);
     }
 
     #[test]
