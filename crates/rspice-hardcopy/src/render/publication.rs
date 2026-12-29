@@ -27,12 +27,12 @@ use pdf::*;
 use printer_margin::opaque_page_ink;
 pub use printer_margin::{InkBounds, PrinterMarginShortfall, printer_margin_shortfall};
 use provenance::*;
-/// The dialog asks the publisher what it can afford rather than predicting it,
-/// so this crosses the module boundary the glob import above does not.
-pub use raster::max_raster_dpi;
 #[cfg(test)]
 pub(in crate::render) use raster::publication_fontdb;
 use raster::*;
+/// The dialog asks the publisher what it can afford rather than predicting it,
+/// so this crosses the module boundary the glob import above does not.
+pub use raster::{PICTURE_MONO, PICTURE_SANS, max_raster_dpi, svg_to_png};
 
 use svg::*;
 

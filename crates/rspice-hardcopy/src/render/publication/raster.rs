@@ -185,6 +185,35 @@ pub(super) fn rasterize_page_at_dimensions(
     })
 }
 
+/// The drawing `svg` as a PNG of this size in pixels. It can letter in
+/// [`PICTURE_SANS`] and [`PICTURE_MONO`]; no other face is there.
+pub fn svg_to_png(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, HardcopyRenderError> {
+    let options = usvg::Options {
+        font_family: PUBLICATION_SANS.to_owned(),
+        fontdb: publication_fontdb(),
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options)
+        .map_err(|error| HardcopyRenderError::SvgParse(error.to_string()))?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or(HardcopyRenderError::RasterAllocation)?;
+    let size = tree.size();
+    let transform = resvg::tiny_skia::Transform::from_scale(
+        width as f32 / size.width(),
+        height as f32 / size.height(),
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let page = RasterPage {
+        width,
+        height,
+        rgba: pixmap.take(),
+    };
+    encode_png(&page, 96)
+}
+
+pub const PICTURE_SANS: &str = PUBLICATION_SANS;
+pub const PICTURE_MONO: &str = PUBLICATION_MONO;
+
 pub(super) fn apply_soft_proof_preview(rgba: &mut [u8]) {
     // Deterministic, deliberately conservative uncoated-paper proof. This is
     // a dialog aid, not a color-management claim: it compresses chroma and
