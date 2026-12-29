@@ -809,7 +809,7 @@ pub fn active_shared_x_status(
 /// What a sheet that plots no shared X interval states on the bar instead:
 /// the population a distribution draws, or the frequencies the polar locus
 /// spans. `None` for a sheet that plots the shared interval, and
-/// `Some(None)` while one of these sheets has nothing drawn.
+/// `Some(None)` for one that plots none or has nothing drawn.
 fn own_domain(state: ResultsReads<'_>) -> Option<Option<String>> {
     use super::ResultViewer;
     Some(match state.results.session.viewer {
@@ -824,6 +824,7 @@ fn own_domain(state: ResultsReads<'_>) -> Option<Option<String>> {
         ResultViewer::Polar => super::polar::frequency_span(state).map(|span| {
             hertz_range_text(span, state.model.preferences.quantity_presentation_policy())
         }),
+        ResultViewer::Op | ResultViewer::TransferFunction => None,
         _ => return None,
     })
 }
