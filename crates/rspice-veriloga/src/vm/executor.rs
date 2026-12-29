@@ -1732,9 +1732,14 @@ impl<'a> Vm<'a> {
                     VmError::InvalidInstruction("missing transition derivative filter"),
                 )?;
                 let result = if self.context.samples_landing() {
-                    filter
-                        .event_sample(input, self.context.time, delay, rise_time, fall_time)
-                        .map(|evaluation| evaluation.input_coefficient * input_derivative)
+                    filter.event_sample_derivative(
+                        input,
+                        input_derivative,
+                        self.context.time,
+                        delay,
+                        rise_time,
+                        fall_time,
+                    )
                 } else if !self.context.evaluation_mode.dynamic_operators_enabled()
                     && matches!(self.context.analysis_type, 0..=4)
                 {

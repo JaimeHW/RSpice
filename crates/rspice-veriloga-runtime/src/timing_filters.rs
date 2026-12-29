@@ -18,6 +18,41 @@ pub struct StatefulEvaluation {
     pub input_coefficient: f64,
 }
 
+/// Keep the two clock factors until the input direction is known. A
+/// rounded unit coefficient can underflow even when the action is finite.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TransitionGain {
+    elapsed: f64,
+    width: f64,
+}
+
+impl TransitionGain {
+    const ZERO: Self = Self {
+        elapsed: 0.,
+        width: 1.,
+    };
+    const UNITY: Self = Self {
+        elapsed: 1.,
+        width: 1.,
+    };
+
+    #[inline]
+    pub(crate) fn apply(self, direction: f64) -> f64 {
+        if self.width == 1. {
+            self.elapsed * direction
+        } else {
+            crate::arithmetic::product_div(self.elapsed, direction, self.width)
+        }
+    }
+
+    fn evaluation(self, output: f64) -> StatefulEvaluation {
+        StatefulEvaluation {
+            output,
+            input_coefficient: self.elapsed / self.width,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TransitionSegmentCheckpoint {
     pub origin_time: f64,
@@ -121,8 +156,8 @@ impl TransitionFilter {
         rise_time: f64,
         fall_time: f64,
     ) -> Result<f64, String> {
-        self.eval_with_input_coefficient(input, time, delay, rise_time, fall_time)
-            .map(|evaluation| evaluation.output)
+        self.eval_with_gain(input, time, delay, rise_time, fall_time)
+            .map(|(output, _)| output)
     }
 
     /// Evaluate a transition candidate and expose its exact local input
@@ -135,12 +170,24 @@ impl TransitionFilter {
         rise_time: f64,
         fall_time: f64,
     ) -> Result<StatefulEvaluation, String> {
-        let (state, evaluation, refinement) =
+        self.eval_with_gain(input, time, delay, rise_time, fall_time)
+            .map(|(output, gain)| gain.evaluation(output))
+    }
+
+    pub(crate) fn eval_with_gain(
+        &mut self,
+        input: f64,
+        time: f64,
+        delay: f64,
+        rise_time: f64,
+        fall_time: f64,
+    ) -> Result<(f64, TransitionGain), String> {
+        let (state, gain, refinement) =
             self.candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)?;
         self.candidate = state;
         self.candidate_refinement = refinement;
         self.candidate_valid = true;
-        Ok(evaluation)
+        Ok((self.candidate.output, gain))
     }
 
     /// Sample an input change at a solved landing. The previous edge can
@@ -155,13 +202,45 @@ impl TransitionFilter {
         rise_time: f64,
         fall_time: f64,
     ) -> Result<StatefulEvaluation, String> {
-        let start = if self.candidate_valid && self.candidate.time == time {
+        self.candidate_evaluation(
+            self.event_state(time),
+            input,
+            time,
+            delay,
+            rise_time,
+            fall_time,
+        )
+        .map(|(state, gain, _)| gain.evaluation(state.output))
+    }
+
+    /// Apply the input direction to the same read-only landing as event_sample.
+    pub fn event_sample_derivative(
+        &self,
+        input: f64,
+        input_derivative: f64,
+        time: f64,
+        delay: f64,
+        rise_time: f64,
+        fall_time: f64,
+    ) -> Result<f64, String> {
+        Self::validate_direction(input_derivative)?;
+        self.candidate_evaluation(
+            self.event_state(time),
+            input,
+            time,
+            delay,
+            rise_time,
+            fall_time,
+        )
+        .map(|(_, gain, _)| gain.apply(input_derivative))
+    }
+
+    fn event_state(&self, time: f64) -> &TransitionState {
+        if self.candidate_valid && self.candidate.time == time {
             &self.candidate
         } else {
             &self.committed
-        };
-        self.candidate_evaluation(start, input, time, delay, rise_time, fall_time)
-            .map(|(_, evaluation, _)| evaluation)
+        }
     }
 
     /// Observe the settled trajectory without accepting an input change or
@@ -210,11 +289,7 @@ impl TransitionFilter {
         rise_time: f64,
         fall_time: f64,
     ) -> Result<f64, String> {
-        if !input_derivative.is_finite() {
-            return Err(format!(
-                "transition input derivative must be finite, got {input_derivative}"
-            ));
-        }
+        Self::validate_direction(input_derivative)?;
         self.static_dae_with_input_coefficient(input, time, delay, rise_time, fall_time)
             .map(|evaluation| evaluation.input_coefficient * input_derivative)
     }
@@ -236,15 +311,11 @@ impl TransitionFilter {
         fall_time: f64,
         analysis_type: u8,
     ) -> Result<f64, String> {
-        if !input_derivative.is_finite() {
-            return Err(format!(
-                "transition input derivative must be finite, got {input_derivative}"
-            ));
-        }
+        Self::validate_direction(input_derivative)?;
         match analysis_type {
             2 => self
                 .candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)
-                .map(|(_, evaluation, _)| evaluation.input_coefficient * input_derivative),
+                .map(|(_, gain, _)| gain.apply(input_derivative)),
             0 | 1 | 3 | 4 => {
                 Self::validate_operands(input, time, delay, rise_time, fall_time)?;
                 Ok(input_derivative)
@@ -255,6 +326,15 @@ impl TransitionFilter {
         }
     }
 
+    fn validate_direction(input_derivative: f64) -> Result<(), String> {
+        if !input_derivative.is_finite() {
+            return Err(format!(
+                "transition input derivative must be finite, got {input_derivative}"
+            ));
+        }
+        Ok(())
+    }
+
     fn candidate_evaluation(
         &self,
         start: &TransitionState,
@@ -263,7 +343,7 @@ impl TransitionFilter {
         delay: f64,
         rise_time: f64,
         fall_time: f64,
-    ) -> Result<(TransitionState, StatefulEvaluation, Option<f64>), String> {
+    ) -> Result<(TransitionState, TransitionGain, Option<f64>), String> {
         Self::validate_operands(input, time, delay, rise_time, fall_time)?;
         let mut state = start.clone();
         if !state.initialized {
@@ -275,14 +355,7 @@ impl TransitionFilter {
                 pending: state.pending,
                 initialized: true,
             };
-            return Ok((
-                state,
-                StatefulEvaluation {
-                    output: input,
-                    input_coefficient: 1.0,
-                },
-                None,
-            ));
+            return Ok((state, TransitionGain::UNITY, None));
         }
         if time < state.time {
             return Err(format!(
@@ -298,16 +371,16 @@ impl TransitionFilter {
             .filter(|origin| input != state.input && *origin >= state.time && *origin < time);
         Self::advance_to(&mut state, dated.unwrap_or(time))?;
         let input_changed = input != state.input;
-        let mut input_coefficient = if delay == 0.0
+        let mut gain = if delay == 0.0
             && rise_time == 0.0
             && fall_time == 0.0
             && state.active.is_none()
             && state.pending.is_none()
             && state.output == input
         {
-            1.0
+            TransitionGain::UNITY
         } else {
-            0.0
+            TransitionGain::ZERO
         };
         if input_changed {
             let mut start_time = state.time + delay;
@@ -336,7 +409,7 @@ impl TransitionFilter {
             state.input = input;
             if start_time == state.time {
                 state.pending = None;
-                input_coefficient = Self::apply_transition(&mut state, event, time)?;
+                gain = Self::apply_transition(&mut state, event, time)?;
             } else {
                 let pending = Arc::make_mut(state.pending.get_or_insert_with(Arc::default));
                 while pending
@@ -361,21 +434,13 @@ impl TransitionFilter {
             if state.pending.is_some() {
                 // The new edge is last. Older edges can have the same
                 // destination without depending on this trial's input.
-                input_coefficient = Self::advance_to(&mut state, time)?;
+                gain = Self::advance_to(&mut state, time)?;
             } else {
                 Self::advance_segment(&mut state, time)?;
             }
         }
         state.time = time;
-        let output = state.output;
-        Ok((
-            state,
-            StatefulEvaluation {
-                output,
-                input_coefficient,
-            },
-            refinement,
-        ))
+        Ok((state, gain, refinement))
     }
 
     pub fn validate_operands(
@@ -448,12 +513,12 @@ impl TransitionFilter {
     }
 
     /// Return the gain from the last queued destination at the trial time.
-    fn advance_to(state: &mut TransitionState, time: f64) -> Result<f64, String> {
-        let mut gain = 0.;
+    fn advance_to(state: &mut TransitionState, time: f64) -> Result<TransitionGain, String> {
+        let mut gain = TransitionGain::ZERO;
         while let Some(queue) = &mut state.pending {
             let event = queue[0];
             if event.start_time > time {
-                gain = 0.;
+                gain = TransitionGain::ZERO;
                 break;
             }
             if queue.len() == 1 {
@@ -488,7 +553,7 @@ impl TransitionFilter {
         state: &mut TransitionState,
         event: PendingTransitionCheckpoint,
         time: f64,
-    ) -> Result<f64, String> {
+    ) -> Result<TransitionGain, String> {
         let output = state.output;
         if event.destination == output {
             let interrupted = state.active.take().is_some();
@@ -499,14 +564,21 @@ impl TransitionFilter {
             // their full width, using the slower side at a kink.
             let width = event.rise_time.max(event.fall_time);
             return Ok(if width == 0.0 {
-                1.0
+                TransitionGain::UNITY
             } else if time == event.start_time {
-                0.0
-            } else if interrupted {
-                1.0
+                TransitionGain::ZERO
+            } else if interrupted || time >= event.start_time + width {
+                TransitionGain::UNITY
             } else {
                 let end = event.start_time + width;
-                ((time - event.start_time) / (end - event.start_time)).min(1.0)
+                TransitionGain {
+                    elapsed: time - event.start_time,
+                    width: if end.is_finite() {
+                        end - event.start_time
+                    } else {
+                        width
+                    },
+                }
             });
         }
 
@@ -518,7 +590,7 @@ impl TransitionFilter {
         if transition_time == 0.0 {
             state.active = None;
             state.output = event.destination;
-            return Ok(1.0);
+            return Ok(TransitionGain::UNITY);
         }
 
         let reference = match state.active {
@@ -572,9 +644,9 @@ impl TransitionFilter {
         });
         state.output = output;
         Ok(if time == event.start_time {
-            0.0
+            TransitionGain::ZERO
         } else if time >= end_time {
-            1.0
+            TransitionGain::UNITY
         } else {
             // From rest the endpoints are fixed. Use the same clock
             // interval as output_at, even on a ramp only a few ticks wide.
@@ -585,7 +657,10 @@ impl TransitionFilter {
             } else {
                 transition_time
             };
-            (time - event.start_time) / width
+            TransitionGain {
+                elapsed: time - event.start_time,
+                width,
+            }
         })
     }
 
@@ -1470,6 +1545,36 @@ mod tests {
         // equal full-scale values would corrupt the remaining signal.
         let time = 1.0_f64.next_down();
         assert_eq!(sample(0., 1e300, 0., time, 1.), (1. - time) * 1e300);
+    }
+
+    #[test]
+    fn dated_transition_keeps_a_direction_after_the_unit_gain_underflows() {
+        let mut filter = seeded_transition(0.);
+        filter.set_input_step_origin(Some(0.));
+        let width = 2.0_f64.powi(1000);
+        let time = 2.0_f64.powi(-80);
+        let before = filter.clone();
+        assert_eq!(
+            filter
+                .event_sample(width, time, 0., width, width)
+                .unwrap()
+                .input_coefficient,
+            0.
+        );
+        assert_eq!(
+            filter.event_sample_derivative(width, width, time, 0., width, width),
+            Ok(time)
+        );
+        assert_eq!(
+            filter.eval_derivative(width, -width, time, 0., width, width, 2),
+            Ok(-time)
+        );
+        assert_eq!(filter, before);
+        // A delayed edge that starts inside the trial follows the same path.
+        assert_eq!(
+            filter.eval_derivative(width, width, time, time / 2., width, width, 2),
+            Ok(time / 2.)
+        );
     }
 
     #[test]

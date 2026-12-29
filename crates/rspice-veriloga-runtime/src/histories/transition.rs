@@ -5,7 +5,7 @@ use super::Lanes;
 use crate::{
     GeneratedEvalContext, GeneratedFrequencyResponse,
     timing_filters::{
-        PendingTransitionCheckpoint, TransitionCheckpoint, TransitionFilter,
+        PendingTransitionCheckpoint, TransitionCheckpoint, TransitionFilter, TransitionGain,
         TransitionSegmentCheckpoint,
     },
 };
@@ -19,7 +19,7 @@ pub struct GeneratedTransition {
     filter: TransitionFilter,
     // One stamp can read a delayed site for every active derivative column.
     // Reuse the exact candidate's local action without copying its queue.
-    linearization: Option<([u64; 5], f64)>,
+    linearization: Option<([u64; 5], TransitionGain)>,
 }
 
 impl GeneratedTransition {
@@ -104,7 +104,7 @@ impl GeneratedTransition {
             let key = [time, x, delay, rise, fall].map(f64::to_bits);
             if let Some([dx]) = direction {
                 match self.linearization {
-                    Some((prior, gain)) if key == prior => Ok(gain * dx),
+                    Some((prior, gain)) if key == prior => Ok(gain.apply(dx)),
                     _ => self
                         .filter
                         .eval_derivative(x, dx, time, delay, rise, fall, 2),
@@ -112,10 +112,10 @@ impl GeneratedTransition {
             } else {
                 self.linearization = None;
                 self.filter
-                    .eval_with_input_coefficient(x, time, delay, rise, fall)
-                    .map(|value| {
-                        self.linearization = Some((key, value.input_coefficient));
-                        value.output
+                    .eval_with_gain(x, time, delay, rise, fall)
+                    .map(|(output, gain)| {
+                        self.linearization = Some((key, gain));
+                        output
                     })
             }
         } else if let Some([dx]) = direction {
@@ -217,6 +217,26 @@ impl GeneratedFrequencyResponse for GeneratedTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_direction_keeps_the_ramp_clock_factors() {
+        let ctx = GeneratedEvalContext::with_analysis(
+            &[0.],
+            300.15,
+            1,
+            crate::GeneratedAnalysisKind::Tran,
+        );
+        let mut site = GeneratedTransition::new(0, None);
+        let width = 2.0_f64.powi(1000);
+        let time = 2.0_f64.powi(-80);
+        let point = [width, 0., width, width];
+        site.evaluate(&ctx, 0., [0., 0., width, width], None);
+        site.commit();
+        site.set_input_step_origin(Some(0.));
+        assert_eq!(site.evaluate(&ctx, time, point, Some([width])), time);
+        assert_eq!(site.evaluate(&ctx, time, point, None), time);
+        assert_eq!(site.evaluate(&ctx, time, point, Some([-width])), -time);
+    }
 
     #[test]
     fn queue_restore_validates_corrupt_counts_order_and_timing() {

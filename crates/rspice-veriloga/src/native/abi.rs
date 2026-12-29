@@ -3499,9 +3499,14 @@ pub unsafe extern "C" fn rspice_transition_derivative_native(
     let filters =
         unsafe { std::slice::from_raw_parts(ctx.transition_filters, ctx.transition_filters_len) };
     let result = if samples_landing(ctx) {
-        filters[filter_id]
-            .event_sample(operands[0], ctx.time, operands[2], operands[3], operands[4])
-            .map(|evaluation| evaluation.input_coefficient * operands[1])
+        filters[filter_id].event_sample_derivative(
+            operands[0],
+            operands[1],
+            ctx.time,
+            operands[2],
+            operands[3],
+            operands[4],
+        )
     } else if ctx.static_dae_probe != 0 {
         filters[filter_id].static_dae_derivative(
             operands[0],
