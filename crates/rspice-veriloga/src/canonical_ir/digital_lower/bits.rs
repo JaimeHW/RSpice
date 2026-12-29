@@ -203,7 +203,7 @@ fn writable_argument(lowerer: &ProcessLowerer<'_>, argument: &Expression) -> boo
 // unevaluated query must still reject that operand, especially in a parameter
 // default where ordinary procedural name checks cannot run.
 fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expression) -> bool {
-    use crate::ast::IntegralCastTarget;
+    use crate::ast::{BinaryOp, IntegralCastTarget, UnaryOp};
     let known = |name: &str| {
         lowerer.lookup_local(name).is_some()
             || lowerer.index.contains_key(name)
@@ -211,6 +211,12 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             || lowerer.constants.layouts.contains_key(name)
             || lowerer.analog_variables.contains_key(name)
     };
+    // An unevaluated operand needs the same scalar or integral inputs
+    // as the operator would consume during execution.
+    let scalar = |value: &Expression| {
+        object(value).is_none_or(|(name, used)| used >= unpacked_rank(lowerer, name))
+    };
+    let integral = |value: &Expression| scalar(value) && !shapes.get(value).real;
     // A query has no assignment context of its own. In an unevaluated
     // function call, only the input formals supply one to their arguments.
     let mut pattern_widths = HashMap::<*const Expression, u32>::new();
@@ -218,6 +224,24 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
     crate::ast::visit_expression_while(operand, &mut |value| {
         valid &= match value {
             Expression::Identifier(id) => known(&id.name),
+            Expression::Unary(op) => match op.op {
+                UnaryOp::BitNot => integral(&op.operand),
+                _ => scalar(&op.operand),
+            },
+            Expression::Binary(op) => match op.op {
+                BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::Shl
+                | BinaryOp::Shr => integral(&op.left) && integral(&op.right),
+                BinaryOp::Eq | BinaryOp::Ne => true,
+                _ => scalar(&op.left) && scalar(&op.right),
+            },
+            Expression::Digital(DigitalExpr::Reduction(op)) => integral(&op.operand),
+            Expression::Digital(DigitalExpr::Xnor(op)) => integral(&op.left) && integral(&op.right),
+            Expression::Digital(DigitalExpr::ArithmeticShiftRight(op)) => {
+                integral(&op.left) && integral(&op.right)
+            }
             Expression::Conditional(branch) => {
                 if let Some(width) = pattern_widths.remove(&std::ptr::from_ref(value)) {
                     pattern_widths.insert(&*branch.then_expr, width);
@@ -235,17 +259,12 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                     }
                 }),
             Expression::ArrayLiteral(literal) => shapes.group_width(&literal.elements).is_some(),
-            Expression::ArrayAccess(access) => {
-                known(&access.array) && !shapes.get(&access.index).real
-            }
+            Expression::ArrayAccess(access) => known(&access.array) && integral(&access.index),
             Expression::Digital(DigitalExpr::ArraySelect(access)) => {
                 let rank = unpacked_rank(lowerer, &access.name);
                 let coordinates = 1 + access.additional_indices.len();
                 known(&access.name)
-                    && access
-                        .children()
-                        .iter()
-                        .all(|child| !shapes.get(child).real)
+                    && access.children().into_iter().all(integral)
                     && match &access.select {
                         crate::ast::PackedSelect::Bit(_) => coordinates <= rank,
                         crate::ast::PackedSelect::Part { msb, lsb } => {
@@ -271,9 +290,9 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             },
             Expression::Digital(DigitalExpr::IndexedPartSelect(s)) => {
                 known(&s.name)
-                    && s.indices.iter().all(|index| !shapes.get(index).real)
-                    && !shapes.get(&s.base).real
-                    && !shapes.get(&s.width).real
+                    && s.indices.iter().all(integral)
+                    && integral(&s.base)
+                    && integral(&s.width)
                     && shapes.indexed_width(&s.width).is_some()
             }
             Expression::Digital(DigitalExpr::PartSelect(s)) => {

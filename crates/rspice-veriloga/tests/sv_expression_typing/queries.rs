@@ -201,6 +201,35 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn unevaluated_operators_require_valid_operand_types() {
+    let source = r#"module m;
+        logic [7:4] x,words[0:1];
+        real r;
+        logic [3:0] result;
+        initial result={$bits(x**1.5)===64,$bits(words===words)===1,
+             $bits(x<<words[0])===4,$bits(~words[1])===4};
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["1111"]);
+    for query in [
+        "$bits(~words)",
+        "$bits(x+words)",
+        "$bits(words**x)",
+        "$bits(x<<words)",
+        "$bits(x>>>r)",
+        "$bits(^r)",
+        "$bits(x[words])",
+        "$left(x**1.5)",
+        "$dimensions(x**1.5)",
+    ] {
+        let bad = source.replace("$bits(x**1.5)", query);
+        let result = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), bad)], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")));
+        assert!(result.is_err(), "{query}");
+    }
+}
+
+#[test]
 fn integral_unary_and_shift_queries_keep_the_operand_axes() {
     let source = r#"module m;
         typedef logic [4:7] word;
