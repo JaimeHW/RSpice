@@ -53,11 +53,13 @@ fn noise(engine: &Engine, deck: &str, source: &str) -> Vec<NoiseResult> {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn winding_loss_sets_ac_power_and_thermal_noise_near_parallel_resonance() {
+    resonator_noise(1e6, 6.283185307179586e-6, 2.5330295908051415e-11);
+    resonator_noise(1e3, 6.283185307179586e-12, 2.533029590805142e-5);
+}
+
+fn resonator_noise(frequency: f64, r: f64, c: f64) {
     // For a unit current the power is R / |1 - X B + j R B|²,
     // where X and B are the winding reactance and capacitor susceptance.
-    let r = 6.283185307179586e-6;
-    let c = 2.5330295908051415e-11;
-    let frequency = 1e6;
     let omega = std::f64::consts::TAU * frequency;
     let (x, b) = (omega * 1e-3, omega * c);
     let loss = r / ((-x).mul_add(b, 1.0).powi(2) + (r * b).powi(2));
@@ -92,6 +94,34 @@ fn winding_loss_sets_ac_power_and_thermal_noise_near_parallel_resonance() {
         relative(noise[0].output_noise_density, expected);
         relative(noise[0].contributions[0].output_contribution, expected);
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn series_lead_noise_includes_the_drive_at_the_inner_terminal() {
+    // With X B = 1/2 the coil current is two amperes in the adjoint
+    // to working precision. The resistor carries only one ampere.
+    let r = 6e-12;
+    let c = 0.5 / ((std::f64::consts::TAU * 1e3).powi(2) * 1e-3);
+    let deck = Netlist::parse(&format!(
+        "inner terminal\nI1 0 out AC 1\nR1 a out {r}\nL1 a 0 1m\nC1 out 0 {c}\n.end"
+    ))
+    .unwrap();
+    let noise = Engine::default()
+        .run_noise_named_with_input_source_and_abort(
+            &deck,
+            "a",
+            None,
+            "I1",
+            &[1e3],
+            300.15,
+            &NoAbort,
+        )
+        .unwrap();
+    relative(
+        noise[0].output_noise_density,
+        4.0 * PhysicalConstants::CODATA_2018.boltzmann * 300.15 * r,
+    );
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

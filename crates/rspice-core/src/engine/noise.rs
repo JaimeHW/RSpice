@@ -4135,7 +4135,9 @@ impl Engine {
                     num_nodes,
                     positive,
                     negative,
-                    |pair| direct.recovered(ac_matrix, circuit, transfer_solution, pair, 1.),
+                    |pair| {
+                        direct.recovered(ac_matrix, circuit, transfer_solution, pair, 1., Some(rhs))
+                    },
                 )
             };
 

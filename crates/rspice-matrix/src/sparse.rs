@@ -9424,6 +9424,18 @@ impl ComplexMatrix {
         }
     }
 
+    /// Whether a complex coefficient has a retained rounding remainder
+    /// beyond the values exposed by row and column iteration.
+    pub fn has_stamp_remainder(&self, row: usize, column: usize) -> bool {
+        if self.real_lo.is_empty() && self.imag_lo.is_empty() {
+            return false;
+        }
+        find_csc_offset(&self.csc, row, column).is_some_and(|k| {
+            self.real_lo.get(k).is_some_and(|&x| x != 0.0)
+                || self.imag_lo.get(k).is_some_and(|&x| x != 0.0)
+        })
+    }
+
     /// Iterate a column's original coefficients in row order, including
     /// structural zeros. This borrows only the column's own CSC entries.
     pub fn column_entries(
@@ -13026,10 +13038,12 @@ mod tests {
         let large = Complex64::new(1e15, -1e12);
         for mode in 0..3 {
             matrix.clear_values();
+            assert!(!matrix.has_stamp_remainder(0, 0));
             match mode {
                 0 => {
                     matrix.add(0, 0, large);
                     matrix.add_real(0, 0, weak.re);
+                    assert!(matrix.has_stamp_remainder(0, 0));
                     matrix.add_imag(0, 0, weak.im);
                     matrix.try_add(0, 0, -large).unwrap();
                 }

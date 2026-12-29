@@ -442,11 +442,14 @@ impl DirectTransfer {
         adjoint: &[Complex64],
         [p, n]: [usize; 2],
         drive: Value,
+        selector: Option<&[Complex64]>,
     ) -> Option<Complex64> {
         if let Some(value) = self.cached([p, n], drive) {
             return Some(value);
         }
-        let response = adjoint_branch_drop(matrix, circuit, [p, n], adjoint, &[])? * drive;
+        let response = adjoint_branch_drop(matrix, circuit, [p, n], adjoint, &[])
+            .or_else(|| series_lead_drop(matrix, circuit, [p, n], adjoint, selector?, true))?
+            * drive;
         response.is_finite().then_some(response)
     }
 
@@ -460,7 +463,7 @@ impl DirectTransfer {
         admit: impl FnOnce() -> Result<(), SimulationError>,
     ) -> Result<Complex64, SimulationError> {
         let prior = if self.projection.branch_selector {
-            self.recovered(matrix, circuit, adjoint, input, drive)
+            self.recovered(matrix, circuit, adjoint, input, drive, None)
         } else {
             self.cached(input, drive)
         };
@@ -729,6 +732,56 @@ pub(super) fn dc_tangent_drop(
     None
 }
 
+/// For a series lead, one terminal can have just a conductance to the
+/// other terminal and the incidence of a branch. Use that KCL equation
+/// or its transposed counterpart with the original right hand side.
+#[cold]
+fn series_lead_drop(
+    matrix: &ComplexMatrix,
+    circuit: &CircuitData,
+    terminals: [usize; 2],
+    solution: &[Complex64],
+    rhs: &[Complex64],
+    transpose: bool,
+) -> Option<Complex64> {
+    fn triple(
+        mut entries: impl ExactSizeIterator<Item = (usize, Complex64)>,
+    ) -> Option<[(usize, Complex64); 3]> {
+        (entries.len() == 3).then_some(())?;
+        Some([entries.next()?, entries.next()?, entries.next()?])
+    }
+    let nodes = circuit.num_nodes();
+    let branches = nodes..nodes + circuit.num_branches();
+    for node in terminals {
+        let entries = if transpose {
+            triple(matrix.column_entries(node).ok()?)
+        } else {
+            triple(matrix.row_entries(node).ok()?)
+        };
+        let Some(entries) = entries else { continue };
+        // A shunt hidden in the diagonal can be the entire return
+        // path. Never infer equal coefficients from their high parts.
+        if entries.iter().any(|&(i, _)| {
+            if transpose {
+                matrix.has_stamp_remainder(i, node)
+            } else {
+                matrix.has_stamp_remainder(node, i)
+            }
+        }) {
+            continue;
+        }
+        if entries
+            .iter()
+            .any(|&(i, x)| branches.contains(&i) && x.re.abs() == 1.0 && x.im == 0.0)
+            && let Some(drop) =
+                equation_drop(terminals, solution, entries.into_iter(), *rhs.get(node)?)
+        {
+            return Some(drop);
+        }
+    }
+    None
+}
+
 /// Try only branch equations incident on the less connected terminal.
 fn branch_voltage_drop(
     matrix: &ComplexMatrix,
@@ -757,7 +810,7 @@ fn branch_voltage_drop(
             return Some(drop);
         }
     }
-    None
+    series_lead_drop(matrix, circuit, [p, n], solution, rhs, false)
 }
 
 /// A column with opposite terminal coefficients and zero transpose RHS
