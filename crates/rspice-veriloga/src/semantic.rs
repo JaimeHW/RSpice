@@ -1790,6 +1790,12 @@ impl SemanticAnalyzer {
         default_transition: f64,
     ) -> CompileResult<AnalyzedModule> {
         crate::compile_stack::reading_module(&module.name, module.span);
+        if let Some((span, detail)) = module.typed_packed_error.as_deref() {
+            return Err(CompileError::Semantic(SemanticError::new(
+                SemanticErrorKind::InvalidExpression(detail.clone()),
+                *span,
+            )));
+        }
         self.sv_types = module.sv_types.clone();
         if let Some(types) = &self.sv_types {
             types.check_net_types(module)?;

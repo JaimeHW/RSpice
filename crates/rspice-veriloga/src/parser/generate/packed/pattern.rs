@@ -3,6 +3,72 @@
 
 use super::*;
 
+fn destination(target: &DigitalLValue) -> Option<(&SmolStr, usize, Option<Tail<'_>>)> {
+    Some(match target {
+        DigitalLValue::Identifier { name, .. } => (name, 0, None),
+        DigitalLValue::BitSelect { name, .. } => (name, 1, None),
+        DigitalLValue::PartSelect { name, msb, lsb, .. } => (name, 0, Some(Tail::Part(msb, lsb))),
+        DigitalLValue::ArraySelect(s) => match &s.select {
+            PackedSelect::Bit(_) => (&s.name, 2 + s.additional_indices.len(), None),
+            PackedSelect::Part { msb, lsb } => (
+                &s.name,
+                1 + s.additional_indices.len(),
+                Some(Tail::Part(msb, lsb)),
+            ),
+        },
+        DigitalLValue::IndexedPartSelect(s) => (&s.name, s.indices.len(), Some(Tail::Indexed(s))),
+        DigitalLValue::Concat { .. } => return None,
+    })
+}
+
+impl Parser<'_> {
+    pub(in crate::parser) fn remember_pattern_target(
+        &mut self,
+        target: &DigitalLValue,
+        value: &Expression,
+    ) {
+        if has_pattern(value)
+            && let Some((name, ..)) = destination(target)
+        {
+            self.pattern_targets.insert(name.clone());
+        }
+    }
+
+    // Keep modules with no vector pattern on the ordinary elaboration path.
+    // One range covers every name in a comma-separated declaration.
+    pub(in crate::parser) fn mark_pattern_vectors(&self, module: &mut Module) {
+        if self.pattern_targets.is_empty() {
+            return;
+        }
+        let nets = module.digital_nets.iter().map(|d| &d.items);
+        let vars = module
+            .digital_variables
+            .iter()
+            .filter(|d| {
+                !matches!(
+                    d.kind,
+                    DigitalVariableKind::Real | DigitalVariableKind::Event
+                )
+            })
+            .map(|d| &d.items);
+        for items in nets.chain(vars) {
+            if let Some(first) = items.first()
+                && items.iter().any(|i| self.pattern_targets.contains(&i.name))
+            {
+                module.packed_rows.entry(first.name.clone()).or_default();
+            }
+        }
+    }
+}
+
+fn vector_formal(p: &ParameterDecl) -> bool {
+    p.dimensions.is_empty() && p.sv_type.is_none() && p.packed_range.is_some()
+}
+
+pub(in crate::parser) fn vector_pattern_default(p: &ParameterDecl) -> bool {
+    p.default.as_ref().is_some_and(has_pattern) && vector_formal(p)
+}
+
 impl Unroller<'_> {
     pub(in crate::parser::generate) fn packed_initializer(
         &self,
@@ -27,24 +93,8 @@ impl Unroller<'_> {
         ) {
             return;
         }
-        let (name, depth, part) = match target {
-            DigitalLValue::Identifier { name, .. } => (name, 0, None),
-            DigitalLValue::BitSelect { name, .. } => (name, 1, None),
-            DigitalLValue::PartSelect { name, msb, lsb, .. } => {
-                (name, 0, Some(Tail::Part(msb, lsb)))
-            }
-            DigitalLValue::ArraySelect(s) => match &s.select {
-                PackedSelect::Bit(_) => (&s.name, 2 + s.additional_indices.len(), None),
-                PackedSelect::Part { msb, lsb } => (
-                    &s.name,
-                    1 + s.additional_indices.len(),
-                    Some(Tail::Part(msb, lsb)),
-                ),
-            },
-            DigitalLValue::IndexedPartSelect(s) => {
-                (&s.name, s.indices.len(), Some(Tail::Indexed(s)))
-            }
-            DigitalLValue::Concat { .. } => return,
+        let Some((name, depth, part)) = destination(target) else {
+            return;
         };
         let Some(shape) = self.packed.get(name) else {
             return;
@@ -145,7 +195,13 @@ impl Unroller<'_> {
         };
         let extent = width.unwrap_or_else(|| axis.range.width());
         if let Some(keys) = literal.keys.take() {
-            if keys.len() != 1 || keys[0] != "default" {
+            if keys.iter().any(|key| key != "default") {
+                return Err(error(
+                    span,
+                    "named assignment pattern requires a packed struct destination",
+                ));
+            }
+            if keys.len() != 1 {
                 return Err(error(
                     span,
                     "only a single default key is supported in a packed array pattern",
@@ -260,7 +316,7 @@ impl Unroller<'_> {
     }
 }
 
-pub(super) fn has_pattern(value: &Expression) -> bool {
+pub(in crate::parser) fn has_pattern(value: &Expression) -> bool {
     match value {
         Expression::ArrayLiteral(lit) => lit.assignment_pattern,
         Expression::Conditional(branch) => {
@@ -325,12 +381,15 @@ pub(crate) fn size_packed_override(
     time: crate::time_scale::ModuleTimeScale,
     value: &mut Expression,
 ) -> Result<(), ParseError> {
-    let Some(template) = &child.generate_template else {
+    if !has_pattern(value) {
         return Ok(());
-    };
-    let raw = &template.module;
+    }
+    let raw = child
+        .generate_template
+        .as_ref()
+        .map_or(child, |t| &t.module);
     let name = &child.parameters[slot].name;
-    if raw.packed_rows.is_empty() || !has_pattern(value) || !raw.packed_rows.contains_key(name) {
+    if !raw.packed_rows.contains_key(name) && !vector_formal(&raw.parameters[slot]) {
         return Ok(());
     }
     let mut id = 0;
@@ -347,10 +406,11 @@ pub(crate) fn size_packed_override(
     }
     for index in 0..=slot {
         let mut parameter = receiver.constants.definitions[index].clone();
+        let mut inner = raw.packed_rows.get(&parameter.name).cloned();
         if index == slot {
             parameter.default = None;
+            inner.get_or_insert_with(Vec::new);
         }
-        let inner = raw.packed_rows.get(&parameter.name).cloned();
         prepare_one(&mut receiver, index, &mut parameter, inner)?;
     }
     if let Some(e) = receiver.packed_error.into_inner() {

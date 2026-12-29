@@ -567,8 +567,9 @@ pub struct Module {
     pub(crate) escaped_cell_names: std::collections::BTreeSet<SmolStr>,
     /// Non-ANSI empty header positions accept only omitted connections.
     pub(crate) empty_ports: Vec<SmolStr>,
-    /// Inner packed ranges of module-scope multidimensional digital
-    /// declarations. The outer range remains on the net or reg.
+    /// Inner packed ranges of module-scope digital declarations. An empty
+    /// entry marks an ordinary vector that needs assignment-pattern sizing.
+    /// Its authored range and selects stay intact.
     pub(crate) packed_rows: std::collections::HashMap<SmolStr, Vec<VectorRange>>,
     pub(crate) packed_query_axes: Option<std::sync::Arc<PackedQueryAxes>>,
     /// Only modules with type or dimension queries need object types in their constant scope.
@@ -637,6 +638,9 @@ pub struct Module {
     /// The bound declarations before a type parameter changes ports,
     /// storage, aliases or member access. Shared by all instances.
     pub(crate) type_template: Option<std::sync::Arc<Module>>,
+    /// A pattern may fit every active type argument but not the prototype.
+    /// Report any error on the concrete module that reaches semantic analysis.
+    pub(crate) typed_packed_error: Option<Box<(Span, String)>>,
     /// Resolved named data types used in this module, shared by its specializations.
     pub(crate) sv_types: Option<std::sync::Arc<SvTypes>>,
     /// The resolution functions its nettype nets resolve through, bound and
@@ -868,6 +872,7 @@ impl Module {
             modports: None,
             modport_inputs: None,
             type_template: None,
+            typed_packed_error: None,
             sv_types: None,
             resolution_functions: Vec::new(),
             identifier_uses: Vec::new(),

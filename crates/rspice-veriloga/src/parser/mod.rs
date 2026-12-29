@@ -72,6 +72,7 @@ pub struct Parser<'a> {
     directive_time_scale: Option<crate::time_scale::ModuleTimeScale>,
     net_defaults: Vec<(u32, Option<DigitalNetKind>)>,
     hierarchical_names: std::collections::BTreeMap<SmolStr, HierarchicalName>,
+    pattern_targets: std::collections::HashSet<SmolStr>,
     reserved_names: std::collections::HashSet<SmolStr>,
     next_reference_id: usize,
     reference_symbols: std::collections::HashMap<Span, SmolStr>,
@@ -142,6 +143,7 @@ impl<'a> Parser<'a> {
             directive_time_scale: None,
             net_defaults: Vec::new(),
             hierarchical_names: Default::default(),
+            pattern_targets: Default::default(),
             reserved_names: Default::default(),
             authored_identifiers,
             escaped_cell_names: Default::default(),
@@ -1009,6 +1011,7 @@ impl<'a> Parser<'a> {
         // Process identity is per module, so the counter restarts here.
         self.next_process_id = 0;
         self.hierarchical_names.clear();
+        self.pattern_targets.clear();
         self.clockvars.clear();
         self.escaped_cell_names.clear();
         self.reference_symbols.clear();
@@ -1128,6 +1131,7 @@ impl<'a> Parser<'a> {
         }
 
         if module.language == SourceLanguage::SystemVerilog {
+            self.mark_pattern_vectors(&mut module);
             module.identifier_uses = self.identifier_uses(first_token);
             module.named_patterns = self.tokens[first_token..self.pos].windows(3).any(|s| {
                 s[0].kind == TokenKind::AssignmentPatternStart && s[2].kind == TokenKind::Colon
@@ -3073,10 +3077,17 @@ impl<'a> Parser<'a> {
         if !in_port_list {
             self.expect(TokenKind::Semicolon)?;
         }
-        if !inner.is_empty()
-            && let Some(module) = module
-        {
+        if sv && let Some(module) = module {
             for parameter in &decls {
+                if inner.is_empty() {
+                    if generate::packed::vector_pattern_default(parameter) {
+                        module
+                            .packed_rows
+                            .entry(parameter.name.clone())
+                            .or_default();
+                    }
+                    continue;
+                }
                 if !parameter.dimensions.is_empty() {
                     return Err(ParseError::new(
                         ParseErrorKind::SvRefused(

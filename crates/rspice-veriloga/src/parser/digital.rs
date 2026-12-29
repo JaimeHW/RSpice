@@ -464,6 +464,12 @@ impl Parser<'_> {
                 None
             };
 
+            if init
+                .as_ref()
+                .is_some_and(super::generate::packed::has_pattern)
+            {
+                self.pattern_targets.insert(name.clone());
+            }
             items.push(DigitalDeclItem {
                 name,
                 dimensions,
@@ -962,6 +968,7 @@ impl Parser<'_> {
             }
             self.expect(TokenKind::Assign_)?;
             let value = self.parse_expression()?;
+            self.remember_pattern_target(&target, &value);
             assignments.push(ContinuousAssign {
                 target,
                 value,
@@ -2488,6 +2495,7 @@ impl Parser<'_> {
         };
         let value = self.parse_expression()?;
         self.expect(TokenKind::Semicolon)?;
+        self.remember_pattern_target(&target, &value);
         let assign = DigitalAssign {
             read_modify_write: false,
             target,
@@ -2570,6 +2578,7 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::Assign_)?;
         let value = self.parse_expression()?;
+        self.remember_pattern_target(&target, &value);
         Ok(DigitalAssign {
             read_modify_write: false,
             target,

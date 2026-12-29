@@ -5,6 +5,7 @@
 
 mod pattern;
 pub(crate) use pattern::size_packed_override;
+pub(in crate::parser) use pattern::{has_pattern, vector_pattern_default};
 
 use super::*;
 use crate::semantic::{DigitalConstants, MAX_DIGITAL_VECTOR_WIDTH, VectorBounds};
@@ -15,12 +16,19 @@ struct Axis {
     stride: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShapeUse {
+    Data,
+    Parameter,
+    PatternOnly,
+}
+
 #[derive(Clone)]
 pub(crate) struct Shape {
     axes: std::sync::Arc<[Axis]>,
     unpacked: usize,
     two_state: bool,
-    parameter: bool,
+    usage: ShapeUse,
     signed_element: Option<usize>,
 }
 
@@ -54,7 +62,7 @@ impl Shape {
                 axes: axes.into(),
                 unpacked: 0,
                 two_state,
-                parameter: false,
+                usage: ShapeUse::Data,
                 signed_element,
             },
             width,
@@ -76,7 +84,7 @@ impl Shape {
             .into(),
             unpacked: 0,
             two_state: false,
-            parameter: false,
+            usage: ShapeUse::Data,
             signed_element: None,
         }
     }
@@ -154,8 +162,10 @@ fn flatten_range(
             .ok_or_else(|| error(dim.span, "packed dimensions exceed the vector width limit"))?;
     }
     axes.reverse();
-    outer.msb = integer(i64::from(width) - 1, outer.span);
-    outer.lsb = integer(0, outer.span);
+    if !inner.is_empty() {
+        outer.msb = integer(i64::from(width) - 1, outer.span);
+        outer.lsb = integer(0, outer.span);
+    }
     Ok(axes.into())
 }
 
@@ -208,8 +218,8 @@ fn prepare_one(
     parameter: &mut ParameterDecl,
     inner: Option<Vec<VectorRange>>,
 ) -> Result<(), ParseError> {
-    // Fold bounds against the processed prefix. Leave default expressions
-    // in the source tree untouched until the single rewrite below.
+    // Fold bounds against the processed prefix. Size patterns here, but
+    // leave references in the authored defaults for the final rewrite.
     if !resolver.packed.is_empty() {
         let mut definition = resolver.constants.definitions[slot].clone();
         resolver.substitute_range(&mut definition.packed_range);
@@ -222,13 +232,24 @@ fn prepare_one(
         return Ok(());
     };
     let Some(outer) = &mut parameter.packed_range else {
-        return Err(error(inner[0].span, "missing outer packed range"));
+        return Err(error(parameter.span, "missing outer packed range"));
     };
     for range in std::iter::once(&mut *outer).chain(&mut inner) {
         resolver.substitute(&mut range.msb);
         resolver.substitute(&mut range.lsb);
     }
-    let axes = flatten_range(outer, &inner, &resolver.constants, resolver.time_scale)?;
+    // Unlike a declared [0:0], a bare logic or bit has no packed axis.
+    let scalar = inner.is_empty()
+        && matches!(
+            parameter.sv_integral,
+            Some(SvIntegralType::Logic | SvIntegralType::Bit)
+        )
+        && outer.span == outer.msb.span();
+    let axes = if scalar {
+        std::sync::Arc::from([])
+    } else {
+        flatten_range(outer, &inner, &resolver.constants, resolver.time_scale)?
+    };
     resolver.constants.definitions[slot].packed_range = Some(outer.clone());
     resolver.packed.insert(
         parameter.name.clone(),
@@ -236,7 +257,11 @@ fn prepare_one(
             axes,
             unpacked: 0,
             two_state: parameter.sv_integral.is_some_and(|ty| ty.is_two_state()),
-            parameter: true,
+            usage: if inner.is_empty() {
+                ShapeUse::PatternOnly
+            } else {
+                ShapeUse::Parameter
+            },
             signed_element: None,
         },
     );
@@ -260,20 +285,37 @@ pub(super) fn flatten(
     let nets = module
         .digital_nets
         .iter_mut()
-        .map(|decl| (&decl.items, &mut decl.range, false));
+        .map(|decl| (&decl.items, &mut decl.range, None, decl.nettype.is_some()));
     let vars = module
         .digital_variables
         .iter_mut()
-        .map(|decl| (&decl.items, &mut decl.range, decl.kind.is_two_state()));
-    for (items, range, two_state) in nets.chain(vars) {
-        let Some(inner) = items.first().and_then(|item| packed.get(&item.name)) else {
+        .map(|decl| (&decl.items, &mut decl.range, Some(decl.kind), false));
+    for (items, range, kind, deferred) in nets.chain(vars) {
+        let Some(first) = items.first() else {
             continue;
         };
-        let Some(outer) = range else {
-            return Err(error(inner[0].span, "missing outer packed range"));
+        let Some(inner) = packed.get(&first.name) else {
+            continue;
         };
-        let axes = flatten_range(outer, inner, constants, module.time_scale)?;
-        if module.queries_bits {
+        if deferred && inner.is_empty() && range.is_none() {
+            // A named type gets its dimensions when packages are bound.
+            module.packed_rows.insert(first.name.clone(), Vec::new());
+            continue;
+        }
+        let two_state = kind.is_some_and(DigitalVariableKind::is_two_state);
+        let axes = if let Some(outer) = range {
+            flatten_range(outer, inner, constants, module.time_scale)?
+        } else if !inner.is_empty() {
+            return Err(error(first.span, "missing outer packed range"));
+        } else if kind == Some(DigitalVariableKind::Integer) {
+            std::sync::Arc::from([Axis {
+                range: VectorBounds { msb: 31, lsb: 0 },
+                stride: 1,
+            }])
+        } else {
+            std::sync::Arc::from([])
+        };
+        if module.queries_bits && !inner.is_empty() {
             let table = std::sync::Arc::make_mut(
                 module
                     .packed_query_axes
@@ -294,7 +336,11 @@ pub(super) fn flatten(
                     axes: axes.clone(),
                     unpacked: item.dimensions.len(),
                     two_state,
-                    parameter: false,
+                    usage: if inner.is_empty() {
+                        ShapeUse::PatternOnly
+                    } else {
+                        ShapeUse::Data
+                    },
                     signed_element: None,
                 },
             );
@@ -304,6 +350,7 @@ pub(super) fn flatten(
     // same specialized width. Keep individual axes on the source template.
     for port in &mut module.port_declarations {
         if let Some(shape) = port.names.first().and_then(|name| shapes.get(name))
+            && shape.usage != ShapeUse::PatternOnly
             && let Some(range) = &mut port.range
         {
             let outer = shape.axes[0];
@@ -373,7 +420,7 @@ impl Unroller<'_> {
                 if self
                     .packed
                     .get(&id.name)
-                    .is_some_and(|shape| shape.parameter)
+                    .is_some_and(|shape| shape.usage == ShapeUse::Parameter)
                     || self
                         .aggregates
                         .is_some_and(|a| a.member_origin(&id.name).is_some()) =>
@@ -402,7 +449,10 @@ impl Unroller<'_> {
         };
         // Query operands have not been renamed yet. A declaration in a
         // generated scope takes precedence over a module parameter.
-        if shape.parameter
+        if shape.usage == ShapeUse::PatternOnly {
+            return;
+        }
+        if shape.usage == ShapeUse::Parameter
             && (self.scoped_names.contains_key(name) || self.bindings.contains_key(name))
         {
             return;
@@ -514,7 +564,9 @@ impl Unroller<'_> {
         span: Span,
     ) -> Option<DigitalLValue> {
         let shape = self.packed.get(name)?;
-        if selection.depth() <= shape.unpacked && selection.single() {
+        if shape.usage == ShapeUse::PatternOnly
+            || (selection.depth() <= shape.unpacked && selection.single())
+        {
             return None;
         }
         let bound = |value: &Expression| self.packed_bound(value);

@@ -417,6 +417,13 @@ impl SvTypes {
                     item.dimensions.extend_from_slice(&data.unpacked);
                 }
             }
+            // An unresolved named declaration may have a pending vector
+            // pattern. Records and aggregates have their own pattern layout.
+            if (data.aggregate.is_some() || data.record.is_some() || data.enumeration.is_some())
+                && let Some(first) = net.items.first()
+            {
+                module.packed_rows.remove(&first.name);
+            }
             if !data.inner.is_empty() {
                 for item in &net.items {
                     module
