@@ -7645,11 +7645,13 @@ fn solve_folded<T: Copy + Into<Complex64>>(
     for j in 0..n {
         let mut off_diagonal =
             entries(j).filter(|&(i, k)| i != j && values[k].into() != Complex64::default());
-        if let (Some((a, p)), Some((b, q)), None) = (
+        let terms = (
             off_diagonal.next(),
             off_diagonal.next(),
             off_diagonal.next(),
-        ) && values[p].into().im == 0.
+        );
+        if let (Some((a, p)), Some((b, q)), None) = terms
+            && values[p].into().im == 0.
             && values[p].into() == -values[q].into()
             && !used[a]
             && !used[b]
@@ -7662,6 +7664,28 @@ fn solve_folded<T: Copy + Into<Complex64>>(
             } else {
                 (b, a)
             });
+        } else if let (Some((a, p)), None, None) = terms
+            && !used[j]
+            && !used[a]
+            && rhs[j].into() != Complex64::default()
+            && values[p].into().re < 0.0
+            && values[p].into().im == 0.0
+            && find_csc_offset(csc, a, a).is_some_and(|k| {
+                let load = values[k].into();
+                load.re == -values[p].into().re
+                    && load.im != 0.0
+                    && load.im.abs() < Value::EPSILON.sqrt() * load.re
+            })
+            && find_csc_offset(csc, j, j).is_some_and(|k| values[k].into() == -values[p].into())
+            && weak_terminal_return((csc, layout, values), operation, j, a)
+        {
+            // A current drives a single resistive lead into a much
+            // smaller reactive admittance. Its terminal voltages can
+            // agree so closely that repeated residual solves stall.
+            // Solve for the lead drop and the load voltage directly.
+            used[j] = true;
+            used[a] = true;
+            pairs.push((j, a));
         }
     }
     if pairs.is_empty() {
@@ -14636,9 +14660,11 @@ mod tests {
     fn series_rc_preserves_both_components_of_the_driving_point_impedance() {
         // A capacitor lies between 1 and 50 equal units of resistance.
         // At one extreme it hides the real loss, at the other the sign
-        // of the quadrature term. The second circuit has a DC return.
+        // of the quadrature term. The shunts provide a DC return.
         for (r, b, shunt) in [
             (1.0, std::f64::consts::TAU * 1e-12, 0.0),
+            (1e-3, std::f64::consts::TAU * 1e-12, 0.0),
+            (1.0, std::f64::consts::TAU * 1e-18, 0.0),
             (1e3, std::f64::consts::TAU * 1e3, 1e-7),
             (1e3, std::f64::consts::TAU * 1e6, 1e-7),
         ] {
