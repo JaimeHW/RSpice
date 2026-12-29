@@ -106,16 +106,16 @@ impl Parser<'_> {
 }
 
 fn vector_formal(p: &ParameterDecl) -> bool {
-    p.dimensions.is_empty()
-        && (p.sv_type.is_some()
-            || p.packed_range.is_some()
-            || (p.type_is_explicit && p.param_type == ParamType::Integer))
+    p.sv_type.is_some()
+        || p.packed_range.is_some()
+        || (p.type_is_explicit && p.param_type == ParamType::Integer)
 }
 
 pub(in crate::parser) fn vector_pattern_default(p: &ParameterDecl) -> bool {
     // A named type may provide all of the packed axes. Its definition is
     // only available after binding package imports and type arguments.
-    (p.default.as_ref().is_some_and(has_pattern) || p.sv_type.is_some()) && vector_formal(p)
+    (!p.dimensions.is_empty() || p.default.as_ref().is_some_and(has_pattern) || p.sv_type.is_some())
+        && vector_formal(p)
 }
 
 pub(in crate::parser::generate) struct LocalPatterns {
@@ -315,7 +315,7 @@ impl Unroller<'_> {
 
     // Leave the unpacked levels (including their replication counts) for the
     // array evaluator. Only the word at the end of each path gets packed.
-    fn packed_value(
+    pub(super) fn packed_value(
         &self,
         value: &mut Expression,
         shape: &Shape,
@@ -409,7 +409,7 @@ impl Unroller<'_> {
         Ok(())
     }
 
-    fn pattern(
+    pub(super) fn pattern(
         &self,
         value: &mut Expression,
         axes: &[Axis],
@@ -649,6 +649,15 @@ pub(crate) fn size_packed_override(
     value: &mut Expression,
 ) -> Result<(), ParseError> {
     if !has_pattern(value) {
+        if child.generate_template.as_ref().is_some_and(|t| {
+            let p = &t.module.parameters[slot];
+            !p.dimensions.is_empty() && vector_formal(p)
+        }) {
+            return Err(error(
+                value.span(),
+                "an unpacked parameter override requires an array value",
+            ));
+        }
         return Ok(());
     }
     let raw = child
@@ -711,6 +720,9 @@ impl Shape {
             caller.constants = constants.clone();
         }
         caller.time_scale = time;
+        if let ShapeUse::ArrayParameter(rank) = self.usage {
+            return self.array_pattern(&caller, value, rank);
+        }
         caller.pattern(value, &self.axes, None, self.two_state)
     }
 }

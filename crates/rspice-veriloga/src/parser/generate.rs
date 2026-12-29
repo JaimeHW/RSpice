@@ -1491,6 +1491,9 @@ impl Unroller<'_> {
                     access.query(function);
                 }
                 if !self.packed.is_empty() {
+                    if self.array_parameter_query(function) {
+                        return;
+                    }
                     self.flatten_query(function);
                 }
                 for argument in &mut function.args {

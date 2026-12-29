@@ -2986,20 +2986,18 @@ impl<'a> Parser<'a> {
                 self.current_span()
             };
             let name = self.expect_identifier("parameter name")?;
-
-            let mut dimensions = Vec::new();
-            while self.match_token(TokenKind::LBracket) {
-                let dim_start = self.previous_span();
-                let dim_lo = self.parse_expression()?;
-                self.expect(TokenKind::Colon)?;
-                let dim_hi = self.parse_expression()?;
-                self.expect(TokenKind::RBracket)?;
-                dimensions.push(ArrayDimension {
-                    start: dim_lo,
-                    end: dim_hi,
-                    by_size: false,
-                    span: dim_start.extend(self.previous_span()),
-                });
+            let dimensions = self.parse_unpacked_dimensions()?;
+            if dimensions.iter().any(|dimension| dimension.by_size)
+                && !(sv_type.is_some()
+                    || packed_range.is_some()
+                    || param_type == ParamType::Integer)
+            {
+                return Err(ParseError::new(
+                    ParseErrorKind::SvRefused(
+                        "size-only parameter dimensions require an integral element type".into(),
+                    ),
+                    item_start,
+                ));
             }
 
             // Optional default value, a constant mintypmax expression (IEEE
@@ -3111,14 +3109,6 @@ impl<'a> Parser<'a> {
                             .or_default();
                     }
                     continue;
-                }
-                if !parameter.dimensions.is_empty() {
-                    return Err(ParseError::new(
-                        ParseErrorKind::SvRefused(
-                            "an unpacked parameter array with multiple packed dimensions".into(),
-                        ),
-                        parameter.span,
-                    ));
                 }
                 module
                     .packed_rows

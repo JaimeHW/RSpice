@@ -956,3 +956,48 @@ fn ambiguous_choices_run_both_array_arms_once_and_handle_real_elements() {
         ["xxxxxxxx1000", "11"]
     );
 }
+
+#[test]
+fn fixed_parameter_arrays_use_the_specialized_shape_for_reads_and_overrides() {
+    let source = r#"module leaf #(parameter int D=1, W=2,
+        parameter logic signed [W-1:0] P[D]='{default:'0})();
+        localparam int N=$size(P);
+        logic [7:0] value, first;
+        logic [3:0] checks;
+        if (P[0]==-6) begin:g
+            initial begin
+                int i;
+                i=N-1;
+                value=P[i];
+                first=P[0];
+                checks={N==3,$dimensions(P)==2,$bits(P)==12,$left(P,2)==3};
+            end
+        end
+    endmodule
+    module m;leaf #(.P('{'{1,0,1,0},0,4'bzx10}),.W(4),.D(3)) u();endmodule"#;
+    assert_eq!(
+        execute(source, ["u.value", "u.first", "u.checks"]),
+        ["zzzzzx10", "11111010", "1111"]
+    );
+}
+
+#[test]
+fn parameter_array_selects_keep_unpacked_bounds_and_unevaluated_queries() {
+    let source = r#"module m;
+        localparam bit signed [3:0] table_v[2:1][-2:0]='{'{default:4'bx1z1},'{2,3,-1}};
+        logic [7:0] values, missing;
+        logic [5:0] checks;
+        initial begin
+            int i;
+            i=2;
+            values={table_v[2][0],table_v[1][-2]};
+            missing=table_v[1][1];
+            checks={$bits(table_v[i++])==12,i==2,$unpacked_dimensions(table_v)==2,
+                $size(table_v[1])==3,$left(table_v,2)==-2,table_v[1][0]<0};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["values", "missing", "checks"]),
+        ["01010010", "00000000", "111111"]
+    );
+}

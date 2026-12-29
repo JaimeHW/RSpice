@@ -3,6 +3,7 @@
 //! one flat vector. This preserves one driver, one event identity and the
 //! existing four-state arithmetic, including X/Z rows and dynamic writes.
 
+mod parameter_arrays;
 mod pattern;
 pub(in crate::parser) use pattern::vector_pattern_default;
 pub(super) use pattern::{LocalPatterns, cast_types};
@@ -21,6 +22,7 @@ struct Axis {
 enum ShapeUse {
     Data,
     Parameter,
+    ArrayParameter(usize),
     PatternOnly,
 }
 
@@ -439,6 +441,9 @@ fn prepare_one(
     let Some(mut inner) = inner else {
         return Ok(());
     };
+    if !parameter.dimensions.is_empty() {
+        return parameter_arrays::prepare(resolver, slot, parameter, inner);
+    }
     let scalar = inner.is_empty() && parameter.scalar_integral();
     let mut integer_range;
     let outer = if let Some(outer) = &mut parameter.packed_range {
@@ -731,6 +736,20 @@ impl Unroller<'_> {
     pub(super) fn flatten_read(&self, expression: &mut Expression) {
         let span = expression.span();
         let (name, selection) = match expression {
+            Expression::Identifier(id)
+                if self
+                    .packed
+                    .get(&id.name)
+                    .is_some_and(|s| matches!(s.usage, ShapeUse::ArrayParameter(_))) =>
+            {
+                self.packed_error.borrow_mut().get_or_insert_with(|| {
+                    error(
+                        span,
+                        "an unpacked parameter array requires an index on each unpacked dimension",
+                    )
+                });
+                return;
+            }
             Expression::ArrayAccess(access) => (&access.array, Selection::Row(&access.index)),
             Expression::Digital(DigitalExpr::PartSelect(select)) => {
                 (&select.name, Selection::Part(&select.msb, &select.lsb))
@@ -784,6 +803,17 @@ impl Unroller<'_> {
         if shape.usage == ShapeUse::PatternOnly
             || (selection.depth() <= shape.unpacked.len() && selection.single())
         {
+            return None;
+        }
+        if let ShapeUse::ArrayParameter(rank) = shape.usage
+            && selection.depth() < rank + usize::from(!selection.single())
+        {
+            self.packed_error.borrow_mut().get_or_insert_with(|| {
+                error(
+                    span,
+                    "an unpacked parameter array requires an index on each unpacked dimension",
+                )
+            });
             return None;
         }
         let bound = |value: &Expression| self.packed_bound(value);

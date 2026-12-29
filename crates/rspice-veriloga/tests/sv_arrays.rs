@@ -480,3 +480,23 @@ fn conditional_array_driver_watches_the_predicate_and_both_sources() {
     names.sort_unstable();
     assert_eq!(names, ["a[1]", "a[2]", "b[0]", "b[1]", "pick"]);
 }
+
+#[test]
+fn parameter_arrays_refuse_bad_shapes_subscripts_and_scalar_overrides() {
+    for statement in [
+        "localparam logic [3:0] P[2][2]='{1,2};",
+        "localparam logic [3:0] P[0]='{default:2};",
+        "localparam logic [3:0] P[2]='{default:2}; initial P[0]=0;",
+        "localparam logic [3:0] P[2]='{1,2}; initial value=P;",
+        "localparam int P[2][2]='{default:0}; initial value=$size(P[unknown]);",
+        "leaf #(.P(8'h12)) u();",
+        "leaf #(.P('{1,2,3})) u();",
+        "leaf u(); defparam u.P=8'h12;",
+    ] {
+        let source = format!(
+            "module leaf #(parameter logic[3:0] P[2]='{{default:0}})();endmodule
+            module m;logic [7:0] value;{statement} endmodule"
+        );
+        assert!(compile(&source).is_err(), "{statement}");
+    }
+}
