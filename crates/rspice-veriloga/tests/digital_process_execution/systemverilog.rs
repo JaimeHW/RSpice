@@ -125,6 +125,52 @@ fn enum_step_count_executes_once_except_in_an_unevaluated_query() {
 }
 
 #[test]
+fn implicit_processes_do_not_wake_on_startup_only_reads() {
+    let mut h = fixture(
+        "logic x=0,y=1,z=1,comb,held;
+         logic [7:0] visits;
+         function automatic logic sample(); return x; endfunction
+         function automatic logic inner(); return z; endfunction
+         function automatic logic live(); return inner(); endfunction
+         always_comb begin : captured
+             static logic saved=x;
+             bit [7:0] count;
+             count++;
+             visits=count+saved;
+         end
+         always_comb begin : mixed
+             static logic saved=sample();
+             const automatic logic current=y;
+             comb=current^saved^live();
+         end
+         always_latch begin : latch
+             static logic saved=x;
+             if(y) held=saved^z;
+         end",
+    );
+    let parked = expect_suspended(h.start(0));
+    assert_eq!(h.get("visits"), "00000001");
+    assert!(event(&parked).is_empty());
+    let first = expect_suspended(h.start(1));
+    let latch = expect_suspended(h.start(2));
+    let expected = [
+        DigitalSensitivityTerm::whole(h.signal("y"), None),
+        DigitalSensitivityTerm::whole(h.signal("z"), None),
+    ];
+    assert_eq!(event(&first), expected);
+    assert_eq!(event(&latch), expected);
+    assert_eq!(h.get("comb"), "0");
+    assert_eq!(h.get("held"), "1");
+    h.set("x", "1");
+    h.set("z", "0");
+    expect_suspended(h.resume(1, first.resume_state()));
+    expect_suspended(h.resume(2, latch.resume_state()));
+    assert_eq!(h.get("comb"), "1");
+    assert_eq!(h.get("held"), "0");
+    h.plan.validate().unwrap();
+}
+
+#[test]
 fn writes_are_excluded_even_before_the_first_assignment() {
     let mut h = fixture("logic a,b,c; always_comb begin c=b; b=a; end");
     h.set("a", "1");

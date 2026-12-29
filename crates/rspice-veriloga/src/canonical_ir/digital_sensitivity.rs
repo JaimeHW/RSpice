@@ -136,9 +136,25 @@ impl Access {
         root: &CfgFunction,
         routine: bool,
     ) -> Result<(), String> {
-        for function in super::digital_validate::process_functions(root) {
+        // IEEE 1800-2017 6.21, 10.5. Static initializers run before the
+        // procedure. Their entry has no incoming edge, while a procedure
+        // with no startup block resumes at its entry. Functions execute
+        // their entry on every call, including calls from other functions.
+        let startup = !routine
+            && root
+                .blocks
+                .iter()
+                .all(|b| b.arguments_to(root.entry).is_none());
+        for (index, function) in super::digital_validate::process_functions(root).enumerate() {
             let projections = projections(function);
-            for value in &function.values {
+            let skip = (startup && index == 0).then_some(root.entry);
+            let instructions = function
+                .blocks
+                .iter()
+                .filter(|b| Some(b.id) != skip)
+                .flat_map(|b| &b.instructions);
+            for instruction in instructions {
+                let value = function.value(instruction.result);
                 if let Some(target) = write_prefix(plan, function, &value.kind) {
                     // A dynamic unpacked index claims entire cells. Keep
                     // these as intervals even for a very large memory.

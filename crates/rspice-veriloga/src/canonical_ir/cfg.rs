@@ -3336,7 +3336,7 @@ impl CfgBlock {
         }
     }
 
-    fn arguments_to(&self, successor: BlockId) -> Option<&[ValueId]> {
+    pub(super) fn arguments_to(&self, successor: BlockId) -> Option<&[ValueId]> {
         match &self.terminator {
             CfgTerminator::Jump { target, args } if *target == successor => Some(args),
             CfgTerminator::Branch {
