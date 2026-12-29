@@ -214,46 +214,7 @@ fn required_parameters<'a>(
         collect_parameters(&process.body, &BTreeSet::new(), &mut required);
     }
     for routine in routines {
-        let routine = &routine.routine;
-        collect_parameters(&routine.body, &BTreeSet::new(), &mut required);
-        // A constant used only by the extent of a routine-local memory
-        // still participates in elaboration, including its dependencies.
-        for dimension in routine
-            .variables
-            .iter()
-            .flat_map(|d| &d.items)
-            .flat_map(|item| &item.dimensions)
-            .chain(
-                routine
-                    .digital_variables
-                    .iter()
-                    .flat_map(|d| &d.items)
-                    .flat_map(|item| &item.dimensions),
-            )
-        {
-            collect_expression_reads(&dimension.start, &mut required);
-            collect_expression_reads(&dimension.end, &mut required);
-        }
-        let result = match &routine.kind {
-            crate::ast::DigitalRoutineKind::Function(ty) => Some(ty.as_ref()),
-            crate::ast::DigitalRoutineKind::Task => None,
-        };
-        let ranges = routine
-            .arguments
-            .iter()
-            .map(|argument| &argument.ty)
-            .chain(result)
-            .filter_map(|ty| ty.range.as_ref())
-            .chain(
-                routine
-                    .digital_variables
-                    .iter()
-                    .filter_map(|declaration| declaration.range.as_ref()),
-            );
-        for range in ranges {
-            collect_expression_reads(&range.msb, &mut required);
-            collect_expression_reads(&range.lsb, &mut required);
-        }
+        collect_routine_parameters(&routine.routine, &mut required);
     }
     for assignment in assignments {
         collect_expression_reads(&assignment.assignment.value, &mut required);
@@ -1020,11 +981,8 @@ fn collect_parameters(
     locals: &BTreeSet<String>,
     reads: &mut BTreeSet<String>,
 ) {
-    let expression = |value: &Expression, reads: &mut BTreeSet<String>| {
-        let mut names = BTreeSet::new();
-        collect_expression_reads(value, &mut names);
-        reads.extend(names.into_iter().filter(|name| !locals.contains(name)));
-    };
+    let expression =
+        |value: &Expression, reads: &mut BTreeSet<String>| collect_visible(value, locals, reads);
     let timing = |control: &TimingControl, reads: &mut BTreeSet<String>| match control {
         TimingControl::Delay(delay) => expression(&delay.value, reads),
         TimingControl::Event(event) => {
@@ -1073,39 +1031,12 @@ fn collect_parameters(
             }
         }
         DigitalStatement::Block(block) | DigitalStatement::Fork(block) => {
-            let mut locals = locals.clone();
-            locals.extend(block.variables.iter().flat_map(|declaration| {
-                declaration.items.iter().map(|item| item.name.to_string())
-            }));
-            locals.extend(block.digital_variables.iter().flat_map(|declaration| {
-                declaration.items.iter().map(|item| item.name.to_string())
-            }));
-            for declaration in &block.variables {
-                for item in &declaration.items {
-                    if let Some(value) = &item.init {
-                        collect_visible(value, &locals, reads);
-                    }
-                    for dimension in &item.dimensions {
-                        collect_visible(&dimension.start, &locals, reads);
-                        collect_visible(&dimension.end, &locals, reads);
-                    }
-                }
-            }
-            for declaration in &block.digital_variables {
-                if let Some(range) = &declaration.range {
-                    collect_visible(&range.msb, &locals, reads);
-                    collect_visible(&range.lsb, &locals, reads);
-                }
-                for item in &declaration.items {
-                    if let Some(value) = &item.init {
-                        collect_visible(value, &locals, reads);
-                    }
-                    for dimension in &item.dimensions {
-                        collect_visible(&dimension.start, &locals, reads);
-                        collect_visible(&dimension.end, &locals, reads);
-                    }
-                }
-            }
+            let locals = collect_declarations(
+                &block.variables,
+                &block.digital_variables,
+                locals.clone(),
+                reads,
+            );
             for child in &block.statements {
                 collect_parameters(child, &locals, reads);
             }
@@ -1167,7 +1098,75 @@ fn collect_parameters(
     }
 }
 
+fn collect_routine_parameters(routine: &crate::ast::DigitalRoutine, reads: &mut BTreeSet<String>) {
+    // A formal does not hide a module parameter sizing its own type.
+    let result = match &routine.kind {
+        crate::ast::DigitalRoutineKind::Function(ty) => Some(ty.as_ref()),
+        crate::ast::DigitalRoutineKind::Task => None,
+    };
+    for range in routine
+        .arguments
+        .iter()
+        .map(|arg| &arg.ty)
+        .chain(result)
+        .filter_map(|ty| ty.range.as_ref())
+    {
+        collect_expression_reads(&range.msb, reads);
+        collect_expression_reads(&range.lsb, reads);
+    }
+    let mut locals: BTreeSet<_> = routine
+        .arguments
+        .iter()
+        .map(|arg| arg.name.to_string())
+        .collect();
+    locals.insert(routine.name.to_string());
+    let locals = collect_declarations(
+        &routine.variables,
+        &routine.digital_variables,
+        locals,
+        reads,
+    );
+    collect_parameters(&routine.body, &locals, reads);
+}
+
+fn collect_declarations(
+    variables: &[crate::ast::VariableDecl],
+    digital_variables: &[crate::ast::DigitalVariableDecl],
+    mut locals: BTreeSet<String>,
+    reads: &mut BTreeSet<String>,
+) -> BTreeSet<String> {
+    // Packed bounds and unpacked extents are resolved before the new
+    // local names enter the scope used for declaration assignments.
+    for range in digital_variables.iter().filter_map(|d| d.range.as_ref()) {
+        collect_visible(&range.msb, &locals, reads);
+        collect_visible(&range.lsb, &locals, reads);
+    }
+    let items = variables
+        .iter()
+        .flat_map(|d| &d.items)
+        .map(|item| (&item.name, &item.dimensions, &item.init))
+        .chain(
+            digital_variables
+                .iter()
+                .flat_map(|d| &d.items)
+                .map(|item| (&item.name, &item.dimensions, &item.init)),
+        );
+    for dimension in items.clone().flat_map(|(_, dims, _)| dims) {
+        collect_visible(&dimension.start, &locals, reads);
+        collect_visible(&dimension.end, &locals, reads);
+    }
+    locals.extend(items.clone().map(|(name, _, _)| name.to_string()));
+    for value in items.filter_map(|(_, _, init)| init.as_ref()) {
+        collect_visible(value, &locals, reads);
+    }
+    locals
+}
+
 fn collect_visible(value: &Expression, locals: &BTreeSet<String>, reads: &mut BTreeSet<String>) {
+    if locals.is_empty() {
+        collect_expression_reads(value, reads);
+        return;
+    }
     let mut names = BTreeSet::new();
     collect_expression_reads(value, &mut names);
     reads.extend(names.into_iter().filter(|name| !locals.contains(name)));
@@ -1192,32 +1191,7 @@ pub(crate) fn constant_function_reads(
     reads: &mut BTreeSet<String>,
 ) {
     for function in constant_functions::reachable(functions, &[expression]) {
-        let mut locals: BTreeSet<String> = function
-            .arguments
-            .iter()
-            .map(|argument| argument.name.to_string())
-            .collect();
-        locals.insert(function.name.to_string());
-        locals.extend(
-            function
-                .variables
-                .iter()
-                .flat_map(|declaration| &declaration.items)
-                .map(|item| item.name.to_string()),
-        );
-        locals.extend(
-            function
-                .digital_variables
-                .iter()
-                .flat_map(|declaration| &declaration.items)
-                .map(|item| item.name.to_string()),
-        );
-        let mut expressions = Vec::new();
-        constant_functions::declaration_expressions(function, &mut expressions);
-        for expression in expressions {
-            collect_visible(expression, &locals, reads);
-        }
-        collect_parameters(&function.body, &locals, reads);
+        collect_routine_parameters(function, reads);
     }
 }
 

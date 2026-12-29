@@ -126,6 +126,39 @@ fn a_nested_constant_call_guards_only_the_inputs_it_consumes() {
 }
 
 #[test]
+fn routine_initializers_and_bounds_resolve_only_visible_parameters() {
+    let src = r#"module m;
+        parameter integer P=4, W=4, a=8, tmp=10;
+        function automatic integer add(input integer a);
+            integer tmp=P;
+            return tmp+a;
+        endfunction
+        function automatic logic [W-1:0] mask(input logic [W-1:0] W);
+            return W;
+        endfunction
+        localparam V=mask(255);
+        logic [7:0] live, folded, block_value;
+        initial begin : scope
+            logic [W-1:0] W;
+            W='1; block_value=W;
+            live=add(1); folded=V;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["live", "folded", "block_value"]),
+        ["00000101", "00001111", "00001111"]
+    );
+    let ir = VerilogACompiler::default()
+        .prepare_testbench_roots(&[("m.sv".into(), src.into())], SystemVerilog, None)
+        .and_then(|unit| unit.compile(Some("m")))
+        .unwrap();
+    for name in ["a", "tmp"] {
+        let p = ir.hir.parameters.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(p.elaboration_value, None, "{name}");
+    }
+}
+
+#[test]
 fn named_and_default_inputs_bind_before_constant_folding_and_live_calls() {
     let src = r#"package controls;
         localparam int BIAS=3;
