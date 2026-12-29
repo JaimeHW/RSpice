@@ -2907,6 +2907,51 @@ endmodule"#;
         assert!(error.contains("out of order"), "{error}");
     }
 
+    #[test]
+    fn cancelled_path_pulses_due_now_publish_before_the_next_wakeup() {
+        let mut original = host(
+            "`timescale 1ns/1ns
+             module p(input a, output y0, y2);
+               assign y0=a; assign #2 y2=a;
+               specify
+                 pulsestyle_onevent y0,y2; showcancelled y0,y2;
+                 (a => y0)=(0,8); (a => y2)=(2,8);
+               endspecify
+             endmodule",
+        );
+        let read = |host: &DigitalHost| {
+            ["y0", "y2"]
+                .map(|name| host.read(signal(host, name)).unwrap().spelling())
+                .concat()
+        };
+        original.start().unwrap();
+        force(&mut original, "a", 1, 0, 1);
+        original.advance_to(9).unwrap();
+        force(&mut original, "a", 1, 1, 10);
+        original.advance_to(12).unwrap();
+        assert_eq!(read(&original), "11");
+        // Both falls are due at 24. The rise at 20 overtakes them
+        // immediately on y0 and after the assignment delay on y2.
+        force(&mut original, "a", 1, 0, 16);
+        original.advance_to(18).unwrap();
+        force(&mut original, "a", 1, 1, 20);
+        assert_eq!(read(&original), "x1");
+        let mut restored = original
+            .restored_checkpoint(
+                &transport(&image(&original)),
+                HostCheckpointLimits::default(),
+            )
+            .unwrap();
+        for (tick, expected) in [(22, "xx"), (24, "11")] {
+            for host in [&mut original, &mut restored] {
+                assert_eq!(host.next_tick(), Some(tick));
+                host.advance_to(tick).unwrap();
+                assert_eq!(read(host), expected);
+            }
+            assert_eq!(image(&original), image(&restored));
+        }
+    }
+
     /// IEEE 1364-2005 §14.2.5 pairs the bits of a parallel connection
     /// by significance. Compare opposite declaration directions against
     /// two independent scalar paths, including cancelled and narrow pulses.

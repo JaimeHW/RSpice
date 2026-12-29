@@ -274,7 +274,9 @@ impl PendingDrives {
                 // Section 14.6.4.2: a trailing edge due first.
                 (None, _) if style.show_cancelled => {
                     let shown = pulse_value(before, lead_value, store.is_two_state(signal));
-                    if style.on_detect {
+                    // An on-event X due now belongs to this settle, even
+                    // when a distributed delay consumed the path delay.
+                    if style.on_detect || due == tick {
                         self.cancel(owner);
                         immediate = Some(shown);
                     } else {
