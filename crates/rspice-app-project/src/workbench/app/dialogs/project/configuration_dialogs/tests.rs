@@ -1,6 +1,7 @@
 //! The configuration dialogs as a reader meets them.
 
 use super::*;
+use crate::state::ViewType;
 
 #[test]
 fn starting_from_default_writes_every_view_default_stops_at() {
