@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::control_source::{self, ControlScriptSource};
-use super::include::{ExpandedSource, IncludeProcessor, ResolvedIncludeDependency};
+use super::include::{ExpandedSource, ExpansionBytes, IncludeProcessor, ResolvedIncludeDependency};
 use super::{
     ControlCommandRecord, Netlist, NetlistParseOptions, ParseDiagnostic, ParseWithAbortError,
 };
@@ -36,6 +36,7 @@ pub(crate) struct ReplaySource {
     resource_limits: ResourceLimits,
     /// What the include processor recorded reading.
     dependencies: Vec<ResolvedIncludeDependency>,
+    pub(super) bytes: ExpansionBytes,
     /// The expanded, control-extracted and sanitized source the parser reads.
     pub(super) expanded: ExpandedSource,
     pub(super) diagnostics: Vec<ParseDiagnostic>,
@@ -65,6 +66,7 @@ impl ReplaySource {
         }
         processor.set_root_reading(options);
         let expanded = processor.expand_content_mapped_with_abort(input, file_path, abort)?;
+        let bytes = processor.expansion_bytes(&expanded);
         let (expanded, (control_script, preload)) =
             control_source::prepare_expanded(expanded, options.retain_control_script, abort)?;
         let (expanded, diagnostics, dispositions) =
@@ -82,6 +84,7 @@ impl ReplaySource {
             retain_control_script: options.retain_control_script,
             resource_limits: options.resource_limits,
             dependencies: processor.resolved_dependencies().to_vec(),
+            bytes,
             expanded,
             diagnostics,
             dispositions,

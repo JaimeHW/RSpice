@@ -423,6 +423,7 @@ impl Netlist {
         };
         // The stored expansion owns the include and .lib bytes. A second
         // resolution of external data after parsing could yield different data.
+        source.bytes.ensure(options.resource_limits)?;
         let mut next = Box::new(Self::parse_read_source_with_abort(
             source, options, overrides, statistics, abort,
         )?);

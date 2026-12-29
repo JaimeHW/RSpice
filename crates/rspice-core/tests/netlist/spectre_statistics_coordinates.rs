@@ -289,6 +289,89 @@ fn an_attached_plan_reuses_the_parsed_include_and_respects_replay_limits() {
 }
 
 #[test]
+fn cached_replay_charges_each_expansion_and_each_distinct_file() {
+    for payload in [
+        "* short\n",
+        "* repeated include dominates the expanded size\n",
+    ] {
+        check_cached_source_limits(payload);
+    }
+}
+
+fn check_cached_source_limits(payload: &str) {
+    use rspice_core::netlist::{NetlistParseOptions, SpectreStatisticalCoordinate};
+    use rspice_core::{ResourceKind, ResourceLimits, SimulationError};
+    let directory = TempDeckDir::new("cached_limits");
+    let plan = swept_statistical_deck(directory.path(), "").spectre_statistics;
+    let include = directory.path().join("cell.inc");
+    fs::write(&include, payload).unwrap();
+    let inline = "bounded\n.param rtop=1k\n.if temp > 50\nV1 in 0 2\n.else\nV1 in 0 1\n.endif\n\
+                  R1 in out {rtop}\nR2 out 0 1k\n.end\n";
+    let source = inline.replace(".if", ".include cell.inc\n.include ./cell.inc\n.if");
+    let bytes = payload.len();
+    let expanded = source.len().max(inline.len() + 2 * bytes);
+    let limits = |files, rendering| {
+        ResourceLimits::default().with(|limits| {
+            limits.max_dependency_source_bytes = files;
+            limits.max_expanded_source_bytes = rendering;
+        })
+    };
+    let exact = limits(bytes, expanded);
+    let cached = Netlist::parse_with_path_and_options(
+        &source,
+        &directory.path().join("root.cir"),
+        NetlistParseOptions {
+            resource_limits: exact,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    fs::remove_file(include).unwrap();
+    for attached in [false, true] {
+        let solve = |mut deck: Netlist, resource_limits| {
+            if attached {
+                deck.spectre_statistics = plan.clone();
+                deck.spectre_statistical_coordinate = Some(SpectreStatisticalCoordinate {
+                    temperature_celsius: 27.,
+                    seed: 17,
+                    ..Default::default()
+                });
+            }
+            Engine::new(SimulationConfig {
+                temperature: if attached { 300.15 } else { 348.15 },
+                resource_limits,
+                ..Default::default()
+            })
+            .run_dc_op(&deck)
+            .map(|op| op.try_voltage_named("out").unwrap())
+        };
+        let expected = solve(Netlist::parse(inline).unwrap(), limits(1, 1)).unwrap();
+        assert_eq!(solve(cached.clone(), exact).unwrap(), expected);
+        assert_eq!(
+            solve(cached.clone(), ResourceLimits::default()).unwrap(),
+            expected
+        );
+        for (limits, kind, requested) in [
+            (
+                limits(bytes - 1, expanded),
+                ResourceKind::DependencySourceBytes,
+                bytes,
+            ),
+            (
+                limits(bytes, expanded - 1),
+                ResourceKind::ExpandedSourceBytes,
+                expanded,
+            ),
+        ] {
+            assert!(
+                matches!(solve(cached.clone(), limits), Err(SimulationError::ResourceLimit(error))
+                if error.resource == kind && error.requested == requested && error.limit == requested - 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn changing_a_bound_plan_moves_only_the_current_process_variables() {
     use rspice_core::analysis::monte_carlo::Distribution;
     use rspice_core::engine::{MonteCarloRunConfig, MonteCarloVariationSource};

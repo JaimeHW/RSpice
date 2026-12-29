@@ -65,6 +65,30 @@ pub(crate) struct ExpandedSource {
     implicit_title: Option<String>,
 }
 
+/// Peak source sizes charged by one include expansion, before control
+/// extraction. Repeated includes expand each time but share a file read.
+#[derive(Debug)]
+pub(super) struct ExpansionBytes {
+    expanded: usize,
+    dependencies: usize,
+}
+
+impl ExpansionBytes {
+    pub(super) fn ensure(&self, limits: ResourceLimits) -> Result<(), ParseError> {
+        ResourceLimitError::ensure(
+            ResourceKind::DependencySourceBytes,
+            self.dependencies,
+            limits.max_dependency_source_bytes,
+        )?;
+        ResourceLimitError::ensure(
+            ResourceKind::ExpandedSourceBytes,
+            self.expanded,
+            limits.max_expanded_source_bytes,
+        )?;
+        Ok(())
+    }
+}
+
 impl ExpandedSource {
     pub(crate) fn implicit_title(&self) -> Option<&str> {
         self.implicit_title.as_deref()
@@ -402,6 +426,8 @@ pub struct IncludeProcessor {
     /// Arc both makes parsing deterministic if a file changes mid-run and
     /// avoids repeated I/O for libraries selected through multiple sections.
     source_cache: Mutex<DependencySourceCache>,
+    /// Largest prepared file charged before selecting any library sections.
+    largest_source_bytes: usize,
     /// Current include depth
     current_depth: usize,
     /// Exact successful filesystem/sealed-bundle reads performed while
@@ -932,6 +958,7 @@ impl IncludeProcessor {
             resource_limits: ResourceLimits::default(),
             source_cache: Mutex::new(DependencySourceCache::default()),
             current_depth: 0,
+            largest_source_bytes: 0,
             resolved_dependencies: Vec::new(),
             expression_dialect: ExpressionDialect::default(),
             caller_dialect: None,
@@ -1027,6 +1054,7 @@ impl IncludeProcessor {
         self.spectre_names.clear();
         self.prepared_sources.clear();
         self.current_depth = 0;
+        self.largest_source_bytes = 0;
         self.resolved_dependencies.clear();
         let cache = self
             .source_cache
@@ -1034,6 +1062,17 @@ impl IncludeProcessor {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         cache.retained_bytes = 0;
         cache.sources.clear();
+    }
+
+    pub(super) fn expansion_bytes(&mut self, expanded: &ExpandedSource) -> ExpansionBytes {
+        ExpansionBytes {
+            expanded: self.largest_source_bytes.max(expanded.rendered_bytes),
+            dependencies: self
+                .source_cache
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retained_bytes,
+        }
     }
 
     /// Exact dependency edges read by the most recent expansion, in traversal
@@ -2096,6 +2135,7 @@ impl IncludeProcessor {
             self.resource_limits.max_expanded_source_bytes,
         )
         .map_err(ParseError::from)?;
+        self.largest_source_bytes = self.largest_source_bytes.max(content.len());
         let mut result = ExpandedSource::default();
         result.items.push(ExpandedSourceItem::EnterSource {
             declaration,
