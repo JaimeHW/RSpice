@@ -60,12 +60,13 @@ fn postfix_bytecode(
     }
     let mut output = Vec::with_capacity(instructions.len());
     // For each definition retain its first operand and the end of its
-    // containing arm. A saved subtree is checked for purity only once.
+    // containing arm. Check each saved subtree only once.
     let mut locals: Vec<(usize, usize)> = Vec::new();
     crate::codegen::visit_postfix(instructions, |pc, instruction, until| {
         match instruction {
-            // A single-assignment local stores a pure value, then immediately
-            // reloads it. SaveTop keeps that first use on the postfix stack.
+            // A local names an already computed value. SaveTop keeps the
+            // first use on the stack. Recall aliases that SSA result, so
+            // a saved operator never runs a second time or moves branches.
             Some(&Instruction::StoreLocal(slot)) => {
                 if slot != locals.len()
                     || pc + 1 >= until
@@ -98,8 +99,19 @@ fn postfix_bytecode(
                         | Instruction::PushMfactor => 0,
                         Instruction::TangentProduct(op) => op.operands(),
                         Instruction::SumProductsDiv(n) => n.saturating_mul(2).saturating_add(1),
+                        Instruction::TableGrid { dimensions, .. } => usize::from(*dimensions),
+                        Instruction::ZiState(layout) | Instruction::ZiStateDerivative(layout) => {
+                            layout.operand_count()
+                        }
                         Instruction::Limexp
                         | Instruction::LimitedExp
+                        | Instruction::TableLookup(_)
+                        | Instruction::NamedLimiterPrevious(_)
+                        | Instruction::DdtState(_)
+                        | Instruction::RowIntegratedDdt
+                        | Instruction::IdtJacobian
+                        | Instruction::LaplaceState(_)
+                        | Instruction::LaplaceStateDerivative(_)
                         | Instruction::ArrayIndex { .. }
                         | Instruction::PushVariableDyn(_)
                         | Instruction::PushDiscreteVariableDyn(_) => 1,
@@ -111,9 +123,29 @@ fn postfix_bytecode(
                         | Instruction::Shr
                         | Instruction::BitAnd
                         | Instruction::BitOr
-                        | Instruction::BitXor => 2,
+                        | Instruction::BitXor
+                        | Instruction::TableDerivativeApply(_)
+                        | Instruction::TableHigherDerivativeApply(..)
+                        | Instruction::LimitState(_)
+                        | Instruction::NamedLimiterStore(_)
+                        | Instruction::DdtDerivativeState(_)
+                        | Instruction::RowIntegratedDdtDerivative
+                        | Instruction::IdtState(_)
+                        | Instruction::AbsDelayState(_) => 2,
+                        Instruction::IdtDerivativeState(_)
+                        | Instruction::SlewState(_)
+                        | Instruction::AbsDelayStateMax(_) => 3,
+                        Instruction::IdtModState(_)
+                        | Instruction::TransitionState(_)
+                        | Instruction::AbsDelayStateDerivative(_)
+                        | Instruction::AbsDelayStateMixedDerivative(_) => 4,
+                        Instruction::TransitionStateDerivative(_)
+                        | Instruction::AbsDelayStateDerivativeMax(_)
+                        | Instruction::AbsDelayStateMixedDerivativeMax(_) => 5,
+                        Instruction::IdtModDerivativeState(_)
+                        | Instruction::SlewStateDerivative(_) => 6,
                         other => crate::device::pure_parameter_arity(other)
-                            .ok_or("impure saved assignment")?,
+                            .ok_or("unsupported saved assignment")?,
                     };
                     needed = (needed - 1)
                         .checked_add(arity)
@@ -11125,6 +11157,30 @@ mod tests {
         for sum in &ssa.instructions()[1..] {
             assert_eq!(sum.operands()[0], sum.operands()[1]);
         }
+    }
+
+    #[test]
+    fn a_saved_operator_evaluates_one_candidate_and_reuses_its_value() {
+        use Instruction::{Add, DdtState, LoadLocal, PushVariable, StoreLocal};
+        let code = BytecodeProgram {
+            instructions: vec![
+                PushVariable(0),
+                DdtState(0),
+                StoreLocal(0),
+                LoadLocal(0),
+                LoadLocal(0),
+                Add,
+            ],
+        };
+        let program =
+            NativeProgram::from_bytecode("shared", EntryKind::StampValue, &code, limits(1, 0))
+                .unwrap();
+        let ssa = crate::jit::ssa::Program::lower_executable(&program).unwrap();
+        let ops = ssa.instructions();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[1].op(), NativeOp::DdtState(0));
+        assert_eq!(ops[2].operands()[0], ops[2].operands()[1]);
+        assert!(postfix_bytecode(&[DdtState(0), StoreLocal(0), LoadLocal(0)]).is_err());
     }
 
     #[test]
