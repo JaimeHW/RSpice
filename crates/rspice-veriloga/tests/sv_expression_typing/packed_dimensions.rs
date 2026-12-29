@@ -32,6 +32,10 @@ fn packed_axis_diagnostics_cover_direction_rank_limits_and_bad_query_indices() {
         "logic [1:0][7:0][2147483647:0] huge;",
         "localparam logic [65536:0][65536:0] huge='0;",
         "localparam int [3:0] illegal='0;",
+        "localparam [1:0][3:0] short_table='{8'h12};",
+        "logic [1:0][3:0] x; initial x='{3{1}};",
+        "initial data='{'{1},'{2,3}};",
+        "initial data='{default:1,default:2};",
     ] {
         let source = format!("module m; logic [1:0][2:3][7:0] data; {statement} endmodule");
         let result = VerilogACompiler::default()
@@ -348,4 +352,87 @@ fn generated_names_hide_outer_parameter_dimensions_during_queries() {
         end else initial facts=0;
     endmodule"#;
     assert_eq!(execute(source, ["facts"]), ["111"]);
+}
+
+#[test]
+fn packed_patterns_convert_each_row_in_its_assignment_context() {
+    let source = r#"module m;
+        localparam logic [0:1][3:0] P='{1,5};
+        localparam logic [0:1][3:0] K='{P[1],P[0]};
+        logic [0:1][3:0] a, b, c, d, e, f;
+        logic [7:0] con;
+        logic signed [1:0] s;
+        if (P[0]==1 && P[1]==5) initial begin
+            s=-2; a='{s,s+1}; b='{2'h3,6'h15}; c='{1'b1+1'b1,'1};
+            d='{1.5,-2.5}; e=K; f='{2{4'b1z0x}};
+            con={2'h3,6'h15};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["a", "b", "c", "d", "e", "f", "con"]),
+        [
+            "11101111", "00110101", "00101111", "00101101", "01010001", "1z0x1z0x", "11010101"
+        ]
+    );
+}
+
+#[test]
+fn nested_patterns_and_slices_follow_their_destination_axes() {
+    let source = r#"module m;
+        localparam logic [1:0][1:0][1:0] D='{default:1};
+        localparam logic [1:0][1:0][1:0] E='{'{1,2},'{2,3}};
+        logic [2:0][3:0] v;
+        logic [7:0] a,b;
+        bit [1:0][3:0] clean;
+        initial begin
+            a=D; b=E;
+            v='x; v[2:1]='{3,5}; v[0]='{1,1,0,0};
+            clean='{default:4'b1x0z};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["a", "b", "v", "clean"]),
+        ["01010101", "01101011", "001101011100", "10001000"]
+    );
+}
+
+#[test]
+fn an_override_uses_child_row_widths_and_parent_values() {
+    for (value, expected) in [
+        ("'{value+1,1'b1+1'b1}", "001000000010"),
+        ("'{default:1}", "000001000001"),
+        ("'{COUNT{value}}", "000111000111"),
+        ("1 ? '{'1,'0} : '{3,4}", "111111000000"),
+    ] {
+        let source = format!(
+            r#"module leaf #(parameter int W=2, parameter logic [0:1][W-1:0] P='0)();
+            logic [2*W-1:0] result;
+            initial result=P;
+        endmodule
+        module m;
+            localparam int W=6,COUNT=2;
+            localparam logic [3:0] value=7;
+            leaf #(.P({value}),.W(W)) u();
+        endmodule"#
+        );
+        assert_eq!(execute(&source, ["u.result"]), [expected]);
+    }
+}
+
+#[test]
+fn repeated_pattern_elements_run_individually_but_concatenation_evaluates_once() {
+    let source = r#"module m;
+        logic [1:0][3:0] v;
+        logic [15:0] copies,fill,concat;
+        integer i;
+        initial begin
+            i=0; v='{2{i++}}; copies={i[7:0],v};
+            i=0; v='{default:i++}; fill={i[7:0],v};
+            i=0; v={2{4'(i++)}}; concat={i[7:0],v};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["copies", "fill", "concat"]),
+        ["0000001000000001", "0000001000000001", "0000000100000000"]
+    );
 }
