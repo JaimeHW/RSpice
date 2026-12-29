@@ -22,10 +22,10 @@ use std::sync::Arc;
 use super::{
     Accumulation, EdgeType, MeasureData, MeasureEngine, MeasureOperand, MeasureResult,
     MeasureStatement, MeasureType, MeasureWindow, ScaledValue, TrigSpec, TriggerEvent,
-    WhenCondition, WindowedIntegral, delay_at_is_reached, delay_clause_event,
-    delay_td_accepts_modern_event, find_at_accepted_points, first_measure_condition_event,
-    lookup_signal, measure_condition_crossing, point_event_axis_in_window,
-    select_measure_condition_occurrence,
+    WhenCondition, WindowedIntegral, condition_edge_samples, delay_at_is_reached,
+    delay_clause_event, delay_td_accepts_modern_event, find_at_accepted_points,
+    first_measure_condition_event, lookup_signal, measure_condition_crossing,
+    point_event_axis_in_window, select_measure_condition_occurrence,
 };
 use crate::Netlist;
 use crate::Value;
@@ -753,7 +753,7 @@ struct Evaluation<'a, 'd, 'b> {
     events: &'a EventOperands,
 }
 
-/// One known-to-known change of a condition's left operand, dated at the
+/// One known-to-known change of either operand, dated at the
 /// step that makes it, with both operands' last known values before it.
 #[derive(Clone, Copy)]
 struct Change {
@@ -953,7 +953,7 @@ impl Evaluation<'_, '_, '_> {
         )
     }
 
-    /// Every known-to-known change of `condition`'s left operand.
+    /// Every known-to-known change of either operand of `condition`.
     ///
     /// Both operands are step functions or a constant, so the condition can
     /// change only at their step instants. An instant at which either side is
@@ -987,7 +987,7 @@ impl Evaluation<'_, '_, '_> {
                 continue;
             };
             if let Some((left_previous, right_previous)) = previous
-                && left != left_previous
+                && (left != left_previous || right != right_previous)
             {
                 changes.push(Change {
                     at: instant,
@@ -1088,6 +1088,15 @@ impl Evaluation<'_, '_, '_> {
         }
         let crossings = self.changes(condition)?;
         let mut crossings = crossings.iter().filter_map(|change| {
+            let (edge_previous, edge_current) = condition_edge_samples(
+                change.left_previous,
+                change.left,
+                change.right_previous,
+                change.right,
+            );
+            if edge_current == edge_previous {
+                return None;
+            }
             let previous = change.left_previous - change.right_previous;
             let current = change.left - change.right;
             let found = current.abs() < minval
@@ -1096,11 +1105,10 @@ impl Evaluation<'_, '_, '_> {
             if !found || !delay_td_accepts_modern_event(change.at, td, minval) {
                 return None;
             }
-            let rise = change.left > change.left_previous;
             let requested = !clause.occurrence_explicit
                 || match condition.occurrence.edge {
-                    EdgeType::Rise => rise,
-                    EdgeType::Fall => !rise,
+                    EdgeType::Rise => edge_current > edge_previous,
+                    EdgeType::Fall => edge_current < edge_previous,
                     EdgeType::Cross => true,
                 };
             requested.then_some(change.at)

@@ -442,6 +442,42 @@ module sink(w, d);\n\
   always @(w) d = (w > 0.5);\n\
 endmodule\n";
 
+#[test]
+fn two_event_operands_cross_on_the_step_of_their_difference() {
+    let scratch = Scratch::new("difference");
+    let stimulus = scratch.write("change.stim", "0 0s\n1n 1s\n1.5n 0s\n");
+    let netlist = parse(&format!(
+        "* digital transitions precede both real outputs by 100 ps
+V1 out 0 1
+R1 out 0 1k
+a_src [din] src
+a_left [din] baseline small
+a_right [din] rout large
+.model src d_source(input_file=\"{stimulus}\")
+.model small d_to_real (zero=0.25 one=0.75 delay=100p)
+.model large d_to_real (zero=-1 one=2 delay=100p)
+.tran .2n 2n
+.meas tran down WHEN D(din)=E(rout) FALL=1
+.meas tran up WHEN D(din)=E(rout) RISE=1
+.meas tran first WHEN D(din)=E(rout) CROSS=1
+.meas tran held FIND D(din) WHEN D(din)=E(rout) FALL=1
+.meas tran pulse TRIG D(din) VAL=E(rout) FALL=1 TARG D(din) VAL=E(rout) RISE=1
+.meas tran both TRIG E(baseline) VAL=E(rout) FALL=1 TARG E(baseline) VAL=E(rout) RISE=1
+.meas tran swapped TRIG E(rout) VAL=E(baseline) RISE=1 TARG E(rout) VAL=E(baseline) FALL=1
+.meas tran equal TRIG E(rout) VAL=E(rout) CROSS=1 TARG E(rout) VAL=E(rout) CROSS=2
+.end\n"
+    ));
+    let results = evaluate_tran_measurements(&netlist, &run(&netlist));
+    assert_instant(value(&results, "down"), 1.1e-9, "only the right rises");
+    assert_instant(value(&results, "up"), 1.6e-9, "only the right falls");
+    assert_instant(value(&results, "first"), 1.1e-9, "first crossing");
+    assert_eq!(value(&results, "held"), 1.0);
+    for name in ["pulse", "both", "swapped"] {
+        assert_instant(value(&results, name), 500e-12, name);
+    }
+    assert!(error(&results, "equal").contains("trigger condition not found"));
+}
+
 /// The real net crosses 0.5 at its 9 ns step and averages 0.5 over [5, 13).
 #[test]
 fn a_real_net_is_a_step_function() {
