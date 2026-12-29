@@ -4,19 +4,49 @@
 
 use super::*;
 use crate::expr::{CompiledExpr, Context, Vm};
-use crate::netlist::{ExpTrain, SourceSpec};
+use crate::netlist::{ExpTrain, SinTimingRule, SourceSpec};
 
 impl VoltageSources {
-    /// The elapsed duration of a bounded sine, distinct from the absolute clock
-    /// at which the phase stops. Subtracting a large delay from that clock need
-    /// not recover this duration.
-    pub(crate) fn sin_burst_duration(cycles: Option<Value>, frequency: Value) -> Option<Value> {
-        // A negative frequency reverses phase, never elapsed time.
-        let frequency = frequency.abs();
+    /// Signed elapsed time at which a bounded SIN stops its phase.
+    /// Native SIN reverses the phase for a negative frequency. Explicit
+    /// LTspice and QSPICE cards reach a negative bound immediately at TD.
+    pub(crate) fn sin_burst_duration(
+        cycles: Option<Value>,
+        frequency: Value,
+        rule: SinTimingRule,
+    ) -> Option<Value> {
+        let frequency = if rule == SinTimingRule::Dialect {
+            frequency.abs()
+        } else {
+            frequency
+        };
         cycles
             .filter(|cycles| *cycles > 0.0)
-            .filter(|_| frequency.is_finite() && frequency > 0.0)
+            .filter(|_| frequency.is_finite() && frequency != 0.0)
             .map(|cycles| cycles / frequency)
+    }
+
+    /// The envelope age and, once the carrier stops, its held phase age.
+    /// Subtracting a large delay from the exact stop clock need not recover
+    /// the duration, including on the incoming derivative's side.
+    #[inline]
+    pub(super) fn sin_ages(
+        time: Value,
+        delay: Value,
+        duration: Option<Value>,
+        side: SourceTimeSide,
+    ) -> (Value, Option<Value>) {
+        let mut age = time - delay;
+        if let Some(end) = duration {
+            let clock = delay + end.max(0.0);
+            if time == clock && end > 0.0 {
+                age = end;
+            }
+            if time > clock || (time == clock && side != SourceTimeSide::LeftLimit) {
+                return (age, Some(end));
+            }
+        }
+        (age, None)
     }
 }
 
@@ -30,15 +60,16 @@ const SINE_CHORD_TOLERANCE: Value = 3e-3;
 struct Decay {
     start: Value,
     tau: Value,
+    stop_age: Value,
 }
 
 impl Decay {
     #[inline]
     fn limit(&self, time: Value, maximum: Value) -> Value {
         let elapsed = time - self.start;
-        if elapsed < 0.0 || elapsed >= 38.0 * self.tau {
-            // The breakpoint owns the approach. After 38 time constants
-            // less than half a binary64 epsilon of the original span remains.
+        if elapsed < 0.0 || elapsed >= self.stop_age {
+            // The breakpoint owns the approach. A finite burst can
+            // finish before the usual cutoff at 38 time constants.
             return maximum;
         }
         // For a step h in units of tau the chord error is bounded by
@@ -183,27 +214,31 @@ impl SourceStepLimits {
                 delay,
                 damping,
                 cycles,
+                timing_rule,
                 ..
             } => {
                 let frequency = VoltageSources::resolve_sin_frequency(*frequency, context);
-                let duration = VoltageSources::sin_burst_duration(*cycles, frequency);
+                let duration = VoltageSources::sin_burst_duration(*cycles, frequency, *timing_rule);
                 self.tone_until(*amplitude, frequency, *delay, duration);
                 if *amplitude != 0.0 {
-                    self.envelope(*delay, *damping);
+                    let end = duration
+                        .filter(|_| *timing_rule == SinTimingRule::Ltspice)
+                        .map_or(Value::INFINITY, |end| delay + end.max(0.0));
+                    self.envelope(*delay, *damping, end);
                 }
             }
             SourceSpec::MultiTone(source) => {
                 if let Some(highest) = source.highest_frequency() {
                     self.tone(1.0, highest, source.delay);
-                    self.envelope(source.delay, source.damping);
+                    self.envelope(source.delay, source.damping, Value::INFINITY);
                 }
             }
             SourceSpec::Exp { v1, v2, .. } if v1 != v2 => {
                 let (rise, rise_tau, fall, fall_tau) =
                     VoltageSources::resolve_exp_timing(spec, context);
                 if rise != fall || rise_tau != fall_tau {
-                    self.decay(rise, rise_tau);
-                    self.decay(fall, fall_tau);
+                    self.decay(rise, rise_tau, Value::INFINITY);
+                    self.decay(fall, fall_tau, Value::INFINITY);
                 }
             }
             SourceSpec::ExpTrain(train) if train.v1 != train.v2 => self.trains.push(train.clone()),
@@ -259,11 +294,15 @@ impl SourceStepLimits {
         }
     }
 
-    fn decay(&mut self, start: Value, tau: Value) {
+    fn decay(&mut self, start: Value, tau: Value, end: Value) {
         // An ideal edge needs its breakpoint alone. Infinite fields mean
         // that the source never makes that transition.
         if start.is_finite() && tau.is_finite() && tau > 0.0 {
-            self.decays.push(Decay { start, tau });
+            self.decays.push(Decay {
+                start,
+                tau,
+                stop_age: (end - start).min(38.0 * tau),
+            });
         }
     }
 
@@ -290,13 +329,11 @@ impl SourceStepLimits {
         (8.0 * SINE_CHORD_TOLERANCE).sqrt() / (std::f64::consts::TAU * frequency)
     }
 
-    fn envelope(&mut self, delay: Value, damping: Value) {
-        // QSPICE freezes only the phase at NCYCLES. The envelope continues
-        // from the original onset. A growing exponential cannot be retired.
+    fn envelope(&mut self, delay: Value, damping: Value, end: Value) {
         if damping > 0.0 {
-            self.decay(delay, damping.recip());
+            self.decay(delay, damping.recip(), end);
         } else if damping < 0.0 {
-            self.bound(delay, Value::INFINITY, 0.04 / -damping);
+            self.bound(delay, end, 0.04 / -damping);
         }
     }
 
@@ -366,7 +403,12 @@ impl SourceStepLimits {
                     && tau > 0.0
                     && tau.is_finite()
                 {
-                    bound = Decay { start, tau }.limit(time, bound);
+                    bound = Decay {
+                        start,
+                        tau,
+                        stop_age: 38.0 * tau,
+                    }
+                    .limit(time, bound);
                 }
             }
         }
@@ -391,6 +433,7 @@ mod tests {
             delay: 0.1,
             damping: 1e3,
             cycles: Some(1.25),
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         limits.include(&burst, None);
         let active = limits.limit(0.1, 1.0);
@@ -406,6 +449,38 @@ mod tests {
     }
 
     #[test]
+    fn only_the_ltspice_burst_releases_its_envelope_at_the_stop_clock() {
+        for damping in [1e3, -1e3] {
+            for timing_rule in [
+                SinTimingRule::Dialect,
+                SinTimingRule::Ltspice,
+                SinTimingRule::Qspice,
+            ] {
+                let mut limits = SourceStepLimits::default();
+                let burst = SourceSpec::Sin {
+                    offset: 0.0,
+                    amplitude: 1.0,
+                    frequency: 1e6,
+                    delay: 0.1,
+                    damping,
+                    phase: 0.0,
+                    cycles: Some(1.25),
+                    timing_rule,
+                };
+                limits.include(&burst, None);
+                let end: Value = 0.1 + 1.25 / 1e6;
+                assert!(limits.limit(end.next_down(), 1.0) < 3e-8);
+                let held = limits.limit(end, 1.0);
+                if timing_rule == SinTimingRule::Ltspice {
+                    assert_eq!(held, 1.0);
+                } else {
+                    assert!((4e-5..5e-5).contains(&held));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_signed_burst_reverses_phase_but_keeps_the_same_clock() {
         let sine = |frequency, phase, amplitude| SourceSpec::Sin {
             amplitude,
@@ -415,6 +490,7 @@ mod tests {
             delay: 0.1,
             damping: 0.0,
             cycles: Some(1.25),
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         let reverse = sine(-10.0, 0.37, 1.0);
         let forward = sine(10.0, -0.37, -1.0);
@@ -572,6 +648,7 @@ mod tests {
                     damping: 0.0,
                     phase: 0.0,
                     cycles: None,
+                    timing_rule: crate::netlist::SinTimingRule::Dialect,
                 }),
             }),
         };

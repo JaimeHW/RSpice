@@ -591,6 +591,34 @@ fn collapsed_source_ramps_preserve_capacitor_charge_when_extending_a_checkpoint(
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn signed_sine_bursts_preserve_the_activation_charge_and_profile_tail() {
+    // LTspice 26.1.1 and QSPICE64 jump at TD for a negative frequency
+    // with NCYCLES. Only LTspice freezes the envelope after the burst.
+    for profile in ["ltspice", "qspice"] {
+        let deck = Netlist::parse(&format!(
+            "burst charge\n.options rspice_dialect={profile}\n\
+             V1 a 0 SIN(0 1 -1k .5m 0 0 .25)\nC1 a 0 1p\nR1 a 0 1k\nB1 a 0 I=0\n\
+             V2 b 0 AC 1 SIN(1 2 1k 0 200 0 1.25)\nR2 b 0 1k\n.tran 10u 4m\n.end"
+        ))
+        .unwrap();
+        let run = Engine::default().run_tran(&deck, 4e-3, 10e-6).unwrap();
+        let trace = action_current(&run, "C1");
+        assert_eq!(trace.points.len(), 1);
+        assert_eq!(trace.points[0].time, 0.5e-3);
+        action_close(trace.points[0].charge_coulombs, 1e-12);
+        let tail = run.try_voltage_waveform_named("b").unwrap();
+        let age = if profile == "ltspice" {
+            1.25e-3_f64
+        } else {
+            4e-3_f64
+        };
+        let expected = 1.0 + 2.0 * (-200.0 * age).exp();
+        assert!((tail.last().unwrap() - expected).abs() < 1e-10);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents_separate() {
     for (source, final_voltage, step) in [
         ("PAT(1 0 0 100p 100p 1n b10) R=0", 0.0, false),

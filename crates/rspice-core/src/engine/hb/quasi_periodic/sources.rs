@@ -117,6 +117,7 @@ impl Projector<'_> {
                 damping,
                 phase,
                 cycles,
+                ..
             } => {
                 let mut spectrum = self.constant(*offset)?;
                 if *amplitude != 0.0 {

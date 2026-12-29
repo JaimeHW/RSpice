@@ -2950,6 +2950,7 @@ mod tests {
                 damping: 0.0,
                 phase: 0.0,
                 cycles: None,
+                timing_rule: crate::netlist::SinTimingRule::Dialect,
             };
             let mut circuit = engine.build_circuit(&deck).unwrap();
             circuit.current_sources.source_specs[0] = Some(source);
@@ -4002,6 +4003,7 @@ mod tests {
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         let spectrum =
             Engine::hb_source_spectrum(2.0, Some(&sin), &config, &[1], SpiceDialect::BestAvailable)
@@ -4028,6 +4030,7 @@ mod tests {
                 damping: 0.0,
                 phase: 0.0,
                 cycles: None,
+                timing_rule: crate::netlist::SinTimingRule::Dialect,
             }),
         };
         for source in [source.clone(), source.with_dc_value(0.0)] {
@@ -4058,6 +4061,7 @@ mod tests {
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         let spectrum =
             Engine::hb_source_spectrum(2.0, Some(&sin), &config, &[], SpiceDialect::BestAvailable)
@@ -4078,6 +4082,7 @@ mod tests {
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         let err =
             Engine::hb_source_spectrum(0.0, Some(&sin), &config, &[1], SpiceDialect::BestAvailable)

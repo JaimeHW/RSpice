@@ -252,6 +252,7 @@ impl Engine {
                 damping,
                 phase,
                 cycles,
+                ..
             } => {
                 for (name, value) in [
                     ("offset", *offset),

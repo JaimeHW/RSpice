@@ -1410,6 +1410,13 @@ fn parse_sin_spec(
         damping,
         phase,
         cycles,
+        timing_rule: match params.source_profile {
+            Some(crate::netlist::SourceSimulator::Ltspice) => {
+                crate::netlist::SinTimingRule::Ltspice
+            }
+            Some(crate::netlist::SourceSimulator::Qspice) => crate::netlist::SinTimingRule::Qspice,
+            _ => crate::netlist::SinTimingRule::Dialect,
+        },
     };
     if has_paren {
         multi_tone::with_added_tones(stream, line_num, params, sin)

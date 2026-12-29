@@ -139,6 +139,7 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             damping,
             phase,
             cycles,
+            ..
         } => numeric_record!(
             "sin",
             [offset, amplitude, frequency, delay, damping, phase],

@@ -160,8 +160,25 @@ fn continuous(
         SourceSpec::Dc(_)
         | SourceSpec::Ac { .. }
         | SourceSpec::DcAc { .. }
-        | SourceSpec::Sin { .. }
         | SourceSpec::MultiTone(_) => true,
+        SourceSpec::Sin {
+            frequency,
+            delay,
+            cycles,
+            timing_rule,
+            ..
+        } => {
+            // A signed or sub-tick burst can jump straight to its final
+            // phase on the activation clock.
+            let frequency = VoltageSources::resolve_sin_frequency_with_dialect(
+                *frequency,
+                basis.tstep,
+                basis.tstop,
+                rules,
+            );
+            VoltageSources::sin_burst_duration(*cycles, frequency, *timing_rule)
+                .is_none_or(|duration| delay + duration > *delay)
+        }
         // A positive duration can disappear when added to an edge clock.
         // Use this run's horizon, since a restart can extend beyond the
         // original TSTOP that still supplies the waveform defaults.

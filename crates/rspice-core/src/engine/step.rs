@@ -2959,6 +2959,7 @@ I1 out 0 DC 0 SIN(0 1 1k 0 0 0)
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         }
         .with_ac(2.0, 0.25);
         spec.set_step_field("PHASE", 90.0, 1.).unwrap();

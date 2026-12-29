@@ -36,6 +36,7 @@ pub(super) fn with_added_tones(
         damping,
         phase,
         cycles,
+        ..
     } = sin
     else {
         return Ok(sin);

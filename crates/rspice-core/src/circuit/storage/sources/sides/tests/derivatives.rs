@@ -52,6 +52,7 @@ fn causal_event_orders_affine_source_curvature_does_not_erase_value_or_slope_jum
                 damping: 0.0,
                 phase: 0.7,
                 cycles: None,
+                timing_rule: crate::netlist::SinTimingRule::Dialect,
             },
             dialect,
         );
@@ -305,6 +306,49 @@ fn check_derivatives(
 }
 
 #[test]
+fn sine_burst_sides_keep_the_authored_phase_and_selected_envelope() {
+    use crate::netlist::SinTimingRule::{Dialect, Ltspice, Qspice};
+    use std::f64::consts::TAU;
+
+    for timing_rule in [Dialect, Ltspice, Qspice] {
+        let burst = |frequency| {
+            sources(
+                SourceSpec::Sin {
+                    offset: 0.0,
+                    amplitude: 1.0,
+                    frequency,
+                    delay: 10.0,
+                    damping: 1.0,
+                    phase: 0.0,
+                    cycles: Some(1.25),
+                    timing_rule,
+                },
+                SpiceDialect::BestAvailable,
+            )
+        };
+        let pair = burst(1.0);
+        let peak = (-1.25_f64).exp();
+        let held = if timing_rule == Ltspice { 0.0 } else { peak };
+        check(&pair, 11.25, [peak, peak]);
+        check_slopes(&pair, 11.25, [-peak, -held]);
+        check_derivatives(&pair, 11.25, 2, [(1.0 - TAU * TAU) * peak, held]);
+        check_derivatives(&pair, 11.25, 3, [(3.0 * TAU * TAU - 1.0) * peak, -held]);
+        if timing_rule != Dialect {
+            let signed = burst(-1.0);
+            let level = if timing_rule == Ltspice {
+                1.25_f64.exp()
+            } else {
+                1.0
+            };
+            let decay = if timing_rule == Ltspice { 0.0 } else { 1.0 };
+            check(&signed, 10.0, [0.0, level]);
+            check_slopes(&signed, 10.0, [0.0, -decay]);
+            check_derivatives(&signed, 10.0, 2, [0.0, decay]);
+        }
+    }
+}
+
+#[test]
 fn physical_exp_derivatives_keep_regular_curvature_separate_from_steps() {
     use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
     let make = |v2, timing_rule, [td1, tau1, td2, tau2]: [Value; 4]| {
@@ -415,6 +459,7 @@ fn physical_source_slopes_select_delayed_analytic_carriers_and_wrappers() {
         damping: 0.1,
         phase: 0.3,
         cycles: None,
+        timing_rule: crate::netlist::SinTimingRule::Dialect,
     };
     let expected = 2.0 * (std::f64::consts::FRAC_PI_2 * 0.3_f64.cos() - 0.1 * 0.3_f64.sin());
     let pair = sources(

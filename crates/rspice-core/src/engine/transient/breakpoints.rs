@@ -720,6 +720,7 @@ impl Engine {
                 delay,
                 frequency,
                 cycles,
+                timing_rule,
                 ..
             } => {
                 // Xyce 7.10 SinData inherits SourceData's no-op breakpoint
@@ -735,8 +736,11 @@ impl Engine {
                     defaults.tstop,
                     rules,
                 );
-                if let Some(duration) =
-                    crate::circuit::VoltageSources::sin_burst_duration(*cycles, frequency)
+                if let Some(duration) = crate::circuit::VoltageSources::sin_burst_duration(
+                    *cycles,
+                    frequency,
+                    *timing_rule,
+                ) && duration > 0.0
                 {
                     Self::add_source_clock_if_in_range(breakpoints, *delay + duration, tstop);
                 }
@@ -2275,6 +2279,7 @@ mod tests {
                 damping: 0.0,
                 phase: 0.0,
                 cycles: None,
+                timing_rule: crate::netlist::SinTimingRule::Dialect,
             },
             crate::netlist::SourceSpec::Sffm {
                 offset: 0.0,

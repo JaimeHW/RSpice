@@ -855,6 +855,39 @@ mod tests {
     }
 
     #[test]
+    fn sine_bursts_keep_their_own_profile_through_flattening() {
+        use crate::netlist::SinTimingRule::{Dialect, Ltspice, Qspice};
+
+        let deck = "profiles\n.options rspice_source=ltspice\n.inc local.inc\n.param turns=1.25\n\
+                    X1 b 0 cell\nVroot x 0 sin(0 1 1k 0 1 0 1)\n.end\n";
+        for (name, expected) in [("ltspice", Ltspice), ("qspice", Qspice)] {
+            let library = format!(
+                ".options rspice_dialect={name}\nV1 a 0 sin(0 1 1k 0 1 0 {{turns}})\n\
+                 .subckt cell p n params: ncyc=1.25\nI2 p n sin(0 1 1k 0 1 0 {{ncyc}})\n.ends\n"
+            );
+            let netlist = with_sources(deck, None, &[("local.inc", &library)]);
+            let mut seen = 0;
+            for e in crate::netlist::flatten_netlist(&netlist).unwrap() {
+                if let ElementKind::VoltageSource(SourceSpec::Sin {
+                    cycles: Some(n),
+                    timing_rule,
+                    ..
+                })
+                | ElementKind::CurrentSource(SourceSpec::Sin {
+                    cycles: Some(n),
+                    timing_rule,
+                    ..
+                }) = e.kind
+                {
+                    assert_eq!(timing_rule, if n == 1.0 { Dialect } else { expected });
+                    seen += 1;
+                }
+            }
+            assert_eq!(seen, 3);
+        }
+    }
+
+    #[test]
     fn pulse_timing_uses_the_selected_profile_including_deferred_sources() {
         let timing = |netlist: &Netlist| {
             let mut pulses = crate::netlist::flatten_netlist(netlist)

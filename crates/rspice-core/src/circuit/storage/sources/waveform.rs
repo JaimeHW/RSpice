@@ -162,23 +162,25 @@ impl VoltageSources {
                 damping,
                 phase,
                 cycles,
+                timing_rule,
                 ..
             } => {
                 if time == *delay && side == SourceTimeSide::LeftLimit {
                     return Some(0.0);
                 }
                 let frequency = Self::resolve_sin_frequency(*frequency, context);
-                if let Some(end) = Self::sin_burst_duration(*cycles, frequency)
-                    && (time > delay + end
-                        || (time == delay + end && side != SourceTimeSide::LeftLimit))
-                {
-                    // The phase stops; a damped envelope decays on.
+                let duration = Self::sin_burst_duration(*cycles, frequency, *timing_rule);
+                let (elapsed, held) = Self::sin_ages(time, *delay, duration, side);
+                if let Some(end) = held {
+                    if *timing_rule == crate::netlist::SinTimingRule::Ltspice {
+                        return Some(0.0);
+                    }
                     return tone(
                         *amplitude,
                         0.0,
                         std::f64::consts::TAU * frequency * end + phase,
                         *damping,
-                        time - delay,
+                        elapsed,
                         1,
                     );
                 }
@@ -187,7 +189,7 @@ impl VoltageSources {
                     std::f64::consts::TAU * frequency,
                     *phase,
                     *damping,
-                    time - delay,
+                    elapsed,
                     1,
                 )
             }
@@ -520,10 +522,18 @@ impl VoltageSources {
                 amplitude,
                 frequency,
                 damping,
+                delay,
+                cycles,
+                timing_rule,
                 ..
             } if *damping >= 0.0 => {
-                let omega =
-                    std::f64::consts::TAU * Self::resolve_sin_frequency(*frequency, context);
+                let frequency = Self::resolve_sin_frequency(*frequency, context);
+                if Self::sin_burst_duration(*cycles, frequency, *timing_rule)
+                    .is_some_and(|duration| delay + duration <= *delay)
+                {
+                    return None;
+                }
+                let omega = std::f64::consts::TAU * frequency;
                 amplitude.abs() * (omega.abs() + damping)
             }
             _ => return None,
@@ -752,49 +762,45 @@ impl VoltageSources {
                 damping,
                 phase,
                 cycles,
+                timing_rule,
             } => {
-                let frequency = Self::resolve_sin_frequency(*frequency, context);
-                let end = Self::sin_burst_duration(*cycles, frequency);
-                if let Some(end) = end
-                    && (time > delay + end
-                        || (time == delay + end
-                            && !(DERIVATIVE && side == SourceTimeSide::LeftLimit)))
+                if time < *delay
+                    || (time == *delay
+                        && (side == SourceTimeSide::LeftLimit
+                            || (!DERIVATIVE && side == SourceTimeSide::Published)))
                 {
-                    // QSPICE stops the phase where the last cycle ends and
-                    // lets a damped envelope decay on; LTspice also stops the
-                    // envelope, which is the same for an undamped SIN.
-                    let t = time - delay;
-                    let held = amplitude
-                        * (-damping * t).exp()
-                        * (2.0 * PI * frequency * end + phase).sin();
+                    // An instantaneous burst publishes the incoming value
+                    // at TD. The outgoing limit owns its final phase.
+                    return if DERIVATIVE {
+                        0.0
+                    } else {
+                        offset + amplitude * phase.sin()
+                    };
+                }
+                let frequency = Self::resolve_sin_frequency(*frequency, context);
+                let duration = Self::sin_burst_duration(*cycles, frequency, *timing_rule);
+                let (elapsed, held) = Self::sin_ages(time, *delay, duration, side);
+                let omega = 2.0 * PI * frequency;
+                if let Some(end) = held {
+                    let frozen = *timing_rule == crate::netlist::SinTimingRule::Ltspice;
+                    if DERIVATIVE && frozen {
+                        return 0.0;
+                    }
+                    let age = if frozen { end } else { elapsed };
+                    let held = amplitude * (-damping * age).exp() * (omega * end + phase).sin();
                     if DERIVATIVE {
                         -damping * held
                     } else {
                         offset + held
                     }
-                } else if time < *delay
-                    || (DERIVATIVE && time == *delay && side == SourceTimeSide::LeftLimit)
-                {
-                    // ngspice holds VO + VA*sin(PHASE) before the delay,
-                    // not the bare offset (vsrcload.c).
-                    if DERIVATIVE {
-                        0.0
-                    } else {
-                        offset + amplitude * phase.sin()
-                    }
                 } else {
-                    let t = time - delay;
+                    let angle = omega * elapsed + phase;
                     if DERIVATIVE {
-                        let omega = 2.0 * PI * frequency;
-                        let angle = omega * t + phase;
                         amplitude
-                            * (-damping * t).exp()
+                            * (-damping * elapsed).exp()
                             * (omega * angle.cos() - damping * angle.sin())
                     } else {
-                        offset
-                            + amplitude
-                                * (-damping * t).exp()
-                                * (2.0 * PI * frequency * t + phase).sin()
+                        offset + amplitude * (-damping * elapsed).exp() * angle.sin()
                     }
                 }
             }
@@ -1156,6 +1162,7 @@ mod tests {
             damping: 0.0,
             phase,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         let omega = std::f64::consts::TAU * frequency;
         for (order, expected) in [
@@ -1227,6 +1234,7 @@ mod tests {
             damping: 0.7,
             phase: 37.0_f64.to_radians(),
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         assert_eq!(
             VoltageSources::source_time_component::<true>(
@@ -1294,6 +1302,7 @@ mod tests {
             damping,
             phase,
             cycles,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         for spec in [
             sine(0.0, 0.0, 0.0, None),

@@ -4316,6 +4316,7 @@ mod tests {
                         damping: 0.0,
                         phase: 0.0,
                         cycles: None,
+                        timing_rule: crate::netlist::SinTimingRule::Dialect,
                     }),
                 }),
             },
@@ -4504,6 +4505,7 @@ mod tests {
                     damping: 0.0,
                     phase: 0.0,
                     cycles: None,
+                    timing_rule: crate::netlist::SinTimingRule::Dialect,
                 }),
             },
         );
@@ -4735,6 +4737,7 @@ mod tests {
                     damping: 0.0,
                     phase: 0.0,
                     cycles: None,
+                    timing_rule: crate::netlist::SinTimingRule::Dialect,
                 }),
             },
         );
@@ -4759,6 +4762,7 @@ mod tests {
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         });
         // Xyce 7.10 refuses a SIN without FREQ ("V0, VA and FREQ are
         // required"), so the Xyce dialect takes the precedence default,
@@ -4791,6 +4795,7 @@ mod tests {
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         });
         // Xyce SinData::getMaxTimeStepSize returns 0.1 / FREQ. An
         // authored zero is a constant waveform with no finite device cap.
@@ -4809,6 +4814,7 @@ mod tests {
             damping: 0.0,
             phase: 0.0,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         }
     }
 
@@ -4989,6 +4995,7 @@ mod tests {
             damping: 0.0,
             phase: std::f64::consts::FRAC_PI_2,
             cycles: None,
+            timing_rule: crate::netlist::SinTimingRule::Dialect,
         };
         let value = source_at(&spec, 1.0e-9, transient_context(1.0e-9, 10.0e-9));
         assert_close(value, 3.0);

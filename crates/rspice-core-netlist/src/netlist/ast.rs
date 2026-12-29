@@ -2748,6 +2748,18 @@ pub enum PulseTimingRule {
     Qspice,
 }
 
+/// How a bounded SIN source ends under its own input profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SinTimingRule {
+    /// A negative frequency reverses phase. Damping continues after the burst.
+    #[default]
+    Dialect,
+    /// Use the signed frequency to end the burst. Only the phase stops.
+    Qspice,
+    /// Use the signed frequency and hold both the final phase and envelope.
+    Ltspice,
+}
+
 /// Timing policy for a six-field EXP card, including cards from libraries
 /// whose input profile differs from the surrounding analysis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2871,10 +2883,11 @@ pub enum SourceSpec {
         delay: Value,
         damping: Value,
         phase: Value,
-        /// LTspice's and QSPICE's NCYCLES: after this many cycles the source
-        /// holds the value it reached. `None`, or a count that is not
-        /// positive, runs on for ever.
+        /// Number of cycles before the phase stops. A missing or nonpositive
+        /// count leaves the carrier running.
         cycles: Option<Value>,
+        /// How to interpret the cycle count and damping at the burst end.
+        timing_rule: SinTimingRule,
     },
 
     /// Sine source of several tones:
