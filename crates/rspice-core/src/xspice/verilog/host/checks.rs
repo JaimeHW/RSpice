@@ -500,12 +500,19 @@ impl TimingChecks {
 
     /// Install the event ticks a host image's `specify` section names, one
     /// state per check.
-    pub(super) fn restore(&mut self, states: &[CheckState]) -> Result<(), String> {
+    pub(super) fn restore(&mut self, states: &[CheckState], tick: u64) -> Result<(), String> {
         if states.len() != self.states.len() {
             return Err("host specify section names other than one state per timing check".into());
         }
         // Only a `$timeskew` or `$fullskew` is ever active, on one stamp.
         for (check, state) in self.tables.checks.iter().zip(states) {
+            if [state.reference, state.data, state.trailing]
+                .into_iter()
+                .flatten()
+                .any(|stamp| stamp > tick)
+            {
+                return Err("host specify section contains a future timing check event".into());
+            }
             let skew = matches!(check.kind, Kind::TimeSkew | Kind::FullSkew);
             if (state.active && (!skew || state.reference.is_none() == state.data.is_none()))
                 || (skew && state.reference.is_some() && state.data.is_some())

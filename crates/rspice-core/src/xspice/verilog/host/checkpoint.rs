@@ -799,13 +799,22 @@ impl DigitalHost {
         if section.version != SPECIFY_SECTION_VERSION {
             return Err("host specify section version differs".into());
         }
+        // Source and check histories contain observed events. Only
+        // the pending updates and check deadlines can be in the future.
+        // Compare integer ticks: adjacent large ticks can share a double.
+        let tick = restored.store.read_clock().map_or(0, |clock| clock.tick);
         match (&section.path_changes, paths) {
-            (Some(changes), Some(paths)) => paths.restore(changes)?,
+            (Some(changes), Some(paths)) => {
+                if changes.iter().any(|&change| change > tick) {
+                    return Err("host specify section contains a future path source change".into());
+                }
+                paths.restore(changes)?;
+            }
             (None, None) => {}
             _ => return Err("host specify section and the design's module paths disagree".into()),
         }
         match (&section.checks, restored.checks.as_mut()) {
-            (Some(states), Some(checks)) => checks.restore(states)?,
+            (Some(states), Some(checks)) => checks.restore(states, tick)?,
             (None, None) => {}
             _ => return Err("host specify section and the design's timing checks disagree".into()),
         }
@@ -2479,6 +2488,45 @@ endmodule
                 .restore_checkpoint(&bad, HostCheckpointLimits::default())
                 .unwrap_err();
             assert!(error.contains("drive"), "{error}");
+        }
+    }
+
+    #[test]
+    fn specify_history_stops_at_the_checkpoint_tick() {
+        const SOURCE: &str = "`timescale 1ns/1ns
+            module p(input a, output y);
+              assign y=a;
+              specify (a=>y)=0; $period(posedge a,10); endspecify
+            endmodule";
+        for tick in [0, u64::MAX - 1, u64::MAX] {
+            let mut original = host(SOURCE);
+            original.start().unwrap();
+            force(&mut original, "a", 1, 1, tick);
+            let saved = transport(&image(&original));
+            let mut restored = original
+                .restored_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            assert_eq!(image(&restored), saved);
+            let Some(future) = tick.checked_add(1) else {
+                continue;
+            };
+            let base = serde_json::to_value(&saved).unwrap();
+            assert_eq!(base["specify"]["path_changes"][0], tick);
+            assert_eq!(base["specify"]["checks"][0]["reference"], tick);
+            for field in ["path_changes", "reference", "data", "trailing"] {
+                let mut bad = base.clone();
+                if field == "path_changes" {
+                    bad["specify"][field][0] = json!(future);
+                } else {
+                    bad["specify"]["checks"][0][field] = json!(future);
+                }
+                let bad = serde_json::from_value(bad).unwrap();
+                let err = restored
+                    .restore_checkpoint(&bad, HostCheckpointLimits::default())
+                    .unwrap_err();
+                assert!(err.contains("future"), "{err}");
+                assert_eq!(image(&restored), saved);
+            }
         }
     }
 
