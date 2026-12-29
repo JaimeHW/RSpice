@@ -1330,13 +1330,15 @@ impl CircuitData {
                 entry.params.push((OpLabel::POWER.as_str(), 0.0));
             }
         }
-        for entry in &mut report.entries {
-            self.visit_intrinsic_voltage_nodes(|name, label, _, _| {
-                if entry.name == name {
-                    entry.params.push((label.as_str(), 0.0));
-                }
-            });
+        let mut places: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, entry) in report.entries.iter().enumerate() {
+            places.entry(entry.name.clone()).or_default().push(index);
         }
+        self.visit_intrinsic_voltage_nodes(|name, label, _, _| {
+            for &index in places.get(name).into_iter().flatten() {
+                report.entries[index].params.push((label.as_str(), 0.0));
+            }
+        });
         #[cfg(feature = "veriloga-builtins-base")]
         self.add_generated_veriloga_outputs(report, solution, wants);
     }

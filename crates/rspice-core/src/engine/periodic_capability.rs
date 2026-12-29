@@ -901,19 +901,6 @@ impl CapabilityGap {
     }
 }
 
-/// A `$simprobe` returns the value of the point before, which no equation of
-/// a periodic solution can hold.
-fn simprobe_gap(circuit: &CircuitData) -> Option<CapabilityGap> {
-    let probe = circuit.simprobes().first()?;
-    Some(CapabilityGap::new(
-        PeriodicDeviceFamily::RuntimeVerilogA,
-        format!(
-            "a module that reads another instance as the run goes on ({})",
-            probe.call
-        ),
-    ))
-}
-
 fn count_noun(count: usize) -> &'static str {
     if count == 1 { "device" } else { "devices" }
 }
@@ -1045,7 +1032,7 @@ fn periodic_residual_gaps_in_context(
 ) -> Vec<CapabilityGap> {
     use PeriodicCapability::PeriodicResidualJacobian as Cap;
     use PeriodicDeviceFamily as F;
-    let mut gaps = Vec::from_iter(simprobe_gap(circuit));
+    let mut gaps = Vec::new();
     append_behavioral_periodic_gaps(circuit, &mut gaps, carrier);
 
     let describe = |family: PeriodicDeviceFamily, count: usize, what: &str| {
@@ -1478,7 +1465,7 @@ pub(in crate::engine) fn event_shooting_state_gaps(circuit: &CircuitData) -> Vec
 fn state_gaps(circuit: &CircuitData, event_carried: bool) -> Vec<CapabilityGap> {
     use PeriodicCapability::PssStateMap as Cap;
     use PeriodicDeviceFamily as F;
-    let mut gaps = Vec::from_iter(simprobe_gap(circuit));
+    let mut gaps = Vec::new();
 
     for family in PeriodicDeviceFamily::ALL {
         if family.instance_count(circuit) == 0 {
@@ -1644,7 +1631,7 @@ fn delay_lines_of(port: &crate::device::nport::NPort) -> usize {
 pub(in crate::engine) fn envelope_gaps(circuit: &CircuitData) -> Vec<CapabilityGap> {
     use PeriodicCapability::EnvelopeContinuation as Cap;
     use PeriodicDeviceFamily as F;
-    let mut gaps = Vec::from_iter(simprobe_gap(circuit));
+    let mut gaps = Vec::new();
 
     for family in PeriodicDeviceFamily::ALL {
         if family.instance_count(circuit) == 0 {

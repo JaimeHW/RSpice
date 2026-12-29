@@ -396,28 +396,32 @@ fn a_variable_picks_the_instance() {
 }
 
 /// A periodic solution has no point before, so these analyses refuse the
-/// circuit and say which call is in the way.
+/// circuit and say which call is in the way, whatever else the module does.
 #[test]
 fn periodic_analyses_refuse_the_call() {
-    let modules = reader("watch", &["$simprobe(\"r1\", \"i\")"]);
-    let bench = Bench::new(
-        "periodic",
-        &modules,
-        "v1 a 0 sin(0 1 1meg)\nr1 a 0 1k\nx1 a 0 watch\n",
-    );
-    let pss = bench
-        .printed(|engine, netlist| {
-            engine.run_pss(netlist, rspice_core::analysis::PssConfig::new(1e6))
-        })
-        .map(|_| ())
-        .unwrap_err();
-    let hb = bench
-        .printed(|engine, netlist| {
-            engine.run_hb(netlist, rspice_core::analysis::HbConfig::new(1e6))
-        })
-        .map(|_| ())
-        .unwrap_err();
-    for error in [pss, hb] {
-        assert!(error.contains("$simprobe(\"r1\", \"i\")"), "{error}");
+    let printing = reader("watch", &["$abstime", "$simprobe(\"r1\", \"i\")"]);
+    let silent = "module watch(p, n); inout p, n; electrical p, n;\n\
+         analog I(p, n) <+ $simprobe(\"r1\", \"i\");\nendmodule\n";
+    for modules in [printing.as_str(), silent] {
+        let bench = Bench::new(
+            "periodic",
+            modules,
+            "v1 a 0 sin(0 1 1meg)\nr1 a 0 1k\nx1 a 0 watch\n",
+        );
+        let pss = bench.printed(|engine, netlist| {
+            engine
+                .run_pss(netlist, rspice_core::analysis::PssConfig::new(1e6))
+                .map(|_| ())
+        });
+        let hb = bench.printed(|engine, netlist| {
+            engine
+                .run_hb(netlist, rspice_core::analysis::HbConfig::new(1e6))
+                .map(|_| ())
+        });
+        for outcome in [pss, hb] {
+            let error = outcome.unwrap_err();
+            assert!(error.contains("$simprobe(\"r1\", \"i\")"), "{error}");
+            assert!(error.contains("the point before"), "{error}");
+        }
     }
 }

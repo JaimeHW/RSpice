@@ -8448,6 +8448,8 @@ impl Engine {
         // when no expression reads the public current. Adding a reader
         // therefore cannot change the equivalent circuit.
         resistors_read_as_currents.extend(metered_resistors);
+        #[cfg(feature = "veriloga")]
+        resistors_read_as_currents.extend(std::mem::take(&mut planned_probes.resistors));
 
         // State machines read nodes any element may create, so they are built
         // once every other element is.

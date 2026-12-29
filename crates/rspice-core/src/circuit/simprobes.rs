@@ -66,28 +66,20 @@ pub(crate) struct Simprobes {
     pub(crate) reported: HashSet<String>,
 }
 
-impl DeviceOpReport {
-    /// What `device` reports as `quantity`, a name of either case.
-    fn quantity(&self, device: &str, quantity: &str) -> Option<Value> {
-        let entry = self.entries.iter().find(|entry| entry.name == device)?;
-        let module = entry.module.iter().flat_map(|module| &module.quantities);
-        entry
-            .params
-            .iter()
-            .find(|(label, _)| label.eq_ignore_ascii_case(quantity))
-            .map(|&(_, value)| value)
-            .or_else(|| {
-                module
-                    .clone()
-                    .find(|found| found.name == quantity)
-                    .or_else(|| {
-                        module
-                            .clone()
-                            .find(|found| found.name.eq_ignore_ascii_case(quantity))
-                    })
-                    .map(|found| found.value)
-            })
-    }
+/// What a device reports as `quantity`, a name of either case.
+fn reported(entry: &DeviceOpEntry, quantity: &str) -> Option<Value> {
+    let module = || entry.module.iter().flat_map(|module| &module.quantities);
+    entry
+        .params
+        .iter()
+        .find(|(label, _)| label.eq_ignore_ascii_case(quantity))
+        .map(|&(_, value)| value)
+        .or_else(|| {
+            module()
+                .find(|found| found.name == quantity)
+                .or_else(|| module().find(|found| found.name.eq_ignore_ascii_case(quantity)))
+                .map(|found| found.value)
+        })
 }
 
 impl CircuitData {
@@ -101,34 +93,40 @@ impl CircuitData {
         self.simprobes.as_deref().map_or(&[], |all| &all.probes)
     }
 
-    /// What the device named `device` reports, by name: the quantities a
-    /// `$simprobe` can ask of it.
+    /// What each of the devices `wanted`, by upper-case name, reports: its
+    /// name as the circuit has it, and the quantities a `$simprobe` can ask of
+    /// it.
     #[cfg(feature = "veriloga")]
-    pub(crate) fn reported_quantities(&self, device: &str) -> Option<(String, Vec<String>)> {
-        let wants = |name: &str| name.eq_ignore_ascii_case(device);
+    pub(crate) fn reported_quantities(
+        &self,
+        wanted: &HashSet<String>,
+    ) -> HashMap<String, (String, Vec<String>)> {
+        let wants = |name: &str| wanted.contains(&name.to_ascii_uppercase());
         let mut report = self.device_op_report_at(None, &wants);
         let unsolved = vec![0.0; self.num_nodes() + self.num_branches()];
         self.name_unsolved_quantities(&mut report, &unsolved, &wants);
-        let entry = report
-            .entries
-            .into_iter()
-            .find(|entry| wants(&entry.name))?;
-        let module = entry
-            .module
-            .into_iter()
-            .flat_map(|module| module.quantities);
-        let mut names: Vec<String> = Vec::new();
-        for name in entry
-            .params
-            .iter()
-            .map(|(label, _)| (*label).to_owned())
-            .chain(module.map(|quantity| quantity.name))
-        {
-            if !names.contains(&name) {
-                names.push(name);
+        let mut all = HashMap::new();
+        for entry in report.entries {
+            let module = entry.module.into_iter();
+            let mut names: Vec<String> = Vec::new();
+            for name in entry
+                .params
+                .iter()
+                .map(|(label, _)| (*label).to_owned())
+                .chain(
+                    module
+                        .flat_map(|module| module.quantities)
+                        .map(|quantity| quantity.name),
+                )
+            {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
             }
+            all.entry(entry.name.to_ascii_uppercase())
+                .or_insert((entry.name, names));
         }
-        Some((entry.name, names))
+        all
     }
 
     /// Read every probe at `solution`. `report` is that of
@@ -148,6 +146,10 @@ impl CircuitData {
             let branch = self.get_branch_by_name(device)?.checked_sub(1)?;
             solution.get(self.num_nodes() + branch).copied()
         };
+        let mut entries = HashMap::with_capacity(report.entries.len());
+        for entry in &report.entries {
+            entries.entry(entry.name.as_str()).or_insert(entry);
+        }
         all.probes
             .iter()
             .map(|probe| {
@@ -169,9 +171,9 @@ impl CircuitData {
                         .zip(voltage(*positive))
                         .zip(voltage(*negative))
                         .map(|((current, positive), negative)| current * (positive - negative)),
-                    SimprobeSource::Reported { device, quantity } => {
-                        report.quantity(device, quantity)
-                    }
+                    SimprobeSource::Reported { device, quantity } => entries
+                        .get(device.as_str())
+                        .and_then(|entry| reported(entry, quantity)),
                     SimprobeSource::Constant(value) => Some(*value),
                 };
                 value

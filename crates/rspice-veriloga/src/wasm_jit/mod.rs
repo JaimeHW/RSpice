@@ -4248,6 +4248,34 @@ endmodule
     }
 
     #[test]
+    fn wasm_simprobe_returns_the_hosts_value_or_the_default() {
+        let source = "module probes(p,n); inout p,n; electrical p,n; real x, y;
+             analog begin x = $simprobe(\"r1\", \"i\", -7.0); y = $simprobe(\"r9\", \"i\", -8.0);
+             I(p,n)<+V(p,n); end endmodule";
+        let report = VerilogACompiler::new(CompilerOptions::default())
+            .compile_runtime(source, Some("probes"))
+            .unwrap();
+        let slot = |name: &str| {
+            report
+                .model
+                .variable_names
+                .iter()
+                .position(|variable| variable == name)
+                .unwrap()
+        };
+        let mut harness = FusedKernelHarness::for_source(source, "probes");
+        harness.reset();
+        let context = harness.store.data_mut().context_mut();
+        context.analog_system.as_mut().unwrap().set_probed(0, 1.25);
+        context.begin_stateful_evaluation();
+        harness.call_assignments();
+        for (name, value) in [("x", 1.25), ("y", -8.0)] {
+            let at = FusedKernelHarness::VARIABLES as usize + slot(name) * 8;
+            assert_eq!(harness.read_f64(at), value, "{name}");
+        }
+    }
+
+    #[test]
     fn wasm_postfix_output_tasks_under_a_guard_journal_and_leave_the_stack_balanced() {
         use rspice_veriloga_runtime::{AnalogTaskArgument, AnalogTaskKind};
         let mut harness = FusedKernelHarness::for_source_with_plan(

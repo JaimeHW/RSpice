@@ -1735,6 +1735,39 @@ fn bit_sequence_refusal(
         })
 }
 
+/// The token of [`simprobe_refusal`].
+const PERIODIC_SIMPROBE: &str = "analysis.periodic.simprobe";
+
+/// A periodic or envelope analysis refuses a module that reads another
+/// instance with `$simprobe`: the call returns the value of the point before,
+/// and a periodic solution holds a whole period at once.
+pub(in crate::engine) fn simprobe_refusal(
+    circuit: &CircuitData,
+    analysis: CapabilityAnalysis,
+) -> Option<UnsupportedCapabilityError> {
+    #[cfg(feature = "veriloga")]
+    if solves_a_periodic_steady_state(analysis)
+        && let Some(probe) = circuit.simprobes().first()
+    {
+        return Some(
+            UnsupportedCapabilityError::new(
+                PERIODIC_SIMPROBE,
+                format!(
+                    "{}: {} cannot run a module that reads another instance, because the value \
+                     it reads is that of the point before and a periodic solution has no such \
+                     point. Run a transient analysis that lasts until the circuit has settled \
+                     instead",
+                    probe.call,
+                    analysis.label()
+                ),
+            )
+            .for_analysis_kind(analysis.kind()),
+        );
+    }
+    let _ = (circuit, analysis);
+    None
+}
+
 /// The order the gate checks families in: the author's own constructs before
 /// what elaboration inserted for them. A mixed module's built-in converters
 /// are XSPICE event models the deck never names, so a refusal that reached
@@ -1753,8 +1786,9 @@ const REFUSAL_ORDER: [CapabilityFamily; 7] = [
 impl Engine {
     /// The dispatch gate every analysis asks before solver work.
     ///
-    /// A Verilog-A variable retained between accepted points refuses every
-    /// periodic analysis first; see [`retained_state_refusal`]. A LAPLACE
+    /// A `$simprobe` refuses every periodic analysis first; see
+    /// [`simprobe_refusal`]. So does a Verilog-A variable retained between
+    /// accepted points; see [`retained_state_refusal`]. A LAPLACE
     /// source known only at `s = jω` refuses every analysis that needs more;
     /// see [`non_rational_transfer_refusal`]. A source playing a changing bit
     /// sequence refuses every periodic analysis; see
@@ -1812,7 +1846,8 @@ impl Engine {
         carrier: Option<PeriodicCarrier>,
         study_operator: Option<&'static str>,
     ) -> Result<(), SimulationError> {
-        if let Some(refusal) = retained_state_refusal(circuit, analysis)
+        if let Some(refusal) = simprobe_refusal(circuit, analysis)
+            .or_else(|| retained_state_refusal(circuit, analysis))
             .or_else(|| non_rational_transfer_refusal(circuit, analysis))
             .or_else(|| nport_time_domain_refusal(circuit, analysis))
             .or_else(|| bit_sequence_refusal(circuit, analysis))

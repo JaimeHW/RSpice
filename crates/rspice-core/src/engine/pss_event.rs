@@ -637,6 +637,11 @@ pub(in crate::engine) fn admission_refusal(
     circuit: &CircuitData,
     config: &PssConfig,
 ) -> Option<SimulationError> {
+    if let Some(refusal) =
+        super::analysis_capability::simprobe_refusal(circuit, super::CapabilityAnalysis::Pss)
+    {
+        return Some(refusal.into());
+    }
     #[cfg(feature = "veriloga")]
     if let Some(refusal) = super::analysis_capability::mixed_periodic_refusal(
         circuit,

@@ -224,18 +224,21 @@ impl CircuitData {
     /// Find where each variable of `reads` stands in its built instance.
     #[cfg(feature = "veriloga")]
     pub(crate) fn find_veriloga_variables(&self, reads: &mut [VerilogAVariableReads]) {
+        let mut devices = std::collections::HashMap::new();
+        if !reads.is_empty() {
+            for (index, device) in self.veriloga_devices.iter().enumerate() {
+                devices
+                    .entry(device.name.to_ascii_lowercase())
+                    .or_insert((index, device));
+            }
+        }
         for reads in reads {
             if reads.variables.is_empty() {
                 continue;
             }
-            let placed = self
-                .veriloga_devices
-                .iter()
-                .enumerate()
-                .find(|(_, device)| reads.instance.eq_ignore_ascii_case(&device.name));
-            let module = self
-                .veriloga_instance_modules
-                .get(&reads.instance.to_ascii_lowercase());
+            let name = reads.instance.to_ascii_lowercase();
+            let placed = devices.get(&name).copied();
+            let module = self.veriloga_instance_modules.get(&name);
             let (Some((index, device)), Some(module)) = (placed, module) else {
                 continue;
             };

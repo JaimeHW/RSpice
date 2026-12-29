@@ -99,21 +99,24 @@ struct PlannedProbe {
 pub(super) struct Planned {
     probes: Vec<PlannedProbe>,
     reads: Vec<VerilogAVariableReads>,
+    /// The place of each instance among `reads`.
+    read_places: HashMap<String, usize>,
     /// Port currents of Verilog-A instances to meter: the instance and the
     /// port's name or label.
     pub(super) terminals: Vec<(String, String)>,
     /// The meters put in series with devices for their current.
     pub(super) meters: Vec<LeadMeter>,
+    /// The resistors to build with a current of their own, by upper-case
+    /// name.
+    pub(super) resistors: HashSet<String>,
 }
 
 impl Planned {
     /// The place of `variable` of `instance` among the reads.
     fn read(&mut self, instance: &str, variable: &str) -> Target {
-        let read = self
-            .reads
-            .iter()
-            .position(|reads| reads.instance == instance)
-            .unwrap_or_else(|| {
+        let read = match self.read_places.get(instance) {
+            Some(&read) => read,
+            None => {
                 self.reads.push(VerilogAVariableReads {
                     instance: instance.to_owned(),
                     variables: Vec::new(),
@@ -122,8 +125,11 @@ impl Planned {
                     values: Vec::new(),
                     places: None,
                 });
-                self.reads.len() - 1
-            });
+                let read = self.reads.len() - 1;
+                self.read_places.insert(instance.to_owned(), read);
+                read
+            }
+        };
         let variables = &mut self.reads[read].variables;
         let variable = variables
             .iter()
@@ -140,6 +146,8 @@ impl Planned {
 enum Lead {
     /// The device solves its own current.
     Solved,
+    /// A resistor that solves its own current when asked to.
+    Resistor,
     /// A meter in series with the terminal.
     Metered,
 }
@@ -153,6 +161,20 @@ fn lead(kind: &ElementKind) -> Option<Lead> {
         | ElementKind::Ccvs { .. }
         | ElementKind::BehavioralVoltage { .. }
         | ElementKind::Inductor { .. } => Some(Lead::Solved),
+        // One whose value follows a voltage, or whose model may heat it, has
+        // no such form.
+        ElementKind::Resistor {
+            value,
+            value_expr,
+            model: None,
+            ..
+        } if value.is_finite()
+            && !value_expr
+                .as_deref()
+                .is_some_and(expression_references_circuit_state) =>
+        {
+            Some(Lead::Resistor)
+        }
         ElementKind::Resistor { .. }
         | ElementKind::Capacitor { .. }
         | ElementKind::JilesAthertonInductor { .. }
@@ -210,7 +232,7 @@ pub(super) fn plan(
         .map(|(index, element)| (canonical_symbol(&element.name), index))
         .collect();
     let mut placed: HashMap<usize, Option<PlacedVariables>> = HashMap::new();
-    let mut metered: HashMap<usize, String> = HashMap::new();
+    let mut meters = None;
     for caller in callers {
         let mut number = 0;
         for (site, call) in caller.model.analog_system_calls.iter().enumerate() {
@@ -265,15 +287,17 @@ pub(super) fn plan(
                                 }
                             })
                         }
-                        None => Ok(device_target(
-                            index,
-                            &probe.quantity,
-                            elements,
-                            lead_meters,
-                            &mut metered,
-                            &mut planned.meters,
-                            known_device_names,
-                        )),
+                        None => {
+                            let meters =
+                                meters.get_or_insert_with(|| Meters::new(elements, lead_meters));
+                            Ok(device_target(
+                                index,
+                                &probe.quantity,
+                                elements,
+                                meters,
+                                known_device_names,
+                            ))
+                        }
                     },
                 };
                 planned.probes.push(PlannedProbe {
@@ -294,12 +318,50 @@ pub(super) fn plan(
             }
         }
     }
-    ResourceLimitError::ensure(
-        ResourceKind::FlattenedElements,
-        elements.len(),
-        max_elements,
-    )?;
+    if let Some(meters) = meters {
+        ResourceLimitError::ensure(
+            ResourceKind::FlattenedElements,
+            elements.len().saturating_add(meters.elements.len()),
+            max_elements,
+        )?;
+        elements.extend(meters.elements);
+        planned.meters = meters.meters;
+        planned.resistors = meters.resistors;
+    }
     Ok(planned)
+}
+
+/// The meters a run of [`plan`] puts in series with devices.
+struct Meters {
+    pins: terminal_probes::PassivePins,
+    nodes: HashSet<String>,
+    /// The deck's node at the first terminal of each metered device, by the
+    /// device's name.
+    outside: HashMap<String, String>,
+    elements: Vec<Element>,
+    meters: Vec<LeadMeter>,
+    resistors: HashSet<String>,
+}
+
+impl Meters {
+    /// `lead_meters` are those the deck's own readings put there.
+    fn new(elements: &[Element], lead_meters: &[LeadMeter]) -> Self {
+        Self {
+            pins: terminal_probes::PassivePins::new(elements),
+            nodes: elements
+                .iter()
+                .flat_map(|element| element.nodes.iter())
+                .map(|node| node.to_ascii_uppercase())
+                .collect(),
+            outside: lead_meters
+                .iter()
+                .map(|meter| (meter.device.clone(), meter.external.clone()))
+                .collect(),
+            elements: Vec::new(),
+            meters: Vec::new(),
+            resistors: HashSet::new(),
+        }
+    }
 }
 
 /// The instance `written` names for a call made in the module `scope`.
@@ -408,10 +470,8 @@ fn placed_variable(
 fn device_target(
     index: usize,
     quantity: &str,
-    elements: &mut Vec<Element>,
-    lead_meters: &[LeadMeter],
-    metered: &mut HashMap<usize, String>,
-    meters: &mut Vec<LeadMeter>,
+    elements: &mut [Element],
+    meters: &mut Meters,
     known_device_names: &mut terminal_probes::KnownDeviceNames,
 ) -> Target {
     let device = elements[index].name.clone();
@@ -428,39 +488,34 @@ fn device_target(
             lead: lead.is_some(),
         };
     };
-    let pins = terminal_probes::PassivePins::new(elements);
-    let own = lead_meters.iter().find(|meter| meter.device == device);
-    let outside = if let Some(outside) = metered.get(&index) {
+    let outside = if let Some(outside) = meters.outside.get(&device) {
         outside.clone()
-    } else if let Some(meter) = own {
-        meter.external.clone()
-    } else if matches!(lead, Lead::Solved) && !pins.needs_meter(&elements[index]) {
+    } else if !matches!(lead, Lead::Metered) && !meters.pins.needs_meter(&elements[index]) {
+        if matches!(lead, Lead::Resistor) {
+            meters.resistors.insert(device.to_ascii_uppercase());
+        }
         elements[index].nodes[0].clone()
     } else {
-        let mut nodes = elements
-            .iter()
-            .flat_map(|element| element.nodes.iter())
-            .map(|node| node.to_ascii_uppercase())
-            .collect::<HashSet<_>>();
-        let private = unused_name(&format!("{device}.__LEAD"), &mut nodes);
-        let meter = unused_name(&format!("{device}.__LEAD"), known_device_names.of(elements));
-        let external = pins.split(elements, index, 0, &private);
-        elements.push(Element {
+        let base = format!("{device}.__LEAD");
+        let private = unused_name(&base, &mut meters.nodes);
+        let meter = unused_name(&base, known_device_names.of(elements));
+        let external = meters.pins.split(elements, index, 0, &private);
+        meters.elements.push(Element {
             name: meter.clone(),
             kind: ElementKind::VoltageSource(SourceSpec::Dc(0.0)),
             nodes: vec![external.clone(), private.clone()],
             provenance: Default::default(),
         });
-        meters.push(LeadMeter {
+        meters.meters.push(LeadMeter {
             device: device.clone(),
             meter,
             shunted_resistor: false,
             private,
             external: external.clone(),
         });
+        meters.outside.insert(device.clone(), external.clone());
         external
     };
-    metered.insert(index, outside.clone());
     if power {
         let nodes = [outside, elements[index].nodes[1].clone()];
         Target::Power { device, nodes }
@@ -484,7 +539,7 @@ pub(super) fn resolve(
     }
     circuit.find_veriloga_variables(&mut reads);
     let mut all = Simprobes::default();
-    let mut quantities = HashMap::new();
+    let index = Index::of(circuit, &probes);
     // The calls that can read something, and the first reason of each that
     // cannot.
     let mut answered = HashSet::new();
@@ -492,14 +547,8 @@ pub(super) fn resolve(
     for probe in probes {
         let call = (probe.caller.clone(), probe.site);
         let source = match probe.target {
-            Ok(target) => source(
-                circuit,
-                netlist,
-                (target, &probe.instance),
-                &reads,
-                &mut quantities,
-            )
-            .map_err(|error| error.for_call(&probe.call))?,
+            Ok(target) => source(circuit, netlist, (target, &probe.instance), &reads, &index)
+                .map_err(|error| error.for_call(&probe.call))?,
             Err(reason) => Err(reason),
         };
         match source {
@@ -509,7 +558,7 @@ pub(super) fn resolve(
                     all.reported.insert(device.clone());
                 }
                 all.probes.push(Simprobe {
-                    caller: caller(circuit, &probe.caller)?,
+                    caller: index.caller(&probe.caller)?,
                     number: probe.number,
                     call: probe.call,
                     source,
@@ -537,6 +586,64 @@ pub(super) fn resolve(
     Ok(())
 }
 
+/// What the probes look for in the built circuit, by upper-case name.
+struct Index {
+    callers: HashMap<String, SimprobeCaller>,
+    /// The meters of Verilog-A terminals, by the name of the current.
+    terminals: HashMap<String, usize>,
+    /// What each probed device reports, with its name as the circuit has it.
+    reported: HashMap<String, (String, Vec<String>)>,
+}
+
+impl Index {
+    fn of(circuit: &CircuitData, probes: &[PlannedProbe]) -> Self {
+        let devices = circuit.veriloga_devices.iter().enumerate();
+        let hosts = circuit.mixed_signal_hosts.iter().enumerate();
+        let targets = || probes.iter().filter_map(|probe| probe.target.as_ref().ok());
+        let wanted: HashSet<String> = targets()
+            .filter_map(|target| match target {
+                Target::Device { device, .. } => Some(device.to_ascii_uppercase()),
+                _ => None,
+            })
+            .collect();
+        let mut terminals = HashMap::new();
+        if targets().any(|target| matches!(target, Target::Terminal { .. })) {
+            for (index, meter) in circuit.veriloga_terminal_meters().iter().enumerate() {
+                terminals.entry(meter.source.clone()).or_insert(index);
+            }
+        }
+        Self {
+            callers: hosts
+                .map(|(index, host)| {
+                    let name = host.instance_name().to_ascii_uppercase();
+                    (name, SimprobeCaller::MixedHost(index))
+                })
+                .chain(devices.map(|(index, device)| {
+                    let name = device.name.to_ascii_uppercase();
+                    (name, SimprobeCaller::Device(index))
+                }))
+                .collect(),
+            terminals,
+            reported: if wanted.is_empty() {
+                HashMap::new()
+            } else {
+                circuit.reported_quantities(&wanted)
+            },
+        }
+    }
+
+    fn caller(&self, instance: &str) -> Result<SimprobeCaller, SimulationError> {
+        self.callers
+            .get(&instance.to_ascii_uppercase())
+            .copied()
+            .ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "the Verilog-A instance '{instance}', which calls $simprobe, was not built"
+                ))
+            })
+    }
+}
+
 /// A quantity that is there and that this build cannot read, default or not.
 struct Unreadable(String);
 
@@ -551,7 +658,7 @@ fn source(
     netlist: &Netlist,
     (target, written): (Target, &str),
     reads: &[VerilogAVariableReads],
-    quantities: &mut HashMap<String, Option<(String, Vec<String>)>>,
+    index: &Index,
 ) -> Result<Result<SimprobeSource, String>, Unreadable> {
     let current = |device: &str| {
         circuit
@@ -573,11 +680,10 @@ fn source(
         }
         Target::Terminal { instance, port } => {
             let source = format!("{instance}:{port}");
-            let meter = circuit
-                .veriloga_terminal_meters()
-                .iter()
-                .position(|meter| meter.source == source)
-                .ok_or_else(|| Unreadable(format!("the current of '{source}' was not built")))?;
+            let meter =
+                index.terminals.get(&source).copied().ok_or_else(|| {
+                    Unreadable(format!("the current of '{source}' was not built"))
+                })?;
             SimprobeSource::Terminal(meter)
         }
         Target::Branch { unknown } => SimprobeSource::Branch(
@@ -601,16 +707,13 @@ fn source(
             quantity,
             lead,
         } => {
-            let reported = quantities
-                .entry(device.clone())
-                .or_insert_with(|| circuit.reported_quantities(&device));
+            let reported = index.reported.get(&device.to_ascii_uppercase());
             let asked = |name: &str| {
                 name.eq_ignore_ascii_case(&quantity)
                     || (quantity.eq_ignore_ascii_case("p")
                         && name == crate::circuit::OpLabel::POWER.as_str())
             };
             let found = reported
-                .as_ref()
                 .and_then(|(device, names)| Some((device, names.iter().find(|name| asked(name))?)));
             if let Some((device, name)) = found {
                 SimprobeSource::Reported {
@@ -621,9 +724,7 @@ fn source(
             {
                 SimprobeSource::Constant(value)
             } else {
-                let mut names = reported
-                    .as_ref()
-                    .map_or_else(Vec::new, |(_, names)| names.clone());
+                let mut names = reported.map_or_else(Vec::new, |(_, names)| names.clone());
                 if lead {
                     names.extend(["i".to_owned(), "p".to_owned()]);
                 }
@@ -636,25 +737,4 @@ fn source(
             }
         }
     }))
-}
-
-fn caller(circuit: &CircuitData, instance: &str) -> Result<SimprobeCaller, SimulationError> {
-    let device = circuit
-        .veriloga_devices
-        .iter()
-        .position(|device| device.name.eq_ignore_ascii_case(instance));
-    let host = || {
-        circuit
-            .mixed_signal_hosts
-            .iter()
-            .position(|host| host.instance_name().eq_ignore_ascii_case(instance))
-    };
-    device
-        .map(SimprobeCaller::Device)
-        .or_else(|| host().map(SimprobeCaller::MixedHost))
-        .ok_or_else(|| {
-            SimulationError::Circuit(format!(
-                "the Verilog-A instance '{instance}', which calls $simprobe, was not built"
-            ))
-        })
 }
