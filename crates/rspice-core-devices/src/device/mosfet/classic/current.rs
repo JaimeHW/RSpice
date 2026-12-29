@@ -532,12 +532,16 @@ impl Mosfet {
             region = MosRegion::Linear;
             let vdst = vdshere / vdsat;
             let vdst2 = (2.0 - vdst) * vdst;
-            let vdstg = -vdst * self.nv / vgon;
-            let ivdst1 = cdrain * (2.0 - 2.0 * vdst);
+            let shape_slope = 2.0 - 2.0 * vdst;
+            // Differentiate u^NC * t * (2 - t), t proportional to u^-NV,
+            // with u the gate overdrive. When NC = NV, the linear terms
+            // cancel exactly and the gate slope is proportional to t^2.
+            let exponent = (self.nc - self.nv) * shape_slope + self.nc * vdst;
+            gm_model = (cdrain * vdst / vgon) * exponent;
+            gds_model =
+                gm_model * self.sigma + idsat * lambda * vdst2 + cdrain * shape_slope / vdsat;
+            gmb_model = gm_model * vonbm - idsat * self.lambda1 * vdshere * vdst2;
             cdrain *= vdst2;
-            gm_model = gm_model * vdst2 + ivdst1 * vdstg;
-            gds_model = gds_model * vdst2 + ivdst1 * (1.0 / vdsat + vdstg * self.sigma);
-            gmb_model = gmb_model * vdst2 + ivdst1 * vdstg * vonbm;
         }
 
         let id = p * mode * cdrain;

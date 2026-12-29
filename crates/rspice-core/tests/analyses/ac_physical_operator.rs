@@ -369,18 +369,28 @@ fn partially_tied_bjt_matches_its_independent_diode_and_charge() {
 #[test]
 fn classic_mos_gate_slope_retains_a_small_unlimited_drain_bias() {
     for (kind, p) in [("NMOS", 1.), ("PMOS", -1.)] {
-        for level in [1, 3, 9] {
-            for drop in [1e-12, -1e-16] {
+        for level in [1, 3, 6, 9] {
+            let channel = if level == 6 {
+                "KC=500u KV=1 NC=1 NV=1"
+            } else {
+                "KP=1m"
+            };
+            for drop in [1e-12_f64, -1e-16, 2_f64.powi(-50)] {
                 let point = solve_one(&format!(
                     "Small drain bias\nVD d 0 {}\nVG g 0 {} AC 1\nM1 d g 0 0 mm W=10u L=1u\n\
-                     .model mm {kind}(LEVEL={level} VTO={} KP=1m)\n.end\n",
+                     .model mm {kind}(LEVEL={level} VTO={} {channel})\n.end\n",
                     p * drop,
                     p * 1.5,
                     p * 0.3
                 ));
                 let gm = -branch_current(&point, "VD").re;
-                // dId/dVg = KP (W/L) Vds in the linear region.
-                let expected = 0.01 * drop;
+                let expected = if level == 6 {
+                    // KC (W/L) (Vds / Vdsat)^2 when NC = NV = 1.
+                    let overdrive = 1.2 - drop.min(0.);
+                    0.005 * (drop / overdrive).powi(2) * drop.signum()
+                } else {
+                    0.01 * drop
+                };
                 assert!(
                     (gm / expected - 1.).abs() < 1e-9,
                     "{kind}{level}: {gm} vs {expected}"
