@@ -185,10 +185,17 @@ fn a_number_is_read_in_the_notation_of_the_field_that_holds_it() {
         ("R2", "4.7Meg"),
         ("R3", "4.7"),
         ("R4", "{2*rload}"),
-        ("R5", "1M"),
+        ("R5", "1m"),
         ("V2", "5"),
     ] {
         assert_eq!(part(name).value, value, "{name}");
+    }
+    // The ordinary KiCad value is mega. The older Spice_Primitive
+    // field uses the deck's milli suffix, now displayed unambiguously.
+    for (name, expected) in [("R1", 1e6), ("R5", 1e-3)] {
+        let value =
+            rspice_core_netlist::netlist::lexer::parse_spice_value_complete(&part(name).value);
+        assert_eq!(value.unwrap(), expected, "{name}");
     }
     for field in ["va=4.7k", "freq=1Meg", "td=10u"] {
         assert!(part("V1").params.contains(field), "{}", part("V1").params);

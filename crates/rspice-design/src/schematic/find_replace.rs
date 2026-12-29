@@ -815,7 +815,13 @@ mod tests {
         assert_eq!(replace(&mut document, &code), Ok(1));
         assert_eq!(document.components[0].value, "4.7k");
 
-        for refused in ["1M", "10kk", ""] {
+        for (typed, stored) in [("1M", "1Meg"), ("1m", "1m")] {
+            let mut edited = document.clone();
+            let matches = found(&edited, "4.7k", typed);
+            assert_eq!(replace(&mut edited, &matches), Ok(1));
+            assert_eq!(edited.components[0].value, stored);
+        }
+        for refused in ["1M+", "10kk", ""] {
             let found = found(&document, "4.7k", refused);
             let reason = refusal(&document, &found).expect("it is refused");
             assert!(reason.starts_with("R1"), "{reason}");
