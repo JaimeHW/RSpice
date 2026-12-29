@@ -323,16 +323,23 @@ fn ac_differential_adjoint_retry_charges_one_sweep_for_active_loading() {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn differential_current_source_reuses_one_solve_for_magnitude_and_phase() {
-    let body = "Weak transfer\n.param amp=2 phi=30\nI1 a b 0 AC {amp} {phi}\n\
-                R1 a b 1m\nR2 a 0 1e15\nR3 b x 1e15\nVS x 0 0\n";
+    let adjacent = "R1 a b 1m";
+    let split = "R1 a y .5m\nR4 y b .5m";
     // The branch receives a fraction 1m / (2e15 + 1m) of the drive.
     let slope = ComplexValue::new(3f64.sqrt(), 1.) * 2.5e-19;
-    for (magnitude, phase, runs) in [
-        ("I1_AC_MAG", "I1_AC_PHASE", 3),
-        ("PARAM:AMP", "PARAM:PHI", 5),
+    // Device fields share one unit solve. Each parameter has its own
+    // adjoint and can recover the drop from R1's column only when R1 spans
+    // both terminals. The split path needs a unit solve per parameter.
+    for (link, magnitude, phase, runs) in [
+        (adjacent, "I1_AC_MAG", "I1_AC_PHASE", 3),
+        (adjacent, "PARAM:AMP", "PARAM:PHI", 3),
+        (split, "I1_AC_MAG", "I1_AC_PHASE", 3),
+        (split, "PARAM:AMP", "PARAM:PHI", 5),
     ] {
         let deck = Netlist::parse(&format!(
-            "{body}.sens I(VS) {magnitude} {phase} AC LIN 2 1 4\n.end\n"
+            "Weak transfer\n.param amp=2 phi=30\nI1 a b 0 AC {{amp}} {{phi}}\n\
+             {link}\nR2 a 0 1e15\nR3 b x 1e15\nVS x 0 0\n\
+             .sens I(VS) {magnitude} {phase} AC LIN 2 1 4\n.end\n"
         ))
         .unwrap();
         let run = |budget| {
