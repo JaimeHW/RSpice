@@ -9532,15 +9532,20 @@ impl SemanticAnalyzer {
             }
             return Ok(Expression::ArrayLiteral(array));
         }
+        // A standalone select only needs its operands normalized. The
+        // enclosing operator, if any, infers their common type and width.
+        // Repeating both walks for every nested arm is quadratic.
+        if let Expression::Conditional(c) = expr {
+            return c.try_map(|operand| self.normalize_integer_expression_in(operand, constant));
+        }
         let normalize = |_: &mut (), expression: &Expression| {
             if let Expression::SystemFunction(function) = expression
                 && let Some(resolved) = self.lower_module_query_function(function)?
             {
                 return Ok((resolved, ValueType::Real));
             }
-            if let Expression::Conditional(c) = expression {
-                let expression =
-                    c.try_map(|operand| self.normalize_integer_expression_in(operand, constant))?;
+            if matches!(expression, Expression::Conditional(_)) {
+                let expression = self.normalize_integer_expression_in(expression, constant)?;
                 let value_type = self.infer_type(&expression)?;
                 return Ok((expression, value_type));
             }
@@ -9584,6 +9589,9 @@ impl SemanticAnalyzer {
             let value_type = self.infer_type(&expression)?;
             Ok((expression, value_type))
         };
+        if !matches!(expr, Expression::Unary(_) | Expression::Binary(_)) {
+            return normalize(&mut (), expr).map(|(value, _)| value);
+        }
         // Parameter programs use the same conditional control flow as live
         // expressions. Keep both arms for type checking and dependency
         // analysis, including an operand skipped by a literal condition.

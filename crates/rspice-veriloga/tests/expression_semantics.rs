@@ -528,6 +528,12 @@ fn integer_constants_and_defaults_agree_with_runtime_arithmetic() {
         ("(4'd15+4'd1)/2", 8.0),
         ("(4'd12>>2)/2", 1.0),
         ("(64'sd1+1)+2147483647", 2147483649.0),
+        // Normalizing a nested select must keep the width and promotion
+        // contributed by an unselected arm without evaluating that arm.
+        ("(1 ? (1 ? 5 : 3) : 7)/2", 2.0),
+        ("(1 ? (1 ? 5 : 3) : 1.0/0.0)/2", 2.5),
+        ("(1 ? 1 : 64'sd0)+2147483647", 2147483648.0),
+        ("(1 ? 40'sh7f_ffff_ffff : 40'sd0)+1", -549755813888.0),
         ("40'sh7fffffffff+1", -549755813888.0),
         ("(9007199254740992+1)>9007199254740992", 1.0),
     ] {

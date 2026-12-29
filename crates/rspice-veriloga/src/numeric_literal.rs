@@ -266,11 +266,12 @@ fn parse_based_integer(raw: &str) -> Result<i64, String> {
     }
 }
 
-fn remove_underscores(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| *character != '_')
-        .collect()
+fn remove_underscores(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.contains('_') {
+        value.replace('_', "").into()
+    } else {
+        value.into()
+    }
 }
 
 #[cfg(test)]
