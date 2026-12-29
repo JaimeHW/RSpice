@@ -430,6 +430,14 @@ fn scaled_source_paths_keep_their_polarity_and_copy_count() {
         ("(x+2*ddt(x))*a*a*a*b*b*b", 1. + 2. * j),
         ("cos(V(p))*x+ddt(x)*a*a*a*b*b*b", 1. + j),
         ("ddt(exp(V(p))*x)*a*a*a*b*b*b", j),
+        ("tanh(ddt(x)*a*a*a)*b*b*b", j),
+        ("sin(absdelay(x*a*a*a,0.5))*b*b*b", (-0.5 * j).exp()),
+        ("atan(idt(x*b*b*b,0))*a*a*a", -j),
+        ("sin(laplace_nd(x*a*a*a,'{2},'{1,1}))*b*b*b", 1. - j),
+        (
+            "sin(zi_nd(x*a*a*a,'{2},'{1},1,0.125))*b*b*b",
+            Complex64::new(2., 0.),
+        ),
         ("x*a*a*a*b*b*b+sin(V(q))*x", Complex64::new(1., 0.)),
         ("(ddt(x)-3*ddt(x))*a*a*a*b*b*b", -2. * j),
         ("ddt(x*a*a*a+2*x*a*a*a)*b*b*b", 3. * j),
@@ -790,6 +798,33 @@ fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
             "x=V(p,q); I(p,q)<+ddt(x)*a*a*a*b*b*b*pow(2+x,2);",
             4. * j,
             4.,
+        ),
+        ("I(p,q)<+tanh(ddt(V(p,q))*a*a*a)*b*b*b;", j, 1.),
+        (
+            "x=V(p,q); I(p,q)<+tanh((ddt(x)+ddt(2*x))*a*a*a)*b*b*b;",
+            3. * j,
+            3.,
+        ),
+        (
+            "x=$rtoi(1.0); I(p,q)<+ddt(V(p,q))*a*b*sqrt(max(abs(x+3),1));",
+            2. * j,
+            2.,
+        ),
+        (
+            "x=absdelay(V(p,q)*a*a*a,1,0.5); I(p,q)<+sin(x)*b*b*b;",
+            (-0.5 * j).exp(),
+            0.,
+        ),
+        ("I(p,q)<+atan(idt(V(p,q)*b*b*b,2))*a*a*a;", -0.2 * j, 0.),
+        (
+            "I(p,q)<+sin(laplace_nd(V(p,q)*a*a*a,'{2},'{1,1}))*b*b*b;",
+            1. - j,
+            0.,
+        ),
+        (
+            "I(p,q)<+sin(zi_nd(V(p,q)*a*a*a,'{2},'{1},1,0.125))*b*b*b;",
+            Complex64::new(2., 0.),
+            0.,
         ),
         // The DC path still rounds at each scalar multiplication.
         ("I(p,q)<+V(p,q)*a*a*a*b*b*b;", 0. * j, 0.),

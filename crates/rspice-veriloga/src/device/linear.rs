@@ -331,6 +331,9 @@ impl Factor {
         use Factor::*;
         match (left, right) {
             (Scalar(a), Scalar(b)) => Scalar(if subtract { a - b } else { a + b }),
+            // Only sums proven to carry a tangent can use its balancing
+            // rule. An opaque scalar may have the same authored shape.
+            (Unknown | Primal, _) | (_, Unknown | Primal) => Unknown,
             (Slope(a, aw), Slope(b, bw)) => {
                 let gain = a.plus(if subtract { b.negated() } else { b });
                 Slope(gain, aw || bw || !gain.is_regular())
@@ -398,6 +401,44 @@ impl Factor {
             _ => None,
         }
     }
+}
+
+/// Evaluate the scalar factors of a nonlinear slope at the operating
+/// point. Recovering a filter output must leave its history intact.
+fn transfer_bias(op: &Instruction, args: &[Factor], context: &VmContext) -> Option<f64> {
+    use Factor::Scalar;
+    use Instruction::*;
+
+    if !matches!(context.analysis_type, 1 | 3)
+        || context.analysis_phase.is_equilibrium()
+        || !context.evaluation_mode.dynamic_operators_enabled()
+        || context.samples_landing()
+    {
+        return None;
+    }
+    let value = match (op, args) {
+        (DdtState(_), _) => 0.,
+        (IdtState(_), [_, Scalar(ic)]) => *ic,
+        (AbsDelayState(_), [Scalar(input), _]) | (AbsDelayStateMax(_), [Scalar(input), _, _]) => {
+            *input
+        }
+        (LaplaceState(site), [Scalar(input)]) => {
+            context.laplace_filters.get(*site)?.dc_output(*input).ok()?
+        }
+        (ZiState(layout), [.., Scalar(input), _]) => {
+            let filter = context.zi_filters.get(layout.filter_id)?;
+            if !filter.definition_is_frozen() {
+                return None;
+            }
+            // The DC Jacobian and output use the same coefficient ratio.
+            // Rounding H(1) before the multiplication could lose range.
+            filter
+                .eval_derivative(*input, context.time, false, 0.)
+                .ok()?
+        }
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
 }
 
 /// Follow products of a single solver direction and scalar factors up to
@@ -504,17 +545,10 @@ fn direct_product(
                     AbsDelayStateMax(_) => 3,
                     _ => 1,
                 };
-                stack.truncate(stack.len().saturating_sub(count));
-                if matches!(op, DdtState(_))
-                    && matches!(context.analysis_type, 1 | 3)
-                    && !context.analysis_phase.is_equilibrium()
-                {
-                    // The primal ddt is zero at this bias. Its tangent
-                    // still has its own independent site below.
-                    Some(Scalar(0.))
-                } else {
-                    Some(Primal)
-                }
+                let start = stack.len().saturating_sub(count);
+                let bias = transfer_bias(op, &stack[start..], context);
+                stack.truncate(start);
+                Some(bias.map_or(Primal, Scalar))
             }
             Add | Sub if stack.len() >= 2 => {
                 let right = stack.pop()?;
@@ -648,6 +682,16 @@ fn direct_product(
                     gain,
                     segment: ScaledValue::new(1.),
                 })
+            }
+            // The tanh derivative divides and multiplies by the same
+            // frozen sqrt(max(abs(tangent), 1)). With scaled products
+            // the balancing factor can be one even across a transfer.
+            Abs if matches!(ops, [PushConst(1.), Max, Sqrt, ..])
+                && matches!(stack.last(), Some(Action { .. } | Sum(..) | Slope(_, true))) =>
+            {
+                stack.pop();
+                ops = &ops[3..];
+                Some(Scalar(1.))
             }
             // Fold only proven scalar operands, with the same operations
             // as JIT constant folding. Never use a dynamic sample as a gain.
