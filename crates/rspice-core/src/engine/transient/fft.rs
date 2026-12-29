@@ -622,6 +622,9 @@ struct UniformRecord {
     denominator: Value,
     /// The record lies inside the rows; one that does not takes no samples.
     complete: bool,
+    // Checkpoints store weighted samples. When a prefix is supplied
+    // reconstruct the gain once at finish in the original summation order.
+    window_sum: Option<Value>,
     /// The next sample to take.
     sample: usize,
     /// The last row fed, as (time, value).
@@ -657,6 +660,7 @@ impl UniformRecord {
                 (points - 1) as Value
             },
             complete,
+            window_sum: complete.then_some(0.0),
             sample: 0,
             previous: None,
             input,
@@ -668,6 +672,9 @@ impl UniformRecord {
             && let Some(samples) = prefix
         {
             self.sample = samples.len();
+            if self.sample != 0 {
+                self.window_sum = None;
+            }
             self.input
                 .extend(samples.iter().map(|&v| Complex::new(v, 0.0)));
         }
@@ -730,8 +737,11 @@ impl UniformRecord {
                         ),
                     ));
                 }
-                self.input
-                    .push(Complex::new(value * self.coefficient(self.sample), 0.0));
+                let weight = self.coefficient(self.sample);
+                if let Some(sum) = &mut self.window_sum {
+                    *sum += weight;
+                }
+                self.input.push(Complex::new(value * weight, 0.0));
                 self.sample += 1;
             }
             self.previous = Some((row_time, row_value));
@@ -753,6 +763,9 @@ impl UniformRecord {
     ) -> Result<(Vec<Complex<Value>>, Value), SimulationError> {
         if self.complete && self.sample < self.points {
             return Err(self.uninterpolated(self.time(self.sample)));
+        }
+        if let Some(sum) = self.window_sum {
+            return Ok((self.input, sum / self.points as Value));
         }
         let mut window_sum = 0.0;
         for sample in 0..self.points {
