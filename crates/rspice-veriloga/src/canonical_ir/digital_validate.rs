@@ -1974,6 +1974,12 @@ impl CanonicalDigitalPlan {
                 args,
             } => {
                 let valid = match pure {
+                    DigitalPureFunction::SignExtend { width } => {
+                        matches!(args.as_slice(), [input]
+                            if value.value_type == (CfgValueType::FourState { width: *width })
+                            && function.value(*input).value_type.width().is_some_and(|from|
+                                super::digital_value::valid_sign_extension(from, *width)))
+                    }
                     DigitalPureFunction::ShortRealArithmetic(_) => {
                         args.len() == 2
                             && value.value_type == CfgValueType::Real

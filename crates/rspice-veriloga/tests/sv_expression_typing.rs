@@ -163,6 +163,24 @@ fn specialized_child_keeps_the_operand_types_and_product_width() {
 }
 
 #[test]
+fn signed_widening_copies_both_planes_across_word_boundaries() {
+    for sign in ['0', '1', 'x', 'z'] {
+        let source = format!(
+            "module m;
+            logic signed [4:0] a;
+            logic signed [64:0] b;
+            logic [128:0] c;
+            initial begin a=5'b{sign}01xz; b=a; c=b; end
+            endmodule"
+        );
+        let [b, c] = execute(&source, ["b", "c"]);
+        let expected = |n| format!("{}01xz", sign.to_string().repeat(n));
+        assert_eq!(b, expected(61));
+        assert_eq!(c, expected(125));
+    }
+}
+
+#[test]
 fn signed_returns_extend_after_truncation_and_reals_round_once() {
     let source = "module m;
         function signed [6:0] f(input integer n);

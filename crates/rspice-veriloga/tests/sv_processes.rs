@@ -331,6 +331,24 @@ fn procedural_force_selectors_cannot_name_automatic_task_variables() {
 }
 
 #[test]
+fn signed_extensions_keep_constant_writer_indices_disjoint() {
+    for index in [
+        "129'(2'sd1)",
+        "131072'(2'sd1)",
+        "64'(2'sd1)+64'(2'sd0)",
+        "64'(32'(2'sd1))+64'(32'(2'sd0))",
+    ] {
+        let write = format!("logic [1:0] target; always_comb target[{index}]=d;");
+        top(&format!("{write} always_comb target[0]=q;")).unwrap();
+        conflict(&format!("{write} always_comb target[1]=q;"));
+    }
+    conflict(
+        "logic [1:0] target; logic signed [3:0] i;
+         always_comb target[129'(i)]=d; always_comb target[0]=q;",
+    );
+}
+
+#[test]
 fn dynamic_selects_and_system_tasks_reserve_their_complete_prefix() {
     for (decl, statement) in [
         ("logic [3:0] r;", "r[rst] = d;"),

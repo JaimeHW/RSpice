@@ -1085,6 +1085,42 @@ fn a_replication_expands_into_the_concatenation() {
 // unsigned. Neither is visible in a result width, which is why these tests
 // assert the operand nodes rather than only the operator's.
 
+#[test]
+fn wide_sign_extension_round_trips_as_one_checked_operand() {
+    let plan = plan("reg signed [4:0] a; reg [1023:0] y; initial y=a;");
+    let encoded = serde_json::to_vec(&plan).unwrap();
+    let plan: CanonicalDigitalPlan = serde_json::from_slice(&encoded).unwrap();
+    plan.validate().unwrap();
+    for width in [0, 5, 1023, 1024, u32::MAX] {
+        let mut malformed = plan.clone();
+        let (target, args) = malformed.processes[0]
+            .function
+            .values
+            .iter_mut()
+            .find_map(|value| match &mut value.kind {
+                CfgValueKind::DigitalPure {
+                    function: DigitalPureFunction::SignExtend { width },
+                    args,
+                } => Some((width, args)),
+                _ => None,
+            })
+            .expect("compact sign extension");
+        assert_eq!((*target, args.len()), (1024, 1));
+        if width == *target {
+            args.clear();
+        } else {
+            *target = width;
+        }
+        let errors = malformed.validate().unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.message.contains("digital pure function")),
+            "{errors:?}"
+        );
+    }
+}
+
 /// How a value reached the width its consumer asked for.
 #[derive(Debug, PartialEq, Eq)]
 enum Extension {
@@ -1101,11 +1137,8 @@ enum Extension {
 
 /// Read the extension back off the graph.
 ///
-/// Structural rather than by flag, because the lowering has no extension node:
-/// it builds both kinds out of a concatenation, the signed one being the
-/// standard's own `{{n{value[msb]}}, value}` idiom. So the question "which fill
-/// did this operand get" is answered by looking at what is concatenated above
-/// it, which is also the only form a consumer of the IR can see.
+/// The inline operands tested below use concatenation, with sign extension
+/// taking the form `{{n{value[msb]}}, value}`. Check which fill was used.
 fn extension_of(
     process: &CfgDigitalProcess,
     value: rspice_veriloga::canonical_ir::ids::ValueId,

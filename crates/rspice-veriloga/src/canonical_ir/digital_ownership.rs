@@ -115,9 +115,20 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
         } if msb.abs_diff(*lsb) == u64::from(width - 1) => {
             digital_value::part_select(&bits(*input)?, *msb, *lsb)
         }
+        DigitalPure {
+            function: digital_value::DigitalPureFunction::SignExtend { width: target },
+            args,
+        } if *target == width => {
+            let [input] = args.as_slice() else {
+                return None;
+            };
+            let source = bits(*input)?;
+            return digital_value::valid_sign_extension(source.width(), width)
+                .then(|| source.extended(width, true));
+        }
         DigitalConcat { parts } if parts.len() <= width as usize => {
-            // A signed resize repeats one SSA sign extraction. Charge for
-            // each reference, but evaluate the shared source only once.
+            // All the repeated sign bits use one SSA projection. Charge it
+            // once, and limit the scan to one inline word or the old budget.
             if let Some((source, fill)) = parts.split_last()
                 && let Some(sign) = fill.first()
                 && let Some(DigitalPartSelect {
@@ -128,10 +139,10 @@ fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option
                 }) = values.get(usize::from(*sign)).map(|v| &v.kind)
                 && source == input
                 && msb == lsb
-                && fill.len() <= remaining
+                && fill.len() <= remaining.max(digital_value::INLINE_VALUE_BITS as usize)
                 && fill.iter().all(|id| id == sign)
             {
-                *budget -= fill.len();
+                *budget = budget.checked_sub(1)?;
                 let source = constant_bits(values, *source, budget)?;
                 return (i64::from(source.width()) - 1 == *msb
                     && source.width() as usize + fill.len() == width as usize)

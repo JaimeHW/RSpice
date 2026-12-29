@@ -846,14 +846,34 @@ impl FourStateValue {
         if width == self.width {
             return self.clone();
         }
-        let fill = if signed {
+        if width <= INLINE_VALUE_BITS
+            && let Some((a, b)) = self.narrow_planes()
+        {
+            let extend = |plane: u64| {
+                if signed && self.width > 0 && width > self.width {
+                    let shift = 64 - self.width;
+                    (((plane << shift) as i64) >> shift) as u64
+                } else {
+                    plane
+                }
+            };
+            return Self::from_narrow_planes(width, extend(a), extend(b));
+        }
+        let fill = if signed && width > self.width {
             self.sign_bit()
         } else {
             FourStateBit::Zero
         };
         let mut out = Self::splat(width, fill);
-        for index in 0..width.min(self.width) {
-            out.set_bit(index, self.bit(index));
+        let (whole, tail) = Self::position(self.width.min(width));
+        let (a, b) = self.plane_words();
+        let (out_a, out_b) = out.plane_words_mut();
+        for (src, dst) in [(a, out_a), (b, out_b)] {
+            dst[..whole].copy_from_slice(&src[..whole]);
+            if tail != 0 {
+                let keep = (1_u32 << tail) - 1;
+                dst[whole] = (dst[whole] & !keep) | (src[whole] & keep);
+            }
         }
         out
     }
@@ -1729,6 +1749,12 @@ pub enum DigitalPureFunction {
         table: std::sync::Arc<EnumTable>,
         previous: bool,
     },
+    /// Widen a signed integral operand, copying both planes of its sign.
+    SignExtend { width: u32 },
+}
+
+pub(super) fn valid_sign_extension(input: u32, width: u32) -> bool {
+    input > 0 && input < width && width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
 }
 
 /// The real math functions of IEEE 1364-2005 section 17.11.2, plus the

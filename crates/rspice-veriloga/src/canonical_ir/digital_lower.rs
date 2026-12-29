@@ -5762,19 +5762,10 @@ impl ProcessLowerer<'_> {
 
     /// Resize a value to `width`, extending by `signed`.
     ///
-    /// Built from the nodes the IR already has rather than from a resize node
-    /// of its own: truncation is a part select of the low bits, zero-extension
-    /// is a concatenation with a zero constant, and an exact fit is nothing at
-    /// all. A dedicated node would need its own semantics in every consumer,
-    /// and these already have theirs.
-    ///
-    /// Sign extension is built from them too, and is the standard's own idiom:
-    /// `{{n{value[msb]}}, value}`, a concatenation of `n` copies of the sign
-    /// bit above the value. That is section 5.4.1's extension of a signed
-    /// operand and, because a part select copies the bit rather than testing
-    /// it, section 4.3.2's rule for a sign position holding `x` or `z` — such a
-    /// value extends with that bit and is unknown all the way up, which is what
-    /// makes the extension honest about not knowing the sign.
+    /// Truncate with a low part select and zero-extend by concatenation.
+    /// Inline values use the native kernel's sign-bit concatenation. A wide
+    /// result uses a single operation so its operand list stays bounded.
+    /// Both forms copy an X or Z sign bit exactly (IEEE 1364-2005 4.3.2).
     ///
     /// A zero-fill is section 5.2.1's assignment-context resizing, and does
     /// *not* propagate a leading `x` the way section 3.5.1 propagates one in a
@@ -5793,6 +5784,16 @@ impl ProcessLowerer<'_> {
                     msb: i64::from(width) - 1,
                     lsb: 0,
                     resize: true,
+                },
+            );
+        }
+        if signed && width > super::digital_value::INLINE_VALUE_BITS {
+            return self.builder.push(
+                block,
+                CfgValueType::FourState { width },
+                CfgValueKind::DigitalPure {
+                    function: super::digital_value::DigitalPureFunction::SignExtend { width },
+                    args: vec![value],
                 },
             );
         }
