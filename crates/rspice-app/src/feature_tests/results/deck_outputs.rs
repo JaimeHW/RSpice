@@ -37,6 +37,7 @@ use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results::visualization_document::Abscissa;
 use rspice_results_ui::session::{NoteAnchor, XyStrip};
 use rspice_results_ui::waves::notes::NoteEdit;
+use rspice_results_ui::waves::stack::{set_shared_x_view, shared_x_view};
 
 const DECK: &str = "* outputs\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nR2 b 0 1k\n.tran 10u 2m\n";
 
@@ -323,7 +324,8 @@ fn peak(window: &Window) -> f64 {
 
 /// 1 V across 1 kΩ and 1 kΩ peaks at 0.5 V, across 1 kΩ and 3 kΩ at 0.75 V.
 /// The reader plots the output of the first, colours it, doubles it in an
-/// expression and marks its peak, then turns to the frequency response; the
+/// expression, marks its peak and zooms to its first half millisecond, then
+/// turns to the frequency response; the
 /// deck edited, an operating point added before the rest, and run again, one
 /// view shows the new run, on that response, with all of it made of the
 /// transient.
@@ -332,6 +334,7 @@ fn peak(window: &Window) -> f64 {
 #[test]
 fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
     const ORANGE: TraceColor = TraceColor::from_rgb(0xff, 0x88, 0x00);
+    const ZOOM: (f64, f64) = (0.0, 0.5e-3);
     let root = unique_temp_dir("deck-again");
     let deck = root.join("divider.cir");
     std::fs::write(&deck, divider("1k", "")).expect("the deck is written");
@@ -381,6 +384,7 @@ fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
     .expect("the marker marks the peak");
     set_trace_color(&mut state.results_parts(), first, "B", Some(ORANGE))
         .expect("the view keeps the colour");
+    set_shared_x_view(&mut state.results.results.session, first, Some(ZOOM));
     window.results();
     let view = working_view::view_of_run(window.app.state.results_reads(), first_run)
         .expect("the deck's view");
@@ -422,6 +426,7 @@ fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
             .map(|expressions| expressions.iter().map(|e| e.text.as_str()).collect()),
         Some(vec!["V(b)*2"])
     );
+    assert_eq!(shared_x_view(session, second), Some(ZOOM));
     let markers: Vec<_> = session
         .document_markers
         .iter()
@@ -460,6 +465,7 @@ fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
             .get(&SourceWaveformPresentationKey::new(first, "B")),
         Some(&ORANGE)
     );
+    assert_eq!(shared_x_view(session, first), Some(ZOOM));
 
     let other = root.join("other.cir");
     std::fs::write(&other, divider("9k", "")).expect("the deck is written");

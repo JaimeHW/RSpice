@@ -603,6 +603,8 @@ pub struct WindowResultsView {
     /// The zoom of each plot the window zoomed.
     pub views: Vec<SavedPlotView>,
     #[serde(skip)]
+    pub strip_sources: StripSources,
+    #[serde(skip)]
     pub cursor_a_anchor: Option<WaveformPresentationKey>,
     #[serde(skip)]
     pub stepping_cursor: CursorId,
@@ -627,6 +629,10 @@ impl WindowResultsView {
         self
     }
 }
+
+/// The analysis each pane of a working view last drew its strip from.
+pub type StripSources =
+    std::sync::Arc<HashMap<(ResultDocumentId, PaneId), AnalysisPresentationSource>>;
 
 /// The zoom one plot keeps, as a window saves it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -676,6 +682,7 @@ impl ResultViewerState {
             cursor_strip: self.cursor_strip,
             horizontal_cursors,
             views,
+            strip_sources: self.strip_sources.clone(),
             cursor_a_anchor: self.cursor_a_anchor.clone(),
             stepping_cursor: self.stepping_cursor,
             selected_trace: self.selected_trace.clone(),
@@ -707,6 +714,7 @@ impl ResultViewerState {
                 )
             })
             .collect();
+        self.strip_sources = view.strip_sources.clone();
         self.cursor_a_anchor = view.cursor_a_anchor.clone();
         self.stepping_cursor = view.stepping_cursor;
         self.selected_trace = view.selected_trace.clone();
@@ -1273,6 +1281,10 @@ pub struct ResultViewerState {
     /// re-runs on purpose — keeping the zoomed window across parameter
     /// tweaks is how engineers compare iterations.
     pub views: std::collections::HashMap<(ResultViewer, PlotPresentationKey, usize), PlotView>,
+    /// The analysis each strip of a working view was last drawn from, by the
+    /// view's pane, so its zoom stays with the pane where the next run's
+    /// analysis is another; see [`Self::keep_zoom_with_panes`]. Transient.
+    pub strip_sources: StripSources,
     /// What each single-canvas sheet's axes actually spanned when it last
     /// drew, pinned or fitted.
     ///
@@ -2069,6 +2081,59 @@ impl ResultViewerState {
             PlotPresentationKey::Analysis(analysis.authored()),
             pane,
         )
+    }
+
+    /// Give each pane of the working view the zoom its strip had, where the
+    /// analysis it draws now is another than the one it drew last, and
+    /// answer which analysis took the place of which.
+    ///
+    /// A test's analysis is the same one run after run. An edit of a deck
+    /// makes its analyses others, while the view draws the new ones in the
+    /// panes of the old.
+    pub fn keep_zoom_with_panes(
+        &mut self,
+    ) -> HashMap<AnalysisPresentationSource, AnalysisPresentationSource> {
+        let mut moved = HashMap::new();
+        let drawn = |pane: &PersistentPaneContext| {
+            let strip = (pane.document_id, pane.pane_id);
+            (strip, pane.analysis.authored())
+        };
+        if self
+            .working_view_panes
+            .iter()
+            .map(drawn)
+            .all(|(strip, source)| self.strip_sources.get(&strip) == Some(&source))
+        {
+            return moved;
+        }
+        let sources = std::sync::Arc::make_mut(&mut self.strip_sources);
+        for (strip, source) in self.working_view_panes.iter().map(drawn) {
+            if let Some(last) = sources.insert(strip, source)
+                && last != source
+            {
+                moved.insert(last, source);
+            }
+        }
+        if moved.is_empty() {
+            return moved;
+        }
+        let replaced: HashSet<_> = moved.iter().flat_map(|(last, now)| [*last, *now]).collect();
+        let kept: Vec<_> = self
+            .views
+            .iter()
+            .filter_map(|(&(viewer, plot, pane), view)| {
+                let PlotPresentationKey::Analysis(last) = plot else {
+                    return None;
+                };
+                let now = PlotPresentationKey::Analysis(*moved.get(&last)?);
+                Some(((viewer, now, pane), *view))
+            })
+            .collect();
+        self.views.retain(|(_, plot, _), _| {
+            !matches!(plot, PlotPresentationKey::Analysis(source) if replaced.contains(source))
+        });
+        self.views.extend(kept);
+        moved
     }
 
     /// Mutable zoom/pan override for a single-pane plot.

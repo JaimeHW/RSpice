@@ -738,6 +738,16 @@ impl<V: Clone + PartialEq, P> ViewHistory<V, P> {
         self.shown = Some(view);
     }
 
+    /// Every view kept, the one shown among them, for a change of what the
+    /// canvas calls the things its views name.
+    pub fn views_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.earlier.iter_mut().chain(&mut self.shown).chain(
+            self.parked
+                .iter_mut()
+                .flat_map(|parked| parked.earlier.iter_mut().chain(&mut parked.shown)),
+        )
+    }
+
     /// Whether there is an earlier view to go back to.
     pub fn can_step_back(&self) -> bool {
         !self.earlier.is_empty()

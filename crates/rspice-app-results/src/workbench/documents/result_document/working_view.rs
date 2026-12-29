@@ -2339,6 +2339,10 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
             analysis,
         })
         .collect();
+    let moved = session.keep_zoom_with_panes();
+    if !moved.is_empty() {
+        super::view_history::follow_analyses(&mut state.results.view_histories, &moved);
+    }
     let keys: Vec<_> = panes.iter().map(|&(_, key, pane)| (key, pane)).collect();
     let scratch = scratch_of(state.results_reads(), &keys);
     state.results.working_view = Some(Box::new(QuickViewBinding {

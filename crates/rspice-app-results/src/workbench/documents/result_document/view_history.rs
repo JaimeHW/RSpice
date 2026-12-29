@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 
 use egui::Ui;
+use rspice_results::result_presentation::AnalysisPresentationSource;
 use rspice_results::visualization_document::{AxisId, AxisRange, DocumentEdit};
 use rspice_results_ui::session::ResultViewerState;
 use rspice_schematic_editor::view::navigation::ViewHistory;
@@ -97,6 +98,29 @@ pub(super) fn observe(ui: &Ui, state: &mut ResultsParts<'_>, sheet: WaveSheet) {
         .entry(sheet)
         .or_default()
         .observe(view, time);
+}
+
+/// Name the quick view's strips in every view it keeps by the analyses that
+/// took the place of theirs, as `moved` lists them.
+pub(super) fn follow_analyses(
+    histories: &mut WaveViewHistories,
+    moved: &HashMap<AnalysisPresentationSource, AnalysisPresentationSource>,
+) {
+    let sheet = WaveSheet::QuickView;
+    let views = histories
+        .sheets
+        .get_mut(&sheet)
+        .into_iter()
+        .flat_map(ViewHistory::views_mut)
+        .chain(histories.later.get_mut(&sheet).into_iter().flatten())
+        .chain(histories.shown.get_mut(&sheet));
+    for ((plot, _), _, _) in views.flat_map(|view| &mut view.windows) {
+        if let PlotPresentationKey::Analysis(source) = plot
+            && let Some(now) = moved.get(source)
+        {
+            *source = *now;
+        }
+    }
 }
 
 /// Whether the waveform sheet in front has an earlier view to go back to.
