@@ -42,7 +42,15 @@ pub struct ErrorTally {
     pub failed_rows: usize,
     pub maximum_absolute_error: f64,
     pub maximum_relative_error: f64,
+    /// The largest magnitude either signal reads.
+    pub largest_magnitude: f64,
 }
+
+/// How far a value read between two samples may stand from the exact one, as
+/// a share of the larger sample: the line between them is five rounded
+/// operations on their difference, at most twice that sample, and one on the
+/// sum, each good to half of `f64::EPSILON`.
+const READING_ROUNDING: f64 = 5.5 * f64::EPSILON;
 
 impl ErrorTally {
     /// Count one row, and say whether it is outside the tolerance. The
@@ -58,21 +66,36 @@ impl ErrorTally {
         };
         self.maximum_absolute_error = self.maximum_absolute_error.max(absolute_error);
         self.maximum_relative_error = self.maximum_relative_error.max(relative_error);
+        self.largest_magnitude = self.largest_magnitude.max(scale);
         let failed = !(absolute_error <= tolerance.allowed(baseline));
         self.rows += 1;
         self.failed_rows += usize::from(failed);
         failed
     }
 
-    /// The tally as a receipt records it.
+    /// Whether no row failed and none differs by more than the rounding of
+    /// the values read: the two signals are the same as far as their numbers
+    /// can tell.
+    fn is_rounding(&self) -> bool {
+        self.failed_rows == 0
+            && self.maximum_absolute_error <= READING_ROUNDING * self.largest_magnitude
+    }
+
+    /// The tally as a receipt records it. Errors that are the rounding of
+    /// the values read are none.
     #[must_use]
     pub fn into_signal(self, signal_key: String) -> SignalComparison {
+        let (absolute, relative) = if self.is_rounding() {
+            (0.0, 0.0)
+        } else {
+            (self.maximum_absolute_error, self.maximum_relative_error)
+        };
         SignalComparison {
             signal_key,
             compared_rows: self.rows,
             failed_rows: self.failed_rows,
-            maximum_absolute_error: self.maximum_absolute_error,
-            maximum_relative_error: self.maximum_relative_error,
+            maximum_absolute_error: absolute,
+            maximum_relative_error: relative,
         }
     }
 }

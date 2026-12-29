@@ -301,6 +301,40 @@ fn comparison_rejects_signal_unit_mismatches_before_any_alignment() {
     }
 }
 
+/// One straight line sampled at two different sets of instants is one
+/// signal: what reading it between its samples rounds is stated as no error.
+/// A difference above that, or one a tolerance of nothing refuses, is.
+#[test]
+fn the_rounding_of_values_read_between_samples_is_no_error() {
+    let line = |x: f64| 5.0 - 0.7 * x;
+    let run = |number, instants: usize, offset: f64| {
+        let x: Vec<f64> = (0..=instants)
+            .map(|index| 7.0 * index as f64 / instants as f64)
+            .collect();
+        let y = x.iter().map(|x| line(*x) + offset).collect();
+        source(number, 10 + number, x, y)
+    };
+    let error = |baseline: &SimulationRun, absolute_tolerance: f64| {
+        let outcome = compare(
+            &run(1, 97, 0.0),
+            baseline,
+            &["V(out)"],
+            ComparisonOptions {
+                absolute_tolerance,
+                ..options(ComparisonAlignmentDraft::AbsoluteXAxis)
+            },
+        )
+        .unwrap();
+        let signal = &outcome.receipt.signals[0];
+        (signal.maximum_absolute_error, signal.failed_rows)
+    };
+    assert_eq!(error(&run(2, 61, 0.0), 1.0e-9), (0.0, 0));
+    let (refused, rows) = error(&run(2, 61, 0.0), 0.0);
+    assert!(rows > 0 && refused > 0.0 && refused < 1.0e-14, "{refused}");
+    let (apart, rows) = error(&run(2, 61, 1.0e-13), 1.0e-9);
+    assert!(rows == 0 && (apart - 1.0e-13).abs() < 1.0e-14, "{apart}");
+}
+
 /// Where a phase crosses 180 degrees one run can hold 179.95 and the other
 /// -179.95: a tenth of a degree apart, not a whole turn.
 #[test]
