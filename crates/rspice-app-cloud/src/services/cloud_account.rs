@@ -75,21 +75,17 @@ pub enum CloudSessionPhase {
     WaitingForBrowser,
     /// The authorization code arrived; tokens are being exchanged.
     ExchangingTokens,
-    /// Tokens are held; principal, entitlements and workspaces are being
-    /// fetched.
+    /// Tokens are held, and the account is read for the first time: after a
+    /// sign-in, or since the application started.
     Bootstrapping,
     /// Fully established server-verified session.
     Active,
-    /// Signed in, but the server cannot be reached right now.
+    /// Signed in, but the server cannot be reached right now. What was read of
+    /// the account before stays shown.
     Offline,
 }
 
 impl CloudSessionPhase {
-    /// Whether a session is held, in reach of the server or not.
-    pub(crate) const fn is_held(&self) -> bool {
-        matches!(self, Self::Active | Self::Offline)
-    }
-
     /// Why a session that was held ended without the reader asking: expired,
     /// revoked, or refused on refresh. `None` while one is still held, for a
     /// sign-in attempt that failed, and for a sign-out the reader chose, which
@@ -115,7 +111,7 @@ pub struct PrincipalSummary {
 }
 
 /// One entitlement row as the server projects it (history included).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct EntitlementSummary {
     pub status: String,
     /// Explicit Boolean feature grants (`true` values only, fail closed).
@@ -363,7 +359,10 @@ impl CloudSessionSnapshot {
 
     /// Whether a session is held, in reach of the server or not.
     pub fn signed_in(&self) -> bool {
-        self.phase.is_held()
+        matches!(
+            self.phase,
+            CloudSessionPhase::Active | CloudSessionPhase::Offline
+        )
     }
 }
 
@@ -376,7 +375,7 @@ pub(crate) enum CloudAccountCommand {
     CancelSignIn,
     /// Drop the session: best-effort server-side revocation, then local wipe.
     SignOut,
-    /// Re-run the bootstrap reads against the server.
+    /// Refresh the tokens and read the account again.
     Refresh,
     /// Publish a snapshot to a `/c/` page (dialog-confirmed).
     PublishSnapshot { request: Box<PublishRequest> },
@@ -722,7 +721,8 @@ impl CloudAccountService {
     /// it, when one did. The shell says that once, when it happens: the
     /// Account page states it too, but only to someone already there.
     pub(crate) fn poll_for_lost_session(&mut self) -> Option<String> {
-        let held_before = self.snapshot.phase.is_held();
+        // A stored sign-in names its account while it waits for the first answer.
+        let held_before = self.snapshot.signed_in() || self.snapshot.principal.is_some();
         self.poll();
         self.snapshot
             .phase
@@ -1042,23 +1042,12 @@ mod tests {
         let expired = CloudSessionPhase::SignedOut {
             last_error: Some("Your session has expired; sign in again to reconnect.".to_owned()),
         };
-        for held in [CloudSessionPhase::Active, CloudSessionPhase::Offline] {
-            assert_eq!(
-                expired.lost_session_reason(held.is_held()),
-                Some("Your session has expired; sign in again to reconnect."),
-                "{held:?}"
-            );
-        }
+        assert_eq!(
+            expired.lost_session_reason(true),
+            Some("Your session has expired; sign in again to reconnect."),
+        );
         // A sign-in that failed never held a session.
-        for before in [
-            CloudSessionPhase::WaitingForBrowser,
-            CloudSessionPhase::ExchangingTokens,
-            CloudSessionPhase::Bootstrapping,
-            expired.clone(),
-        ] {
-            assert!(!before.is_held(), "{before:?}");
-            assert_eq!(expired.lost_session_reason(before.is_held()), None);
-        }
+        assert_eq!(expired.lost_session_reason(false), None);
         // The reader signed out.
         let chosen = CloudSessionPhase::SignedOut { last_error: None };
         assert_eq!(chosen.lost_session_reason(true), None);

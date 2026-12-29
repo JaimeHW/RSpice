@@ -12,6 +12,8 @@
 //! Tokens returned here go straight to the executor's in-memory state. They
 //! are never logged, never put in a URL, and never rendered.
 
+use std::time::Duration;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::Digest as _;
@@ -69,12 +71,25 @@ impl std::fmt::Debug for TokenGrant {
 /// Presentation-safe identity-flow failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum IdentityError {
-    /// The provider could not be reached.
-    Unreachable,
+    /// The provider was not reached, or could not serve the request just now.
+    /// `retry_after` is how long it asked to be left alone.
+    NoAnswer { retry_after: Option<Duration> },
     /// The discovery document or a token response violated the contract.
     Contract(&'static str),
-    /// The provider rejected the request (bad grant, revoked session, ...).
+    /// The grant is over: it expired, or it was revoked or never issued.
+    InvalidGrant,
+    /// The provider refused the request for another reason.
     Rejected,
+}
+
+impl IdentityError {
+    const UNREACHED: Self = Self::NoAnswer { retry_after: None };
+}
+
+/// Whether an HTTP status is no answer at all: the server, or what stands in
+/// front of it, could not serve the request just now.
+pub(super) const fn is_no_answer(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500..=599)
 }
 
 /// Bounded classification of parameters on the registered browser callback.
@@ -141,14 +156,16 @@ pub(super) fn is_exact_browser_callback_route(current: &url::Url, redirect: &url
 impl std::fmt::Display for IdentityError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreachable => write!(formatter, "the sign-in service could not be reached"),
+            Self::NoAnswer { .. } => write!(formatter, "the sign-in service could not be reached"),
             Self::Contract(detail) => {
                 write!(
                     formatter,
                     "the sign-in service response was invalid: {detail}"
                 )
             }
-            Self::Rejected => write!(formatter, "the sign-in service rejected the request"),
+            Self::InvalidGrant | Self::Rejected => {
+                write!(formatter, "the sign-in service rejected the request")
+            }
         }
     }
 }
@@ -156,7 +173,7 @@ impl std::fmt::Display for IdentityError {
 /// The transport the identity calls below are handed.
 ///
 /// Native builds carry a configured `reqwest::Client`. Browser builds issue
-/// every identity request through [`browser_request`] instead, because
+/// every identity request through Fetch in [`identity_request`] instead, because
 /// reqwest's wasm backend cannot express `redirect: error` and this flow has
 /// to reject a redirect before a credential can be forwarded — so on that
 /// target there is no client to carry, and the type says so. Writing
@@ -180,7 +197,7 @@ pub(super) fn identity_http_client() -> Result<IdentityHttpClient, IdentityError
     #[cfg(not(target_arch = "wasm32"))]
     return reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(Duration::from_secs(30))
         .user_agent(concat!("rspice/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| IdentityError::Contract("client construction failed"));
@@ -194,8 +211,6 @@ pub(super) async fn discover(
     issuer: &str,
     development: bool,
 ) -> Result<ProviderEndpoints, IdentityError> {
-    #[cfg(target_arch = "wasm32")]
-    let _ = http;
     #[derive(serde::Deserialize)]
     struct DiscoveryDocument {
         issuer: String,
@@ -211,37 +226,11 @@ pub(super) async fn discover(
         "{}/.well-known/openid-configuration",
         issuer.trim_end_matches('/')
     );
-    #[cfg(not(target_arch = "wasm32"))]
-    let document: DiscoveryDocument = {
-        let response = http
-            .get(&url)
-            .send()
-            .await
-            .map_err(|_| IdentityError::Unreachable)?;
-        if !response.status().is_success() {
-            return Err(IdentityError::Contract("discovery request failed"));
-        }
-        require_json_content_type(
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok()),
-        )?;
-        let body = bounded_native_body(response, MAX_DISCOVERY_BYTES).await?;
-        serde_json::from_slice(&body)
-            .map_err(|_| IdentityError::Contract("discovery document was not valid JSON"))?
-    };
-    #[cfg(target_arch = "wasm32")]
-    let document: DiscoveryDocument = {
-        let (status, body, content_type) =
-            browser_request("GET", &url, None, MAX_DISCOVERY_BYTES).await?;
-        if !(200..300).contains(&status) {
-            return Err(IdentityError::Contract("discovery request failed"));
-        }
-        require_json_content_type(content_type.as_deref())?;
-        serde_json::from_slice(&body)
-            .map_err(|_| IdentityError::Contract("discovery document was not valid JSON"))?
-    };
+    let answer = identity_request(http, &url, None, MAX_DISCOVERY_BYTES).await?;
+    if !answer.is_success() {
+        return Err(IdentityError::Contract("discovery request failed"));
+    }
+    let document: DiscoveryDocument = answer.json("discovery document was not valid JSON")?;
 
     // The API matches `iss` byte-for-byte; hold discovery to the same bar so
     // a misconfigured provider fails here instead of at the first API call.
@@ -391,38 +380,22 @@ pub(super) async fn revoke_refresh_token(
     endpoints: &ProviderEndpoints,
     client_id: &str,
     refresh_token: &str,
-) -> Result<(), IdentityError> {
-    #[cfg(target_arch = "wasm32")]
-    let _ = http;
+) {
     let Some(revocation_endpoint) = endpoints.revocation_endpoint.as_deref() else {
-        return Ok(());
+        return;
     };
-    let body = form_body(&[
+    let form = form_body(&[
         ("client_id", client_id),
         ("token", refresh_token),
         ("token_type_hint", "refresh_token"),
     ]);
-    #[cfg(not(target_arch = "wasm32"))]
-    let success = http
-        .post(revocation_endpoint)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(body)
-        .send()
-        .await
-        .map_err(|_| IdentityError::Unreachable)?
-        .status()
-        .is_success();
-    #[cfg(target_arch = "wasm32")]
-    let success = {
-        let (status, _, _) =
-            browser_request("POST", revocation_endpoint, Some(&body), 4096).await?;
-        (200..300).contains(&status)
-    };
-    if success {
-        Ok(())
-    } else {
-        Err(IdentityError::Rejected)
-    }
+    let _ = identity_request(
+        http,
+        revocation_endpoint,
+        Some(form),
+        MAX_TOKEN_RESPONSE_BYTES,
+    )
+    .await;
 }
 
 /// URL-encoded form body via the `url` crate; the pinned reqwest feature set
@@ -440,54 +413,25 @@ async fn token_request(
     token_endpoint: &str,
     form: &[(&str, &str)],
 ) -> Result<TokenGrant, IdentityError> {
-    #[cfg(target_arch = "wasm32")]
-    let _ = http;
-    let form = form_body(form);
-    #[cfg(not(target_arch = "wasm32"))]
-    let grant: TokenGrant = {
-        let response = http
-            .post(token_endpoint)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form)
-            .send()
-            .await
-            .map_err(|_| IdentityError::Unreachable)?;
-        let status = response.status();
-        if status.is_client_error() {
-            return Err(IdentityError::Rejected);
+    let answer = identity_request(
+        http,
+        token_endpoint,
+        Some(form_body(form)),
+        MAX_TOKEN_RESPONSE_BYTES,
+    )
+    .await?;
+    if !answer.is_success() {
+        #[derive(serde::Deserialize)]
+        struct TokenError {
+            error: String,
         }
-        if !status.is_success() {
-            return Err(IdentityError::Contract("token endpoint failure"));
-        }
-        require_json_content_type(
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok()),
-        )?;
-        let body = bounded_native_body(response, MAX_TOKEN_RESPONSE_BYTES).await?;
-        serde_json::from_slice(&body)
-            .map_err(|_| IdentityError::Contract("token response was not valid JSON"))?
-    };
-    #[cfg(target_arch = "wasm32")]
-    let grant: TokenGrant = {
-        let (status, body, content_type) = browser_request(
-            "POST",
-            token_endpoint,
-            Some(&form),
-            MAX_TOKEN_RESPONSE_BYTES,
-        )
-        .await?;
-        if (400..500).contains(&status) {
-            return Err(IdentityError::Rejected);
-        }
-        if !(200..300).contains(&status) {
-            return Err(IdentityError::Contract("token endpoint failure"));
-        }
-        require_json_content_type(content_type.as_deref())?;
-        serde_json::from_slice(&body)
-            .map_err(|_| IdentityError::Contract("token response was not valid JSON"))?
-    };
+        // Only this one code says the grant itself is over (RFC 6749 5.2).
+        return Err(match serde_json::from_slice::<TokenError>(&answer.body) {
+            Ok(refusal) if refusal.error == "invalid_grant" => IdentityError::InvalidGrant,
+            _ => IdentityError::Rejected,
+        });
+    }
+    let grant: TokenGrant = answer.json("token response was not valid JSON")?;
     if !grant.token_type.eq_ignore_ascii_case("bearer") {
         return Err(IdentityError::Contract("unsupported token type"));
     }
@@ -522,45 +466,102 @@ fn require_json_content_type(content_type: Option<&str>) -> Result<(), IdentityE
     }
 }
 
+/// One answer of the provider, its body within the caller's bound.
+struct IdentityAnswer {
+    status: u16,
+    content_type: Option<String>,
+    body: Vec<u8>,
+}
+
+impl IdentityAnswer {
+    fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        malformed: &'static str,
+    ) -> Result<T, IdentityError> {
+        require_json_content_type(self.content_type.as_deref())?;
+        serde_json::from_slice(&self.body).map_err(|_| IdentityError::Contract(malformed))
+    }
+}
+
+/// The error of a `status` that is no answer, told before its body is read:
+/// what stands in front of the provider answers in any form it likes.
+fn require_answer(status: u16, retry_after: Option<&str>) -> Result<(), IdentityError> {
+    if !is_no_answer(status) {
+        return Ok(());
+    }
+    Err(IdentityError::NoAnswer {
+        retry_after: retry_after
+            .and_then(|seconds| seconds.trim().parse::<u32>().ok())
+            .map(|seconds| Duration::from_secs(seconds.into())),
+    })
+}
+
+/// Post `form` to `url`, or get `url` when there is none.
 #[cfg(not(target_arch = "wasm32"))]
-async fn bounded_native_body(
-    mut response: reqwest::Response,
+async fn identity_request(
+    http: &IdentityHttpClient,
+    url: &str,
+    form: Option<String>,
     max_response_bytes: usize,
-) -> Result<Vec<u8>, IdentityError> {
+) -> Result<IdentityAnswer, IdentityError> {
+    use reqwest::header::{CONTENT_TYPE, RETRY_AFTER};
+
+    let request = match form {
+        Some(form) => http
+            .post(url)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(form),
+        None => http.get(url),
+    };
+    let mut response = request.send().await.map_err(|_| IdentityError::UNREACHED)?;
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+    };
+    let status = response.status().as_u16();
+    require_answer(status, header(RETRY_AFTER))?;
+    let content_type = header(CONTENT_TYPE).map(str::to_owned);
     if response
         .content_length()
         .is_some_and(|length| length > u64::try_from(max_response_bytes).expect("usize fits u64"))
     {
         return Err(IdentityError::Contract("identity response too large"));
     }
-    let mut bytes = Vec::new();
+    let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| IdentityError::Unreachable)?
+        .map_err(|_| IdentityError::UNREACHED)?
     {
-        let next = bytes
-            .len()
-            .checked_add(chunk.len())
-            .ok_or(IdentityError::Contract("identity response too large"))?;
-        if next > max_response_bytes {
+        if chunk.len() > max_response_bytes - body.len() {
             return Err(IdentityError::Contract("identity response too large"));
         }
-        bytes.extend_from_slice(&chunk);
+        body.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    Ok(IdentityAnswer {
+        status,
+        content_type,
+        body,
+    })
 }
 
-/// Browser identity Fetch with redirect rejection before credentials can be
-/// forwarded, omitted cookies/referrer, a hard deadline, and streaming body
-/// bounds. Reqwest's wasm backend cannot currently express redirect:error.
+/// Post `form` to `url`, or get `url` when there is none: a Fetch with redirect
+/// rejection before credentials can be forwarded, omitted cookies/referrer, a
+/// hard deadline, and streaming body bounds. Reqwest's wasm backend cannot
+/// currently express redirect:error.
 #[cfg(target_arch = "wasm32")]
-async fn browser_request(
-    method: &str,
+async fn identity_request(
+    _http: &IdentityHttpClient,
     url: &str,
-    body: Option<&str>,
+    form: Option<String>,
     max_response_bytes: usize,
-) -> Result<(u16, Vec<u8>, Option<String>), IdentityError> {
+) -> Result<IdentityAnswer, IdentityError> {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -570,7 +571,7 @@ async fn browser_request(
 
     let headers = web_sys::Headers::new()
         .map_err(|_| IdentityError::Contract("request headers unavailable"))?;
-    if body.is_some() {
+    if form.is_some() {
         headers
             .set("content-type", "application/x-www-form-urlencoded")
             .map_err(|_| IdentityError::Contract("request headers unavailable"))?;
@@ -588,7 +589,7 @@ async fn browser_request(
         timeout_controller.abort();
     });
     let init = web_sys::RequestInit::new();
-    init.set_method(method);
+    init.set_method(if form.is_some() { "POST" } else { "GET" });
     init.set_headers_headers(&headers);
     init.set_mode(web_sys::RequestMode::Cors);
     init.set_credentials(web_sys::RequestCredentials::Omit);
@@ -596,15 +597,15 @@ async fn browser_request(
     init.set_redirect(web_sys::RequestRedirect::Error);
     init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
     init.set_signal(Some(&controller.signal()));
-    if let Some(body) = body {
-        init.set_body(&wasm_bindgen::JsValue::from_str(body));
+    if let Some(form) = &form {
+        init.set_body(&wasm_bindgen::JsValue::from_str(form));
     }
     let request = web_sys::Request::new_with_str_and_init(url, &init)
         .map_err(|_| IdentityError::Contract("request construction failed"))?;
     let window = web_sys::window().ok_or(IdentityError::Contract("browser window unavailable"))?;
     let value = JsFuture::from(window.fetch_with_request(&request))
         .await
-        .map_err(|_| IdentityError::Unreachable)?;
+        .map_err(|_| IdentityError::UNREACHED)?;
     let response = value
         .dyn_into::<web_sys::Response>()
         .map_err(|_| IdentityError::Contract("invalid Fetch response"))?;
@@ -616,15 +617,16 @@ async fn browser_request(
         controller.abort();
         return Err(IdentityError::Contract("identity redirect rejected"));
     }
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .map_err(|_| IdentityError::Contract("invalid response headers"))?;
-    if let Some(length) = response
-        .headers()
-        .get("content-length")
-        .map_err(|_| IdentityError::Contract("invalid response headers"))?
-    {
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .map_err(|_| IdentityError::Contract("invalid response headers"))
+    };
+    let status = response.status();
+    require_answer(status, header("retry-after")?.as_deref())?;
+    let content_type = header("content-type")?;
+    if let Some(length) = header("content-length")? {
         let length = length
             .parse::<u64>()
             .map_err(|_| IdentityError::Contract("invalid response length"))?;
@@ -638,7 +640,7 @@ async fn browser_request(
         let mut stream = wasm_streams::ReadableStream::from_raw(stream).into_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk
-                .map_err(|_| IdentityError::Unreachable)?
+                .map_err(|_| IdentityError::UNREACHED)?
                 .dyn_into::<js_sys::Uint8Array>()
                 .map_err(|_| IdentityError::Contract("invalid response body"))?;
             let length = usize::try_from(chunk.length()).expect("Uint8Array length fits usize");
@@ -656,10 +658,14 @@ async fn browser_request(
         }
     }
     if timed_out.get() {
-        return Err(IdentityError::Unreachable);
+        return Err(IdentityError::UNREACHED);
     }
     drop(timeout);
-    Ok((response.status(), bytes, content_type))
+    Ok(IdentityAnswer {
+        status,
+        content_type,
+        body: bytes,
+    })
 }
 
 #[cfg(test)]

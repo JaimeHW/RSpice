@@ -12,31 +12,30 @@ use crate::time_compat::Instant;
 
 use futures_util::{FutureExt as _, pin_mut, select};
 use rspice_cloud_client::contract::{
-    Entitlement, LiveSession, LiveSessionAdmission, LiveSessionCapability,
-    LiveSessionTicketProtocol, UpdateLiveSessionParticipantRequest,
+    LiveSession, LiveSessionAdmission, LiveSessionCapability, LiveSessionTicketProtocol,
+    UpdateLiveSessionParticipantRequest,
 };
-use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient, CloudError, PageRequest};
+use rspice_cloud_client::{BearerToken, ClientConfig, CloudClient};
 
 use super::config::CloudAccountConfig;
 use super::contract_mapping::{
-    LiveSessionReadFailure, contract_policy, create_live_session, entitlement_summary,
+    LiveSessionReadFailure, SESSION_EXPIRED, SessionFailure, contract_policy, create_live_session,
     issue_live_session_ticket, join_live_session, live_session_error_message, live_session_summary,
-    read_live_session,
+    read_account, read_live_session,
 };
 use super::{
     CloudAccountCommand, CloudAccountEvent, CloudAccountEventReceiver, CloudAccountEventSender,
-    CloudSessionPhase, CloudSessionSnapshot, EntitlementSummary, LIVE_RELAY_INBOUND_QUEUE_CAPACITY,
+    CloudSessionPhase, CloudSessionSnapshot, LIVE_RELAY_INBOUND_QUEUE_CAPACITY,
     LIVE_RELAY_OUTBOUND_QUEUE_CAPACITY, LiveRelayClosure, LiveRelayPort, LiveRelayPortReceiver,
-    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, PrincipalSummary,
-    PublishState, WorkspaceSummary, browser_live_relay, client_retry_delay,
-    cloud_account_event_mailbox, live_relay_port_mailbox, oidc,
+    LiveRelayPortSender, LiveSessionPolicySummary, LiveSessionState, PublishState,
+    browser_live_relay, client_retry_delay, cloud_account_event_mailbox, live_relay_port_mailbox,
+    oidc,
 };
 
 const COMMAND_CAPACITY: usize = 64;
 /// One current socket plus its locally closing predecessor can each emit at
 /// most attach + close. Keep lifecycle authority isolated from UI commands.
 const RELAY_COMMAND_CAPACITY: usize = 8;
-const PAGE_LIMIT: usize = 100;
 const TICK_PERIOD: Duration = Duration::from_secs(1);
 const LIVE_SESSION_POLL_PERIOD: Duration = Duration::from_secs(5);
 const PKCE_RECORD_MAX_AGE_SECONDS: i64 = 10 * 60;
@@ -78,6 +77,7 @@ pub(super) fn spawn(
             endpoints: None,
             access: None,
             refresh_token: None,
+            refresh_at: None,
             auth_retry_seed: uuid::Uuid::now_v7(),
             auth_retry_attempt: 0,
             principal_id: None,
@@ -117,11 +117,6 @@ pub(super) fn build_client_config(
     build.map_err(|_| "The browser cloud endpoints are invalid.".to_owned())
 }
 
-struct AccessToken {
-    token: String,
-    refresh_at: Instant,
-}
-
 struct LiveSessionRuntime {
     session_id: uuid::Uuid,
     hosting: bool,
@@ -135,8 +130,11 @@ struct BrowserExecutor {
     http: oidc::IdentityHttpClient,
     cloud: CloudClient,
     endpoints: Option<oidc::ProviderEndpoints>,
-    access: Option<AccessToken>,
+    access: Option<String>,
     refresh_token: Option<String>,
+    /// When to ask the server again: in good time before the access token
+    /// expires, or once a pause after a failure is over.
+    refresh_at: Option<Instant>,
     auth_retry_seed: uuid::Uuid,
     auth_retry_attempt: u32,
     principal_id: Option<uuid::Uuid>,
@@ -210,6 +208,7 @@ impl BrowserExecutor {
         self.stop_live_relay();
         self.access = None;
         self.refresh_token = None;
+        self.refresh_at = None;
         self.auth_retry_attempt = 0;
         self.principal_id = None;
         self.live_session = None;
@@ -291,12 +290,11 @@ impl BrowserExecutor {
     }
 
     async fn tick(&mut self) {
-        let refresh_due = self
-            .access
-            .as_ref()
-            .is_some_and(|access| Instant::now() >= access.refresh_at);
-        if refresh_due {
-            self.refresh_grant().await;
+        if self
+            .refresh_at
+            .is_some_and(|refresh_at| Instant::now() >= refresh_at)
+        {
+            self.refresh_online().await;
         }
         let roster_due = self.live_session.is_some()
             && self.last_roster_poll.is_none_or(|last| {
@@ -402,6 +400,8 @@ impl BrowserExecutor {
         {
             Ok(grant) => {
                 self.adopt_grant(grant);
+                self.snapshot.phase = CloudSessionPhase::Bootstrapping;
+                self.publish();
                 self.bootstrap().await;
             }
             Err(error) => self.set_signed_out(Some(error.to_string())),
@@ -409,109 +409,77 @@ impl BrowserExecutor {
     }
 
     fn adopt_grant(&mut self, grant: oidc::TokenGrant) {
-        self.auth_retry_attempt = 0;
         let lifetime = Duration::from_secs(grant.expires_in);
-        self.access = Some(AccessToken {
-            token: grant.access_token,
-            refresh_at: Instant::now() + lifetime.mul_f32(0.6),
-        });
+        self.access = Some(grant.access_token);
+        self.refresh_at = Some(Instant::now() + lifetime.mul_f32(0.6));
         if let Some(refresh_token) = grant.refresh_token {
             self.refresh_token = Some(refresh_token);
         }
     }
 
-    async fn refresh_grant(&mut self) {
+    /// Refresh the tokens and read the account again.
+    async fn refresh_online(&mut self) {
         let Some(refresh_token) = self.refresh_token.clone() else {
-            self.set_signed_out(Some(
-                "Your browser session expired; sign in again.".to_owned(),
-            ));
+            // Without a refresh token the session is as long as its access token.
+            if self.access.is_some() {
+                self.set_signed_out(Some(SESSION_EXPIRED.to_owned()));
+            }
             return;
         };
-        let endpoints = match self.provider_endpoints().await {
-            Ok(endpoints) => endpoints,
-            Err(oidc::IdentityError::Unreachable) => {
-                self.schedule_auth_retry();
-                return;
-            }
-            Err(error) => {
-                self.set_signed_out(Some(error.to_string()));
-                return;
-            }
-        };
-        match oidc::refresh_grant(
+        match self.refresh_tokens(&refresh_token).await {
+            Ok(()) => self.bootstrap().await,
+            Err(error) => self.session_not_confirmed(error.into()),
+        }
+    }
+
+    async fn refresh_tokens(&mut self, refresh_token: &str) -> Result<(), oidc::IdentityError> {
+        let endpoints = self.provider_endpoints().await?;
+        let grant = oidc::refresh_grant(
             &self.http,
             &endpoints,
             &self.configuration.oidc_client_id,
-            &refresh_token,
+            refresh_token,
         )
-        .await
-        {
-            Ok(grant) => self.adopt_grant(grant),
-            Err(oidc::IdentityError::Unreachable) => self.schedule_auth_retry(),
-            Err(oidc::IdentityError::Rejected) => {
-                self.set_signed_out(Some(
-                    "Your browser session expired; sign in again.".to_owned(),
-                ));
-            }
-            Err(error) => self.set_signed_out(Some(error.to_string())),
-        }
+        .await?;
+        self.adopt_grant(grant);
+        Ok(())
     }
 
-    fn schedule_auth_retry(&mut self) {
-        let delay = client_retry_delay(self.auth_retry_attempt, self.auth_retry_seed);
-        self.auth_retry_attempt = self.auth_retry_attempt.saturating_add(1);
-        if let Some(access) = self.access.as_mut() {
-            access.refresh_at = Instant::now() + delay;
-        }
-    }
-
-    async fn refresh_online(&mut self) {
-        if self.access.is_none() {
-            self.refresh_grant().await;
-        }
-        if self.access.is_some() {
-            self.bootstrap().await;
-        }
-    }
-
+    /// Read the account with a fresh access token, and show it.
     async fn bootstrap(&mut self) {
-        let Some(access) = self.access.as_ref().map(|access| access.token.clone()) else {
+        let Some(access) = self.access.clone() else {
             return;
         };
-        self.snapshot.phase = CloudSessionPhase::Bootstrapping;
-        self.publish();
-        let reads = match bootstrap_reads(&self.cloud, &access).await {
-            Ok(reads) => reads,
-            Err(BootstrapError::Rejected) => {
-                self.set_signed_out(Some(
-                    "The cloud service no longer accepts this session; sign in again.".to_owned(),
-                ));
-                return;
-            }
-            Err(BootstrapError::Unreachable) => {
-                self.snapshot.phase = CloudSessionPhase::Active;
+        match read_account(&self.cloud, &access).await {
+            Ok(account) => {
+                self.auth_retry_attempt = 0;
+                self.principal_id = Some(account.principal_id);
+                self.snapshot.show_account(account);
                 self.publish();
+            }
+            Err(failure) => self.session_not_confirmed(failure),
+        }
+    }
+
+    /// End a session the server says is over; keep any other, and ask again
+    /// later.
+    fn session_not_confirmed(&mut self, failure: SessionFailure) {
+        let phase = failure.held_phase(&self.snapshot.phase);
+        let pause = match failure {
+            SessionFailure::Ended(reason) => {
+                self.set_signed_out(Some(reason.to_owned()));
                 return;
             }
-            Err(BootstrapError::Contract) => {
-                self.set_signed_out(Some(
-                    "The cloud service response was invalid; try again later.".to_owned(),
-                ));
-                return;
+            SessionFailure::NoAnswer { retry_after } => retry_after,
+            SessionFailure::Unusable(answer) => {
+                log::warn!("RSpice Cloud did not confirm the session: {answer}");
+                None
             }
         };
-        self.principal_id = Some(reads.principal_id);
-        self.snapshot = CloudSessionSnapshot {
-            phase: CloudSessionPhase::Active,
-            principal: Some(reads.principal),
-            entitlements: reads.entitlements,
-            workspaces: reads.workspaces,
-            publish: self.snapshot.publish.clone(),
-            publications: std::mem::take(&mut self.snapshot.publications),
-            live_session: self.snapshot.live_session.clone(),
-            verified_at: now_rfc3339(),
-            authorization_url: None,
-        };
+        self.snapshot.phase = phase;
+        let backoff = client_retry_delay(self.auth_retry_attempt, self.auth_retry_seed);
+        self.auth_retry_attempt = self.auth_retry_attempt.saturating_add(1);
+        self.refresh_at = Some(Instant::now() + pause.unwrap_or(backoff));
         self.publish();
     }
 
@@ -527,7 +495,7 @@ impl BrowserExecutor {
         if let (Some(endpoints), Some(refresh_token)) =
             (self.endpoints.clone(), self.refresh_token.clone())
         {
-            let _ = oidc::revoke_refresh_token(
+            oidc::revoke_refresh_token(
                 &self.http,
                 &endpoints,
                 &self.configuration.oidc_client_id,
@@ -543,7 +511,7 @@ impl BrowserExecutor {
         policy: LiveSessionPolicySummary,
         circuit_id: Option<&str>,
     ) {
-        let Some(access) = self.access.as_ref().map(|access| access.token.clone()) else {
+        let Some(access) = self.access.clone() else {
             self.fail_live("Sign in before going live.");
             return;
         };
@@ -593,10 +561,8 @@ impl BrowserExecutor {
         if !runtime.hosting {
             return;
         }
-        let (Some(create_key), Some(access)) = (
-            runtime.create_key.clone(),
-            self.access.as_ref().map(|access| access.token.clone()),
-        ) else {
+        let (Some(create_key), Some(access)) = (runtime.create_key.clone(), self.access.clone())
+        else {
             return;
         };
         let client_instance_id = runtime.client_instance_id;
@@ -633,7 +599,7 @@ impl BrowserExecutor {
     }
 
     async fn join_live_session(&mut self, code: &str) {
-        let Some(access) = self.access.as_ref().map(|access| access.token.clone()) else {
+        let Some(access) = self.access.clone() else {
             self.fail_live("Sign in before joining a live session.");
             return;
         };
@@ -672,10 +638,7 @@ impl BrowserExecutor {
         let Some(runtime) = self.live_session.as_ref() else {
             return;
         };
-        let (session_id, Some(access)) = (
-            runtime.session_id,
-            self.access.as_ref().map(|access| access.token.clone()),
-        ) else {
+        let (session_id, Some(access)) = (runtime.session_id, self.access.clone()) else {
             return;
         };
         self.last_roster_poll = Some(Instant::now());
@@ -918,7 +881,7 @@ impl BrowserExecutor {
             return;
         };
         let (session_id, client_instance_id) = (runtime.session_id, runtime.client_instance_id);
-        let Some(access) = self.access.as_ref().map(|access| access.token.clone()) else {
+        let Some(access) = self.access.clone() else {
             return;
         };
         self.relay_retry_at = Some(Instant::now() + LIVE_SESSION_POLL_PERIOD);
@@ -998,102 +961,6 @@ enum ParticipantAction {
     Approve,
     SetEditor(bool),
     Remove,
-}
-
-struct BootstrapReads {
-    principal_id: uuid::Uuid,
-    principal: PrincipalSummary,
-    entitlements: Vec<EntitlementSummary>,
-    workspaces: Vec<WorkspaceSummary>,
-}
-
-enum BootstrapError {
-    Unreachable,
-    Rejected,
-    Contract,
-}
-
-fn classify_bootstrap(error: &CloudError) -> BootstrapError {
-    match error.status() {
-        Some(401) | Some(403) => BootstrapError::Rejected,
-        Some(_) => BootstrapError::Contract,
-        None if matches!(error, CloudError::Transport { .. }) => BootstrapError::Unreachable,
-        None => BootstrapError::Contract,
-    }
-}
-
-async fn bootstrap_reads(
-    cloud: &CloudClient,
-    access: &str,
-) -> Result<BootstrapReads, BootstrapError> {
-    let token = BearerToken::new(access).map_err(|_| BootstrapError::Contract)?;
-    let principal = cloud
-        .get_current_principal(&token)
-        .await
-        .map_err(|error| classify_bootstrap(&error))?
-        .into_body();
-    let mut entitlements: Vec<Entitlement> = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let request = match cursor.as_deref() {
-            Some(cursor) => PageRequest::after(PAGE_LIMIT, cursor),
-            None => PageRequest::first(PAGE_LIMIT),
-        }
-        .map_err(|_| BootstrapError::Contract)?;
-        let page = cloud
-            .list_entitlements(&token, request)
-            .await
-            .map_err(|error| classify_bootstrap(&error))?
-            .into_body();
-        entitlements.extend(page.items);
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    let mut workspaces = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let request = match cursor.as_deref() {
-            Some(cursor) => PageRequest::after(PAGE_LIMIT, cursor),
-            None => PageRequest::first(PAGE_LIMIT),
-        }
-        .map_err(|_| BootstrapError::Contract)?;
-        let page = cloud
-            .list_workspaces(&token, request)
-            .await
-            .map_err(|error| classify_bootstrap(&error))?
-            .into_body();
-        workspaces.extend(page.items.into_iter().map(|workspace| WorkspaceSummary {
-            id: workspace.id.to_string(),
-            name: workspace.name,
-        }));
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    Ok(BootstrapReads {
-        principal_id: principal.id,
-        principal: PrincipalSummary {
-            email: principal.email,
-            display_name: principal.display_name,
-        },
-        entitlements: entitlements.iter().map(entitlement_summary).collect(),
-        workspaces,
-    })
-}
-
-fn now_rfc3339() -> Option<String> {
-    let timestamp = crate::time_compat::checked_unix_epoch()
-        .ok()?
-        .as_nanos()
-        .try_into()
-        .ok()?;
-    time::OffsetDateTime::from_unix_timestamp_nanos(timestamp)
-        .ok()?
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok()
 }
 
 fn unix_seconds() -> Result<i64, String> {
