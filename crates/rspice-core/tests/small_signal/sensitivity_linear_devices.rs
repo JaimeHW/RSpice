@@ -47,6 +47,43 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn cccs_parameter_differentiates_both_factors_of_the_folded_gain() {
+    for (field, slope) in [
+        ("2 M={p}", 2.),
+        ("{p} M=3 M={-2*p}", -12.),
+        ("2 M={p} M=3", 0.),
+    ] {
+        // VX supplies one ampere in each copy. The last M on F1 wins.
+        let cell = format!("VX x 0 1 AC 1 90\nRX x 0 1\nF1 out 0 VX {field}\n");
+        for (source, copies) in [
+            (cell.clone(), 1.),
+            (
+                format!("X1 out cell p={{p}} M=3\n.subckt cell out p=10\n{cell}.ends\n"),
+                3.,
+            ),
+        ] {
+            let body = format!("CCCS gain\n.param p=3\nR1 out 0 1\n{source}");
+            let SensitivityCardResult::Dc(dc) = run(&body, "V(out)", "PARAM:p", "") else {
+                unreachable!()
+            };
+            let SensitivityCardResult::Ac(ac) = run(&body, "V(out)", "PARAM:p", " AC LIN 1 1 1")
+            else {
+                unreachable!()
+            };
+            close(
+                dc.get("PARAM:P").unwrap().absolute.into(),
+                (slope * copies).into(),
+            );
+            close(
+                ac.get("PARAM:P").unwrap().absolute[0],
+                ComplexValue::new(0., slope * copies),
+            );
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn vccs_gain_and_flattened_multiplicity_have_distinct_directions() {
     for m in [-2., 0., 2.] {
         let body = format!(

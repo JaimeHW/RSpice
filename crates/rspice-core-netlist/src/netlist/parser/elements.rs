@@ -10643,18 +10643,27 @@ fn parse_current_controlled_source(
             // its gain (cccs.c, cccspar.c); its CCVS has none, and an `M=`
             // there is refused like any other unknown parameter.
             if !is_voltage_output {
-                let multiplicity = parse_source_multiplicity_tail(
+                let mut multiplicity_direction = Ok(0.0.into());
+                let multiplicity = parse_source_multiplicity_tail_with_direction(
                     stream,
                     line_num,
                     params,
                     defer_simple_param_refs,
                     element_label,
                     true,
+                    parameter_direction
+                        .as_ref()
+                        .map(|_| &mut multiplicity_direction),
                 )?;
                 match (&gain_expr, &multiplicity.value_expr) {
                     (None, None) => {
+                        if !defer_simple_param_refs && parameter_direction.is_some() {
+                            // Take the product derivative before folding M into F's gain.
+                            let dm = multiplicity_direction
+                                .map_err(|error| ParseError::InvalidValue(error.to_string()))?;
+                            gain_direction = gain_direction * multiplicity.value + dm * gain;
+                        }
                         gain *= multiplicity.value;
-                        gain_direction = gain_direction * multiplicity.value;
                     }
                     (gain_text, multiplicity_text) => {
                         let gain_text = gain_text.clone().unwrap_or_else(|| gain.to_string());
