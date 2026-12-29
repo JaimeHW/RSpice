@@ -110,3 +110,30 @@ fn a_delayed_pwl_file_holds_its_first_value_before_td() {
     check(&deck, SpiceDialect::Xyce, [0.0, 0.0], 0.8 * TD);
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+/// Xyce 7.10 with TIMEINT ERROPTION=1 samples the activated value at TD
+/// even when the first table entry occurs later.
+#[test]
+fn xyce_activates_a_pwl_before_its_first_shifted_knot() {
+    let path =
+        std::env::temp_dir().join(format!("rspice-pwl-activation-{}.txt", std::process::id()));
+    std::fs::write(&path, "1e-9 1\n2e-9 1\n").unwrap();
+    let netlist = Netlist::parse(&format!(
+        "PWL activation\nV1 a 0 PWL(1n 1 2n 1) TD=2.09e-9\nR1 a 0 1k\n\
+          V2 b 0 PWL(FILE='{}' TD=2.19e-9)\nR2 b 0 1k\n.end",
+        path.display().to_string().replace('\\', "/")
+    ))
+    .unwrap();
+    let engine = Engine::new(SimulationConfig::default().with_spice_dialect(SpiceDialect::Xyce));
+    let events = engine
+        .transient_source_event_times_with_abort(&netlist, 10e-9, 2e-9, &[], &rspice_core::NoAbort)
+        .unwrap();
+    let result = engine.run_tran(&netlist, 10e-9, 2e-9).unwrap();
+    let _ = std::fs::remove_file(path);
+    for (node, td) in [("a", 2.09e-9), ("b", 2.19e-9)] {
+        assert!(events.contains(&td), "{events:?}");
+        let i = result.time.iter().position(|t| *t == td).unwrap();
+        let trace = result.try_voltage_waveform_named(node).unwrap();
+        assert_eq!([trace[i - 1], trace[i]], [0.0, 1.0]);
+    }
+}

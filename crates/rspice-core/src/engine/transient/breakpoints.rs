@@ -559,7 +559,7 @@ impl Engine {
         // A PWL table steps at TD only where the dialect holds it at 0 until
         // then; elsewhere TD only shifts its knots.
         let pwl_steps_at_delay =
-            exact && crate::circuit::VoltageSources::pwl_is_zero_before_delay(rules.dialect);
+            crate::circuit::VoltageSources::pwl_is_zero_before_delay(rules.dialect);
         use crate::netlist::SourceSpec;
 
         match spec {
@@ -2397,28 +2397,35 @@ mod tests {
         let waveform = crate::device::pwl_file::PwlWaveform::new(vec![(0.0, 0.0), (2.0, 1.0)])
             .expect("valid waveform")
             .with_scaling(2.0, 1.0, 1.0, 0.0);
-        let mut breakpoints = BreakpointManager::new_with_tolerance(1.0e-12);
+        // Xyce 7.10 schedules TD even with a zero first level. The time
+        // offset shifts both knots, but never the activation clock.
+        for (dialect, expected) in [
+            (crate::engine::SpiceDialect::BestAvailable, &[4.0, 8.0][..]),
+            (crate::engine::SpiceDialect::Xyce, &[3.0, 4.0, 8.0][..]),
+        ] {
+            let mut breakpoints = BreakpointManager::new_with_tolerance(1.0e-12);
 
-        Engine::add_source_spec_breakpoints_with_pwl(
-            &mut breakpoints,
-            &spec,
-            crate::circuit::PwlSnapshot {
-                file: Some(&waveform),
-                sorted: false,
-            },
-            BreakpointWindow {
-                tstop: 10.0,
-                tstep_hint: 0.1,
-                timestep: TimestepPolicy::Xyce,
-                rules: crate::engine::SpiceDialect::Xyce.into(),
-            },
-            SourceBreakpointContext::default(),
-            &crate::abort_signal::NoAbort,
-            usize::MAX,
-        )
-        .expect("unbounded breakpoint extraction");
+            Engine::add_source_spec_breakpoints_with_pwl(
+                &mut breakpoints,
+                &spec,
+                crate::circuit::PwlSnapshot {
+                    file: Some(&waveform),
+                    sorted: false,
+                },
+                BreakpointWindow {
+                    tstop: 10.0,
+                    tstep_hint: 0.1,
+                    timestep: TimestepPolicy::Xyce,
+                    rules: dialect.into(),
+                },
+                SourceBreakpointContext::default(),
+                &crate::abort_signal::NoAbort,
+                usize::MAX,
+            )
+            .expect("unbounded breakpoint extraction");
 
-        assert_delays_close(breakpoints.times(), &[4.0, 8.0]);
+            assert_delays_close(breakpoints.times(), expected);
+        }
     }
 
     #[test]
