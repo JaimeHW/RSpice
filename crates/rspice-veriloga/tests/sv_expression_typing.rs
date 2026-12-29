@@ -664,6 +664,37 @@ fn malformed_memberships_and_nonintegral_wildcard_operands_are_rejected() {
 }
 
 #[test]
+fn unsigned_and_unknown_indices_cannot_alias_negative_or_low_addresses() {
+    let source = r#"module m;
+    logic [3:0] mem[-2:2];
+    logic [2:-2] bits;
+    logic [31:0] u;
+    logic [64:0] big;
+    logic [13:0] reads;
+    logic [9:0] stored;
+    initial begin
+        mem[-2]=5;
+        mem[1]=8;
+        bits='1;
+        u=-2;
+        big={1'b1,64'd1};
+        reads={mem[u],mem[$signed(u)],mem[big],bits[u],bits[$signed(u)]};
+        mem[u]=0;
+        bits[u]=0;
+        mem[big]=0;
+        big[64]=1'bx;
+        mem[big]=0;
+        bits[big]=0;
+        stored={mem[-2],mem[1],bits[-2],bits[1]};
+    end
+endmodule"#;
+    assert_eq!(
+        execute(source, ["reads", "stored"]),
+        ["xxxx0101xxxxx1", "0101100011"]
+    );
+}
+
+#[test]
 fn membership_searches_all_unpacked_dimensions_and_local_frame_arrays() {
     let source = r#"module m;
         logic [3:0] data[-2:0];
