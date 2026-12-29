@@ -1062,6 +1062,27 @@ fn parameter_array_selects_keep_unpacked_bounds_and_unevaluated_queries() {
 }
 
 #[test]
+fn signed_parameter_elements_keep_their_two_state_type_in_choices() {
+    let source = r#"module m;
+        typedef bit signed [7:4] word_t;
+        typedef logic signed [7:4] logic_t;
+        localparam bit signed [7:4] A[0:1]='{1,-2};
+        word_t x; logic_t y;
+        int i;
+        logic [9:0] checks;
+        initial begin
+            i=1;
+            checks={$left(i?A[i]:x)===7,$right(i?x:A[i])===4,
+                $left(i?A[i]:y)===3,$right(i?y:A[i])===0,
+                $left(i?word_t'(A[i]):x)===7,$left(i?logic_t'(A[i]):x)===3,
+                $left(i?signed'(A[i]):x)===3,$left(i?$signed(A[i]):x)===3,
+                $left(i?A[i]>>1:x)===7,A[i]<0};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["checks"]), ["1111111111"]);
+}
+
+#[test]
 fn conditional_queries_use_the_specialized_parameter_array_type() {
     let source = r#"module leaf #(parameter int W=4, parameter int LAST=5)();
         localparam logic [W:1] A[1:0][-2:0]='{default:'{default:0}};

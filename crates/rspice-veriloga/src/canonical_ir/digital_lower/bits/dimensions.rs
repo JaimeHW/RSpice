@@ -90,6 +90,22 @@ fn dimension_source<'a>(mut expr: &'a Expression, shifted: &mut bool) -> &'a Exp
     expr
 }
 
+// A signed two-state element has a compiler-generated sign view around
+// its state conversion. Source casts keep their own result types.
+fn two_state_element(value: &Expression) -> bool {
+    use crate::ast::IntegralCastTarget;
+    let source = match value {
+        Expression::Digital(DigitalExpr::IntegralCast(cast))
+            if matches!(cast.target, IntegralCastTarget::SignedMember) =>
+        {
+            cast.operand.as_ref()
+        }
+        _ => value,
+    };
+    matches!(source, Expression::Digital(DigitalExpr::IntegralCast(cast))
+        if matches!(cast.target, IntegralCastTarget::TwoStateElement))
+}
+
 // Reuse the same range buffer for every arm. Only matching a conditional
 // needs a live signal lookup for the two-state flag.
 fn fill(
@@ -127,10 +143,7 @@ fn fill(
             compare
                 && ty.name == crate::ast::PACKED_SUBARRAY
                 && (local.is_some_and(|(name, _)| lowerer.two_state_name(name))
-                    || matches!(
-                        ty.args.first(), Some(Expression::Digital(DigitalExpr::IntegralCast(cast)))
-                            if matches!(cast.target, crate::ast::IntegralCastTarget::TwoStateElement)
-                    )),
+                    || ty.args.first().is_some_and(two_state_element)),
         );
     }
     let shape = target.element;
