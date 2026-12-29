@@ -710,6 +710,8 @@ fn compare_runtime() {
     compare!(continuous_mix);
     compare!(limited);
     compare!(delayed_step);
+    compare!(nested_widths);
+    compare!(guarded_sample);
     compare!(znd);
     compare!(zchain);
     compare!(selected_taps);

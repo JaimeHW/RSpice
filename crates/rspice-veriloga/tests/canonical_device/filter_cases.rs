@@ -11,6 +11,8 @@ fn runtime_reference(name: &str, source: &str) -> String {
             | "fixed"
             | "limited"
             | "delayed_step"
+            | "nested_widths"
+            | "guarded_sample"
             | "znd"
             | "zchain"
             | "selected_taps"
@@ -84,6 +86,8 @@ fn add_device(code: &mut String, name: &str, body: &str) {
         "parameter real beta=1;"
     } else if name == "delayed_step" {
         "parameter real tt=0.02;"
+    } else if name == "nested_widths" {
+        "genvar k;"
     } else if name == "selected_delay" {
         "parameter integer enabled=1, positive=1;"
     } else if name == "derived_laplace" {
@@ -113,6 +117,14 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
     let mut code = "extern crate rspice_veriloga_runtime as runtime;\n".to_string();
     for (name, body) in [
         ("delayed_step", "I(y)<+transition(V(x),0.25,1,0.5,tt/2);"),
+        (
+            "nested_widths",
+            "for(k=0;k<2;k=k+1) I(y)<+transition(V(x),0,transition(1+k+abs(V(x)),0,0.25,0.25,0.125));",
+        ),
+        (
+            "guarded_sample",
+            "I(y)<+(V(x)>0 && (zi_nd(V(x),'{1},'{1},0.5,0.125,0)>0.5));",
+        ),
         ("instant_step", "I(y)<+transition(V(x),0,0);"),
         ("default_step", "I(y)<+transition(V(x),0,0);"),
         ("live_step", "I(y)<+transition(1.0,V(x),0.25);"),

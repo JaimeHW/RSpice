@@ -4941,6 +4941,44 @@ endmodule
     }
 
     #[test]
+    fn wasm_nested_widths_advance_once_in_both_plans() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = "module widths(p,n); inout p,n; electrical p,n; genvar i;
+            analog for(i=0;i<2;i=i+1)
+                I(p,n)<+transition(V(p,n),0,transition(1+i+V(p,n),0,1,1,0.125));
+            endmodule";
+        for postfix in [false, true] {
+            let mut h = FusedKernelHarness::for_source_with_plan(source, "widths", postfix);
+            h.reset();
+            let value = h.stamp_value_export(0);
+            for (time, input, expected) in [
+                (0., 0., 0.),
+                (1., 1., 0.),
+                (1.5, 1., 0.75),
+                (2., 1., 1.5),
+                (3., 1., 2.),
+            ] {
+                let ctx = h.store.data_mut().context_mut();
+                ctx.analysis_type = 2;
+                ctx.time = time;
+                ctx.set_timestep(0.5);
+                ctx.begin_stateful_evaluation();
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize, input);
+                h.write_f64(FusedKernelHarness::VOLTAGES as usize + 8, 0.);
+                h.call_assignments();
+                h.call_prelude();
+                assert_eq!(h.call(&value), 0);
+                assert_eq!(
+                    h.read_f64(FRAME_RESULT_OFFSET as usize),
+                    expected,
+                    "at {time}"
+                );
+                h.store.data_mut().context_mut().advance_state().unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn wasm_transition_scales_a_direction_before_the_unit_gain_underflows() {
         use super::abi::FRAME_RESULT_OFFSET;
         let source = "module scaled(p,n); inout p,n; electrical p,n;
