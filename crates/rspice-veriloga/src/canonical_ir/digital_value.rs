@@ -897,26 +897,51 @@ impl BitwiseOp {
 /// Operands of unequal width are first extended to the wider of the two, per
 /// IEEE 1364-2005 section 5.4.1.
 pub fn bitwise(op: BitwiseOp, left: &FourStateValue, right: &FourStateValue) -> FourStateValue {
-    let width = left.width().max(right.width());
-    let left = left.resized(width);
-    let right = right.resized(width);
-    let table = op.table();
-    let mut out = FourStateValue::zero(width);
-    for index in 0..width {
-        out.set_bit(
-            index,
-            apply_binary(table, left.bit(index), right.bit(index)),
-        );
+    // The tables treat Z as X. Unknown bits propagate unless a known
+    // zero controls AND or a known one controls OR. All four operators
+    // commute, so use the wider operand's copy for the result.
+    let (wide, other) = if left.width() >= right.width() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let mut out = wide.clone();
+    let (xa, xb) = out.plane_words_mut();
+    let (ya, yb) = other.plane_words();
+    for (i, (a, b)) in xa.iter_mut().zip(xb).enumerate() {
+        let c = ya.get(i).copied().unwrap_or(0);
+        let d = yb.get(i).copied().unwrap_or(0);
+        let unknown = *b | d;
+        (*a, *b) = match op {
+            BitwiseOp::And => {
+                let possible = (*a | *b) & (c | d);
+                (possible, unknown & possible)
+            }
+            BitwiseOp::Or => {
+                let one = (*a & !*b) | (c & !d);
+                (one | unknown, unknown & !one)
+            }
+            BitwiseOp::Xor => ((*a ^ c) | unknown, unknown),
+            BitwiseOp::Xnor => (!(*a ^ c) | unknown, unknown),
+        };
+    }
+    if op == BitwiseOp::Xnor {
+        out.mask_top_word();
     }
     out
 }
 
 /// Bitwise negation (`~`).
 pub fn bitwise_not(input: &FourStateValue) -> FourStateValue {
-    let mut out = FourStateValue::zero(input.width());
-    for index in 0..input.width() {
-        out.set_bit(index, apply_unary(&NOT_TABLE, input.bit(index)));
+    if let Some((a, b)) = input.narrow_planes() {
+        return FourStateValue::from_narrow_planes(input.width(), !a | b, b);
     }
+    let mut out = input.clone();
+    let (aval, bval) = out.plane_words_mut();
+    for (a, b) in aval.iter_mut().zip(bval) {
+        *a = !*a | *b;
+    }
+    out.mask_top_word();
     out
 }
 
@@ -926,15 +951,15 @@ pub fn bitwise_not(input: &FourStateValue) -> FourStateValue {
 /// ambiguous when it is neither — that is, when it has an `x`/`z` bit but no
 /// `1` to settle the question.
 pub fn truth(value: &FourStateValue) -> FourStateBit {
-    let mut saw_unknown = false;
-    for index in 0..value.width() {
-        match value.bit(index) {
-            FourStateBit::One => return FourStateBit::One,
-            FourStateBit::Zero => {}
-            FourStateBit::Unknown | FourStateBit::HighImpedance => saw_unknown = true,
+    let (aval, bval) = value.plane_words();
+    let mut unknown = 0;
+    for (&a, &b) in aval.iter().zip(bval) {
+        if a & !b != 0 {
+            return FourStateBit::One;
         }
+        unknown |= b;
     }
-    if saw_unknown {
+    if unknown != 0 {
         FourStateBit::Unknown
     } else {
         FourStateBit::Zero
@@ -2580,6 +2605,32 @@ mod tests {
             value.set_bit(index, bit_at(index));
         }
         value
+    }
+
+    #[test]
+    fn word_operations_match_the_bit_tables_across_plane_boundaries() {
+        use BitwiseOp::{And, Or, Xnor, Xor};
+        for width in [0, 1, 16, 32, 33, 63, 64, 65, 97, 129] {
+            let left = by_bit(width, |i| TABLE_ORDER[i as usize % 4]);
+            let expected = by_bit(width, |i| apply_unary(&NOT_TABLE, left.bit(i)));
+            assert_eq!(bitwise_not(&left), expected);
+            for other in [width, width.saturating_sub(39)] {
+                let right = by_bit(other, |i| TABLE_ORDER[i as usize / 4 % 4]);
+                let extended = right.resized(width);
+                for op in [And, Or, Xor, Xnor] {
+                    let expected = by_bit(width, |i| {
+                        apply_binary(op.table(), left.bit(i), extended.bit(i))
+                    });
+                    assert_eq!(bitwise(op, &left, &right), expected);
+                    assert_eq!(bitwise(op, &right, &left), expected);
+                }
+            }
+        }
+        let mut value = FourStateValue::zero(129);
+        value.set_bit(0, FourStateBit::HighImpedance);
+        assert_eq!(truth(&value), FourStateBit::Unknown);
+        value.set_bit(128, FourStateBit::One);
+        assert_eq!(truth(&value), FourStateBit::One);
     }
 
     /// Every state, at every width around the boundary, read back exactly.
