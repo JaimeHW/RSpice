@@ -197,6 +197,11 @@ impl VoltageSources {
         })
     }
 
+    #[inline]
+    pub(super) fn pulse_phase_margin(time: Value) -> Value {
+        time.abs() * (4.0 * Value::EPSILON)
+    }
+
     /// A narrow ramp or a sample sufficiently close to a corner can
     /// lose its local coordinate when subtracting whole periods. Only
     /// resolve those samples on the same clocks as the physical sides.
@@ -207,7 +212,7 @@ impl VoltageSources {
         phase: Value,
     ) -> Value {
         let [delay, rise, fall, width, period] = timing;
-        let margin = time.abs() * (4.0 * Value::EPSILON);
+        let margin = Self::pulse_phase_margin(time);
         let narrow = time.abs() * Value::EPSILON.sqrt();
         if !DERIVATIVE && rise >= narrow && fall >= narrow {
             // A flat interval already publishes the exact level. On an

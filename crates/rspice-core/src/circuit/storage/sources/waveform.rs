@@ -707,6 +707,17 @@ impl VoltageSources {
                 } else {
                     t_rel
                 };
+                // Low-duty pulses spend most samples between the end of the
+                // fall and the next reset. Check both margins in parallel,
+                // leaving Xyce's accepted-step tolerance and all corners to
+                // the full evaluator.
+                let margin = Self::pulse_phase_margin(time);
+                if !DERIVATIVE
+                    && !xyce_boundaries
+                    && ((t > rise + width + fall + margin) & (t < period - margin))
+                {
+                    return *v1;
+                }
                 let t = Self::published_pulse_phase::<DERIVATIVE>(
                     [delay, rise, fall, width, period],
                     time,
