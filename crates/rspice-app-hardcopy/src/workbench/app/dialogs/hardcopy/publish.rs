@@ -765,8 +765,6 @@ fn metadata_for(
             .revision()
             .get()
             .to_string(),
-        resolved.source_key(),
-        &resolved.authority().revision().get().to_string(),
         &rspice_hardcopy::render::short_digest(resolved.authority().content_digest()),
     );
     // Keep identity fields intact; the renderer wraps provenance to the
@@ -776,22 +774,14 @@ fn metadata_for(
     Ok(metadata)
 }
 
-/// The header's project line and the footer's source line. The header's
-/// title already names the source, so the project line does not repeat it;
-/// the digest is the short form a page prints, the whole of it kept in the
-/// file's metadata.
-fn identity_lines(
-    project: &str,
-    project_revision: &str,
-    source_key: &str,
-    source_revision: &str,
-    source_digest: &str,
-) -> (String, String) {
+/// The header's project line and the footer's line. The header already names
+/// the source and its revision, so neither repeats it; the footer tells two
+/// prints of it apart by what they hold. The digest is the short form a page
+/// prints, the whole of it kept in the file's metadata.
+fn identity_lines(project: &str, project_revision: &str, source_digest: &str) -> (String, String) {
     (
         format!("{project} \u{00b7} revision {project_revision}"),
-        format!(
-            "Source {source_key} \u{00b7} revision {source_revision} \u{00b7} content {source_digest}"
-        ),
+        format!("Content fingerprint {source_digest}"),
     )
 }
 
