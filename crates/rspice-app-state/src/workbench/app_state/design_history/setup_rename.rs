@@ -346,26 +346,27 @@ fn moved_name(name: &str, current: bool, paths: &PathMappings) -> Result<Option<
         return Ok(Some(address.to_owned()));
     }
     let deck = target.engine_name().map_err(|error| error.to_string())?;
-    let (written, drawn) = (
-        name.split('.').collect::<Vec<_>>(),
-        address
-            .trim_start_matches('/')
-            .split('/')
-            .collect::<Vec<_>>(),
-    );
-    if written.len() != drawn.len() {
+    let written = ProbeTarget::parse(name).map_err(|error| error.to_string())?;
+    if written.scope.depth() != target.scope.depth() {
         return Ok(Some(deck));
     }
-    let follow = |(written, drawn): (&&str, &&str)| {
+    let follow = |(written, drawn): (&String, &String)| {
         if written.eq_ignore_ascii_case(drawn) {
-            (*written).to_owned()
+            written.clone()
         } else if written.chars().any(|c| c.is_ascii_uppercase()) {
-            (*drawn).to_owned()
+            drawn.clone()
         } else {
             drawn.to_ascii_lowercase()
         }
     };
-    let moved = written.iter().zip(&drawn).map(follow).collect::<Vec<_>>();
+    let moved = written
+        .scope
+        .segments()
+        .iter()
+        .zip(target.scope.segments())
+        .chain(std::iter::once((&written.leaf, &target.leaf)))
+        .map(follow)
+        .collect::<Vec<_>>();
     Ok(Some(moved.join(".")))
 }
 
@@ -469,6 +470,12 @@ mod tests {
         assert_eq!(
             moved_name("/X1/out", false, &block).unwrap().as_deref(),
             Some("/X2/out")
+        );
+        assert_eq!(
+            moved_name("x1.Xstage.Out", false, &block)
+                .unwrap()
+                .as_deref(),
+            Some("x2.Xstage.Out")
         );
         assert_eq!(moved_name("out", false, &block).unwrap(), None);
         assert_eq!(
