@@ -138,7 +138,7 @@ pub fn measurement_panel(
                     };
                     let rows = ((room / TABLE_ROW_H).ceil() as usize + 1).min(measured.rows);
                     let values: Vec<Cell> = (0..rows)
-                        .map(|row| Cell::quantity(measured.row(model, row, wording).value))
+                        .map(|row| measured.row(model, row, wording).cell())
                         .collect();
                     value_column_width(ui, &values)
                 }
@@ -156,8 +156,8 @@ pub fn measurement_panel(
                     .state(state)
                     .show(ui, |row| {
                         let row = measured.row(model, row, wording);
+                        let value = row.cell();
                         let name = Cell::faint(row.label);
-                        let value = Cell::quantity(row.value);
                         values.push(value.clone());
                         vec![
                             match (&row.keep, wording.keep_refusal) {
@@ -351,6 +351,7 @@ impl Measurements {
         let absent = || MeasurementRow {
             label: String::new(),
             value: READOUT_ABSENT.to_owned(),
+            unavailable: false,
             keep: None,
         };
         let at = self
@@ -378,6 +379,7 @@ impl Measurements {
                 return MeasurementRow {
                     label: name,
                     value: format!("Unavailable: {error}"),
+                    unavailable: true,
                     keep: None,
                 };
             }
@@ -429,6 +431,7 @@ impl Measurements {
         MeasurementRow {
             label: format!("{name} {what}"),
             value,
+            unavailable: false,
             keep: keeps(trace, measured.branch).then(|| format!("{function}({named})")),
         }
     }
@@ -727,7 +730,21 @@ impl MeasurementsMemo {
 pub struct MeasurementRow {
     pub label: String,
     pub value: String,
+    /// Whether `value` says why the trace has no reading here.
+    pub unavailable: bool,
     pub keep: Option<String>,
+}
+
+impl MeasurementRow {
+    /// The value as the table's column holds it. A reason is longer than the
+    /// column, so it is read by resting the pointer on the word.
+    fn cell(&self) -> Cell {
+        if self.unavailable {
+            Cell::faint("Unavailable").hint(self.value.clone())
+        } else {
+            Cell::quantity(self.value.clone())
+        }
+    }
 }
 
 /// The traces the readout lists, in row order.
