@@ -199,9 +199,11 @@ fn seeded_values(count: usize) -> Vec<f64> {
         .collect()
 }
 
+/// The resistors of one model share what its card draws, also where the value
+/// waits for the temperature, as in LTspice 26.1.1.
 #[test]
-fn each_resistor_consumes_one_model_sample_in_both_stamp_forms() {
-    let expected = seeded_values(2);
+fn the_resistors_of_a_model_share_its_sample_in_both_stamp_forms() {
+    let expected = seeded_values(1)[0];
     for tolerance in [0, 1000] {
         let source = format!(
             "* instance sampling\n.OPTIONS SEED=37\n.OPTIONS DEVICE ZERORESISTANCETOL={tolerance}\n\
@@ -211,7 +213,7 @@ fn each_resistor_consumes_one_model_sample_in_both_stamp_forms() {
         let result = Engine::default()
             .run_dc_op(&Netlist::parse(&source).unwrap())
             .unwrap();
-        for (name, expected) in ["V1", "V2"].into_iter().zip(&expected) {
+        for name in ["V1", "V2"] {
             let actual = -1.0 / result.branch_current_named(name).unwrap();
             assert!(
                 (actual - expected).abs() < 1e-8,

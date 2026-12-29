@@ -384,6 +384,10 @@ fn a_tolerance_that_cannot_be_drawn_is_refused_by_model_and_parameter() {
         (".model rm r(r=1 dev/odd=5%)", ["RM", "ODD", "R "]),
         (".model rm r(r=1 dev=-5%)", ["RM", "-5", "R "]),
         (".model rm r(r=1 lot/12=5%)", ["RM", "12", "R "]),
+        (
+            ".model rm r(r=1 file=\"a\" dev=5%)",
+            ["RM", "FILE", "NOT A NUMBER"],
+        ),
     ] {
         let error = refusal(card).to_uppercase();
         for name in names {
@@ -640,6 +644,57 @@ fn a_mixed_model_in_a_scaled_subcircuit_is_the_same_however_it_is_run() {
             }
         }
         assert_eq!(joined, bits(&whole), "{settled:?}");
+    }
+}
+
+/// A trial solved by itself, from what the study settled, draws the spreads
+/// of a model written inside a subcircuit as the whole study does.
+#[test]
+fn a_trial_by_itself_draws_the_spreads_of_a_model_inside_a_subcircuit() {
+    let supply = "I1 0 a 1m\nI2 0 b 1m\nX1 a cell\nX2 b cell";
+    let decks = [
+        format!("{supply}\n.subckt cell x\n.model rm r(r=1 dev=20%)\nR1 x 0 rm 1k\n.ends"),
+        format!("{supply}\n.subckt cell x\n.model rm r(r=1 lot=20%)\nR1 x 0 rm 1k\n.ends"),
+        format!(
+            "{supply} w=10\n.subckt cell x w=20\n.model rm r(r=1 dev={{w}}%)\n\
+             R1 x 0 rm 1k\n.ends"
+        ),
+        format!(
+            "{supply}\n.subckt cell x\nX3 x inner\n.subckt inner y\n\
+             .model rm r(r=1 dev=20%)\nR1 y 0 rm 1k\n.ends\n.ends"
+        ),
+    ];
+    for body in decks {
+        let deck = format!("inside\n{body}\n.end\n");
+        let whole = run(&deck, &trials(6));
+        let (settled, own) = Engine::default()
+            .settle_monte_carlo_spreads(
+                &Netlist::parse(&deck).unwrap(),
+                &MonteCarloStudyConfig::new(6, 1, Vec::new()),
+                &NoAbort,
+            )
+            .unwrap();
+        assert!(own, "{deck}");
+        for node in ["a", "b"] {
+            assert!(!constant(at(&whole, node)), "{deck}");
+        }
+        for first_trial in 0..6 {
+            let single = run(
+                &deck,
+                &MonteCarloRunConfig {
+                    first_trial,
+                    settled: Some(settled),
+                    ..trials(1)
+                },
+            );
+            for node in ["a", "b"] {
+                assert_eq!(
+                    at(&single, node)[0].to_bits(),
+                    at(&whole, node)[first_trial].to_bits(),
+                    "trial {first_trial}, V({node})\n{deck}"
+                );
+            }
+        }
     }
 }
 

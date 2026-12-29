@@ -3193,6 +3193,7 @@ fn fixed_stream_steps_are_the_steps_evaluating_takes() {
         ("2*w+sqrt(l*w)", true),
         ("4n*t+sw*agauss(0,1.0,1)*(4n*(s/sqrt(l*w)))", true),
         ("-gauss(1,0.1)+AGAUSS(0,1,3)**2 && w", true),
+        ("1+gauss(0.1)", true),
         ("agauss(0,1,0)", false),
         ("agauss(0,w,1)", false),
         ("if(w>1,agauss(0,1,1),0)", false),
