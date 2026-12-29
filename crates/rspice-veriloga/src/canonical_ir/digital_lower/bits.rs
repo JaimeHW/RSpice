@@ -471,25 +471,34 @@ impl QueryOperand<'_> {
         Some((two_state, self.first.into_iter().map(extent).chain(axes)))
     }
 
+    // Whole unpacked elements have the enum type. Selecting into a
+    // packed enum instead yields an ordinary integral value.
+    fn enum_origin(&self, lowerer: &ProcessLowerer<'_>, arm: Option<&Expression>) -> Option<Span> {
+        let enums = lowerer.constants.enums.as_ref()?;
+        if let Some((name, consumed)) = self.object {
+            let &span = enums.get(name)?;
+            return (lowerer.lookup_local(name).is_none()
+                && (consumed == 0 || consumed <= unpacked_rank(lowerer, name)))
+            .then_some(span);
+        }
+        if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = query_source(arm?)?
+            && let crate::ast::IntegralCastTarget::Width(ty) = &cast.target
+            && let Expression::Identifier(id) = ty.as_ref()
+            && named_cast_layout(lowerer, ty).is_some()
+        {
+            return enums.get(&id.name).copied();
+        }
+        None
+    }
+
     fn compatible(&self, other: &Self, lowerer: &ProcessLowerer<'_>) -> Option<bool> {
         let a_array = self.is_array(lowerer);
         let b_array = other.is_array(lowerer);
         if !a_array || !b_array {
             return Some(a_array == b_array);
         }
-        // Integral shape alone does not make independently declared
-        // enumerations equivalent. The scope owns both declaration Arcs.
-        if let Some(enums) = &lowerer.constants.enums {
-            let id = |value: &Self| {
-                let name = value.object?.0;
-                enums
-                    .get(name)
-                    .filter(|_| lowerer.lookup_local(name).is_none())
-                    .map(std::sync::Arc::as_ptr)
-            };
-            if id(self) != id(other) {
-                return Some(false);
-            }
+        if self.enum_origin(lowerer, None) != other.enum_origin(lowerer, None) {
+            return Some(false);
         }
         let (a, left) = self.array_shape(lowerer)?;
         let (b, right) = other.array_shape(lowerer)?;

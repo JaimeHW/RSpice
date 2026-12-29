@@ -53,8 +53,9 @@ fn bounds(
         let describe = |arm: &Expression, axes: &mut Dimensions| {
             let value = direct_operand(lowerer, shapes, arm)?;
             let signed = value.element.signed;
+            let origin = value.enum_origin(lowerer, Some(arm));
             let two_state = fill(lowerer, shapes, arm, value, axes, true)?;
-            Some((signed, two_state))
+            Some((signed, two_state, origin))
         };
         // A preserving operator can also wrap an inner conditional.
         let mut arms = source.query_arms_by(dimension_source);

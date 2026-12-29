@@ -10,13 +10,13 @@ pub(crate) struct ObjectTypes {
     pub enums: EnumOrigins,
 }
 
-// Aliases share their enum declaration. Keep the small subset of
-// names with nominal identity out of the ordinary object layouts.
-pub(crate) type EnumOrigins = Option<Arc<HashMap<SmolStr, Arc<SvEnumeration>>>>;
+// Enum aliases and their members share the declaration span used by
+// SvTypes::can_assign. Keep nominal identity out of ordinary layouts.
+pub(crate) type EnumOrigins = Option<Arc<HashMap<SmolStr, crate::source::Span>>>;
 
 fn inherit_enum(enums: &mut EnumOrigins, name: &SmolStr, source: &str) {
     if let Some(map) = enums
-        && let Some(identity) = map.get(source).cloned()
+        && let Some(&identity) = map.get(source)
     {
         Arc::make_mut(map).insert(name.clone(), identity);
     }
@@ -49,17 +49,24 @@ impl ObjectTypes {
 
     pub fn of(module: &Module) -> Self {
         let mut types = HashMap::new();
-        let mut enums: EnumOrigins = None;
+        let mut enums = HashMap::new();
         // A cast of the form T'(expr) can name a typedef even in a module
         // with no explicit type queries. Its width is resolved in exactly
         // the same dependency graph as any other constant dimension.
         if let Some(table) = &module.sv_types {
+            if module.queries_bits {
+                enums.extend(
+                    table
+                        .enumerators
+                        .iter()
+                        .map(|(name, &span)| (name.clone(), span)),
+                );
+            }
             for (name, data) in &table.aliases {
                 if module.queries_bits
                     && let Some(identity) = &data.enumeration
                 {
-                    Arc::make_mut(enums.get_or_insert_with(Default::default))
-                        .insert(name.clone(), identity.clone());
+                    enums.insert(name.clone(), identity.span);
                 }
                 types.insert(
                     name.clone(),
@@ -88,7 +95,7 @@ impl ObjectTypes {
         }
         let mut scope = Self {
             values: Some(Arc::new(types)),
-            enums,
+            enums: (!enums.is_empty()).then(|| Arc::new(enums)),
         };
         if module.queries_bits {
             scope.add_objects(module, false);

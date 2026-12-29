@@ -301,6 +301,29 @@ fn conditional_fixed_array_queries_keep_element_and_unpacked_axes() {
 }
 
 #[test]
+fn packed_enum_choices_keep_axes_only_for_the_same_declaration() {
+    let source = r#"module m;
+        typedef enum logic [7:4] {RED,GREEN} color_t;
+        typedef color_t alias_t;
+        typedef enum logic [7:4] {ON,OFF} flag_t;
+        color_t x,a[0:1]; alias_t y; flag_t z; logic [7:4] plain;
+        int i;
+        localparam int FIRST=$left(i?x:y);
+        logic [11:0] result;
+        initial begin
+            i=1;
+            result={FIRST===7,$right(i?x:RED)===4,$left(i?RED:GREEN)===7,
+                $left(i?color_t'(plain):a[i])===7,
+                $left(i?x:z)===3,$right(i?x:plain)===0,$left(i?plain:x)===3,
+                $left(i?RED:ON)===3,$right(i?x:flag_t'(plain))===0,
+                $left(i?x:(i?y:z))===3,$left(i?x:(i?y:a[0]))===7,
+                $left(i?alias_t'(plain):color_t'(x))===7};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["result"]), ["111111111111"]);
+}
+
+#[test]
 fn enum_array_queries_preserve_aliases_and_check_each_specialization() {
     let source = r#"package palette;
         typedef enum logic [7:4] {RED,GREEN} color_t;
