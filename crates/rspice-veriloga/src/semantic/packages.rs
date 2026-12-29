@@ -785,6 +785,13 @@ impl BoundModule {
             {
                 net.kind = bound.kind;
                 if let Some(data) = &bound.packed {
+                    if data.record.is_some()
+                        && let Some(first) = net.items.first()
+                    {
+                        // The storage range is private. Record patterns are sized by
+                        // member, even for a net with a user-defined resolver.
+                        module.packed_rows.remove(&first.name);
+                    }
                     net.range = data.range.clone();
                     net.signedness = data.signedness;
                 }
