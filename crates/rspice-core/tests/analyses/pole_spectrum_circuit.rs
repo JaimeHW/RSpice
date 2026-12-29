@@ -10,6 +10,51 @@ const LOSSLESS_LC: &str = "L1 a 0 1\nL2 b 0 3\nC1 a 0 3\nC2 b 0 5\nCc a b 4\n";
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn transfer_and_natural_poles_share_resolved_shunts() {
+    for (option, gain, pole) in [("rshunt=1k", 0.5, -2000.), ("cshunt=1u", 1., -500.)] {
+        let deck = Netlist::parse(&format!(
+            "RC shunts\n.options {option}\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1u\n.pz in 0 out 0 vol pz\n.end"
+        )).unwrap();
+        for (engine, gain, pole) in [
+            (Engine::default(), gain, pole),
+            (
+                Engine::new_with_resolved_config(Default::default()),
+                1.,
+                -1000.,
+            ),
+        ] {
+            let circuit = engine.build_circuit(&deck).unwrap();
+            let node = |name| circuit.get_node_by_name(name).unwrap();
+            let spectrum = engine.run_pole_spectrum(&deck).unwrap();
+            assert_eq!(spectrum.poles.len(), 1);
+            assert!((spectrum.poles[0] - pole).norm() < 1e-8);
+            for transfer in [
+                engine
+                    .run_pz_from_card_with_abort(&deck, &deck.analyses[0], &rspice_core::NoAbort)
+                    .unwrap(),
+                engine
+                    .run_pz_ports(
+                        &deck,
+                        node("in"),
+                        None,
+                        node("out"),
+                        None,
+                        false,
+                        true,
+                        true,
+                    )
+                    .unwrap(),
+            ] {
+                assert!((transfer.dc_gain.unwrap() - gain).abs() < 1e-12);
+                assert_eq!(transfer.poles.len(), 1);
+                assert!((transfer.poles[0] - pole).norm() < 1e-8);
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn exact_lossless_and_weakly_damped_circuits_have_physical_stability_verdicts() {
     let engine = Engine::default();
     for damping in [0.0, 2.0f64.powi(-60), -2.0f64.powi(-60), 2.0f64.powi(-10)] {

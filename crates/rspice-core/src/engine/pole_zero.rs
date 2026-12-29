@@ -796,7 +796,9 @@ impl Engine {
         compute_zeros: bool,
         abort: &dyn AbortSignal,
     ) -> Result<PoleZeroResult, SimulationError> {
-        self.extract_pz_ports(
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
+        self.resolved_for_netlist(netlist).extract_pz_ports(
             netlist,
             PzPorts {
                 input_pos,
@@ -1019,8 +1021,11 @@ impl Engine {
         card: &crate::netlist::AnalysisCommand,
         abort: &dyn AbortSignal,
     ) -> Result<PoleZeroResult, SimulationError> {
-        let ports = PzPorts::resolve(self, netlist, card, abort)?;
-        self.extract_pz_ports(netlist, ports, &mut StudyContext::default(), abort)
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
+        let engine = self.resolved_for_netlist(netlist);
+        let ports = PzPorts::resolve(&engine, netlist, card, abort)?;
+        engine.extract_pz_ports(netlist, ports, &mut StudyContext::default(), abort)
     }
 }
 

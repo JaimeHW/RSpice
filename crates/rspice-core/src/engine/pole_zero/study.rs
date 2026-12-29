@@ -84,6 +84,8 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         if self.small_signal_state.is_some()
             || netlist.analyses.iter().enumerate().any(|(index, command)| {
                 matches!(command, crate::netlist::AnalysisCommand::PoleZero { .. })
@@ -101,9 +103,10 @@ impl Engine {
             method: Some(method),
             ..Default::default()
         };
-        let ports = PzPorts::resolve(self, netlist, card, abort)?;
-        let mut result = self.extract_pz_ports(netlist, ports, &mut study, abort)?;
-        self.ensure_result_values(
+        let engine = self.resolved_for_netlist(netlist);
+        let ports = PzPorts::resolve(&engine, netlist, card, abort)?;
+        let mut result = engine.extract_pz_ports(netlist, ports, &mut study, abort)?;
+        engine.ensure_result_values(
             result
                 .retained_value_count()
                 .saturating_add(study.sites.len().saturating_mul(3))

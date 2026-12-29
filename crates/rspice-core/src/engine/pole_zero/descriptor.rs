@@ -203,6 +203,8 @@ impl Engine {
     ) -> Result<PoleSpectrum, SimulationError> {
         let progress = StudyProgress::new(abort)?;
         let setup = progress.stage(0.0, 0.2);
+        let rebound = self.ambient_deck(netlist, abort)?;
+        let netlist = rebound.as_deref().unwrap_or(netlist);
         let engine = self.resolved_for_netlist(netlist);
         let circuit = engine.build_time_domain_circuit_with_abort(netlist, &setup)?;
         Self::ensure_pz_circuit(
