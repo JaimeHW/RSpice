@@ -831,6 +831,8 @@ jobs:
           cache: ${{ runner.arch == 'ARM64' && 'mixed-corpus' || 'test-linux' }}
           save: ${{ runner.arch == 'ARM64' }}
       - name: Build the corpus runner (${{ env.ROUTE }})
+        env:
+          RSPICE_GIT_REV: ${{ github.sha }}
         run: >-
           cargo build --locked --release -p rspice-conformance
           ${{ env.ROUTE == 'native' && '--features veriloga-native' || '' }}
@@ -898,6 +900,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y iverilog
           iverilog -V
+      # The ordinary ratchet permits expected refusals. C7 and C8 must
+      # execute every transient comparison, including C7's live O3 replay.
+      - name: Require all C7 and C8 comparisons (${{ env.ROUTE }})
+        env:
+          RSPICE_MIXED_ORACLES_REQUIRED: "1"
+        run: >-
+          target/release/rspice-mixed-corpus run --design C7,C8
+          --analysis tran --strict --expect-route ${{ env.ROUTE }}
+          ${{ env.ROUTE == 'worker' && '--worker crates/rspice-app/web' || '' }}
+          --shard ${{ matrix.shard }}/2
       - name: Mixed corpus (${{ env.ROUTE }}, shard ${{ matrix.shard }} of 2)
         shell: bash
         run: >-
@@ -906,6 +918,15 @@ jobs:
           --expect-route ${{ env.ROUTE }}
           ${{ env.ROUTE == 'worker' && '--worker crates/rspice-app/web' || '' }}
           --shard ${{ matrix.shard }}/2
+      - name: Require the SystemVerilog ladder in Chrome
+        if: env.ROUTE == 'worker' && matrix.shard == 2
+        env:
+          RSPICE_WORKER_HOST: python3 tools/ci/browser_worker_host.py
+        run: >-
+          target/release/rspice-mixed-corpus run --design C8 --variant sv
+          --analysis tran --strict --expect-route worker
+          --worker crates/rspice-app/web --jobs 1
+          --expect-quantity ovs:O6,codes:O6,xab:O7,sv_clock:O6,sv_biquad:O6,sv_codes:O6,sv_plateaus:O6
       # One design's cells again through the same worker in headless Chrome
       # (tools/ci/browser_worker_host.py), ratcheted against the worker rows
       # the Node runs match. C12 takes Verilog-A JIT models, HDL processes and
