@@ -9266,6 +9266,7 @@ mod runtime_sources {
     pub mod spice_expr;
 }
 use runtime_sources::{analog_effects, spice_expr};
+pub use analog_effects::AnalogTaskKind;
 use runtime::arithmetic;
 pub mod runtime {
     pub use crate::PortableMath;
