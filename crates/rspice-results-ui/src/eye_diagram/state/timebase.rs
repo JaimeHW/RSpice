@@ -33,9 +33,10 @@ const NOT_ABOVE_ZERO: &str = "The unit interval has to be above 0 s.";
 ///
 /// Both spellings are in daily use — a SerDes is quoted in gigabits per
 /// second, a DDR strobe in picoseconds — so both are accepted and
-/// disambiguated the way an engineer would: an explicit `b/s`, `bps` or
-/// `baud` is a rate, and so is any bare magnitude above a kilo, because
-/// nobody folds an eye at a thousand seconds.
+/// disambiguated the way an engineer would: an explicit `b/s`, `bps`, `baud`
+/// or `Hz`, the frequency of the clock that sends the bits, is a rate, and so
+/// is any bare magnitude above a kilo, because nobody folds an eye at a
+/// thousand seconds.
 pub fn parse_eye_timebase(input: &str) -> Result<f64, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -45,7 +46,7 @@ pub fn parse_eye_timebase(input: &str) -> Result<f64, String> {
     let lowered = trimmed.to_ascii_lowercase();
     let mut is_rate = false;
     let mut magnitude = trimmed;
-    for suffix in ["bits/s", "bit/s", "baud", "bps", "b/s"] {
+    for suffix in ["bits/s", "bit/s", "baud", "bps", "b/s", "hz"] {
         if let Some(stripped) = lowered.strip_suffix(suffix) {
             is_rate = true;
             magnitude = &trimmed[..stripped.len()];
@@ -95,6 +96,9 @@ mod tests {
             "100Megb/s",
             "100M",
             "100mb/s",
+            "100 MHz",
+            "100MHZ",
+            "100000 kHz",
         ] {
             assert_eq!(parse_eye_timebase(rate), Ok(1.0 / 100e6), "{rate}");
         }
