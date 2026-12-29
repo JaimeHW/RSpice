@@ -195,6 +195,11 @@ fn display_options_rows(
         };
     }
 
+    rows.checks(
+        "Plot colors",
+        &mut [("Match nets to plotted traces", &mut draft.match_plot_colors)],
+    );
+
     // The paper edge is not among them: it is always drawn.
     rows.checks(
         "Sheet layers",

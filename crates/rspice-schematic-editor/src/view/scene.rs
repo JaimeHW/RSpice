@@ -203,7 +203,23 @@ pub fn draw_content(
         }
         let selected = view.editor.selection.has_bus(bus.id)
             || band_wires.is_some_and(|band| band.takes_polyline(&bus.points));
-        draw_bus(painter, viewport, bus, selected, palette);
+        if let Some(&(colour, lit)) = overlays.wire_traces.get(&bus.id) {
+            if selected || lit {
+                draw_hover_halo(
+                    painter,
+                    viewport,
+                    &bus.points,
+                    bus_band_width_pt(viewport.zoom, painter.pixels_per_point()),
+                );
+            }
+            let traced = Palette {
+                wire: colour,
+                ..*palette
+            };
+            draw_bus(painter, viewport, bus, false, &traced);
+        } else {
+            draw_bus(painter, viewport, bus, selected, palette);
+        }
     }
 
     // Wires of one style that meet end to end are painted as one path, so the
@@ -249,21 +265,13 @@ pub fn draw_content(
             | SchematicNetHighlighting::SelectedNetAcrossHierarchy
             | SchematicNetHighlighting::Off => ConductorInk::Plain,
         };
-        let traced =
-            overlays
-                .wire_traces
-                .get(&wire.id)
-                .map_or(ConductorInk::Plain, |(colour, lit)| {
-                    if *lit {
-                        ConductorInk::TracedLit(*colour)
-                    } else {
-                        ConductorInk::Traced(*colour)
-                    }
-                });
-        let ink = if is_selected {
-            ConductorInk::Selected
-        } else {
-            net_ink.max(traced)
+        let ink = match overlays.wire_traces.get(&wire.id) {
+            Some(&(colour, lit)) if lit || is_selected || net_ink == ConductorInk::Highlighted => {
+                ConductorInk::TracedLit(colour)
+            }
+            Some(&(colour, _)) => ConductorInk::Traced(colour),
+            None if is_selected => ConductorInk::Selected,
+            None => net_ink,
         };
         if ink != ConductorInk::Plain {
             inked_wires.insert(index, ink);
@@ -302,6 +310,14 @@ pub fn draw_content(
     };
     for (ink, chains) in chains.iter() {
         for chain in chains {
+            if matches!(ink, ConductorInk::TracedLit(_)) {
+                let width = super::drawing::conductor_width_pt(
+                    viewport.zoom,
+                    painter.pixels_per_point(),
+                    ink.emphasis(),
+                );
+                draw_hover_halo(painter, viewport, chain, width);
+            }
             draw_conductor(painter, viewport, chain, *ink, palette);
         }
     }

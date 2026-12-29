@@ -295,14 +295,17 @@ type TraceInks = (
 /// name alike.
 fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
     use rspice_schematic_editor::view::scene::normalized_probe_expression;
-    let traces = state.results.plotted_traces();
-    if traces.is_empty()
+    if !state.design.schematic_visibility.match_plot_colors
         || !state.model.simulation.source.cross_probe.is_current_at(
             &state.model.workspace.content.active_view,
             &state.model.workspace.content.occurrence_path(),
             state.model.schematic.topology_version(),
         )
     {
+        return (HashMap::new(), HashMap::new());
+    }
+    let traces = state.results.plotted_traces();
+    if traces.is_empty() {
         return (HashMap::new(), HashMap::new());
     }
     let colours: HashMap<String, egui::Color32> = traces
@@ -318,19 +321,43 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
         .map(normalized_probe_expression);
     let occurrence = state.model.workspace.content.occurrence_path();
     let mut wires = HashMap::new();
-    for net in super::interaction::live_design_nets(state.model).iter() {
-        let Some(spelling) =
-            crate::state::OccurrenceProbeSpelling::for_leaf(&occurrence, 'V', &net.name)
-        else {
-            continue;
-        };
+    let digital = colours
+        .keys()
+        .any(|name| name.starts_with("d(") || name.starts_with("e("));
+    let lookup = |quantity, leaf: &str| {
+        let spelling =
+            crate::state::OccurrenceProbeSpelling::for_leaf(&occurrence, quantity, leaf)?;
         let key = normalized_probe_expression(spelling.engine());
-        let Some(colour) = colours.get(&key) else {
-            continue;
-        };
+        let colour = *colours.get(&key)?;
         let lit = selected.as_ref() == Some(&key) || pointed.as_ref() == Some(&key);
-        for wire in &net.wire_ids {
-            wires.insert(*wire, (*colour, lit));
+        Some((colour, lit))
+    };
+    for net in super::interaction::live_design_nets(state.model).iter() {
+        if net.wire_ids.is_empty() {
+            continue;
+        }
+        let voltage = lookup('V', &net.name);
+        let logic = if digital {
+            lookup('D', &net.name).or_else(|| lookup('E', &net.name))
+        } else {
+            None
+        };
+        // For a mixed net, prefer the focused trace, then its logic lane.
+        if let Some(ink) = voltage.filter(|(_, lit)| *lit).or(logic).or(voltage) {
+            for wire in &net.wire_ids {
+                wires.insert(*wire, ink);
+            }
+        }
+    }
+    if digital {
+        for bus in &state.model.schematic.document().buses {
+            let Some(vector) = &bus.declaration else {
+                continue;
+            };
+            let name = format!("{}[{}:{}]", vector.name, vector.msb, vector.lsb);
+            if let Some(ink) = lookup('D', &name) {
+                wires.insert(bus.id, ink);
+            }
         }
     }
     (wires, colours)

@@ -812,6 +812,7 @@ mod ui_session_tests {
             parameter_labels: SchematicParameterLabelVisibility::Hidden,
             wire_routing: SchematicWireRoutingStyle::FortyFiveDegree,
             net_highlighting: SchematicNetHighlighting::Off,
+            match_plot_colors: false,
         };
 
         let serialized =

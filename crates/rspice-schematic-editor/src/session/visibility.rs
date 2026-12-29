@@ -99,7 +99,7 @@ impl SchematicNetHighlighting {
 
 /// Complete device-local schematic display policy.
 ///
-/// Keeping all five controls in one value gives Apply/Cancel true
+/// Keeping these controls in one value gives Apply/Cancel true
 /// transactional semantics and prevents partial frame-by-frame publication.
 ///
 /// Earlier builds also saved a `hierarchy` choice for a dimmed parent drawn
@@ -107,7 +107,7 @@ impl SchematicNetHighlighting {
 /// coordinates have no defined map onto its instance footprint), and so is the
 /// choice; a policy saved with it still loads, because unknown fields are
 /// ignored here rather than refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SchematicVisibilityPolicy {
     pub annotations: SchematicAnnotationVisibility,
@@ -115,4 +115,18 @@ pub struct SchematicVisibilityPolicy {
     pub parameter_labels: SchematicParameterLabelVisibility,
     pub wire_routing: SchematicWireRoutingStyle,
     pub net_highlighting: SchematicNetHighlighting,
+    pub match_plot_colors: bool,
+}
+
+impl Default for SchematicVisibilityPolicy {
+    fn default() -> Self {
+        Self {
+            annotations: Default::default(),
+            back_annotation: Default::default(),
+            parameter_labels: Default::default(),
+            wire_routing: Default::default(),
+            net_highlighting: Default::default(),
+            match_plot_colors: true,
+        }
+    }
 }
