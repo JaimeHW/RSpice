@@ -182,15 +182,15 @@ fn storing_symbol_document_remaps_rotated_and_mirrored_instance_wires() {
         .schematic_buffers
         .get("work/top/schematic")
         .expect("parent schematic remains open");
-    // Turned and mirrored, IN leaves the body downward: the held end follows
-    // its tip, leaves it down, and the wire is laid square back to the far
-    // end, which stays.
+    // The old tip at y=80 is inside the rotated block's routing bounds.
+    // Leave the new tip downward, bend at the boundary and keep the far end.
+    assert_eq!(parent.document().components[0].bounding_box().3, 90);
     assert_eq!(
         parent.document().wires[0].points,
         vec![
             Point::new(120, 60),
-            Point::new(120, 80),
-            Point::new(90, 80),
+            Point::new(120, 90),
+            Point::new(90, 90),
             Point::new(90, 120)
         ]
     );
