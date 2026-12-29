@@ -380,6 +380,40 @@ fn repeated_pwl_holds_keep_the_first_pass_without_scheduling_idle_cycles() {
 }
 
 #[test]
+fn reverse_file_repeats_use_physical_clocks_without_a_line_or_capacitor() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    use rspice_core::netlist::{ElementKind, SourceSpec};
+    let path = "rspice-reverse-repeat.csv";
+    register_table(path, std::sync::Arc::from(&b"0 0\n1 1\n2 0\n"[..]));
+    let engine = Engine::default();
+    for (start, expected) in [
+        (0., vec![0., 1., 2., 3., 4., 5., 6., 7., 8.]),
+        (0.5, vec![0., 1., 1.5, 2.5, 3., 4., 4.5, 5.5, 6., 7., 8.]),
+    ] {
+        let mut deck = Netlist::parse(&format!(
+            "reverse\nV1 v 0 PWL(FILE='{path}' R={start} TOFFSET=8)\nR1 v 0 1k\n.end"
+        ))
+        .unwrap();
+        // Reversed time scaling is available through the Rust API.
+        let ElementKind::VoltageSource(SourceSpec::PwlFile { time_scale, .. }) =
+            &mut deck.elements[0].kind
+        else {
+            unreachable!()
+        };
+        *time_scale = -1.;
+        let events = engine
+            .transient_source_event_times_with_abort(&deck, 9., 0.4, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(events, expected);
+        let run = engine.run_tran(&deck, 9., 0.4).unwrap();
+        let values = run.try_voltage_waveform_named("v").unwrap();
+        let peak = run.time.iter().position(|&t| t == 1.).unwrap();
+        assert_eq!(values[peak], 1.);
+    }
+    unregister_table(path);
+}
+
+#[test]
 fn repeated_file_events_skip_inactive_cycles_before_zero() {
     use rspice_core::device::pwl_file::{register_table, unregister_table};
     use rspice_core::engine::TransientStartupMode;

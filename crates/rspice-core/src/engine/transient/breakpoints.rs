@@ -1088,7 +1088,9 @@ impl Engine {
         let repeat = repeat.filter(|&(start, period)| {
             !(period > 0.0 && start > tstop || period < 0.0 && start < breakpoints.minimum_clock())
         });
-        if exact {
+        // Reversed file playback replays toward earlier clocks. The
+        // per-knot physical iterator already handles both directions.
+        if exact || repeat.is_some_and(|(_, period)| period < 0.0) {
             return Self::add_exact_pwl_clock_stream(
                 breakpoints,
                 times,
