@@ -21,7 +21,7 @@ pub struct StatefulEvaluation {
 /// Keep the two clock factors until the input direction is known. A
 /// rounded unit coefficient can underflow even when the action is finite.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TransitionGain {
+struct TransitionGain {
     elapsed: f64,
     width: f64,
 }
@@ -37,7 +37,7 @@ impl TransitionGain {
     };
 
     #[inline]
-    pub(crate) fn apply(self, direction: f64) -> f64 {
+    fn apply(self, direction: f64) -> f64 {
         if self.width == 1. {
             self.elapsed * direction
         } else {
@@ -116,6 +116,10 @@ pub struct TransitionFilter {
     time_tol: Option<f64>,
     /// Earliest corner missed by this trial. Never part of accepted history.
     candidate_refinement: Option<f64>,
+    // A stamp often differentiates the same trial for several columns.
+    // Input and time already live on the candidate. Keep only the timing
+    // arguments and the local slope alongside it, never in accepted state.
+    linearization: Option<([u64; 3], TransitionGain)>,
     candidate_valid: bool,
     /// The accepted time a discrete value the analog block reads stepped at,
     /// while the interval leaving it is solved; see
@@ -152,7 +156,10 @@ impl TransitionFilter {
     /// Answers whether the stated origin changed.
     pub fn set_input_step_origin(&mut self, origin: Option<f64>) -> bool {
         let changed = self.input_step_origin.map(f64::to_bits) != origin.map(f64::to_bits);
-        self.input_step_origin = origin;
+        if changed {
+            self.linearization = None;
+            self.input_step_origin = origin;
+        }
         changed
     }
 
@@ -172,6 +179,7 @@ impl TransitionFilter {
 
     /// Evaluate a transition candidate and expose its exact local input
     /// coefficient without changing accepted history.
+    #[inline]
     pub fn eval_with_input_coefficient(
         &mut self,
         input: f64,
@@ -185,7 +193,7 @@ impl TransitionFilter {
     }
 
     #[inline]
-    pub(crate) fn eval_with_gain(
+    fn eval_with_gain(
         &mut self,
         input: f64,
         time: f64,
@@ -197,6 +205,7 @@ impl TransitionFilter {
             self.candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)?;
         self.candidate = state;
         self.candidate_refinement = refinement;
+        self.linearization = Some(([delay, rise_time, fall_time].map(f64::to_bits), gain));
         self.candidate_valid = true;
         Ok((self.candidate.output, gain))
     }
@@ -307,11 +316,12 @@ impl TransitionFilter {
 
     /// Read-only exact local Jacobian action for one transition candidate.
     ///
-    /// Transient evaluation recomputes the same branch from accepted history
-    /// as the primal candidate. A new ramp has zero gain at its start.
+    /// Transient evaluation reuses a matching trial or computes the same
+    /// branch from accepted history. A new ramp has zero gain at its start.
     /// A step dated at an earlier accepted point can already be partway
     /// through the ramp. Operating-point and small-signal analyses use the
     /// LRM unity approximation.
+    #[inline]
     pub fn eval_derivative(
         &self,
         input: f64,
@@ -324,9 +334,17 @@ impl TransitionFilter {
     ) -> Result<f64, String> {
         Self::validate_direction(input_derivative)?;
         match analysis_type {
-            2 => self
-                .candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)
-                .map(|(_, gain, _)| gain.apply(input_derivative)),
+            2 => {
+                if let Some((timing, gain)) = self.linearization
+                    && time.to_bits() == self.candidate.time.to_bits()
+                    && input.to_bits() == self.candidate.input.to_bits()
+                    && timing == [delay, rise_time, fall_time].map(f64::to_bits)
+                {
+                    return Ok(gain.apply(input_derivative));
+                }
+                self.candidate_evaluation(&self.committed, input, time, delay, rise_time, fall_time)
+                    .map(|(_, gain, _)| gain.apply(input_derivative))
+            }
             0 | 1 | 3 | 4 => {
                 Self::validate_operands(input, time, delay, rise_time, fall_time)?;
                 Ok(input_derivative)
@@ -414,6 +432,20 @@ impl TransitionFilter {
             let gain = Self::settled_gain(&state, input, delay, rise_time, fall_time);
             return Ok((state, gain, None));
         }
+        let event = |start_time| PendingTransitionCheckpoint {
+            start_time,
+            destination: input,
+            rise_time,
+            fall_time,
+        };
+        state.input = input;
+        // An undelayed change at the evaluation time supersedes every
+        // pending edge. There is no interval left to refine or advance.
+        if delay == 0.0 && dated.is_none() {
+            state.pending = None;
+            let gain = Self::apply_transition(&mut state, event(time), time)?;
+            return Ok((state, gain, None));
+        }
         let mut gain = TransitionGain::ZERO;
         let mut start_time = state.time + delay;
         // A positive delay can round onto the current clock tick. A
@@ -432,13 +464,7 @@ impl TransitionFilter {
         if !start_time.is_finite() {
             return Err("transition delay produces a non-finite event time".into());
         }
-        let event = PendingTransitionCheckpoint {
-            start_time,
-            destination: input,
-            rise_time,
-            fall_time,
-        };
-        state.input = input;
+        let event = event(start_time);
         if start_time == state.time {
             state.pending = None;
             gain = Self::apply_transition(&mut state, event, time)?;
@@ -872,6 +898,7 @@ impl TransitionFilter {
         self.candidate.pending = None;
         self.candidate.initialized = true;
         self.candidate_refinement = None;
+        self.linearization = None;
         self.candidate_valid = true;
         Ok(input)
     }
@@ -882,18 +909,21 @@ impl TransitionFilter {
         }
         self.candidate = self.committed.clone();
         self.candidate_valid = false;
+        self.linearization = None;
     }
 
     pub fn commit(&mut self) {
         if self.candidate_valid {
             self.committed = self.candidate.clone();
             self.candidate_valid = false;
+            self.linearization = None;
         }
     }
 
     /// Discard a candidate produced by an earlier complete device pass.
     pub fn begin_evaluation(&mut self) {
         self.candidate_valid = false;
+        self.linearization = None;
     }
 
     /// Validate the candidate that would be committed, without mutation.
@@ -1089,6 +1119,7 @@ impl TransitionFilter {
         self.candidate = self.committed.clone();
         self.candidate_refinement = None;
         self.candidate_valid = false;
+        self.linearization = None;
         self.input_step_origin = None;
     }
 }
@@ -2112,6 +2143,51 @@ mod tests {
             filter.eval(-f64::MAX, 1.75, 0., 1., 1.),
             Ok(-0.5 * f64::MAX)
         );
+    }
+
+    #[test]
+    fn transition_derivatives_reuse_only_the_matching_uncommitted_trial() {
+        let mut filter = seeded_transition(0.);
+        filter.set_input_step_origin(Some(0.));
+        let stamp = |f: &mut TransitionFilter| f.eval(1., 0.5, 0.25, 1., 2.).unwrap();
+        let slope = |f: &TransitionFilter| f.eval_derivative(1., 2., 0.5, 0.25, 1., 2., 2).unwrap();
+        let start = filter.checkpoint();
+        assert_eq!(stamp(&mut filter), 0.25);
+        assert_eq!(slope(&filter), 0.5);
+        assert_eq!(
+            filter.eval_derivative(1., 2., 0.75, 0.25, 1., 2., 2),
+            Ok(1.)
+        );
+        assert_eq!(
+            filter.eval_derivative(-1., 2., 0.5, 0.25, 1., 2., 2),
+            Ok(0.25)
+        );
+        assert_eq!(filter.eval_derivative(1., 2., 0.5, 0., 1., 2., 2), Ok(1.));
+        assert_eq!(
+            filter.eval_derivative(1., 2., 0.5, 0.25, 2., 2., 2),
+            Ok(0.25)
+        );
+        assert!(
+            filter
+                .eval_derivative(1., f64::NAN, 0.5, 0.25, 1., 2., 2)
+                .is_err()
+        );
+        assert_eq!(
+            filter.event_sample_derivative(1., 2., 0.5, 0.25, 1., 2.),
+            Ok(0.)
+        );
+        assert_eq!(slope(&filter), 0.5);
+        filter.set_input_step_origin(None);
+        assert_eq!(slope(&filter), 0.);
+        filter.set_input_step_origin(Some(0.));
+        stamp(&mut filter);
+        filter.commit();
+        assert_eq!(slope(&filter), 0.);
+        filter.restore_checkpoint(&start);
+        filter.set_input_step_origin(Some(0.));
+        stamp(&mut filter);
+        filter.restore_checkpoint(&start);
+        assert_eq!(slope(&filter), 0.);
     }
 
     #[test]

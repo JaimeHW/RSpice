@@ -6,7 +6,7 @@ use crate::{
     GeneratedEvalContext, GeneratedFrequencyResponse,
     timing_filters::{
         PendingTransitionCheckpoint, TransitionAdjustment, TransitionCheckpoint, TransitionFilter,
-        TransitionGain, TransitionSegmentCheckpoint,
+        TransitionSegmentCheckpoint,
     },
 };
 
@@ -17,9 +17,6 @@ pub struct GeneratedTransition {
     slot: usize,
     tolerance: Option<f64>,
     filter: TransitionFilter,
-    // One stamp can read a delayed site for every active derivative column.
-    // Reuse the exact candidate's local action without copying its queue.
-    linearization: Option<([u64; 5], TransitionGain)>,
 }
 
 impl GeneratedTransition {
@@ -30,18 +27,15 @@ impl GeneratedTransition {
             slot,
             tolerance,
             filter,
-            linearization: None,
         }
     }
 
     pub(super) fn reset(&mut self) {
         self.filter.reset_analysis();
-        self.linearization = None;
     }
 
     pub(super) fn begin_evaluation(&mut self) {
         self.filter.begin_evaluation();
-        self.linearization = None;
     }
 
     pub(super) fn validate_commit(&self, time: f64) -> Result<(), String> {
@@ -52,12 +46,10 @@ impl GeneratedTransition {
 
     pub(super) fn commit(&mut self) {
         self.filter.commit();
-        self.linearization = None;
     }
 
     pub(super) fn promote(&mut self) {
         self.filter.promote_operating_point_candidate();
-        self.linearization = None;
     }
 
     pub(super) fn next_event_time(&self, time: f64) -> Option<f64> {
@@ -69,9 +61,7 @@ impl GeneratedTransition {
     }
 
     pub(super) fn set_input_step_origin(&mut self, origin: Option<f64>) {
-        if self.filter.set_input_step_origin(origin) {
-            self.linearization = None;
-        }
+        self.filter.set_input_step_origin(origin);
     }
 
     pub(super) fn candidate_refinement_time(&self) -> Option<f64> {
@@ -101,22 +91,11 @@ impl GeneratedTransition {
         }
         let [x, delay, rise, fall] = point;
         let result = if ctx.analysis_tran() {
-            let key = [time, x, delay, rise, fall].map(f64::to_bits);
             if let Some([dx]) = direction {
-                match self.linearization {
-                    Some((prior, gain)) if key == prior => Ok(gain.apply(dx)),
-                    _ => self
-                        .filter
-                        .eval_derivative(x, dx, time, delay, rise, fall, 2),
-                }
-            } else {
-                self.linearization = None;
                 self.filter
-                    .eval_with_gain(x, time, delay, rise, fall)
-                    .map(|(output, gain)| {
-                        self.linearization = Some((key, gain));
-                        output
-                    })
+                    .eval_derivative(x, dx, time, delay, rise, fall, 2)
+            } else {
+                self.filter.eval(x, time, delay, rise, fall)
             }
         } else if let Some([dx]) = direction {
             self.filter
