@@ -521,7 +521,12 @@ fn stop_keeps_the_tasks_that_had_finished_in_their_order() {
         .end
 ";
     if cores() < 3 {
-        log::info!("skipped: three tasks at once need three cores");
+        use std::io::Write;
+        writeln!(
+            std::io::stderr(),
+            "skipped: three tasks at once need three cores"
+        )
+        .expect("announce the missing core count");
         return;
     }
     let mut state = deck_host(MIXED, 3);
