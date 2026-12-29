@@ -6464,6 +6464,7 @@ impl SemanticAnalyzer {
             suffix += 1;
         };
         module.digital.signals.push(AnalyzedDigitalSignal {
+            is_const: false,
             input_variable: false,
             sv_word: false,
             sv_layout: None,

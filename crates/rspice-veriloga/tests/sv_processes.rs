@@ -32,6 +32,49 @@ fn conflict(body: &str) {
 }
 
 #[test]
+fn const_variables_are_read_only_after_their_declaration() {
+    for body in [
+        "assign x = 1;",
+        "initial x = 1;",
+        "initial x[0] <= 1;",
+        "initial x++;",
+        "initial d=++x;",
+        "initial force x=1;",
+        "initial assign x = 1;",
+        "initial d=$sscanf(\"1\",\"%d\",x);",
+        "task t(output integer z); z=0; endtask initial t(x);",
+        "function automatic int f(inout integer z); return z; endfunction initial d=f(x);",
+        "clocking cb @(posedge clk); output x; endclocking",
+        "const logic flag=0; assert property (@(posedge clk) d) else flag=1;",
+        "const logic m[2]='{0,1}; initial m[1]=1;",
+    ] {
+        let error = top(&format!("const integer x=1; {body}"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("const variable") && error.contains("read-only"),
+            "{body}: {error}"
+        );
+    }
+    for body in [
+        "const int x;",
+        "const integer x=3; logic [x:0] a;",
+        "const integer x=3; localparam P=x;",
+        "const integer x=3; if(x) begin:g wire a; end",
+    ] {
+        assert!(top(body).is_err(), "{body}");
+    }
+    for source in [
+        "module child; const int x=1; endmodule module top; child c(); initial c.x=2; endmodule",
+        "module child(output integer y); initial y=1; endmodule module top; const int x=3; child c(x); endmodule",
+        "module child(output logic y); initial y=1; endmodule module top; const int x=3; child c(x[0]); endmodule",
+    ] {
+        let error = compile(source).unwrap_err().to_string();
+        assert!(error.contains("read-only"), "{source}: {error}");
+    }
+}
+
+#[test]
 fn ff_reuses_one_static_edge_wait_including_async_reset() {
     let source = "`define FF always_ff\nmodule top; logic clk, rst, d, q;
         `FF @(posedge clk or negedge rst) if (!rst) q <= 0; else q <= d;

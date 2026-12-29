@@ -794,6 +794,47 @@ impl Parser<'_> {
         self.parse_digital_decl_items()
     }
 
+    pub(super) fn parse_const_variable(
+        &mut self,
+        module: Option<&mut Module>,
+        automatic: bool,
+    ) -> Result<DigitalVariableDecl, ParseError> {
+        let start = self.current_span();
+        self.advance();
+        if self.sv_var() {
+            self.advance();
+        }
+        self.parse_inherited_lifetime(automatic)?;
+        let declaration = if Self::four_state_atom(self.current()) {
+            let (signedness, range) = self.parse_atom_shape()?;
+            DigitalVariableDecl {
+                is_const: true,
+                kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
+                signedness,
+                range: Some(range),
+                items: self.parse_digital_decl_items()?,
+                span: start.extend(self.previous_span()),
+            }
+        } else if self.check(TokenKind::Reg) || self.sv_integral().is_some() {
+            let mut declaration = self.parse_digital_variable_decl(module)?;
+            declaration.is_const = true;
+            declaration.span = start.extend(declaration.span);
+            declaration
+        } else {
+            return Err(self.unsupported_current("an integral type after the const qualifier"));
+        };
+        for item in &declaration.items {
+            if item.init.is_none() {
+                return Err(ParseError::expected(
+                    format!("an initializer for const variable `{}`", item.name),
+                    "a declaration without a value",
+                    item.span,
+                ));
+            }
+        }
+        Ok(declaration)
+    }
+
     /// `reg [signed] [range] name [unpacked dims] [, ...] ;`
     pub(super) fn parse_digital_variable_decl(
         &mut self,
@@ -803,6 +844,7 @@ impl Parser<'_> {
         if self.sv_qualified_atom() {
             let (signedness, range) = self.parse_atom_shape()?;
             return Ok(DigitalVariableDecl {
+                is_const: false,
                 kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                 signedness,
                 range: Some(range),
@@ -824,6 +866,7 @@ impl Parser<'_> {
             && self.match_token(TokenKind::Real)
         {
             return Ok(DigitalVariableDecl {
+                is_const: false,
                 kind: DigitalVariableKind::Real,
                 signedness: Signedness::Unsigned,
                 range: None,
@@ -853,6 +896,7 @@ impl Parser<'_> {
             );
         }
         Ok(DigitalVariableDecl {
+            is_const: false,
             kind: ty.map_or(DigitalVariableKind::Reg, DigitalVariableKind::Integral),
             signedness,
             range,
@@ -2072,6 +2116,7 @@ impl Parser<'_> {
                         )
                     };
                 declarations.push(DigitalVariableDecl {
+                    is_const: false,
                     kind,
                     signedness,
                     range,

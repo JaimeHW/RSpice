@@ -256,6 +256,7 @@ impl Resolver {
                         ),
                     };
                     DigitalVariableDecl {
+                        is_const: false,
                         kind,
                         signedness,
                         range,
@@ -283,6 +284,7 @@ impl Resolver {
                     item(&declared.dimensions)?;
                     Some((
                         DigitalVariableDecl {
+                            is_const: declaration.is_const,
                             kind: declaration.kind,
                             signedness: declaration.signedness,
                             range: declaration.range.clone(),
@@ -316,6 +318,7 @@ impl Resolver {
                     };
                     Some((
                         DigitalVariableDecl {
+                            is_const: false,
                             kind,
                             signedness: if kind == DigitalVariableKind::Integer {
                                 Signedness::Signed
@@ -368,6 +371,7 @@ impl Resolver {
                         .unwrap();
                     item(&declared.dimensions)?;
                     borrowed = DigitalVariableDecl {
+                        is_const: declaration.is_const,
                         kind: declaration.kind,
                         signedness: declaration.signedness,
                         range: declaration.range.clone(),
@@ -402,6 +406,7 @@ impl Resolver {
                         }
                     };
                     borrowed = DigitalVariableDecl {
+                        is_const: false,
                         kind,
                         signedness: if kind == DigitalVariableKind::Integer {
                             Signedness::Signed

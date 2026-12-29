@@ -612,6 +612,8 @@ pub struct DigitalElementAlias {
 /// A declared discrete-domain net or variable.
 #[derive(Debug, Clone)]
 pub struct AnalyzedDigitalSignal {
+    /// A SystemVerilog const variable accepts only its declaration initializer.
+    pub is_const: bool,
     /// A directional incoming copy, never an alias of its connection.
     pub input_variable: bool,
     /// An authored SystemVerilog word whose traces carry signedness.
@@ -1043,6 +1045,10 @@ impl SemanticAnalyzer {
                 continue; // The clocking lowerer reports an unresolved signal.
             };
             let value = &signals[source];
+            if value.is_const && matches!(input.skew, ClockingSkew::Output { .. }) {
+                self.reject_const_write(&input.source.name, input.source.span);
+                continue;
+            }
             if value.unpacked.is_some()
                 || value.class.is_real()
                 || value.sv_layout.is_some()
@@ -1068,6 +1074,13 @@ impl SemanticAnalyzer {
             sampled.width = width;
             sampled.range = range;
             sampled.signedness = signedness;
+        }
+        for property in &module.properties {
+            if let Some(DigitalStatement::BlockingAssign(action)) = &property.failure {
+                for (name, span) in action.target.written_names() {
+                    self.check_const_write(name, span, &signals, &index);
+                }
+            }
         }
         self.register_digital_routines(module);
         let mut processes = Vec::new();
@@ -1738,6 +1751,7 @@ impl SemanticAnalyzer {
                     &mut seen,
                     item,
                     DigitalSignalClass::Net(declaration.kind),
+                    false,
                     declaration.signedness,
                     bounds,
                 );
@@ -1778,6 +1792,7 @@ impl SemanticAnalyzer {
                     &mut seen,
                     item,
                     DigitalSignalClass::Variable(declaration.kind),
+                    declaration.is_const,
                     declaration.signedness,
                     bounds,
                 );
@@ -1998,6 +2013,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(item.name.clone(), item.span);
                 signals.push(AnalyzedDigitalSignal {
+                    is_const: false,
                     input_variable: false,
                     sv_word: false,
                     sv_layout: None,
@@ -2501,6 +2517,7 @@ impl SemanticAnalyzer {
                 }
                 seen.insert(name.clone(), declaration.span);
                 signals.push(AnalyzedDigitalSignal {
+                    is_const: false,
                     input_variable: false,
                     sv_word: false,
                     sv_layout: None,
@@ -2566,6 +2583,7 @@ impl SemanticAnalyzer {
                     seen,
                     &item,
                     DigitalSignalClass::Net(DigitalNetKind::Wire),
+                    false,
                     Signedness::Unsigned,
                     bounds,
                 );
@@ -2573,12 +2591,14 @@ impl SemanticAnalyzer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_digital_signal(
         &mut self,
         signals: &mut Vec<AnalyzedDigitalSignal>,
         seen: &mut HashMap<SmolStr, Span>,
         item: &DigitalDeclItem,
         class: DigitalSignalClass,
+        is_const: bool,
         signedness: Signedness,
         range: Option<VectorBounds>,
     ) {
@@ -2649,6 +2669,7 @@ impl SemanticAnalyzer {
 
         seen.insert(item.name.clone(), item.span);
         signals.push(AnalyzedDigitalSignal {
+            is_const,
             input_variable: class.is_variable() && self.input_variables.contains(&item.name),
             sv_word: false,
             sv_layout: None,
@@ -3221,7 +3242,9 @@ impl SemanticAnalyzer {
                     // select of a net; the lowering resolves which.
                     ProceduralContinuousKind::Force | ProceduralContinuousKind::Release => {
                         for (name, span) in statement.target.written_names() {
-                            if self.is_modport_input(name, span) {
+                            if self.is_modport_input(name, span)
+                                || self.check_const_write(name, span, signals, index)
+                            {
                                 continue;
                             }
                             if matches!(
@@ -3722,6 +3745,29 @@ impl SemanticAnalyzer {
         true
     }
 
+    fn check_const_write(
+        &mut self,
+        name: &SmolStr,
+        span: Span,
+        signals: &[AnalyzedDigitalSignal],
+        index: &HashMap<SmolStr, usize>,
+    ) -> bool {
+        if let Resolution::Digital(position) = self.resolve_digital_name(name, index)
+            && signals[position].is_const
+        {
+            self.reject_const_write(name, span);
+            return true;
+        }
+        false
+    }
+
+    fn reject_const_write(&mut self, name: &SmolStr, span: Span) {
+        self.record_error_at(
+            SemanticErrorKind::InvalidContribution(format!("const variable `{name}` is read-only")),
+            span,
+        );
+    }
+
     /// Whether `name` may be written here, recording the reason if not.
     fn check_assignable(
         &mut self,
@@ -3763,6 +3809,10 @@ impl SemanticAnalyzer {
             }
             Resolution::Digital(position) => {
                 let signal = &signals[position];
+                if signal.is_const {
+                    self.reject_const_write(name, span);
+                    return false;
+                }
                 if !self.input_variables.is_empty() && self.input_variables.contains(name) {
                     self.record_error_at(
                         SemanticErrorKind::InvalidContribution(format!(
@@ -4762,7 +4812,9 @@ impl SemanticAnalyzer {
                 | DigitalArgumentUse::InOut
                 | DigitalArgumentUse::ArrayOutput
                 | DigitalArgumentUse::ArrayOrOutput => {
-                    if super::digital_walk::system_call_output_name(argument).is_none() {
+                    if let Some(target) = super::digital_walk::system_call_output_name(argument) {
+                        self.check_const_write(target, argument.span(), signals, index);
+                    } else {
                         self.record_error_at(
                             SemanticErrorKind::InvalidExpression(format!(
                                 "argument {} of `{name}` is written by the call, so it must name \

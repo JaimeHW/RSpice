@@ -518,7 +518,7 @@ fn lower_with_analog_variables(
     // after *that* net and which is therefore already in the table. Reusing
     // the entry is what collapsing is; there is no separate merge step.
     // ------------------------------------------------------------------
-    let module_constants = constants::resolve(
+    let mut module_constants = constants::resolve(
         &digital.constants,
         digital.time_scale,
         &digital.processes,
@@ -532,7 +532,7 @@ fn lower_with_analog_variables(
             .chain(digital.clocking.iter().flat_map(clocking::skews))
             .chain(digital.timing_checks.iter().flat_map(check_constants)),
     )?;
-    let instance_constants = digital
+    let mut instance_constants = digital
         .instances
         .iter()
         .map(|instance| {
@@ -828,35 +828,28 @@ fn lower_with_analog_variables(
     }
 
     let mut net_delays = Vec::new();
-    for (declared, id) in digital.signals.iter().zip(&root_signal_ids) {
-        if references::is_reference(root_references, &declared.name) {
-            continue;
-        }
-        initialize_signal(
-            declared,
-            *id,
-            &module_constants,
-            digital.time_scale,
-            &mut signals,
-        )?;
-    }
+    initialize_signals(
+        digital
+            .signals
+            .iter()
+            .zip(&root_signal_ids)
+            .filter(|(declared, _)| !references::is_reference(root_references, &declared.name)),
+        &mut module_constants,
+        digital.time_scale,
+        &mut signals,
+    )?;
     for ((instance, ids), constants) in digital
         .instances
         .iter()
         .zip(&frame_signal_ids)
-        .zip(&instance_constants)
+        .zip(&mut instance_constants)
     {
-        for (declared, id) in instance.signals.iter().zip(ids) {
-            if declared.declared.initializer.is_some() {
-                initialize_signal(
-                    &declared.declared,
-                    *id,
-                    constants,
-                    instance.time_scale,
-                    &mut signals,
-                )?;
-            }
-        }
+        initialize_signals(
+            instance.signals.iter().map(|s| &s.declared).zip(ids),
+            constants,
+            instance.time_scale,
+            &mut signals,
+        )?;
     }
 
     // One scope per frame, each mapping the names *that frame's* body writes to
@@ -3029,24 +3022,45 @@ fn append_signal(
     base
 }
 
-fn initialize_signal(
-    declared: &AnalyzedDigitalSignal,
-    base: DigitalSignalId,
-    constants: &ResolvedConstants,
+fn initialize_signals<'a>(
+    declarations: impl Iterator<Item = (&'a AnalyzedDigitalSignal, &'a DigitalSignalId)>,
+    constants: &mut ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
     signals: &mut [DigitalSignal],
 ) -> Result<(), Vec<DigitalLoweringDiagnostic>> {
-    for (offset, mut value) in constants::initializers(declared, constants, time_scale)?
-        .into_iter()
-        .enumerate()
-    {
-        let signal = &mut signals[usize::from(base) + offset];
-        if signal.kind.is_two_state()
-            && let Some(super::digital::DigitalInitialValue::FourState(bits)) = &mut value
-        {
-            bits.coerce_two_state();
+    // A static const may initialize a later variable. Make the converted
+    // value visible only to initializers, never to constant expressions
+    // such as vector bounds, or in place of a runtime signal read.
+    let mut added = Vec::new();
+    for (declared, &base) in declarations {
+        if declared.initializer.is_none() {
+            continue;
         }
-        signal.initial_value = value;
+        for (offset, mut value) in constants::initializers(declared, constants, time_scale)?
+            .into_iter()
+            .enumerate()
+        {
+            let signal = &mut signals[usize::from(base) + offset];
+            if let Some(super::digital::DigitalInitialValue::FourState(bits)) = &mut value {
+                if signal.kind.is_two_state() {
+                    bits.coerce_two_state();
+                }
+                if declared.is_const && declared.unpacked.is_none() {
+                    let name = &declared.name;
+                    let signed = declared.signedness.is_signed();
+                    constants.bits.insert(name.clone(), (bits.clone(), signed));
+                    if let Some(range) = declared.range {
+                        constants.bounds.insert(name.clone(), range);
+                    }
+                    added.push(name);
+                }
+            }
+            signal.initial_value = value;
+        }
+    }
+    for name in added {
+        constants.bits.remove(name);
+        constants.bounds.remove(name);
     }
     Ok(())
 }

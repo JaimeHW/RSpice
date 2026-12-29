@@ -3487,6 +3487,8 @@ impl IntegralCastTarget {
 /// `reg [msb:lsb] q;`
 #[derive(Debug, Clone)]
 pub struct DigitalVariableDecl {
+    /// A const variable accepts only its declaration initializer.
+    pub is_const: bool,
     pub kind: DigitalVariableKind,
     pub signedness: Signedness,
     pub range: Option<VectorRange>,

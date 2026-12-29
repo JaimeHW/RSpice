@@ -141,6 +141,7 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
     for (_, counter, span) in &lower.driver_updates {
         module.synthetic_digital.insert(counter.clone());
         module.digital_variables.push(DigitalVariableDecl {
+            is_const: false,
             kind: DigitalVariableKind::Reg,
             signedness: Signedness::Unsigned,
             range: Some(VectorRange {
@@ -228,6 +229,7 @@ pub(super) fn lower(source: &Module, connect_module: bool) -> CompileResult<Lowe
         }
         module.synthetic_digital.insert(binding.signal.clone());
         module.digital_variables.push(DigitalVariableDecl {
+            is_const: false,
             kind: DigitalVariableKind::Reg,
             signedness: Signedness::Unsigned,
             range: Some(VectorRange {
@@ -453,6 +455,7 @@ impl Lower {
                         index += 1;
                     };
                     self.local_declarations.push(DigitalVariableDecl {
+                        is_const: false,
                         kind,
                         signedness: declaration.signedness,
                         range: declaration.range,

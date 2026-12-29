@@ -123,6 +123,7 @@ impl Resolver {
                     dependencies.extend(variable.range.iter().flat_map(|r| [&r.msb, &r.lsb]));
                     dependencies.extend(item.dimensions.iter().flat_map(|d| [&d.start, &d.end]));
                     borrowed = Some(Borrowed::Variable(DigitalVariableDecl {
+                        is_const: variable.is_const,
                         kind: variable.kind,
                         signedness: variable.signedness,
                         range: close_range(&variable.range)?,
@@ -150,6 +151,7 @@ impl Resolver {
                     };
                     let integer = kind == DigitalVariableKind::Integer;
                     borrowed = Some(Borrowed::Variable(DigitalVariableDecl {
+                        is_const: false,
                         kind,
                         signedness: if integer {
                             Signedness::Signed

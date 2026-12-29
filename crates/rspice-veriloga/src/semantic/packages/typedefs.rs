@@ -429,6 +429,7 @@ impl SvTypes {
                 true
             } else {
                 module.digital_variables.push(DigitalVariableDecl {
+                    is_const: false,
                     kind: DigitalVariableKind::Integral(data.integral),
                     signedness: data.signedness,
                     range: data.range.clone(),

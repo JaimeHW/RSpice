@@ -664,6 +664,25 @@ fn malformed_memberships_and_nonintegral_wildcard_operands_are_rejected() {
 }
 
 #[test]
+fn static_const_initialization_uses_the_stored_width_state_and_signedness() {
+    let source = r#"module m;
+    const var logic signed [2:0] a=6;
+    const integer b=2*a, c=b-1;
+    const bit [3:0] d=4'b1xz1;
+    const logic [128:0] w={1'b1,128'h5}, v=w+4;
+    const logic [1:4] x=4'b1x01;
+    logic [2:0] y=x[1:3];
+    logic [5:0] result;
+    initial begin
+        int a;
+        a=8;
+        result={a==8,b==-4,c==-5,d==9,v[128],v[31:0]==9};
+    end
+endmodule"#;
+    assert_eq!(execute(source, ["result", "y"]), ["111111", "1x0"]);
+}
+
+#[test]
 fn unsigned_and_unknown_indices_cannot_alias_negative_or_low_addresses() {
     let source = r#"module m;
     logic [3:0] mem[-2:2];

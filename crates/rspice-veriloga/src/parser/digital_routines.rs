@@ -193,6 +193,7 @@ impl Parser<'_> {
             }
         }
         Ok(DigitalVariableDecl {
+            is_const: false,
             kind,
             signedness: Signedness::Unsigned,
             range,
@@ -316,6 +317,7 @@ impl Parser<'_> {
                         .locals
                         .push((digital_variables.len(), decl.nettype.expect("named type")));
                     digital_variables.push(DigitalVariableDecl {
+                        is_const: false,
                         kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
                         signedness: Signedness::Unsigned,
                         range: None,

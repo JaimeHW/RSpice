@@ -362,6 +362,7 @@ struct Scope {
     connections: super::node_vectors::ConnectionScope,
     signals: HashMap<SmolStr, Binding>,
     modport_inputs: Option<std::sync::Arc<crate::ast::ModportInputs>>,
+    const_variables: HashSet<SmolStr>,
     constants: super::DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 }
@@ -376,6 +377,9 @@ impl Scope {
             ..Self::default()
         };
         for signal in &root.digital.signals {
+            if signal.is_const {
+                scope.const_variables.insert(signal.name.clone());
+            }
             scope.signals.insert(
                 signal.name.clone(),
                 Binding {
@@ -967,10 +971,11 @@ impl DigitalElaborator<'_> {
                 .map(|expression| connection_form(expression, parent_scope, path, &port.name))
                 .transpose()?;
             if port.direction != PortDirection::Input
-                && let Some(inputs) = &parent_scope.modport_inputs
+                && (parent_scope.modport_inputs.is_some()
+                    || !parent_scope.const_variables.is_empty())
                 && let Some(connection) = &form
             {
-                connection.check_modport_destination(inputs)?;
+                connection.check_destination(parent_scope)?;
             }
             // A discipline boundary inside the design: the port keeps its own
             // signal, as an unconnected port does, and the host links that
@@ -1394,6 +1399,9 @@ impl DigitalElaborator<'_> {
             ..Scope::default()
         };
         for declared in &child.digital.signals {
+            if declared.is_const {
+                scope.const_variables.insert(declared.name.clone());
+            }
             let binding = bindings.get(&declared.name).cloned().unwrap_or(Binding {
                 elaborated: element_binding_name(declared, &child.digital.signals, path)?,
                 width: declared.width,
@@ -1640,17 +1648,29 @@ impl InoutConnection<'_> {
 }
 
 impl ConnectionForm<'_> {
-    fn check_modport_destination(&self, inputs: &crate::ast::ModportInputs) -> CompileResult<()> {
+    fn check_destination(&self, scope: &Scope) -> CompileResult<()> {
         let (symbol, span) = match self {
             Self::Net(id) => (&id.name, id.span),
             Self::Select { name, span, .. } => (*name, *span),
             Self::Concat(parts, _) => {
                 return parts
                     .iter()
-                    .try_for_each(|part| part.check_modport_destination(inputs));
+                    .try_for_each(|part| part.check_destination(scope));
             }
         };
-        if let Some(path) = inputs.get(symbol) {
+        if scope.const_variables.contains(symbol) {
+            return Err(semantic_error(
+                SemanticErrorKind::InvalidContribution(format!(
+                    "const variable `{symbol}` is read-only"
+                )),
+                span,
+            ));
+        }
+        if let Some(path) = scope
+            .modport_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.get(symbol))
+        {
             return Err(semantic_error(
                 SemanticErrorKind::InvalidContribution(format!(
                     "modport input `{path}` is read-only"
