@@ -461,7 +461,26 @@ fn periodic_analyses_refuse_the_call() {
                 .run_hb(netlist, rspice_core::analysis::HbConfig::new(1e6))
                 .map(|_| ())
         });
-        for outcome in [pss, hb] {
+        let qpss = bench.printed(|engine, netlist| {
+            let tones = vec![1e6, std::f64::consts::SQRT_2 * 1e6];
+            engine
+                .run_qpss(
+                    netlist,
+                    rspice_core::engine::QpssConfig::new(tones, vec![1, 1]),
+                )
+                .map(|_| ())
+        });
+        let envelope = bench.printed(|engine, netlist| {
+            engine
+                .run_hb_envelope_continuation_state_with_abort(
+                    netlist,
+                    rspice_core::analysis::HbConfig::new(1e6),
+                    &[],
+                    &NoAbort,
+                )
+                .map(|_| ())
+        });
+        for outcome in [pss, hb, qpss, envelope] {
             let error = outcome.unwrap_err();
             assert!(error.contains("$simprobe(\"r1\", \"i\")"), "{error}");
             assert!(error.contains("the point before"), "{error}");

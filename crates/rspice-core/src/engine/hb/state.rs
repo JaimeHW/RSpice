@@ -276,6 +276,12 @@ impl Engine {
     }
 
     fn ensure_hb_envelope_state_supported(circuit: &CircuitData) -> Result<(), SimulationError> {
+        if let Some(refusal) = crate::engine::analysis_capability::simprobe_refusal(
+            circuit,
+            crate::engine::CapabilityAnalysis::Envelope,
+        ) {
+            return Err(refusal.into());
+        }
         if let Some(phase) = circuit.behavioral_sources.phases().first() {
             return Err(SimulationError::unsupported_capability(
                 "analysis.hb.envelope.continuation",
