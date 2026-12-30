@@ -268,6 +268,7 @@ fn test_app() -> RSpiceApp {
             account: rspice_app_cloud::services::cloud_account::CloudAccountService::unconfigured(),
             live: rspice_app_cloud::workbench::live_session::Live::default(),
             publishing: rspice_app_cloud::workbench::publish::Publishing::default(),
+            saves: rspice_app_cloud::workbench::saves::Saves::default(),
         },
         file_workflow_io: Box::new(rspice_app_services::io::NativeFileWorkflowIo),
         read_system_contrast: crate::workbench::system_contrast::read,

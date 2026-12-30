@@ -87,6 +87,7 @@ pub mod workbench {
     }
     pub mod live_session;
     pub mod publish;
+    pub mod saves;
     pub mod slots {
         pub(crate) use cloud::CloudState;
 

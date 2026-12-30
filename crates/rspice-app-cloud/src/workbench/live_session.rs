@@ -61,11 +61,13 @@ use crate::workbench::lifecycle::project_lifecycle::{
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
 /// What the cloud feature runs, held by the application beside its state: the
-/// account, the live session, and the pages on their way.
+/// account, the live session, the pages on their way, and the projects in the
+/// cloud.
 pub struct CloudHandles {
     pub account: CloudAccountService,
     pub live: Live,
     pub publishing: crate::workbench::publish::Publishing,
+    pub saves: crate::workbench::saves::Saves,
 }
 
 /// What a live session reads and writes of the application for one frame.

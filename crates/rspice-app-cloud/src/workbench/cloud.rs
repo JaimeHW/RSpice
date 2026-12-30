@@ -21,6 +21,7 @@ use crate::workbench::framework::feature::{
 };
 use crate::workbench::live_session::{CloudHandles, Live};
 use crate::workbench::publish;
+use crate::workbench::saves;
 use crate::workbench::slots::CloudState;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::{RouteTransitionSource, SurfaceId, SurfaceRoute};
@@ -104,6 +105,12 @@ impl CloudFeature {
     /// is closed. Runs every frame.
     pub fn poll_publishing(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
         publish::poll(cx, ctx);
+    }
+
+    /// Go on with the projects on their way to the cloud and from it. Runs
+    /// every frame.
+    pub fn poll_saves(cx: &mut Cx<'_, CloudFeature>, ctx: &egui::Context) {
+        saves::poll(cx, ctx);
     }
 
     /// Open the project behind `link`, which came from outside RSpice.
