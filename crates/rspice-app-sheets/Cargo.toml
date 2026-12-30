@@ -16,7 +16,7 @@ rspice-app-services.workspace = true
 rspice-app-workbench.workspace = true
 rspice-ui-kit.workspace = true
 rspice-schematic-editor.workspace = true
-egui = { version = "0.36.2", default-features = false }
+egui = { version = "0.37.0", default-features = false }
 egui_extras = { version = "0.36.2", default-features = false }
 
 [dev-dependencies]

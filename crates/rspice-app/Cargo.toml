@@ -84,7 +84,7 @@ base64 = "0.23"
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 
 # egui - Commercial-grade immediate mode GUI with native wgpu rendering
-egui = { version = "0.36.2", default-features = false }
+egui = { version = "0.37.0", default-features = false }
 
 # Cross-platform config directories
 dirs = "7.0"
