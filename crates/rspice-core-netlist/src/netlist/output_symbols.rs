@@ -199,7 +199,8 @@ pub struct OutputRequest {
     pub origin: NetlistSourceLocation,
     /// Explicit analysis qualifier, when the directive carries one.
     pub analysis: Option<OutputAnalysisKind>,
-    /// Optional semantic name used to replace redefined measurements.
+    /// A measurement's name as its card writes it, `vavg` where the engine
+    /// knows it as `VAVG`. Names are compared in any case.
     pub name: Option<String>,
     /// Effective Xyce `.PRINT` delimiter. This is `Some(Whitespace)` for a
     /// `.PRINT` card with no delimiter or an invalid delimiter, and `None`
@@ -463,6 +464,7 @@ impl OutputRequest {
 
     pub(crate) fn from_measure(
         statement: &MeasureStatement,
+        written_name: String,
         origin: NetlistSourceLocation,
         authored_source: &str,
     ) -> Self {
@@ -475,7 +477,7 @@ impl OutputRequest {
             directive: OutputDirectiveKind::Measure,
             origin,
             analysis: OutputAnalysisKind::from_keyword(&statement.analysis),
-            name: Some(statement.name.clone()),
+            name: Some(written_name),
             print_delimiter: None,
             print_precision: None,
             print_width: None,

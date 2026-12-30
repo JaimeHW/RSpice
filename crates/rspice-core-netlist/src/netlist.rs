@@ -1869,6 +1869,16 @@ impl Netlist {
         self.skip_unreferenced_models
     }
 
+    /// The name of the measurement the engine calls `name`, as its card
+    /// writes it.
+    pub fn measurement_as_written(&self, name: &str) -> Option<&str> {
+        self.output_requests
+            .iter()
+            .filter(|request| request.directive == OutputDirectiveKind::Measure)
+            .filter_map(|request| request.name.as_deref())
+            .find(|written| written.eq_ignore_ascii_case(name))
+    }
+
     /// The models the deck names, does not define and took from the RSpice
     /// library.
     pub fn library_models(&self) -> &[LibraryModel] {

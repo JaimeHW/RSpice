@@ -287,14 +287,15 @@ pub(super) fn parse_command(
         ".MEAS" | ".MEASURE" => {
             // Parse measurement statement: .MEAS TRAN name TYPE signal [options]
             let authored_source = remaining_command_source(stream);
-            let mut statement = parse_meas_command(stream, line_num, params, spice_dialect)?;
+            let (mut statement, written_name) =
+                parse_meas_command(stream, line_num, params, spice_dialect)?;
             if spice_dialect == crate::config::SpiceDialect::Ngspice
                 && take_ngspice_ignored_delay(&mut statement.measure_type).is_some()
             {
                 let message = format!(
                     "measure '{}': TD has no effect on this measure in ngspice, which delays \
                      only TRIG, TARG, WHEN and FIND ... WHEN; it is ignored",
-                    statement.name
+                    written_name
                 );
                 diagnostics.push(ParseDiagnostic::warning(
                     line_num,
@@ -306,18 +307,21 @@ pub(super) fn parse_command(
                 .iter()
                 .position(|candidate| candidate.name.eq_ignore_ascii_case(&statement.name))
             {
-                let previous_name = measurements[previous].name.clone();
-                measurements.remove(previous);
+                let mut previous_name = measurements.remove(previous).name;
                 output_requests.retain(|request| {
-                    request.directive != OutputDirectiveKind::Measure
-                        || request
-                            .name
-                            .as_deref()
-                            .is_none_or(|name| !name.eq_ignore_ascii_case(&previous_name))
+                    let written = request.name.as_ref().filter(|name| {
+                        request.directive == OutputDirectiveKind::Measure
+                            && name.eq_ignore_ascii_case(&previous_name)
+                    });
+                    match written {
+                        Some(written) => previous_name.clone_from(written),
+                        None => return true,
+                    }
+                    false
                 });
                 let message = format!(
                     "measure '{previous_name}' redefined as '{}'; ignoring the previous definition",
-                    statement.name
+                    written_name
                 );
                 diagnostics.push(ParseDiagnostic::warning(
                     line_num,
@@ -327,6 +331,7 @@ pub(super) fn parse_command(
             }
             output_requests.push(OutputRequest::from_measure(
                 &statement,
+                written_name,
                 origin.clone(),
                 &authored_source,
             ));
@@ -3887,12 +3892,14 @@ fn take_ngspice_ignored_delay(
     }
 }
 
+/// The measurement a `.MEAS` card describes, named in upper case as the
+/// engine compares names, and the name as the card writes it.
 pub(super) fn parse_meas_command(
     stream: &mut TokenStream,
     line_num: usize,
     params: &ParamContext,
     spice_dialect: crate::config::SpiceDialect,
-) -> Result<crate::netlist::measure::MeasureStatement, ParseError> {
+) -> Result<(crate::netlist::measure::MeasureStatement, String), ParseError> {
     use crate::netlist::measure::{MeasureStatement, MeasureType};
 
     // ngspice reads a TD on a range or extrema measure, which the caller then
@@ -3923,7 +3930,7 @@ pub(super) fn parse_meas_command(
     // field.  It may therefore contain punctuation (for example
     // `CONSTANT-AT`) that the general lexer correctly emits as multiple
     // adjacent tokens.
-    let name = parse_measure_name(stream, line_num)?;
+    let written_name = parse_measure_name(stream, line_num)?;
     if matches!(analysis.as_str(), "AC" | "AC_CONT" | "NOISE" | "NOISE_CONT") {
         project_complex_measure_functions(stream);
     }
@@ -4328,8 +4335,8 @@ pub(super) fn parse_meas_command(
         }
     };
 
-    Ok(MeasureStatement {
-        name,
+    let statement = MeasureStatement {
+        name: written_name.to_ascii_uppercase(),
         measure_type,
         analysis,
         goal: statement_options.goal,
@@ -4341,7 +4348,8 @@ pub(super) fn parse_meas_command(
         // consider only samples inside the window.
         interpolate_extrema_window_ends: spice_dialect
             == crate::config::SpiceDialect::BestAvailable,
-    })
+    };
+    Ok((statement, written_name))
 }
 
 fn measure_equation_raw_reference_ends_at_next_token(stream: &TokenStream) -> bool {
@@ -5190,7 +5198,7 @@ fn parse_measure_name(stream: &mut TokenStream, line_num: usize) -> Result<Strin
             message: "Expected measurement name".to_string(),
         });
     }
-    Ok(name.to_ascii_uppercase())
+    Ok(name)
 }
 
 /// Scan statement-wide Xyce measurement qualifiers without disturbing the
@@ -10044,10 +10052,33 @@ R1 a 0 1k
         assert_eq!(netlist.measurements[0].analysis, "AC");
         assert!(netlist.diagnostics.iter().any(|diagnostic| {
             diagnostic.code == "measure-redefined"
-                && diagnostic
-                    .message
-                    .contains("ignoring the previous definition")
+                && diagnostic.message
+                    == "measure 'Shared' redefined as 'shared'; ignoring the previous definition"
         }));
+    }
+
+    /// The engine compares measurement names in upper case, and the netlist
+    /// keeps each as its card writes it, one of several tokens too.
+    #[test]
+    fn a_measurement_keeps_the_name_its_card_writes() {
+        let netlist = Netlist::parse(
+            "measured names\n\
+             V1 out 0 1\n\
+             .meas tran vAvg AVG V(out)\n\
+             .meas tran level-at FIND V(out) AT=1u\n\
+             .tran 1u 10u\n\
+             .end\n",
+        )
+        .expect("the deck parses");
+        let names = netlist.measurements.iter().map(|measurement| {
+            let name = measurement.name.as_str();
+            (name, netlist.measurement_as_written(name))
+        });
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [("VAVG", Some("vAvg")), ("LEVEL-AT", Some("level-at"))]
+        );
+        assert_eq!(netlist.measurement_as_written("GAIN"), None);
     }
 
     #[test]
