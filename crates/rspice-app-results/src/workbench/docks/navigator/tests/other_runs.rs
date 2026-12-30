@@ -116,6 +116,56 @@ fn a_signal_of_another_run_is_plotted_by_itself() {
     assert!(ticked(&host, &shown), "the shown run's own curve stays");
 }
 
+/// A signal of another run moves to a strip of its own. One the shown run
+/// draws too has its place, and is said to move with it.
+#[test]
+fn a_signal_of_another_run_moves_to_a_strip_of_its_own() {
+    use rspice_results_ui::waves::strip_layout::{Curve, kept_together, move_to_new_strip};
+
+    let mut host = ResultsTestHost::default();
+    run_of(&mut host, AnalysisType::Transient, &["V(out)", "V(only)"]);
+    run_of(&mut host, AnalysisType::Transient, &["V(out)"]);
+    for name in ["V(out)", "V(only)"] {
+        let key = signal(&host, 1, name);
+        tick(&mut host, &key, true);
+    }
+    assert_eq!(names(&others_drawn(&mut host)), ["V(out)", "V(only)"]);
+    let (analysis, strips) = {
+        let parts = host.results_parts();
+        let model = &last_strip_models(&parts).expect("the plot is drawn")[0];
+        let other = |name: &str| {
+            let named = |trace: &rspice_results_ui::waves::StripTrace| {
+                trace.overlay && trace.source_waveform_name == name
+            };
+            model.traces.iter().position(named).expect("a drawn curve")
+        };
+        let (out, only) = (other("V(out)"), other("V(only)"));
+        assert!(kept_together(model, &model.traces[out]).is_some());
+        assert_eq!(kept_together(model, &model.traces[only]), None);
+        let strips = move_to_new_strip(model, Curve::Trace(only)).expect("it moves");
+        (model.analysis_key, strips)
+    };
+    host.results
+        .results
+        .session
+        .strip_layouts
+        .insert(analysis, strips);
+
+    others_drawn(&mut host);
+    let parts = host.results_parts();
+    let model = &last_strip_models(&parts).expect("the plot is drawn")[0];
+    let on_each: Vec<Vec<&str>> = model
+        .unit_panes()
+        .iter()
+        .map(|pane| {
+            pane.all_traces()
+                .map(|index| model.traces[index].source_waveform_name.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(on_each, [vec!["V(out)", "V(out)"], vec!["V(only)"]]);
+}
+
 /// A signal taken off a run overlaid whole leaves the run's other curves.
 #[test]
 fn a_signal_taken_off_an_overlaid_run_leaves_the_others() {

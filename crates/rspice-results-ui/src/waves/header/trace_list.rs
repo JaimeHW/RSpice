@@ -17,9 +17,7 @@ use rspice_ui_kit::widgets::{Button, CHECK_BOX_SIDE, CheckState, paint_check_box
 use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
-use super::{
-    Coincidence, Entry, LEGEND_SWATCH, Merged, PaneHeaderHost, UnitPaneHeaderResponse, curve_words,
-};
+use super::{Coincidence, Entry, LEGEND_SWATCH, Merged, PaneHeaderHost, UnitPaneHeaderResponse};
 use crate::waves::pane::SwatchStyle;
 use crate::waves::{ReadoutPolicy, StripModel, StripTrace, cursor_interpolation};
 
@@ -468,7 +466,7 @@ fn row_of<'e>(
             also: &merged.also,
         },
         (Entry::Signal(trace), None) => {
-            let name = curve_words(&display_name(&trace.name), trace.kind).into_owned();
+            let name = super::shown_name(trace, display_name);
             let family = super::family_member(trace, &name).map(|(title, quantity, value)| {
                 let member = match quantity {
                     Some(quantity) => format!("{quantity} = {value}"),
@@ -750,7 +748,7 @@ fn curve_line(
     x += CHECK_BOX_SIDE + GAP;
     let (color, look) = match row.entry {
         Entry::Signal(trace) => (
-            trace.color,
+            super::drawn_ink(trace),
             SwatchStyle::of(trace).look(t.color_safe_traces),
         ),
         Entry::Expression(expression) => (

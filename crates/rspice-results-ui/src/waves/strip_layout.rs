@@ -9,7 +9,7 @@
 
 use rspice_results::visualization_document::{MAX_STRIP_AXES, Strip, StripAxis, StripMember};
 
-use super::{StripModel, UnitPane};
+use super::{StripModel, StripTrace, UnitPane};
 
 /// A curve of the stack: a signal's trace, by its index in the strip model,
 /// or an expression, by its place in the expression list.
@@ -208,6 +208,28 @@ pub fn place_of(model: &StripModel, curve: Curve) -> Option<Place> {
                     axis: axis + 1,
                 })
         })
+}
+
+/// Why the strips cannot move `trace`, a signal of another run, by itself: a
+/// strip keeps one place for a signal, whichever runs draw it. `None` when no
+/// other run draws the signal.
+pub fn kept_together(model: &StripModel, trace: &StripTrace) -> Option<String> {
+    let drawn_as = |trace: &StripTrace| trace.picked.as_ref().map(|picked| picked.key.clone());
+    let of = drawn_as(trace);
+    let name = &trace.source_waveform_name;
+    let beside = |other: &&StripTrace| {
+        other.visible && other.source_waveform_name == *name && drawn_as(other) != of
+    };
+    let mut others = model.traces.iter().filter(beside).peekable();
+    others.peek()?;
+    Some(if others.any(|other| !other.overlay) {
+        format!(
+            "The plot keeps {name} of every run on one strip. Move {name} of the run shown, \
+             and this curve goes with it."
+        )
+    } else {
+        format!("The plot keeps {name} of every run on one strip, and another run draws it too.")
+    })
 }
 
 /// The strips written down, for an edit to make something new of.

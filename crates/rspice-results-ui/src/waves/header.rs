@@ -597,7 +597,7 @@ pub fn show_header(
         let mut member = false;
         let mut chip = match entry(at) {
             Entry::Signal(trace) => {
-                let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
+                let shown = shown_name(trace, &display_name);
                 let merged = row_names
                     .get(at)
                     .and_then(|index| coincidence.leads.get(index));
@@ -908,17 +908,50 @@ pub fn signal_words(name: &str) -> Cow<'_, str> {
         .unwrap_or(Cow::Borrowed(name))
 }
 
+/// The name of a family's member, parted from its label. None for a curve of
+/// no family.
+fn family_member_split<'n>(trace: &StripTrace, shown: &'n str) -> Option<(&'n str, &'n str)> {
+    trace.family_group_ordinal?;
+    shown.rsplit_once(" \u{b7} ")
+}
+
 /// A family member's entry, from the name the legend reads it by: the
 /// family's name, the quantity its members step when one does, and the
 /// member's value there, `("V(out) group delay", Some("C1"), "1n")`, or its
 /// label when no one quantity names it. None for a curve of no family.
 fn family_member(trace: &StripTrace, shown: &str) -> Option<(String, Option<String>, String)> {
-    trace.family_group_ordinal?;
-    let (title, label) = shown.rsplit_once(" \u{b7} ")?;
+    let (title, label) = family_member_split(trace, shown)?;
     Some(match super::projection::member_value(label) {
         Some((quantity, value)) => (title.to_owned(), Some(quantity.to_owned()), value),
         None => (title.to_owned(), None, label.to_owned()),
     })
+}
+
+/// The name of `trace` as the legend and the trace list give it: a signal of
+/// another run drawn by itself is named with its run, `V(out) · Run 3`.
+fn shown_name(
+    trace: &StripTrace,
+    display_name: &impl for<'n> Fn(&'n str) -> Cow<'n, str>,
+) -> String {
+    let shown = curve_words(&display_name(&trace.name), trace.kind).into_owned();
+    if trace.picked.is_none() {
+        return shown;
+    }
+    let run = trace.run_id;
+    match family_member_split(trace, &shown) {
+        Some((title, member)) => format!("{title} \u{b7} Run {run} \u{b7} {member}"),
+        None => format!("{shown} \u{b7} Run {run}"),
+    }
+}
+
+/// The ink `trace` is drawn in where nothing is highlighted: another run's
+/// curve steps back from the shown run's.
+fn drawn_ink(trace: &StripTrace) -> egui::Color32 {
+    if trace.overlay {
+        super::pane::full_ink(trace).gamma_multiply(super::pane::OVERLAY_ALPHA)
+    } else {
+        trace.color
+    }
 }
 
 fn legend_entry(
@@ -1220,7 +1253,10 @@ fn legend_order(
     let signals = model.signal_trace_count.min(model.traces.len());
     let mut plotted: Vec<usize> = pane
         .all_traces()
-        .filter(|index| *index < signals && curve(&model.traces[*index]))
+        .filter(|index| {
+            let trace = &model.traces[*index];
+            (*index < signals || trace.picked.is_some()) && curve(trace)
+        })
         .collect();
     let mut hidden: Vec<usize> = (0..signals)
         .filter(|index| {
@@ -1707,11 +1743,11 @@ fn legend_chip(
     let shown = if trials {
         entry.label.clone()
     } else {
-        curve_words(&display_name(&trace.name), trace.kind).into_owned()
+        shown_name(trace, display_name)
     };
     let (swatch, swatch_response) = curve_swatch(
         ui,
-        trace.color,
+        drawn_ink(trace),
         SwatchStyle::of(trace).look(t.color_safe_traces),
     );
     swatch_response.widget_info(|| {
@@ -1739,21 +1775,83 @@ fn legend_chip(
             host.toggle_trace_visibility(member);
         }
     }
-    let selected = host.trace_selected(trace);
+    // The strip selects among the shown run's signals.
+    let selected = trace.picked.is_none() && host.trace_selected(trace);
     let label = ui
         .selectable_label(selected, legend_text(ui, &entry.label, dimmed))
         .on_hover_text(&named);
-    let label = drag_curve(label, curve);
+    // Another run's curve is dragged only where the strips can move it by
+    // itself, which is asked while the pointer is on its name.
+    let held = trace.picked.is_some()
+        && (label.contains_pointer() || ui.ctx().is_being_dragged(label.id))
+        && curve
+            .is_some_and(|(model, _)| super::strip_layout::kept_together(model, trace).is_some());
+    let label = drag_curve(label, curve.filter(|_| !held));
     if label.clicked() {
-        if ui.input(|input| input.modifiers.command) {
+        if trace.picked.is_some() {
+            host.activate_pane();
+        } else if ui.input(|input| input.modifiers.command) {
             host.extend_selection(trace);
         } else {
             host.select_trace(trace);
         }
     }
     crate::context_menu::context_menu(&label, |ui| {
-        trace_menu(ui, (trace, also), curve, host, output);
+        if trace.picked.is_some() {
+            picked_menu(ui, trace, curve, host, output);
+        } else {
+            trace_menu(ui, (trace, also), curve, host, output);
+        }
     });
+}
+
+/// The menu of a signal of another run drawn by itself: move it to another
+/// strip or axis, or take it off the plot whole, every member of its family
+/// with it. The view keeps a style for the signals of the run it shows alone,
+/// and measures those.
+fn picked_menu(
+    ui: &mut Ui,
+    trace: &StripTrace,
+    curve: Option<(&StripModel, super::strip_layout::Curve)>,
+    host: &mut impl PaneHeaderHost,
+    output: &mut UnitPaneHeaderResponse,
+) {
+    use rspice_ui_kit::widgets::MenuRowReason;
+    if host.offers_trace_commands() {
+        let _ = ui
+            .add_enabled(false, egui::Button::new("Style"))
+            .menu_row_reason(
+                "A style is kept for the signals of the run shown, not for another run's curve.",
+            );
+    }
+    let mut moves = None;
+    if let Some((model, curve)) = curve {
+        if let Some(reason) = super::strip_layout::kept_together(model, trace) {
+            let _ = ui
+                .add_enabled(false, egui::Button::new("Move to new strip"))
+                .menu_row_reason(reason);
+        } else {
+            moves = Some((model, curve));
+            output.arrange = output
+                .arrange
+                .take()
+                .or_else(|| super::strip_drag::curve_menu(ui, model, curve));
+        }
+        ui.separator();
+    }
+    let remove = ui
+        .button("Remove")
+        .on_hover_text("Take the curve off the plot. The data browser plots it again.");
+    if remove.clicked() {
+        // Plotted again, it goes to its unit's strip.
+        if let Some((model, curve)) = moves.filter(|(model, _)| !model.arrangement.is_empty())
+            && let Ok(strips) = super::strip_layout::remove(model, curve)
+        {
+            output.arrange = Some(strips);
+        }
+        host.toggle_trace_visibility(trace);
+        ui.close();
+    }
 }
 
 /// A plotted trace's menu: hide it, move it to another strip or axis,
