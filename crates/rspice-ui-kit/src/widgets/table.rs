@@ -1182,7 +1182,7 @@ impl Cell {
 
     /// What a sort orders this cell by: the key it was given; else a judged
     /// cell's severity; else its words, and nothing for a cell with no value.
-    fn sort_key(&self) -> SortKey {
+    pub fn sort_key(&self) -> SortKey {
         if let Some(key) = &self.sort {
             return key.clone();
         }
@@ -1195,7 +1195,7 @@ impl Cell {
     }
 
     /// Whether the cell's words contain `needle`, which is lower case.
-    fn contains(&self, needle: &str) -> bool {
+    pub fn contains(&self, needle: &str) -> bool {
         self.text.to_lowercase().contains(needle)
     }
 }

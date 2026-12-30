@@ -837,6 +837,7 @@ pub struct Dialog<'a> {
     hint_followed: Option<&'a mut bool>,
     modified: bool,
     footer_problem: Option<String>,
+    footer_note: Option<String>,
     transaction_state: Option<DialogTransactionState>,
     body_scroll_offset: Option<&'a mut f32>,
     flush_body: bool,
@@ -878,6 +879,7 @@ impl<'a> Dialog<'a> {
             hint_followed: None,
             modified: false,
             footer_problem: None,
+            footer_note: None,
             transaction_state: None,
             body_scroll_offset: None,
             flush_body: false,
@@ -1094,6 +1096,13 @@ impl<'a> Dialog<'a> {
     /// said at the field.
     pub fn footer_problem(mut self, words: impl Into<String>) -> Self {
         self.footer_problem = Some(words.into());
+        self
+    }
+
+    /// A fact about what the primary does, in a few plain words at the
+    /// footer's leading edge, such as how much it downloads.
+    pub fn footer_note(mut self, words: impl Into<String>) -> Self {
+        self.footer_note = Some(words.into());
         self
     }
 
@@ -1829,17 +1838,22 @@ impl<'a> Dialog<'a> {
             + self.leading.len()
             + usize::from(self.ghost.is_some());
         let action_height = large_targets.unwrap_or(29.0);
-        let problem = self
-            .footer_problem
-            .as_ref()
-            .map_or(0.0, |_| HINT_LINE_H + 6.0);
-        20.0 + problem + actions as f32 * action_height + (actions - 1) as f32 * 6.0
+        let words =
+            usize::from(self.footer_problem.is_some()) + usize::from(self.footer_note.is_some());
+        let words = words as f32 * (HINT_LINE_H + 6.0);
+        20.0 + words + actions as f32 * action_height + (actions - 1) as f32 * 6.0
     }
 
-    fn footer_problem_text(words: &str, t: &Tokens) -> egui::RichText {
-        egui::RichText::new(words)
-            .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-            .color(t.color.err)
+    /// The words at the footer's leading edge: why the primary is off, or
+    /// what it does.
+    fn footer_words(&self, t: &Tokens) -> impl Iterator<Item = egui::RichText> {
+        let problem = self.footer_problem.as_deref().zip(Some(t.color.err));
+        let note = self.footer_note.as_deref().zip(Some(t.color.text_dim));
+        problem.into_iter().chain(note).map(|(words, color)| {
+            egui::RichText::new(words)
+                .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                .color(color)
+        })
     }
 
     fn footer_stacks(&self, surface_width: f32) -> bool {
@@ -1866,6 +1880,7 @@ impl<'a> Dialog<'a> {
             self.secondary.as_deref(),
             self.ghost.as_deref(),
             self.footer_problem.as_deref(),
+            self.footer_note.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -2226,10 +2241,10 @@ impl<'a> Dialog<'a> {
             .show(&mut footer_ui, |ui| {
                 if stack_footer {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    if let Some(words) = &self.footer_problem {
+                    for words in self.footer_words(t) {
                         ui.add_sized(
                             vec2(ui.available_width(), HINT_LINE_H),
-                            egui::Label::new(Self::footer_problem_text(words, t)),
+                            egui::Label::new(words),
                         );
                     }
                     let action_width = ui.available_width();
@@ -2291,8 +2306,8 @@ impl<'a> Dialog<'a> {
                             leading_pressed = Some(index);
                         }
                     }
-                    if let Some(words) = &self.footer_problem {
-                        ui.add(egui::Label::new(Self::footer_problem_text(words, t)));
+                    for words in self.footer_words(t) {
+                        ui.add(egui::Label::new(words));
                     }
                     if self.secondary_leading
                         && let Some(label) = self.secondary.as_deref()

@@ -1211,14 +1211,27 @@ impl<'u> FormRows<'u> {
     /// as [`Self::checks`] lays out its set. Returns `true` when the selection
     /// changed this frame.
     pub fn choice(&mut self, label: &str, options: &[&str], selected: &mut usize) -> bool {
-        self.choice_in(label, options, selected, None)
+        self.choice_in(label, options, &[], selected, None)
     }
 
     /// [`Self::choice`] with each option on a line of its own, for a form
     /// that asks several such choices of different lengths and would else set
     /// one across and the next down.
     pub fn stacked_choice(&mut self, label: &str, options: &[&str], selected: &mut usize) -> bool {
-        self.choice_in(label, options, selected, Some(1))
+        self.choice_in(label, options, &[], selected, Some(1))
+    }
+
+    /// [`Self::stacked_choice`] with a value at the end of each option's line
+    /// that the options are compared by, such as a size. An empty value sets
+    /// none.
+    pub fn stacked_choice_with_values(
+        &mut self,
+        label: &str,
+        options: &[&str],
+        values: &[&str],
+        selected: &mut usize,
+    ) -> bool {
+        self.choice_in(label, options, values, selected, Some(1))
     }
 
     /// [`Self::stacked_choice`] with a sentence under each option that says
@@ -1275,6 +1288,7 @@ impl<'u> FormRows<'u> {
         &mut self,
         label: &str,
         options: &[&str],
+        values: &[&str],
         selected: &mut usize,
         columns: Option<usize>,
     ) -> bool {
@@ -1292,7 +1306,7 @@ impl<'u> FormRows<'u> {
                     let index = line_index * columns + column;
                     let left = mark_line.line.left() + column as f32 * pitch;
                     let on = *selected == index;
-                    if mark_control(
+                    let option = mark_control(
                         ui,
                         id.with(index),
                         left,
@@ -1300,10 +1314,21 @@ impl<'u> FormRows<'u> {
                         words,
                         on,
                         MarkKind::Radio,
-                    )
-                    .clicked()
-                        && !on
-                    {
+                    );
+                    if let Some(value) = values.get(index).filter(|value| !value.is_empty()) {
+                        let line = mark_line.line;
+                        ui.painter().text(
+                            pos2(line.right(), line.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            value,
+                            theme::sans(tokens::FS_1, FontWeight::Regular),
+                            Tokens::get(ui.ctx()).color.text_faint,
+                        );
+                        ui.ctx().accesskit_node_builder(option.id, |node| {
+                            node.set_description((*value).to_owned());
+                        });
+                    }
+                    if option.clicked() && !on {
                         *selected = index;
                         changed = true;
                     }
@@ -1534,6 +1559,40 @@ impl<'u> FormRows<'u> {
                     clicked
                 },
             )
+            .inner
+        })
+    }
+
+    /// Where something is on this computer, in a field that can be read and
+    /// copied but not typed in, with the action that changes it at the row's
+    /// end. A path too long for the field is shortened from the middle.
+    /// Returns whether the action was pressed.
+    pub fn path_action(&mut self, label: &str, path: &str, action: Option<&str>) -> bool {
+        self.row(label, |ui, width| {
+            let t = Tokens::get(ui.ctx());
+            let action = action.map(super::Button::new);
+            let taken =
+                (action.as_ref()).map_or(0.0, |action| action.measured_width(ui) + tokens::SP_4);
+            let field_w = (width - taken).max(1.0);
+            let font = theme::field_mono();
+            let room = field_w - 2.0 * VALUE_INSET;
+            let shown = middle_elided(ui, path, &font, t.color.text, room);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = tokens::SP_4;
+                let field = form::text_field(
+                    ui,
+                    egui::TextEdit::singleline(&mut shown.as_str())
+                        .font(font)
+                        .text_color(t.color.text)
+                        .margin(egui::Margin::symmetric(VALUE_INSET as i8, 4)),
+                    field_w,
+                );
+                form::name_control(ui, &field, label);
+                if shown != path {
+                    field.on_hover_text(path);
+                }
+                action.is_some_and(|action| action.show(ui).clicked())
+            })
             .inner
         })
     }
