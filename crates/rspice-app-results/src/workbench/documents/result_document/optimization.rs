@@ -99,9 +99,7 @@ pub(crate) fn is_exportable(analysis: &AnalysisResult) -> bool {
 }
 
 /// The sheet's tables in its words, for a printed page.
-pub(super) fn printed(
-    state: ResultsReads<'_>,
-) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+fn printed(state: ResultsReads<'_>) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
     let plan = optimization_plan(state);
     active_optimization(&state.model.simulation, plan.as_deref())
         .and_then(|(_, view)| {
@@ -111,16 +109,25 @@ pub(super) fn printed(
         .unwrap_or_default()
 }
 
+/// The table the Table page lists of the shown optimization, for a printed
+/// page; `None` where the analysis shown is not one.
+pub(super) fn printed_table(
+    state: ResultsReads<'_>,
+) -> Option<(String, rspice_results_ui::printed::PrintedTable)> {
+    let plan = optimization_plan(state);
+    let (_, view) = active_optimization(&state.model.simulation, plan.as_deref())?;
+    let at = state.results.session.optimization_table.place(&view);
+    printed(state).into_iter().nth(at)
+}
+
 pub(super) fn active_metadata_is_valid(state: ResultsReads<'_>) -> bool {
     active_optimization(&state.model.simulation, optimization_plan(state).as_deref()).is_some()
 }
 
-/// The sheet's bar: which table stands at the foot, and "Apply best to
-/// design".
+/// The sheet's bar: "Apply best to design".
 pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     let plan = optimization_plan(state.results_reads());
-    let Some((analysis, view)) = active_optimization(&state.model.simulation, plan.as_deref())
-    else {
+    let Some((analysis, _)) = active_optimization(&state.model.simulation, plan.as_deref()) else {
         return false;
     };
     let application = best_application(&*state.model, analysis);
@@ -134,16 +141,8 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
             ),
         }
     });
-    let bar = presentation::domain_bar(
-        ui,
-        &view,
-        state.results.session.optimization_table,
-        offer.as_deref().map_err(|reason| reason.as_str()),
-    );
-    if let Some(table) = bar.table {
-        state.results.session.optimization_table = table;
-    }
-    if bar.apply_best
+    let offer = offer.as_deref().map_err(|reason| reason.as_str());
+    if presentation::domain_bar(ui, offer)
         && let Ok(application) = application
     {
         let assignments = application.assignments.clone();
@@ -157,6 +156,60 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
                 .workbench
                 .prompt(format!("Set {assignments} in {test}."));
         }
+    }
+    true
+}
+
+/// The Table page's bar over an optimization: which of its tables the page
+/// lists. `false` where the analysis shown is not one.
+pub(super) fn table_choice(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
+    let plan = optimization_plan(state.results_reads());
+    let Some((_, view)) = active_optimization(&state.model.simulation, plan.as_deref()) else {
+        return false;
+    };
+    let table = &mut state.results.session.optimization_table;
+    if let Some(chosen) = presentation::table_choice(ui, &view, *table) {
+        *table = chosen;
+    }
+    true
+}
+
+/// List the shown optimization on the Table page, a pick in its candidates
+/// putting that one in hand. `false` where the analysis shown is not one.
+pub(super) fn show_table(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
+    let plan = optimization_plan(state.results_reads());
+    let Some(((analysis, history), run)) =
+        active_optimization(&state.model.simulation, plan.as_deref())
+            .zip(state.model.simulation.active_run())
+    else {
+        return false;
+    };
+    let analysis = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    let session = &state.results.session;
+    let selected = session
+        .selected_optimization
+        .filter(|selection| selection.analysis == analysis)
+        .map(|selection| selection.iteration_index);
+    let units = variable_units(
+        &*state.model,
+        history.variables.iter().map(|(name, _)| *name),
+    );
+    let picked = presentation::show_table(
+        ui,
+        presentation::OptimizationListing {
+            result: ResultIdentity::new(analysis, state.results.samples_generation),
+            history,
+            table: session.optimization_table,
+            selected,
+            variable_units: &units,
+            significant_digits: significant_digits(state.results_reads()),
+        },
+    );
+    if let Some(iteration_index) = picked {
+        state.results.session.selected_optimization = Some(OptimizationSelection {
+            analysis,
+            iteration_index,
+        });
     }
     true
 }
@@ -490,7 +543,6 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             variable_ranges: &variable_ranges,
             variable_units: &variable_units,
             goal_ranges: &goal_ranges,
-            table: state.results.session.optimization_table,
             significant_digits,
         },
         &mut state.results.session.cache,
@@ -523,15 +575,14 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if let Some((_, view)) = active_optimization(&state.model.simulation, plan.as_deref()) {
         presentation::run_facts(ui, &view, digits);
     }
-    // Every way of losing the selection ends the same way: the selection is
-    // cleared and the reader picks another row. Five sentences for one state
-    // were five ways of saying "Select an iteration."
+    // Every way of losing the selection ends the same way: it is cleared,
+    // and the reader picks another iteration.
     if paint_selected_candidate(ui, state.results_reads()) {
         return;
     }
     state.results.session.selected_optimization = None;
     section_header(ui, "Candidate selection", None);
-    panel_note(ui, "Select an iteration.");
+    panel_note(ui, "Click an iteration on a plot or in the Table page.");
 }
 
 /// Paint the selected candidate, or report that there is none to paint.
@@ -724,21 +775,23 @@ mod tests {
                 ..Default::default()
             },
             |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(show_table(ui, &mut state.results_parts()));
+                });
             },
         );
         let drawn = output
             .platform_output
             .accesskit_update
-            .expect("the optimization sheet publishes an accessibility tree")
+            .expect("the Table page publishes an accessibility tree")
             .nodes
             .iter()
             .filter(|(_, node)| node.role() == egui::accesskit::Role::Row)
             .count();
-        assert!(drawn > 0, "the sheet drew no candidates at all");
+        assert!(drawn > 0, "the page drew no candidates at all");
         assert!(
             drawn < 200,
-            "the sheet laid out {drawn} of 2000 retained candidates for a 1020 px viewport"
+            "the page laid out {drawn} of 2000 retained candidates for a 1020 px viewport"
         );
     }
     #[test]

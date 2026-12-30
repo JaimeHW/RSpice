@@ -108,6 +108,10 @@ pub(super) fn printed(state: ResultsReads<'_>) -> viewer::SheetPrint {
     if let Some(points) = super::sweep::printed_points(state) {
         return points;
     }
+    if let Some((title, table)) = super::optimization::printed_table(state) {
+        let analysis = simulation.active_analysis().map(|analysis| analysis.id);
+        return viewer::SheetPrint::table(analysis, title, table);
+    }
     if let Some(analysis) = simulation.active_analysis()
         && analysis.analysis_type == AnalysisType::DcOp
         && let Some(table) = viewer::printed_operating_point(&analysis.data)
@@ -248,6 +252,9 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if super::sweep::show_points(ui, &mut SheetContext::of(state)) {
         return;
     }
+    if super::optimization::show_table(ui, state) {
+        return;
+    }
     if show_operating_point_table(ui, state) {
         return;
     }
@@ -328,10 +335,11 @@ pub(super) fn lists_an_operating_point(simulation: &crate::state::SimulationStat
 /// the sweep it is one of; `false` where it is of no sweep, or its samples
 /// are the points already.
 pub(super) fn choice(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
-    if state.results.session.selected_result_artifact.is_some()
-        || !super::sweep::offers_points(&mut SheetContext::of(state))
-    {
+    if state.results.session.selected_result_artifact.is_some() {
         return false;
+    }
+    if !super::sweep::offers_points(&mut SheetContext::of(state)) {
+        return super::optimization::table_choice(ui, state);
     }
     let own = if lists_an_operating_point(&state.model.simulation) {
         "Operating point"
@@ -355,6 +363,9 @@ pub(super) fn choice(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
 pub fn inline_actions(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let t = Tokens::get(ui.ctx());
     if super::sweep::points_bar(ui, &mut SheetContext::of(state)) {
+        return;
+    }
+    if super::optimization::active_metadata_is_valid(state.results_reads()) {
         return;
     }
     if lists_an_operating_point(&state.model.simulation) {

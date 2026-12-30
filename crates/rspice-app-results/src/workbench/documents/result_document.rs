@@ -927,7 +927,6 @@ impl ResultsReads<'_> {
             ResultViewer::Contribution => sensitivity::printed(self),
             ResultViewer::TransferFunction => transfer_function::printed(self),
             ResultViewer::PoleZero => pz::printed(self),
-            ResultViewer::Optimization => optimization::printed(self),
             ResultViewer::Scatter => scatter::printed(self),
             ResultViewer::BoxViolin => box_violin::printed(self),
             _ => return SheetPrint::default(),

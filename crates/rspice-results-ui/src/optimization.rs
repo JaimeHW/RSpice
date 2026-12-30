@@ -14,7 +14,7 @@ use rspice_results::{analysis_result::AnalysisResult, optimization::history::Opt
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
 use rspice_ui_kit::tokens::Tokens;
-use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, LineHeights, SortKey, Tone};
+use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, SortKey, Tone};
 use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented};
 use std::collections::BTreeMap;
 
@@ -34,8 +34,20 @@ pub struct OptimizationPlot<'a> {
     /// Each goal's least and greatest measured value, in the history's
     /// order.
     pub goal_ranges: &'a [(f64, f64)],
-    /// The table at the sheet's foot.
+    /// The reader's displayed significant digits.
+    pub significant_digits: usize,
+}
+
+/// What the Table page lists of a run: its candidates, or the goals or the
+/// constraints as the best of them met it.
+pub struct OptimizationListing<'a> {
+    pub result: ResultIdentity,
+    pub history: OptimizationView<'a>,
     pub table: OptimizationTable,
+    /// The candidate in hand.
+    pub selected: Option<usize>,
+    /// Each design variable's unit, by its name in the history.
+    pub variable_units: &'a BTreeMap<String, &'a str>,
     /// The reader's displayed significant digits.
     pub significant_digits: usize,
 }
@@ -113,10 +125,11 @@ fn nearest_candidate_index(iterations: &[f64], requested: f64) -> Option<usize> 
         .map(|(index, _)| index)
 }
 
-/// Which of the run's tables stands at the sheet's foot.
+/// Which of the run's tables the Table page lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OptimizationTable {
-    /// Every evaluated candidate: its cost and its variables.
+    /// Every evaluated candidate: its cost, its variables and what it
+    /// measured.
     #[default]
     Candidates,
     /// Each goal as the best candidate met it.
@@ -149,6 +162,17 @@ impl OptimizationTable {
             .collect()
     }
 
+    /// Where this table, or the candidates where the run holds no such
+    /// one, stands among those it holds.
+    #[must_use]
+    pub fn place(self, view: &OptimizationView<'_>) -> usize {
+        let held = self.held(view);
+        Self::offered(view)
+            .iter()
+            .position(|table| *table == held)
+            .unwrap_or_default()
+    }
+
     /// This table if the run holds it, else the candidates.
     fn held(self, view: &OptimizationView<'_>) -> Self {
         if Self::offered(view).contains(&self) {
@@ -159,42 +183,37 @@ impl OptimizationTable {
     }
 }
 
-/// What the sheet's bar asked for.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct OptimizationBarResponse {
-    pub table: Option<OptimizationTable>,
-    pub apply_best: bool,
-}
-
-/// The sheet's bar: which table stands at the foot, and "Apply best to
-/// design", which writes the best candidate into the plan's design
-/// variables. `apply` is what the button will write, or why it cannot.
-pub fn domain_bar(
+/// Offer the tables the run holds, where it holds more than its candidates,
+/// and return the one the reader chose.
+pub fn table_choice(
     ui: &mut Ui,
     view: &OptimizationView<'_>,
     table: OptimizationTable,
-    apply: Result<&str, &str>,
-) -> OptimizationBarResponse {
-    let mut out = OptimizationBarResponse::default();
+) -> Option<OptimizationTable> {
     let offered = OptimizationTable::offered(view);
-    if offered.len() > 1 {
-        crate::chrome::bars::bar_label(ui, "Table");
-        let labels: Vec<&str> = offered.iter().map(|table| table.label()).collect();
-        let mut index = offered
-            .iter()
-            .position(|candidate| *candidate == table.held(view))
-            .unwrap_or_default();
-        if segmented(
-            ui,
-            "rspice.results.optimization.table",
-            &labels,
-            &mut index,
-            SegmentedWidth::Natural,
-        ) {
-            out.table = offered.get(index).copied();
-        }
-        ui.add_space(8.0);
+    if offered.len() < 2 {
+        return None;
     }
+    let labels: Vec<&str> = offered.iter().map(|table| table.label()).collect();
+    let mut index = offered
+        .iter()
+        .position(|candidate| *candidate == table.held(view))
+        .unwrap_or_default();
+    segmented(
+        ui,
+        "rspice.results.optimization.table",
+        &labels,
+        &mut index,
+        SegmentedWidth::Natural,
+    )
+    .then(|| offered.get(index).copied())
+    .flatten()
+}
+
+/// The sheet's bar: "Apply best to design", which writes the best candidate
+/// into the plan's design variables. `apply` is what the button will write,
+/// or why it cannot. True when the reader pressed it.
+pub fn domain_bar(ui: &mut Ui, apply: Result<&str, &str>) -> bool {
     let (enabled, hover) = match apply {
         Ok(writes) => (true, writes),
         Err(reason) => (false, reason),
@@ -207,15 +226,11 @@ pub fn domain_bar(
     } else {
         response.on_disabled_hover_text(hover)
     };
-    out.apply_best = enabled && response.clicked();
-    out
+    enabled && response.clicked()
 }
 
-/// Share of the sheet the table at the foot may take before it scrolls.
-const TABLE_SHARE: f32 = 0.4;
-/// Rows the table keeps however short the sheet.
-const TABLE_LEAST_ROWS: f32 = 3.0;
-
+/// The run's histories, one plot each over the iterations, across the whole
+/// sheet: its candidates are listed on the Table page.
 pub fn show(
     ui: &mut Ui,
     input: OptimizationPlot<'_>,
@@ -230,36 +245,18 @@ pub fn show(
         variable_ranges,
         variable_units,
         goal_ranges,
-        table,
         significant_digits: digits,
     } = input;
     let mut requested = None;
-    // The table and the histories show every candidate at once: a stored
-    // history is read whole off the frame, and is shown once it has arrived.
+    // The histories show every candidate at once: a stored one is read
+    // whole off the frame, and is shown once it has arrived.
     let held = |values: &rspice_results::waveform::WaveformValues| {
         values.fetch_whole().ready().unwrap_or_default()
     };
     let cost = held(&view.cost.y);
     let best_index = view.best_index;
 
-    let table = table.held(&view);
-    let area = ui.available_rect_before_wrap();
-    let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
-    let rows = match table {
-        OptimizationTable::Candidates => view.iterations.len(),
-        OptimizationTable::Goals => view.best_objectives.len(),
-        OptimizationTable::Constraints => view.best_constraints.len(),
-    }
-    .max(1) as f32;
-    let cap = ((area.height() * TABLE_SHARE - lines.head) / lines.row)
-        .floor()
-        .max(TABLE_LEAST_ROWS);
-    let table_height = (lines.head + rows.min(cap) * lines.row).min(area.height());
-    let table_area = egui::Rect::from_min_max(
-        egui::pos2(area.left(), (area.bottom() - table_height).max(area.top())),
-        area.max,
-    );
-    let plot_area = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), table_area.top()));
+    let plot_area = ui.available_rect_before_wrap();
 
     // The cost, every design variable and every goal, one strip each over
     // the shared iteration axis, so a step in a variable reads against the
@@ -405,38 +402,7 @@ pub fn show(
         }
     }
 
-    let mut table_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("rspice.results.optimization-table")
-            .max_rect(table_area)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    match table {
-        OptimizationTable::Candidates => {
-            if let Some(index) = candidates_table(
-                &mut table_ui,
-                &CandidateRows {
-                    view: &view,
-                    cost: &cost,
-                    variables: &variables,
-                    units: variable_units,
-                    selected,
-                    result,
-                    digits,
-                },
-                table_area.height(),
-            ) {
-                requested = Some(index);
-            }
-        }
-        OptimizationTable::Goals => {
-            goals_table(&mut table_ui, &view, table_area.height(), digits, result);
-        }
-        OptimizationTable::Constraints => {
-            constraints_table(&mut table_ui, &view, table_area.height(), digits, result);
-        }
-    }
-    ui.advance_cursor_after_rect(area);
+    ui.advance_cursor_after_rect(plot_area);
     OptimizationResponse {
         view: view_change,
         selected: requested,
@@ -602,11 +568,85 @@ fn history_strip(
     plot::show(ui, &spec, cache, None, Some(&readout))
 }
 
+/// The histories of a run's candidates, read whole: the cost, each design
+/// variable and each goal's measured value, with its unit.
+struct CandidateHistories<'v> {
+    cost: HeldColumn,
+    variables: Vec<(&'v str, HeldColumn)>,
+    goals: Vec<(&'v str, HeldColumn, &'v str)>,
+}
+
+impl<'v> CandidateHistories<'v> {
+    /// `view`'s histories, each read whole by `read`; `None` where one
+    /// cannot be read yet.
+    fn of(
+        view: &OptimizationView<'v>,
+        read: impl Fn(&rspice_results::waveform::WaveformValues) -> Option<HeldColumn>,
+    ) -> Option<Self> {
+        Some(Self {
+            cost: read(&view.cost.y)?,
+            variables: view
+                .variables
+                .iter()
+                .map(|(name, waveform)| Some((*name, read(&waveform.y)?)))
+                .collect::<Option<_>>()?,
+            goals: view
+                .goals
+                .iter()
+                .map(|(name, waveform)| {
+                    let unit = waveform.unit.as_deref().unwrap_or("");
+                    Some((*name, read(&waveform.y)?, unit))
+                })
+                .collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// List what the Table page shows of a run, and return the candidate the
+/// reader picked.
+pub fn show_table(ui: &mut Ui, input: OptimizationListing<'_>) -> Option<usize> {
+    let OptimizationListing {
+        result,
+        history: view,
+        table,
+        selected,
+        variable_units: units,
+        significant_digits: digits,
+    } = input;
+    match table.held(&view) {
+        OptimizationTable::Candidates => {
+            // A stored history is read off the frame, and its cells are
+            // blank until it has arrived.
+            let histories = CandidateHistories::of(&view, |values| {
+                Some(values.fetch_whole().ready().unwrap_or_default())
+            })?;
+            candidates_table(
+                ui,
+                &CandidateRows {
+                    view: &view,
+                    histories: &histories,
+                    units,
+                    selected,
+                    result,
+                    digits,
+                },
+            )
+        }
+        OptimizationTable::Goals => {
+            goals_table(ui, &view, digits, result);
+            None
+        }
+        OptimizationTable::Constraints => {
+            constraints_table(ui, &view, digits, result);
+            None
+        }
+    }
+}
+
 /// What the candidates' table reads.
 struct CandidateRows<'a, 'v> {
     view: &'a OptimizationView<'v>,
-    cost: &'a [f64],
-    variables: &'a [(&'v str, HeldColumn)],
+    histories: &'a CandidateHistories<'v>,
     /// Each variable's unit, by name.
     units: &'a BTreeMap<String, &'a str>,
     selected: Option<usize>,
@@ -622,18 +662,13 @@ pub fn printed(
     units: &BTreeMap<String, &str>,
     digits: usize,
 ) -> Option<Vec<(String, PrintedTable)>> {
-    let cost = view.cost.y.fetch_whole().ready()?;
-    let variables = view
-        .variables
-        .iter()
-        .map(|(name, waveform)| Some((*name, waveform.y.fetch_whole().ready()?)))
-        .collect::<Option<Vec<_>>>()?;
+    let histories = CandidateHistories::of(view, |values| values.fetch_whole().ready())?;
     let tables = OptimizationTable::offered(view).into_iter().map(|table| {
         let printed = match table {
             OptimizationTable::Candidates => printed_table(
-                candidate_heads(&variables),
+                candidate_heads(&histories),
                 (0..view.iterations.len())
-                    .map(|index| candidate_cells(view, &cost, &variables, units, digits, index)),
+                    .map(|index| candidate_cells(view, &histories, units, digits, index)),
             ),
             OptimizationTable::Goals => printed_table(
                 GOAL_HEADS.map(|(head, ..)| head),
@@ -653,11 +688,12 @@ pub fn printed(
     Some(tables.collect())
 }
 
-/// The candidates' heads: the iteration, the cost, its distance from the best
-/// and each design variable.
-fn candidate_heads<'n>(variables: &[(&'n str, HeldColumn)]) -> Vec<&'n str> {
+/// The candidates' heads: the iteration, the cost, its distance from the
+/// best, each design variable and what each goal measured.
+fn candidate_heads<'n>(histories: &CandidateHistories<'n>) -> Vec<&'n str> {
     let mut heads = vec!["Iteration", "Cost", "\u{0394} from best"];
-    heads.extend(variables.iter().map(|(name, _)| *name));
+    heads.extend(histories.variables.iter().map(|(name, _)| *name));
+    heads.extend(histories.goals.iter().map(|(name, ..)| *name));
     heads.push("Disposition");
     heads
 }
@@ -665,24 +701,26 @@ fn candidate_heads<'n>(variables: &[(&'n str, HeldColumn)]) -> Vec<&'n str> {
 /// The cells of the candidate at `index`.
 fn candidate_cells(
     view: &OptimizationView<'_>,
-    cost: &[f64],
-    variables: &[(&str, HeldColumn)],
+    histories: &CandidateHistories<'_>,
     units: &BTreeMap<String, &str>,
     digits: usize,
     index: usize,
 ) -> Vec<Cell> {
     let iteration = view.iterations[index];
-    let cost = cost.get(index).copied().unwrap_or(f64::NAN);
+    let at = |values: &HeldColumn| values.get(index).copied().unwrap_or(f64::NAN);
+    let cost = at(&histories.cost);
     let mut cells = vec![
         Cell::number(iteration_text(iteration, digits)).sort_by(SortKey::Number(iteration)),
         Cell::number(value_text(cost, "", digits)).sort_by(SortKey::Number(cost)),
         Cell::number(signed_readout(cost - view.best_cost, "", digits))
             .sort_by(SortKey::Number(cost - view.best_cost)),
     ];
-    cells.extend(variables.iter().map(|(name, values)| {
-        let value = values.get(index).copied().unwrap_or(f64::NAN);
-        Cell::number(value_text(value, unit_of(units, name), digits))
-            .sort_by(SortKey::Number(value))
+    let variables = histories.variables.iter();
+    let variables = variables.map(|(name, values)| (at(values), unit_of(units, name)));
+    let goals = histories.goals.iter();
+    let goals = goals.map(|(_, values, unit)| (at(values), *unit));
+    cells.extend(variables.chain(goals).map(|(value, unit)| {
+        Cell::number(value_text(value, unit, digits)).sort_by(SortKey::Number(value))
     }));
     let last = index + 1 == view.iterations.len();
     cells.push(if view.best_index == index {
@@ -710,19 +748,18 @@ fn candidate_cells(
 }
 
 /// Every evaluated candidate: a column for the iteration, the cost and its
-/// distance from the best, then one per design variable. Returns the row
-/// the reader picked.
-fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> Option<usize> {
+/// distance from the best, then one per design variable and per goal.
+/// Returns the row the reader picked.
+fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>) -> Option<usize> {
     let CandidateRows {
         view,
-        cost,
-        variables,
+        histories,
         units,
         selected,
         result,
         digits,
     } = *rows;
-    let heads = candidate_heads(variables);
+    let heads = candidate_heads(histories);
     let last = heads.len() - 1;
     let columns: Vec<Column> = heads
         .into_iter()
@@ -749,9 +786,9 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
             .state(state)
             .freeze(1)
             .revision(revision)
-            .max_height(height)
+            .max_height(ui.available_height())
             .show(ui, |index| {
-                candidate_cells(view, cost, variables, units, digits, index)
+                candidate_cells(view, histories, units, digits, index)
             });
         if response.clicked.is_some() || response.selection_changed {
             requested = state.selected_row();
@@ -847,13 +884,7 @@ fn constraint_cells(observation: &OptimizationConstraintObservation, digits: usi
 
 /// Each goal as the best candidate met it: what it measures, what it asks,
 /// the value reached and what that cost.
-fn goals_table(
-    ui: &mut Ui,
-    view: &OptimizationView<'_>,
-    height: f32,
-    digits: usize,
-    result: ResultIdentity,
-) {
+fn goals_table(ui: &mut Ui, view: &OptimizationView<'_>, digits: usize, result: ResultIdentity) {
     let columns = columns_of(&GOAL_HEADS);
     let goals = view.best_objectives;
     let revision = result.part(("goals-table", digits));
@@ -862,7 +893,7 @@ fn goals_table(
             .state(state)
             .freeze(1)
             .revision(revision)
-            .max_height(height)
+            .max_height(ui.available_height())
             .show(ui, |index| goal_cells(&goals[index], digits));
     });
 }
@@ -872,7 +903,6 @@ fn goals_table(
 fn constraints_table(
     ui: &mut Ui,
     view: &OptimizationView<'_>,
-    height: f32,
     digits: usize,
     result: ResultIdentity,
 ) {
@@ -888,7 +918,7 @@ fn constraints_table(
         .state(state)
         .freeze(1)
         .revision(revision)
-        .max_height(height)
+        .max_height(ui.available_height())
         .show(ui, |index| constraint_cells(&constraints[index], digits));
     });
 }

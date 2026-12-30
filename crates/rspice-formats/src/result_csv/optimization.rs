@@ -74,7 +74,7 @@ pub fn encode_optimization_csv<W: AsRef<RetainedWaveform>>(
         "best_iteration,{:.17e}\n\niteration,cost",
         view.iterations[view.best_index]
     ));
-    for (name, _) in &view.variables {
+    for (name, _) in view.variables.iter().chain(&view.goals) {
         contents.push(',');
         contents.push_str(&csv_field(name));
     }
@@ -85,7 +85,7 @@ pub fn encode_optimization_csv<W: AsRef<RetainedWaveform>>(
             view.iterations[index],
             view.cost.y.sample(index).unwrap_or(f64::NAN)
         ));
-        for (_, waveform) in &view.variables {
+        for (_, waveform) in view.variables.iter().chain(&view.goals) {
             let value = waveform.y.sample(index).unwrap_or(f64::NAN);
             contents.push_str(&format!(",{value:.17e}"));
         }

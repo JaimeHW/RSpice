@@ -91,7 +91,7 @@ pub(super) fn shown_table(
                 return Ok(Some(SheetTable::OperatingPoint));
             }
         }
-        ResultViewer::Optimization
+        ResultViewer::Optimization | ResultViewer::Table
             if displayed
                 .primary_analysis(state)
                 .is_some_and(result_document::optimization_is_exportable) =>
