@@ -418,10 +418,7 @@ fn printer_entries(ui: &mut Ui, draft: &HardcopyDialogState, picked: &mut Option
         for printer in printers {
             let selected =
                 draft.format == OutputFormat::NativePrinter && draft.printer_id == *printer;
-            if ui
-                .add(egui::Button::selectable(selected, printer))
-                .clicked()
-            {
+            if super::bodies::printer_choice(ui, draft, printer, selected) {
                 *picked = Some(Destination::Printer(printer.clone()));
             }
         }

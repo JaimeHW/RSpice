@@ -214,10 +214,17 @@ impl Printers {
         self.default_papers.get(printer_id).copied()
     }
 
+    /// Why `printer_id` cannot be used, once it was asked. It is asked again
+    /// when the dialog opens the next time.
+    pub(crate) fn refusal(&self, printer_id: &str) -> Option<String> {
+        let reason = self.unusable.get(printer_id)?;
+        Some(format!("{printer_id} cannot be used: {reason}"))
+    }
+
     /// Why `printer_id`, or without one any printer, cannot be used.
     pub(crate) fn fault(&self, printer_id: &str) -> Option<String> {
-        if let Some(reason) = self.unusable.get(printer_id) {
-            return Some(format!("{printer_id} cannot be used: {reason}"));
+        if let Some(refusal) = self.refusal(printer_id) {
+            return Some(refusal);
         }
         match self.names.as_ref()?.answer()? {
             Err(reason) => Some(reason.clone()),

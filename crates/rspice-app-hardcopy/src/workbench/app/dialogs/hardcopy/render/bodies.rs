@@ -28,10 +28,7 @@ pub(super) fn printer_properties_body(ui: &mut Ui, draft: &mut HardcopyDialogSta
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             for name in draft.printers.names() {
-                                if ui
-                                    .selectable_label(draft.printer_id == *name, name)
-                                    .clicked()
-                                {
+                                if printer_choice(ui, draft, name, draft.printer_id == *name) {
                                     selected_device = Some(name.clone());
                                 }
                             }
@@ -336,6 +333,28 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
     });
     if content_inputs(draft) != before {
         draft.refresh_preview();
+    }
+}
+
+/// One printer to choose from a list, and whether it was. One that cannot be
+/// used is grey and says why.
+pub(super) fn printer_choice(
+    ui: &mut Ui,
+    draft: &HardcopyDialogState,
+    printer: &str,
+    selected: bool,
+) -> bool {
+    let refusal = draft.printers.refusal(printer);
+    let choice = ui.add_enabled(
+        refusal.is_none(),
+        egui::Button::selectable(selected, printer),
+    );
+    match refusal {
+        Some(refusal) => {
+            choice.on_disabled_hover_text(super::sentence(&refusal));
+            false
+        }
+        None => choice.clicked(),
     }
 }
 
