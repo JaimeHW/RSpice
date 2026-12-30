@@ -230,6 +230,9 @@ pub struct VerilogAImportFormState {
     /// The files among `files` an include folder supplied, which a copy
     /// leaves where they are.
     pub from_folders: std::collections::BTreeSet<String>,
+    /// The included files that are there and could not be read, by the path
+    /// they are missed under, and why.
+    pub unreadable: std::collections::BTreeMap<String, String>,
     /// Whether the root, and each include found beside it, is copied into
     /// the project folder. Only a file outside that folder is offered the
     /// copy.

@@ -157,8 +157,7 @@ fn abandon_pick(veriloga: &mut VerilogAWorkbenchState) {
     }
 }
 
-/// The text of the file at `path`, refused past the source size limit or
-/// when it is not UTF-8.
+/// The text of the file at `path`.
 #[cfg(not(target_arch = "wasm32"))]
 fn read_picked_source(path: &Path) -> Result<PickedSource, String> {
     let name = path
@@ -167,13 +166,20 @@ fn read_picked_source(path: &Path) -> Result<PickedSource, String> {
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| format!("{} has no valid UTF-8 file name", path.display()))?;
     let bytes = std::fs::read(path).map_err(|error| format!("{name}: {error}"))?;
-    let contents =
-        String::from_utf8(bytes).map_err(|error| format!("{name} is not valid UTF-8: {error}"))?;
+    let contents = source_text(name, &bytes)?;
     Ok(PickedSource {
         name: name.to_owned(),
         contents,
         folder: path.parent().map(Path::to_path_buf),
     })
+}
+
+/// The text of the file `name` that holds `bytes`, in whichever encoding a
+/// deck may be in too.
+pub(crate) fn source_text(name: &str, bytes: &[u8]) -> Result<String, String> {
+    crate::state::TextEncoding::decode(bytes)
+        .map(|(text, _)| text)
+        .map_err(|error| format!("{name} could not be read as text: {error}"))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -517,6 +523,7 @@ impl VerilogAImportFormState {
             locating: None,
             include_folders: Vec::new(),
             from_folders: BTreeSet::new(),
+            unreadable: BTreeMap::new(),
             copy: true,
         };
         if let Some(profile) = &form.unit_profile {
@@ -626,7 +633,8 @@ impl VerilogAImportFormState {
         self.profile().to_toml()?;
         if let Some(folder) = &self.folder {
             let source = read_beside_root(Some(folder), &self.file_name)
-                .ok_or_else(|| format!("{} could not be read.", self.file_name))?;
+                .ok_or_else(|| format!("{} could not be read.", self.file_name))?
+                .map_err(|why| format!("{} could not be read: {why}", self.file_name))?;
             self.files.clear();
             self.files.insert(self.file_name.clone(), source);
             self.from_folders.clear();
@@ -689,15 +697,25 @@ impl VerilogAImportFormState {
             }
         }
         let from_folders = std::cell::RefCell::new(BTreeSet::new());
+        let unreadable = std::cell::RefCell::new(BTreeMap::new());
+        // A file that is there and cannot be read is the one the include
+        // means, so what is wrong with it is kept to be said.
+        let known = |logical: &str, read: Option<Result<String, String>>| match read? {
+            Ok(source) => Some(source),
+            Err(why) => {
+                unreadable.borrow_mut().insert(logical.to_owned(), why);
+                None
+            }
+        };
         let read = |logical: &str| {
             for (prefix, folder) in &external {
                 if let Ok(path) = Path::new(logical).strip_prefix(prefix) {
-                    let source = read_beside_root(Some(folder), path.to_str()?)?;
+                    let source = known(logical, read_beside_root(Some(folder), path.to_str()?))?;
                     from_folders.borrow_mut().insert(logical.to_owned());
                     return Some(source);
                 }
             }
-            read_beside_root(self.folder.as_deref(), logical)
+            known(logical, read_beside_root(self.folder.as_deref(), logical))
         };
         let before = self
             .closure
@@ -735,6 +753,7 @@ impl VerilogAImportFormState {
             self.closure.modules = Err(reason);
         }
         self.from_folders.extend(from_folders.into_inner());
+        self.unreadable = unreadable.into_inner();
         // A module the walk reads for the first time, once a located file
         // completes the source, is chosen like every module was at first.
         let selected = self.chosen.iter().collect::<BTreeSet<_>>();
@@ -852,15 +871,19 @@ impl VerilogAImportFormState {
     }
 }
 
-/// The file `logical` under the root's `folder`, when there is one and it
-/// holds a UTF-8 file. `logical` never climbs out of the folder: the walk
-/// resolves `..` inside the bundle's own tree.
-fn read_beside_root(folder: Option<&Path>, logical: &str) -> Option<String> {
+/// The file `logical` under the root's `folder`, when there is one: its
+/// text, or why it could not be read. `logical` never climbs out of the
+/// folder: the walk resolves `..` inside the bundle's own tree.
+fn read_beside_root(folder: Option<&Path>, logical: &str) -> Option<Result<String, String>> {
     let path = folder?.join(logical);
     if !std::fs::metadata(&path).ok()?.is_file() {
         return None;
     }
-    String::from_utf8(std::fs::read(path).ok()?).ok()
+    let read = std::fs::read(path).and_then(|bytes| crate::state::TextEncoding::decode(&bytes));
+    Some(
+        read.map(|(text, _)| text)
+            .map_err(|error| error.to_string()),
+    )
 }
 
 /// The folder an include of `path` finds the file at `located` from: the

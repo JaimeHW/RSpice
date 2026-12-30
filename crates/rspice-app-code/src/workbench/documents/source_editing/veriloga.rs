@@ -337,6 +337,7 @@ pub fn selected_veriloga_editor_snapshot_in(
 mod import;
 
 pub use import::poll_veriloga_import;
+pub(crate) use import::source_text;
 pub use import::{
     PickedSource, close_veriloga_import_form, import_dropped_veriloga_sources,
     request_veriloga_import_locate, writable_libraries,

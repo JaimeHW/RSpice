@@ -154,6 +154,7 @@ const OUTSIDE_THE_APPLICATION_GATE: &[GateRow] = &[
                 locating: None,
                 include_folders: Vec::new(),
                 from_folders: std::collections::BTreeSet::new(),
+                unreadable: std::collections::BTreeMap::new(),
                 copy: true,
             },
         );

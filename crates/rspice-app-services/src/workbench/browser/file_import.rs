@@ -182,13 +182,13 @@ fn decode_picked_file(
             original_bytes: Some(bytes),
         });
     }
-    String::from_utf8(bytes)
+    rspice_core::netlist::decode_source_bytes(&bytes)
         .map(|contents| PickedTextFile {
             name,
             contents,
             original_bytes: None,
         })
-        .map_err(|error| format!("Selected file is not valid UTF-8: {error}"))
+        .map_err(|error| format!("The file could not be read as text: {error}"))
 }
 
 #[cfg(target_arch = "wasm32")]

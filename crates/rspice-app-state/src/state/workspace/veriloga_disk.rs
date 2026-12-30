@@ -25,6 +25,7 @@ use crate::state::project_sources::{
     ProjectSourceBundle, ProjectSourceDiskText, ProjectSourceRegistry, disk_logical_path,
     source_text_digest,
 };
+use rspice_design::deck::{TextEncoding, UnencodableCharacter};
 use rspice_vocabulary::product::ContentDigest;
 
 use super::replaced_files::write_file;
@@ -36,6 +37,8 @@ pub enum DiskInclude {
     Found(String),
     /// A standard header the compiler supplies.
     BuiltIn,
+    /// A file that is there and could not be read, and why.
+    Unreadable(PathBuf, String),
     /// Nowhere: each place it was looked for, in order.
     Missing(Vec<PathBuf>),
 }
@@ -162,9 +165,7 @@ impl DiskFiles<'_> {
                 (text, disk)
             }
             None => {
-                let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-                let text =
-                    String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text.".to_owned())?;
+                let (text, _) = read_text(path).map_err(|error| error.to_string())?;
                 let disk = ProjectSourceDiskText::holding(source_text_digest(&text));
                 (text, disk)
             }
@@ -177,6 +178,24 @@ impl DiskFiles<'_> {
 
     fn document(&self, path: &Path, text: String) -> rspice_veriloga::SourceDocument {
         rspice_veriloga::SourceDocument::provided(path.to_path_buf(), text)
+    }
+
+    /// An empty file in the place of one that could not be read, so the walk
+    /// goes on and every such file is listed, not only the first.
+    fn stand_in(
+        &self,
+        including: String,
+        requested: &str,
+        include: DiskInclude,
+    ) -> rspice_veriloga::SourceDocument {
+        let mut includes = self.includes.borrow_mut();
+        let name = format!("\0missing/{}", includes.len());
+        includes.push(DiskIncludeLine {
+            including,
+            requested: requested.to_owned(),
+            include,
+        });
+        rspice_veriloga::SourceDocument::provided(name, String::new())
     }
 }
 
@@ -222,16 +241,26 @@ impl rspice_veriloga::SourceProvider for DiskFiles<'_> {
             if !held && !place.is_file() {
                 continue;
             }
-            if let Ok(text) = self.text(place)
-                && let Some(logical) = disk_logical_path(&place.to_string_lossy())
-            {
-                self.includes.borrow_mut().push(DiskIncludeLine {
-                    including,
-                    requested: requested.to_owned(),
-                    include: DiskInclude::Found(logical),
-                });
-                return Ok(Some(self.document(place, text)));
-            }
+            // The first file there is the one a compile takes, so one that
+            // cannot be read is not passed over for another of its name.
+            let text = self.text(place).and_then(|text| {
+                disk_logical_path(&place.to_string_lossy())
+                    .map(|logical| (logical, text))
+                    .ok_or_else(|| format!("{} is not a whole path.", place.display()))
+            });
+            let (logical, text) = match text {
+                Ok(read) => read,
+                Err(why) => {
+                    let include = DiskInclude::Unreadable(place.clone(), why);
+                    return Ok(Some(self.stand_in(including, requested, include)));
+                }
+            };
+            self.includes.borrow_mut().push(DiskIncludeLine {
+                including,
+                requested: requested.to_owned(),
+                include: DiskInclude::Found(logical),
+            });
+            return Ok(Some(self.document(place, text)));
         }
         // Declining hands the name to the standard headers.
         if rspice_veriloga::stdlib::builtin_include_document(requested).is_some() {
@@ -242,27 +271,60 @@ impl rspice_veriloga::SourceProvider for DiskFiles<'_> {
             });
             return Ok(None);
         }
-        // A missing file stands in as an empty one, so the walk goes on and
-        // every missing file is listed, not only the first.
-        let stand_in = format!("\0missing/{}", self.includes.borrow().len());
-        self.includes.borrow_mut().push(DiskIncludeLine {
+        Ok(Some(self.stand_in(
             including,
-            requested: requested.to_owned(),
-            include: DiskInclude::Missing(places),
-        });
-        Ok(Some(rspice_veriloga::SourceDocument::provided(
-            stand_in,
-            String::new(),
+            requested,
+            DiskInclude::Missing(places),
         )))
     }
+}
+
+/// The text of the file at `path` and the encoding it is stored in, told
+/// from its bytes as a deck's is.
+fn read_text(path: &Path) -> std::io::Result<(String, TextEncoding)> {
+    TextEncoding::decode(&std::fs::read(path)?)
+}
+
+/// The encoding the file at `path` is stored in; UTF-8 for a file not there.
+fn disk_encoding(path: &Path) -> TextEncoding {
+    read_text(path).map_or(TextEncoding::Utf8, |(_, encoding)| encoding)
 }
 
 /// The digest of the text the file at `path` holds now, or none when there
 /// is no file to read there.
 fn disk_digest(path: &Path) -> Option<ContentDigest> {
-    std::fs::read(path)
-        .ok()
-        .map(|bytes| source_text_digest(&String::from_utf8_lossy(&bytes)))
+    let bytes = std::fs::read(path).ok()?;
+    Some(TextEncoding::decode(&bytes).map_or_else(
+        |_| source_text_digest(&String::from_utf8_lossy(&bytes)),
+        |(text, _)| source_text_digest(&text),
+    ))
+}
+
+/// Each file with an edit not saved yet that its encoding on disk cannot
+/// hold, with the first character it has no bytes for.
+pub fn source_files_outside_encoding(
+    sources: &ProjectSourceRegistry,
+) -> Vec<(PathBuf, UnencodableCharacter)> {
+    let mut files: Vec<(PathBuf, UnencodableCharacter)> = Vec::new();
+    for bundle in sources.iter_bundles() {
+        for (logical, text) in bundle.unsaved_disk_files() {
+            if !text.is_ascii()
+                && let Some(path) = bundle.disk_path(logical)
+                && !files.iter().any(|(listed, _)| *listed == path)
+                && let Some(character) = disk_encoding(&path).unencodable(text)
+            {
+                files.push((path, character));
+            }
+        }
+    }
+    files
+}
+
+/// Store what the file at `path` holds as UTF-8 from now on.
+pub fn keep_source_file_as_utf8(path: &Path) -> Result<(), String> {
+    read_text(path)
+        .and_then(|(text, _)| write_file(path, text))
+        .map_err(|error| format!("{} could not be written: {error}", path.display()))
 }
 
 /// The include folders of `bundle`'s build settings as folders on disk: a
@@ -303,8 +365,9 @@ pub fn read_source_files(
         .collect();
     let mut read = SourceFilesRead::default();
     for (id, _) in &before {
-        if let Err(problem) = read_source_file(sources, *id, project_folder) {
-            read.problems.push(problem);
+        match read_source(sources, *id, project_folder) {
+            Ok((_, unread)) => read.problems.extend(unread),
+            Err(problem) => read.problems.push(problem),
         }
     }
     // A file two sources hold is read with the first of them, so which of
@@ -399,7 +462,7 @@ pub fn reload_source_file(
 pub struct SourceFilesRead {
     /// The sources whose text or files changed.
     pub changed: Vec<crate::state::ProjectSourceId>,
-    /// What could not be read, a sentence per source.
+    /// What could not be read, a sentence for each file.
     pub problems: Vec<String>,
 }
 
@@ -410,11 +473,21 @@ pub fn read_source_file(
     id: crate::state::ProjectSourceId,
     project_folder: Option<&Path>,
 ) -> Result<bool, String> {
+    read_source(sources, id, project_folder).map(|(changed, _)| changed)
+}
+
+/// Read the source `id` again: whether it changed, and what is said of each
+/// included file that is there and could not be read.
+fn read_source(
+    sources: &mut ProjectSourceRegistry,
+    id: crate::state::ProjectSourceId,
+    project_folder: Option<&Path>,
+) -> Result<(bool, Vec<String>), String> {
     let Some(root) = sources
         .get_bundle(id)
         .and_then(|bundle| bundle.file_path(project_folder))
     else {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     };
     sources.follow_moved_project(id, &root);
     // An edit made through another source that holds the same file is an edit
@@ -435,23 +508,24 @@ pub fn read_source_file(
                 })
         })
         .collect();
-    let changed = read_source_file_over(sources, id, &root, &edits)?;
+    let read = read_source_file_over(sources, id, &root, &edits)?;
     sources
         .share_read_files(id)
         .map_err(|error| error.to_string())?;
-    Ok(changed)
+    Ok(read)
 }
 
 /// Read the source `id`, whose main file is `root`, from disk, `edits`
-/// keeping by folded logical path the text of each file named there.
+/// keeping by folded logical path the text of each file named there. As
+/// [`read_source`] returns.
 fn read_source_file_over(
     sources: &mut ProjectSourceRegistry,
     id: crate::state::ProjectSourceId,
     root: &Path,
     edits: &BTreeMap<String, (String, ProjectSourceDiskText)>,
-) -> Result<bool, String> {
+) -> Result<(bool, Vec<String>), String> {
     let Some(bundle) = sources.get_bundle(id) else {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     };
     let folders = disk_include_folders(bundle, root);
     let profile = profile_of(bundle);
@@ -490,8 +564,19 @@ fn read_source_file_over(
             closure.disk.insert(logical, found);
         }
     }
+    let unread = closure
+        .includes
+        .iter()
+        .filter_map(|line| match &line.include {
+            DiskInclude::Unreadable(path, why) => {
+                Some(format!("{} could not be read: {why}", path.display()))
+            }
+            _ => None,
+        })
+        .collect();
     sources
         .replace_bundle_from_disk(id, closure.root, closure.files, closure.edges, closure.disk)
+        .map(|changed| (changed, unread))
         .map_err(|error| error.to_string())
 }
 
@@ -557,7 +642,12 @@ pub fn write_source_files(
         return Err(refusals.join(" "));
     }
     for file in unsaved {
-        if let Err(error) = write_file(&file.path, &file.text) {
+        // In the encoding the file has now, so saving converts none.
+        let written_now = disk_encoding(&file.path)
+            .encode(&file.text)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| write_file(&file.path, bytes).map_err(|error| error.to_string()));
+        if let Err(error) = written_now {
             refusals.push(format!(
                 "{} could not be written: {error}",
                 file.path.display()
@@ -873,6 +963,85 @@ mod tests {
             sources.get_bundle(id).expect("the source").root().content(),
             edited,
             "the unsaved edit is kept"
+        );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// A file and a header with a micro sign from an older Windows editor are
+    /// read, and saved in the encoding they have. A character that encoding
+    /// lacks is refused by its line until the file is kept as UTF-8.
+    #[test]
+    fn a_source_in_an_older_encoding_is_read_and_saved_in_it() {
+        let (project, mut sources, id) = kept_source("encoding");
+        let (main, header) = (project.join("main.va"), project.join("params.inc"));
+        std::fs::write(&main, [b"// 5 \xB5A\n", MAIN.as_bytes()].concat()).expect("written");
+        std::fs::write(&header, b"`define GAIN 2 // \xB0C\n").expect("written");
+        let read = read_source_files(&mut sources, Some(&project));
+        assert_eq!(read.problems, Vec::<String>::new());
+        let bundle = sources.get_bundle(id).expect("the source");
+        let root = bundle.root().logical_path().to_owned();
+        assert_eq!(bundle.root().content(), format!("// 5 \u{b5}A\n{MAIN}"));
+        assert!(
+            bundle
+                .files()
+                .iter()
+                .any(|file| file.content() == "`define GAIN 2 // \u{b0}C\n")
+        );
+
+        let edit = |sources: &mut ProjectSourceRegistry, first: &str| {
+            sources
+                .replace_bundle_file_content(id, &root, format!("{first}\n{MAIN}"))
+                .expect("the edit is made");
+        };
+        edit(&mut sources, "// 6 \u{b5}A");
+        assert_eq!(source_files_outside_encoding(&sources), []);
+        write_source_files(&mut sources).expect("the save writes");
+        let written = std::fs::read(&main).expect("the file");
+        assert!(written.starts_with(b"// 6 \xB5A\n"), "{written:?}");
+
+        edit(&mut sources, "// 6 \u{b5}A into 1 k\u{3a9}");
+        let unfit = source_files_outside_encoding(&sources);
+        assert_eq!(unfit.len(), 1);
+        assert_eq!((unfit[0].1.line, unfit[0].1.character), (1, '\u{3a9}'));
+        let refused = write_source_files(&mut sources).expect_err("the save is refused");
+        assert!(
+            refused.contains(
+                "Line 1 has the character \u{201c}\u{3a9}\u{201d}, which Windows-1252 cannot hold."
+            ),
+            "{refused}"
+        );
+        assert_eq!(std::fs::read(&main).expect("the file"), written);
+        keep_source_file_as_utf8(&unfit[0].0).expect("the file is kept as UTF-8");
+        write_source_files(&mut sources).expect("the save writes");
+        assert!(
+            std::fs::read_to_string(&main)
+                .expect("the file is UTF-8")
+                .starts_with("// 6 \u{b5}A into 1 k\u{3a9}\n")
+        );
+        let _ = std::fs::remove_dir_all(project);
+    }
+
+    /// The first file of an include's name is the one it means: when it
+    /// cannot be read that is said, and no other of its name takes its place.
+    #[test]
+    fn an_include_that_cannot_be_read_is_named_and_not_passed_over() {
+        let (project, mut sources, id) = kept_source("unreadable");
+        // UTF-16 cut in the middle of a character.
+        std::fs::write(project.join("shared.inc"), b"\xFF\xFE/\0/").expect("written");
+        let read = read_source_files(&mut sources, Some(&project));
+        assert_eq!(
+            read.problems,
+            [format!(
+                "{} could not be read: UTF-16 data has odd number of bytes",
+                project.join("shared.inc").display()
+            )]
+        );
+        let bundle = sources.get_bundle(id).expect("the source");
+        assert!(
+            !bundle
+                .files()
+                .iter()
+                .any(|file| file.logical_path().ends_with("shared.inc"))
         );
         let _ = std::fs::remove_dir_all(project);
     }

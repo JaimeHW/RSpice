@@ -55,6 +55,7 @@ pub use source_files::{
 pub(crate) use source_navigation::{
     SourceIndexCache, SourceNavigation, SourceOutlineGroup, builtin_header, document_navigation,
 };
+pub(crate) use veriloga::source_text;
 pub use veriloga::{
     PickedSource, SelectedVerilogASource, active_veriloga_file_path, cancel_veriloga_compile,
     close_veriloga_import_form, front_veriloga_module, import_dropped_veriloga_sources,

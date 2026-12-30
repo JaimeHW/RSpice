@@ -428,6 +428,7 @@ define_messages! {
     VerilogAImportCopyHint => "{file} and {includes}, which it includes, go into {project}. Headers from include folders and built-in headers stay where they are.",
     VerilogAImportCopyHintAlone => "{file} goes into {project}. Headers from include folders and built-in headers stay where they are.",
     VerilogAImportMissingOne => "Locate {file}, which {including} includes.",
+    VerilogAImportUnreadable => "{file}, which {including} includes, could not be read: {why}",
     VerilogAImportMissingMany => "{count} included files are missing; locate each before importing.",
     VerilogAImportModules => "Modules",
     VerilogAImportNoModuleChosen => "Choose at least one module to import.",

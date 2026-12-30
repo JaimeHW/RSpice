@@ -7,6 +7,8 @@ use super::*;
 use crate::workbench::RSpiceApp;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_code::workbench::documents::deck_files::discard::DeckAnswer;
+#[cfg(not(target_arch = "wasm32"))]
+use rspice_app_code::workbench::documents::deck_files::utf8_question::unfit_sources;
 use rspice_app_code::workbench::documents::deck_files::utf8_question::{AfterUtf8, keep_as_utf8};
 use rspice_app_workbench::ui::widgets::{Dialog, DialogChoice, DialogSize};
 use rspice_app_workbench::workbench::localization::MessageId;
@@ -17,7 +19,8 @@ impl AppState {
     /// its encoding cannot hold, and ask.
     pub(super) fn hold_save_for_utf8(&mut self) -> Option<SaveRequestOutcome> {
         let transaction = TransactionId::new();
-        let files = self.code.unfit_unsaved(None);
+        let mut files = self.code.unfit_unsaved(None);
+        files.extend(unfit_sources(&self.model));
         self.code
             .ask_for_utf8(files, AfterUtf8::ProjectSave(transaction))
             .then_some(SaveRequestOutcome::CanonicalPending(transaction))
@@ -73,16 +76,21 @@ impl RSpiceApp {
 
     /// Carry out the answer: with `keep` the files are UTF-8 from now on and
     /// what asked goes on; else it does not.
-    pub(crate) fn answer_utf8(&mut self, keep: bool) {
+    pub(crate) fn answer_utf8(&mut self, mut keep: bool) {
         let Some(mut question) = self.state.code.utf8_question.take() else {
             return;
         };
-        if keep {
-            keep_as_utf8(
+        if keep
+            && let Err(why) = keep_as_utf8(
                 &mut self.state.model,
                 &mut self.state.code.netlist,
                 &question.files,
-            );
+            )
+        {
+            keep = false;
+            let messages = self.state.workbench.messages();
+            let title = messages.text(MessageId::NetlistFileNotSavedTitle);
+            self.state.report_failure(title, why);
         }
         match question.then {
             AfterUtf8::ProjectSave(_) => {

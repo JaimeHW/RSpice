@@ -504,8 +504,7 @@ fn dropped_source(
             crate::state::MAX_PROJECT_CODE_SOURCE_BYTES
         ));
     }
-    let contents =
-        String::from_utf8(bytes).map_err(|error| format!("{name} is not valid UTF-8: {error}"))?;
+    let contents = crate::workbench::documents::source_editing::source_text(&name, &bytes)?;
     Ok(crate::workbench::documents::source_editing::PickedSource {
         folder: file
             .path

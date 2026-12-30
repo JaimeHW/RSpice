@@ -7,12 +7,19 @@ use crate::state::UnencodableCharacter;
 use crate::state::command_catalog::CommandKey;
 use crate::workbench::slots::code::SourceState;
 
-/// A file of a deck with a character its encoding cannot hold.
+/// Where a file is held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldAs {
+    /// With a deck: the include named, or `None` for the deck itself.
+    Deck(DeckId, Option<String>),
+    /// By a Verilog-A source, which reads it from there.
+    VerilogA(PathBuf),
+}
+
+/// A file with a character its encoding cannot hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfitFile {
-    pub deck: DeckId,
-    /// The include it is, or `None` for the deck itself.
-    pub include: Option<String>,
+    pub held: HeldAs,
     pub name: String,
     /// The first such character.
     pub character: UnencodableCharacter,
@@ -74,8 +81,7 @@ impl Utf8Question {
 #[must_use]
 pub fn unfit(deck: DeckId, include: Option<String>, file: &OpenFile) -> Option<UnfitFile> {
     Some(UnfitFile {
-        deck,
-        include,
+        held: HeldAs::Deck(deck, include),
         name: file.name(),
         character: file.encoding.unencodable(&file.text)?,
     })
@@ -107,8 +113,7 @@ impl SourceState {
         if let Some(kept) = deck.stored_files.as_ref().filter(|_| files) {
             unfit.extend(kept.iter().filter_map(|file| {
                 Some(UnfitFile {
-                    deck: deck.id,
-                    include: Some(file.path.clone()),
+                    held: HeldAs::Deck(deck.id, Some(file.path.clone())),
                     name: file.path.clone(),
                     character: file.encoding.unencodable(&file.text)?,
                 })
@@ -145,7 +150,10 @@ impl SourceState {
                 if file.holds_unsaved_work()
                     && file.disk_change.is_none()
                     && named.is_none_or(|(_, files)| files.contains(&key))
-                    && !(key.is_some() && unfit.iter().any(|other| other.include == key))
+                    && !(key.is_some()
+                        && unfit.iter().any(
+                            |other| matches!(&other.held, HeldAs::Deck(_, other) if *other == key),
+                        ))
                 {
                     unfit.extend(self::unfit(deck.id, key, file));
                 }
@@ -155,22 +163,51 @@ impl SourceState {
     }
 }
 
-/// Keep `files` as UTF-8 from now on: the tabs, and what the project keeps
-/// of a deck of its own.
-pub fn keep_as_utf8(model: &mut Model, netlist: &mut NetlistDocumentState, files: &[UnfitFile]) {
+/// The files Verilog-A sources read from disk whose encoding cannot hold
+/// the edits the next save writes.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn unfit_sources(model: &Model) -> Vec<UnfitFile> {
+    crate::state::workspace::source_files_outside_encoding(&model.workspace.content.project_sources)
+        .into_iter()
+        .map(|(path, character)| UnfitFile {
+            name: file_name(&path),
+            held: HeldAs::VerilogA(path),
+            character,
+        })
+        .collect()
+}
+
+/// Keep `files` as UTF-8 from now on: the tabs, what the project keeps of a
+/// deck of its own, and a Verilog-A file where it is.
+pub fn keep_as_utf8(
+    model: &mut Model,
+    netlist: &mut NetlistDocumentState,
+    files: &[UnfitFile],
+) -> Result<(), String> {
     for file in files {
-        if let Some(open) = netlist.decks.file_mut(file.deck, file.include.as_deref()) {
+        let (deck, include) = match &file.held {
+            HeldAs::Deck(deck, include) => (*deck, include.as_deref()),
+            #[cfg(not(target_arch = "wasm32"))]
+            HeldAs::VerilogA(path) => {
+                crate::state::workspace::keep_source_file_as_utf8(path)?;
+                continue;
+            }
+            #[cfg(target_arch = "wasm32")]
+            HeldAs::VerilogA(_) => continue,
+        };
+        if let Some(open) = netlist.decks.file_mut(deck, include) {
             open.encoding = TextEncoding::Utf8;
         }
         let kept = |files: &mut Vec<StoredDeckFile>| {
             files
                 .iter_mut()
-                .filter(|kept| Some(&kept.path) == file.include.as_ref())
+                .filter(|kept| Some(kept.path.as_str()) == include)
                 .for_each(|kept| kept.encoding = TextEncoding::Utf8);
         };
         if let Some(files) = netlist
             .decks
-            .get_mut(file.deck)
+            .get_mut(deck)
             .and_then(|deck| deck.stored_files.as_mut())
         {
             kept(files);
@@ -179,14 +216,15 @@ pub fn keep_as_utf8(model: &mut Model, netlist: &mut NetlistDocumentState, files
         if let Some(stored) = content
             .decks
             .iter_mut()
-            .find(|deck| deck.id == file.deck)
+            .find(|entry| entry.id == deck)
             .and_then(crate::state::ProjectDeck::stored_deck_mut)
         {
-            if file.include.is_none() {
+            if include.is_none() {
                 stored.encoding = TextEncoding::Utf8;
             }
             kept(&mut stored.files);
             content.decks_dirty = true;
         }
     }
+    Ok(())
 }

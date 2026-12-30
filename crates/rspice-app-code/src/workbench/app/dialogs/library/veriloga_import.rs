@@ -336,10 +336,20 @@ fn import_refusal(
             .filter(|_| form.copy)
             .map(|file| messages.format(MessageId::VerilogAImportCopyClash, &[("file", file)]))
             .or_else(|| form.error.clone()),
-        ([file], _) => Some(messages.format(
-            MessageId::VerilogAImportMissingOne,
-            &[("file", &file.path), ("including", included_by(file))],
-        )),
+        ([file], _) => Some(match form.unreadable.get(&file.path) {
+            Some(why) => messages.format(
+                MessageId::VerilogAImportUnreadable,
+                &[
+                    ("file", &file.path),
+                    ("including", included_by(file)),
+                    ("why", why),
+                ],
+            ),
+            None => messages.format(
+                MessageId::VerilogAImportMissingOne,
+                &[("file", &file.path), ("including", included_by(file))],
+            ),
+        }),
         (files, _) => Some(messages.format(
             MessageId::VerilogAImportMissingMany,
             &[("count", &files.len().to_string())],
@@ -1194,8 +1204,7 @@ fn read_source(path: &Path) -> Result<PickedSource, String> {
         .ok_or_else(|| format!("{} has no file name.", path.display()))?;
     let bytes =
         std::fs::read(path).map_err(|error| format!("{name} could not be read: {error}"))?;
-    let contents =
-        String::from_utf8(bytes).map_err(|error| format!("{name} is not UTF-8 text: {error}"))?;
+    let contents = crate::workbench::documents::source_editing::source_text(&name, &bytes)?;
     Ok(PickedSource {
         name,
         contents,
