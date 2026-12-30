@@ -47,7 +47,46 @@ impl SchematicState {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::{LibraryCellInstance, Point, SchematicState};
+    use crate::state::{ComponentType, LibraryCellInstance, Point, SchematicState};
+
+    /// A part shows the name of the cell it places, so it takes the cell's
+    /// new name, also in the drawing an undo of an earlier edit restores; a
+    /// value typed over the name stays.
+    #[test]
+    fn a_part_shows_its_cells_new_name_and_keeps_a_value_typed_over_it() {
+        let mut drawing = SchematicState::default();
+        for x in [10, 200] {
+            drawing.add_library_cell_component(
+                Point::new(x, 10),
+                LibraryCellInstance::new("parts", "amp", "schematic"),
+            );
+        }
+        drawing.design.document_mut_for_test().components[1].value = "input stage".to_owned();
+        drawing.init_undo_history();
+        drawing.with_undo("Add resistor", |drawing| {
+            drawing.add_component(ComponentType::Resistor, Point::new(400, 10));
+        });
+
+        assert_eq!(drawing.rename_cell_bindings("parts", "amp", "buffer"), 2);
+        let shown = |drawing: &SchematicState| {
+            let parts = drawing.document().components.iter();
+            parts
+                .filter_map(|part| {
+                    let binding = part.library_cell.as_ref()?;
+                    Some((binding.cell.clone(), part.value.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let renamed = [("buffer", "buffer"), ("buffer", "input stage")]
+            .map(|(cell, value)| (cell.to_owned(), value.to_owned()));
+        assert_eq!(shown(&drawing), renamed);
+
+        assert!(drawing.undo());
+        assert_eq!(drawing.document().components.len(), 2, "the resistor went");
+        assert_eq!(shown(&drawing), renamed, "and the cell kept its new name");
+        assert!(drawing.redo());
+        assert_eq!(shown(&drawing), renamed);
+    }
 
     /// A rename rewrites only the drawings that place what it renames; any
     /// other keeps its stamp, so nothing derived from its content is read

@@ -1,7 +1,11 @@
 //! Specific changes to the persisted identities carried by placed instances.
 
 use super::super::component_type::ComponentType;
-use super::super::{component::LibraryCellInstance, identity::DocumentRepair};
+use super::super::functional_catalog::placement_value;
+use super::super::{
+    component::{Component, LibraryCellInstance},
+    identity::DocumentRepair,
+};
 use super::Schematic;
 use crate::library::LibraryCatalog;
 
@@ -26,15 +30,35 @@ pub fn reset_binding_revalidation_count() {
 }
 
 impl Schematic {
-    /// Rewrite every binding `rebind` matches, answering how many it did. A
-    /// drawing that places none of them is not written, so its stamp, and
-    /// everything derived from its content, stands.
-    fn remap_bindings(&mut self, rebind: impl Fn(&mut LibraryCellInstance) -> bool) -> usize {
+    /// Rewrite, by `rebind`, every binding `places` picks, answering how many
+    /// there are. A drawing that has none of them is not written, so its
+    /// stamp, and everything derived from its content, stands.
+    ///
+    /// The drawings its history can restore are rewritten with it: a cell's
+    /// new name is not an edit of this drawing, so undoing one must not
+    /// bring the old name back.
+    fn remap_bindings(
+        &mut self,
+        places: impl Fn(&LibraryCellInstance) -> bool,
+        rebind: impl Fn(&mut LibraryCellInstance),
+    ) -> usize {
+        let placed = |component: &Component| component.library_cell.as_ref().is_some_and(&places);
+        let moved = |component: &mut Component| {
+            let Some(binding) = component.library_cell.as_mut() else {
+                return;
+            };
+            // The part shows what it places until a person types a value.
+            let named = component.value == placement_value(binding);
+            rebind(binding);
+            if named {
+                component.value = placement_value(binding);
+            }
+        };
+        self.history.committed.change_parts(placed, moved);
         let mut remapped = 0;
         for component in &mut self.document.unstamped_mut().components {
-            if let Some(binding) = component.library_cell.as_mut()
-                && rebind(binding)
-            {
+            if placed(component) {
+                moved(component);
                 remapped += 1;
             }
         }
@@ -45,23 +69,17 @@ impl Schematic {
     }
 
     pub fn rename_library_bindings(&mut self, library: &str, new_name: &str) -> usize {
-        self.remap_bindings(|binding| {
-            let matched = binding.library == library;
-            if matched {
-                binding.library = new_name.to_owned();
-            }
-            matched
-        })
+        self.remap_bindings(
+            |binding| binding.library == library,
+            |binding| new_name.clone_into(&mut binding.library),
+        )
     }
 
     pub fn rename_cell_bindings(&mut self, library: &str, cell: &str, new_name: &str) -> usize {
-        self.remap_bindings(|binding| {
-            let matched = binding.library == library && binding.cell == cell;
-            if matched {
-                binding.cell = new_name.to_owned();
-            }
-            matched
-        })
+        self.remap_bindings(
+            |binding| binding.library == library && binding.cell == cell,
+            |binding| new_name.clone_into(&mut binding.cell),
+        )
     }
 
     /// Bind every placement of `from_library`/`from_cell` to
@@ -73,14 +91,13 @@ impl Schematic {
         (from_library, from_cell): (&str, &str),
         (to_library, to_cell): (&str, &str),
     ) -> usize {
-        self.remap_bindings(|binding| {
-            let matched = binding.library == from_library && binding.cell == from_cell;
-            if matched {
+        self.remap_bindings(
+            |binding| binding.library == from_library && binding.cell == from_cell,
+            |binding| {
                 to_library.clone_into(&mut binding.library);
                 to_cell.clone_into(&mut binding.cell);
-            }
-            matched
-        })
+            },
+        )
     }
 
     pub fn rename_view_bindings(
@@ -90,14 +107,10 @@ impl Schematic {
         view: &str,
         new_name: &str,
     ) -> usize {
-        self.remap_bindings(|binding| {
-            let matched =
-                binding.library == library && binding.cell == cell && binding.view == view;
-            if matched {
-                binding.view = new_name.to_owned();
-            }
-            matched
-        })
+        self.remap_bindings(
+            |binding| binding.library == library && binding.cell == cell && binding.view == view,
+            |binding| new_name.clone_into(&mut binding.view),
+        )
     }
 
     pub fn restore_placement_binding(&mut self, object: u64, expected: &LibraryCellInstance) {

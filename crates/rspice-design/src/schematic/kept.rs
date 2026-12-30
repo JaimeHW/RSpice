@@ -76,6 +76,14 @@ impl<T> Clone for Kept<T> {
     }
 }
 
+/// The objects [`Kept::changed`] changed, by where each was, beside what it
+/// was, held so that nothing else comes to stand there, and what it became.
+type ChangedObjects<T> = HashMap<*const Object<T>, (Arc<Object<T>>, Arc<Object<T>>)>;
+
+/// The parts changed so far in a history's drawings.
+#[derive(Default)]
+pub struct ChangedParts(ChangedObjects<Component>);
+
 impl<T: Clone + PartialEq> Kept<T> {
     /// Keep `objects` over an earlier list, telling an object that moved in
     /// the list by its `key`; `held` counts what one owns beside its own size.
@@ -121,6 +129,34 @@ impl<T: Clone + PartialEq> Kept<T> {
 
     pub fn to_vec(&self) -> Vec<T> {
         self.iter().cloned().collect()
+    }
+
+    /// This list with `change` made to each object `picked` picks, or `None`
+    /// where it has none. `made` holds each object changed so far beside what
+    /// it became, so lists that shared one before go on sharing it.
+    fn changed(
+        &self,
+        picked: impl Fn(&T) -> bool,
+        change: impl Fn(&mut T),
+        held: impl Fn(&T) -> usize,
+        made: &mut ChangedObjects<T>,
+    ) -> Option<Self> {
+        if !self.iter().any(&picked) {
+            return None;
+        }
+        let objects = self.0.iter().map(|object| {
+            if !picked(&object.value) {
+                return Arc::clone(object);
+            }
+            let (_, became) = made.entry(Arc::as_ptr(object)).or_insert_with(|| {
+                let mut value = object.value.clone();
+                change(&mut value);
+                let bytes = std::mem::size_of::<Object<T>>() + held(&value);
+                (Arc::clone(object), Arc::new(Object { value, bytes }))
+            });
+            Arc::clone(became)
+        });
+        Some(Self(objects.collect()))
     }
 
     /// Whether these are exactly `objects`, in their order.
@@ -232,6 +268,23 @@ impl KeptDrawing {
                 held_bytes,
             ),
         }
+    }
+
+    /// This drawing with `change` made to each part `picked` picks, or `None`
+    /// where it has none; `made` as the drawings before it left it.
+    pub fn with_parts_changed(
+        &self,
+        picked: impl Fn(&Component) -> bool,
+        change: impl Fn(&mut Component),
+        made: &mut ChangedParts,
+    ) -> Option<Self> {
+        let components = self
+            .components
+            .changed(picked, change, held_bytes, &mut made.0)?;
+        Some(Self {
+            components,
+            ..self.clone()
+        })
     }
 
     /// The drawing, as a copy of its own.

@@ -17,7 +17,7 @@ use super::component::Component;
 use super::design_note::DesignNote;
 use super::document::SchematicDocument;
 use super::documentation_shape::DocumentationShape;
-use super::kept::{HeldStep, HeldSteps, KeptDrawing, Weighed};
+use super::kept::{ChangedParts, HeldStep, HeldSteps, KeptDrawing, Weighed};
 use super::net_label::{Junction, NetLabel};
 use super::probe::SchematicProbe;
 use super::wire::{Wire, WireConnection};
@@ -357,6 +357,25 @@ struct UndoEntry {
     /// Where `before` stands among the changes of others. What they did after
     /// it is brought in when the step is taken.
     since: u64,
+}
+
+impl UndoEntry {
+    /// [`SchematicHistory::change_parts`] for this step, which stands on the
+    /// one that restores `under`.
+    fn change_parts(
+        &mut self,
+        picked: impl Fn(&Component) -> bool,
+        change: impl Fn(&mut Component),
+        made: &mut ChangedParts,
+        under: Option<&KeptDrawing>,
+    ) {
+        let Some(before) = self.before.with_parts_changed(picked, change, made) else {
+            return;
+        };
+        self.whole = before.bytes();
+        self.apart = under.map_or(self.whole, |under| before.bytes_beside(under));
+        self.before = Arc::new(before);
+    }
 }
 
 /// What an undo or redo restores: the snapshot, the step's description and
@@ -705,6 +724,26 @@ impl SchematicHistory {
         let steps = self.undo_stack.iter().chain(&self.redo_stack);
         let oldest = steps.map(|entry| entry.since).min();
         self.others.forget_before(oldest);
+    }
+
+    /// Make `change` to each part `picked` picks in every drawing a step can
+    /// restore: what changed is not this drawing's to undo.
+    pub fn change_parts(
+        &mut self,
+        picked: impl Fn(&Component) -> bool,
+        change: impl Fn(&mut Component),
+    ) {
+        let mut made = ChangedParts::default();
+        let mut under: Option<Arc<KeptDrawing>> = None;
+        for entry in &mut self.undo_stack {
+            entry.change_parts(&picked, &change, &mut made, under.as_deref());
+            under = Some(Arc::clone(&entry.before));
+        }
+        under = None;
+        for entry in &mut self.redo_stack {
+            entry.change_parts(&picked, &change, &mut made, under.as_deref());
+            under = Some(Arc::clone(&entry.before));
+        }
     }
 
     /// Drop the name of every content this history can restore, for a
