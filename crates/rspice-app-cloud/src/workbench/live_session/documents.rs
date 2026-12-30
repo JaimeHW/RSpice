@@ -200,6 +200,13 @@ pub(crate) fn from_project(
         .map(|document| format!("{} {:?}", document.name, Digest::of(&document.content)))
         .collect();
     let mut without_sheets = value.clone();
+    // A new object on a sheet counts these on. The project goes out again with
+    // the numbers of now when the host's app holds a result for current.
+    for counts in ["/workspace/project", "/workspace/design_management"] {
+        if let Some(counted) = without_sheets.pointer_mut(counts) {
+            counted["revision"] = Value::Null;
+        }
+    }
     if let Some(Value::Object(sheets)) = without_sheets.pointer_mut(CATALOGS) {
         for sheet in sheets.values_mut() {
             sheet["revision"] = Value::Null;
