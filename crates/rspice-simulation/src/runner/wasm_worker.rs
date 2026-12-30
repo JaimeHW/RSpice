@@ -34,6 +34,33 @@ fn stale_worker_epoch(current: Option<u64>, incoming: u64) -> bool {
     current != Some(incoming)
 }
 
+/// What an error the worker reports says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerFault {
+    /// The engine did not load: the worker never ran anything.
+    DidNotStart,
+    /// It answers a request nobody waits for any more.
+    Stale,
+    /// The engine stopped in the middle of the run. Its memory and its locks
+    /// are as the crash left them, so the next run needs another worker. A
+    /// fault in the design is no error: it comes back as a result, and its
+    /// worker stays.
+    Crashed,
+}
+
+/// What the error reported for the request `incoming` says of the worker,
+/// while `active` is the request in hand. A worker that did not load reports
+/// request 0, which no run has.
+fn worker_fault(active: Option<u64>, incoming: u64) -> WorkerFault {
+    if incoming == 0 {
+        WorkerFault::DidNotStart
+    } else if stale_result(active, incoming) {
+        WorkerFault::Stale
+    } else {
+        WorkerFault::Crashed
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use std::cell::RefCell;
@@ -47,7 +74,10 @@ mod browser {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
-    use super::{next_request_id, request_id_from_js_number, stale_result, stale_worker_epoch};
+    use super::{
+        WorkerFault, next_request_id, request_id_from_js_number, stale_result, stale_worker_epoch,
+        worker_fault,
+    };
     use crate::engine_log::{EngineLogLine, EngineLogQueue, EngineLogSeal};
     use crate::error::SimulationError;
     use crate::js_error::js_error_message;
@@ -447,17 +477,7 @@ mod browser {
             "engineNotices" => handle_engine_notices_message(state, &data),
             "transientCheckpoint" => handle_checkpoint_message(state, worker, &data),
             "result" => handle_result_message(state, &data),
-            "error" => {
-                let startup_error = Reflect::get(&data, &JsValue::from_str("id"))
-                    .ok()
-                    .and_then(|id| id.as_f64())
-                    == Some(0.0);
-                if startup_error {
-                    fail_worker(state, worker, worker_error_message(&data));
-                } else {
-                    handle_error_message(state, &data);
-                }
-            }
+            "error" => handle_error_message(state, worker, &data),
             _ => {}
         }
     }
@@ -748,18 +768,39 @@ mod browser {
         crate::engine_log::lock_queue(&engine_log).record_notices(notices);
     }
 
-    fn handle_error_message(state: &Rc<RefCell<WorkerState>>, data: &JsValue) {
-        let id = numeric_property(data, "id").unwrap_or(0);
+    fn handle_error_message(
+        state_cell: &Rc<RefCell<WorkerState>>,
+        worker: &Rc<RefCell<Option<web_sys::Worker>>>,
+        data: &JsValue,
+    ) {
+        // A message whose request does not read is no answer to a run.
+        let id = Reflect::get(data, &JsValue::from_str("id"))
+            .ok()
+            .and_then(|id| id.as_f64())
+            .and_then(|id| {
+                if id == 0.0 {
+                    Some(0)
+                } else {
+                    request_id_from_js_number(id)
+                }
+            });
         let message = worker_error_message(data);
-
-        let mut state = state.borrow_mut();
-        if stale_result(state.active_request_id, id) {
-            web_sys::console::warn_1(&JsValue::from_str(&format!(
-                "Ignoring stale simulation worker error id {id}"
-            )));
-            return;
+        let active = state_cell.borrow().active_request_id;
+        match id.map_or(WorkerFault::Stale, |id| worker_fault(active, id)) {
+            WorkerFault::DidNotStart => return fail_worker(state_cell, worker, message),
+            WorkerFault::Stale => {
+                web_sys::console::warn_1(&JsValue::from_str(&format!(
+                    "Ignoring stale simulation worker error id {}",
+                    id.unwrap_or_default()
+                )));
+                return;
+            }
+            WorkerFault::Crashed => {}
         }
 
+        let mut state = state_cell.borrow_mut();
+        state.current_worker_epoch = None;
+        state.availability = EngineAvailability::Restartable;
         state.active_request_id = None;
         state.active_progress = None;
         state.active_transient_samples = None;
@@ -770,6 +811,8 @@ mod browser {
         // threw on its way through it: the engine trapped, or the request
         // could not be prepared. A design fault comes back as a typed result.
         state.pending_result = Some(Err(SimulationError::EngineStopped(message)));
+        drop(state);
+        drop_cached_worker(worker, state_cell);
     }
 
     fn worker_error_message(data: &JsValue) -> String {
@@ -1131,6 +1174,17 @@ mod tests {
         assert!(!stale_result(Some(8), 8));
         assert!(stale_result(Some(8), 7));
         assert!(stale_result(None, 8));
+    }
+
+    /// A run that crashes the engine leaves a worker no other run may use,
+    /// while a late error of a run nobody waits for leaves the new run's
+    /// worker alone.
+    #[test]
+    fn a_crash_in_the_run_in_hand_takes_its_worker_with_it() {
+        assert_eq!(worker_fault(Some(8), 8), WorkerFault::Crashed);
+        assert_eq!(worker_fault(Some(8), 7), WorkerFault::Stale);
+        assert_eq!(worker_fault(None, 8), WorkerFault::Stale);
+        assert_eq!(worker_fault(Some(8), 0), WorkerFault::DidNotStart);
     }
 
     #[test]
