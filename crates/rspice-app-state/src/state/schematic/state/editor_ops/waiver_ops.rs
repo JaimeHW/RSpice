@@ -6,14 +6,14 @@ use rspice_design::drc::DrcWaiver;
 use crate::state::SchematicState;
 
 impl SchematicState {
-    /// Record `waiver` on this schematic as one undoable edit.
-    pub fn waive(&mut self, waiver: DrcWaiver) -> Result<(), String> {
+    /// Record `added` on this schematic as one undoable edit.
+    pub fn waive(&mut self, added: impl IntoIterator<Item = DrcWaiver>) -> Result<(), String> {
         if self.session.read_only {
             return Err("the schematic that stores this waiver is read-only".to_owned());
         }
         let edit = self
             .design
-            .waive(waiver)
+            .waive(added)
             .map_err(|refusal| refusal.to_string())?;
         self.finish_document_edit(edit.committed);
         Ok(())

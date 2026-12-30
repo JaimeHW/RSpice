@@ -351,6 +351,7 @@ fn a_rule_that_may_not_be_waived_offers_no_waiver() {
             cell_view: state.model.workspace.content.active_schematic_reference(),
             rule: Arc::from("DRC-DUPLICATE-NAME"),
             object: "component:7".to_owned(),
+            also: Vec::new(),
         },
         REASON,
     );

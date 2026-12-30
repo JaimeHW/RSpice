@@ -127,8 +127,8 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
         DiagnosticRoute::MarkNoConnect {
             cell_view,
             component_id,
-            pin,
-        } => mark_pin_no_connect(app, &cell_view, component_id, &pin),
+            pins,
+        } => mark_pins_no_connect(app, &cell_view, component_id, &pins),
         DiagnosticRoute::ConnectToSupply { cell_view, name } => {
             connect_to_supply(app, &cell_view, &name);
         }
@@ -189,11 +189,16 @@ fn update_symbol_pins(app: &mut RSpiceApp, symbol: &CellViewRef) {
     let _ = state.workbench.report(updated);
 }
 
-/// Open `cell_view` on the sheet of the part `component_id` and mark its
-/// `pin` as meant to stay open, as one step of the history. The part is
-/// found again here, in the drawing as it now is; the prompt says what was
-/// marked, or why nothing was.
-fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_id: u64, pin: &str) {
+/// Open `cell_view` on the sheet of the part `component_id` and mark `pins`
+/// of it as meant to stay open, as one step of the history. The part is found
+/// again here, in the drawing as it now is; the prompt says what was marked,
+/// or why nothing was.
+fn mark_pins_no_connect(
+    app: &mut RSpiceApp,
+    cell_view: &CellViewRef,
+    component_id: u64,
+    pins: &[String],
+) {
     if !app.state.navigation().show_sheet(cell_view, None) {
         return;
     }
@@ -221,12 +226,18 @@ fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_i
     } else {
         component.name.clone()
     };
-    let notice = if component.is_no_connect(pin) {
-        format!("Pin {part}.{pin} is marked no-connect already.")
+    let named = match pins {
+        [pin] => format!("pin {part}.{pin}"),
+        pins => format!("{} pins of {part}", pins.len()),
+    };
+    let notice = if pins.iter().all(|pin| component.is_no_connect(pin)) {
+        format!("Marked no-connect already: {named}.")
     } else if schematic.with_undo("mark pin no-connect", |schematic| {
-        schematic.set_pin_no_connect(component_id, pin, true);
+        for pin in pins {
+            schematic.set_pin_no_connect(component_id, pin, true);
+        }
     }) {
-        format!("Marked pin {part}.{pin} no-connect.")
+        format!("Marked {named} no-connect.")
     } else {
         let refusal = format!("{} is read-only.", cell_view.display_path());
         app.state.prompt_warning(refusal);

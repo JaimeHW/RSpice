@@ -624,13 +624,13 @@ fn an_unedited_rule_deck_and_waivers_never_refuse_the_dispatch() {
     for cell in ["a", "b", "c", "d", "e", "f", "g", "h"] {
         let mut stored = crate::state::SchematicState::default();
         stored
-            .waive(DrcWaiver {
+            .waive([DrcWaiver {
                 rule: "DRC-FLOATING-NODE".to_owned(),
                 object: "component:1".to_owned(),
                 reason: "a test point".to_owned(),
                 author: "ana".to_owned(),
                 waived_at_ms: 1_760_000_000_000,
-            })
+            }])
             .expect("the rule may be waived");
         state
             .model

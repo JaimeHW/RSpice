@@ -416,13 +416,13 @@ mod tests {
         let part = drawing.add_component(ComponentType::Resistor, Point::new(2, 4));
         drawing.add_component(ComponentType::Capacitor, Point::new(8, 4));
         drawing
-            .waive(DrcWaiver {
+            .waive([DrcWaiver {
                 rule: "DRC-FLOATING-NODE".to_owned(),
                 object: format!("component:{part}"),
                 reason: "It is a test point.".to_owned(),
                 author: "Ann Lee".to_owned(),
                 waived_at_ms: 1,
-            })
+            }])
             .unwrap();
         let mut document = drawing.document().clone();
         document.components[0].params = format!("file={FOLDER}\\r.csv");

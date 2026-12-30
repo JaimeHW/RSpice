@@ -165,7 +165,7 @@ fn the_newest_check_of_a_cellview_states_its_findings_once() {
         .state
         .check_active_cellview()
         .expect("the open cellview checks")
-        .violations()
+        .rows()
         .len();
     let rows = rows(&fixture.state);
     assert_eq!(
@@ -472,6 +472,7 @@ fn a_waiver_is_changed_only_where_its_document_is_edited() {
             cell_view,
             rule: std::sync::Arc::from("DRC-FLOATING-NODE"),
             object: "component:1".to_owned(),
+            also: Vec::new(),
         };
         assert_eq!(
             fixture.state.waive_finding(&target, "a probe point"),
@@ -515,10 +516,8 @@ fn an_edit_settling_as_its_view_is_left_is_checked_without_a_warning() {
             .map_or(0, |batch| batch.records.len())
     };
     let before = stated(&state);
-    state
-        .model
-        .schematic
-        .add_component(ComponentType::Resistor, Point::new(4000, 4000));
+    let loose = vec![Point::new(4000, 4000), Point::new(4040, 4000)];
+    assert!(state.model.schematic.add_wire(loose).is_some());
     assert!(
         state.refresh_live_checks(start).is_some(),
         "the edit settles"
@@ -528,7 +527,7 @@ fn an_edit_settling_as_its_view_is_left_is_checked_without_a_warning() {
     assert_eq!(state.refresh_live_checks(start), None);
     assert!(
         stated(&state) > before,
-        "the resistor's open legs are stated for amp on the way out"
+        "the loose wire is stated for amp on the way out"
     );
     assert!(
         !state

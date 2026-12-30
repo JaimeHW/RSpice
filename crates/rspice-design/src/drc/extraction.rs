@@ -730,6 +730,7 @@ fn restated(
         related,
         waiver,
         model_required,
+        copies,
         ..
     } = finding.clone();
     let Some((path, reference)) = occurrence else {
@@ -742,6 +743,7 @@ fn restated(
             related,
             waiver,
             model_required,
+            copies,
         };
     };
     if let Some(note) = note {
@@ -766,6 +768,7 @@ fn restated(
             .collect(),
         waiver,
         model_required,
+        copies: note.map(str::to_owned),
     }
 }
 

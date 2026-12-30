@@ -520,10 +520,11 @@ impl NavigationParts<'_> {
         // Owned snapshot of the anchored findings so the borrows drop before
         // the selection/viewport mutations below.
         let mut anchored: Vec<AnchoredFinding> = result
-            .violations()
+            .rows()
             .iter()
             .enumerate()
-            .filter_map(|(ordinal, violation)| {
+            .filter_map(|(ordinal, row)| {
+                let violation = &row.finding;
                 location_anchor(self.model, &violation.location).map(|anchor| AnchoredFinding {
                     severity: violation.severity,
                     identity: identities.get(ordinal).copied(),

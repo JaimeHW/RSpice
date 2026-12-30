@@ -14,7 +14,7 @@
 use std::sync::{Arc, OnceLock};
 
 use rspice_design::drc::{
-    CheckWaivers, DrcResult, DrcViolation, DrcWaiver, DrcWaivers, waiver_site,
+    CheckWaivers, DrcResult, DrcViolation, DrcWaiver, DrcWaivers, FindingRow, waiver_site,
 };
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_vocabulary::diagnostics::DiagnosticSuppression;
@@ -38,6 +38,9 @@ pub struct WaiverTarget {
     pub rule: Arc<str>,
     /// The object inside that cellview the finding is located at.
     pub object: String,
+    /// The rule and object of each further finding waived with it: the other
+    /// open pins of the part a row states.
+    pub also: Vec<(Arc<str>, String)>,
 }
 
 /// What the page may do about a finding's waiver.
@@ -75,6 +78,7 @@ impl WaiverTarget {
             cell_view: site.cloned().unwrap_or_else(|| subject.clone()),
             rule: Arc::from(rule.rule_code()),
             object,
+            also: Vec::new(),
         })
     }
 
@@ -83,6 +87,7 @@ impl WaiverTarget {
             cell_view: cell_view.clone(),
             rule: Arc::from(waiver.rule.as_str()),
             object: waiver.object.clone(),
+            also: Vec::new(),
         }
     }
 }
@@ -104,6 +109,25 @@ pub fn finding_waiver_action(
         }
         None => WaiverAction::Waive(target),
     })
+}
+
+/// [`finding_waiver_action`] of a row of `result`, which reaches every
+/// finding the row stands for.
+pub fn row_waiver_action(
+    subject: &CellViewRef,
+    row: &FindingRow,
+    result: &DrcResult,
+) -> Option<WaiverAction> {
+    let mut action = finding_waiver_action(subject, &row.finding)?;
+    if let WaiverAction::Waive(target) = &mut action {
+        target.also = (row.of.iter())
+            .filter_map(|place| result.violations().get(*place))
+            .filter(|finding| finding.location != row.finding.location)
+            .filter_map(|finding| WaiverTarget::of_finding(subject, finding))
+            .map(|other| (other.rule, other.object))
+            .collect();
+    }
+    Some(action)
 }
 
 /// The waiver covering a finding, as the record states it.
@@ -488,7 +512,7 @@ impl StoredWaivers {
 
 /// One change to the waivers a document stores.
 pub enum StoredWaiverEdit {
-    Waive(DrcWaiver),
+    Waive(Vec<DrcWaiver>),
     Remove { rule: String, object: String },
 }
 
@@ -497,13 +521,16 @@ impl StoredWaiverEdit {
     pub fn waive(target: &WaiverTarget, reason: &str) -> Result<Self, String> {
         let waived_at_ms = crate::time_compat::checked_unix_time_ms()
             .map_err(|error| format!("The waiver was not recorded: {error}."))?;
-        Ok(Self::Waive(DrcWaiver {
-            rule: target.rule.to_string(),
-            object: target.object.clone(),
+        let own = std::iter::once((&target.rule, &target.object));
+        let also = target.also.iter().map(|(rule, object)| (rule, object));
+        let waiver = |(rule, object): (&Arc<str>, &String)| DrcWaiver {
+            rule: rule.to_string(),
+            object: object.clone(),
             reason: reason.to_owned(),
             author: waiver_author().to_owned(),
             waived_at_ms,
-        }))
+        };
+        Ok(Self::Waive(own.chain(also).map(waiver).collect()))
     }
 
     /// Remove the waiver stored at `target`.
@@ -516,7 +543,10 @@ impl StoredWaiverEdit {
 
     pub fn apply(self, waivers: &mut DrcWaivers) -> Result<(), String> {
         match self {
-            Self::Waive(waiver) => waivers.waive(waiver).map_err(|refusal| refusal.to_string()),
+            Self::Waive(added) => added.into_iter().try_for_each(|waiver| {
+                let waived = waivers.waive(waiver);
+                waived.map(drop).map_err(|refusal| refusal.to_string())
+            }),
             Self::Remove { rule, object } => waivers
                 .remove(&rule, &object)
                 .map(drop)
@@ -529,7 +559,7 @@ impl StoredWaiverEdit {
         schematic: &mut crate::state::SchematicState,
     ) -> Result<(), String> {
         match self {
-            Self::Waive(waiver) => schematic.waive(waiver),
+            Self::Waive(added) => schematic.waive(added),
             Self::Remove { rule, object } => schematic.remove_waiver(&rule, &object).map(drop),
         }
     }

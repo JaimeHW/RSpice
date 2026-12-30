@@ -40,7 +40,7 @@ impl RSpiceApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_app_state::state::{ComponentType, Point};
+    use rspice_app_state::state::Point;
     use rspice_ui_kit::raster::HeadlessContext as _;
     use std::time::Duration;
 
@@ -71,10 +71,8 @@ mod tests {
         }
         assert_ne!(frame(&mut app, &ctx, start), Duration::ZERO, "settled");
 
-        app.state
-            .model
-            .schematic
-            .add_component(ComponentType::Resistor, Point::new(400, 400));
+        let loose = vec![Point::new(400, 400), Point::new(440, 400)];
+        assert!(app.state.model.schematic.add_wire(loose).is_some());
         let waiting = frame(&mut app, &ctx, start);
         assert!(
             waiting > Duration::ZERO && waiting < Duration::MAX,

@@ -208,12 +208,13 @@ fn fixing_one_finding_does_not_hand_its_identity_to_another() {
 #[test]
 fn a_selection_follows_its_finding_when_its_occurrence_moves() {
     let mut state = AppState::default();
+    let part = || DrcLocation::Component {
+        id: 4,
+        name: "R1".to_owned(),
+    };
     publish_pass(
         &mut state,
-        &[
-            (open_pin(4, "R1", "A"), "first report"),
-            (open_pin(4, "R1", "A"), "second report"),
-        ],
+        &[(part(), "first report"), (part(), "second report")],
     );
     let subject = state.model.workspace.content.active_schematic_reference();
     let identities = state.model.design_rule_finding_identities(&subject);
@@ -224,7 +225,7 @@ fn a_selection_follows_its_finding_when_its_occurrence_moves() {
         .diagnostics
         .set_current_finding(Some(identities[1]));
 
-    publish_pass(&mut state, &[(open_pin(4, "R1", "A"), "second report")]);
+    publish_pass(&mut state, &[(part(), "second report")]);
 
     let remaining = state.model.design_rule_finding_identities(&subject);
     assert_eq!(remaining, vec![identities[0]]);

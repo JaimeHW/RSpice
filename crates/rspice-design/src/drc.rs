@@ -4,6 +4,7 @@ mod checker;
 mod extraction;
 mod input;
 mod net;
+mod open_pins;
 mod rule_deck;
 mod rules;
 mod source_loops;
@@ -18,6 +19,7 @@ pub use extraction::{
     live_check_reads, run_check_of_cellview, run_check_with_hierarchy, run_live_check,
 };
 pub use input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo, SettingFinding};
+pub use open_pins::FindingRow;
 pub use rule_deck::{DESIGN_RULE_DECK_SCHEMA_VERSION, DeckEditRefusal, DeckIssue, DesignRuleDeck};
 pub use rules::{DrcFloor, DrcRule};
 pub use types::{

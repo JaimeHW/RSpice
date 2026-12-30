@@ -633,10 +633,11 @@ fn choose_model_on_the_missing_model_finding_opens_over_the_parts() {
     );
 }
 
-/// A pin nothing reaches offers Mark no-connect in its row's menu, beside its
-/// waiver and copying, and nothing that does not apply. Choosing it marks
-/// that pin on the drawing, the next check no longer finds it open, and Undo
-/// takes the mark away again.
+/// A part nothing is wired to is one row, whose menu offers to mark all its
+/// open pins no-connect or any one of them, beside its waiver and copying,
+/// and nothing that does not apply. Choosing one marks that pin on the
+/// drawing, the next check no longer finds it open, and Undo takes the mark
+/// away again.
 #[test]
 fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
     let mut app = design_app();
@@ -670,23 +671,21 @@ fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
             .map(|record| {
                 let marks = record.verbs.iter().find_map(|verb| match &verb.route {
                     DiagnosticRoute::MarkNoConnect {
-                        component_id, pin, ..
-                    } if *component_id == part => Some(pin.clone()),
+                        component_id, pins, ..
+                    } if *component_id == part => Some(pins.clone()),
                     _ => None,
                 });
-                (record.message.clone(), marks)
+                (record.message.clone(), marks.unwrap_or_default())
             })
             .collect::<Vec<_>>()
     };
     let found = open_pins(&app);
-    assert_eq!(
-        found.len(),
-        2,
-        "both ends of the resistor are open: {found:?}"
-    );
-    let (message, Some(pin)) = found[0].clone() else {
-        panic!("an open pin's finding offers to mark it: {found:?}");
+    let [(message, pins)] = found.as_slice() else {
+        panic!("the resistor is one row: {found:?}");
     };
+    assert_eq!(pins.len(), 2, "both its ends are open: {found:?}");
+    let (message, pin) = (message.clone(), pins[0].clone());
+    let mark = format!("Mark {pin} no-connect");
 
     let harness = Harness::new();
     let _ = app_frame(&harness.ctx, &mut app, tall(egui::RawInput::default()));
@@ -700,7 +699,8 @@ fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
     let _ = app_frame(&harness.ctx, &mut app, tall(egui::RawInput::default()));
     let menu = app_frame(&harness.ctx, &mut app, tall(egui::RawInput::default()));
     for offered in [
-        "Mark no-connect".to_owned(),
+        "Mark all no-connect".to_owned(),
+        mark.clone(),
         "Waive\u{2026}".to_owned(),
         "Copy".to_owned(),
         format!("Copy {listed} listed"),
@@ -718,11 +718,7 @@ fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
             menu.texts
         );
     }
-    let _ = app_frame(
-        &harness.ctx,
-        &mut app,
-        tall(click_exact(&menu, "Mark no-connect")),
-    );
+    let _ = app_frame(&harness.ctx, &mut app, tall(click_exact(&menu, &mark)));
     let marked = |app: &crate::workbench::RSpiceApp| {
         app.state
             .model
@@ -741,12 +737,11 @@ fn an_open_pin_is_marked_no_connect_from_its_row_menu_and_undo_clears_it() {
         .run_active_design_checks()
         .expect("the checks run");
     let found = open_pins(&app);
-    assert_eq!(
-        found.len(),
-        1,
-        "the marked pin is no longer found open, the other still is: {found:?}"
-    );
-    assert_ne!(found[0].1.as_deref(), Some(pin.as_str()));
+    let [(_, left)] = found.as_slice() else {
+        panic!("the other pin is still open: {found:?}");
+    };
+    assert_eq!(left.len(), 1, "the marked pin is no longer found open");
+    assert_ne!(left[0], pin);
 
     app.execute_command_key(
         rspice_app_workbench::workbench::framework::command_registry::ids::UNDO,

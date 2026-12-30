@@ -544,6 +544,10 @@ pub struct DrcViolation {
     /// model of its own. `None` for every other finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_required: Option<crate::schematic::component::ModelRequirement>,
+    /// In how many placed copies of the drawing it is in the finding stands,
+    /// as its message says it, where that is more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies: Option<String>,
 }
 
 impl DrcViolation {
@@ -563,6 +567,7 @@ impl DrcViolation {
             related: Vec::new(),
             waiver: None,
             model_required: None,
+            copies: None,
         }
     }
 
@@ -593,10 +598,13 @@ impl DrcViolation {
     /// What the reader is told to do about this finding: its rule's
     /// suggested fix, except where the finding names parts that need a
     /// model, which says why their kind needs one and which action reaches
-    /// them.
+    /// them, and where it states several open pins of a part.
     pub fn suggested_fix(&self) -> String {
         match self.parts_needing_model() {
             Some((requirement, parts)) => missing_model_advice(requirement, parts),
+            None if self.open_pins().len() > 1 => {
+                "Wire the pins, or mark no-connect those that are meant to stay open".to_owned()
+            }
             None => self.violation_type.suggested_fix().to_owned(),
         }
     }
@@ -753,6 +761,8 @@ pub enum DrcRelation {
     NoModel,
     /// Another part placed with the same order of pins.
     SamePinOrder,
+    /// Another pin of the part that nothing is wired to.
+    OpenPin,
 }
 
 impl DrcRelation {
@@ -775,6 +785,7 @@ impl DrcRelation {
             Self::TapLanding => "where the tap ends".to_owned(),
             Self::NoModel => "also has no model".to_owned(),
             Self::SamePinOrder => "placed with the same order".to_owned(),
+            Self::OpenPin => "not connected either".to_owned(),
         }
     }
 }
@@ -969,6 +980,15 @@ impl DrcResult {
         std::mem::take(&mut self.violations)
     }
 
+    /// Take the findings `taken` picks out of the result, in their order.
+    pub fn take_where(&mut self, taken: impl Fn(&DrcViolation) -> bool) -> Vec<DrcViolation> {
+        let (out, kept) = std::mem::take(&mut self.violations)
+            .into_iter()
+            .partition(taken);
+        self.violations = kept;
+        out
+    }
+
     pub(super) fn violations_mut(&mut self) -> &mut [DrcViolation] {
         &mut self.violations
     }
@@ -1007,30 +1027,10 @@ impl DrcResult {
     pub fn total_count(&self) -> usize {
         self.violations.len()
     }
-
-    /// How many findings at `severity` count against the design.
-    pub fn count_by_severity(&self, severity: DrcSeverity) -> usize {
-        self.violations
-            .iter()
-            .filter(|v| v.counts() && v.severity == severity)
-            .count()
-    }
-
-    /// Get summary statistics
-    pub fn summary(&self) -> DrcSummary {
-        DrcSummary {
-            total: self.violations.len(),
-            critical: self.count_by_severity(DrcSeverity::Critical),
-            errors: self.count_by_severity(DrcSeverity::Error),
-            warnings: self.count_by_severity(DrcSeverity::Warning),
-            info: self.count_by_severity(DrcSeverity::Info),
-            passed: self.passed(),
-        }
-    }
 }
 
 /// Summary of DRC results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrcSummary {
     pub total: usize,
     pub critical: usize,

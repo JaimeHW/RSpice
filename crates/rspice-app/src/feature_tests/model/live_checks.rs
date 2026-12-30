@@ -34,16 +34,26 @@ fn rows(state: &AppState) -> Vec<(uuid::Uuid, String, String, bool, bool)> {
         .collect()
 }
 
-/// The rows about the component named `name`.
+/// The rows about what is called `name`: a wire, or a part's pins.
 fn rows_about(state: &AppState, name: &str) -> Vec<(uuid::Uuid, String, String, bool, bool)> {
     rows(state)
         .into_iter()
-        .filter(|(_, _, object, _, _)| object.contains(&format!(" {name}.")))
+        .filter(|(_, _, object, _, _)| object == name || object.contains(&format!(" {name}.")))
         .collect()
 }
 
-/// Place a resistor nothing reaches, whose pins the live rules report, and
-/// let the edit settle. Returns its reference designator.
+/// Draw a wire nothing touches, which the live rules report, and let the edit
+/// settle. Returns what a finding calls it.
+fn draw_loose_wire(state: &mut AppState, at: Instant, x: i32) -> String {
+    let _ = state.refresh_live_checks(at);
+    let points = vec![Point::new(x, 800), Point::new(x + 40, 800)];
+    let wire = state.model.schematic.add_wire(points).expect("drawn");
+    settle(state, at);
+    format!("Wire #{wire}")
+}
+
+/// Place a resistor nothing is wired to and let the edit settle. Returns its
+/// reference designator.
 fn place_open_resistor(state: &mut AppState, at: Instant, x: i32) -> String {
     let _ = state.refresh_live_checks(at);
     let id = state
@@ -75,10 +85,8 @@ fn an_edit_is_checked_once_it_settles_and_a_frame_without_one_checks_nothing() {
     let start = Instant::now();
     assert_eq!(state.refresh_live_checks(start), None);
 
-    state
-        .model
-        .schematic
-        .add_component(ComponentType::Resistor, Point::new(400, 400));
+    let points = vec![Point::new(400, 400), Point::new(440, 400)];
+    state.model.schematic.add_wire(points).expect("drawn");
     let wait = state
         .refresh_live_checks(start)
         .expect("the edit waits for the drawing to settle");
@@ -134,15 +142,15 @@ fn an_opened_drawing_states_its_findings_and_keeps_them_while_nothing_it_uses_ch
     let binding = LibraryCellInstance::new(&library, "used", "schematic");
     let placed = Component::new(8, ComponentType::CellInstance, Point::new(200, 0))
         .with_library_cell(binding);
-    state.model.schematic.document_mut_for_test().components = vec![
-        Component::new(7, ComponentType::Resistor, Point::origin()),
-        placed,
-    ];
+    let drawing = state.model.schematic.document_mut_for_test();
+    drawing.components = vec![placed];
+    let points = vec![Point::new(0, 800), Point::new(40, 800)];
+    drawing.wires = vec![rspice_app_state::state::Wire::new(7, points)];
 
     let start = Instant::now();
     assert_eq!(state.refresh_live_checks(start), None);
     let found = rows(&state);
-    assert!(!found.is_empty(), "the open pins are stated");
+    assert!(!found.is_empty(), "the loose wire is stated");
     assert!(found.iter().all(|(_, _, _, current, _)| *current));
     let checks = state.model.design_checks.published;
 
@@ -168,25 +176,10 @@ fn an_opened_drawing_states_its_findings_and_keeps_them_while_nothing_it_uses_ch
 fn a_finding_fixed_while_drawing_leaves_at_once_and_check_design_lists_it_nowhere() {
     let mut state = open_state();
     let start = Instant::now();
-    let name = place_open_resistor(&mut state, start, 400);
+    let name = draw_loose_wire(&mut state, start, 400);
     assert!(!rows_about(&state, &name).is_empty());
 
-    let id = state
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .find(|component| component.name == name)
-        .map(|component| component.id)
-        .expect("the resistor is placed");
-    state
-        .model
-        .schematic
-        .session
-        .editor
-        .selection
-        .select_only_component(id);
+    select_the_loose_wire(&mut state);
     assert!(state.model.schematic.delete_selection());
     settle(&mut state, start);
     assert!(rows_about(&state, &name).is_empty(), "{:?}", rows(&state));
@@ -195,14 +188,69 @@ fn a_finding_fixed_while_drawing_leaves_at_once_and_check_design_lists_it_nowher
     assert!(rows_about(&state, &name).is_empty(), "{:?}", rows(&state));
 }
 
+/// A part just placed is not wired yet, which is no finding: its pins are
+/// marked and nothing lists or counts them. A check asks for them, and then
+/// the part is one row that names them, counts once and is waived as one,
+/// and that stands as the drawing goes on. The next part is quiet again.
+#[test]
+fn the_pins_of_a_part_not_wired_yet_are_no_findings_until_a_check_asks() {
+    let mut state = open_state();
+    let start = Instant::now();
+    let name = place_open_resistor(&mut state, start, 400);
+    let quiet = |state: &AppState| {
+        let pins = state.model.design_checks.unwired.iter();
+        pins.map(|pin| pin.location.display()).collect::<Vec<_>>()
+    };
+    assert!(rows_about(&state, &name).is_empty(), "{:?}", rows(&state));
+    assert_eq!(marked_about(&state, &name), Some(Vec::new()));
+    let pins = quiet(&state);
+    assert_eq!(pins.len(), 2, "{pins:?}");
+    assert!(pins.iter().all(|pin| pin.contains(&format!(" {name}."))));
+
+    state
+        .check_active_cellview()
+        .expect("the open cellview checks");
+    assert!(quiet(&state).is_empty());
+    let row = rows_about(&state, &name);
+    assert_eq!(row.len(), 1, "{row:?}");
+    let checked = state.model.design_checks.drc_results.as_ref();
+    let checked = checked.expect("the drawing is checked");
+    let counted = checked.summary().total;
+    assert_eq!(counted + 1, checked.total_count(), "its pins count once");
+
+    let next = place_open_resistor(&mut state, start, 900);
+    assert_eq!(rows_about(&state, &name), row, "asked about already");
+    assert!(rows_about(&state, &next).is_empty(), "{:?}", rows(&state));
+    assert_eq!(quiet(&state).len(), 2);
+
+    let subject = state.model.workspace.content.active_schematic_reference();
+    let batch = (state.model.diagnostics).batch(&DiagnosticInputs::LiveCheck { subject });
+    let records = batch.expect("the live pass is published").records.iter();
+    let target = records
+        .filter(|record| record.canonical.diagnostic_id == row[0].0)
+        .find_map(|record| match &record.waiver_action {
+            Some(WaiverAction::Waive(target)) => Some(target.clone()),
+            _ => None,
+        })
+        .expect("the row may be waived");
+    state
+        .waive_finding(&target, "left open by design")
+        .expect("the waiver is recorded");
+    let waived = rows_about(&state, &name);
+    assert_eq!(waived.len(), 2, "each pin has its own waiver: {waived:?}");
+    assert!(waived.iter().all(|row| row.4), "{waived:?}");
+    assert_eq!(quiet(&state).len(), 2, "the next part's");
+}
+
 /// A live finding and a check of the cellview's finding of the same rule and
 /// object are one finding under one identity, whichever stated it last.
 #[test]
 fn a_live_finding_and_the_cellview_check_of_it_are_one_row() {
     let mut state = open_state();
     let start = Instant::now();
-    let name = place_open_resistor(&mut state, start, 400);
+    let name = draw_loose_wire(&mut state, start, 400);
     let live = rows_about(&state, &name);
+    assert!(!live.is_empty());
     let identities = |rows: &[(uuid::Uuid, String, String, bool, bool)]| {
         let mut identities = rows.iter().map(|row| row.0).collect::<Vec<_>>();
         identities.sort();
@@ -216,7 +264,7 @@ fn a_live_finding_and_the_cellview_check_of_it_are_one_row() {
     assert_eq!(identities(&checked), identities(&live), "{checked:?}");
 
     // Another edit: the live pass takes the findings back, still once each.
-    let _ = place_open_resistor(&mut state, start, 900);
+    let _ = draw_loose_wire(&mut state, start, 900);
     let again = rows_about(&state, &name);
     assert_eq!(identities(&again), identities(&live), "{again:?}");
     assert!(again.iter().all(|(_, _, _, current, _)| *current));
@@ -249,9 +297,15 @@ fn marked_about(state: &AppState, name: &str) -> Option<Vec<Marker>> {
     marked(state).map(|markers| {
         markers
             .into_iter()
-            .filter(|(_, object, _)| object.contains(&format!(" {name}.")))
+            .filter(|(_, object, _)| object == name || object.contains(&format!(" {name}.")))
             .collect()
     })
+}
+
+fn select_the_loose_wire(state: &mut AppState) {
+    let schematic = &mut state.model.schematic;
+    let wire = schematic.document().wires.last().expect("drawn").id;
+    schematic.session.editor.selection.select_only_wire(wire);
 }
 
 fn select_component_named(state: &mut AppState, name: &str) {
@@ -280,7 +334,7 @@ fn select_component_named(state: &mut AppState, name: &str) {
 fn a_finding_fixed_while_drawing_loses_its_marker_at_once() {
     let mut state = open_state();
     let start = Instant::now();
-    let name = place_open_resistor(&mut state, start, 400);
+    let name = draw_loose_wire(&mut state, start, 400);
     let sorted = |mut markers: Vec<Marker>| {
         markers.sort();
         markers
@@ -292,7 +346,7 @@ fn a_finding_fixed_while_drawing_loses_its_marker_at_once() {
         .expect("the open cellview checks");
     assert_eq!(marked_about(&state, &name).map(sorted), Some(live));
 
-    select_component_named(&mut state, &name);
+    select_the_loose_wire(&mut state);
     assert!(state.model.schematic.delete_selection());
     assert_eq!(marked(&state), None, "a drawing that moved marks nothing");
     settle(&mut state, start);
@@ -363,7 +417,7 @@ fn a_finding_a_live_pass_restated_is_marked_once_where_it_now_is() {
 fn a_waiver_applies_to_a_live_finding_as_to_any_other() {
     let mut state = open_state();
     let start = Instant::now();
-    let name = place_open_resistor(&mut state, start, 400);
+    let name = draw_loose_wire(&mut state, start, 400);
     let subject = state.model.workspace.content.active_schematic_reference();
     let (id, target) = state
         .model
@@ -378,7 +432,7 @@ fn a_waiver_applies_to_a_live_finding_as_to_any_other() {
             }
             _ => None,
         })
-        .expect("an open pin may be waived");
+        .expect("a loose wire may be waived");
 
     state
         .waive_finding(&target, "left open by design")
@@ -399,7 +453,7 @@ fn a_waiver_applies_to_a_live_finding_as_to_any_other() {
 fn turning_live_checking_off_withdraws_its_findings() {
     let mut state = open_state();
     let start = Instant::now();
-    let name = place_open_resistor(&mut state, start, 400);
+    let name = draw_loose_wire(&mut state, start, 400);
     assert!(!rows_about(&state, &name).is_empty());
     let live_only = rows_about(&state, &name).len();
 

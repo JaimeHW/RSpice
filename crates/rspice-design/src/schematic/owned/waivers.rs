@@ -12,13 +12,18 @@ impl Schematic {
         }
     }
 
-    /// Record `waiver` on this document, as one undoable edit.
+    /// Record `added` on this document, as one undoable edit.
     ///
     /// Refused before an operation opens, so a refused waiver leaves no step
     /// behind.
-    pub fn waive(&mut self, waiver: DrcWaiver) -> Result<DocumentEdit<()>, WaiverEditRefusal> {
+    pub fn waive(
+        &mut self,
+        added: impl IntoIterator<Item = DrcWaiver>,
+    ) -> Result<DocumentEdit<()>, WaiverEditRefusal> {
         let mut waivers = self.document.waivers.clone();
-        waivers.waive(waiver)?;
+        for waiver in added {
+            waivers.waive(waiver)?;
+        }
         self.begin_operation("waive design-rule finding");
         self.document.waivers = waivers;
         Ok(DocumentEdit {

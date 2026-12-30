@@ -706,13 +706,13 @@ fn every_edited_part_of_the_project_stays_unsaved_until_a_save_writes_it() {
                 state
                     .model
                     .schematic
-                    .waive(DrcWaiver {
+                    .waive([DrcWaiver {
                         rule: DrcViolationType::FloatingNode.rule_code().to_owned(),
                         object: "net:out".to_owned(),
                         reason: "Probed from outside".to_owned(),
                         author: "A reader".to_owned(),
                         waived_at_ms: 1,
-                    })
+                    }])
                     .expect("the finding is waived");
             },
             |file, drawing| {

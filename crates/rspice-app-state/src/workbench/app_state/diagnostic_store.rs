@@ -239,13 +239,13 @@ pub enum DiagnosticRoute {
     /// Add model file…: the project is given the model file that holds the
     /// model a finding's parts need.
     AddModelFile,
-    /// One pin of a placed part, marked as meant to stay open in the view it
-    /// is drawn in. The part is found again when the route is followed, so
+    /// Pins of a placed part, marked as meant to stay open in the view it is
+    /// drawn in. The part is found again when the route is followed, so
     /// an edit made since never marks a pin on a part that has gone.
     MarkNoConnect {
         cell_view: CellViewRef,
         component_id: u64,
-        pin: String,
+        pins: Vec<String>,
     },
     /// The labels named `name` in one view, each made the symbol of the
     /// supply of that name. They are found again when the route is followed.

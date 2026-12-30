@@ -15,7 +15,9 @@ use crate::product::{ContentDigest, ProjectId};
 use crate::state::{
     CanonicalCellViewOwnerKey, CellViewRef, ViewType, canonical_cell_view_owner_key,
 };
-use rspice_design::drc::{CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViolationType};
+use rspice_design::drc::{
+    CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViolation, DrcViolationType, FindingRow,
+};
 use rspice_design::projection::DesignProjection;
 use rspice_design::schematic::design_note::DesignNoteKind;
 use rspice_design::schematic::spice_directive::global_card_names;
@@ -61,6 +63,9 @@ pub struct CellViewCheckReceipt {
     pub(crate) subject: CellViewRef,
     pub(crate) input_digest: ContentDigest,
     pub result: DrcResult,
+    /// The open pins a live pass found that no check or run has asked about:
+    /// they are marked on the sheet and are no findings yet.
+    unwired: Vec<DrcViolation>,
     /// How much of the design the check stated.
     pub(crate) scope: CheckScope,
     /// Where it stands in the order the checks were published in, which is
@@ -248,6 +253,10 @@ pub struct DesignCheckRuntime {
     ///
     /// [`site_fingerprint`]: rspice_schematic_editor::view::violations::DrawnObjects::site_fingerprint
     pub drc_sites: Vec<u64>,
+    /// The pins of the active drawing nothing is wired to yet, which are no
+    /// findings until a check or a run asks for them, and where each sat.
+    pub unwired: Vec<DrcViolation>,
+    pub unwired_sites: Vec<u64>,
     /// The same for the active drawing's cellview check, taken while it was
     /// current, under the receipt's sequence: what keeps its untouched
     /// findings on the canvas beside a live pass once the drawing changes.
@@ -609,6 +618,7 @@ impl Model {
             subject: checked.subject.clone(),
             input_digest: checked.input_digest,
             result: checked.result.clone(),
+            unwired: Vec::new(),
             scope: checked.scope,
             sequence: 0,
         });
@@ -639,12 +649,23 @@ impl Model {
         let Some(receipt) = self.design_checks.receipt(subject) else {
             return Vec::new();
         };
-        finding_identities(&receipt.subject, &receipt.result)
+        let mut identities = vec![uuid::Uuid::nil(); receipt.result.total_count()];
+        let rows = receipt.result.rows();
+        for (row, identity) in rows
+            .iter()
+            .zip(finding_identities(&receipt.subject, &receipt.result))
+        {
+            for place in &row.of {
+                identities[*place] = identity;
+            }
+        }
+        identities
     }
 
-    /// What the findings the canvas marks are called, in the order the
-    /// canvas holds them. They may be two passes' findings composed, so they
-    /// are named from that set rather than from either pass's receipt.
+    /// What the findings the canvas marks are called, in the order their
+    /// [rows](DrcResult::rows) stand. They may be two passes' findings
+    /// composed, so they are named from that set rather than from either
+    /// pass's receipt.
     pub fn canvas_finding_identities(&self) -> Vec<uuid::Uuid> {
         let Some(result) = &self.design_checks.drc_results else {
             return Vec::new();
@@ -884,13 +905,14 @@ impl Model {
             self.design_checks.drc_checked_version = 0;
             self.design_checks.drc_results = None;
             self.design_checks.drc_sites.clear();
+            self.design_checks.unwired.clear();
+            self.design_checks.unwired_sites.clear();
             return;
         }
         let subject = self.workspace.content.active_schematic_reference();
         let document = self.schematic.document();
         let sheets = self.active_sheet_catalog();
-        let sites = |result: &DrcResult| -> Vec<u64> {
-            let violations = result.violations();
+        let sites = |violations: &[DrcViolation]| -> Vec<u64> {
             if violations.is_empty() {
                 return Vec::new();
             }
@@ -900,7 +922,9 @@ impl Model {
                 .map(|violation| drawn.site_fingerprint(&violation.location))
                 .collect()
         };
-        let check_sites = match self.design_check_status(&subject, facts) {
+        let status = self.design_check_status(&subject, facts);
+        let checked = status.current_receipt().map(|check| check.sequence);
+        let check_sites = match status {
             DesignCheckStatus::Current(receipt)
                 if self
                     .design_checks
@@ -909,14 +933,19 @@ impl Model {
                     .map(|(sequence, _)| *sequence)
                     != Some(receipt.sequence) =>
             {
-                Some((receipt.sequence, sites(&receipt.result)))
+                Some((receipt.sequence, sites(receipt.result.violations())))
             }
             _ => None,
         };
         // A check whose sites are taken here is current, and one that is not
         // current is judged by the sites it already has.
         let current = self.current_drawing_findings(&subject, facts);
-        let current_sites = current.as_ref().map_or_else(Vec::new, sites);
+        let current_sites = (current.as_ref()).map_or_else(Vec::new, |now| sites(now.violations()));
+        // A check made since the live pass states every open pin itself.
+        let unwired = (self.current_live_receipt(&subject, facts))
+            .filter(|live| checked.is_none_or(|check| check < live.sequence))
+            .map_or_else(Vec::new, |live| live.unwired.clone());
+        let unwired_sites = sites(&unwired);
         let topology = self.schematic.topology_version();
         let checks = &mut self.design_checks;
         if check_sites.is_some() {
@@ -925,6 +954,8 @@ impl Model {
         checks.drc_checked_version = current.as_ref().map_or(0, |_| topology);
         checks.drc_sites = current_sites;
         checks.drc_results = current;
+        checks.unwired = unwired;
+        checks.unwired_sites = unwired_sites;
     }
 
     /// The findings that stand in `subject`'s drawing: those of every pass of
@@ -1025,18 +1056,19 @@ fn design_rule_records(
     let project = model.workspace.content.project.id();
     let revision = model.workspace.content.project.revision().get();
     let document_id = subject.key();
-    let keys = finding_keys(subject, result);
+    let rows = result.rows();
+    let keys = row_keys(subject, &rows);
     let canonicals = mint_canonical(&keys, revision, &format!("design-check:{document_id}"));
     let route_to = |location: &DrcLocation| {
         let (cell_view, location) = drawn_place(subject, location);
         model_location_anchor(model, cell_view, location).map(DiagnosticRoute::Anchor)
     };
-    let mut records = result
-        .violations()
+    let mut records = rows
         .iter()
         .zip(keys)
         .zip(canonicals)
-        .map(|((violation, key), mut canonical)| {
+        .map(|((row, key), mut canonical)| {
+            let violation = &row.finding;
             let route = route_to(&violation.location);
             let related_places = violation
                 .related
@@ -1075,19 +1107,25 @@ fn design_rule_records(
             .drawn_in(drawn_in)
             .drawn_object(object)
             .with_details(violation.suggested_fix())
-            .with_waiver_action(waivers::finding_waiver_action(subject, violation));
+            .with_waiver_action(waivers::row_waiver_action(subject, row, result));
+            // Several open pins of a part are one row that names them, and a
+            // line for each under it would say them again.
+            let beside = |record: DiagnosticRecord, places| {
+                if row.of.len() > 1 {
+                    record.with_marked_places(places)
+                } else {
+                    record.with_related_places(places)
+                }
+            };
             // A kind of part that needs a model is one finding however many
             // parts it counts: its verbs reach them, and the canvas marks
             // every one without a line for each under the finding. A pin left
             // open offers to mark it so in its row's menu, and a label named
             // like a supply to be connected to it.
-            match (
-                violation.parts_needing_model(),
-                route,
-                no_connect_verb(subject, violation)
-                    .or_else(|| supply_verb(model, subject, violation)),
-            ) {
-                (Some((requirement, parts)), Some(first), _) => record
+            let mut fixes = no_connect_verbs(subject, violation);
+            fixes.extend(supply_verb(model, subject, violation));
+            match (violation.parts_needing_model(), route) {
+                (Some((requirement, parts)), Some(first)) => record
                     .with_verbs(missing_model_verbs(
                         subject,
                         drawn_place(subject, &violation.location).0,
@@ -1096,18 +1134,17 @@ fn design_rule_records(
                         first,
                     ))
                     .with_marked_places(related_places),
-                (Some(_), route, _) => record.with_route(route).with_marked_places(related_places),
-                (None, Some(route), Some(fix)) => record
-                    .with_verbs(vec![
-                        FindingVerb {
-                            label: "Follow".to_owned(),
-                            description: "Follow this finding to where it is".to_owned(),
-                            route,
-                        },
-                        fix,
-                    ])
-                    .with_related_places(related_places),
-                (None, route, _) => record.with_route(route).with_related_places(related_places),
+                (Some(_), route) => record.with_route(route).with_marked_places(related_places),
+                (None, Some(route)) if !fixes.is_empty() => {
+                    let follow = FindingVerb {
+                        label: "Follow".to_owned(),
+                        description: "Follow this finding to where it is".to_owned(),
+                        route,
+                    };
+                    fixes.insert(0, follow);
+                    beside(record.with_verbs(fixes), related_places)
+                }
+                (None, route) => beside(record.with_route(route), related_places),
             }
         })
         .collect::<Vec<_>>();
@@ -1194,40 +1231,43 @@ fn missing_model_verbs(
 
 /// Mark no-connect, for a finding about one pin left open: the pin of a
 /// placed part that the check says nothing reaches, marked where it is drawn.
-fn no_connect_verb(
-    subject: &CellViewRef,
-    violation: &rspice_design::drc::DrcViolation,
-) -> Option<FindingVerb> {
-    if !matches!(
-        violation.violation_type,
-        DrcViolationType::UnconnectedPin
-            | DrcViolationType::UndrivenInput
-            | DrcViolationType::UnloadedOutput
-    ) {
-        return None;
-    }
-    let (cell_view, location) = drawn_place(subject, &violation.location);
-    let DrcLocation::Terminal {
-        component_id,
-        pin_name,
-        ..
-    } = location
-    else {
-        return None;
+fn no_connect_verbs(subject: &CellViewRef, finding: &DrcViolation) -> Vec<FindingVerb> {
+    let (cell_view, location) = drawn_place(subject, &finding.location);
+    let DrcLocation::Terminal { component_id, .. } = location else {
+        return Vec::new();
     };
-    Some(FindingVerb {
-        label: "Mark no-connect".to_owned(),
-        description: format!(
-            "Mark pin {} as meant to stay open",
-            location.object_name(None)
-        ),
+    let pins = finding.open_pins();
+    let verb = |label: String, description: String, pins: &[&str]| FindingVerb {
+        label,
+        description,
         route: DiagnosticRoute::MarkNoConnect {
             cell_view: cell_view.clone(),
             component_id: *component_id,
-            pin: pin_name.clone(),
+            pins: pins.iter().map(|pin| (*pin).to_owned()).collect(),
         },
-    })
+    };
+    if let [_] = pins.as_slice() {
+        let name = location.object_name(None);
+        let says = format!("Mark pin {name} as meant to stay open");
+        return vec![verb("Mark no-connect".to_owned(), says, &pins)];
+    }
+    if pins.is_empty() {
+        return Vec::new();
+    }
+    let all = format!("Mark all {} pins as meant to stay open", pins.len());
+    let mut verbs = vec![verb("Mark all no-connect".to_owned(), all, &pins)];
+    if pins.len() <= NO_CONNECT_VERBS {
+        verbs.extend(pins.iter().map(|pin| {
+            let says = format!("Mark pin {pin} as meant to stay open");
+            verb(format!("Mark {pin} no-connect"), says, &[*pin])
+        }));
+    }
+    verbs
 }
+
+/// The open pins of a part up to which each has a menu entry of its own. A
+/// longer list is worked through on the sheet.
+const NO_CONNECT_VERBS: usize = 8;
 
 /// Connect to the supply, for a finding about labels that only share the name
 /// of one. A `.global` card that lists the name joins its labels on every
@@ -1236,7 +1276,7 @@ fn no_connect_verb(
 fn supply_verb(
     model: &Model,
     subject: &CellViewRef,
-    violation: &rspice_design::drc::DrcViolation,
+    violation: &DrcViolation,
 ) -> Option<FindingVerb> {
     if violation.violation_type != DrcViolationType::SupplyNamedLabel {
         return None;
@@ -1288,24 +1328,26 @@ enum StoredWaivers {
 /// What each finding in `result` is about, in its order: the key its
 /// record's identity is minted from.
 pub fn finding_keys(subject: &CellViewRef, result: &DrcResult) -> Vec<FindingKey> {
+    row_keys(subject, &result.rows())
+}
+
+fn row_keys(subject: &CellViewRef, rows: &[FindingRow]) -> Vec<FindingKey> {
     let producer: Arc<str> = Arc::from(DESIGN_RULE_PRODUCER);
     let document: Arc<str> = Arc::from(subject.key().as_str());
-    result
-        .violations()
-        .iter()
-        .map(|violation| {
+    rows.iter()
+        .map(|row| {
             FindingKey::new(
                 Arc::clone(&producer),
-                violation.violation_type.rule_code(),
+                row.finding.violation_type.rule_code(),
                 Arc::clone(&document),
-                location_key(&violation.location),
+                location_key(&row.finding.location),
             )
         })
         .collect()
 }
 
-/// What each finding in `result`, a pass of `subject`, is called, in its
-/// order: the identity its record was minted with.
+/// What each [row](DrcResult::rows) of `result`, a pass of `subject`, is
+/// called, in their order: the identity its record was minted with.
 pub fn finding_identities(subject: &CellViewRef, result: &DrcResult) -> Vec<uuid::Uuid> {
     mint_canonical(&finding_keys(subject, result), 0, "")
         .into_iter()

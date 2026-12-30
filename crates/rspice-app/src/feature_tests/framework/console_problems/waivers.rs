@@ -262,6 +262,7 @@ fn a_waiver_that_cannot_be_recorded_here_is_greyed_with_its_reason() {
         cell_view: symbol.clone(),
         rule: Arc::from("SYMBOL-PIN-OFF-GRID"),
         object: "symbol-pin:OUT".to_owned(),
+        also: Vec::new(),
     })));
     publish(&mut state, vec![finding]);
 
