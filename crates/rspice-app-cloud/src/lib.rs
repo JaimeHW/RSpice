@@ -47,6 +47,7 @@ pub mod services {
     #[cfg(windows)]
     pub mod dpapi;
     pub(crate) use rspice_app_services::services::live_protocol;
+    pub(crate) mod preview;
     pub(crate) mod publishing;
     pub mod update_check;
 }

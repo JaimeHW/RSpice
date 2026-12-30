@@ -8,6 +8,7 @@
 mod form;
 mod list;
 pub(crate) mod pages;
+mod preview;
 mod window;
 mod words;
 
@@ -26,6 +27,7 @@ use rspice_publication::pack::Packed;
 use crate::services::cloud_account::{
     CLOUD_PUBLISHING_FEATURE, CloudAccountService, CloudSessionPhase, CloudSessionSnapshot,
 };
+use crate::services::preview::{Draft, Preview};
 use crate::services::publishing::{Answer, Failure, Found, Order, Page, Sending, Sent, Stage};
 use crate::ui::widgets::{NotificationAction, ToastKind};
 use crate::workbench::cloud::CloudFeature;
@@ -96,6 +98,8 @@ enum Step {
     /// The page is made, and goes out when the server has said what it knows
     /// of the page before.
     Made,
+    /// The author looks at the page.
+    Previewing(Preview),
     Sending,
     Published(Sent),
 }
@@ -104,6 +108,7 @@ enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Then {
     Send,
+    Preview,
 }
 
 /// A page ready to be sent.
@@ -112,6 +117,10 @@ struct Ready {
     slug: String,
     packed: Arc<Packed>,
     entries: BTreeMap<String, rspice_project::publication::PublishedEntry>,
+    /// What was ticked and is not on it, until the author was told.
+    leaves_out: Option<Trouble>,
+    /// It is only to look at: something in the form is still missing.
+    is_sketch: bool,
 }
 
 /// What the server knows of the page that the project says it is.
@@ -142,6 +151,8 @@ enum Trouble {
         page: Vec<(String, String)>,
         project: Vec<(String, String)>,
     },
+    /// The page could not be shown before it is published.
+    Preview(String),
     /// The server could not be asked about the page before the upload.
     NotReached(Failure),
     Failed(Failure),
@@ -388,7 +399,7 @@ fn poll_work(
             let then = *then;
             if let Some((contents, slug, built)) = answer.take() {
                 work.contents = Some(contents);
-                work.made(slug, built, then);
+                work.made(ctx, account, slug, built, then);
             }
         }
         _ => {}
@@ -556,7 +567,17 @@ impl Work {
         let (Some(contents), Some(form)) = (self.contents.take(), &self.form) else {
             return;
         };
-        let choices = form.for_page();
+        let mut choices = form.for_page();
+        if then == Then::Preview {
+            for (text, blank) in [
+                (&mut choices.title, "Untitled"),
+                (&mut choices.author, "Author"),
+            ] {
+                if text.trim().is_empty() {
+                    blank.clone_into(text);
+                }
+            }
+        }
         let progress = Arc::new(Progress::default());
         let making = Arc::clone(&progress);
         self.trouble = None;
@@ -584,7 +605,14 @@ impl Work {
     }
 
     /// The page is made.
-    fn made(&mut self, slug: String, built: Result<Built, BuildError>, then: Then) {
+    fn made(
+        &mut self,
+        ctx: &Context,
+        account: &CloudAccountService,
+        slug: String,
+        built: Result<Built, BuildError>,
+        then: Then,
+    ) {
         match built {
             Ok(built) => {
                 let leaves_out = !(built.left_out.is_empty() && built.not_in_project.is_empty());
@@ -592,17 +620,18 @@ impl Work {
                     slug,
                     packed: Arc::new(built.packed),
                     entries: built.entries,
+                    leaves_out: leaves_out.then_some(Trouble::LeavesOut {
+                        page: built.left_out,
+                        project: built.not_in_project,
+                    }),
+                    is_sketch: then == Then::Preview
+                        && (self.form.as_ref()).is_none_or(|form| form.missing().is_some()),
                 });
-                self.step = match then {
-                    Then::Send if leaves_out => {
-                        self.trouble = Some(Trouble::LeavesOut {
-                            page: built.left_out,
-                            project: built.not_in_project,
-                        });
-                        Step::Form
-                    }
-                    Then::Send => Step::Made,
-                };
+                self.step = Step::Form;
+                match then {
+                    Then::Send => self.publish(ctx),
+                    Then::Preview => self.preview(ctx, account),
+                }
             }
             Err(BuildError::Cancelled) => self.step = Step::Form,
             Err(error) => {
@@ -620,8 +649,65 @@ impl Work {
                 sending.go();
                 self.step = Step::Sending;
             }
-            None if self.built.is_some() => self.step = Step::Made,
-            None => self.make(ctx, Then::Send),
+            None => match self.built.as_mut().filter(|built| !built.is_sketch) {
+                Some(built) => match built.leaves_out.take() {
+                    Some(leaves_out) => {
+                        self.trouble = Some(leaves_out);
+                        self.step = Step::Form;
+                    }
+                    None => self.step = Step::Made,
+                },
+                None => self.make(ctx, Then::Send),
+            },
+        }
+    }
+
+    /// Show the page as other people will see it.
+    fn preview(&mut self, ctx: &Context, account: &CloudAccountService) {
+        let address = self.address();
+        let Some(built) = self.built.as_ref().filter(|built| built.slug == address) else {
+            return self.make(ctx, Then::Preview);
+        };
+        let (Some(form), Some(server)) = (&self.form, account.pages()) else {
+            return;
+        };
+        let after = self.published_after();
+        let now = crate::time_compat::checked_unix_time_ms().unwrap_or(0) / 1000;
+        let draft = Draft {
+            packed: Arc::clone(&built.packed),
+            slug: address,
+            version: rspice_publication::page::Version {
+                number: after + 1,
+                published: i64::try_from(now).unwrap_or(0),
+                changes: match after {
+                    0 => String::new(),
+                    _ => form.what_changed.trim().to_owned(),
+                },
+                removed: false,
+            },
+            listed: form.listed == 1,
+            origin: server.origin().to_owned(),
+        };
+        match Preview::show(draft) {
+            Ok(preview) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                ctx.open_url(egui::OpenUrl::new_tab(preview.url()));
+                self.step = Step::Previewing(preview);
+            }
+            Err(error) => {
+                self.trouble = Some(Trouble::Preview(error.to_string()));
+                self.step = Step::Form;
+            }
+        }
+    }
+
+    /// The newest version that the next one comes after, as far as it is
+    /// known, or 0 for a new page.
+    fn published_after(&self) -> u32 {
+        match &self.page {
+            Known::Open(page) => page.newest_number().max(self.known_version()),
+            Known::Unpublished | Known::Unknown | Known::Removed(_) | Known::New => 0,
+            _ => self.known_version(),
         }
     }
 

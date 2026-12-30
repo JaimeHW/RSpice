@@ -1018,7 +1018,7 @@ def main():
                         help="Use SwiftShader for functional CI, without qualifying physical GPU support")
     args = parser.parse_args()
     inputs = {}
-    for name in ("index.html", "simulation-worker.js", "import-worker.js", "wasm-loader.js",
+    for name in ("index.html", "simulation-worker.js", "import-worker.js", "preview-worker.js", "wasm-loader.js",
                  "pkg/rspice-ui.js", "pkg/rspice-ui_bg.wasm",
                  "pkg/rspice-ui-worker.js", "pkg/rspice-ui-worker_bg.wasm",
                  "pkg/rspice-ui-import-worker.js", "pkg/rspice-ui-import-worker_bg.wasm"):

@@ -4,6 +4,7 @@ use egui::{Context, Id, Ui};
 use rspice_app_publish::BuildError;
 
 use super::form::{Form, NoteOn};
+use super::preview;
 use super::{Known, Step, Trouble, Work, can_publish, is_signed_in, open_project, words};
 use crate::services::cloud_account::{CloudAccountService, CloudSessionPhase};
 use crate::services::publishing::{Failure, Sending, Sent, Stage};
@@ -41,6 +42,7 @@ enum Act {
     RunAgain,
     /// Take the tick off this entry of the list.
     LeaveOut(String),
+    Preview,
     Report,
     Pages,
 }
@@ -74,6 +76,7 @@ pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
                 return;
             }
             let bar = Bar {
+                title: "Publish",
                 words: "Reading the project".to_owned(),
                 share: progress.fraction(),
                 button: "Cancel",
@@ -93,6 +96,7 @@ pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         }
         Step::Making { progress, .. } => {
             let bar = Bar {
+                title: "Publish",
                 words: "Making the page".to_owned(),
                 share: progress.fraction(),
                 button: "Stop",
@@ -105,6 +109,7 @@ pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
         }
         Step::Made => {
             let bar = Bar {
+                title: "Publish",
                 words: "Looking at the page as it is now".to_owned(),
                 share: 1.0,
                 button: "Stop",
@@ -114,6 +119,13 @@ pub(crate) fn show(cx: &mut Cx<'_, CloudFeature>, ctx: &Context) {
                 DialogChoice::Cancelled => cx.state.windows.publish = false,
                 _ => {}
             }
+        }
+        Step::Previewing(_) => {
+            let chosen = show_preview(ctx, work, &own.account);
+            if chosen != preview::Chosen::Nothing {
+                work.step = Step::Form;
+            }
+            act = (chosen == preview::Chosen::Publish).then_some(Act::Publish);
         }
         Step::Sending => {
             let sending = work.sending.clone();
@@ -144,6 +156,7 @@ fn carry_out(cx: &mut Cx<'_, CloudFeature>, ctx: &Context, id: &str, act: Act) {
     };
     match act {
         Act::Publish => work.publish(ctx),
+        Act::Preview => work.preview(ctx, &own.account),
         Act::PublishAfter(version) => {
             if let Some(form) = &mut work.form {
                 form.seen = version;
@@ -187,16 +200,17 @@ pub(super) fn plain(words: &str) -> egui::RichText {
 }
 
 /// A small window that shows how far something is.
-struct Bar {
-    words: String,
-    share: f32,
-    button: &'static str,
+pub(super) struct Bar {
+    pub title: &'static str,
+    pub words: String,
+    pub share: f32,
+    pub button: &'static str,
 }
 
 impl Bar {
-    fn show(&self, ctx: &Context, can_stop: bool) -> DialogChoice {
+    pub(super) fn show(&self, ctx: &Context, can_stop: bool) -> DialogChoice {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        Dialog::new("Publish", self.button)
+        Dialog::new(self.title, self.button)
             .description(self.words.clone())
             .size(DialogSize::Confirmation)
             .width_from_content(SMALL)
@@ -226,6 +240,33 @@ fn bar(ui: &mut Ui, share: f32) {
     });
 }
 
+/// Draw what goes with a preview.
+fn show_preview(ctx: &Context, work: &mut Work, account: &CloudAccountService) -> preview::Chosen {
+    let Some(form) = work.form.take() else {
+        return preview::Chosen::Back;
+    };
+    let foot = foot(work, &form, account);
+    // Anything that has to be answered first is asked in the form.
+    let can_send = foot.enabled && foot.primary.1 == Act::Publish && foot.secondary.is_none();
+    let button = publish_words(work);
+    let leaves_out = work
+        .built
+        .as_ref()
+        .and_then(|built| built.leaves_out.as_ref());
+    let Step::Previewing(shown) = &mut work.step else {
+        work.form = Some(form);
+        return preview::Chosen::Back;
+    };
+    let chosen = preview::show(ctx, shown, leaves_out, (&button, can_send));
+    work.form = Some(form);
+    if chosen == preview::Chosen::Publish
+        && let Some(built) = &mut work.built
+    {
+        built.leaves_out = None;
+    }
+    chosen
+}
+
 /// Draw the page on its way. Returns whether the window was closed. The page
 /// goes on without it.
 fn show_sending(ctx: &Context, sending: Option<&Sending>) -> bool {
@@ -252,6 +293,7 @@ fn show_sending(ctx: &Context, sending: Option<&Sending>) -> bool {
         _ => ("Publishing the page".to_owned(), 1.0),
     };
     let bar = Bar {
+        title: "Publish",
         words,
         share,
         button: "Stop",
@@ -328,6 +370,7 @@ pub(super) fn trouble_words(trouble: &Trouble) -> String {
         Trouble::NotReached(Failure::SignedOut) | Trouble::Failed(Failure::SignedOut) => {
             "Your sign-in ended. Nothing was published.".to_owned()
         }
+        Trouble::Preview(why) => why.clone(),
         Trouble::NotReached(_) => {
             "RSpice could not reach the server. Nothing was published.".to_owned()
         }
@@ -373,21 +416,18 @@ fn newer_words(number: u32, published: &str) -> String {
     )
 }
 
+/// What the button says that publishes.
+fn publish_words(work: &Work) -> String {
+    match work.published_after() {
+        0 => "Publish".to_owned(),
+        after => format!("Publish version {}", after + 1),
+    }
+}
+
 /// What stands at the foot now, the most pressing first.
 fn foot(work: &Work, form: &Form, account: &CloudAccountService) -> Foot {
     let snapshot = account.snapshot();
-    let newest = match &work.page {
-        Known::Open(page) => page.newest_number(),
-        _ => 0,
-    };
-    let after = match &work.page {
-        Known::Unpublished | Known::Unknown | Known::Removed(_) | Known::New => 0,
-        _ => newest.max(work.known_version()),
-    };
-    let publish = match after {
-        0 => "Publish".to_owned(),
-        after => format!("Publish version {}", after + 1),
-    };
+    let publish = publish_words(work);
     let ready = form.missing().is_none();
     let warn = |words: String, secondary, primary, enabled| Foot {
         words: Some((words, DialogHintTone::Warn)),
@@ -446,6 +486,7 @@ fn foot(work: &Work, form: &Form, account: &CloudAccountService) -> Foot {
                 }
             }
             Trouble::Build(_) => warn(said, None, again(), ready),
+            Trouble::Preview(_) => warn(said, None, (publish, Act::Publish), ready),
             Trouble::LeavesOut { .. } => warn(
                 said,
                 None,
@@ -534,7 +575,10 @@ fn show_form(ctx: &Context, work: &mut Work, account: &CloudAccountService) -> (
     };
     let foot = foot(work, &form, account);
     let missing = form.missing();
+    let mut previews = false;
+    let can_preview = (form.outline.entries.iter()).any(|entry| form.is_ticked(entry));
     let mut dialog = Dialog::new("Publish", &foot.primary.0)
+        .leading_enabled("Preview", can_preview, &mut previews)
         .size(DialogSize::Transaction)
         .width_from_content(WIDE)
         .ghost("Cancel")
@@ -571,7 +615,7 @@ fn show_form(ctx: &Context, work: &mut Work, account: &CloudAccountService) -> (
         work.changed();
     }
     match choice {
-        DialogChoice::None => (None, false),
+        DialogChoice::None => (previews.then_some(Act::Preview), false),
         DialogChoice::Primary => (Some(foot.primary.1), false),
         DialogChoice::Secondary => (foot.secondary.map(|(_, act)| act), false),
         DialogChoice::Ghost | DialogChoice::Cancelled => (None, true),

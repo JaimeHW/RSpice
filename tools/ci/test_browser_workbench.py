@@ -71,7 +71,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             package = source / "pkg"
             package.mkdir()
             (source / "index.html").write_text('<script>load("__RSPICE_ASSET_ROOT__")</script>')
-            for file in ("import-worker.js", "simulation-worker.js", "wasm-loader.js"):
+            for file in ("import-worker.js", "preview-worker.js", "simulation-worker.js", "wasm-loader.js"):
                 (source / file).write_bytes(file.encode())
             for name in ("rspice-ui", "rspice-ui-worker", "rspice-ui-import-worker"):
                 (package / (name + ".js")).write_bytes(b"binding")

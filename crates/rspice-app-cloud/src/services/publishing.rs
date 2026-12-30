@@ -132,6 +132,11 @@ impl Server {
         }
     }
 
+    /// Where the pages are, without a slash at the end.
+    pub(crate) fn origin(&self) -> &str {
+        &self.origin
+    }
+
     /// The full address of the page `slug`.
     pub(crate) fn page_url(&self, slug: &str) -> String {
         format!("{}/{slug}", self.origin)

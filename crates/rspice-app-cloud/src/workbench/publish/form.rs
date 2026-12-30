@@ -151,7 +151,7 @@ impl Form {
             .collect()
     }
 
-    fn is_ticked(&self, entry: &Entry) -> bool {
+    pub(super) fn is_ticked(&self, entry: &Entry) -> bool {
         entry.can_be_ticked() && self.choices.ticked.contains(&entry.id)
     }
 

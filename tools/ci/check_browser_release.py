@@ -19,7 +19,7 @@ from browser_workbench import WorkbenchBrowser, wait_for
 def stage_release(source, root):
     """Build a disposable static-host fixture from the uninstrumented production images."""
     assets = {name: (source / name).read_bytes()
-              for name in ("simulation-worker.js", "import-worker.js", "wasm-loader.js")}
+              for name in ("simulation-worker.js", "import-worker.js", "preview-worker.js", "wasm-loader.js")}
     for module in ("rspice-ui", "rspice-ui-worker", "rspice-ui-import-worker"):
         assets[module + ".js"] = (source / "pkg" / (module + ".js")).read_bytes()
         wasm = module + "_bg.wasm"
