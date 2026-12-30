@@ -29,7 +29,8 @@ const BAR_GAP: f32 = 4.0;
 /// The search and replacement fields' width, at most; a narrow editor
 /// gives them less.
 const FIELD_WIDTH: f32 = 260.0;
-/// How much of the accent a match's fill keeps, and the selected match's.
+/// How much of the accent the fill of a match other than the selected one
+/// keeps.
 const MATCH_FILL: f32 = 0.22;
 /// How strongly the stretch a find in selection searches is shaded, as a
 /// share of the selection's own wash.

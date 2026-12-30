@@ -14,6 +14,7 @@ use crate::workbench::app::veriloga_design_tests::{DESKTOP, frame, themed_contex
 use crate::workbench::app_state::AppState;
 use rspice_app_code::workbench::documents::deck_files;
 use rspice_app_code::workbench::documents::netlist_document::edit_deck_file;
+use rspice_app_code::workbench::documents::netlist_tabs::NetlistTab;
 use rspice_app_state::state::ProjectDeck;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
@@ -750,6 +751,11 @@ fn a_new_file_for_decks_to_include_is_not_the_deck_run_runs() {
         assert_eq!(front.map(|deck| deck.root.name()).as_deref(), Some(name));
         assert_eq!(run_deck(&app), "amp.cir", "{name}");
     }
+    let netlist = &mut app.state.code.netlist;
+    let tabs: Vec<_> = netlist.decks.iter().map(|deck| deck.id).collect();
+    netlist.set_front(NetlistTab::Deck(tabs[0]));
+    netlist.set_front(NetlistTab::Deck(tabs[1]));
+    assert_eq!(run_deck(&app), "amp.cir");
     let whole = folder.write("whole.inc", "whole\nV1 a 0 1\nR1 a 0 1k\n.op\n.end\n");
     assert!(app.state.open_deck_at(&whole, false));
     assert_eq!(run_deck(&app), "whole.inc");
