@@ -3054,26 +3054,6 @@ impl VisualizationDocument {
     }
 
     fn work_out_content_digest(&self) -> Result<ContentDigest, VisualizationError> {
-        // A print copy carries the samples its figures draw. They are the
-        // referenced runs' own samples, which each binding's digest already
-        // authenticates, so the copy authenticates as the document it copies.
-        if self.datasets.iter().any(|dataset| {
-            dataset
-                .run
-                .as_ref()
-                .is_some_and(RunSource::carries_figure_samples)
-        }) {
-            let mut document = self.clone();
-            for run in document
-                .datasets
-                .edit()
-                .iter_mut()
-                .filter_map(|dataset| dataset.run.as_mut())
-            {
-                run.set_figure_samples(Vec::new());
-            }
-            return document.work_out_content_digest();
-        }
         self.validate()?;
         let mut writer = Sha256Writer::default();
         serde_json::to_writer(&mut writer, self)

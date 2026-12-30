@@ -9,11 +9,9 @@
 //! trace onto the signal of the same name there without reading either run's
 //! list of signals. A trace whose run has no signal by its name draws nothing.
 //!
-//! Two optional parts embed samples. An archive is the run's own record in
-//! the host's encoding, so a shared document stands alone and the host can
-//! restore the exact run, digest and all. Figure samples are the exact
-//! samples of the signals a printed pane draws, carried by the copy of a
-//! document that print prepares, so the figure needs no run store.
+//! An archive is the run's own record in the host's encoding, embedded so a
+//! shared document stands alone and the host can restore the exact run,
+//! digest and all.
 
 use std::sync::OnceLock;
 
@@ -226,145 +224,6 @@ impl fmt::Debug for RunArchive {
     }
 }
 
-/// The exact samples of one series a printed pane draws.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RunSeriesSamples {
-    analysis: AnalysisInstanceId,
-    #[serde(deserialize_with = "deserialize_source_text_string")]
-    name: String,
-    component: SignalComponent,
-    x: Vec<f64>,
-    /// An unavailable sample is written as `null`.
-    #[serde(with = "unavailable_as_null")]
-    y: Vec<f64>,
-    /// The unit the run states the values in; absent where it states none.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_unit_string"
-    )]
-    unit: Option<String>,
-}
-
-impl RunSeriesSamples {
-    #[must_use]
-    pub fn new(
-        analysis: AnalysisInstanceId,
-        name: impl Into<String>,
-        component: SignalComponent,
-        x: Vec<f64>,
-        y: Vec<f64>,
-    ) -> Self {
-        Self {
-            analysis,
-            name: name.into(),
-            component,
-            x,
-            y,
-            unit: None,
-        }
-    }
-
-    /// The same samples, stated in `unit` (none for `None`).
-    #[must_use]
-    pub fn with_unit(mut self, unit: Option<String>) -> Self {
-        self.unit = unit;
-        self
-    }
-
-    #[must_use]
-    pub fn x(&self) -> &[f64] {
-        &self.x
-    }
-
-    /// The series' values; `NaN` marks an unavailable sample.
-    #[must_use]
-    pub fn y(&self) -> &[f64] {
-        &self.y
-    }
-
-    /// The unit the run states the values in, when it states one.
-    #[must_use]
-    pub fn unit(&self) -> Option<&str> {
-        self.unit.as_deref()
-    }
-
-    fn selects(&self, series: &SeriesKey) -> bool {
-        self.analysis == series.analysis
-            && self.name == series.name
-            && self.component == series.component
-    }
-
-    fn key(&self) -> SeriesKey {
-        SeriesKey {
-            analysis: self.analysis,
-            name: self.name.clone(),
-            component: self.component,
-        }
-    }
-}
-
-mod unavailable_as_null {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
-        values
-            .iter()
-            .map(|value| (!value.is_nan()).then_some(*value))
-            .collect::<Vec<_>>()
-            .serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
-        Ok(Vec::<Option<f64>>::deserialize(deserializer)?
-            .into_iter()
-            .map(|value| value.unwrap_or(f64::NAN))
-            .collect())
-    }
-}
-
-/// One series of a run source: a component of the signal an analysis of the
-/// run names `name`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SeriesKey {
-    pub analysis: AnalysisInstanceId,
-    pub name: String,
-    pub component: SignalComponent,
-}
-
-/// The reader does not hold the exact run a document names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunNotHeld;
-
-/// A series as a figure draws it: its X samples and its values, one of each per point.
-pub type FigurePoints = (Vec<f64>, Vec<f64>);
-
-/// The columns a figure's series is read at: as many as the widest figure has.
-pub const FIGURE_COLUMNS: usize = 4_096;
-
-/// Reads the samples of the runs a document references.
-pub trait SourceSamples {
-    /// One series of the run `binding` names as a figure `columns` pixels wide over x in `range`
-    /// (all of it when `None`) draws it, as X samples and values: every row where a column holds
-    /// at most two, else each column's least and greatest value at its centre, or, on an axis
-    /// that falls or turns round, the rows that draw each pass through it. `Ok(None)` when
-    /// the run has no such series, and [`RunNotHeld`] when the reader does not hold that exact
-    /// run. A `NaN` value is an unavailable sample.
-    fn series_figure(
-        &self,
-        binding: DatasetBinding,
-        series: &SeriesKey,
-        range: Option<(f64, f64)>,
-        columns: usize,
-    ) -> Result<Option<FigurePoints>, RunNotHeld>;
-
-    /// The unit the run `binding` names states one series in; `None` where
-    /// it states none or the reader does not hold the run.
-    fn series_unit(&self, _binding: DatasetBinding, _series: &SeriesKey) -> Option<String> {
-        None
-    }
-}
-
 /// The points a figure draws of a tile over x in `x0 ..= x1`: a sample tile's rows with the
 /// nearest row either side, or each touched column's least and greatest value at its centre,
 /// in the order that leaves the line nearest the previous column, the first and last columns
@@ -478,7 +337,7 @@ fn swept_points(
     y: &crate::waveform::WaveformValues,
     range: Option<(f64, f64)>,
     columns: usize,
-) -> FigurePoints {
+) -> (Vec<f64>, Vec<f64>) {
     let side = |at: f64| match range {
         Some((x0, _)) if at < x0 => -1_i8,
         Some((_, x1)) if at > x1 => 1,
@@ -531,8 +390,6 @@ pub struct RunSource {
     analyses: SourceAnalyses,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive: Option<RunArchive>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    figure_samples: Vec<RunSeriesSamples>,
 }
 
 /// The analyses a document reads of a run, in the run's order, each found by
@@ -569,6 +426,11 @@ impl SourceAnalyses {
         }
         self.list.push(analysis);
     }
+
+    fn retain(&mut self, kept: impl FnMut(&RunSourceAnalysis) -> bool) {
+        self.list.retain(kept);
+        self.places = OnceLock::new();
+    }
 }
 
 impl PartialEq for SourceAnalyses {
@@ -588,7 +450,6 @@ impl RunSource {
     pub(super) fn keep_analyses(&mut self, kept: &HashSet<AnalysisInstanceId>) {
         self.analyses.retain(|analysis| kept.contains(&analysis.id));
         self.archive = None;
-        self.figure_samples.clear();
     }
 
     #[must_use]
@@ -628,35 +489,13 @@ impl RunSource {
         if let Some(archive) = &self.archive {
             archive.validate()?;
         }
-        let mut series = HashSet::with_capacity(self.figure_samples.len());
-        for samples in &self.figure_samples {
-            validate_signal_name(&samples.name)?;
-            if !analyses.contains(&samples.analysis) || !series.insert(samples.key()) {
-                return Err(VisualizationError::InvalidValue {
-                    field: "run-source.figure-samples",
-                    message: format!(
-                        "figure samples name {:?} of analysis {} twice, or an analysis the document does not read",
-                        samples.name, samples.analysis
-                    ),
-                });
-            }
-            if samples.x.len() != samples.y.len()
-                || samples.x.iter().any(|x| !x.is_finite())
-                || samples.y.iter().any(|y| y.is_infinite())
-            {
-                return Err(VisualizationError::InvalidValue {
-                    field: "run-source.figure-samples",
-                    message: "figure samples pair one finite X with each value".to_owned(),
-                });
-            }
-        }
         Ok(())
     }
 
     /// Add one analysis this run source does not read yet; reading it again
     /// is accepted only when it lists the same signals.
     pub(super) fn merge(&mut self, projection: Self) -> Result<(), VisualizationError> {
-        if projection.archive.is_some() || !projection.figure_samples.is_empty() {
+        if projection.archive.is_some() {
             return Err(VisualizationError::InvalidValue {
                 field: "visualization-document.datasets",
                 message: "an analysis projection carries no embedded samples".to_owned(),
@@ -690,13 +529,13 @@ impl RunSource {
         Ok(())
     }
 
-    /// The one series a trace's exact predicates name: an analysis this
+    /// Whether a trace's exact predicates name one series: an analysis this
     /// reference reads, a signal by name and a component. Whether the run
     /// holds that signal is the run's to say when the trace is drawn.
-    pub(crate) fn select_one(
+    pub(crate) fn require_one_series(
         &self,
         predicates: &[QueryCoordinate],
-    ) -> Result<SeriesKey, VisualizationError> {
+    ) -> Result<(), VisualizationError> {
         let mut analysis = None::<&str>;
         let mut name = None::<&str>;
         let mut component = None::<&str>;
@@ -719,7 +558,7 @@ impl RunSource {
             field: "trace.row-predicates",
             message: message.to_owned(),
         };
-        let analysis = analysis
+        analysis
             .and_then(|spelled| {
                 let analysis = self.analysis(spelled.parse().ok()?)?;
                 (analysis.id.to_string() == spelled).then_some(analysis)
@@ -729,35 +568,20 @@ impl RunSource {
             })?;
         let name = name.ok_or_else(|| refused("a trace on a run names the signal it draws"))?;
         validate_signal_name(name)?;
-        let component = [
+        let known = [
             SignalComponent::Display,
             SignalComponent::Real,
             SignalComponent::Imag,
         ]
         .into_iter()
-        .find(|each| component == Some(each.key()))
-        .ok_or_else(|| {
-            refused("a trace on a run draws its signal's display, real or imaginary part")
-        })?;
-        Ok(SeriesKey {
-            analysis: analysis.id,
-            name: name.to_owned(),
-            component,
-        })
-    }
-
-    pub(crate) fn figure_samples(&self, series: &SeriesKey) -> Option<&RunSeriesSamples> {
-        self.figure_samples
-            .iter()
-            .find(|samples| samples.selects(series))
-    }
-
-    pub(crate) fn carries_figure_samples(&self) -> bool {
-        !self.figure_samples.is_empty()
-    }
-
-    pub(super) fn set_figure_samples(&mut self, samples: Vec<RunSeriesSamples>) {
-        self.figure_samples = samples;
+        .any(|each| component == Some(each.key()));
+        if known {
+            Ok(())
+        } else {
+            Err(refused(
+                "a trace on a run draws its signal's display, real or imaginary part",
+            ))
+        }
     }
 }
 
@@ -777,7 +601,6 @@ impl SourceDataset {
                 run_label: run_label.into(),
                 analyses: SourceAnalyses::new(analyses),
                 archive: None,
-                figure_samples: Vec::new(),
             }),
         };
         dataset.validate()?;
@@ -801,7 +624,7 @@ impl SourceDataset {
     }
 }
 
-/// A signal name a trace or figure names: what the run calls it, one line of
+/// A signal name a trace names: what the run calls it, one line of
 /// at most [`MAX_VISUALIZATION_LABEL_BYTES`] bytes, so it can be a label too.
 pub(super) fn validate_signal_name(name: &str) -> Result<(), VisualizationError> {
     if name.is_empty()
@@ -868,97 +691,7 @@ pub(super) fn run_signal_predicates_of(
     ]
 }
 
-/// A run reference's series as a figure draws it: its figure samples when the document carries
-/// them, else read through a host reader. `Ok(None)` when the run has no such series.
-pub(super) fn run_series_points(
-    run: &RunSource,
-    binding: DatasetBinding,
-    series: &SeriesKey,
-    range: Option<(f64, f64)>,
-    samples: Option<&dyn SourceSamples>,
-) -> Result<Option<FigurePoints>, RunNotHeld> {
-    if let Some(embedded) = run.figure_samples(series) {
-        return Ok(Some((embedded.x.clone(), embedded.y.clone())));
-    }
-    let read = samples
-        .ok_or(RunNotHeld)?
-        .series_figure(binding, series, range, FIGURE_COLUMNS)?;
-    Ok(read.filter(|(x, y)| x.len() == y.len()))
-}
-
 impl VisualizationDocument {
-    /// A copy of this document whose run references carry the exact samples
-    /// of every series one of its traces draws, read through `samples`, so
-    /// print can draw its figures without the run store.
-    ///
-    /// The copy keeps every identity and binding; it refuses when the reader
-    /// does not hold a referenced run's series.
-    pub fn with_figure_samples(
-        &self,
-        samples: &dyn SourceSamples,
-    ) -> Result<Self, VisualizationError> {
-        let mut copy = self.clone();
-        copy.changes = journal::Changes::fresh();
-        for dataset in copy.datasets.edit() {
-            let binding = dataset.binding;
-            let Some(run) = dataset.run.as_mut() else {
-                continue;
-            };
-            // Each series is drawn over the span its traces' horizontal axes fix, or all of it
-            // where one of them fits its data.
-            let mut series = Vec::<(SeriesKey, Option<(f64, f64)>)>::new();
-            for trace in self
-                .traces
-                .iter()
-                .filter(|trace| trace.binding == binding && !trace.missing)
-            {
-                let key = run.select_one(&trace.row_predicates)?;
-                let range = self
-                    .axes
-                    .iter()
-                    .find(|axis| axis.id == trace.x_axis_id)
-                    .and_then(|axis| axis.range)
-                    .map(|range| (range.minimum, range.maximum));
-                match series.iter_mut().find(|(known, _)| *known == key) {
-                    Some((_, known)) => {
-                        *known = known
-                            .zip(range)
-                            .map(|(known, range)| (known.0.min(range.0), known.1.max(range.1)));
-                    }
-                    None => series.push((key, range)),
-                }
-            }
-            let mut embedded = Vec::with_capacity(series.len());
-            for (key, range) in series {
-                // A signal the run does not have is drawn by no figure.
-                let read = run_series_points(run, binding, &key, range, Some(samples)).map_err(
-                    |RunNotHeld| VisualizationError::InvalidValue {
-                        field: "run-source.figure-samples",
-                        message: format!(
-                            "the samples of {:?} of run {} were not kept",
-                            key.name, binding.dataset_id
-                        ),
-                    },
-                )?;
-                if let Some((x, y)) = read {
-                    // The unit travels with the samples, so a printed figure
-                    // reads each series in the unit the run states it in.
-                    let unit = match run.figure_samples(&key) {
-                        Some(carried) => carried.unit.clone(),
-                        None => samples.series_unit(binding, &key),
-                    };
-                    embedded.push(
-                        RunSeriesSamples::new(key.analysis, key.name, key.component, x, y)
-                            .with_unit(unit),
-                    );
-                }
-            }
-            run.set_figure_samples(embedded);
-            run.validate()?;
-        }
-        Ok(copy)
-    }
-
     /// The digests of the results stores its archived runs read.
     pub fn archived_segments(&self) -> impl Iterator<Item = &str> {
         self.datasets
@@ -972,111 +705,5 @@ impl VisualizationDocument {
     #[must_use]
     pub fn is_archived(&self) -> bool {
         self.datasets.iter().all(SourceDataset::is_self_contained)
-    }
-}
-
-/// The samples of the retained runs a host holds, read for the run
-/// references of a document: a series is read only from the run with the
-/// bound identity and content digest.
-#[cfg(feature = "engine-evidence")]
-pub struct RetainedRunSamples<'a, R, A, W> {
-    runs: &'a [R],
-    digests: RefCell<HashMap<DatasetId, ContentDigest>>,
-    analysis: PhantomData<(A, W)>,
-}
-
-#[cfg(feature = "engine-evidence")]
-impl<'a, R, A, W> RetainedRunSamples<'a, R, A, W>
-where
-    R: AsRef<crate::run::SimulationRun<A>>,
-    A: AsRef<crate::analysis_result::AnalysisResult<W>>,
-    W: AsRef<crate::waveform::RetainedWaveform>,
-{
-    #[must_use]
-    pub fn new(runs: &'a [R]) -> Self {
-        Self {
-            runs,
-            digests: RefCell::new(HashMap::new()),
-            analysis: PhantomData,
-        }
-    }
-
-    fn run(&self, binding: DatasetBinding) -> Option<&'a crate::run::SimulationRun<A>> {
-        let run = self
-            .runs
-            .iter()
-            .map(AsRef::as_ref)
-            .find(|run| run.dataset_id == binding.dataset_id)?;
-        let digest = *self
-            .digests
-            .borrow_mut()
-            .entry(binding.dataset_id)
-            .or_insert_with(|| {
-                run.dataset_content_digest_with_encoding(
-                    crate::result_digest::ResultDigestEncoding::CURRENT,
-                )
-            });
-        (digest == binding.content_digest).then_some(run)
-    }
-}
-
-#[cfg(feature = "engine-evidence")]
-impl<R, A, W> SourceSamples for RetainedRunSamples<'_, R, A, W>
-where
-    R: AsRef<crate::run::SimulationRun<A>>,
-    A: AsRef<crate::analysis_result::AnalysisResult<W>>,
-    W: AsRef<crate::waveform::RetainedWaveform>,
-{
-    fn series_figure(
-        &self,
-        binding: DatasetBinding,
-        series: &SeriesKey,
-        range: Option<(f64, f64)>,
-        columns: usize,
-    ) -> Result<Option<FigurePoints>, RunNotHeld> {
-        let run = self.run(binding).ok_or(RunNotHeld)?;
-        let Some(waveform) = Self::waveform(run, series) else {
-            return Ok(None);
-        };
-        let values = match series.component {
-            SignalComponent::Display => Some(&waveform.y),
-            SignalComponent::Real => waveform.complex.as_ref().map(|complex| &complex.real),
-            SignalComponent::Imag => waveform.complex.as_ref().map(|complex| &complex.imag),
-        };
-        Ok(values.and_then(|values| figure_points(&waveform.x, values, range, columns)))
-    }
-
-    fn series_unit(&self, binding: DatasetBinding, series: &SeriesKey) -> Option<String> {
-        Self::waveform(self.run(binding)?, series)?.unit.clone()
-    }
-}
-
-#[cfg(feature = "engine-evidence")]
-impl<R, A, W> RetainedRunSamples<'_, R, A, W>
-where
-    R: AsRef<crate::run::SimulationRun<A>>,
-    A: AsRef<crate::analysis_result::AnalysisResult<W>>,
-    W: AsRef<crate::waveform::RetainedWaveform>,
-{
-    /// The retained waveform of `run` that `series` names, by its analysis
-    /// and its name.
-    fn waveform<'r>(
-        run: &'r crate::run::SimulationRun<A>,
-        series: &SeriesKey,
-    ) -> Option<&'r crate::waveform::RetainedWaveform>
-    where
-        A: 'r,
-        W: 'r,
-    {
-        let analysis = run.analyses.iter().map(AsRef::as_ref).find(|analysis| {
-            crate::result_presentation::AnalysisPresentationKey::new(run.dataset_id, analysis)
-                .retained_instance_id()
-                == series.analysis
-        })?;
-        analysis
-            .waveforms
-            .iter()
-            .map(AsRef::as_ref)
-            .find(|waveform| waveform.name == series.name)
     }
 }

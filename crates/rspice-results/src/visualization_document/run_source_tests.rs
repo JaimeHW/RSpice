@@ -1,7 +1,7 @@
 //! A document that references its runs: it names each run and the signals
 //! its traces draw, and holds neither the run's samples nor its list of
-//! signals; it re-points at another run by signal name, embeds a run only
-//! when archived, and carries a figure's samples only in a print copy.
+//! signals; it re-points at another run by signal name, and embeds a run only
+//! when archived.
 
 use super::*;
 use crate::analysis_type::AnalysisType;
@@ -244,89 +244,6 @@ fn an_archive_embeds_the_run_once_names_its_stores_and_reads_back() {
     assert_eq!(
         reopened.archived_segments().collect::<Vec<_>>(),
         [store.as_str()]
-    );
-}
-
-struct Samples {
-    binding: DatasetBinding,
-    x: Vec<f64>,
-    y: Vec<f64>,
-}
-
-impl SourceSamples for Samples {
-    fn series_figure(
-        &self,
-        binding: DatasetBinding,
-        series: &SeriesKey,
-        _range: Option<(f64, f64)>,
-        _columns: usize,
-    ) -> Result<Option<FigurePoints>, RunNotHeld> {
-        if binding != self.binding {
-            return Err(RunNotHeld);
-        }
-        // This run has every signal of the twenty but the last.
-        Ok(
-            (series.component == SignalComponent::Display && series.name != "V(n19)")
-                .then(|| (self.x.clone(), self.y.clone())),
-        )
-    }
-}
-
-#[test]
-fn a_print_copy_carries_exactly_the_samples_its_traces_draw() {
-    let (document, source, _) = referencing_document();
-    let samples = Samples {
-        binding: source,
-        x: vec![0.0, 1.0e-9, 2.0e-9],
-        y: vec![0.0, f64::NAN, 1.0],
-    };
-    let copy = document.with_figure_samples(&samples).unwrap();
-    assert_eq!(copy.id(), document.id());
-    assert_eq!(copy.revision(), document.revision());
-    assert_eq!(
-        copy.content_digest().unwrap(),
-        document.content_digest().unwrap(),
-        "the copy authenticates as the document it copies"
-    );
-    let run = copy.datasets()[0].run_source().unwrap();
-    let series = run.select_one(&copy.traces()[3].row_predicates).unwrap();
-    let carried = run.figure_samples(&series).unwrap();
-    assert_eq!(carried.x(), samples.x.as_slice());
-    assert!(carried.y()[1].is_nan(), "an unavailable sample stays one");
-    let reopened: VisualizationDocument =
-        serde_json::from_str(&serde_json::to_string(&copy).unwrap()).unwrap();
-    assert_eq!(
-        reopened.datasets()[0]
-            .run_source()
-            .unwrap()
-            .figure_samples(&series)
-            .unwrap()
-            .x(),
-        samples.x.as_slice()
-    );
-    assert!(
-        document.datasets()[0]
-            .run_source()
-            .unwrap()
-            .figure_samples(&series)
-            .is_none()
-    );
-    let absent = run.select_one(&copy.traces()[19].row_predicates).unwrap();
-    assert!(
-        run.figure_samples(&absent).is_none(),
-        "a signal the run does not have is carried by no figure"
-    );
-
-    let elsewhere = Samples {
-        binding: binding(5),
-        ..samples
-    };
-    assert!(
-        document
-            .with_figure_samples(&elsewhere)
-            .unwrap_err()
-            .to_string()
-            .contains("were not kept")
     );
 }
 
