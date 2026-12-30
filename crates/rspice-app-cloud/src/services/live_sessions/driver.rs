@@ -37,7 +37,7 @@ const NOT_REACHED: &str =
     "RSpice Cloud could not be reached. Check your connection and try again.";
 
 pub(super) enum Opening {
-    Host(Choices),
+    Host { choices: Choices, highest_id: u64 },
     Join(String),
 }
 
@@ -432,7 +432,10 @@ async fn open(
     };
     let token = token(access)?;
     match opening {
-        Opening::Host(choices) => {
+        Opening::Host {
+            choices,
+            highest_id,
+        } => {
             let key = Uuid::now_v7().to_string();
             let created = cloud
                 .create_live_session_idempotent(
@@ -447,7 +450,7 @@ async fn open(
                 .map_err(|error| refusal(&error))?
                 .into_body();
             let mut state = shared.state();
-            state.side = Some(Side::Host(Host::new(me)));
+            state.side = Some(Side::Host(Host::new(me, highest_id)));
             show(
                 &mut state,
                 &created.session,

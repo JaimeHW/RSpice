@@ -95,6 +95,9 @@ pub trait DesignPort {
     /// Where the pointer rests on the canvas, in the sheet's coordinates,
     /// while it rests there.
     fn canvas_hover(&self) -> Option<(f64, f64)>;
+    /// The object on the drawing in front whose properties are open, with
+    /// something typed that is not applied yet.
+    fn object_being_edited(&self) -> Option<u64>;
 }
 
 /// Which netlist document the netlist editor shows, as a key: two reads are

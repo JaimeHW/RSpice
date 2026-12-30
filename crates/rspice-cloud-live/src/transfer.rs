@@ -1,23 +1,23 @@
-//! Fetching documents in pieces.
+//! Fetching documents and large changes in pieces.
 
 use std::{fmt, sync::Arc};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use sha2::{Digest as _, Sha256};
 
-use crate::message::Want;
+use crate::message::{Item, Want};
 
-/// A document of at most this size travels with the news of its change.
+/// Content of at most this size travels with the news of it.
 pub const INLINE_BYTES: usize = 32 * 1024;
 pub const PIECE_BYTES: usize = 256 * 1024;
 /// Requests an app leaves open at a time. Each is for `PIECE_BYTES` at most,
 /// so no more than 1 MiB is ever on its way to anybody.
 pub const PIECES_ON_THE_WAY: usize = 4;
 
-/// The bytes of a document.
+/// The bytes of a document or a change.
 pub type Content = Arc<[u8]>;
 
-/// SHA-256 of a document's bytes.
+/// SHA-256 of content.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub struct Digest([u8; 32]);
 
@@ -71,7 +71,7 @@ pub(crate) fn piece(content: &[u8], offset: u64) -> Option<&[u8]> {
 }
 
 struct Wanted {
-    document: String,
+    item: Item,
     digest: Digest,
     size: u64,
     /// Lower comes first.
@@ -96,23 +96,23 @@ pub(crate) enum Arrived {
     /// Nothing yet.
     Part,
     Complete(Content),
-    /// All bytes arrived, and they are not the document.
+    /// All bytes arrived, and they are not what was asked for.
     Damaged,
 }
 
 impl Fetcher {
-    /// Fetch `document` in the state `digest`. What was received of that same
-    /// state is kept, and what was received of another is dropped.
-    pub fn want(&mut self, document: &str, digest: Digest, size: u64, rank: u8) {
-        if let Some(wanted) = self.find(document) {
+    /// Fetch `item` in the state `digest`. What was received of that same state
+    /// is kept, and what was received of another is dropped.
+    pub fn want(&mut self, item: Item, digest: Digest, size: u64, rank: u8) {
+        if let Some(wanted) = self.find(&item) {
             if wanted.digest == digest {
                 wanted.rank = rank;
                 return;
             }
-            self.forget(document);
+            self.forget(&item);
         }
         self.wanted.push(Wanted {
-            document: document.to_owned(),
+            item,
             digest,
             size,
             rank,
@@ -122,21 +122,25 @@ impl Fetcher {
         });
     }
 
-    fn find(&mut self, document: &str) -> Option<&mut Wanted> {
+    fn find(&mut self, item: &Item) -> Option<&mut Wanted> {
+        self.wanted.iter_mut().find(|wanted| wanted.item == *item)
+    }
+
+    pub fn forget(&mut self, item: &Item) {
+        self.wanted.retain(|wanted| wanted.item != *item);
+    }
+
+    /// Forget a document and all changes to it.
+    pub fn forget_document(&mut self, document: &str) {
         self.wanted
-            .iter_mut()
-            .find(|wanted| wanted.document == document)
+            .retain(|wanted| wanted.item.document != document);
     }
 
-    pub fn forget(&mut self, document: &str) {
-        self.wanted.retain(|wanted| wanted.document != document);
-    }
-
-    /// Bytes received and bytes in all, of `document`.
+    /// Bytes received and bytes in all, of a whole document.
     pub fn progress(&self, document: &str) -> Option<(u64, u64)> {
         self.wanted
             .iter()
-            .find(|wanted| wanted.document == document)
+            .find(|wanted| wanted.item.document == document && wanted.item.change.is_none())
             .map(|wanted| (wanted.received.len() as u64, wanted.size))
     }
 
@@ -149,7 +153,7 @@ impl Fetcher {
         }
     }
 
-    /// The requests to send now. Small documents share one.
+    /// The requests to send now. Small items share one.
     pub fn requests(&mut self) -> Vec<Vec<Want>> {
         let mut requests = Vec::new();
         self.wanted.sort_by_key(|wanted| wanted.rank);
@@ -160,13 +164,13 @@ impl Fetcher {
                 loop {
                     let left = wanted.size - wanted.asked;
                     let length = left.min(PIECE_BYTES as u64);
-                    // An empty document takes one empty piece.
+                    // Empty content takes one empty piece.
                     let done = left == 0 && (wanted.size > 0 || wanted.asked_empty(&self.open));
                     if done || length > room || contains(&request, wanted) {
                         break;
                     }
                     request.push(Want {
-                        document: wanted.document.clone(),
+                        item: wanted.item.clone(),
                         digest: wanted.digest,
                         offset: wanted.asked,
                     });
@@ -193,13 +197,13 @@ impl Fetcher {
     /// Take a piece in. `None` if nobody waits for it.
     pub fn receive(&mut self, want: &Want, bytes: &[u8]) -> Option<Arrived> {
         self.close(want);
-        let wanted = self.find(&want.document)?;
+        let wanted = self.find(&want.item)?;
         if wanted.digest != want.digest || wanted.received.len() as u64 != want.offset {
             return None;
         }
         let expected = (wanted.size - want.offset).min(PIECE_BYTES as u64);
         if bytes.len() as u64 != expected {
-            self.forget(&want.document);
+            self.forget(&want.item);
             return Some(Arrived::Damaged);
         }
         wanted.received.extend_from_slice(bytes);
@@ -210,7 +214,7 @@ impl Fetcher {
         let digest = Digest(wanted.hash.clone().finalize().into());
         let content: Content = std::mem::take(&mut wanted.received).into();
         let whole = digest == wanted.digest;
-        self.forget(&want.document);
+        self.forget(&want.item);
         Some(if whole {
             Arrived::Complete(content)
         } else {
@@ -218,17 +222,16 @@ impl Fetcher {
         })
     }
 
-    /// The other app no longer has that state. The news of the next one is on
-    /// its way.
+    /// The other app no longer has that.
     pub fn not_there(&mut self, want: &Want) {
         self.close(want);
         self.wanted
-            .retain(|wanted| wanted.document != want.document || wanted.digest != want.digest);
+            .retain(|wanted| wanted.item != want.item || wanted.digest != want.digest);
     }
 }
 
 fn contains(request: &[Want], wanted: &Wanted) -> bool {
-    wanted.size == 0 && request.iter().any(|want| want.document == wanted.document)
+    wanted.size == 0 && request.iter().any(|want| want.item == wanted.item)
 }
 
 impl Wanted {
@@ -241,6 +244,13 @@ impl Wanted {
 mod tests {
     use super::*;
 
+    fn whole(document: &str) -> Item {
+        Item {
+            document: document.to_owned(),
+            change: None,
+        }
+    }
+
     fn answer(source: &[u8], want: &Want) -> Vec<u8> {
         piece(source, want.offset)
             .expect("a piece in range")
@@ -252,7 +262,7 @@ mod tests {
         let source: Vec<u8> = (0..PIECE_BYTES * 6 + 10).map(|n| (n % 251) as u8).collect();
         let digest = Digest::of(&source);
         let mut fetcher = Fetcher::default();
-        fetcher.want("result", digest, source.len() as u64, 0);
+        fetcher.want(whole("result"), digest, source.len() as u64, 0);
         let first = fetcher.requests();
         assert_eq!(first.len(), PIECES_ON_THE_WAY);
         assert!(fetcher.requests().is_empty(), "four at a time");
@@ -293,17 +303,20 @@ mod tests {
         for n in 0..400_u32 {
             let content = vec![b'x'; 10_000 + n as usize];
             fetcher.want(
-                &format!("sheet/{n}"),
+                whole(&format!("sheet/{n}")),
                 Digest::of(&content),
                 content.len() as u64,
                 1,
             );
         }
-        fetcher.want("empty", Digest::of(b""), 0, 0);
+        fetcher.want(whole("empty"), Digest::of(b""), 0, 0);
         let requests = fetcher.requests();
         assert_eq!(requests.len(), PIECES_ON_THE_WAY);
         assert!(requests[0].len() > 20, "{} in one", requests[0].len());
-        assert_eq!(requests[0][0].document, "empty", "the lowest rank first");
+        assert_eq!(
+            requests[0][0].item.document, "empty",
+            "the lowest rank first"
+        );
         assert_eq!(
             fetcher.receive(&requests[0][0], b""),
             Some(Arrived::Complete(Vec::new().into()))
@@ -313,9 +326,9 @@ mod tests {
     #[test]
     fn a_newer_state_drops_the_older_and_wrong_bytes_are_noticed() {
         let mut fetcher = Fetcher::default();
-        fetcher.want("sheet", Digest::of(b"old"), 3, 0);
+        fetcher.want(whole("sheet"), Digest::of(b"old"), 3, 0);
         let old = fetcher.requests().remove(0).remove(0);
-        fetcher.want("sheet", Digest::of(b"new!"), 4, 0);
+        fetcher.want(whole("sheet"), Digest::of(b"new!"), 4, 0);
         assert_eq!(fetcher.receive(&old, b"old"), None, "nobody waits for it");
         let new = fetcher.requests().remove(0).remove(0);
         assert_eq!(fetcher.receive(&new, b"new?"), Some(Arrived::Damaged));

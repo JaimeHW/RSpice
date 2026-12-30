@@ -1,6 +1,5 @@
-//! Two windows in one live session: what the host draws the guest sees, what
-//! the guest draws the host has, and nothing that anyone drew is lost without
-//! a word.
+//! Two windows in one live session: both draw on one sheet at the same time,
+//! and nothing that anyone drew is lost without a word.
 
 use std::time::{Duration, Instant};
 
@@ -15,16 +14,16 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
+use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::workflows::project_workflow::NewProjectParams;
 use rspice_app_runs::workbench::preflight;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
 use rspice_app_state::state::{
-    AnalysisResult, AnalysisType, ComponentType, Point, RetainedTrace, SimulationRun,
-    SimulationRunLifecycle, SimulationRunProvenance,
+    AnalysisResult, AnalysisType, Cell, CellViewRef, ComponentType, Point, RetainedTrace,
+    SchematicState, SimulationRun, SimulationRunLifecycle, SimulationRunProvenance, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
-use rspice_app_workbench::workbench::framework::requests::LiveSheetAction;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,6 +32,7 @@ use rspice_hardcopy::render::HardcopyRenderer;
 use rspice_hardcopy_contract::OutputFormat;
 use rspice_simulation_contract::run_setup::TestSetup;
 
+use super::super::project::with_cx;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::feature_tests::hardcopy::{hardcopy_parts, resolve_retained_hardcopy_source};
 use crate::workbench::RSpiceApp;
@@ -70,9 +70,53 @@ fn draw(app: &mut RSpiceApp, kind: ComponentType, x: i32) {
     app.state.sync_active_schematic_to_workspace();
 }
 
-fn sheet(app: &RSpiceApp) -> String {
-    let content = &app.state.model.workspace.content;
-    content.active_schematic_reference().key()
+/// Draw as one step, as a gesture on the canvas does.
+fn step(app: &mut RSpiceApp, work: impl FnOnce(&mut SchematicState)) {
+    let schematic = &mut app.state.model.schematic;
+    schematic.begin_operation("edit");
+    work(schematic);
+    schematic.end_operation();
+    app.state.sync_active_schematic_to_workspace();
+}
+
+fn undo(app: &mut RSpiceApp) {
+    assert!(app.state.model.schematic.undo());
+    app.state.sync_active_schematic_to_workspace();
+}
+
+/// The part of `kind` on the sheet in front: its id, name, value and place.
+fn part(app: &RSpiceApp, kind: ComponentType) -> Option<(u64, String, String, Point)> {
+    let parts = &app.state.model.schematic.document().components;
+    let part = parts.iter().find(|part| part.kind == kind)?;
+    Some((part.id, part.name.clone(), part.value.clone(), part.pos))
+}
+
+fn give_value(app: &mut RSpiceApp, id: u64, value: &str) {
+    step(app, |schematic| {
+        let part = (schematic.document_mut_for_test().components.iter_mut())
+            .find(|part| part.id == id)
+            .unwrap();
+        part.value = value.to_owned();
+    });
+}
+
+/// What is on the sheet in front, for another window to have the same.
+fn drawn(app: &RSpiceApp) -> Vec<(u64, String, String, Point)> {
+    let mut parts: Vec<_> = (app.state.model.schematic.document().components.iter())
+        .map(|part| (part.id, part.name.clone(), part.value.clone(), part.pos))
+        .collect();
+    parts.sort_by_key(|(id, ..)| *id);
+    parts
+}
+
+fn said(app: &RSpiceApp) -> &str {
+    let prompt = app.state.workbench.prompt.as_ref();
+    prompt.map_or("", |prompt| prompt.text.as_str())
+}
+
+fn on_clipboard(app: &RSpiceApp) -> Vec<ComponentType> {
+    let clipboard = &app.state.design.schematic_clipboard;
+    clipboard.components.iter().map(|part| part.kind).collect()
 }
 
 fn new_project(app: &mut RSpiceApp, name: &str) {
@@ -105,6 +149,8 @@ impl Room {
         room.until("Max has the project open", |room| {
             room.max.state.model.safe_mode.hosts_project()
         });
+        // What Max may do there, the window knows a frame later.
+        room.frame();
         room
     }
 
@@ -133,90 +179,192 @@ impl Room {
         }
     }
 
-    fn max_edits(&mut self) -> String {
-        let sheet = sheet(&self.max);
-        let request = LiveSheetAction::Edit(sheet.clone());
-        self.max.state.workbench.outbox.push(request);
-        self.until("Max may edit", |room| {
-            !room.max.state.model.schematic.session.read_only
-                && room.ada.state.model.schematic.session.read_only
-        });
-        sheet
+    /// Both windows show the same sheet, and nothing waits for the other.
+    fn agree(&mut self) {
+        self.settle();
+        assert_eq!(drawn(&self.ada), drawn(&self.max));
+        assert!(!self.max.state.model.live.unsent);
     }
 }
 
 #[test]
-fn a_guests_strokes_reach_the_host_as_steps_that_undo_takes_back() {
-    let mut room = Room::open(EDIT);
-    assert!(room.max.state.model.schematic.session.read_only);
-    draw(&mut room.ada, ComponentType::Capacitor, 8);
-    room.until("Max sees the capacitor", |room| parts(&room.max).len() == 2);
+fn both_draw_on_one_sheet_and_each_undoes_their_own() {
+    use ComponentType::{Capacitor, Inductor, Resistor};
 
-    let sheet = room.max_edits();
-    draw(&mut room.max, ComponentType::Inductor, 14);
-    // Something else of the project changes while Max edits.
+    let mut room = Room::open(EDIT);
+    assert!(!room.ada.state.model.schematic.session.read_only);
+    assert!(!room.max.state.model.schematic.session.read_only);
+    // Neither knows yet of what the other draws.
+    draw(&mut room.ada, Capacitor, 8);
+    draw(&mut room.max, Inductor, 14);
+    // Something else of the project changes at the same time.
     let project = &mut room.ada.state.model.workspace.content.project;
     project.description = "A filter".to_owned();
-    room.until("Ada has the inductor, and Max the description", |room| {
+    room.until("both have both", |room| {
         let project = &room.max.state.model.workspace.content.project;
-        parts(&room.ada).len() == 3 && project.description == "A filter"
+        parts(&room.ada).len() == 3
+            && parts(&room.max).len() == 3
+            && project.description == "A filter"
     });
-    assert!(!room.max.state.model.live.unsent);
-    // What Max sees did not jump back, and Undo still knows the step.
-    assert_eq!(parts(&room.max).len(), 3);
-    assert!(room.max.state.model.schematic.undo());
-    room.max.state.sync_active_schematic_to_workspace();
-    assert_eq!(parts(&room.max).len(), 2);
+    room.agree();
+
+    undo(&mut room.max);
+    assert_eq!(parts(&room.max), [Resistor, Capacitor]);
+    room.agree();
+    undo(&mut room.ada);
+    assert_eq!(parts(&room.ada), [Resistor]);
+    room.agree();
     assert!(room.max.state.model.schematic.redo());
     room.max.state.sync_active_schematic_to_workspace();
-
-    let done = LiveSheetAction::Done(sheet);
-    room.max.state.workbench.outbox.push(done);
-    room.until("Ada edits again", |room| {
-        !room.ada.state.model.schematic.session.read_only
-            && room.max.state.model.schematic.session.read_only
-    });
-    room.settle();
-    assert_eq!(parts(&room.ada).len(), 3);
-    assert_eq!(parts(&room.max).len(), 3);
-    assert!(room.ada.state.model.schematic.undo());
-    room.ada.state.sync_active_schematic_to_workspace();
-    let left = parts(&room.ada).len();
-    assert!(left < 3, "Undo takes back what Max drew");
-    room.until("Max sees what Ada undid", |room| {
-        parts(&room.max).len() == left
-    });
+    room.agree();
+    assert_eq!(parts(&room.ada), [Resistor, Inductor]);
 }
 
 #[test]
-fn what_never_reached_the_host_goes_to_the_clipboard_with_a_word() {
+fn what_both_take_has_whoever_was_first() {
     let mut room = Room::open(EDIT);
-    let sheet = room.max_edits();
+    let (id, name, ..) = part(&room.max, ComponentType::Resistor).unwrap();
+    give_value(&mut room.ada, id, "2k");
+    give_value(&mut room.max, id, "3k");
+    room.agree();
+    let value = |app: &RSpiceApp| part(app, ComponentType::Resistor).unwrap().2;
+    assert_eq!(value(&room.max), "2k");
+    let says = format!("Ada changed {name} first, so your change was taken back.");
+    assert_eq!(said(&room.max), says);
+
+    // Afterwards each goes on from what the other did.
+    give_value(&mut room.max, id, "4k");
+    room.agree();
+    assert_eq!(value(&room.ada), "4k");
+
+    // New parts of the same kind get a name each.
+    draw(&mut room.ada, ComponentType::Resistor, 20);
+    draw(&mut room.max, ComponentType::Resistor, 26);
+    room.agree();
+    let mut names: Vec<_> = drawn(&room.ada).into_iter().map(|part| part.1).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 3, "{names:?}");
+}
+
+#[test]
+fn a_guest_draws_while_the_host_drags_another_part() {
+    let mut room = Room::open(EDIT);
+    draw(&mut room.ada, ComponentType::Capacitor, 8);
+    room.agree();
+    let (id, name, _, from) = part(&room.ada, ComponentType::Resistor).unwrap();
+    let select = |app: &mut RSpiceApp| {
+        let selection = &mut app.state.model.schematic.session.editor.selection;
+        selection.components = [id].into_iter().collect();
+    };
+
+    select(&mut room.ada);
+    room.ada.state.model.schematic.begin_operation("move");
+    room.ada
+        .state
+        .model
+        .schematic
+        .move_selection(Point::new(0, 3));
+    draw(&mut room.max, ComponentType::Inductor, 14);
+    room.settle();
+    // Nothing moves under the host's hands, and the guest sees no half move.
+    assert_eq!(parts(&room.ada).len(), 2);
+    assert_eq!(part(&room.max, ComponentType::Resistor).unwrap().3, from);
+    // The guest's sheet shows what the host has in hand.
+    let drawing = room.max.state.model.drawing_in_front().unwrap();
+    let front = room.max.state.model.active_sheet_id();
+    let others = room.max.cloud.others_on(&drawing, front);
+    assert_eq!(others[0].holds, [id]);
+    // What the host holds the guest cannot take, and everything else they can.
+    select(&mut room.max);
+    let refused = room.max.state.model.refused_for_somebody_else();
+    assert_eq!(refused, Some(format!("Ada is changing {name}.")));
+    assert!(room.max.state.model.schematic_edit_read_only());
+    let editor = &mut room.max.state.model.schematic.session.editor;
+    editor.selection = Default::default();
+    assert!(!room.max.state.model.schematic_edit_read_only());
+
+    room.ada
+        .state
+        .model
+        .schematic
+        .move_selection(Point::new(0, 2));
+    room.ada.state.model.schematic.end_operation();
+    room.agree();
+    assert_eq!(parts(&room.ada).len(), 3);
+    let there = Point::new(from.x, from.y + 5);
+    assert_eq!(part(&room.max, ComponentType::Resistor).unwrap().3, there);
+    select(&mut room.max);
+    assert_eq!(room.max.state.model.refused_for_somebody_else(), None);
+    // The host takes back the move, and not what the guest drew meanwhile.
+    undo(&mut room.ada);
+    room.agree();
+    assert_eq!(parts(&room.ada).len(), 3);
+    assert_eq!(part(&room.max, ComponentType::Resistor).unwrap().3, from);
+}
+
+#[test]
+fn what_was_drawn_without_a_connection_arrives_once_or_goes_to_the_clipboard() {
+    use ComponentType::{Capacitor, Inductor};
+
+    let mut room = Room::open(EDIT);
+    // Of two steps one is on its way when the connection breaks.
+    draw(&mut room.max, Inductor, 14);
+    room.max.pump_live_session();
     let (ada, max) = (&room.ada.cloud.live, &room.max.cloud.live);
     room.together.disconnect(ada, max);
-    draw(&mut room.max, ComponentType::Inductor, 14);
-    let take_over = LiveSheetAction::TakeOver(sheet);
-    room.ada.state.workbench.outbox.push(take_over);
-    for _ in 0..40 {
-        room.max.pump_live_session();
-        room.ada.pump_live_session();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    draw(&mut room.max, Inductor, 20);
+    draw(&mut room.ada, Capacitor, 8);
+    room.max.pump_live_session();
+    room.ada.pump_live_session();
     assert!(room.max.state.model.live.unsent);
-    assert!(!room.ada.state.model.schematic.session.read_only);
-    draw(&mut room.ada, ComponentType::Capacitor, 8);
-
     let (ada, max) = (&room.ada.cloud.live, &room.max.cloud.live);
     room.together.connect(ada, max);
-    room.until("Max sees what Ada drew", |room| {
-        parts(&room.max) == [ComponentType::Resistor, ComponentType::Capacitor]
-    });
-    let clipboard = &room.max.state.design.schematic_clipboard;
-    let kept: Vec<_> = (clipboard.components.iter())
-        .map(|part| part.kind)
-        .collect();
-    assert!(kept.contains(&ComponentType::Inductor), "{kept:?}");
-    assert_eq!(parts(&room.ada).len(), 2);
+    room.agree();
+    assert_eq!(parts(&room.ada).len(), 4);
+
+    let (ada, max) = (&room.ada.cloud.live, &room.max.cloud.live);
+    room.together.disconnect(ada, max);
+    draw(&mut room.max, Inductor, 26);
+    room.max.pump_live_session();
+    Together::end(&room.max.cloud.live, "Ada ended the live session.");
+    room.max.pump_live_session();
+    assert_eq!(on_clipboard(&room.max), [Inductor]);
+    assert!(!room.max.state.platform.project_lifecycle.is_open());
+}
+
+#[test]
+fn a_sheet_that_the_host_removes_leaves_what_the_guest_drew_on_the_clipboard() {
+    let mut ada = RSpiceApp::test_instance();
+    new_project(&mut ada, "Filter");
+    let model = &mut ada.state.model;
+    let library = model.workspace.content.active_schematic_reference().library;
+    let second = CellViewRef::new(library.as_str(), "second", "schematic");
+    let mut cell = Cell::new("second");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
+    let libraries = &mut model.library_manager;
+    libraries.get_library_mut(&library).unwrap().add_cell(cell);
+    (model.workspace).insert_schematic_editor(second.key(), SchematicState::default());
+
+    let mut room = Room::share(ada, EDIT);
+    let workspace = &mut room.max.state.model.workspace;
+    workspace.open_view(second.clone(), ViewType::Schematic);
+    room.max.state.restore_active_schematic_from_workspace();
+    room.settle();
+    draw(&mut room.max, ComponentType::Inductor, 14);
+    // The host removes the sheet before the stroke arrives.
+    room.ada.state.project.pending_delete_cell = Some((library, "second".to_owned()));
+    with_cx(
+        &mut room.ada,
+        ProjectFeature::process_pending_library_deletions,
+    );
+    room.ada.after_contribution();
+    let there = &room.ada.state.model.workspace.content.schematic_buffers;
+    assert!(!there.contains_key(&second.key()));
+    room.settle();
+    assert_eq!(on_clipboard(&room.max), [ComponentType::Inductor]);
+    let there = &room.max.state.model.workspace.content.schematic_buffers;
+    assert!(!there.contains_key(&second.key()));
 }
 
 #[test]
@@ -421,7 +569,7 @@ fn nothing_of_the_others_gets_into_an_export() {
     let selection = &mut max.model.schematic.session.editor.selection;
     selection.components.insert(part);
     max.design.canvas_hover = Some((6.0, 6.0));
-    let drawing = sheet(&room.ada);
+    let drawing = room.ada.state.model.drawing_in_front().unwrap();
     let front = room.ada.state.model.active_sheet_id();
     room.until("Ada's sheet shows Max", |room| {
         let others = room.ada.cloud.others_on(&drawing, front);

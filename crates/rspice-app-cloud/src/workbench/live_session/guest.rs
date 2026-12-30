@@ -1,16 +1,19 @@
 //! A guest's copy of the host's project, for as long as the session lasts.
 //!
-//! It follows the host, except for the sheet that the guest edits: what they
-//! see of that one is their own drawing, which goes to the host.
+//! It follows the host. What the guest draws on a sheet shows at once and goes
+//! to the host, whose project it is.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use rspice_cloud_live::{Content, DocumentKind, Guest, GuestEvent, Refusal, RunState};
+use rspice_cloud_live::{Content, DocumentKind, Guest, GuestEvent, LiveRole, RunState};
+use rspice_design::schematic::change::Drawing;
 use rspice_design::schematic::clipboard::ClipboardData;
 
-use super::documents::{self, Document, Judged, Sheet};
-use super::sheets::{self, Stamp};
+use super::documents::{self, Judged};
+use super::guests_sheet::{GuestsSheet, Heard, Lost};
+use super::holding::Held;
+use super::sheets::{self, Ids};
 use super::{OpenProject, Step, Work};
 use crate::io::ProjectSnapshot;
 use crate::product::ProjectId;
@@ -24,16 +27,6 @@ use rspice_app_services::io::restore_project_run;
 /// more arrive for this long.
 const SETTLES: Duration = Duration::from_millis(250);
 
-/// A sheet that this window edits.
-#[derive(Default)]
-struct Mine {
-    /// The state that is on its way to the host, or there.
-    told: Option<Stamp>,
-    telling: Option<(Stamp, Work<Result<Document, String>>)>,
-    /// The guest is done with it; the last strokes still go to the host.
-    done: bool,
-}
-
 /// Where the project of the host stands in this window.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
@@ -46,23 +39,28 @@ enum Shown {
     Open(ProjectId),
 }
 
-type ReadProject = Work<Result<Option<(ProjectSnapshot, Judged)>, String>>;
+/// The host's project as it was read.
+struct ReadProject {
+    project: ProjectSnapshot,
+    judged: Judged,
+    /// The sheets that are new here, as the host told them.
+    sheets: HashMap<String, Drawing>,
+}
 
 pub(crate) struct GuestsProject {
     shown: Shown,
-    /// All of the host's project but its results.
+    /// All of the host's project but its results, and but the sheets that are
+    /// open here.
     contents: BTreeMap<String, Content>,
-    /// When something other than a sheet last changed.
+    sheets: BTreeMap<String, GuestsSheet>,
+    /// When the project last changed in something other than what is on the
+    /// sheets that are open here.
     changed: Option<Duration>,
-    /// The project that is being read, and the sheets as it has them.
-    reading: Option<(HashMap<String, Content>, ReadProject)>,
+    reading: Option<Work<Result<Option<ReadProject>, String>>>,
+    /// The new sheets of the project that the application is opening.
+    opening: HashMap<String, Drawing>,
     judged: Judged,
-    /// What the window shows of each sheet that it does not edit.
-    shown_sheets: HashMap<String, Content>,
-    /// Sheets whose new state the window does not show yet.
-    new_sheets: BTreeSet<String>,
-    reading_sheet: Option<(String, Content, Work<Result<Sheet, String>>)>,
-    mine: HashMap<String, Mine>,
+    ids: Ids,
     results: VecDeque<Content>,
     reading_result: Option<Work<Result<SimulationRun, String>>>,
     /// How the host's run stands, or how the last one ended.
@@ -73,7 +71,7 @@ pub(crate) struct GuestsProject {
     pub problem: Option<String>,
 }
 
-fn guest(state: &mut State) -> Option<&mut Guest> {
+pub(super) fn guest(state: &mut State) -> Option<&mut Guest> {
     match state.side.as_mut() {
         Some(Side::Guest(guest)) => Some(guest),
         _ => None,
@@ -85,13 +83,12 @@ impl GuestsProject {
         Self {
             shown: Shown::No,
             contents: BTreeMap::new(),
+            sheets: BTreeMap::new(),
             changed: None,
             reading: None,
+            opening: HashMap::new(),
             judged: Judged::new(),
-            shown_sheets: HashMap::new(),
-            new_sheets: BTreeSet::new(),
-            reading_sheet: None,
-            mine: HashMap::new(),
+            ids: Ids::default(),
             results: VecDeque::new(),
             reading_result: None,
             run: None,
@@ -123,30 +120,19 @@ impl GuestsProject {
             (Some(id), _) => {
                 self.shown = Shown::Open(id);
                 self.problem = None;
+                for (view, told) in std::mem::take(&mut self.opening) {
+                    // The host may have removed it since.
+                    if let Some(sheet) = self.sheets.get_mut(&view) {
+                        self.contents.remove(&documents::sheet_name(&view));
+                        sheet.open(told);
+                    }
+                }
             }
             (None, Shown::Opening) => {
                 self.shown = Shown::No;
                 self.problem = Some("The project could not be opened here.".to_owned());
             }
             (None, _) => {}
-        }
-    }
-
-    /// Ask to edit a sheet, or go on with it. A window edits one at a time.
-    pub fn edit(&mut self, session: &LiveSession, view: &str) {
-        for (other, mine) in &mut self.mine {
-            mine.done = other != view;
-        }
-        session.with(|state, _| {
-            if let Some(guest) = guest(state) {
-                guest.edit(&documents::sheet_name(view));
-            }
-        });
-    }
-
-    pub fn done(&mut self, view: &str) {
-        if let Some(mine) = self.mine.get_mut(view) {
-            mine.done = true;
         }
     }
 
@@ -159,21 +145,11 @@ impl GuestsProject {
         });
     }
 
-    /// Whether the guest has drawn something that the host does not have.
-    fn unsent(&self, session: &LiveSession, open: &OpenProject<'_>) -> bool {
-        self.mine.iter().any(|(view, mine)| {
-            mine.telling.is_some()
-                || match sheets::settled(open.model, view) {
-                    Some(drawing) => mine.told != Some(sheets::stamp(open.model, view, drawing)),
-                    None => true,
-                }
-        }) || session.with(|state, _| guest(state).is_some_and(|guest| guest.unsent()))
-    }
-
     pub fn pump(
         &mut self,
         session: &LiveSession,
         open: &mut OpenProject<'_>,
+        held: Held,
         steps: &mut VecDeque<Step>,
     ) {
         // The guest closed the host's project or opened another one.
@@ -188,25 +164,34 @@ impl GuestsProject {
         let now = session.now();
         self.hear(session, open, steps, now);
         if self.is_open() {
-            self.tell(session, open);
+            self.meet_sheets(session, open, steps);
         }
         self.read_project(session, open, steps, now);
         if self.is_open() {
-            self.read_sheets(session, open);
             self.read_results(session, open);
         }
-        let live = if self.is_open() {
-            self.editing(session, open)
-        } else {
-            LiveEditing::default()
-        };
-        open.model.set_live_editing(live);
+        let is_open = self.is_open();
+        let removed: HashSet<String> = (open.model.workspace.content.schematic_buffers.keys())
+            .filter(|view| is_open && !self.sheets.get(*view).is_some_and(GuestsSheet::is_open))
+            .cloned()
+            .collect();
         session.with(|state, now| {
+            let mut live = LiveEditing::default();
+            if is_open {
+                live.held = held;
+                live.removed = removed;
+                live.unsent = self.sheets.values().any(GuestsSheet::is_unsent);
+                self.say_how_it_stands(state, &mut live);
+            }
+            open.model.set_live_editing(live);
             let Some(guest) = guest(state) else {
                 return;
             };
+            if is_open && let Some(ids) = guest.ids() {
+                self.ids.give(open.model, ids);
+            }
             let view = sheets::in_front(open.model)
-                .filter(|_| self.is_open() && open.shows_design())
+                .filter(|_| is_open && open.shows_design())
                 .map(|view| documents::sheet_name(&view));
             guest.be_at(open.activity(view.as_deref()), now);
             let (pointer, screen) = open.place(view.as_deref());
@@ -234,34 +219,40 @@ impl GuestsProject {
         });
         for event in events {
             match event {
-                GuestEvent::Content { document, content } => {
+                GuestEvent::Content {
+                    document,
+                    content,
+                    taken,
+                } => {
                     if documents::run_of(&document).is_some() {
                         self.results.push_back(content);
-                        continue;
-                    }
-                    let known = self.contents.insert(document.clone(), content).is_some();
-                    match documents::sheet_of(&document) {
-                        Some(view) if known && self.is_open() => {
-                            self.new_sheets.insert(view.to_owned());
+                    } else if let Some(view) = documents::sheet_of(&document) {
+                        let sheet = self.sheets.entry(view.to_owned()).or_default();
+                        sheet.hear(Heard::Whole { content, taken });
+                        if !sheet.is_open() {
+                            self.changed = Some(now);
                         }
-                        _ => self.changed = Some(now),
+                    } else {
+                        self.contents.insert(document, content);
+                        self.changed = Some(now);
                     }
+                }
+                GuestEvent::Changed {
+                    document,
+                    content,
+                    by,
+                    taken,
+                } => {
+                    let by = by.map_or_else(|| session.host(), |by| session.name(by.account));
+                    self.hear_of_sheet(&document, Heard::Change { content, by, taken });
+                }
+                GuestEvent::Refused { document, refusal } => {
+                    self.hear_of_sheet(&document, Heard::Refused(refusal));
                 }
                 GuestEvent::Removed { document } => {
                     self.contents.remove(&document);
-                }
-                GuestEvent::MayEdit { document } => {
                     if let Some(view) = documents::sheet_of(&document) {
-                        self.begin(open, view);
-                    }
-                }
-                GuestEvent::MayNotEdit {
-                    document,
-                    refusal,
-                    unsent,
-                } => {
-                    if let Some(view) = documents::sheet_of(&document) {
-                        self.lost(session, open, steps, view, refusal, unsent.is_some());
+                        self.lose_sheet(session, open, steps, view);
                     }
                 }
                 GuestEvent::Run(state) => {
@@ -300,157 +291,75 @@ impl GuestsProject {
         }
     }
 
-    /// The guest may edit the sheet under the key `view` from now on, and
-    /// starts from what the host has.
-    fn begin(&mut self, open: &mut OpenProject<'_>, view: &str) {
-        self.new_sheets.remove(view);
-        let newest = self.contents.get(&documents::sheet_name(view)).cloned();
-        if let Some(newest) = newest
-            && self.shown_sheets.get(view) != Some(&newest)
-        {
-            let shown = documents::to_sheet(&newest)
-                .and_then(|sheet| sheets::show(open.model, view, &sheet, None));
-            if let Err(why) = shown {
-                log::warn!("A sheet of the host could not be shown: {why}");
-            }
+    fn hear_of_sheet(&mut self, document: &str, heard: Heard) {
+        let view = documents::sheet_of(document);
+        if let Some(sheet) = view.and_then(|view| self.sheets.get_mut(view)) {
+            sheet.hear(heard);
         }
-        self.shown_sheets.remove(view);
-        let told = sheets::settled(open.model, view)
-            .map(|drawing| sheets::stamp(open.model, view, drawing));
-        self.mine.insert(
-            view.to_owned(),
-            Mine {
-                told,
-                ..Mine::default()
-            },
-        );
     }
 
-    /// The right to edit a sheet is refused or gone. What the host does not
-    /// have goes to the clipboard.
-    fn lost(
+    /// Bring together what the guest drew on the sheets and what the host
+    /// told of them.
+    fn meet_sheets(
+        &mut self,
+        session: &LiveSession,
+        open: &mut OpenProject<'_>,
+        steps: &mut VecDeque<Step>,
+    ) {
+        let may_edit = session
+            .with(|state, _| guest(state).is_some_and(|guest| guest.role() == LiveRole::Edits));
+        for (view, sheet) in &mut self.sheets {
+            if let Some(lost) = sheet.meet(session, open, view, may_edit) {
+                say_what_is_lost(session, open, steps, lost);
+            }
+        }
+    }
+
+    /// The host removed the sheet under the key `view`. What the guest drew
+    /// on it and the host does not have goes to the clipboard.
+    fn lose_sheet(
         &mut self,
         session: &LiveSession,
         open: &mut OpenProject<'_>,
         steps: &mut VecDeque<Step>,
         view: &str,
-        refusal: Refusal,
-        unsent: bool,
     ) {
-        let mine = self.mine.remove(view);
-        let host = session.host();
-        let why = match refusal {
-            Refusal::NotAllowed => format!("{host} lets you look, but not edit."),
-            Refusal::Busy { editor } => {
-                format!("{} is editing this sheet.", session.name(editor.account))
-            }
-            Refusal::Changed { by } => {
-                let who = by.map_or_else(|| host.clone(), |by| session.name(by.account));
-                format!("{who} changed this sheet in the meantime.")
-            }
-            Refusal::TakenBack => format!("{host} edits this sheet again."),
-            Refusal::NotReadable => format!("{host}\u{2019}s app could not read your last change."),
-            Refusal::NotThere => format!("{host} removed this sheet."),
+        let Some(mut sheet) = self.sheets.remove(view) else {
+            return;
         };
-        let undelivered = mine.is_some_and(|mine| {
-            mine.telling.is_some()
-                || sheets::settled(open.model, view).is_none_or(|drawing| {
-                    mine.told != Some(sheets::stamp(open.model, view, drawing))
-                })
-        });
+        if !sheet.is_open() {
+            return;
+        }
         if sheets::in_front(open.model).as_deref() == Some(view) {
             open.model.schematic.cancel_operation();
         }
-        if (unsent || undelivered)
-            && self.is_open()
-            && let Some(circuit) = sheets::circuit(open.model, view)
-        {
-            steps.push_back(Step::ToClipboard(Box::new(circuit)));
-            open.model.report_warning(
-                "Your changes are on the clipboard",
-                format!(
-                    "{why} What you drew last did not reach {host}. It is on the clipboard as a \
-                     circuit, so that you can paste it."
+        sheet.draw(open.model, view);
+        let undelivered = sheet.give_up();
+        let shown = sheets::in_front(open.model).as_deref() == Some(view);
+        if shown || !undelivered.is_empty() {
+            let lost = Lost {
+                why: format!(
+                    "{} removed the sheet {}.",
+                    session.host(),
+                    documents::sheet_title(view)
                 ),
-            );
-            // What the host has comes in its place. Where the last change was
-            // on its way it follows by itself.
-            self.shown_sheets.remove(view);
-            if !unsent {
-                self.new_sheets.insert(view.to_owned());
-            }
-        } else {
-            open.workbench.prompt_warning(why);
+                circuit: sheets::circuit(&undelivered),
+            };
+            say_what_is_lost(session, open, steps, lost);
         }
     }
 
     /// The session is over. What the host does not have, as a circuit.
-    pub fn leftover(
-        &self,
-        session: &LiveSession,
-        open: &OpenProject<'_>,
-    ) -> Option<Box<ClipboardData>> {
-        if !self.is_open() || !self.unsent(session, open) {
+    pub fn leftover(&mut self, open: &OpenProject<'_>) -> Option<Box<ClipboardData>> {
+        if !self.is_open() {
             return None;
         }
-        let view = self.mine.keys().next()?;
-        sheets::circuit(open.model, view).map(Box::new)
-    }
-
-    /// Send what was drawn to the host.
-    fn tell(&mut self, session: &LiveSession, open: &OpenProject<'_>) {
-        let opened = &open.model.workspace.content.open_views;
-        let mut finished = Vec::new();
-        for (view, mine) in &mut self.mine {
-            if let Some((stamp, told)) =
-                (mine.telling.as_ref()).and_then(|(stamp, work)| Some((*stamp, work.finished()?)))
-            {
-                mine.telling = None;
-                mine.told = Some(stamp);
-                match told {
-                    Some(Ok(sheet)) => {
-                        self.contents
-                            .insert(sheet.name.clone(), sheet.content.clone());
-                        self.shown_sheets
-                            .insert(view.clone(), sheet.content.clone());
-                        session.with(|state, _| {
-                            if let Some(guest) = guest(state) {
-                                guest.draw(&sheet.name, sheet.content);
-                            }
-                        });
-                    }
-                    Some(Err(why)) => log::warn!("A sheet could not be sent: {why}"),
-                    None => {}
-                }
-            }
-            // Whoever closes the sheet is done with it.
-            mine.done |= !opened.iter().any(|open| open.reference.key() == *view);
-            let Some(drawing) = sheets::settled(open.model, view) else {
-                continue;
-            };
-            let stamp = sheets::stamp(open.model, view, drawing);
-            if mine.telling.is_some() {
-                continue;
-            }
-            if mine.told != Some(stamp) {
-                let (drawing, pages) = (drawing.clone(), sheets::pages(open.model, view));
-                let key = view.clone();
-                let work = Work::start(session.repaint(), move || {
-                    documents::from_sheet(&key, &drawing, &pages)
-                });
-                mine.telling = Some((stamp, work));
-            } else if mine.done {
-                finished.push(view.clone());
-            }
+        let mut undelivered = Vec::new();
+        for (view, sheet) in &mut self.sheets {
+            sheet.draw(open.model, view);
+            undelivered.extend(sheet.give_up());
         }
-        for view in finished {
-            self.mine.remove(&view);
-            session.with(|state, _| {
-                if let Some(guest) = guest(state) {
-                    guest.done(&documents::sheet_name(&view));
-                }
-            });
-        }
+        sheets::circuit(&undelivered).map(Box::new)
     }
 
     fn read_project(
@@ -469,28 +378,24 @@ impl GuestsProject {
         if busy {
             return;
         }
-        if let Some(read) = (self.reading.as_ref()).and_then(|(_, work)| work.finished())
-            && let Some((sheets, _)) = self.reading.take()
-        {
+        if let Some(read) = self.reading.as_ref().and_then(Work::finished) {
+            self.reading = None;
             match read {
-                Some(Ok(Some((project, judged)))) => {
-                    self.judged = judged;
-                    let project = Box::new(project);
+                Some(Ok(Some(read))) => {
+                    self.judged = read.judged;
+                    self.opening = read.sheets;
+                    let project = Box::new(read.project);
                     let access = OpenedReadOnly::LiveSession {
                         host: session.host(),
                         may_keep_copy: session.guests_keep_copy(),
                     };
-                    let shows = |view: &String| self.shown_sheets.get(view) == sheets.get(view);
-                    let keep = (sheets.keys())
-                        .filter(|view| self.mine.contains_key(*view) || shows(view))
-                        .cloned()
-                        .collect();
-                    for (view, sheet) in sheets {
-                        if !self.mine.contains_key(&view) {
-                            self.shown_sheets.insert(view, sheet);
-                        }
-                    }
                     if self.is_open() {
+                        let keep = (self.sheets.iter())
+                            .filter_map(|(view, sheet)| {
+                                let pages = sheets::pages(open.model, view, sheet.shown()?.pages);
+                                Some((view.clone(), pages))
+                            })
+                            .collect();
                         steps.push_back(Step::Change {
                             project,
                             access,
@@ -517,58 +422,19 @@ impl GuestsProject {
         }
         if self.reading.is_none() && self.changed.is_some_and(|changed| now >= changed + SETTLES) {
             self.changed = None;
-            self.new_sheets.clear();
-            let contents = self.contents.clone();
-            let sheets = (contents.iter())
-                .filter_map(|(name, content)| {
-                    Some((documents::sheet_of(name)?.to_owned(), content.clone()))
-                })
-                .collect();
-            let work = Work::start(session.repaint(), move || documents::to_project(&contents));
-            self.reading = Some((sheets, work));
-        }
-    }
-
-    fn read_sheets(&mut self, session: &LiveSession, open: &mut OpenProject<'_>) {
-        if let Some((view, read)) = (self.reading_sheet.as_ref())
-            .and_then(|(view, _, work)| Some((view.clone(), work.finished()?)))
-        {
-            if sheets::settled(open.model, &view).is_none() && self.has(open, &view) {
-                // In the middle of a gesture, such as a selection frame.
-                return;
-            }
-            let content = self.reading_sheet.take().map(|(_, content, _)| content);
-            let shown = match read {
-                _ if self.mine.contains_key(&view) => Ok(()),
-                Some(Ok(sheet)) => {
-                    self.shown_sheets
-                        .extend(content.map(|content| (view.clone(), content)));
-                    sheets::show(open.model, &view, &sheet, None)
+            let mut here = HashMap::new();
+            for (view, sheet) in &mut self.sheets {
+                if let Some(told) = sheet.told() {
+                    here.insert(view.clone(), told);
+                } else if let Some(content) = sheet.take_whole() {
+                    self.contents.insert(documents::sheet_name(view), content);
                 }
-                Some(Err(why)) => Err(why),
-                None => Ok(()),
-            };
-            if let Err(why) = shown {
-                log::warn!("A sheet of the host could not be shown: {why}");
             }
+            let contents = self.contents.clone();
+            self.reading = Some(Work::start(session.repaint(), move || {
+                read_project(&contents, here)
+            }));
         }
-        if self.reading_sheet.is_none()
-            && self.reading.is_none()
-            && let Some(view) = self.new_sheets.pop_first()
-            && let Some(content) = self.contents.get(&documents::sheet_name(&view)).cloned()
-        {
-            let read = content.clone();
-            let work = Work::start(session.repaint(), move || documents::to_sheet(&read));
-            self.reading_sheet = Some((view, content, work));
-        }
-    }
-
-    fn has(&self, open: &OpenProject<'_>, view: &str) -> bool {
-        open.model
-            .workspace
-            .content
-            .schematic_buffers
-            .contains_key(view)
     }
 
     fn read_results(&mut self, session: &LiveSession, open: &mut OpenProject<'_>) {
@@ -598,55 +464,63 @@ impl GuestsProject {
         }
     }
 
-    fn editing(&self, session: &LiveSession, open: &OpenProject<'_>) -> LiveEditing {
-        let unsent = self.unsent(session, open);
-        session.with(|state, _| {
-            let facts = state.facts.as_ref();
-            let Some(Side::Guest(guest)) = &state.side else {
-                return LiveEditing::default();
-            };
-            let host = facts.map_or("The host", |facts| facts.host());
-            let mut asked = HashSet::new();
-            let mut elsewhere = HashMap::new();
-            for entry in guest.documents() {
-                let Some(view) = documents::sheet_of(&entry.name) else {
-                    continue;
-                };
-                if guest.asks_to_edit(&entry.name) {
-                    asked.insert(view.to_owned());
-                } else if let Some(editor) = entry.editor
-                    && !guest.edits(&entry.name)
-                {
-                    let name = facts.and_then(|facts| facts.name(editor.account));
-                    elsewhere.insert(view.to_owned(), name.unwrap_or("Somebody").to_owned());
-                }
-            }
-            LiveEditing {
-                hosting: false,
-                may_edit: guest.role() == rspice_cloud_live::LiveRole::Edits,
-                here: (self.mine.iter())
-                    .filter(|(_, mine)| !mine.done)
-                    .map(|(view, _)| view.clone())
-                    .collect(),
-                asked,
-                elsewhere,
-                hosts_results: (guest.documents())
-                    .filter_map(|entry| documents::run_of(&entry.name))
-                    .map(|run| (run, self.judged.get(&run).copied()))
-                    .collect(),
-                unsent,
-                waits: if !guest.connected() {
-                    Some("RSpice is connecting to the live session again.".to_owned())
-                } else if !guest.host_connected() {
-                    Some(format!(
-                        "{host} is not connected. Waiting for them to come back."
-                    ))
-                } else {
-                    None
-                },
-            }
-        })
+    fn say_how_it_stands(&self, state: &State, live: &mut LiveEditing) {
+        let Some(Side::Guest(guest)) = &state.side else {
+            return;
+        };
+        live.may_edit = guest.role() == LiveRole::Edits;
+        live.hosts_results = (guest.documents())
+            .filter_map(|entry| documents::run_of(&entry.name))
+            .map(|run| (run, self.judged.get(&run).copied()))
+            .collect();
     }
+}
+
+fn read_project(
+    contents: &BTreeMap<String, Content>,
+    here: HashMap<String, Drawing>,
+) -> Result<Option<ReadProject>, String> {
+    let mut sheets = HashMap::new();
+    for (name, content) in contents {
+        if let Some(view) = documents::sheet_of(name) {
+            let told = documents::to_sheet(content)?.into_drawing();
+            sheets.insert(view.to_owned(), told);
+        }
+    }
+    let read = documents::to_project(contents, here)?;
+    Ok(read.map(|(project, judged)| {
+        // A sheet can arrive before the project that has it.
+        let there = &project.file.workspace.schematic_buffers;
+        sheets.retain(|view, _| there.contains_key(view));
+        ReadProject {
+            project,
+            judged,
+            sheets,
+        }
+    }))
+}
+
+/// Say why the host does not have what the guest drew, and put on the
+/// clipboard what they would have to draw again.
+fn say_what_is_lost(
+    session: &LiveSession,
+    open: &mut OpenProject<'_>,
+    steps: &mut VecDeque<Step>,
+    Lost { why, circuit }: Lost,
+) {
+    let Some(circuit) = circuit else {
+        open.workbench.prompt_warning(why);
+        return;
+    };
+    steps.push_back(Step::ToClipboard(Box::new(circuit)));
+    open.model.report_warning(
+        "Your changes are on the clipboard",
+        format!(
+            "{why} What you drew last did not reach {}. It is on the clipboard as a circuit, so \
+             that you can paste it.",
+            session.host()
+        ),
+    );
 }
 
 /// The host's results that are not here, and how far the ones are that are on

@@ -394,7 +394,7 @@ pub fn deny_read_only_edit(model: &Model, wb: &mut WorkbenchSession) -> bool {
     }
     let message = if model.safe_mode.safe_mode_read_only() {
         "Safe mode is read-only; no design data was changed.".to_owned()
-    } else if let Some(refusal) = model.live_session_refusal(&model.workspace.content.active_view) {
+    } else if let Some(refusal) = model.refused_for_somebody_else() {
         refusal
     } else if let Some(opened) = &model.safe_mode.opened_read_only {
         format!("{} No design data was changed.", opened.sentence())

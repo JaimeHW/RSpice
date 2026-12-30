@@ -17,6 +17,7 @@ mod junction_labels;
 mod layout_ops;
 mod model_binding_ops;
 mod movement_ops;
+mod others_ops;
 mod probe_ops;
 mod property_ops;
 mod redrawn_parts;

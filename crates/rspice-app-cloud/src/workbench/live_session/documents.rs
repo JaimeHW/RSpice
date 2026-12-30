@@ -2,13 +2,15 @@
 //!
 //! What often changes, or is large, is a document of its own: each sheet, each
 //! source and model file, each result. The rest of the project is one more,
-//! and names the others. What only the host's computer has, such as the folder
-//! of a file, stays there.
+//! and names the others. A sheet goes out once as a whole and then change by
+//! change. What only the host's computer has, such as the folder of a file,
+//! stays there.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 
-use rspice_cloud_live::{Content, DocumentKind};
+use rspice_cloud_live::{Content, Digest, DocumentKind};
+use rspice_design::schematic::change::{Change, Drawing, Pages};
 use rspice_design::schematic::owned::Schematic;
 use rspice_formats::project_results::{ProjectSimulationRun, TextWithSamples};
 use serde_json::Value;
@@ -17,13 +19,17 @@ use crate::io::ProjectSnapshot;
 use crate::io::project_io::{load_project_text, serialize_project_file};
 use crate::io::schematic_io::{load_schematic_text, serialize_schematic_compact};
 use crate::product::RunId;
-use crate::state::{CellViewRef, OpenCellView, SchematicState, SheetId};
+use crate::state::{CellViewRef, CrossSheetPortDefinition, OpenCellView, SchematicState, SheetId};
 
 pub(crate) const PROJECT: &str = "project";
 const SHEET: &str = "sheet/";
 const SOURCE: &str = "source/";
 const MODELS: &str = "models/";
 const RESULT: &str = "result/";
+
+/// Where the project has the pages of each drawing, and what is on them.
+const CATALOGS: &str = "/workspace/design_management/sheet_catalogs";
+const ASSIGNMENTS: &str = "object_assignments";
 
 /// More than this no app can hold, whatever a content says that it unpacks to.
 const LARGEST_UNPACKED: u64 = if cfg!(target_arch = "wasm32") {
@@ -98,11 +104,12 @@ struct PackedProject {
 }
 
 /// The project without its sheets, which are shared one by one, and without
-/// its results: its sources, its model files and the rest.
+/// its results: its sources, its model files and the rest. The digest is the
+/// same as long as only what is on the sheets changes.
 pub(crate) fn from_project(
     mut project: ProjectSnapshot,
     current_results: Judged,
-) -> Result<Vec<Document>, String> {
+) -> Result<(Digest, Vec<Document>), String> {
     let file = &mut project.file;
     file.simulation_results = Default::default();
     file.result_signal_sets.clear();
@@ -143,6 +150,12 @@ pub(crate) fn from_project(
             *sheet = Value::Null;
         }
     }
+    // Which object is on which page goes with each sheet.
+    if let Some(Value::Object(sheets)) = value.pointer_mut(CATALOGS) {
+        for sheet in sheets.values_mut() {
+            sheet[ASSIGNMENTS] = Value::Object(serde_json::Map::new());
+        }
+    }
     let mut take = |list: Option<&mut Value>, prefix: &str, named: &str, titled: &str| {
         let Some(Value::Array(list)) = list else {
             return Ok(());
@@ -176,26 +189,38 @@ pub(crate) fn from_project(
         "name",
         "name",
     )?;
+    let packed = |file| {
+        let project = PackedProject {
+            file,
+            current_results: current_results.clone(),
+        };
+        pack_in_order(serde_json::to_value(project).map_err(|error| error.to_string())?)
+    };
+    let mut says: Vec<String> = (documents.iter())
+        .map(|document| format!("{} {:?}", document.name, Digest::of(&document.content)))
+        .collect();
+    let mut without_sheets = value.clone();
+    if let Some(Value::Object(sheets)) = without_sheets.pointer_mut(CATALOGS) {
+        for sheet in sheets.values_mut() {
+            sheet["revision"] = Value::Null;
+        }
+    }
+    says.push(format!("{:?}", Digest::of(&packed(without_sheets)?)));
     // Last, so that whoever has it has what it names.
     documents.push(Document {
         name: PROJECT.to_owned(),
         kind: DocumentKind::Project,
         title: project.file.workspace.project.name().to_owned(),
-        content: pack_in_order(
-            serde_json::to_value(PackedProject {
-                file: value,
-                current_results,
-            })
-            .map_err(|error| error.to_string())?,
-        )?,
+        content: packed(value)?,
     });
-    Ok(documents)
+    Ok((Digest::of(says.join("\n").as_bytes()), documents))
 }
 
 /// The project that `documents` hold, or `None` while one that it names has
-/// not arrived.
+/// not arrived. The sheets `here` are as this app has them already.
 pub(crate) fn to_project(
     documents: &BTreeMap<String, Content>,
+    mut here: HashMap<String, Drawing>,
 ) -> Result<Option<(ProjectSnapshot, Judged)>, String> {
     let Some(project) = documents.get(PROJECT) else {
         return Ok(None);
@@ -204,13 +229,26 @@ pub(crate) fn to_project(
         file: mut value,
         current_results,
     } = unpack(project)?;
+    let mut pages = HashMap::new();
     if let Some(Value::Object(sheets)) = value.pointer_mut("/workspace/schematic_buffers") {
         for (view, sheet) in sheets {
-            let Some(content) = documents.get(&sheet_name(view)) else {
+            let mut packed = if let Some(here) = here.remove(view) {
+                PackedSheet {
+                    file: sheet_file(&Schematic::from_document(here.document))?,
+                    pages: here.pages,
+                }
+            } else if let Some(content) = documents.get(&sheet_name(view)) {
+                unpack(content)?
+            } else {
                 return Ok(None);
             };
-            let mut packed: PackedSheet = unpack(content)?;
             *sheet = packed.file["schematic"].take();
+            pages.insert(view.clone(), packed.pages);
+        }
+    }
+    if let Some(Value::Object(catalogs)) = value.pointer_mut(CATALOGS) {
+        for (view, catalog) in catalogs {
+            put_on_pages(catalog, pages.remove(view).unwrap_or_default())?;
         }
     }
     for list in [
@@ -234,6 +272,25 @@ pub(crate) fn to_project(
         .map_err(|error| error.to_string())
 }
 
+/// Say in `catalog`, the pages of a drawing, what is on them. A sheet may have
+/// gone on since the project was packed: what is on a page that the project
+/// does not have yet has none, and a connection between two pages goes with an
+/// object that it began or ended at.
+fn put_on_pages(catalog: &mut Value, mut pages: Pages) -> Result<(), String> {
+    let there: HashSet<SheetId> = (catalog["sheets"].as_array().into_iter().flatten())
+        .filter_map(|page| serde_json::from_value(page["id"].clone()).ok())
+        .collect();
+    pages.retain(|_, page| there.contains(page));
+    if let Some(Value::Array(ports)) = catalog.get_mut("cross_sheet_ports") {
+        ports.retain(|port| {
+            serde_json::from_value::<CrossSheetPortDefinition>(port["definition"].clone())
+                .is_ok_and(|connection| connection.stands_on(&pages))
+        });
+    }
+    catalog[ASSIGNMENTS] = serde_json::to_value(pages).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// What others see as the name of the drawing under the key `view`.
 pub(crate) fn sheet_title(view: &str) -> String {
     CellViewRef::from_key(view).map_or_else(|| view.to_owned(), |view| view.cell)
@@ -242,24 +299,33 @@ pub(crate) fn sheet_title(view: &str) -> String {
 /// A drawing, and which page of it each object is on.
 pub(crate) struct Sheet {
     pub drawing: SchematicState,
-    pub pages: BTreeMap<u64, SheetId>,
+    pub pages: Pages,
+}
+
+impl Sheet {
+    pub fn into_drawing(self) -> Drawing {
+        Drawing {
+            document: self.drawing.document().clone(),
+            pages: self.pages,
+        }
+    }
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct PackedSheet {
     file: Value,
-    pages: BTreeMap<u64, SheetId>,
+    pages: Pages,
 }
 
 /// The drawing under the key `view` as others get it.
-pub(crate) fn from_sheet(
-    view: &str,
-    drawing: &Schematic,
-    pages: &BTreeMap<u64, SheetId>,
-) -> Result<Document, String> {
+pub(crate) fn from_sheet(view: &str, drawing: &Drawing) -> Result<Document, String> {
+    let shared = rspice_project::drawing_for_another_person(&Schematic::from_document(
+        drawing.document.clone(),
+    ))
+    .map_err(|error| error.to_string())?;
     let packed = PackedSheet {
-        file: shared_sheet(drawing)?,
-        pages: pages.clone(),
+        file: sheet_file(&shared)?,
+        pages: drawing.pages.clone(),
     };
     Ok(Document {
         name: sheet_name(view),
@@ -274,13 +340,8 @@ fn sheet_file(drawing: &Schematic) -> Result<Value, String> {
     serde_json::from_slice(&file).map_err(|error| error.to_string())
 }
 
-fn shared_sheet(drawing: &Schematic) -> Result<Value, String> {
-    let shared =
-        rspice_project::drawing_for_another_person(drawing).map_err(|error| error.to_string())?;
-    sheet_file(&shared)
-}
-
-fn read_sheet(packed: PackedSheet) -> Result<Sheet, String> {
+pub(crate) fn to_sheet(content: &[u8]) -> Result<Sheet, String> {
+    let packed: PackedSheet = unpack(content)?;
     Ok(Sheet {
         drawing: load_schematic_text(&packed.file.to_string(), None)
             .map_err(|error| error.to_string())?,
@@ -288,53 +349,13 @@ fn read_sheet(packed: PackedSheet) -> Result<Sheet, String> {
     })
 }
 
-pub(crate) fn to_sheet(content: &[u8]) -> Result<Sheet, String> {
-    read_sheet(unpack(content)?)
+/// What somebody did to a sheet, which [`Change`] is already as others see it.
+pub(crate) fn from_change(change: &Change) -> Result<Content, String> {
+    pack(change)
 }
 
-/// The sheet that somebody drew on what was shared of `mine`. What they left
-/// alone is as `mine` has it, with what the others do not see.
-pub(crate) fn to_my_sheet(content: &[u8], mine: &Schematic) -> Result<Sheet, String> {
-    let mut packed: PackedSheet = unpack(content)?;
-    let mut mine = Schematic::from_document(mine.document().clone());
-    mine.strip_runtime_connections_for_save();
-    keep(&mut packed.file, &shared_sheet(&mine)?, &sheet_file(&mine)?);
-    read_sheet(packed)
-}
-
-/// Put `mine` back wherever `drawn` still is what was `shared` of it.
-fn keep(drawn: &mut Value, shared: &Value, mine: &Value) {
-    if drawn == shared {
-        *drawn = mine.clone();
-        return;
-    }
-    match (drawn, shared, mine) {
-        (Value::Object(drawn), Value::Object(shared), Value::Object(mine)) => {
-            for (field, value) in drawn {
-                if let (Some(shared), Some(mine)) = (shared.get(field), mine.get(field)) {
-                    keep(value, shared, mine);
-                }
-            }
-        }
-        (Value::Array(drawn), Value::Array(shared), Value::Array(mine))
-            if shared.len() == mine.len() =>
-        {
-            let id = |value: &Value| value.get("id").map(Value::to_string);
-            let by_id: BTreeMap<String, usize> = (shared.iter().enumerate())
-                .filter_map(|(at, value)| Some((id(value)?, at)))
-                .collect();
-            for value in drawn {
-                let at = match id(value) {
-                    Some(id) => by_id.get(&id).copied(),
-                    None => shared.iter().position(|shared| shared == value),
-                };
-                if let Some(at) = at {
-                    keep(value, &shared[at], &mine[at]);
-                }
-            }
-        }
-        _ => {}
-    }
+pub(crate) fn to_change(content: &[u8]) -> Result<Change, String> {
+    unpack(content)
 }
 
 /// A result with its samples, as others get it.
@@ -363,9 +384,11 @@ mod tests {
         LifecycleSource, LifecycleView, SignalSetSource, snapshot,
     };
     use rspice_design::drc::DrcWaiver;
+    use rspice_design::schematic::change::DrawingView;
+    use rspice_project::{change_by_another_person, change_for_another_person};
 
     use super::*;
-    use crate::state::{ComponentType, Point};
+    use crate::state::{ComponentType, Point, WireJunctionPolicy};
     use crate::workbench::app_state::{Model, PlatformState};
     use crate::workbench::state::Workspace;
 
@@ -404,70 +427,117 @@ mod tests {
     }
 
     #[test]
-    fn a_guests_drawing_leaves_what_only_the_host_has() {
-        let mine = drawing();
-        let shared = from_sheet("sheet", mine.editor_ref().design, &BTreeMap::new())
-            .unwrap()
-            .content;
+    fn what_a_guest_does_leaves_what_only_the_host_has() {
+        let mine = Drawing {
+            document: drawing().document().clone(),
+            pages: Pages::new(),
+        };
+        let shared = from_sheet("sheet", &mine).unwrap().content;
         assert!(!text(&shared).contains("Ann Lee"), "{}", text(&shared));
 
-        let mut theirs = to_sheet(&shared).unwrap().drawing;
+        let found = to_sheet(&shared).unwrap().drawing;
+        let mut theirs = found.clone();
         theirs.add_component(ComponentType::Inductor, Point::new(14, 4));
         let mut document = theirs.document().clone();
+        document.components[0].value = "2k".to_owned();
         document.components[1].value = "22p".to_owned();
-        let theirs = SchematicState::from_document(document);
-        let drawn = from_sheet("sheet", theirs.editor_ref().design, &BTreeMap::new())
-            .unwrap()
-            .content;
+        document.document_policy.wire_junctions = WireJunctionPolicy::AnyAngle;
+        let pages = Pages::new();
+        let between = |before, after| {
+            Change::between(
+                DrawingView {
+                    document: before,
+                    pages: &pages,
+                },
+                DrawingView {
+                    document: after,
+                    pages: &pages,
+                },
+            )
+        };
+        let sent = from_change(&between(found.document(), &document)).unwrap();
 
-        let merged = to_my_sheet(&drawn, mine.editor_ref().design)
-            .unwrap()
-            .drawing;
-        let (merged, mine) = (merged.document(), mine.document());
+        let change = to_change(&sent).unwrap();
+        let change = change_by_another_person(change, &mine.document).unwrap();
+        let mut merged = Schematic::from_document(mine.document.clone());
+        merged.take_in(&change, &mut Pages::new()).unwrap();
+        let (merged, mine) = (merged.document(), &mine.document);
         assert_eq!(merged.components.len(), 3);
-        assert_eq!(merged.components[0], mine.components[0]);
+        assert_eq!(merged.components[0].value, "2k");
+        assert_eq!(merged.components[0].params, mine.components[0].params);
         assert_eq!(merged.components[1].value, "22p");
         assert_eq!(merged.waivers, mine.waivers);
+
+        let back = change_for_another_person(&between(mine, merged)).unwrap();
+        assert!(!text(&from_change(&back).unwrap()).contains("Ann Lee"));
+        assert_eq!(back.objects().len(), 3);
     }
 
     #[test]
     fn a_project_comes_back_whole_from_its_documents() {
         let mut model = Model::session_start();
         model.schematic = drawing();
+        let front = model.drawing_in_front().unwrap();
+        let parts: Vec<u64> = (model.schematic.document().components.iter())
+            .map(|part| part.id)
+            .collect();
+        let content = &mut model.workspace.content;
+        (content.design_management)
+            .bootstrap_for_cell_view(&front, "Sheet 1", parts)
+            .unwrap();
         let _ = model.sync_active_schematic_to_workspace();
         let platform = PlatformState::default();
-        let view = LifecycleView {
-            model: &model,
-            platform: &platform,
-            workspace: Workspace::Design,
-            presentation: &NoPresentation,
-        };
-        let project = snapshot(&view.lifecycle_view()).unwrap();
         let judged = Judged::from([(RunId::new(), true), (RunId::new(), false)]);
-        let mut documents: BTreeMap<String, Content> = (from_project(project, judged.clone())
-            .unwrap())
-        .into_iter()
-        .map(|document| (document.name, document.content))
-        .collect();
+        let share = |model: &Model| {
+            let view = LifecycleView {
+                model,
+                platform: &platform,
+                workspace: Workspace::Design,
+                presentation: &NoPresentation,
+            };
+            let project = snapshot(&view.lifecycle_view()).unwrap();
+            let (digest, documents) = from_project(project, judged.clone()).unwrap();
+            (digest, named(documents))
+        };
+        let (digest, mut documents) = share(&model);
         assert!(!text(&documents[PROJECT]).contains("Ann Lee"));
 
         // Nothing opens before every sheet is there.
-        assert!(to_project(&documents).unwrap().is_none());
-        let buffers = &model.workspace.content.schematic_buffers;
-        for (view, buffer) in buffers {
-            let sheet = from_sheet(view, buffer, &BTreeMap::new()).unwrap();
+        assert!(to_project(&documents, HashMap::new()).unwrap().is_none());
+        for (view, buffer) in &model.workspace.content.schematic_buffers {
+            let drawing = Drawing {
+                document: buffer.document().clone(),
+                pages: model.pages_of(view),
+            };
+            let sheet = from_sheet(view, &drawing).unwrap();
             documents.insert(sheet.name, sheet.content);
         }
-        let (opened, theirs) = to_project(&documents)
+        let (opened, theirs) = to_project(&documents, HashMap::new())
             .unwrap()
             .expect("every sheet is there");
         assert_eq!(theirs, judged);
-        let again: BTreeMap<String, Content> = (from_project(opened, theirs).unwrap())
-            .into_iter()
-            .map(|document| (document.name, document.content))
-            .collect();
-        for (name, content) in again {
+        let catalogs = &opened.file.workspace.design_management;
+        let pages = catalogs.sheet_catalog(&front).unwrap();
+        assert_eq!(pages.object_assignments().len(), 2);
+        assert_eq!(pages.object_assignments(), &model.pages_of(&front));
+        let (_, again) = from_project(opened, theirs).unwrap();
+        for (name, content) in named(again) {
             assert_eq!(text(&content), text(&documents[&name]), "{name}");
         }
+
+        // What is drawn goes out with the sheet, and leaves the project as it
+        // was.
+        (model.schematic).add_component(ComponentType::Inductor, Point::new(14, 4));
+        let _ = model.sync_active_schematic_to_workspace();
+        assert_eq!(model.pages_of(&front).len(), 3);
+        assert_eq!(share(&model).0, digest);
+        model.workspace.content.project.description = "A filter".to_owned();
+        assert_ne!(share(&model).0, digest);
+    }
+
+    fn named(documents: Vec<Document>) -> BTreeMap<String, Content> {
+        (documents.into_iter())
+            .map(|document| (document.name, document.content))
+            .collect()
     }
 }

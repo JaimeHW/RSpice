@@ -36,6 +36,7 @@ mod schematic_sync;
 mod section_clashes;
 mod sections_in_effect;
 mod session_start;
+mod shared_drawing;
 mod sheet_catalog;
 mod sheet_move;
 mod symbol_context;

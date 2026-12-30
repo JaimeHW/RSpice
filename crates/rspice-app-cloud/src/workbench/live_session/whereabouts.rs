@@ -45,7 +45,7 @@ impl OpenProject<'_> {
                 .or_else(|| result.map(documents::result_name)),
             detail: page.and_then(|page| page.says.clone()),
             selected,
-            ..Activity::default()
+            holds: document.map_or_else(Vec::new, |_| self.holds.clone()),
         }
     }
 

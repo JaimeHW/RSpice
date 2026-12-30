@@ -603,7 +603,9 @@ pub fn component_property_session_error(
     model: &Model,
 ) -> Option<String> {
     if model.schematic_edit_read_only() {
-        return Some("The active schematic is read-only; no properties can be applied.".to_owned());
+        return Some(model.refused_for_somebody_else().unwrap_or_else(|| {
+            "The active schematic is read-only; no properties can be applied.".to_owned()
+        }));
     }
     let Some(source) = dialog.source.as_ref() else {
         return Some(

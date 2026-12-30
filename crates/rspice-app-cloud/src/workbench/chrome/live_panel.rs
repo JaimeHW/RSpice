@@ -308,8 +308,7 @@ fn act(parts: &mut LivePanelParts<'_>, ctx: &egui::Context, press: Press) {
             parts.live.join(parts.account, code);
         }
         Press::Start => {
-            let project = parts.model.workspace.content.project.id();
-            (parts.live).start(parts.account, parts.panel.start_with, project);
+            (parts.live).start(parts.account, parts.panel.start_with, parts.model);
             parts.panel.code.clear();
         }
         Press::Finish => parts.live.finish(),

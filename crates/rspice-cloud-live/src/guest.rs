@@ -1,8 +1,10 @@
-//! A guest's side: it shows what the host shares, and draws when it may.
+//! A guest's side: it shows what the host shares, and sends what the guest
+//! changes.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     mem,
+    ops::Range,
     time::Duration,
 };
 
@@ -10,8 +12,8 @@ use rspice_cloud_contract::{LiveFrameClass, LiveRole};
 
 use crate::{
     message::{
-        Activity, Change, DocumentKind, Entry, HostSays, Point, Refusal, Request, RunState, Seat,
-        Version, View, Want, decode,
+        Activity, Answer, Change, DocumentKind, Entry, HostSays, Item, Point, Refusal, Request,
+        RunState, Seat, View, Want, decode,
     },
     room::{Heard, Outgoing, Person, Room},
     transfer::{Arrived, Content, Digest, Fetcher, INLINE_BYTES, piece},
@@ -23,23 +25,31 @@ pub const AUTOMATIC_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GuestEvent {
-    /// The content of a document is here. It is never one that this app edits.
+    /// A document is here as a whole. With `taken`, the change that this app
+    /// sent is in it.
     Content {
         document: String,
         content: Content,
+        taken: bool,
     },
-    Removed {
+    /// Somebody changed a document, from the state that the last event about
+    /// it told. With `taken`, this is what came of the change that this app
+    /// sent.
+    Changed {
         document: String,
+        content: Content,
+        by: Option<Seat>,
+        taken: bool,
     },
-    MayEdit {
-        document: String,
-    },
-    /// The right to edit is refused or gone. `unsent` is what was drawn and
-    /// never reached the host. The host's content follows.
-    MayNotEdit {
+    /// The change that this app sent does not go in.
+    Refused {
         document: String,
         refusal: Refusal,
-        unsent: Option<Content>,
+    },
+    /// The project no longer has the document. What this app sent and has no
+    /// answer to is lost.
+    Removed {
+        document: String,
     },
     Run(RunState),
     RunAnswered {
@@ -57,6 +67,9 @@ impl GuestEvent {
                 Self::Content { document, .. } | Self::Removed { document },
                 Self::Content {
                     document: before, ..
+                }
+                | Self::Changed {
+                    document: before, ..
                 },
             ) => document == before,
             (Self::Run(_), Self::Run(RunState::Running { .. }))
@@ -66,36 +79,101 @@ impl GuestEvent {
     }
 }
 
-/// A sheet that this app edits or asks to edit.
+struct Document {
+    entry: Entry,
+    /// The state that this app holds.
+    have: Option<Have>,
+    /// Changes that came and lead on from there, or from a later state.
+    ahead: BTreeMap<u64, Step>,
+    /// This app asked for the changes that it missed.
+    asked: bool,
+    mine: Option<Mine>,
+}
+
+struct Have {
+    number: u64,
+    /// `None` once changes came on top of what was fetched.
+    digest: Option<Digest>,
+}
+
+struct Step {
+    by: Option<Seat>,
+    taken: bool,
+    digest: Digest,
+    size: u64,
+    /// `None` while its pieces are on their way.
+    content: Option<Content>,
+}
+
+/// The change that this app sent and has no answer to.
 struct Mine {
-    /// The state on the host's side that the drawing builds on.
-    from: Digest,
-    /// The host gave the right at least once.
-    given: bool,
-    /// The host gave it on this connection.
-    confirmed: bool,
-    /// On its way to the host, or lost with a connection.
-    sent: Option<(Version, Content)>,
-    /// Drawn since.
-    next: Option<Content>,
-    /// Give the right back once everything arrived.
-    done: bool,
+    number: u64,
+    digest: Digest,
+    content: Content,
+    /// It is in, as the document's change of this number. That one has yet to
+    /// come.
+    taken: Option<u64>,
+}
+
+impl Document {
+    const fn new(entry: Entry) -> Self {
+        Self {
+            entry,
+            have: None,
+            ahead: BTreeMap::new(),
+            asked: false,
+            mine: None,
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        (self.have.as_ref()).is_some_and(|have| have.number == self.entry.number)
+    }
+
+    fn change(&self, number: u64) -> Item {
+        Item {
+            document: self.entry.name.clone(),
+            change: Some(number),
+        }
+    }
+
+    fn whole(&self) -> Item {
+        Item {
+            document: self.entry.name.clone(),
+            change: None,
+        }
+    }
+
+    /// The host shares it again: what this app holds may be just that.
+    fn shared(&mut self, entry: Entry) {
+        self.entry = entry;
+        let version = &self.entry.version;
+        if let Some(have) = &mut self.have
+            && have.digest == Some(version.digest)
+            && version.number == self.entry.number
+            && self.mine.is_none()
+        {
+            have.number = version.number;
+        }
+    }
 }
 
 pub struct Guest {
     room: Room,
-    documents: BTreeMap<String, Entry>,
+    documents: BTreeMap<String, Document>,
     /// Parts of a list that is not complete yet.
     list: Vec<Entry>,
     listed: bool,
-    /// The state that this app holds of each document.
-    have: HashMap<String, Digest>,
+    /// The list is from this connection.
+    current: bool,
+    /// The app that counted the changes.
+    counts: Option<Seat>,
+    ids: Option<Range<u64>>,
     /// Large results that somebody asked for.
     wanted: HashSet<String>,
-    /// Sheets to ask for once their latest state is here.
-    ask_later: HashSet<String>,
     fetcher: Fetcher,
-    mine: HashMap<String, Mine>,
+    /// Counts the changes that this app sent.
+    drawn: u64,
     /// Pieces that the host asked for.
     serve: VecDeque<Want>,
     looks_at: Option<String>,
@@ -110,11 +188,12 @@ impl Guest {
             documents: BTreeMap::new(),
             list: Vec::new(),
             listed: false,
-            have: HashMap::new(),
+            current: false,
+            counts: None,
+            ids: None,
             wanted: HashSet::new(),
-            ask_later: HashSet::new(),
             fetcher: Fetcher::default(),
-            mine: HashMap::new(),
+            drawn: 0,
             serve: VecDeque::new(),
             looks_at: None,
             events: VecDeque::new(),
@@ -149,12 +228,12 @@ impl Guest {
 
     /// The host's documents, by name. Empty until the first list arrived.
     pub fn documents(&self) -> impl Iterator<Item = &Entry> {
-        self.documents.values()
+        self.documents.values().map(|document| &document.entry)
     }
 
     #[must_use]
     pub fn document(&self, name: &str) -> Option<&Entry> {
-        self.documents.get(name)
+        self.documents.get(name).map(|document| &document.entry)
     }
 
     /// Whether the list of documents has arrived.
@@ -163,12 +242,17 @@ impl Guest {
         self.listed
     }
 
+    /// The numbers for new objects of this app. Nobody else in the session
+    /// uses them. They are there once the documents are listed.
+    #[must_use]
+    pub fn ids(&self) -> Option<Range<u64>> {
+        self.ids.clone()
+    }
+
     /// Whether this app holds the present state of a document.
     #[must_use]
     pub fn is_current(&self, name: &str) -> bool {
-        self.documents
-            .get(name)
-            .is_some_and(|entry| self.have.get(name) == Some(&entry.version.digest))
+        self.documents.get(name).is_some_and(Document::is_current)
     }
 
     /// Bytes received and bytes in all, while a document is on its way.
@@ -177,53 +261,57 @@ impl Guest {
         self.fetcher.progress(name)
     }
 
-    /// Whether this app may draw on a sheet. That stays so while a connection
-    /// is away.
+    /// Whether a change of this app has no answer yet.
     #[must_use]
-    pub fn edits(&self, name: &str) -> bool {
-        self.mine
+    pub fn unanswered(&self, name: &str) -> bool {
+        self.documents
             .get(name)
-            .is_some_and(|mine| mine.given && !mine.done)
-    }
-
-    /// Whether the host has not answered yet.
-    #[must_use]
-    pub fn asks_to_edit(&self, name: &str) -> bool {
-        self.ask_later.contains(name) || self.mine.get(name).is_some_and(|mine| !mine.given)
-    }
-
-    /// Whether something that was drawn has not reached the host.
-    #[must_use]
-    pub fn unsent(&self) -> bool {
-        self.mine
-            .values()
-            .any(|mine| mine.sent.is_some() || mine.next.is_some())
+            .is_some_and(|document| document.mine.is_some())
     }
 
     pub fn next_event(&mut self) -> Option<GuestEvent> {
         self.events.pop_front()
     }
 
-    /// An app whose window is hidden does not read its events for a while. It
-    /// then finds the present state of each document, not every state since.
-    fn tell(&mut self, event: GuestEvent) {
+    /// An app whose window is hidden does not read its events for a while. A
+    /// document that comes as a whole then makes the earlier ones superfluous,
+    /// except for what they said of this app's own change.
+    fn tell(&mut self, mut event: GuestEvent) {
+        if let GuestEvent::Content {
+            document, taken, ..
+        } = &mut event
+        {
+            *taken |= self.events.iter().any(|earlier| match earlier {
+                GuestEvent::Content {
+                    document: before,
+                    taken,
+                    ..
+                }
+                | GuestEvent::Changed {
+                    document: before,
+                    taken,
+                    ..
+                } => *taken && before == document,
+                _ => false,
+            });
+        }
         self.events.retain(|earlier| !event.replaces(earlier));
         self.events.push_back(event);
     }
 
     /// The next message for the connection. Take it only when the connection
-    /// can send it: pieces of documents come after everything else.
+    /// can send it: pieces come after everything else.
     pub fn next_outgoing(&mut self) -> Option<Outgoing> {
         if let Some(outgoing) = self.room.next() {
             return Some(outgoing);
         }
         let want = self.serve.pop_front()?;
         let content = self
-            .mine
-            .get(&want.document)
-            .and_then(|mine| mine.sent.as_ref())
-            .filter(|(version, _)| version.digest == want.digest)
-            .map(|(_, content)| content.clone());
+            .documents
+            .get(&want.item.document)
+            .and_then(|document| document.mine.as_ref())
+            .filter(|mine| Some(mine.number) == want.item.change && mine.digest == want.digest)
+            .map(|mine| mine.content.clone());
         let bytes = content
             .as_deref()
             .and_then(|content| piece(content, want.offset));
@@ -239,118 +327,54 @@ impl Guest {
         self.room.send(LiveFrameClass::Request, None, request, &[]);
     }
 
-    /// Ask for the right to edit a sheet, or keep it while the last strokes
-    /// are still on their way.
-    pub fn edit(&mut self, name: &str) {
-        if let Some(mine) = self.mine.get_mut(name) {
-            if mem::take(&mut mine.done) && mine.given {
-                self.tell(GuestEvent::MayEdit {
+    /// Send a change to a document, as it is after all events that came so far.
+    /// The answer is the event that says so. Only then can the next change to
+    /// this document go: returns whether this one did.
+    pub fn change(&mut self, name: &str, content: Content) -> bool {
+        let Some(document) = self.documents.get_mut(name) else {
+            return false;
+        };
+        if document.mine.is_some() {
+            return false;
+        }
+        self.drawn += 1;
+        document.mine = Some(Mine {
+            number: self.drawn,
+            digest: Digest::of(&content),
+            content,
+            taken: None,
+        });
+        if self.current {
+            self.offer(name);
+        }
+        true
+    }
+
+    /// Send the change to a document that has no answer yet. The server passes
+    /// on no change of somebody who only looks, so they ask what came of it.
+    fn offer(&mut self, name: &str) {
+        let mine = self
+            .documents
+            .get(name)
+            .and_then(|document| document.mine.as_ref())
+            .filter(|mine| mine.taken.is_none());
+        if let Some(mine) = mine {
+            if self.role() == LiveRole::Looks {
+                let change = mine.number;
+                return self.ask_host(&Request::Answer {
                     document: name.to_owned(),
+                    change,
                 });
             }
-            return;
-        }
-        if !self.is_current(name) {
-            self.ask_later.insert(name.to_owned());
-            return;
-        }
-        self.ask_later.remove(name);
-        let from = self.have[name];
-        self.mine.insert(
-            name.to_owned(),
-            Mine {
-                from,
-                given: false,
-                confirmed: false,
-                sent: None,
-                next: None,
-                done: false,
-            },
-        );
-        self.ask_host(&Request::Edit {
-            document: name.to_owned(),
-            from,
-            sent: None,
-        });
-    }
-
-    /// Give the right back. What was drawn still goes to the host first.
-    pub fn done(&mut self, name: &str) {
-        self.ask_later.remove(name);
-        if let Some(mine) = self.mine.get_mut(name) {
-            mine.done = true;
-            self.finish(name);
-        }
-    }
-
-    fn finish(&mut self, name: &str) {
-        let finished = self
-            .mine
-            .get(name)
-            .is_some_and(|mine| mine.done && mine.sent.is_none() && mine.next.is_none());
-        if finished {
-            self.mine.remove(name);
-            self.give_back(name);
-            self.fetch(name);
-        }
-    }
-
-    fn give_back(&mut self, name: &str) {
-        self.ask_host(&Request::Done {
-            document: name.to_owned(),
-        });
-    }
-
-    /// The sheet as it is now, while this app edits it. One change at a time
-    /// is on its way, and the newest follows it.
-    pub fn draw(&mut self, name: &str, content: Content) {
-        let Some(mine) = self.mine.get_mut(name).filter(|mine| mine.given) else {
-            return;
-        };
-        let digest = Digest::of(&content);
-        let reaches = mine
-            .sent
-            .as_ref()
-            .map_or(mine.from, |(version, _)| version.digest);
-        mine.next = (digest != reaches).then_some(content);
-        self.offer(name);
-    }
-
-    /// Send the newest drawing, unless one is on its way already.
-    fn offer(&mut self, name: &str) {
-        let Some(mine) = self.mine.get_mut(name).filter(|mine| mine.confirmed) else {
-            return;
-        };
-        if mine.sent.is_none() {
-            let Some(content) = mine.next.take() else {
-                return self.finish(name);
-            };
-            let number = self
-                .documents
-                .get(name)
-                .map_or(0, |entry| entry.version.number);
-            let version = Version {
-                number: number + 1,
-                digest: Digest::of(&content),
-                size: content.len() as u64,
-            };
-            mine.sent = Some((version, content));
-            self.show_drawn(name);
-        }
-    }
-
-    fn show_drawn(&mut self, name: &str) {
-        if let Some(mine) = self.mine.get(name)
-            && let Some((version, content)) = &mine.sent
-        {
-            let inline = content.len() <= INLINE_BYTES;
+            let inline = mine.content.len() <= INLINE_BYTES;
             let drawn = Change::Drawn {
                 document: name.to_owned(),
-                version: *version,
-                from: mine.from,
+                number: mine.number,
+                digest: mine.digest,
+                size: mine.content.len() as u64,
                 inline,
             };
-            let body = if inline { &content[..] } else { &[] };
+            let body = if inline { &mine.content[..] } else { &[] };
             self.room.send(LiveFrameClass::Change, None, &drawn, body);
         }
     }
@@ -358,6 +382,15 @@ impl Guest {
     /// Fetch a result that is too large to come by itself.
     pub fn get(&mut self, name: &str) {
         self.wanted.insert(name.to_owned());
+        self.fetch(name);
+    }
+
+    /// Fetch a document as a whole again, because the app cannot go on from
+    /// what it holds of it.
+    pub fn start_anew(&mut self, name: &str) {
+        if let Some(document) = self.documents.get_mut(name) {
+            document.have = None;
+        }
         self.fetch(name);
     }
 
@@ -390,6 +423,7 @@ impl Guest {
     pub fn disconnect(&mut self) {
         self.room.disconnect();
         self.serve.clear();
+        self.current = false;
         self.tell(GuestEvent::PeopleChanged);
     }
 
@@ -408,7 +442,17 @@ impl Guest {
                 }
                 self.tell(GuestEvent::PeopleChanged);
             }
-            Heard::Dropped(_) | Heard::Left(_) | Heard::RoleChanged(_) => {
+            Heard::Dropped(_) | Heard::Left(_) => {
+                self.current &= self.host_connected();
+                self.tell(GuestEvent::PeopleChanged);
+            }
+            Heard::RoleChanged => {
+                if self.current {
+                    let names: Vec<String> = self.documents.keys().cloned().collect();
+                    for name in names {
+                        self.offer(&name);
+                    }
+                }
                 self.tell(GuestEvent::PeopleChanged);
             }
             Heard::Message(LiveFrameClass::Change, _, content) => {
@@ -425,28 +469,26 @@ impl Guest {
         }
     }
 
-    /// This app or the host was away. Ask for everything that may have
-    /// changed, and say what is still wanted.
+    /// This app or the host was away. The list says what is to be fetched and
+    /// sent again.
     fn start_over(&mut self) {
         self.fetcher.start_over();
         self.serve.clear();
         self.list.clear();
-        self.ask_host(&Request::Documents);
-        let asks: Vec<Request> = self
-            .mine
-            .iter_mut()
-            .map(|(name, mine)| {
-                mine.confirmed = false;
-                Request::Edit {
-                    document: name.clone(),
-                    from: mine.from,
-                    sent: mine.sent.as_ref().map(|(version, _)| version.digest),
+        self.current = false;
+        let host = self.host();
+        for document in self.documents.values_mut() {
+            document.asked = false;
+            if self.counts != host {
+                // Another app counts anew.
+                if let Some(have) = &mut document.have {
+                    have.number = 0;
                 }
-            })
-            .collect();
-        for ask in asks {
-            self.ask_host(&ask);
+                document.ahead.clear();
+            }
         }
+        self.counts = host;
+        self.ask_host(&Request::Documents);
     }
 
     fn told(&mut self, says: HostSays) {
@@ -466,13 +508,12 @@ impl Guest {
             }
             HostSays::Removed { document } => self.removed(&document),
             HostSays::Pieces { of } => self.serve.extend(of),
-            HostSays::Editing { document, editor } => {
-                if let Some(entry) = self.documents.get_mut(&document) {
-                    entry.editor = editor;
-                }
-            }
-            HostSays::MayEdit { document, from } => self.may_edit(&document, from),
-            HostSays::MayNotEdit { document, refusal } => self.may_not_edit(&document, refusal),
+            HostSays::Answered {
+                document,
+                change,
+                answer,
+            } => self.answered(&document, change, answer),
+            HostSays::Ids { from, to } => self.ids = Some(from..to),
             HostSays::Run { state } => self.tell(GuestEvent::Run(state)),
             HostSays::RunAnswer { yes } => self.tell(GuestEvent::RunAnswered { yes }),
         }
@@ -480,179 +521,246 @@ impl Guest {
 
     fn take_list(&mut self) {
         let list = mem::take(&mut self.list);
-        let before = mem::take(&mut self.documents);
-        self.documents = list
-            .into_iter()
-            .map(|entry| (entry.name.clone(), entry))
-            .collect();
-        self.listed = true;
-        for name in before.into_keys() {
-            if !self.documents.contains_key(&name) {
-                self.removed(&name);
-            }
-        }
-        let me = Some(self.room.me());
-        let names: Vec<(String, bool)> = self
+        let names: HashSet<&str> = list.iter().map(|entry| entry.name.as_str()).collect();
+        let gone: Vec<String> = self
             .documents
-            .values()
-            .map(|entry| (entry.name.clone(), entry.editor == me))
+            .keys()
+            .filter(|name| !names.contains(name.as_str()))
+            .cloned()
             .collect();
-        for (name, editor) in names {
-            if editor && !self.mine.contains_key(&name) {
-                // Given back while the connection was away.
-                self.give_back(&name);
-            }
-            self.want(&name);
+        for name in gone {
+            self.removed(&name);
+        }
+        self.listed = true;
+        self.current = true;
+        let mut names = Vec::with_capacity(list.len());
+        for entry in list {
+            names.push(entry.name.clone());
+            self.take_entry(entry);
+        }
+        for name in names {
+            self.offer(&name);
+            self.catch_up(&name);
         }
         self.request();
     }
 
-    fn removed(&mut self, name: &str) {
-        self.documents.remove(name);
-        self.have.remove(name);
-        self.wanted.remove(name);
-        self.ask_later.remove(name);
-        self.fetcher.forget(name);
-        if self.mine.contains_key(name) {
-            self.may_not_edit(name, Refusal::NotThere);
+    fn take_entry(&mut self, entry: Entry) {
+        if let Some(document) = self.documents.get_mut(&entry.name) {
+            document.shared(entry);
+        } else {
+            self.documents
+                .insert(entry.name.clone(), Document::new(entry));
         }
-        self.tell(GuestEvent::Removed {
-            document: name.to_owned(),
-        });
     }
 
-    fn may_edit(&mut self, name: &str, from: Digest) {
-        let Some(mine) = self.mine.get_mut(name) else {
-            return self.give_back(name);
-        };
-        let first = !mem::replace(&mut mine.given, true);
-        mine.confirmed = true;
-        let arrived = mine
-            .sent
-            .as_ref()
-            .is_some_and(|(version, _)| version.digest == from);
-        if arrived {
-            self.reached_host(name);
-        } else if mine.sent.is_some() {
-            self.show_drawn(name);
-        } else {
-            self.offer(name);
-        }
-        if first && self.edits(name) {
-            self.tell(GuestEvent::MayEdit {
+    fn removed(&mut self, name: &str) {
+        self.wanted.remove(name);
+        self.fetcher.forget_document(name);
+        if self.documents.remove(name).is_some() {
+            self.tell(GuestEvent::Removed {
                 document: name.to_owned(),
             });
         }
     }
 
-    /// The host has the change that was on its way. What is on screen is that
-    /// change or a later one, and stays.
-    fn reached_host(&mut self, name: &str) {
-        if let Some(mine) = self.mine.get_mut(name)
-            && let Some((version, _)) = mine.sent.take()
-        {
-            mine.from = version.digest;
-            self.have.insert(name.to_owned(), version.digest);
-            self.offer(name);
-        }
-    }
-
-    fn may_not_edit(&mut self, name: &str, refusal: Refusal) {
-        let Some(mine) = self.mine.remove(name) else {
+    fn answered(&mut self, name: &str, change: u64, answer: Answer) {
+        let Some(document) = self.documents.get_mut(name) else {
             return;
         };
-        let unsent = mine.next.or(mine.sent.map(|(_, content)| content));
-        if unsent.is_some() {
-            // What is on screen is not the host's any more.
-            self.have.remove(name);
+        let Some(mine) = document.mine.as_mut().filter(|mine| mine.number == change) else {
+            return;
+        };
+        match answer {
+            Answer::Taken(number) => mine.taken = Some(number),
+            Answer::Refused(refusal) => {
+                document.mine = None;
+                self.tell(GuestEvent::Refused {
+                    document: name.to_owned(),
+                    refusal,
+                });
+            }
         }
-        if !mine.given && matches!(refusal, Refusal::Changed { .. }) {
-            // The sheet changed while the request was on its way.
-            self.ask_later.insert(name.to_owned());
-        } else {
-            self.tell(GuestEvent::MayNotEdit {
-                document: name.to_owned(),
-                refusal,
-                unsent,
-            });
-        }
-        self.fetch(name);
     }
 
     fn changed(&mut self, change: Change, body: &[u8]) {
         match change {
             Change::Shared { entry, inline } => {
                 let name = entry.name.clone();
-                let digest = entry.version.digest;
-                let mine = entry.by == Some(self.room.me());
-                self.documents.insert(name.clone(), entry);
-                if let Some(edited) = self.mine.get(&name) {
-                    let sent = edited.sent.as_ref().map(|(version, _)| version.digest);
-                    if mine && sent == Some(digest) {
-                        self.reached_host(&name);
-                    }
-                } else if inline && Digest::of(body) == digest {
-                    self.fetcher.forget(&name);
-                    if self.have.get(&name) != Some(&digest) {
-                        self.arrived(&name, digest, body.into());
-                    }
-                } else {
-                    self.fetch(&name);
+                let version = entry.version;
+                self.take_entry(entry);
+                if inline && self.current && Digest::of(body) == version.digest {
+                    self.arrived(&name, version.digest, body.into());
                 }
+                self.fetch(&name);
+            }
+            Change::Step {
+                document,
+                number,
+                by,
+                answers,
+                digest,
+                size,
+                inline,
+            } => {
+                let me = self.room.me();
+                let Some(known) = self.documents.get_mut(&document) else {
+                    return;
+                };
+                if number > known.entry.number {
+                    known.entry.number = number;
+                    known.entry.by = by;
+                }
+                let content = (inline && Digest::of(body) == digest).then(|| body.into());
+                if known.have.as_ref().is_none_or(|have| have.number < number) {
+                    let mine = known.mine.as_ref().map(|mine| mine.number);
+                    let taken = by == Some(me) && answers.is_some() && answers == mine;
+                    let step = Step {
+                        by,
+                        taken,
+                        digest,
+                        size,
+                        content,
+                    };
+                    known.ahead.insert(number, step);
+                }
+                self.fetch(&document);
             }
             Change::Piece { want } => {
                 if let Some(Arrived::Complete(content)) = self.fetcher.receive(&want, body) {
-                    self.arrived(&want.document, want.digest, content);
+                    let Item { document, change } = want.item;
+                    if let Some(number) = change {
+                        if let Some(known) = self.documents.get_mut(&document)
+                            && let Some(step) = known.ahead.get_mut(&number)
+                        {
+                            step.content = Some(content);
+                        }
+                    } else {
+                        self.arrived(&document, want.digest, content);
+                    }
+                    self.catch_up(&document);
                 }
                 self.request();
             }
             Change::NotThere { want } => {
                 self.fetcher.not_there(&want);
+                if let Some(known) = self.documents.get_mut(&want.item.document)
+                    && let Some(number) = want.item.change
+                    && known.ahead.remove(&number).is_some()
+                {
+                    // Without it the later changes lead nowhere.
+                    known.have = None;
+                    self.catch_up(&want.item.document);
+                }
                 self.request();
             }
             Change::Drawn { .. } => {}
         }
     }
 
+    /// A document is here as a whole.
     fn arrived(&mut self, name: &str, digest: Digest, content: Content) {
-        self.have.insert(name.to_owned(), digest);
+        let Some(document) = self.documents.get_mut(name) else {
+            return;
+        };
+        let version = document.entry.version;
+        let newer = document
+            .have
+            .as_ref()
+            .is_none_or(|have| have.number < version.number);
+        if version.digest != digest || !newer {
+            return;
+        }
+        document.have = Some(Have {
+            number: version.number,
+            digest: Some(digest),
+        });
+        let later = document.ahead.split_off(&(version.number + 1));
+        let in_it = mem::replace(&mut document.ahead, later);
+        document.asked = false;
+        let taken = in_it.values().any(|step| step.taken)
+            || document
+                .mine
+                .as_ref()
+                .is_some_and(|mine| mine.taken.is_some_and(|number| number <= version.number));
+        if taken {
+            document.mine = None;
+        }
+        self.fetcher.forget(&document.whole());
         self.tell(GuestEvent::Content {
             document: name.to_owned(),
             content,
+            taken,
         });
-        if self.ask_later.contains(name) {
-            self.edit(name);
-        }
     }
 
     fn fetch(&mut self, name: &str) {
-        self.want(name);
+        self.catch_up(name);
         self.request();
     }
 
-    /// Note that a document is to be fetched, if this app lacks its present
-    /// state.
-    fn want(&mut self, name: &str) {
-        let Some(entry) = self.documents.get(name) else {
+    /// Go on to the present state as far as what is here leads, and note what
+    /// is missing for the rest.
+    fn catch_up(&mut self, name: &str) {
+        while let Some(event) = self.next_change(name) {
+            self.tell(event);
+        }
+        let Some(document) = self.documents.get_mut(name).filter(|_| self.current) else {
             return;
         };
-        let Version { digest, size, .. } = entry.version;
-        if self.have.get(name) == Some(&digest) || self.mine.contains_key(name) {
-            return self.fetcher.forget(name);
+        if document.is_current() {
+            return self.fetcher.forget(&document.whole());
         }
-        let rank = match entry.kind {
+        let rank = match document.entry.kind {
             DocumentKind::Project => 0,
             _ if self.looks_at.as_deref() == Some(name) => 1,
             DocumentKind::Sheet => 2,
             DocumentKind::File => 3,
-            DocumentKind::Result => {
-                if size > AUTOMATIC_BYTES && !self.wanted.contains(name) {
-                    return;
-                }
-                4
-            }
+            DocumentKind::Result => 4,
         };
-        self.fetcher.want(name, digest, size, rank);
+        if let Some(have) = document.have.as_ref().map(|have| have.number) {
+            if let Some(next) = document.ahead.get(&(have + 1)) {
+                let item = document.change(have + 1);
+                return self.fetcher.want(item, next.digest, next.size, rank);
+            }
+            if have >= document.entry.steps_from {
+                if !mem::replace(&mut document.asked, true) {
+                    self.ask_host(&Request::Steps {
+                        document: name.to_owned(),
+                        after: have,
+                    });
+                }
+                return;
+            }
+        }
+        let version = document.entry.version;
+        let large = document.entry.kind == DocumentKind::Result && version.size > AUTOMATIC_BYTES;
+        if !large || self.wanted.contains(name) {
+            let item = document.whole();
+            self.fetcher.want(item, version.digest, version.size, rank);
+        }
+    }
+
+    /// The change that leads on from what this app holds, if it is here.
+    fn next_change(&mut self, name: &str) -> Option<GuestEvent> {
+        let document = self.documents.get_mut(name)?;
+        let have = document.have.as_mut()?;
+        let number = have.number + 1;
+        let content = document.ahead.get_mut(&number)?.content.take()?;
+        let step = document.ahead.remove(&number)?;
+        *have = Have {
+            number,
+            digest: None,
+        };
+        if step.taken {
+            document.mine = None;
+        }
+        Some(GuestEvent::Changed {
+            document: name.to_owned(),
+            content,
+            by: step.by,
+            taken: step.taken,
+        })
     }
 
     fn request(&mut self) {

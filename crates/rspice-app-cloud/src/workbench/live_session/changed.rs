@@ -1,8 +1,9 @@
 //! The host's project, as it is now, in the place of its earlier state.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use rspice_app_services::io::restore_execution_context;
+use rspice_design::schematic::change::Pages;
 
 use super::sheets;
 use crate::io::ProjectSnapshot;
@@ -14,12 +15,12 @@ use crate::workbench::app_state::Model;
 ///
 /// The guest stays where they are: the tabs, the page of each sheet, the
 /// results and their windows are theirs. The sheets `keep` stay as they are
-/// here, with their undo. After an error `model` is of no use.
+/// here, with their undo, and with their objects on these pages. After an error `model` is of no use.
 pub fn put_changed(
     model: &mut Model,
     mut project: ProjectSnapshot,
     access: OpenedReadOnly,
-    keep: &HashSet<String>,
+    keep: &HashMap<String, Pages>,
 ) -> Result<(), String> {
     let mut context =
         (project.file.execution_context.take()).ok_or("The project has no simulation setup.")?;
@@ -63,10 +64,6 @@ pub fn put_changed(
     theirs.visualization_documents_modified = mine.visualization_documents_modified.clone();
     theirs.visualization_documents_changed_at = mine.visualization_documents_changed_at.clone();
 
-    let kept_pages: Vec<_> = keep
-        .iter()
-        .map(|view| (view.clone(), sheets::pages(model, view)))
-        .collect();
     let symbols = model.workspace.session.symbol_sessions.clone();
     let mut workspace =
         ProjectWorkspace::from_parts(project.file.workspace, project.workspace_session);
@@ -81,11 +78,11 @@ pub fn put_changed(
         let Some(mut drawing) = model.workspace.clone_schematic_editor(&view) else {
             continue;
         };
-        if !keep.contains(&view)
+        if !keep.contains_key(&view)
             && let Some(theirs) = workspace.content.schematic_buffers.get(&view)
         {
             let theirs = SchematicSnapshot::capture(theirs.document());
-            sheets::replace(&mut drawing, &theirs, None);
+            sheets::replace(&mut drawing, &theirs);
         }
         workspace.insert_schematic_editor(view, drawing);
     }
@@ -95,15 +92,9 @@ pub fn put_changed(
     model.library_files = library_files;
     model.sim_setup = plan;
     model.model_library_manager = models;
-    for (view, pages) in kept_pages {
-        if let Some(drawing) = model
-            .workspace
-            .content
-            .schematic_buffers
-            .get(&view)
-            .cloned()
-        {
-            sheets::put_pages(model, &view, &drawing, &pages)?;
+    for (view, pages) in keep {
+        if (model.workspace.content.schematic_buffers).contains_key(view) {
+            sheets::put_pages(model, view, pages)?;
         }
     }
     model.set_opened_read_only(Some(access));

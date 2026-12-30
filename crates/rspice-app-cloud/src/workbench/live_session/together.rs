@@ -8,6 +8,9 @@ use super::Live;
 use crate::product::ProjectId;
 use crate::services::live_sessions::{Choices, Facts, Person, Phase, Side, State};
 
+/// No object of a project that a test shares has a higher id.
+const HIGHEST_ID: u64 = 10_000;
+
 /// Ada hosts, and Max has joined.
 pub struct Together {
     ada: Seat,
@@ -27,7 +30,10 @@ impl Together {
             max: seat(2),
             choices,
         };
-        host.stand(this.state(true, Side::Host(Host::new(this.ada))), project);
+        host.stand(
+            this.state(true, Side::Host(Host::new(this.ada, HIGHEST_ID))),
+            project,
+        );
         guest.stand(
             this.state(false, Side::Guest(Guest::new(this.max))),
             project,

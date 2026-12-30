@@ -668,22 +668,6 @@ impl Request for CloseForHostsProject {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
-/// Who edits a sheet in the live session, chosen above the sheet. Each names
-/// the key of its cell view.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LiveSheetAction {
-    /// A guest asks to edit it.
-    Edit(String),
-    /// A guest is done with it.
-    Done(String),
-    /// The host edits it again.
-    TakeOver(String),
-}
-
-impl Request for LiveSheetAction {
-    const DRAIN: Drain = Drain::LiveSessionPump;
-}
-
 /// Get a result of the live session's host that waits to be asked for. It
 /// names the document that holds the result.
 #[derive(Clone, Debug)]

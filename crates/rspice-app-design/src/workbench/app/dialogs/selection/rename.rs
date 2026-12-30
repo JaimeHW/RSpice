@@ -375,7 +375,9 @@ fn count(value: usize, one: &str, many: &str) -> Option<String> {
 
 fn rename_session_error(dialog: &RenameSelectionDialogState, model: &Model) -> Option<String> {
     if model.schematic_edit_read_only() {
-        return Some("The active schematic is read-only; no name can be changed.".to_owned());
+        return Some(model.refused_for_somebody_else().unwrap_or_else(|| {
+            "The active schematic is read-only; no name can be changed.".to_owned()
+        }));
     }
     if dialog.design_execution_epoch != model.design_execution_epoch {
         return Some(

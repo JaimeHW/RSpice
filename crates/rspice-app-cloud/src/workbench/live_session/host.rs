@@ -1,28 +1,31 @@
 //! The host's project, as the others see it.
 //!
-//! The project goes out as documents, each when it changed: a sheet soon after
-//! the last stroke, everything else when it has settled. A guest's drawing goes
-//! into the project as one step that Undo takes back.
+//! The project goes out as documents. A sheet goes out as a whole once, and
+//! then change by change: the host's own after each step, and what guests drew
+//! once it is in. What comes first has the object. Everything else goes out as
+//! a whole when it has changed and settled.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use rspice_cloud_live::{Content, Digest, DocumentKind, Host, HostEvent, RunState, Seat, Uuid};
+use rspice_cloud_live::{
+    Content, Digest, DocumentKind, Host, HostEvent, Refusal, RunState, Seat, Uuid,
+};
+use rspice_design::schematic::change::{Drawing, DrawingView};
+use rspice_design::schematic::together::HostedDrawing;
 
-use super::documents::{self, Document, Judged, Sheet};
-use super::sheets::{self, Stamp};
+use super::documents::{self, Document, Judged};
+use super::holding::Held;
+use super::sheets::{self, Ids, Stamp};
 use super::{OpenProject, Work};
 use crate::product::{ProjectId, RunId};
 use crate::services::live_sessions::{LiveSession, Side, State};
 use crate::state::write_policy::LiveEditing;
-use crate::state::{PreflightRemediation, SheetId, SimulationRun, SimulationRunLifecycle};
+use crate::state::{PreflightRemediation, SimulationRun, SimulationRunLifecycle};
 use crate::workbench::app_state::Model;
 use crate::workbench::lifecycle::project_lifecycle::{self, WorkingStamp};
 use rspice_app_services::io::capture_run;
-use rspice_design::schematic::owned::Schematic;
 
-/// How long a sheet stays as it is before the others get it.
-const SHEET_SETTLES: Duration = Duration::from_millis(150);
 /// How long the project stays as it is before the others get it.
 const PROJECT_SETTLES: Duration = Duration::from_millis(600);
 /// The project goes out at least this often while it never settles.
@@ -33,18 +36,18 @@ const HELD_RESULT: usize = 1 << 20;
 /// How often the others hear how far a run is.
 const RUN_SHOWN: Duration = Duration::from_millis(250);
 
-/// How a sheet stands with the others.
+/// A sheet, and how the others have it.
 #[derive(Default)]
-struct Shown {
-    seen: Stamp,
-    since: Duration,
-    /// The state that was made into a document last.
-    made: Option<Stamp>,
-    /// What that document was.
-    digest: Option<Digest>,
-    /// How the sheet stood once the newest drawing of a guest was put in. The
-    /// others have it already.
-    installed: Option<Stamp>,
+struct SharedSheet {
+    /// The drawing as the others were told of it. `None` until the sheet is
+    /// packed for the first time.
+    drawing: Option<HostedDrawing>,
+    /// The others can get it.
+    shared: bool,
+    /// The state of the drawing that `drawing` is.
+    seen: Option<Stamp>,
+    /// What guests did to it and have no answer to, oldest first.
+    drawn: VecDeque<(Seat, Content)>,
 }
 
 /// What of a result shows whether it is another one than before.
@@ -56,18 +59,11 @@ struct ResultMark {
     label: String,
 }
 
-struct Installing {
-    view: String,
-    by: Seat,
-    content: Content,
-    onto: Stamp,
-    work: Work<Result<Sheet, String>>,
-}
-
-struct MadeSheet {
-    view: String,
-    stamp: Stamp,
-    made: Result<Document, String>,
+/// Sheets that are being packed as a whole. Nothing goes out about them, and
+/// nothing goes into them, until that is done.
+struct Packing {
+    views: HashSet<String>,
+    work: Work<Vec<(String, Result<Document, String>)>>,
 }
 
 struct MadeResult {
@@ -81,15 +77,16 @@ pub(super) struct HostsProject {
     stamp: Option<(WorkingStamp, Judged)>,
     /// When the project changed first since it was taken, and when last.
     moved: Option<(Duration, Duration)>,
-    making: Option<Work<Result<Vec<Document>, String>>>,
-    sheets: HashMap<String, Shown>,
-    making_sheets: Option<Work<Vec<MadeSheet>>>,
-    /// Drawings of guests that wait to be put in, by the key of the sheet.
-    drawn: BTreeMap<String, (Seat, Content)>,
-    installing: Option<Installing>,
+    making: Option<Work<Result<(Digest, Vec<Document>), String>>>,
+    /// What the project was, when it was shared last, without what goes with
+    /// its sheets.
+    shared: Option<Digest>,
+    sheets: HashMap<String, SharedSheet>,
+    packing: Option<Packing>,
+    ids: Ids,
     results: HashMap<RunId, ResultMark>,
     making_result: Option<Work<MadeResult>>,
-    /// Results that somebody fetches.
+    /// Sheets and results that somebody fetches as a whole.
     needed: BTreeSet<String>,
     pub run: Option<RunState>,
     run_shown: Duration,
@@ -116,10 +113,10 @@ impl HostsProject {
             stamp: None,
             moved: None,
             making: None,
+            shared: None,
             sheets: HashMap::new(),
-            making_sheets: None,
-            drawn: BTreeMap::new(),
-            installing: None,
+            packing: None,
+            ids: Ids::default(),
             results: HashMap::new(),
             making_result: None,
             needed: BTreeSet::new(),
@@ -134,23 +131,11 @@ impl HostsProject {
         self.id
     }
 
-    /// The host edits the sheet again. What a guest drew and the host's app
-    /// had not put in yet goes back to that guest.
-    pub fn take_over(&mut self, session: &LiveSession, view: &str) {
-        self.drawn.remove(view);
-        self.installing
-            .take_if(|installing| installing.view == view);
-        session.with(|state, _| {
-            if let Some(host) = host(state) {
-                host.take_over(&documents::sheet_name(view));
-            }
-        });
-    }
-
     pub fn pump(
         &mut self,
         session: &LiveSession,
         open: &mut OpenProject<'_>,
+        held: Held,
     ) -> Result<(), AnotherProject> {
         if !open.platform.project_lifecycle.is_open()
             || open.model.workspace.content.project.id() != self.id
@@ -160,23 +145,25 @@ impl HostsProject {
         let now = session.now();
         self.announce_waiting(session, open);
         self.hear(session, open);
-        self.install(session, open);
-        self.share_sheets(session, open.model, now);
+        self.share_sheets(session, open.model);
         self.share_project(session, open, now);
         self.share_results(session, open.model);
         self.show_run(session, open, now);
         session.with(|state, now| {
-            let live = editing(state);
             if let Some(host) = host(state) {
                 let view = sheets::in_front(open.model).filter(|_| open.shows_design());
-                let drawing = open.model.schematic.has_pending_operation();
                 let sheet = view.as_deref().map(documents::sheet_name);
-                host.hold(sheet.as_deref().filter(|_| drawing));
                 host.be_at(open.activity(sheet.as_deref()), now);
                 let (pointer, screen) = open.place(sheet.as_deref());
                 host.place(pointer, screen, now);
+                self.ids.give(open.model, host.ids());
+                open.model.set_live_editing(LiveEditing {
+                    hosting: true,
+                    may_edit: true,
+                    held,
+                    ..LiveEditing::default()
+                });
             }
-            open.model.set_live_editing(live);
         });
         Ok(())
     }
@@ -211,8 +198,10 @@ impl HostsProject {
                     content,
                     by,
                 } => {
-                    if let Some(view) = documents::sheet_of(&document) {
-                        self.drawn.insert(view.to_owned(), (by, content));
+                    let sheet =
+                        documents::sheet_of(&document).and_then(|view| self.sheets.get_mut(view));
+                    if let Some(sheet) = sheet {
+                        sheet.drawn.push_back((by, content));
                     }
                 }
                 HostEvent::Needed { document } => {
@@ -224,157 +213,116 @@ impl HostsProject {
                         "{name} asks you to run the simulation. Answer in the live session panel."
                     ));
                 }
-                HostEvent::EditorChanged { .. } | HostEvent::PeopleChanged => {}
+                HostEvent::PeopleChanged => {}
             }
         }
     }
 
-    /// Put what guests drew into the project, one sheet after the other.
-    fn install(&mut self, session: &LiveSession, open: &mut OpenProject<'_>) {
-        if let Some(read) = (self.installing.as_ref()).and_then(|doing| doing.work.finished())
-            && let Some(Installing {
-                view,
-                by,
-                content,
-                onto,
-                ..
-            }) = self.installing.take()
-        {
-            let name = session.name(by.account);
-            // A sheet that moved in the meantime takes the drawing anew.
-            let still = sheets::settled(open.model, &view)
-                .is_some_and(|drawing| sheets::stamp(open.model, &view, drawing) == onto);
-            let put = match read {
-                Some(Ok(_)) if !still => {
-                    self.drawn.entry(view).or_insert((by, content));
-                    return;
-                }
-                Some(Ok(sheet)) => {
-                    let step = format!("changes by {name}");
-                    sheets::show(open.model, &view, &sheet, Some(&step))
-                }
-                Some(Err(why)) => Err(why),
-                None => Err("the drawing was not read".to_owned()),
-            };
-            let document = documents::sheet_name(&view);
-            let put_in = sheets::settled(open.model, &view)
-                .map(|drawing| sheets::stamp(open.model, &view, drawing));
+    /// Bring every sheet and what the others have of it together.
+    fn share_sheets(&mut self, session: &LiveSession, model: &mut Model) {
+        if let Some(packed) = (self.packing.as_ref()).and_then(|packing| packing.work.finished()) {
+            self.packing = None;
+            self.hand_out(session, packed.unwrap_or_default());
+        }
+        let there = &model.workspace.content.schematic_buffers;
+        let gone: Vec<String> = (self.sheets.keys())
+            .filter(|view| !there.contains_key(*view))
+            .cloned()
+            .collect();
+        for view in gone {
+            self.sheets.remove(&view);
             session.with(|state, _| {
-                let Some(host) = host(state) else {
-                    return;
-                };
-                let edits = host
-                    .document(&document)
-                    .is_some_and(|entry| entry.editor == Some(by));
-                if put.is_ok() {
-                    // Once the guest has gone, their last drawing goes to the
-                    // others like the host's own.
-                    self.sheets.entry(view).or_default().installed = put_in.filter(|_| edits);
-                    host.accept(&document);
-                } else {
-                    host.refuse(&document);
+                if let Some(host) = host(state) {
+                    host.remove(&documents::sheet_name(&view));
                 }
             });
-            if let Err(why) = put {
-                log::warn!("A drawing of a guest could not be put in: {why}");
-                open.model.report_warning(
-                    "Changes not taken over",
-                    format!(
-                        "RSpice could not read what {name} drew last. {name} has it on their \
-                         clipboard."
-                    ),
-                );
+        }
+        let views: Vec<String> = there.keys().cloned().collect();
+        let mut pack = Vec::new();
+        for view in views {
+            let is_packed =
+                (self.packing.as_ref()).is_some_and(|doing| doing.views.contains(&view));
+            if is_packed || sheets::settled(model, &view).is_none() {
+                continue;
+            }
+            let sheet = self.sheets.entry(view.clone()).or_default();
+            if sheet.shared {
+                sheet.tell(session, model, &view, None);
+                while let Some((by, content)) = sheet.drawn.pop_front() {
+                    sheet.decide(session, model, &view, by, &content);
+                }
+            }
+            let name = documents::sheet_name(&view);
+            let whole = if sheet.shared {
+                self.needed.contains(&name)
+            } else {
+                sheet.is_new(model, &view)
+            };
+            if whole
+                && self.packing.is_none()
+                && let Some(now) = drawing(model, &view)
+            {
+                self.needed.remove(&name);
+                sheet.drawing = Some(HostedDrawing::new(now.clone()));
+                sheet.seen = stamp(model, &view);
+                pack.push((view, now));
             }
         }
-        if self.installing.is_none()
-            && let Some(view) = self.drawn.keys().next().cloned()
-        {
-            let Some(drawing) = sheets::settled(open.model, &view) else {
+        if !pack.is_empty() {
+            self.packing = Some(Packing {
+                views: pack.iter().map(|(view, _)| view.clone()).collect(),
+                work: Work::start(session.repaint(), move || {
+                    (pack.into_iter())
+                        .map(|(view, drawing)| {
+                            let document = documents::from_sheet(&view, &drawing);
+                            (view, document)
+                        })
+                        .collect()
+                }),
+            });
+        }
+    }
+
+    /// Give the others the sheets that were packed as a whole.
+    fn hand_out(&mut self, session: &LiveSession, packed: Vec<(String, Result<Document, String>)>) {
+        session.with(|state, now| {
+            let Some(host) = host(state) else {
                 return;
             };
-            let onto = sheets::stamp(open.model, &view, drawing);
-            let mine = drawing.clone();
-            if let Some((by, content)) = self.drawn.remove(&view) {
-                let drawn = content.clone();
-                let work = Work::start(session.repaint(), move || {
-                    documents::to_my_sheet(&drawn, &mine)
-                });
-                self.installing = Some(Installing {
-                    view,
-                    by,
-                    content,
-                    onto,
-                    work,
-                });
-            }
-        }
-    }
-
-    fn share_sheets(&mut self, session: &LiveSession, model: &Model, now: Duration) {
-        if let Some(made) = self.making_sheets.as_ref().and_then(Work::finished) {
-            self.making_sheets = None;
-            session.with(|state, _| {
-                let Some(host) = host(state) else {
-                    return;
+            for (view, document) in packed {
+                let Some(sheet) = self.sheets.get_mut(&view) else {
+                    continue;
                 };
-                for MadeSheet { view, stamp, made } in made.unwrap_or_default() {
-                    let shown = self.sheets.entry(view).or_default();
-                    shown.made = Some(stamp);
-                    let sheet = match made {
-                        Ok(sheet) => sheet,
-                        Err(why) => {
-                            log::warn!("A sheet could not be shared: {why}");
-                            continue;
-                        }
-                    };
-                    let digest = Digest::of(&sheet.content);
-                    // Stamps only grow, so this also leaves out a drawing that
-                    // was put in before the newest one.
-                    let of_a_guest = shown.installed.is_some_and(|put_in| stamp <= put_in);
-                    if shown.digest.replace(digest) != Some(digest) && !of_a_guest {
-                        host.share(&sheet.name, sheet.kind, &sheet.title, sheet.content);
+                match document {
+                    Ok(document) if sheet.shared => {
+                        host.provide(&document.name, document.content, now);
                     }
+                    Ok(document) => {
+                        host.share(
+                            &document.name,
+                            document.kind,
+                            &document.title,
+                            document.content,
+                        );
+                        sheet.shared = true;
+                    }
+                    Err(why) => log::warn!("A sheet could not be shared: {why}"),
                 }
-            });
-        }
-        let keys = &model.workspace.content.schematic_buffers;
-        self.sheets.retain(|view, _| keys.contains_key(view));
-        let mut changed: Vec<(String, Stamp, Schematic, BTreeMap<u64, SheetId>)> = Vec::new();
-        for view in keys.keys() {
-            let Some(drawing) = sheets::settled(model, view) else {
-                continue;
-            };
-            let stamp = sheets::stamp(model, view, drawing);
-            let shown = self.sheets.entry(view.to_owned()).or_default();
-            if shown.seen != stamp {
-                shown.seen = stamp;
-                shown.since = now;
             }
-            let settled = shown.made.is_none() || now >= shown.since + SHEET_SETTLES;
-            if self.making_sheets.is_none() && settled && shown.made != Some(stamp) {
-                let pages = sheets::pages(model, view);
-                changed.push((view.to_owned(), stamp, drawing.clone(), pages));
-            }
-        }
-        if !changed.is_empty() {
-            self.making_sheets = Some(Work::start(session.repaint(), move || {
-                changed
-                    .into_iter()
-                    .map(|(view, stamp, drawing, pages)| MadeSheet {
-                        made: documents::from_sheet(&view, &drawing, &pages),
-                        view,
-                        stamp,
-                    })
-                    .collect()
-            }));
-        }
+        });
     }
 
     fn share_project(&mut self, session: &LiveSession, open: &OpenProject<'_>, now: Duration) {
         if let Some(made) = self.making.as_ref().and_then(Work::finished) {
             self.making = None;
             match made {
-                Some(Ok(documents)) => self.replace_documents(session, documents),
+                Some(Ok((digest, documents))) => {
+                    // Everybody would read the project again for it, so it
+                    // goes out only when it says something new.
+                    if self.shared.replace(digest) != Some(digest) {
+                        self.replace_documents(session, documents);
+                    }
+                }
                 Some(Err(why)) => log::warn!("The project could not be shared: {why}"),
                 None => {}
             }
@@ -569,6 +517,92 @@ impl HostsProject {
     }
 }
 
+fn stamp(model: &Model, view: &str) -> Option<Stamp> {
+    let drawing = model.drawing_under(view)?;
+    Some(sheets::stamp(model, view, drawing))
+}
+
+fn drawing(model: &Model, view: &str) -> Option<Drawing> {
+    Some(Drawing {
+        document: model.drawing_under(view)?.document().clone(),
+        pages: model.pages_of(view),
+    })
+}
+
+impl SharedSheet {
+    /// Whether the drawing changed since it could not be shared.
+    fn is_new(&self, model: &Model, view: &str) -> bool {
+        self.seen != stamp(model, view)
+    }
+
+    /// Tell the others what changed since they were told last. With `by` that
+    /// is the answer to a guest, who gets one in any case.
+    fn tell(&mut self, session: &LiveSession, model: &Model, view: &str, by: Option<Seat>) {
+        let stamp = stamp(model, view);
+        if by.is_none() && self.seen == stamp {
+            return;
+        }
+        self.seen = stamp;
+        let (Some(hosted), Some(drawing)) = (&mut self.drawing, model.drawing_under(view)) else {
+            return;
+        };
+        let pages = model.pages_of(view);
+        let change = hosted.tell(DrawingView {
+            document: drawing.document(),
+            pages: &pages,
+        });
+        let change = change.unwrap_or_default();
+        let shared = rspice_project::change_for_another_person(&change)
+            .map_err(|error| error.to_string())
+            .and_then(|change| {
+                let says_something = by.is_some() || !change.is_empty();
+                (says_something.then(|| documents::from_change(&change))).transpose()
+            });
+        match shared {
+            Ok(Some(content)) => session.with(|state, _| {
+                if let Some(host) = host(state) {
+                    host.change(&documents::sheet_name(view), content, by);
+                }
+            }),
+            Ok(None) => {}
+            Err(why) => log::warn!("A change of a sheet could not be shared: {why}"),
+        }
+    }
+
+    /// Put into the project what the guest `by` did, unless somebody was
+    /// first.
+    fn decide(
+        &mut self,
+        session: &LiveSession,
+        model: &mut Model,
+        view: &str,
+        by: Seat,
+        content: &[u8],
+    ) {
+        let read = |mine| {
+            let change = documents::to_change(content)?;
+            rspice_project::change_by_another_person(change, mine)
+                .map_err(|error| error.to_string())
+        };
+        let refusal = match model.drawing_under(view).map(|mine| read(mine.document())) {
+            None => Refusal::NotThere,
+            Some(Err(why)) => {
+                log::warn!("What a guest did could not be read: {why}");
+                Refusal::NotReadable
+            }
+            Some(Ok(change)) => match model.decide_on_change(view, &change) {
+                Ok(_) => return self.tell(session, model, view, Some(by)),
+                Err(_) => Refusal::TooLate,
+            },
+        };
+        session.with(|state, _| {
+            if let Some(host) = host(state) {
+                host.refuse(&documents::sheet_name(view), by, refusal);
+            }
+        });
+    }
+}
+
 fn mark(run: &SimulationRun) -> ResultMark {
     ResultMark {
         lifecycle: run.lifecycle,
@@ -626,35 +660,5 @@ fn ended(model: &Model) -> RunState {
                 |reason| rspice_project::without_folders(reason).into_owned(),
             ),
         },
-    }
-}
-
-/// Who edits what, for the sheets in the host's window.
-fn editing(state: &State) -> LiveEditing {
-    let Some(Side::Host(host)) = &state.side else {
-        return LiveEditing::default();
-    };
-    let elsewhere = host
-        .documents()
-        .filter_map(|entry| {
-            let editor = entry.editor?;
-            let view = documents::sheet_of(&entry.name)?;
-            let name = state
-                .facts
-                .as_ref()
-                .and_then(|facts| facts.name(editor.account));
-            Some((view.to_owned(), name.unwrap_or("A guest").to_owned()))
-        })
-        .collect();
-    LiveEditing {
-        hosting: true,
-        may_edit: true,
-        elsewhere,
-        waits: (!host.connected()).then(|| {
-            "RSpice is connecting to the live session again. The others do not see what you do \
-             until then."
-                .to_owned()
-        }),
-        ..LiveEditing::default()
     }
 }

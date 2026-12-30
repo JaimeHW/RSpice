@@ -10,6 +10,8 @@ mod changed;
 pub(crate) mod documents;
 mod follow;
 mod guest;
+mod guests_sheet;
+mod holding;
 mod host;
 mod people;
 mod sheets;
@@ -17,12 +19,13 @@ mod sheets;
 pub mod together;
 mod whereabouts;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 
 use rspice_app_services::workbench::platform::spawn_or_inline;
 pub use rspice_cloud_live::View;
 use rspice_cloud_live::{Person, RunState, Seat, Uuid};
+use rspice_design::schematic::change::Pages;
 use rspice_design::schematic::clipboard::ClipboardData;
 
 pub use changed::put_changed;
@@ -30,6 +33,7 @@ use follow::Following;
 pub use follow::{Followed, OnScreen, Stand};
 use guest::GuestsProject;
 pub(crate) use guest::hosts_results;
+use holding::{Held, Holding};
 use host::HostsProject;
 pub(crate) use people::Member;
 use people::People;
@@ -47,7 +51,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::app_state::PlatformState;
 use crate::workbench::app_state::run_preflight::PreflightDialogState;
 use crate::workbench::framework::feature::{DesignPort, HostsResult, LivePerson};
-use crate::workbench::framework::requests::{GetHostsResult, LiveSheetAction, OpenHostsProject};
+use crate::workbench::framework::requests::{GetHostsResult, OpenHostsProject};
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleSource, LifecycleView, SignalSetSource,
 };
@@ -71,6 +75,8 @@ pub struct OpenProject<'a> {
     pub preflight: &'a PreflightDialogState,
     /// What the window shows, for the others to see and to follow.
     pub on_screen: Option<OnScreen>,
+    /// The objects that this person is changing at the moment.
+    pub holds: Vec<u64>,
 }
 
 impl LifecycleSource for OpenProject<'_> {
@@ -98,12 +104,12 @@ pub enum Step {
         access: OpenedReadOnly,
     },
     /// Put the host's project, as it is now, in the place of its earlier
-    /// state. The sheets `keep` stay as they are here: the guest edits them,
-    /// or they are as the host has them.
+    /// state. The sheets `keep` stay as they are here, with their objects on
+    /// these pages: they follow the host change by change.
     Change {
         project: Box<ProjectSnapshot>,
         access: OpenedReadOnly,
-        keep: HashSet<String>,
+        keep: HashMap<String, Pages>,
     },
     ToClipboard(Box<ClipboardData>),
     /// The session is over, and the guest keeps the project as their own.
@@ -127,6 +133,7 @@ pub struct Live {
     /// How the last session ended.
     ended: Option<String>,
     people: People,
+    holding: Holding,
     following: Option<Following>,
     /// What the window shows, for the next [`Self::pump`].
     pub on_screen: Option<OnScreen>,
@@ -169,16 +176,11 @@ impl Live {
         self.ended = None;
     }
 
-    pub(crate) fn start(
-        &mut self,
-        account: &CloudAccountService,
-        choices: Choices,
-        project: ProjectId,
-    ) {
+    pub(crate) fn start(&mut self, account: &CloudAccountService, choices: Choices, model: &Model) {
         if let Some(connector) = account.live_connector() {
             self.hold(
-                LiveSession::start(connector, choices),
-                Project::Hosts(HostsProject::new(project)),
+                LiveSession::start(connector, choices, model.highest_object_id()),
+                Project::Hosts(HostsProject::new(model.workspace.content.project.id())),
             );
         }
     }
@@ -195,6 +197,7 @@ impl Live {
     fn hold(&mut self, session: LiveSession, project: Project) {
         self.ended = None;
         self.people = People::default();
+        self.holding = Holding::default();
         self.following = None;
         self.on_screen = None;
         self.ending = false;
@@ -280,7 +283,6 @@ impl Live {
     /// Meet the open project for this frame. What the application is to do
     /// about it is in [`Self::next_step`].
     pub fn pump(&mut self, open: &mut OpenProject<'_>) {
-        let action = open.workbench.outbox.take::<LiveSheetAction>();
         let opens = open.workbench.outbox.take::<OpenHostsProject>().is_some();
         if let Some(GetHostsResult(document)) = open.workbench.outbox.take() {
             self.get(&document);
@@ -294,6 +296,11 @@ impl Live {
         }
         let is_open = project.is_open();
         open.on_screen.take_if(|_| !is_open);
+        let held = if is_open {
+            (self.holding).meet(open, &session.state(), session.now())
+        } else {
+            Held::new()
+        };
         let mine = open.sheet_on_screen().filter(|_| is_open);
         let mine = says(&open.activity(mine.as_deref()), open.model, is_open);
         (self.people).follow(&session.state(), open.model, is_open, mine);
@@ -306,30 +313,24 @@ impl Live {
         if let (Some(on_screen), Some(theirs)) = (&mut open.on_screen, theirs) {
             on_screen.view = theirs.clone();
         }
+        // An object that was just drawn gets its page with this.
+        if let Some(says) = open.model.sync_active_schematic_for_frame() {
+            open.workbench.prompt(says);
+        }
         match project {
-            Project::Hosts(_) if self.ending => {
-                open.model.set_live_editing(LiveEditing::default());
-            }
+            Project::Hosts(_) if self.ending => alone_again(open.model),
             Project::Hosts(project) => {
-                if let Some(LiveSheetAction::TakeOver(view)) = action {
-                    project.take_over(session, &view);
-                }
-                if project.pump(session, open).is_err() {
-                    open.model.set_live_editing(LiveEditing::default());
+                if project.pump(session, open, held).is_err() {
+                    alone_again(open.model);
                     session.finish();
                     self.ending = true;
                 }
             }
             Project::Guests(project) => {
-                match action {
-                    Some(LiveSheetAction::Edit(view)) => project.edit(session, &view),
-                    Some(LiveSheetAction::Done(view)) => project.done(&view),
-                    _ => {}
-                }
                 if opens {
                     project.show();
                 }
-                project.pump(session, open, &mut self.steps);
+                project.pump(session, open, held, &mut self.steps);
             }
         }
     }
@@ -357,8 +358,8 @@ impl Live {
         };
         self.following = None;
         self.ended = Some(why.to_owned());
-        let Project::Guests(project) = project else {
-            open.model.set_live_editing(LiveEditing::default());
+        let Project::Guests(mut project) = project else {
+            alone_again(open.model);
             open.workbench.prompt(why);
             return;
         };
@@ -371,7 +372,7 @@ impl Live {
             "The project stays open as a copy of your own. Save it to keep it.".to_owned()
         } else {
             let host = session.host();
-            let leftover = project.leftover(&session, open);
+            let leftover = project.leftover(open);
             let lost = leftover.is_some();
             self.steps.extend(leftover.map(Step::ToClipboard));
             self.steps.push_back(Step::Close);
@@ -386,7 +387,7 @@ impl Live {
                 closed
             }
         };
-        open.model.set_live_editing(LiveEditing::default());
+        alone_again(open.model);
         open.model
             .report_warning("The live session is over", format!("{why} {what}"));
     }
@@ -523,6 +524,12 @@ impl Project {
             Self::Guests(project) => project.is_open(),
         }
     }
+}
+
+/// Nobody else is there any more to edit the project with.
+fn alone_again(model: &mut Model) {
+    model.set_live_editing(LiveEditing::default());
+    model.give_ids_from(None, 0);
 }
 
 /// Something that takes a while, done beside the window.

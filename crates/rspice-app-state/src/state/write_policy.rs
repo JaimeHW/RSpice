@@ -1,7 +1,7 @@
 //! What this process may write: the safe-mode policy it was started under, how
 //! the project was opened, and who edits what in a live session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::product::RunId;
 
@@ -219,20 +219,20 @@ impl LocalSafeModeState {
     }
 }
 
-/// Who edits which sheet of the open project in a live session. Empty while
+/// How the open project stands with the others in a live session. Empty while
 /// there is no session. Only the live session writes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveEditing {
     /// This window is the host's.
     pub hosting: bool,
-    /// The host lets this window ask to edit a sheet.
+    /// This window may draw on the sheets.
     pub may_edit: bool,
-    /// The sheets that this guest's window edits, by the key of the cell view.
-    pub here: HashSet<String>,
-    /// The sheets that this guest's window has asked to edit.
-    pub asked: HashSet<String>,
-    /// The sheets that somebody else edits, and who does.
-    pub elsewhere: HashMap<String, String>,
+    /// The sheets that the host removed and that are still on this guest's
+    /// screen, by the key of the cell view.
+    pub removed: HashSet<String>,
+    /// What others are changing at the moment: for the sheet under each key,
+    /// the objects, and who has them.
+    pub held: HashMap<String, BTreeMap<u64, String>>,
     /// The host's results that this guest's window has, and whether the host's
     /// app holds them for current. A guest's copy of the project leaves out
     /// what only the host's computer has, so it cannot say that itself.
@@ -240,6 +240,4 @@ pub struct LiveEditing {
     pub hosts_results: HashMap<RunId, Option<bool>>,
     /// Something that was drawn here has not reached the host.
     pub unsent: bool,
-    /// Why nothing goes back and forth at the moment, as a sentence.
-    pub waits: Option<String>,
 }

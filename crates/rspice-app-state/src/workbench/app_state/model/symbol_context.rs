@@ -3,8 +3,8 @@
 //! drawing's symbols, so each is one answer whichever part asks.
 
 use super::Model;
-use crate::state::SchematicState;
 use crate::state::symbol_context_cache::SymbolContextInputs;
+use rspice_design::schematic::owned::Schematic;
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -22,16 +22,16 @@ impl Model {
     /// A fingerprint of everything the open drawing's symbols resolve from:
     /// the libraries and every schematic buffer's topology.
     pub(crate) fn symbol_context_revision(&self) -> u64 {
-        self.symbol_revision_by(SchematicState::topology_version)
+        self.symbol_revision_by(Schematic::topology_version)
     }
 
     /// [`Self::symbol_context_revision`] for something begun on a drawing
     /// here, which goes on when others only drew elsewhere.
     pub(crate) fn own_symbol_revision(&self) -> u64 {
-        self.symbol_revision_by(SchematicState::own_topology_version)
+        self.symbol_revision_by(Schematic::own_topology_version)
     }
 
-    fn symbol_revision_by(&self, version: impl Fn(&SchematicState) -> u64) -> u64 {
+    fn symbol_revision_by(&self, version: impl Fn(&Schematic) -> u64) -> u64 {
         let mut hasher = DefaultHasher::new();
         self.library_manager.revision().hash(&mut hasher);
         self.workspace

@@ -24,10 +24,10 @@ pub enum DocumentKind {
     Result,
 }
 
-/// One state of a document.
+/// A state of a document that can be fetched whole.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Version {
-    /// Counts the document's changes in this session.
+    /// How many changes the document had seen in this session.
     pub number: u64,
     pub digest: Digest,
     pub size: u64,
@@ -40,11 +40,16 @@ pub struct Entry {
     pub kind: DocumentKind,
     /// What a person calls it.
     pub title: String,
+    /// Counts the document's changes in this session.
+    pub number: u64,
+    /// The last state that the host holds whole. The changes since lead from
+    /// there to the present one.
     pub version: Version,
-    /// Who made the last change.
+    /// The oldest state from which the changes that the host still has lead to
+    /// the present one.
+    pub steps_from: u64,
+    /// Who made the last change. Nobody means that the host did.
     pub by: Option<Seat>,
-    /// Who edits it now. Nobody means that the host does.
-    pub editor: Option<Seat>,
 }
 
 /// A point on a sheet.
@@ -90,10 +95,19 @@ pub(crate) struct Place {
     pub view: Option<View>,
 }
 
+/// Something that travels in pieces: a document, or one change to it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Item {
+    pub document: String,
+    /// The number of the change: the host's for what everybody hears, and the
+    /// guest's own for what that guest offers.
+    pub change: Option<u64>,
+}
+
 /// A piece that an app lacks: `PIECE_BYTES` from `offset`, or what is left.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Want {
-    pub document: String,
+    pub item: Item,
     pub digest: Digest,
     pub offset: u64,
 }
@@ -106,55 +120,70 @@ pub(crate) enum Request {
     Documents,
     /// For pieces of at most `PIECE_BYTES` together.
     Pieces { of: Vec<Want> },
-    /// To edit a sheet, of which it shows the state `from`. After a break it
-    /// may have sent the state `sent` without hearing whether that arrived.
-    Edit {
-        document: String,
-        from: Digest,
-        sent: Option<Digest>,
-    },
-    /// To take the right to edit back.
-    Done { document: String },
+    /// For the changes to a document since the state `after`.
+    Steps { document: String, after: u64 },
+    /// For what came of a change that the server may have held back: this
+    /// person only looks now.
+    Answer { document: String, change: u64 },
     /// To run the simulation.
     Run,
 }
 
-/// What goes with a document's content, in both directions.
+/// What goes with content, in both directions.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", tag = "is")]
 pub(crate) enum Change {
-    /// The host has a new state of a document. The content follows the header
-    /// if it is small.
+    /// The host has a document whole. The content follows the header if it is
+    /// small.
     Shared { entry: Entry, inline: bool },
-    /// A guest drew on the state `from`. The content follows if it is small.
+    /// Somebody changed a document, and `number` counts it. The content follows
+    /// if it is small.
+    Step {
+        document: String,
+        number: u64,
+        by: Option<Seat>,
+        /// The number of the change of theirs that this is the answer to.
+        answers: Option<u64>,
+        digest: Digest,
+        size: u64,
+        inline: bool,
+    },
+    /// A guest offers a change, and `number` counts those of that guest. The
+    /// content follows if it is small.
     Drawn {
         document: String,
-        version: Version,
-        from: Digest,
+        number: u64,
+        digest: Digest,
+        size: u64,
         inline: bool,
     },
     /// The piece that was asked for.
     Piece { want: Want },
-    /// That state of the document is gone.
+    /// The app does not have that any more.
     NotThere { want: Want },
 }
 
-/// Why somebody may not edit a sheet, or no longer.
+/// Why a change did not go in.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case", tag = "because")]
+#[serde(rename_all = "snake_case")]
 pub enum Refusal {
     /// The host lets this person look only.
     NotAllowed,
-    /// Somebody else edits it.
-    Busy { editor: Seat },
-    /// It changed since the state that the person has.
-    Changed { by: Option<Seat> },
-    /// The host took over.
-    TakenBack,
+    /// Somebody else changed the same thing first.
+    TooLate,
     /// The host's app could not read the change.
     NotReadable,
-    /// The host has no such sheet.
+    /// The host has no such document.
     NotThere,
+}
+
+/// What came of a guest's change.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Answer {
+    /// It is in, as the document's change of this number.
+    Taken(u64),
+    Refused(Refusal),
 }
 
 /// How a run on the host's computer stands.
@@ -207,19 +236,18 @@ pub(crate) enum HostSays {
     Pieces {
         of: Vec<Want>,
     },
-    Editing {
+    /// What came of a guest's change. If it went in, the change that everybody
+    /// hears of says so too. This is for whoever missed that.
+    Answered {
         document: String,
-        editor: Option<Seat>,
+        change: u64,
+        answer: Answer,
     },
-    /// The state to draw on is `from`.
-    MayEdit {
-        document: String,
-        from: Digest,
-    },
-    MayNotEdit {
-        document: String,
-        #[serde(flatten)]
-        refusal: Refusal,
+    /// The numbers from `from` up to and without `to` are for new objects of
+    /// this app. No other app in the session uses them.
+    Ids {
+        from: u64,
+        to: u64,
     },
     Run {
         #[serde(flatten)]

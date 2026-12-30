@@ -6,6 +6,7 @@
 
 use rspice_design::schematic::owned::ByOthers;
 use rspice_schematic_editor::requests::EditorRequestSource;
+use rspice_schematic_editor::session::tool::Tool;
 
 use crate::state::write_policy::{LiveEditing, OpenedReadOnly};
 use crate::state::{CellViewRef, SchematicDocumentPolicy, SchematicSnapshot, Selection};
@@ -25,8 +26,7 @@ pub enum ReadOnlyCause {
     LockedElsewhere,
     /// The view is a master of a read-only library.
     ReadOnlyLibrary,
-    /// In a live session somebody else edits the sheet, or the project is the
-    /// host's.
+    /// The project is somebody else's, who hosts a live session.
     LiveSession,
 }
 
@@ -79,48 +79,76 @@ impl Model {
     /// session edits sheets of a project that is otherwise the host's.
     pub fn project_keeps_read_only(&self, view: &CellViewRef) -> bool {
         self.safe_mode.safe_mode_read_only()
-            || (self.safe_mode.opened_read_only.is_some() && !self.live.here.contains(&view.key()))
+            || (self.safe_mode.opened_read_only.is_some() && !self.live_session_lets_draw(view))
+    }
+
+    /// Whether this is the project of a live session's host, who lets this
+    /// window draw on `view`.
+    fn live_session_lets_draw(&self, view: &CellViewRef) -> bool {
+        let key = view.key();
+        self.safe_mode.hosts_project()
+            && self.live.may_edit
+            && !self.live.removed.contains(&key)
+            && self.workspace.content.schematic_buffers.contains_key(&key)
     }
 
     fn live_session_keeps(&self, view: &CellViewRef) -> bool {
-        let key = view.key();
-        self.live.elsewhere.contains_key(&key)
-            || (self.safe_mode.hosts_project() && !self.live.here.contains(&key))
+        self.safe_mode.hosts_project() && !self.live_session_lets_draw(view)
     }
 
-    /// Why a live session lets nobody edit `view` here, as a sentence, or
+    /// Why a live session lets this window not edit `view`, as a sentence, or
     /// `None` while it does.
     pub fn live_session_refusal(&self, view: &CellViewRef) -> Option<String> {
         if !self.live_session_keeps(view) {
             return None;
         }
-        if let Some(name) = self.live.elsewhere.get(&view.key()) {
-            return Some(format!("{name} is editing this sheet."));
-        }
         let Some(OpenedReadOnly::LiveSession { host, .. }) = &self.safe_mode.opened_read_only
         else {
             return None;
         };
-        let drawing = self
-            .workspace
-            .content
-            .schematic_buffers
-            .contains_key(&view.key());
-        Some(if self.live.may_edit && drawing {
-            format!(
-                "This is {host}\u{2019}s project. To change this sheet, choose \u{201c}Edit this \
-                 sheet\u{201d} above it."
-            )
+        let key = view.key();
+        let is_drawing = self.workspace.content.schematic_buffers.contains_key(&key);
+        Some(if self.live.removed.contains(&key) {
+            format!("{host} removed this sheet.")
+        } else if is_drawing && !self.live.may_edit {
+            format!("This is {host}\u{2019}s project. {host} lets you look, but not edit.")
         } else {
             format!("This is {host}\u{2019}s project. Only {host} can change this.")
         })
     }
 
+    /// Who else in the live session is changing something that is selected on
+    /// the drawing in front, as a sentence. It is theirs until they are done;
+    /// what is not about the selection, such as a new wire, is not refused.
+    pub fn held_by_somebody_else(&self) -> Option<String> {
+        if self.live.held.is_empty() {
+            return None;
+        }
+        let editor = &self.schematic.session.editor;
+        let front = self.workspace.content.active_schematic_reference().key();
+        let held = self.live.held.get(&front)?;
+        if editor.tool != Tool::Select {
+            return None;
+        }
+        let (id, name) = held
+            .iter()
+            .find(|(id, _)| editor.selection.has_object(**id))?;
+        let object = self.schematic.document().object_name(*id);
+        let object = object.as_deref().unwrap_or("this");
+        Some(format!("{name} is changing {object}."))
+    }
+
+    /// Why an edit of the drawing in front is refused on account of somebody
+    /// else in the live session, as a sentence.
+    pub fn refused_for_somebody_else(&self) -> Option<String> {
+        self.live_session_refusal(&self.workspace.content.active_view)
+            .or_else(|| self.held_by_somebody_else())
+    }
+
     /// Whether the drawing of `view` takes no edit: the project is read-only,
-    /// the view's library is, or somebody else in a live session edits it.
+    /// or the view's library is.
     pub fn drawing_read_only(&self, view: &CellViewRef) -> bool {
         self.project_keeps_read_only(view)
-            || self.live.elsewhere.contains_key(&view.key())
             || self
                 .library_manager
                 .get_library(&view.library)
@@ -135,7 +163,7 @@ impl Model {
         self.answer_every_drawing();
     }
 
-    /// Set who edits which sheet in the live session.
+    /// Set how the project stands with the others in the live session.
     pub fn set_live_editing(&mut self, live: LiveEditing) {
         if self.live != live {
             self.live = live;
@@ -164,8 +192,11 @@ impl Model {
     ///
     /// Safe mode can be activated after a tool or dialog was armed, so callers
     /// must not rely only on the persisted schematic flag captured earlier.
+    /// Somebody else in a live session may be changing what is selected, too.
     pub fn schematic_edit_read_only(&self) -> bool {
-        self.schematic.session.read_only || self.active_view_read_only()
+        self.schematic.session.read_only
+            || self.active_view_read_only()
+            || self.held_by_somebody_else().is_some()
     }
 }
 
@@ -220,7 +251,8 @@ impl SchematicEditAuthority {
     pub fn validate(&self, state: &impl AsRef<Model>, command: &str) -> Result<(), String> {
         let model = state.as_ref();
         if model.schematic_edit_read_only() {
-            return Err("The active schematic is read-only.".to_owned());
+            return Err((model.refused_for_somebody_else())
+                .unwrap_or_else(|| "The active schematic is read-only.".to_owned()));
         }
         self.validate_presentation(state, command)
     }

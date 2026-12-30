@@ -173,8 +173,14 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
-    pub(crate) fn start(connector: &Connector, choices: Choices) -> Self {
-        Self::open(connector, true, driver::Opening::Host(choices))
+    /// Host a session for a project in which no object has an id above
+    /// `highest_id`.
+    pub(crate) fn start(connector: &Connector, choices: Choices, highest_id: u64) -> Self {
+        let opening = driver::Opening::Host {
+            choices,
+            highest_id,
+        };
+        Self::open(connector, true, opening)
     }
 
     pub(crate) fn join(connector: &Connector, code: String) -> Self {

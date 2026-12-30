@@ -93,6 +93,10 @@ impl DesignPort for NullPorts {
     fn canvas_hover(&self) -> Option<(f64, f64)> {
         None
     }
+
+    fn object_being_edited(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// A fresh session holds no canvas gesture to let go of.

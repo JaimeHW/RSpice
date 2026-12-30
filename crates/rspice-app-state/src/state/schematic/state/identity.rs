@@ -24,6 +24,10 @@ impl SchematicState {
         self.design.identity_cursor()
     }
 
+    pub(crate) fn give_ids_from(&mut self, range: Option<std::ops::Range<u64>>, next: u64) {
+        self.design.give_ids_from(range, next);
+    }
+
     /// Get the current topology version
     ///
     /// This version is incremented whenever the schematic topology changes

@@ -79,7 +79,7 @@ pub(crate) enum Heard<'a> {
     Arrived(Seat),
     Dropped(Seat),
     Left(Seat),
-    RoleChanged(Seat),
+    RoleChanged,
     Message(LiveFrameClass, Seat, &'a [u8]),
     Nothing,
 }
@@ -222,7 +222,7 @@ impl Room {
                     self.show_again();
                     Heard::Connected
                 }
-                LiveArrival::Role => Heard::RoleChanged(seat),
+                LiveArrival::Role => Heard::RoleChanged,
                 LiveArrival::Dropped | LiveArrival::Left => Heard::Nothing,
             };
         }
@@ -245,7 +245,7 @@ impl Room {
                 if let Some(person) = self.people.get_mut(&seat) {
                     person.role = role;
                 }
-                Heard::RoleChanged(seat)
+                Heard::RoleChanged
             }
             LiveArrival::Dropped => {
                 self.people.remove(&seat);

@@ -2,7 +2,7 @@
 //! each change of it in place, and lets go of it when the session is over. It
 //! asks the host before the project that the session shares goes.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use egui::Context;
 
@@ -20,6 +20,7 @@ use rspice_app_workbench::ui::tokens::{self, Tokens};
 use rspice_app_workbench::ui::widgets::{Dialog, DialogChoice, DialogSize};
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 use rspice_app_workbench::workbench::framework::requests;
+use rspice_design::schematic::change::Pages;
 
 use super::project_transactions::{go_on_leaving, lifecycle_error, request_example};
 use crate::workbench::RSpiceApp;
@@ -40,6 +41,7 @@ impl RSpiceApp {
             design: &*state.design,
             preflight: &state.runs.preflight,
             on_screen,
+            holds: Vec::new(),
         });
         while let Some(step) = live.next_step() {
             if let Err(NotYet(step)) = take_step(state, live, step) {
@@ -142,7 +144,7 @@ fn change_hosts_project(
     state: &mut AppState,
     project: ProjectSnapshot,
     access: OpenedReadOnly,
-    keep: &HashSet<String>,
+    keep: &HashMap<String, Pages>,
 ) -> Result<ProjectId, String> {
     let mut candidate = state.clone();
     put_changed(&mut candidate.model, project, access, keep)?;

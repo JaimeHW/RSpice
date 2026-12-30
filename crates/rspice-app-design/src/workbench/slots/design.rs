@@ -780,4 +780,16 @@ impl DesignPort for DesignState {
     fn canvas_hover(&self) -> Option<(f64, f64)> {
         self.canvas_hover
     }
+
+    fn object_being_edited(&self) -> Option<u64> {
+        let part = &self.tabbed_property_dialog;
+        if part.open && part.draft.has_modifications() {
+            return part.component_id;
+        }
+        let other = &self.object_properties;
+        let draft = other.draft.as_ref()?;
+        (other.open && other.dirty)
+            .then(|| draft.object())
+            .flatten()
+    }
 }
