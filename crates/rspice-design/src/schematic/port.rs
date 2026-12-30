@@ -241,7 +241,7 @@ impl std::fmt::Display for PortPlacementError {
             Self::ReadOnly => formatter.write_str("the active schematic is read-only"),
             Self::EmptyName => formatter.write_str("enter a port name"),
             Self::NameTooLong => formatter.write_str("port names are limited to 128 characters"),
-            Self::InvalidName(reason) => write!(formatter, "port name: {reason}"),
+            Self::InvalidName(reason) => formatter.write_str(reason),
             Self::DeclaredRange(error) => write!(formatter, "{error}"),
             Self::ReservedGroundName { name, reason } => {
                 write!(formatter, "port name \u{201c}{name}\u{201d} is {reason}")

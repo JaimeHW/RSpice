@@ -461,10 +461,10 @@ impl NetLabel {
             return Err("name is empty");
         }
         if name.chars().any(char::is_whitespace) {
-            return Err("whitespace is not permitted");
+            return Err("a name cannot hold spaces");
         }
         if name.chars().any(char::is_control) {
-            return Err("control characters are not permitted");
+            return Err("a name cannot hold control characters");
         }
         if policy == super::document_policy::NetNamingPolicy::StrictCaseSensitive
             && name.chars().any(|character| {
