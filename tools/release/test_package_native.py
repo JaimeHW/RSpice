@@ -20,6 +20,7 @@ from package_native import (  # noqa: E402
     Payload,
     TARGETS,
     package_release,
+    server_addresses,
     workspace_version,
 )
 
@@ -42,7 +43,8 @@ class NativeReleasePackageTests(unittest.TestCase):
         binary = root / f"rspice{suffix}"
         ui_binary = root / f"rspice-app{suffix}"
         binary.write_bytes(b"deterministic-rspice-binary\x00fixture")
-        ui_binary.write_bytes(b"deterministic-rspice-app-binary\x00fixture")
+        addresses = "\x00".join(server_addresses().values()).encode()
+        ui_binary.write_bytes(b"deterministic-rspice-app-binary\x00fixture\x00" + addresses)
         return binary, ui_binary
 
     def package(self, root: Path, target: str) -> tuple[Path, Path]:
@@ -211,6 +213,24 @@ class NativeReleasePackageTests(unittest.TestCase):
                     source_date_epoch=EPOCH,
                     output_directory=root / "dist",
                 )
+
+    def test_a_program_without_the_servers_addresses_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary, ui_binary = self.fixtures(root, "x86_64-unknown-linux-gnu")
+            complete = ui_binary.read_bytes()
+            for name, address in server_addresses().items():
+                ui_binary.write_bytes(complete.replace(address.encode(), b""))
+                with self.assertRaisesRegex(PackageError, "RSpice was built without RSPICE_CLOUD_"):
+                    package_release(
+                        binary=binary,
+                        ui_binary=ui_binary,
+                        target="x86_64-unknown-linux-gnu",
+                        version=workspace_version(),
+                        commit=COMMIT,
+                        source_date_epoch=EPOCH,
+                        output_directory=root / name,
+                    )
 
     def test_missing_ui_binary_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

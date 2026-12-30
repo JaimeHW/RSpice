@@ -34,6 +34,7 @@ TARGETS = {
     "aarch64-pc-windows-msvc": "windows-11-arm",
 }
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+CLOUD_ADDRESSES = Path(__file__).with_name("cloud-addresses.env")
 ZIP_EPOCH_FLOOR = 315_532_800  # 1980-01-01, the earliest ZIP timestamp.
 # macOS gives notifications, the Dock and Finder to an application bundle, not to a
 # bare executable, so the macOS archives carry the UI binary inside RSpice.app.
@@ -98,6 +99,14 @@ def rust_toolchain() -> str:
         return tomllib.load(handle)["toolchain"]["channel"]
 
 
+def server_addresses() -> dict[str, str]:
+    """The addresses that every program must carry, whatever its platform."""
+    lines = CLOUD_ADDRESSES.read_text(encoding="utf-8").splitlines()
+    settings = dict(line.split("=", 1) for line in lines if line.startswith("RSPICE_"))
+    names = ("API_ORIGIN", "OBJECT_STORAGE_ORIGIN", "OIDC_ISSUER")
+    return {f"RSPICE_CLOUD_{name}": settings[f"RSPICE_CLOUD_{name}"] for name in names}
+
+
 def validate_inputs(
     binary: Path,
     ui_binary: Path,
@@ -110,6 +119,12 @@ def validate_inputs(
         raise PackageError(f"binary must be a regular file: {binary}")
     if not ui_binary.is_file() or ui_binary.is_symlink():
         raise PackageError(f"UI binary must be a regular file: {ui_binary}")
+    program = ui_binary.read_bytes()
+    for name, address in server_addresses().items():
+        if address.encode() not in program:
+            raise PackageError(
+                f"RSpice was built without {name}={address}; load {CLOUD_ADDRESSES.name} first"
+            )
     if target not in TARGETS:
         raise PackageError(f"invalid Rust target triple: {target!r}")
     if not SEMVER.fullmatch(version):

@@ -102,3 +102,6 @@ tests/paranoia/** linguist-vendored
 tests/ngspice/** linguist-vendored
 models/veriloga/** linguist-vendored
 crates/rspice-veriloga-models/models/** linguist-generated
+
+# Sourced by bash, also on Windows.
+tools/release/cloud-addresses.env text eol=lf

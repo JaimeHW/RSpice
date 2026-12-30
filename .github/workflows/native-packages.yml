@@ -76,6 +76,8 @@ jobs:
           build() {
             # Add warning policy to existing target flags, including /DEBUG:NONE.
             # Windows programs carry the C runtime: a fresh Windows does not have it.
+            # package_native.py refuses a program without the addresses of the server.
+            set -a; source tools/release/cloud-addresses.env; set +a
             for package in rspice-cli rspice-app; do
               cargo build --locked --release -p "$package" --features generated-veriloga-catalog \
                 --config 'target."cfg(all())".rustflags=["-D","warnings"]' \
