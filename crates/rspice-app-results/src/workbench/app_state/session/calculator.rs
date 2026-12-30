@@ -18,7 +18,7 @@ use crate::product::DatasetId;
 use crate::state::{RetainedTrace, SimulationState};
 use crate::ui::plot::{CursorPair, fmt_si_significant};
 use crate::workbench::documents::result_document::waves::measurement_unit;
-use crate::workbench::results_job::{JobContext, JobOutcome, JobStop, ResultsJob};
+use crate::workbench::results_job::{JobContext, JobOutcome, JobState, JobStop, ResultsJob};
 use rspice_results::calculator::datasets::{RunDatasets, named_runs};
 use rspice_results::family_measurements::{self, MemberSource};
 
@@ -642,6 +642,17 @@ impl CalculatorPanel {
         }
     }
 
+    /// The evaluation under way, in words: how much of a family is read.
+    pub(in crate::workbench) fn progress(&self) -> Option<String> {
+        let running = self.running.as_ref()?;
+        let state = running.job.state();
+        let members = matches!(&state, JobState::Running { total, .. } if *total > 1);
+        Some(match state.fraction().filter(|_| members) {
+            Some(share) => format!("Evaluating\u{2026} {:.0}%", share * 100.0),
+            None => "Evaluating\u{2026}".to_owned(),
+        })
+    }
+
     /// Keep the expression in the field under the next free name. One already
     /// kept stays under the name it has.
     pub(in crate::workbench) fn keep(&mut self) {
@@ -967,6 +978,7 @@ mod tests {
         hold_jobs_for_tests(true);
         panel.evaluate(&simulation, cursors);
         assert!(panel.evaluation(&simulation, cursors).is_none());
+        assert_eq!(panel.progress().as_deref(), Some("Evaluating\u{2026}"));
         assert!(columns.iter().all(|column| column.rows_read() == 0));
 
         let job = panel.running.as_ref().expect("a job reads it").job.clone();
@@ -988,7 +1000,7 @@ mod tests {
         panel.expression = "min(V(in))".to_owned();
         assert!(!panel.settle(&simulation, cursors));
         assert!(left.is_cancelled());
-        assert!(panel.running.is_none());
+        assert!(panel.progress().is_none());
         hold_jobs_for_tests(false);
     }
 

@@ -181,8 +181,8 @@ impl CalculatorPanel {
                 theme::mono(tokens::FS_1, FontWeight::Regular),
             ),
             None => (
-                String::new(),
-                c.text,
+                self.progress().unwrap_or_default(),
+                c.text_dim,
                 theme::sans(tokens::FS_1, FontWeight::Regular),
             ),
         };
@@ -341,7 +341,12 @@ impl CalculatorPanel {
                         }
                     }
                 });
-            if Button::new("Evaluate")
+            // A long evaluation is stopped where it was started.
+            if self.progress().is_some() {
+                if Button::new("Cancel").compact().show(ui).clicked() {
+                    self.stop();
+                }
+            } else if Button::new("Evaluate")
                 .compact()
                 .enabled(!empty)
                 .show(ui)
