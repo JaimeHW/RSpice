@@ -587,11 +587,7 @@ fn strip_axes(
         }));
     }
     let foot = rects[last].bottom();
-    captions.push(SemanticPlotCaption {
-        text: abscissa.caption(),
-        position: SemanticPoint::new(PLOT_INSET_UM - X_CAPTION_GAP_UM, foot + 2_600),
-        anchor: SemanticCaptionAnchor::Abscissa,
-    });
+    captions.push(abscissa.captioned(foot, area.plot_width));
     if let Some(anchor) = x_anchor {
         captions.push(SemanticPlotCaption::new(
             format!("x: {anchor}"),

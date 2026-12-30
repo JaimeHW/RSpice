@@ -1425,6 +1425,20 @@ fn a_page_letters_frequency_and_phase_in_the_readers_units() {
         "{captions:?}"
     );
     assert!(states(&stored, "\u{b0}") && states(&read, "rad"));
+    // The longer caption has no room beside the values: it stands under them, whole on the
+    // page, and the line of the sheet's figures under it.
+    let row = |plot: &SemanticPlot| {
+        let captions = plot.captions.iter();
+        let abscissa = captions
+            .filter(|caption| caption.anchor == SemanticCaptionAnchor::Abscissa)
+            .map(|caption| caption.position);
+        abscissa.max_by_key(|at| at.y_um).unwrap()
+    };
+    assert!(row(&stored).x_um < PLOT_INSET_UM && row(&read).x_um > PLOT_INSET_UM);
+    assert!(row(&read).y_um > row(&stored).y_um);
+    let figures = [("A_dc".to_owned(), "0.00 dB".to_owned())];
+    let under = with_fact_row(read.clone(), &figures);
+    assert!(under.captions.last().unwrap().position.y_um > row(&read).y_um + 3_000);
     let half_turn = tick_label(-PI);
     assert!(
         labels(&read, SemanticAxisKind::Vertical).contains(&half_turn),

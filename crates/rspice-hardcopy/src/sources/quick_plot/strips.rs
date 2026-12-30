@@ -69,6 +69,26 @@ impl QuickAbscissa {
     pub fn caption(&self) -> String {
         rspice_vocabulary::quantity::axis_caption(&self.quantity, &self.unit)
     }
+
+    /// The caption where it stands by a plot `plot_width` wide whose lowest
+    /// frame ends at `foot`: in the gutter beside the values, or, too long
+    /// for it, centred on the line under them, as the sheet's row places it.
+    pub(crate) fn captioned(&self, foot: i64, plot_width: i64) -> SemanticPlotCaption {
+        let text = self.caption();
+        let wide = set_width(rspice_fonts::Role::Mono, &text, X_CAPTION_TEXT_UM);
+        let position = if wide <= X_CAPTION_GUTTER_UM {
+            SemanticPoint::new(PLOT_INSET_UM - X_CAPTION_GAP_UM, foot + 2_600)
+        } else {
+            let wide = wide.cast_signed();
+            let start = (PLOT_INSET_UM + (plot_width - wide) / 2).max(0);
+            SemanticPoint::new(start + wide, foot + X_CAPTION_BELOW_UM)
+        };
+        SemanticPlotCaption {
+            text,
+            position,
+            anchor: SemanticCaptionAnchor::Abscissa,
+        }
+    }
 }
 
 /// One strip's band of the plot area: its top edge and height.

@@ -315,7 +315,13 @@ pub(super) fn with_fact_row(mut plot: SemanticPlot, figures: &[(String, String)]
     let Some(text) = fact_row(figures) else {
         return plot;
     };
-    let at = SemanticPoint::new(PLOT_INSET_UM, frames_foot(&plot) + FACT_ROW_DROP_UM);
+    // The abscissa's caption may stand on a line of its own above it.
+    let captions = plot.captions.iter();
+    let named = captions
+        .filter(|caption| caption.anchor == SemanticCaptionAnchor::Abscissa)
+        .map(|caption| caption.position.y_um + LINE_DROP_UM);
+    let y = named.fold(frames_foot(&plot) + FACT_ROW_DROP_UM, i64::max);
+    let at = SemanticPoint::new(PLOT_INSET_UM, y);
     plot.captions.push(SemanticPlotCaption::new(text, at));
     plot
 }
@@ -930,14 +936,10 @@ fn quick_histogram_plot<W: AsRef<RetainedWaveform>>(
         ),
         SemanticPoint::new(PLOT_INSET_UM, 5_000),
     ));
-    captions.push(SemanticPlotCaption {
-        text: QuickAbscissa::new(&variable.name, "", AxisScale::Linear).caption(),
-        position: SemanticPoint::new(
-            PLOT_INSET_UM - X_CAPTION_GAP_UM,
-            PLOT_INSET_UM + height + 2_600,
-        ),
-        anchor: SemanticCaptionAnchor::Abscissa,
-    });
+    captions.push(
+        QuickAbscissa::new(&variable.name, "", AxisScale::Linear)
+            .captioned(PLOT_INSET_UM + height, width),
+    );
     let mut paths = Vec::new();
     for outline in display.paths(&histogram, x0, x1) {
         paths.extend(clipped_plot_paths(&outline, x0, x1, y0, y1, width, height)?);

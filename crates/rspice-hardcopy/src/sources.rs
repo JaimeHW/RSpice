@@ -147,6 +147,15 @@ pub const Y_UNIT_ROOM_UM: i64 = 3 * 2_300 / 2 + 4 * AXIS_PIXEL_UM;
 /// The abscissa's caption ends this far left of the frame, in the gutter
 /// beside the values under it: the screen's 8 px.
 pub const X_CAPTION_GAP_UM: i64 = 8 * AXIS_PIXEL_UM;
+/// The abscissa's caption is lettered this high: the screen's 10 px.
+pub const X_CAPTION_TEXT_UM: u64 = 10 * AXIS_PIXEL_UM.unsigned_abs();
+/// The room left of a frame the caption can take: the inset, less the space
+/// before the frame, and 3 mm of the paper's margin beyond it, which the
+/// margins a page starts with leave clear on Letter as on A4.
+const X_CAPTION_GUTTER_UM: u64 = (PLOT_INSET_UM - X_CAPTION_GAP_UM + 3_000).unsigned_abs();
+/// A caption too long for the gutter stands this far under the frame, clear
+/// of the values above it.
+const X_CAPTION_BELOW_UM: i64 = 5_000;
 /// A value at either end of the abscissa stands this far inside the frame,
 /// as the screen holds it 2 px in, clear of the caption.
 pub const X_EDGE_VALUE_INSET_UM: i64 = 2 * AXIS_PIXEL_UM;

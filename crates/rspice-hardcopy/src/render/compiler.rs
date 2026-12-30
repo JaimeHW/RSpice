@@ -1491,7 +1491,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                 SemanticCaptionAnchor::Abscissa => (
                     TextAnchor::End,
                     SceneFont::Monospace,
-                    10 * crate::sources::AXIS_PIXEL_UM.unsigned_abs(),
+                    crate::sources::X_CAPTION_TEXT_UM,
                     SemanticColor::Exact(plot_grid::CAPTION_INK),
                 ),
                 SemanticCaptionAnchor::Ordinate | SemanticCaptionAnchor::Row => (
