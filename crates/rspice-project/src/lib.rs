@@ -3,6 +3,7 @@
 mod accepted;
 pub use accepted::AcceptedProject;
 
+pub mod cloud;
 mod execution_context;
 mod file_names;
 mod model_file_paths;

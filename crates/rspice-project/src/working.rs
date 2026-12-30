@@ -161,6 +161,7 @@ impl ProjectFile {
         self.workspace.visualization_documents.clear();
         self.workspace.decks.clear();
         self.workspace.publication = Default::default();
+        self.workspace.cloud = None;
         crate::registry::content_digest(&self).map_err(ProjectLifecycleError::InvalidState)
     }
 }

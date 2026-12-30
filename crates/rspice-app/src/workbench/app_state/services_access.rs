@@ -433,6 +433,9 @@ pub(crate) fn restore_checkpoint_in_place(
         .set_include_search_paths(restored.include_search_paths().to_vec())
         .map_err(|error| format!("The checkpoint's include search paths are not valid: {error}"))?;
     checkpoint.file.workspace.project = project;
+    // The file is the same project of the cloud as before, whenever the
+    // checkpoint was made.
+    checkpoint.file.workspace.cloud = state.model.workspace.content.cloud;
     // Libraries kept in folders of their own are read as they are now, and
     // the checkpoint's unsaved edits to them go back over them, unsaved.
     let unsaved_library_files = std::mem::take(&mut checkpoint.file.unsaved_library_files);

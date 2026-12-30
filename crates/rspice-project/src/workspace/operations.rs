@@ -174,7 +174,7 @@ impl ProjectWorkspace {
     /// Take the project's own settings back from `saved`: its name and
     /// description, configurations, rule deck, preferred values, page setups
     /// and drawing-sheet settings. Every drawing keeps what it holds, its
-    /// sheets with it.
+    /// sheets with it, and the project stays the one in the cloud that it is.
     pub fn restore_configuration_from(
         &mut self,
         saved: Self,
@@ -206,6 +206,22 @@ impl ProjectWorkspace {
         }
     }
 
+    /// Be `cloud` in the cloud from now on, or nothing. The project is
+    /// unsaved when that changes anything.
+    pub fn set_cloud(&mut self, cloud: Option<CloudBinding>) {
+        if self.cloud != cloud {
+            self.cloud = cloud;
+            self.project_metadata_dirty = true;
+        }
+    }
+
+    /// Belong to no published page and to no project of the cloud: both stay
+    /// with the file they were made for when the project goes into another.
+    pub fn leave_file(&mut self) {
+        self.publication.forget_page();
+        self.cloud = None;
+    }
+
     /// Take out what only this computer and the people at it have: see
     /// [`crate::ProjectFile::leave_this_computer`].
     pub(crate) fn leave_this_computer(&mut self) -> Result<(), ProjectSourceError> {
@@ -215,6 +231,7 @@ impl ProjectWorkspace {
             ..Default::default()
         };
         self.last_hardcopy_setups = Default::default();
+        self.cloud = None;
         for drawing in self.schematic_buffers.values_mut() {
             drawing.forget_waiver_authors();
         }

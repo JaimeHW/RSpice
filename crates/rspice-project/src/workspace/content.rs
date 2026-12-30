@@ -2,6 +2,7 @@
 
 use super::ProjectWorkspace;
 use crate::ProjectDescriptor;
+use crate::cloud::CloudBinding;
 use crate::publication::ProjectPublication;
 use rspice_design::deck::ProjectDeck;
 use rspice_design::project_sources::ProjectSourceRegistry;
@@ -32,6 +33,7 @@ pub(crate) struct WorkspaceContent<'a> {
     /// What each drawing was last printed and written to a file with: the
     /// next print or export starts from it, so losing it loses a choice.
     pub last_hardcopy_setups: &'a rspice_hardcopy_contract::LastHardcopySetups,
+    pub cloud: Option<CloudBinding>,
 }
 
 impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
@@ -50,6 +52,7 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             project_sources,
             publication,
             last_hardcopy_setups,
+            cloud,
             // The active plan's specifications, which its payload holds.
             specs: _,
             // Where the reader stands. It is saved with the project, and
@@ -90,6 +93,7 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             project_sources,
             publication,
             last_hardcopy_setups,
+            cloud: *cloud,
         }
     }
 }

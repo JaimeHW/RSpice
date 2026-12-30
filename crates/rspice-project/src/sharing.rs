@@ -24,7 +24,8 @@ use crate::{ProjectFile, ProjectIoError, ProjectModelLibrary};
 
 impl ProjectFile {
     /// Takes out the folders of this computer, edits not saved, the page the
-    /// project is published as, and the names of the people who worked on it.
+    /// project is published as, the project of the cloud that it is, and the
+    /// names of the people who worked on it.
     /// Libraries kept in folders of their own are put in the project, since
     /// the folders do not go with it.
     pub fn leave_this_computer(&mut self) -> Result<(), ProjectIoError> {

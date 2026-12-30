@@ -1,6 +1,7 @@
 //! Project-owned documents, configuration and revisioned catalogs.
 
 use crate::OpenCellView;
+use crate::cloud::CloudBinding;
 use crate::publication::ProjectPublication;
 use rspice_design::deck::ProjectDeck;
 use rspice_design::library::ViewType;
@@ -134,6 +135,10 @@ pub struct ProjectWorkspace {
     /// not downloaded from a page, writes nothing.
     #[serde(default, skip_serializing_if = "ProjectPublication::is_empty")]
     pub publication: ProjectPublication,
+    /// The project of the cloud that this file is. A project that was never
+    /// saved in the cloud writes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<CloudBinding>,
     /// What the compiles made in this project say of the sources of each
     /// library read from a folder of its own, by the source's identity here.
     /// The library's files never hold it. A library that could not be read
@@ -204,6 +209,7 @@ impl Default for ProjectWorkspace {
             no_schematic_yet: true,
             project_sources: ProjectSourceRegistry::default(),
             publication: ProjectPublication::default(),
+            cloud: None,
             library_compiles: BTreeMap::new(),
             decks_dirty: false,
             project_sources_dirty: false,

@@ -52,6 +52,7 @@ pub mod services {
     mod pause;
     pub(crate) mod preview;
     pub(crate) mod publishing;
+    pub mod saves;
     pub(crate) mod server;
     pub mod shared_page;
     pub mod update_check;

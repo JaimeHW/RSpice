@@ -876,7 +876,8 @@ pub fn recovery_copy_file_name(summary: &ProjectCheckpointSummary) -> String {
 /// same folder from the copy's, and the unsaved edits to those libraries
 /// come along, to be put back when the copy opens. The Verilog-A text it
 /// holds is what the reader asked for, so it is held over whatever its files
-/// hold now.
+/// hold now. The published page and the project of the cloud stay with the
+/// file the checkpoint was taken of.
 #[cfg(not(target_arch = "wasm32"))]
 fn recovery_copy(
     summary: &ProjectCheckpointSummary,
@@ -899,6 +900,7 @@ fn recovery_copy(
         .workspace
         .project_sources
         .hold_texts_over_disk();
+    project.file.workspace.leave_file();
     Ok(project)
 }
 

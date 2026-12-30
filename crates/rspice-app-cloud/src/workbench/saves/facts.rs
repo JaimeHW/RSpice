@@ -3,7 +3,8 @@
 
 use rspice_cloud_client::contract::{NewerSave, Project, ProjectVersion, StorageUse};
 use rspice_cloud_live::Uuid;
-use serde::{Deserialize, Serialize};
+
+pub use crate::services::saves::EachSave;
 
 /// What the windows and the title bar show at the moment.
 #[derive(Debug, Clone, Default)]
@@ -82,16 +83,6 @@ pub struct InCloud {
     pub name: String,
     pub each_save: EachSave,
     pub sending: Sending,
-}
-
-/// What a Save does with a project that is in the cloud.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EachSave {
-    #[default]
-    WithResults,
-    WithoutResults,
-    StaysHere,
 }
 
 /// What became of the last Save.

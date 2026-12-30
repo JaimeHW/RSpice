@@ -19,6 +19,7 @@ pub use facts::{
     InCloud, Known, LocalVersion, NotSent, Question, Sending, Sizes, Versions,
 };
 
+use crate::services::saves::record::Records;
 use crate::workbench::cloud::CloudFeature;
 use crate::workbench::framework::feature::Cx;
 
@@ -26,6 +27,8 @@ use crate::workbench::framework::feature::Cx;
 #[derive(Default)]
 pub struct Saves {
     pub facts: Facts,
+    /// What this computer knows of its projects that are in the cloud.
+    pub(crate) records: Records,
     /// What was asked for in a window, until the work takes it.
     asks: Vec<Ask>,
     to_cloud: to_cloud::ToCloud,
