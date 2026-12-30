@@ -8,7 +8,25 @@
 
 use super::*;
 
+/// What reading a journal does with the two versions of the file it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Images {
+    /// Each is read and compared with its digest: before a file is put right
+    /// from the journal, and once a new one has been written.
+    Compared,
+    /// Neither is read again: the publication that wrote the journal compared
+    /// them, and settles it now.
+    Known,
+}
+
 pub(super) fn read_windows_recovery_record(path: &Path) -> io::Result<Option<RecoveryRecord>> {
+    read_recovery_record(path, Images::Compared)
+}
+
+pub(super) fn read_recovery_record(
+    path: &Path,
+    images: Images,
+) -> io::Result<Option<RecoveryRecord>> {
     let mut file = match past_other_readers(|| File::open(path)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -94,7 +112,9 @@ pub(super) fn read_windows_recovery_record(path: &Path) -> io::Result<Option<Rec
             format!("recovery bundle '{}' has a truncated image", path.display()),
         ));
     }
-    if hash_exact_section(&mut file, predecessor_len)? != predecessor_digest
+    if images == Images::Known {
+        file.seek(std::io::SeekFrom::Start(payload_end))?;
+    } else if hash_exact_section(&mut file, predecessor_len)? != predecessor_digest
         || hash_exact_section(&mut file, successor_len)? != successor_digest
     {
         return Err(io::Error::new(
@@ -177,19 +197,29 @@ pub(super) fn seal_file_image(
 pub(super) fn select_active_windows_recovery(
     target: &Path,
 ) -> Result<Option<ActiveRecoveryRecord>, PublicationFailure> {
-    recovery_records(target).map(|mut records| records.pop())
+    recovery_records(target, Images::Compared).map(|mut records| records.pop())
+}
+
+/// The journal of the publication of `target` under way, to be settled.
+pub(super) fn recovery_to_settle(
+    target: &Path,
+) -> Result<Option<ActiveRecoveryRecord>, PublicationFailure> {
+    recovery_records(target, Images::Known).map(|mut records| records.pop())
 }
 
 /// The publications of `target` its journal holds, the newest last. A journal
 /// lies beside the file under its name and tells the two versions of it by
 /// their digests, so it explains the file wherever their folder is moved to.
-fn recovery_records(target: &Path) -> Result<Vec<ActiveRecoveryRecord>, PublicationFailure> {
+fn recovery_records(
+    target: &Path,
+    images: Images,
+) -> Result<Vec<ActiveRecoveryRecord>, PublicationFailure> {
     let slots = recovery_slot_paths(target);
     let mut valid = Vec::new();
     let mut invalid = Vec::new();
 
     for (slot_index, path) in slots.iter().enumerate() {
-        match read_windows_recovery_record(path) {
+        match read_recovery_record(path, images) {
             Ok(Some(record)) => {
                 valid.push(ActiveRecoveryRecord {
                     slot_index,
@@ -345,7 +375,7 @@ pub(super) fn install_recovery_bundle(
     // A recovery slot is an ownership record, never an overwrite target. If a
     // foreign or raced pathname exists, preserve both files and fail closed.
     let raw_result = move_no_replace_raw(&temporary, &path);
-    let installed = read_windows_recovery_record(&path);
+    let installed = read_recovery_record(&path, Images::Known);
     if matches!(installed, Ok(Some(ref record)) if record == &expected) {
         sync_parent_of(&path).map_err(|error| PublicationFailure::Uncertain {
             message: format!(
@@ -385,7 +415,7 @@ pub(super) fn append_windows_recovery_resolution(
     active: &ActiveRecoveryRecord,
     resolution: PublicationResolution,
 ) -> Result<(), PublicationFailure> {
-    let observed = read_windows_recovery_record(&active.path).map_err(|error| {
+    let observed = read_recovery_record(&active.path, Images::Known).map_err(|error| {
         PublicationFailure::Uncertain {
             message: format!("active recovery bundle could not be reopened: {error}"),
             recovery_paths: vec![active.path.clone()],
@@ -444,7 +474,7 @@ pub(super) fn append_windows_recovery_resolution(
     }
     let mut expected_resolved = active.record.clone();
     expected_resolved.state = RecoveryRecordState::Resolved(resolution);
-    match read_windows_recovery_record(&active.path) {
+    match read_recovery_record(&active.path, Images::Known) {
         Ok(Some(record)) if record == expected_resolved => Ok(()),
         observation => Err(PublicationFailure::Uncertain {
             message: format!(
@@ -476,11 +506,10 @@ pub(super) fn resolve_windows_recovery_slot(
     successor_digest: [u8; 32],
     resolution: PublicationResolution,
 ) -> Result<(), PublicationFailure> {
-    let active =
-        select_active_windows_recovery(target)?.ok_or_else(|| PublicationFailure::Uncertain {
-            message: "publication has no durable recovery generation".to_owned(),
-            recovery_paths: vec![target.to_path_buf()],
-        })?;
+    let active = recovery_to_settle(target)?.ok_or_else(|| PublicationFailure::Uncertain {
+        message: "publication has no durable recovery generation".to_owned(),
+        recovery_paths: vec![target.to_path_buf()],
+    })?;
     if active.record.successor_digest != successor_digest {
         return Err(recovery_blocked(
             target,
@@ -578,7 +607,7 @@ fn restore_file_moved_aside(
 /// a file it names cannot be removed, for the next publication to try again.
 #[cfg(windows)]
 pub(super) fn clean_up_windows_recovery(target: &Path) -> Result<(), PublicationFailure> {
-    for ActiveRecoveryRecord { path, record, .. } in recovery_records(target)? {
+    for ActiveRecoveryRecord { path, record, .. } in recovery_records(target, Images::Known)? {
         remove_recovery_sidecars(target, &record)
             .and_then(|()| remove_transaction_temp(&path))
             .map_err(PublicationFailure::Safe)?;

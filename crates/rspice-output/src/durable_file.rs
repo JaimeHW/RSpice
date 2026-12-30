@@ -1111,6 +1111,8 @@ fn hash_open_file(file: &mut File) -> io::Result<[u8; 32]> {
             break;
         }
         hasher.update(&buffer[..read]);
+        #[cfg(test)]
+        tests::note_hashed(read);
     }
     Ok(hasher.finalize().into())
 }
@@ -1879,6 +1881,8 @@ fn hash_exact_section(file: &mut File, len: u64) -> io::Result<[u8; 32]> {
             ));
         }
         hasher.update(&buffer[..read]);
+        #[cfg(test)]
+        tests::note_hashed(read);
         remaining -= read as u64;
     }
     Ok(hasher.finalize().into())

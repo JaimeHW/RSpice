@@ -8,6 +8,35 @@
 use super::*;
 use unix_recovery::{DISK, TestDisk};
 
+thread_local! {
+    /// The bytes read from disk to be compared with a digest.
+    static HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn note_hashed(bytes: usize) {
+    HASHED.set(HASHED.get() + bytes as u64);
+}
+
+/// A save compares what is on disk with what it expects before it writes and
+/// before it replaces the file, each version in the journal once it is
+/// written, and both once more when they have changed places.
+#[cfg(windows)]
+#[test]
+fn a_save_reads_the_file_back_only_where_it_can_have_changed() {
+    let root = unique_temp_dir("reads-back");
+    let target = root.join("state.json");
+    let version = |byte: u8| vec![byte; 1_000_000];
+    std::fs::write(&target, version(b'a')).expect("write the file");
+    let before = Sha256::digest(version(b'a')).into();
+    HASHED.set(0);
+    compare_exchange_bytes(&target, ExpectedContent::Digest(before), &version(b'b'))
+        .expect("the save goes through");
+    assert_eq!(HASHED.get(), 6 * 1_000_000);
+    assert_eq!(std::fs::read(&target).expect("read"), version(b'b'));
+    assert_only_target(&root, &target);
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
 #[test]
 fn rename_changes_case_and_preserves_distinct_directory_entries() {
     let root = unique_temp_dir("rename");

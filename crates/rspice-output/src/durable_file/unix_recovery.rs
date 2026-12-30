@@ -26,7 +26,7 @@ pub(super) fn unix_recovery_blocked(
 pub(super) fn retire_unix_recovery_record_exact(
     active: &ActiveRecoveryRecord,
 ) -> Result<(), PublicationFailure> {
-    match read_windows_recovery_record(&active.path) {
+    match read_recovery_record(&active.path, Images::Known) {
         Ok(Some(record)) if record == active.record => {}
         observation => {
             return Err(PublicationFailure::Uncertain {
@@ -58,7 +58,7 @@ pub(super) fn unix_endpoint_is_settled(role: ObservedFileRole) -> bool {
 }
 
 pub(super) fn retire_settled_unix_recovery(target: &Path) -> Result<(), PublicationFailure> {
-    let Some(active) = select_active_windows_recovery(target)? else {
+    let Some(active) = recovery_to_settle(target)? else {
         return Ok(());
     };
     for (slot_index, slot) in recovery_slot_paths(target).iter().enumerate() {
@@ -108,11 +108,10 @@ pub(super) fn resolve_unix_recovery_slot(
     successor_digest: [u8; 32],
     resolution: PublicationResolution,
 ) -> Result<(), PublicationFailure> {
-    let active =
-        select_active_windows_recovery(target)?.ok_or_else(|| PublicationFailure::Uncertain {
-            message: "native publication has no durable recovery generation".to_owned(),
-            recovery_paths: recovery_paths(&[target]),
-        })?;
+    let active = recovery_to_settle(target)?.ok_or_else(|| PublicationFailure::Uncertain {
+        message: "native publication has no durable recovery generation".to_owned(),
+        recovery_paths: recovery_paths(&[target]),
+    })?;
     if active.record.successor_digest != successor_digest {
         return Err(unix_recovery_blocked(
             target,
