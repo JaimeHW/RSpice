@@ -20,6 +20,7 @@ pub(super) fn show(
     catalog: &Catalog,
     model: &Model,
 ) -> Option<egui::Response> {
+    // The source chosen, and whether by a press, which shows it.
     let mut asked = None;
     let mut file_row = None;
     section_header(ui, "Parts", None);
@@ -42,7 +43,7 @@ pub(super) fn show(
             .open(workspace.scope == key && !workspace.editor_shown)
             .show(ui);
         if row.response.clicked() {
-            asked = Some(key);
+            asked = Some((key, false));
         }
     }
     section_header(ui, "Looked up first to last", None);
@@ -84,7 +85,7 @@ pub(super) fn show(
         let file = matches!(source.key, SourceKey::File(_));
         let menu = file && super::menu::asks_for_file_menu(&row.response);
         if row.response.clicked() || menu {
-            asked = Some(source.key.clone());
+            asked = Some((source.key.clone(), !menu));
         }
         if menu || (file && workspace.scope == source.key && file_row.is_none()) {
             file_row = Some(row.response);
@@ -105,13 +106,17 @@ pub(super) fn show(
             .open(workspace.scope == source.key && !workspace.editor_shown)
             .show(ui);
         if row.response.clicked() {
-            asked = Some(source.key.clone());
+            asked = Some((source.key.clone(), true));
         }
     }
-    if let Some(key) = asked {
+    if let Some((key, shown)) = asked {
         if workspace.scope != key {
             workspace.selected = None;
             workspace.table = Default::default();
+        } else if shown {
+            // A source has a page of its own, which stands where the part in
+            // hand does.
+            workspace.selected = None;
         }
         workspace.scope = key;
         workspace.show_parts();

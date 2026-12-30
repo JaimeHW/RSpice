@@ -2343,9 +2343,6 @@ fn held_by_section(text: &str) -> Vec<Held> {
             continue;
         };
         match (first.as_str(), words.len()) {
-            // A resistor's, a capacitor's or an inductor's card serves the
-            // subcircuits around it and is no part of its own.
-            (".model", 2..) if passive(words.get(2).copied()) => {}
             (".model" | ".subckt", 2..) => held[open].names.push(words[1].to_owned()),
             (".lib", 2) => {
                 held.push(Held {
@@ -2441,23 +2438,16 @@ fn sections_of(text: &str, read: &[String]) -> Vec<Section> {
     sections
 }
 
-/// What a file says of itself: the first line of the comment it opens with.
+/// What a file says of itself: the first line of the comment it opens with
+/// that has words, so not the rule drawn over a title.
 fn header_of(text: &str) -> String {
     text.lines()
         .map(str::trim)
         .take_while(|line| line.is_empty() || line.starts_with('*'))
         .map(|line| line.trim_start_matches('*').trim())
-        .find(|line| !line.is_empty())
+        .find(|line| line.contains(char::is_alphanumeric))
         .unwrap_or_default()
         .to_owned()
-}
-
-/// Whether a `.model` card's type word names a passive part's card.
-fn passive(kind: Option<&str>) -> bool {
-    kind.and_then(|kind| kind.split('(').next())
-        .is_some_and(|kind| {
-            ["r", "c", "l", "res", "cap", "ind"].contains(&kind.to_ascii_lowercase().as_str())
-        })
 }
 
 /// The text of one part in its file: its first line, counted from zero, and
@@ -2649,6 +2639,32 @@ mod tests {
         );
         let copy = catalog.part_named("models", "d1").expect("the first copy");
         assert_eq!(copy.also_in, ["models.lib-2"], "the other is named apart");
+    }
+
+    /// A file is described by its title, not by the rule over it, and each of
+    /// its sections holds the cards written in it, a resistor's too, though
+    /// the parts list shows one of a name.
+    #[test]
+    fn a_files_page_says_its_title_and_what_each_section_holds() {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        let text = "* ==========\n* Process kit 1.2\n* ==========\n\
+                    .lib res_typ\n.model rpoly R(RSH=100)\n.endl\n\
+                    .lib res_max\n.model rpoly R(RSH=120)\n.model nch NMOS(LEVEL=1)\n.endl\n";
+        model
+            .model_library_manager
+            .load_library_bytes("kit.lib", text.as_bytes().to_vec(), None)
+            .expect("the file reads");
+        let catalog = model.parts_index();
+        let file = catalog.source(&SourceKey::File("kit".to_owned()));
+        let file = file.expect("the file is listed");
+        assert_eq!(file.about, "Process kit 1.2");
+        let held = file.sections.iter();
+        assert_eq!(
+            held.map(|section| (section.name.as_str(), section.parts))
+                .collect::<Vec<_>>(),
+            [("res_typ", 1), ("res_max", 2)]
+        );
     }
 
     /// A transistor's size bins are read by their numbers from the section
