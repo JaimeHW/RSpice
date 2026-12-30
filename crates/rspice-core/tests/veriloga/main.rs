@@ -91,6 +91,8 @@ mod module_charge;
 #[cfg(feature = "veriloga")]
 mod nested_ddt;
 #[cfg(feature = "veriloga")]
+mod periodic_filters;
+#[cfg(feature = "veriloga")]
 mod pole_zero_veriloga_rational;
 #[cfg(feature = "veriloga")]
 mod pspice_hdl_devices;

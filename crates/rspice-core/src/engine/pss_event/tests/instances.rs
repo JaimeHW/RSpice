@@ -4,6 +4,7 @@ use super::*;
 use crate::engine::pss_event::instances::Declined;
 use crate::numerics::integration::IntegrationMethod;
 
+mod filters;
 mod noise;
 mod small_signal;
 
@@ -128,7 +129,7 @@ fn coordinates(orbit: &super::super::newton::Orbit<'_>, z: &[Value]) -> Vec<(Str
     (0..z.len())
         .map(|index| {
             let mut direction = vec![0.0; z.len()];
-            direction[index] = orbit.basis.unit(index).scale(z[index]);
+            direction[index] = orbit.basis.scale(index, z[index]);
             (orbit.basis.name(index).to_string(), direction)
         })
         .collect()
@@ -172,7 +173,7 @@ fn assert_meets_along(
         .recurrence;
     let phi = recurrence.monodromy().expect("the steps solve");
     let units: Vec<Value> = (0..z.len())
-        .map(|index| orbit.basis.unit(index).scale(z[index]))
+        .map(|index| orbit.basis.scale(index, z[index]))
         .collect();
     let exact: Vec<Vec<Value>> = phi
         .iter()
@@ -239,7 +240,7 @@ fn period_ends(
 ) -> Vec<(String, Vec<Value>)> {
     let base = orbit.traverse(image, z, mesh).expect("one period").z_end;
     let units: Vec<Value> = (0..z.len())
-        .map(|index| orbit.basis.unit(index).scale(z[index]))
+        .map(|index| orbit.basis.scale(index, z[index]))
         .collect();
     coordinates(orbit, z)
         .into_iter()

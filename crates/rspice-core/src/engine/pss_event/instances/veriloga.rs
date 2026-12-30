@@ -21,6 +21,7 @@ use rspice_veriloga::vm::{
 };
 use std::collections::BTreeSet;
 
+mod differences;
 mod filter;
 use filter::Filter;
 
@@ -478,10 +479,14 @@ impl Instance {
             }
         }
         let inputs = framed.input_partials(&record);
-        let partials = framed
+        let mut partials = framed
             .output_partials(solution, &outputs, (&current, &companion), &inputs)
             .map_err(failed)?;
         let h = framed.interval();
+        let differenced = self
+            .difference_filters(solution, &outputs, &mut partials)
+            .map_err(|error| super::veriloga::failed(&self.name, &error))?;
+        let name = &self.name;
         let mut charges = Vec::new();
         for &(row, col, value) in &current.jacobian {
             stamped.g.push((row, col, value));
@@ -500,6 +505,9 @@ impl Instance {
             for partial in inputs {
                 input(site, partial.column, partial.value);
             }
+        }
+        for (place, column, partial) in differenced {
+            input(&self.sites[place], column, partial);
         }
         for (site, partials) in self.sites.iter().zip(&partials) {
             let Some(OutputPartials { inputs, .. }) = partials else {
@@ -1062,51 +1070,6 @@ fn restarted(time: Value) -> String {
          carry a restart",
         instant(time)
     )
-}
-
-/// The partials in one kept variable.
-struct KeptPartials {
-    /// Of every row's residual, and of its companion's.
-    current: Vec<Value>,
-    companion: Vec<Value>,
-    /// Of every operator's input.
-    inputs: Vec<Value>,
-}
-
-impl Moved {
-    /// The partials in the variable at `solution` and `outputs`, by central
-    /// differences.
-    fn derivative(
-        &mut self,
-        solution: &[Value],
-        outputs: &[Value],
-    ) -> Result<KeptPartials, FramedError> {
-        let step = self.step;
-        let read = |framed: &mut FramedInstance| {
-            framed.set_outputs(outputs, None);
-            let current = framed.current(solution)?.residual;
-            let inputs: Vec<Value> = framed
-                .record()?
-                .inputs
-                .into_iter()
-                .map(|input| input.unwrap_or(0.0))
-                .collect();
-            Ok::<_, FramedError>((current, framed.companion(solution)?.residual, inputs))
-        };
-        let (raised, lowered) = (read(&mut self.raised)?, read(&mut self.lowered)?);
-        let slope = |raised: Vec<Value>, lowered: Vec<Value>| -> Vec<Value> {
-            raised
-                .into_iter()
-                .zip(lowered)
-                .map(|(raised, lowered)| (raised - lowered) / (2.0 * step))
-                .collect()
-        };
-        Ok(KeptPartials {
-            current: slope(raised.0, lowered.0),
-            companion: slope(raised.1, lowered.1),
-            inputs: slope(raised.2, lowered.2),
-        })
-    }
 }
 
 /// Move `reads`, the partials of each slot along each column, by the least

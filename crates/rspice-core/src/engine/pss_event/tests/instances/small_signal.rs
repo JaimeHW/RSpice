@@ -83,7 +83,8 @@ impl Answers {
 /// and the loop gain as the circuit's own parts do, and as QSPICE measured
 /// them: its output and compensation capacitors, each whole or as two
 /// parallel halves; its inductor and its error amplifier as integrals, whose
-/// outputs are unknowns of the period; and a resistor of its divider as a
+/// outputs are unknowns of the period; its error amplifier as a filter, whose
+/// pole is a hundred thousand periods slow; and a resistor of its divider as a
 /// conductance an `@(initial_step)` sets.
 #[test]
 fn a_closed_loop_buck_with_module_parts_answers_as_its_native_twin() {
@@ -107,6 +108,17 @@ fn a_closed_loop_buck_with_module_parts_answers_as_its_native_twin() {
          parameter real c = 100n;\n\
          parameter real ro = 10M;\n\
          analog V(y) <+ idt((gm * V(p, n) - V(y) / ro) / c, 0.0);\n\
+         endmodule\n",
+    );
+    let filter = module(
+        "va_filter_loop",
+        "module va_filter(p, n, y);\n\
+         inout p, n, y;\n\
+         electrical p, n, y;\n\
+         parameter real gm = 0.1m;\n\
+         parameter real c = 100n;\n\
+         parameter real ro = 10M;\n\
+         analog V(y) <+ laplace_nd(V(p, n), {gm * ro}, {1.0, ro * c});\n\
          endmodule\n",
     );
     let replaced = |deck: &str, from: &str, to: &str| {
@@ -140,6 +152,11 @@ fn a_closed_loop_buck_with_module_parts_answers_as_its_native_twin() {
             ),
         )
     };
+    let filtering = replaced(
+        CLOSED_LOOP_BUCK,
+        "G1 0 comp ref fb 0.1m\nCcomp comp 0 100n\nRo comp 0 10Meg\n",
+        &format!("XG1 ref fb comp va_filter\n.va \"{filter}\" va_filter\n"),
+    );
     let divided = replaced(
         CLOSED_LOOP_BUCK,
         "Rf1 outp fb 10k\n",
@@ -149,6 +166,7 @@ fn a_closed_loop_buck_with_module_parts_answers_as_its_native_twin() {
         ("module capacitors", capacitors("c=22u", "c=100n")),
         ("halved capacitors", capacitors("c=11u m=2", "c=50n m=2")),
         ("module integrals", integrating),
+        ("module filter", filtering),
         ("kept conductance", divided),
     ] {
         let answers = Answers::of(&deck);

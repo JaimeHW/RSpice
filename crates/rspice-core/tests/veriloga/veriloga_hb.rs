@@ -1428,15 +1428,16 @@ fn a_flux_form_module_reaches_its_closed_form_by_shooting() {
 /// native nor event shooting carries, before solving, by the operator's own
 /// name and the line the module wrote it on (the analog body is the sixth
 /// line of each module file), with the instance, the module and shooting's
-/// own token. An `idt` output is a coordinate of event shooting's period map.
+/// own token. An `idt` output and the states of a `laplace_*` filter are
+/// coordinates of event shooting's period map.
 #[test]
 fn shooting_refuses_each_operator_with_state_by_name() {
     const STATE: &str = "whose history PSS does not carry from one period to the next. Run a \
                          transient analysis long enough to settle instead.";
     for (operator, body) in [
         (
-            "laplace_nd",
-            "I(out) <+ 1.0e-3 * laplace_nd(V(in), '{1.0}, '{1.0, 1.0e-7});",
+            "zi_nd",
+            "I(out) <+ 1.0e-3 * zi_nd(V(in), '{1.0}, '{1.0, -0.5}, 1.0e-7);",
         ),
         ("absdelay", "I(out) <+ 1.0e-3 * absdelay(V(in), 1.0e-7);"),
     ] {
