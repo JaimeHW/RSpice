@@ -59,6 +59,35 @@ pub(super) fn capability_descriptor() -> PrinterCapabilityDescriptor {
     }
 }
 
+/// Of two trays of one name, or two papers of one number, a job can ask for
+/// one. The printer keeps the first of each.
+#[test]
+fn a_printer_that_lists_a_tray_twice_is_still_a_printer() {
+    let mut descriptor = capability_descriptor();
+    descriptor
+        .trays
+        .push(PrinterTrayCapability::try_new(7, "upper Tray").unwrap());
+    descriptor
+        .papers
+        .push(PrinterPaperCapability::try_new(5, "Legal again", 215_900, 355_600).unwrap());
+    let printer = PrinterCapabilitySnapshot::try_from_descriptor(descriptor).unwrap();
+    let trays: Vec<_> = printer
+        .trays()
+        .iter()
+        .map(PrinterTrayCapability::display_name)
+        .collect();
+    assert_eq!(trays, ["Upper tray", "Manual feed"]);
+    let papers: Vec<_> = printer
+        .papers()
+        .iter()
+        .map(PrinterPaperCapability::display_name)
+        .collect();
+    assert_eq!(
+        papers,
+        ["Letter", "Legal", "Letter-compatible engineering stock"]
+    );
+}
+
 fn source() -> ActiveHardcopySource {
     ActiveHardcopySource::try_new(
         HardcopyDocumentId::try_from_uuid(Uuid::from_u128(1)).unwrap(),

@@ -3,8 +3,9 @@
 //! The Win32 calls are wrapped so a spool is transactional from the caller's
 //! side: a job that fails or is cancelled part-way is aborted at the spooler
 //! rather than left as a partial document in the queue. Device capabilities
-//! are read from the driver and reported as observed, never defaulted — an
-//! unreported tray or resolution is absent rather than assumed.
+//! are read from the driver and reported as observed, never defaulted: an
+//! unreported tray or resolution is absent rather than assumed, and an entry
+//! that makes no sense, such as a paper of no size, is left out.
 
 use super::*;
 
@@ -12,7 +13,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_NOT_ACTIVE, GetLastError, HWND,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDCW, DEVMODEW, DIB_RGB_COLORS, DM_COLLATE,
     DM_COPIES, DM_DEFAULTSOURCE, DM_DUPLEX, DM_IN_BUFFER, DM_IN_PROMPT, DM_ORIENTATION,
@@ -234,11 +237,15 @@ fn enum_printer_names() -> Result<Vec<String>, HardcopyPrintError> {
     // SAFETY: null output with zero size is the documented sizing call.
     let first =
         unsafe { EnumPrintersW(flags, null(), 4, null_mut(), 0, &mut needed, &mut returned) };
-    if first != 0 && returned == 0 {
+    if first != 0 {
+        // Nothing was too long for no room at all: there is no printer.
         return Ok(Vec::new());
     }
-    if needed == 0 {
-        return Ok(Vec::new());
+    // SAFETY: GetLastError only reads this thread's last error, which the
+    // failed call above set.
+    let refusal = unsafe { GetLastError() };
+    if refusal != ERROR_INSUFFICIENT_BUFFER {
+        return Err(listing_refused(refusal));
     }
     let mut buffer = vec![0_u8; needed as usize];
     // SAFETY: `buffer` owns exactly `needed` writable bytes for the
@@ -296,6 +303,21 @@ fn enum_printer_names() -> Result<Vec<String>, HardcopyPrintError> {
     names.sort();
     names.dedup();
     Ok(names)
+}
+
+/// Why Windows does not list its printers: the print service answers for
+/// them, and says nothing where it is stopped.
+fn listing_refused(code: u32) -> HardcopyPrintError {
+    /// `RPC_S_SERVER_UNAVAILABLE` and `RPC_S_CALL_FAILED`.
+    const UNREACHED: [u32; 2] = [1722, 1726];
+    if code == ERROR_SERVICE_NOT_ACTIVE || UNREACHED.contains(&code) {
+        HardcopyPrintError::PrintServiceStopped
+    } else {
+        HardcopyPrintError::Windows {
+            operation: "listing the printers",
+            code,
+        }
+    }
 }
 
 fn resolve_printer(printer_id: &str) -> Result<ResolvedWindowsPrinter, HardcopyPrintError> {
@@ -416,23 +438,16 @@ fn resolve_capabilities(
     let papers = paper_capabilities(device_wide, port_wide, devmode)?;
     let trays = tray_capabilities(device_wide, port_wide, devmode)?;
     let resolutions = resolution_capabilities(device_wide, port_wide, devmode, &header)?;
-    let duplex_supported =
-        device_capability_scalar(device_wide, port_wide, DC_DUPLEX, devmode.as_ptr())? > 0;
+    let states =
+        |capability| device_capability_scalar(device_wide, port_wide, capability, devmode.as_ptr());
+    let duplex_supported = states(DC_DUPLEX) > 0;
     let mut duplex_modes = vec![DuplexMode::Off];
     if duplex_supported {
         duplex_modes.extend([DuplexMode::LongEdge, DuplexMode::ShortEdge]);
     }
-    let maximum_copies = device_capability_scalar(
-        device_wide,
-        port_wide,
-        DC_COPIES,
-        devmode.as_ptr(),
-    )?
-    .clamp(1, 999) as u16;
-    let supports_collation =
-        device_capability_scalar(device_wide, port_wide, DC_COLLATE, devmode.as_ptr())? > 0;
-    let supports_color =
-        device_capability_scalar(device_wide, port_wide, DC_COLORDEVICE, devmode.as_ptr())? > 0;
+    let maximum_copies = states(DC_COPIES).clamp(1, 999) as u16;
+    let supports_collation = states(DC_COLLATE) > 0;
+    let supports_color = states(DC_COLORDEVICE) > 0;
     PrinterCapabilitySnapshot::try_from_descriptor(PrinterCapabilityDescriptor {
         device_id: device_id.to_owned(),
         display_name: display_name.to_owned(),
@@ -464,21 +479,23 @@ fn paper_capabilities(
             "its driver names more papers than it gives sizes for".to_owned(),
         ));
     }
+    Ok(listed_papers(ids, names, sizes))
+}
+
+/// The papers a driver lists, sizes in tenths of a millimetre, without those
+/// it gives no name or no size.
+fn listed_papers(
+    ids: Vec<i16>,
+    names: Vec<String>,
+    sizes: Vec<(i32, i32)>,
+) -> Vec<PrinterPaperCapability> {
+    let micrometres = |tenths: i32| u64::try_from(tenths).ok().map(|tenths| tenths * 100);
     ids.into_iter()
         .zip(names)
         .zip(sizes)
-        .map(|((id, name), (width_tenth_mm, height_tenth_mm))| {
-            if width_tenth_mm <= 0 || height_tenth_mm <= 0 {
-                return Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-                    "printer reported a non-positive paper dimension".to_owned(),
-                ));
-            }
-            PrinterPaperCapability::try_new(
-                id,
-                name,
-                width_tenth_mm as u64 * 100,
-                height_tenth_mm as u64 * 100,
-            )
+        .filter_map(|((id, name), (width, height))| {
+            PrinterPaperCapability::try_new(id, name, micrometres(width)?, micrometres(height)?)
+                .ok()
         })
         .collect()
 }
@@ -488,7 +505,11 @@ fn tray_capabilities(
     port: &[u16],
     devmode: &DevModeBuffer,
 ) -> Result<Vec<PrinterTrayCapability>, HardcopyPrintError> {
-    let count = capability_count(device, port, DC_BINS, devmode)?;
+    let count = match capability_count(device, port, DC_BINS, devmode) {
+        // A printer with one way in may answer that it knows no trays.
+        Err(HardcopyPrintError::Windows { .. }) | Ok(0) => return Ok(Vec::new()),
+        count => count?,
+    };
     let ids = capability_i16(device, port, DC_BINS, devmode, count)?;
     let names = capability_fixed_wide(device, port, DC_BINNAMES, devmode, count, 24)?;
     if ids.len() != names.len() {
@@ -496,10 +517,11 @@ fn tray_capabilities(
             "its driver names more trays than it has numbers for".to_owned(),
         ));
     }
-    ids.into_iter()
+    Ok(ids
+        .into_iter()
         .zip(names)
-        .map(|(id, name)| PrinterTrayCapability::try_new(id, name))
-        .collect()
+        .filter_map(|(id, name)| PrinterTrayCapability::try_new(id, name).ok())
+        .collect())
 }
 
 fn resolution_capabilities(
@@ -553,7 +575,7 @@ fn resolution_capabilities(
         )?]);
     }
     Err(HardcopyPrintError::InvalidCapabilitySnapshot(
-        "printer did not report any concrete positive DPI resolutions".to_owned(),
+        "its driver states no resolution".to_owned(),
     ))
 }
 
@@ -669,25 +691,26 @@ fn capability_fixed_wide(
     if result < 0 || result as usize != count {
         return Err(last_windows_error("DeviceCapabilitiesW text array"));
     }
-    values
+    Ok(values
         .chunks_exact(width)
         .map(|value| {
             let end = value
                 .iter()
                 .position(|unit| *unit == 0)
                 .unwrap_or(value.len());
-            let text = String::from_utf16_lossy(&value[..end]).trim().to_owned();
-            checked_text("Windows printer capability name", text)
+            String::from_utf16_lossy(&value[..end]).trim().to_owned()
         })
-        .collect()
+        .collect())
 }
 
+/// What the driver states for one number; none, as it answers for what its
+/// printer does not have, is 0.
 fn device_capability_scalar(
     device: &[u16],
     port: &[u16],
     capability: u16,
     devmode: *const DEVMODEW,
-) -> Result<i32, HardcopyPrintError> {
+) -> i32 {
     // SAFETY: device/port are NUL-terminated retained buffers and
     // `devmode` is either null or an initialized aligned DEVMODE supplied
     // by this module; null output requests a scalar result.
@@ -700,11 +723,7 @@ fn device_capability_scalar(
             devmode,
         )
     };
-    if value < 0 {
-        Err(last_windows_error("DeviceCapabilitiesW scalar"))
-    } else {
-        Ok(value)
-    }
+    value.max(0)
 }
 
 fn apply_job_to_devmode(
@@ -1335,6 +1354,39 @@ mod windows_tests {
         assert!(!accepted(&three, &full, &|mode| {
             mode.dmFields &= !DM_COPIES;
         }));
+    }
+
+    /// A paper without a size or a name is left out, and the printer keeps
+    /// the others.
+    #[test]
+    fn a_paper_without_a_size_or_a_name_is_left_out() {
+        let papers = listed_papers(
+            vec![1, 256, 257, 9],
+            ["Letter", "Roll", "", "A4"].map(str::to_owned).to_vec(),
+            vec![(2_159, 2_794), (0, 0), (1_000, 1_500), (2_100, 2_970)],
+        );
+        let listed: Vec<_> = papers
+            .iter()
+            .map(|paper| (paper.platform_id(), paper.portrait_dimensions_um()))
+            .collect();
+        assert_eq!(listed, [(1, (215_900, 279_400)), (9, (210_000, 297_000))]);
+    }
+
+    /// Windows answers for a stopped print service with the errors of a
+    /// server that is not there.
+    #[test]
+    fn a_stopped_print_service_is_named_as_one() {
+        assert_eq!(
+            listing_refused(1722),
+            HardcopyPrintError::PrintServiceStopped
+        );
+        assert_eq!(
+            listing_refused(5),
+            HardcopyPrintError::Windows {
+                operation: "listing the printers",
+                code: 5
+            }
+        );
     }
 
     #[test]

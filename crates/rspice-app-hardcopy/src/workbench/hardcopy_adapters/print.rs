@@ -389,13 +389,11 @@ impl PrinterCapabilitySnapshot {
         if duplex_modes.is_empty() || !duplex_modes.contains(&DuplexMode::Off) {
             duplex_modes.insert(0, DuplexMode::Off);
         }
-        ensure_unique_capabilities(&papers, |paper| paper.platform_id, "paper platform id")?;
-        ensure_unique_capabilities(&trays, |tray| tray.platform_id, "tray platform id")?;
-        ensure_unique_capabilities(
-            &trays,
-            |tray| tray.display_name.to_lowercase(),
-            "tray display name",
-        )?;
+        // A job names a paper and a tray by these, so of two that share one
+        // only the first can be asked for.
+        keep_first_of_each(&mut papers, |paper| paper.platform_id);
+        keep_first_of_each(&mut trays, |tray| tray.platform_id);
+        keep_first_of_each(&mut trays, |tray| tray.display_name.to_lowercase());
 
         let device_id = checked_text("printer device identity", descriptor.device_id)?;
         let display_name = checked_text("printer display name", descriptor.display_name)?;
@@ -712,6 +710,9 @@ pub enum HardcopyPrintError {
     #[error("the drawn pages do not match the print settings: {0}")]
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     BrowserPublicationMismatch(String),
+    #[error("the Windows print service is not running")]
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    PrintServiceStopped,
     #[error("Windows answered with error {code} ({operation})")]
     Windows { operation: &'static str, code: u32 },
     #[error("the printing system failed while {operation}: {message}")]
@@ -788,6 +789,7 @@ impl HardcopyPrintError {
             Self::Windows { code: 5, .. } => (HardcopyFailureCode::PermissionDenied, false),
             Self::Windows { code: 8 | 14, .. } => (HardcopyFailureCode::InsufficientMemory, true),
             Self::PlatformUnavailable(_)
+            | Self::PrintServiceStopped
             | Self::Windows { .. }
             | Self::DriverRejected { .. }
             | Self::InvalidDriverGeometry(_)
@@ -1009,19 +1011,9 @@ fn checked_text(field: &'static str, value: String) -> Result<String, HardcopyPr
     }
 }
 
-fn ensure_unique_capabilities<T, K: Ord>(
-    values: &[T],
-    key: impl Fn(&T) -> K,
-    field: &'static str,
-) -> Result<(), HardcopyPrintError> {
+fn keep_first_of_each<T, K: Ord>(values: &mut Vec<T>, key: impl Fn(&T) -> K) {
     let mut seen = BTreeSet::new();
-    if values.iter().any(|value| !seen.insert(key(value))) {
-        Err(HardcopyPrintError::InvalidCapabilitySnapshot(format!(
-            "duplicate {field}"
-        )))
-    } else {
-        Ok(())
-    }
+    values.retain(|value| seen.insert(key(value)));
 }
 
 fn canonical_digest<T: Serialize>(
