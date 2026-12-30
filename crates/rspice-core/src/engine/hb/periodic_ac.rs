@@ -32,7 +32,8 @@ impl PeriodicAcOutput {
     /// The analysis a sentence about this preparation names.
     fn analysis(&self) -> &'static str {
         match self {
-            Self::NodeSpectra | Self::PortScattering | Self::LoopGain => "PAC",
+            Self::NodeSpectra | Self::LoopGain => "PAC",
+            Self::PortScattering => "PSP",
             Self::SingleTransfer | Self::SourceTransfers => ".PXF",
         }
     }
@@ -45,10 +46,9 @@ pub(super) struct PreparedPeriodicAc {
     pub node_names: Vec<String>,
     pub branch_names: Vec<String>,
     pub rf_ports: Vec<MaterializedRfPort>,
-    pub lifted_unknowns: usize,
     pub sweep: ConversionSweep,
     /// The farthest harmonic one conversion step of the steady state
-    /// reaches; zero for port scattering, which does not read it.
+    /// reaches.
     pub conversion_reach: usize,
     /// Harmonics the steady state holds, which bound every solve window.
     pub harmonics: usize,
@@ -109,11 +109,12 @@ impl Engine {
             ))
         })?;
 
-        // Spectra always need the m=0 drive. Keep the requested result axes
-        // intact and include the drive before checking the largest G[k-m]
+        // Spectra always need the m=0 drive, and the bounds port scattering
+        // reports hold the central bin. Keep the requested result axes
+        // intact and include it before checking the largest G[k-m]
         // index or adding any padding for internal conversion paths.
         let (base_min, base_max) = match output {
-            PeriodicAcOutput::NodeSpectra => {
+            PeriodicAcOutput::NodeSpectra | PeriodicAcOutput::PortScattering => {
                 (config.sideband_min.min(0), config.sideband_max.max(0))
             }
             _ => (config.sideband_min, config.sideband_max),
@@ -429,37 +430,23 @@ impl Engine {
 
         // One conversion step gives the initial window. The solved signals
         // determine whether a second step can take a path outside it.
-        let edges = match output {
-            PeriodicAcOutput::NodeSpectra
-            | PeriodicAcOutput::SingleTransfer
-            | PeriodicAcOutput::LoopGain
-            | PeriodicAcOutput::SourceTransfers => {
-                if abort.is_aborted() {
-                    return Err(SimulationError::Aborted);
-                }
-                solver
-                    .conversion_edges(
-                        &state,
-                        config.reltol,
-                        matches!(output, PeriodicAcOutput::SourceTransfers),
-                    )
-                    .map_err(|error| {
-                        SimulationError::Circuit(format!(
-                            "{} could not read the steady state's conversion spectra: {error}",
-                            output.analysis()
-                        ))
-                    })?
-            }
-            PeriodicAcOutput::PortScattering => Vec::new(),
-        };
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let edges = conversion_edges(
+            &mut solver,
+            &state,
+            config.reltol,
+            matches!(output, PeriodicAcOutput::SourceTransfers),
+            analysis,
+        )?;
         let conversion_reach = edges.iter().map(|&(_, reach)| reach).max().unwrap_or(0);
         let (solve_sideband_min, solve_sideband_max) =
             conversion_window(base_min, base_max, conversion_reach, op_harmonics);
         let solve_sideband_count =
             usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1)
                 .map_err(|_| SimulationError::Circuit("PAC solve window is empty".to_string()))?;
-        let lifted_unknowns = lifted_dimension(periodic_unknowns, solve_sideband_count)?;
-        self.ensure_matrix_unknowns(lifted_unknowns)?;
+        self.ensure_matrix_unknowns(lifted_dimension(periodic_unknowns, solve_sideband_count)?)?;
 
         // Auxiliary integral coordinates participate in every solve, but have
         // integrand-seconds units and must never be published as branch currents.
@@ -471,7 +458,6 @@ impl Engine {
             node_names,
             branch_names,
             rf_ports,
-            lifted_unknowns,
             sweep: ConversionSweep {
                 analysis,
                 base: (base_min, base_max),
@@ -486,6 +472,24 @@ impl Engine {
     }
 }
 
+/// The unknowns that drive a pumped coefficient of the solve, or of its
+/// transpose, and how far each converts in one step.
+pub(super) fn conversion_edges(
+    solver: &mut HbSolver,
+    state: &HbSolverState,
+    reltol: Value,
+    transpose: bool,
+    analysis: &str,
+) -> Result<Vec<(usize, usize)>, SimulationError> {
+    solver
+        .conversion_edges(state, reltol, transpose)
+        .map_err(|error| {
+            SimulationError::Circuit(format!(
+                "{analysis} could not read the steady state's conversion spectra: {error}"
+            ))
+        })
+}
+
 /// A sweep uses one common window so every reported point, including a
 /// phase derivative, is measured on the same truncated operator.
 pub(super) struct ConversionSweep {
@@ -497,11 +501,13 @@ pub(super) struct ConversionSweep {
     pub edges: Vec<(usize, usize)>,
 }
 
+/// One solve of the sweep, over the sidebands `bounds`.
 pub(super) struct ConversionPass<'a> {
     pub bounds: (i32, i32),
     pub lifted_unknowns: usize,
     pub count: usize,
     pub compare: bool,
+    analysis: &'static str,
     config: &'a PacConfig,
     edges: &'a [(usize, usize)],
     active: bool,
@@ -513,10 +519,30 @@ impl ConversionPass<'_> {
     /// windows. Check every unknown that *drives* a pumped coefficient,
     /// including intermediate branch equations and the adjoint's rows.
     pub fn inspect(&mut self, solution: &[Complex64]) {
+        self.inspect_along(self.edges, solution);
+    }
+
+    /// [`Self::inspect`] along other `edges`: an analysis that also solves
+    /// the transposed system has that one's beside the sweep's own.
+    pub fn inspect_along(&mut self, edges: &[(usize, usize)], solution: &[Complex64]) {
         if !self.active {
             let threshold = boundary_threshold(self.config.reltol, self.compare);
-            self.active = active_edges(self.edges, solution, self.count, threshold);
+            self.active = active_edges(edges, solution, self.count, threshold);
         }
+    }
+
+    /// Where the first reported sideband lies among the solved ones.
+    pub fn reported_lead(&self) -> Result<usize, SimulationError> {
+        let (low, high) = self.bounds;
+        usize::try_from(i64::from(self.config.sideband_min) - i64::from(low))
+            .ok()
+            .filter(|&lead| lead + self.config.num_sidebands() <= self.count)
+            .ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "{} solve window {low} to {high} does not hold the reported sidebands {} to {}",
+                    self.analysis, self.config.sideband_min, self.config.sideband_max
+                ))
+            })
     }
 
     /// Compare prior and current results in place, before replacing them.
@@ -557,7 +583,7 @@ pub(super) fn active_edges(
 impl ConversionSweep {
     pub fn run(
         &self,
-        engine: &Engine,
+        limits: &crate::ResourceLimits,
         config: &PacConfig,
         mut solve: impl FnMut(&mut ConversionPass<'_>) -> Result<(), SimulationError>,
     ) -> Result<ConversionSolve, SimulationError> {
@@ -571,11 +597,16 @@ impl ConversionSweep {
             let count = usize::try_from(i64::from(bounds.1) - i64::from(bounds.0) + 1)
                 .map_err(|_| SimulationError::Circuit("PAC solve window is empty".into()))?;
             let lifted_unknowns = lifted_dimension(self.periodic_unknowns, count)?;
-            engine.ensure_matrix_unknowns(lifted_unknowns)?;
+            crate::ResourceLimitError::ensure(
+                crate::ResourceKind::MatrixUnknowns,
+                lifted_unknowns,
+                limits.max_matrix_unknowns,
+            )?;
             let mut pass = ConversionPass {
                 bounds,
                 count,
                 lifted_unknowns,
+                analysis: self.analysis,
                 config,
                 compare: reach != self.reach && bounds != widest,
                 edges: if bounds == widest { &[] } else { &self.edges },
@@ -753,7 +784,7 @@ mod tests {
 
     #[test]
     fn conversion_convergence_requires_quiet_edges_and_agreement_at_each_observation() {
-        use super::{ConversionStop, ConversionSweep, Engine, PacConfig};
+        use super::{ConversionStop, ConversionSweep, PacConfig};
         use crate::Complex64;
 
         let config = PacConfig::new()
@@ -772,7 +803,7 @@ mod tests {
             (1e-2, ConversionStop::CarrierLimit, 5),
         ] {
             let result = sweep
-                .run(&Engine::default(), &config, |pass| {
+                .run(&crate::ResourceLimits::default(), &config, |pass| {
                     let mut row = vec![Complex64::default(); pass.count];
                     row[pass.count / 2].re = 1.0;
                     row[0].re = tail;

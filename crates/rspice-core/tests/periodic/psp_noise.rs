@@ -15,13 +15,17 @@ fn sweep(bands: i32) -> PacConfig {
 }
 
 fn run(deck: &str, bands: i32) -> PspAnalysisResult {
+    run_with_harmonics(deck, bands, (2 * bands as usize).max(8))
+}
+
+fn run_with_harmonics(deck: &str, bands: i32, harmonics: usize) -> PspAnalysisResult {
     let netlist = Netlist::parse(deck).unwrap();
     let engine = Engine::default();
     let hb = engine
         .run_hb(
             &netlist,
             HbConfig::new(1e6)
-                .with_harmonics((2 * bands as usize).max(8))
+                .with_harmonics(harmonics)
                 .with_oversample(4),
         )
         .unwrap();
@@ -193,6 +197,47 @@ S1 out 0 ctl 0 SWMOD
             assert!(
                 (got - expected).norm() < 5e-5 * KT,
                 "channel {difference} correlation {got}, quadrature {expected}"
+            );
+        }
+    }
+}
+
+/// A multiplied port's resistor is not its reference. What makes up the
+/// difference holds at the sidebands a run does not report as well, and
+/// makes no noise of its own.
+#[test]
+fn a_multiplied_port_reports_the_same_waves_and_noise_at_few_sidebands() {
+    let reports = [1, 2].map(|multiplicity| {
+        run_with_harmonics(
+            &format!(
+                "switched two-port
+.subckt source p
+P1 p 0 portnum=1 z0=50
+.ends
+X1 in source M={multiplicity}
+P2 out 0 portnum=2 z0=50
+VLO ctl 0 SIN(0 1 1Meg)
+S1 in out ctl 0 SWMOD
+C1 out 0 1n
+.model SWMOD SW VT=0 RON=10 ROFF=100k SMOOTH=0.2
+.end
+"
+            ),
+            1,
+            32,
+        )
+    });
+    let [matched, multiplied] = &reports;
+    assert!(matched.conversion_solve.unwrap().sideband_max > 1);
+    let [a, b] = [matched, multiplied].map(|report| &report.noise.as_ref().unwrap()[0]);
+    for output in 0..6 {
+        for input in 0..6 {
+            let [s, t] = [matched, multiplied].map(|r| r.data[0].get(output + 1, input + 1));
+            assert!((s - t).norm() < 1e-9, "S[{output},{input}]: {s} != {t}");
+            let [c, d] = [a, b].map(|point| point.wave_correlation[output][input]);
+            assert!(
+                (c - d).norm() < 1e-9 * KT,
+                "Cw[{output},{input}]: {c} != {d}"
             );
         }
     }

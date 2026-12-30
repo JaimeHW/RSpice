@@ -299,7 +299,7 @@ impl Engine {
     /// `2*pi*f*C` stays within a few decades of it.
     const HB_PART_TIE_CONDUCTANCE: Value = 1.0;
 
-    fn hb_stamp_conductance_pair(
+    pub(in crate::engine::hb) fn hb_stamp_conductance_pair(
         &self,
         solver: &mut HbSolver,
         np: usize,

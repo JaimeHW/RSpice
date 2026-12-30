@@ -286,6 +286,7 @@ pub(super) fn run_psp_card(ctx: &RunContext<'_>, card: &PspCard) -> Result<(), C
             result.sideband_min,
             result.sideband_max
         ))?;
+        report_conversion(result.conversion_solve)?;
     }
     if artifact.path.is_none() {
         return Ok(());

@@ -1296,6 +1296,13 @@ fn psp_result() -> crate::engine::PspAnalysisResult {
             reference: PeriodicPortNoiseReference::default(),
             points,
         }),
+        conversion_solve: Some(crate::analysis::pac::ConversionSolve {
+            sideband_min: -5,
+            sideband_max: 5,
+            carrier_harmonics: 16,
+            windows: 2,
+            stop: crate::analysis::pac::ConversionStop::Converged,
+        }),
     }
 }
 

@@ -353,7 +353,7 @@ impl Engine {
         // One RHS per offset, irrespective of MAXSIDEBAND. The full window
         // still participates in every internal conversion and return path.
         let mut solves = 0usize;
-        let conversion_solve = sweep.run(self, &config, |pass| {
+        let conversion_solve = sweep.run(&self.config.resource_limits, &config, |pass| {
             let (low, high) = pass.bounds;
             let band = usize::try_from(i64::from(card.output_sideband) - i64::from(low))
                 .ok()
@@ -513,15 +513,10 @@ impl Engine {
             branch_excitations.push(branch_voltage.as_slice());
         }
 
-        let conversion_solve = sweep.run(self, &config, |pass| {
+        let conversion_solve = sweep.run(&self.config.resource_limits, &config, |pass| {
             let (solve_sideband_min, solve_sideband_max) = pass.bounds;
             let (solve_count, lifted_unknowns) = (pass.count, pass.lifted_unknowns);
-            let lead = usize::try_from(i64::from(config.sideband_min) - i64::from(solve_sideband_min))
-                .ok().filter(|&lead| lead + sideband_count <= solve_count)
-                .ok_or_else(|| SimulationError::Circuit(format!(
-                    "PAC solve window {solve_sideband_min} to {solve_sideband_max} does not hold the reported sidebands {} to {}",
-                    config.sideband_min, config.sideband_max
-                )))?;
+            let lead = pass.reported_lead()?;
             for freq_idx in 0..result.frequencies.len() {
                 let offset = result.frequencies[freq_idx];
                 if abort.is_aborted() {

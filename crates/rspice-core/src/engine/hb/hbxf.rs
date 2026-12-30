@@ -180,7 +180,7 @@ impl Engine {
 
         let observation = [output];
         let project = PeriodicCurrentTransfer::may_recover(&solver);
-        let conversion_solve = sweep.run(self, &config, |pass| {
+        let conversion_solve = sweep.run(&self.config.resource_limits, &config, |pass| {
             let (solve_sideband_min, solve_sideband_max) = pass.bounds;
             let mut current = PeriodicCurrentTransfer::default();
             let mut index = 0;

@@ -284,5 +284,6 @@ fn reported_ports(
             .map(|index| result.termination_noise_temperatures_kelvin[*index])
             .collect(),
         noise_parameters: None,
+        conversion_solve: result.conversion_solve,
     })
 }

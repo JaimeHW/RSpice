@@ -5,13 +5,15 @@ mod noise;
 
 pub use noise::PspNoiseCorrelation;
 
-use super::periodic_ac::{PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc};
+use super::periodic_ac::{
+    ConversionSweep, PacOperatingPoint, PeriodicAcOutput, PreparedPeriodicAc, conversion_edges,
+};
 use super::*;
 use crate::analysis::HbError;
 use crate::analysis::harmonic_balance::{
     PeriodicAcExcitation, PeriodicCurrentTransfer, PeriodicNoiseSource, PeriodicSidebandWindow,
 };
-use crate::analysis::pac::PacConfig;
+use crate::analysis::pac::{ConversionSolve, PacConfig};
 use crate::analysis::s_param::{
     NetworkError, PortRealization, SMatrix, SParameterPort, s_column_from_port_voltages,
 };
@@ -43,6 +45,9 @@ pub struct PspAnalysisResult {
     /// `NOISEOUT=` ask for, and the parameters at each offset, between the
     /// reported channels.
     pub noise_parameters: Option<PspNoiseParameters>,
+    /// The sidebands every offset was solved over, which hold the reported
+    /// ones, and why the solve grew no wider.
+    pub conversion_solve: Option<ConversionSolve>,
 }
 
 /// The noise parameters a card asks for, offset by offset.
@@ -114,19 +119,27 @@ impl PspAnalysisResult {
 /// Authenticated periodic setup, ready to sweep all physical ports together.
 /// Port selection can be validated through [`Self::ports`] before solving.
 pub struct PreparedPsp {
-    noise_limits: crate::ResourceLimits,
+    limits: crate::ResourceLimits,
     solver: HbSolver,
     state: HbSolverState,
     ports: Vec<SParameterPort>,
     nodes: Vec<(Option<usize>, Option<usize>)>,
     branch_drives: Vec<[(usize, Complex64); 1]>,
-    physical_references: Vec<Value>,
-    authored_references: Vec<Value>,
+    /// Every wave channel's reference impedance, which is also what its port
+    /// is terminated in.
+    references: Vec<Value>,
     frequencies: Vec<Value>,
     config: PacConfig,
-    lifted_unknowns: usize,
-    noise_sources: Option<Vec<PeriodicNoiseSource>>,
+    sweep: ConversionSweep,
+    noise: Option<PreparedNoise>,
     termination_noise_temperatures_kelvin: Vec<Value>,
+}
+
+/// What the noise waves need beside the scattering's own preparation.
+struct PreparedNoise {
+    sources: Vec<PeriodicNoiseSource>,
+    /// The transposed system's unknowns that drive a pumped coefficient.
+    edges: Vec<(usize, usize)>,
 }
 
 impl Engine {
@@ -205,7 +218,7 @@ impl Engine {
             state,
             node_names,
             rf_ports,
-            lifted_unknowns,
+            sweep,
             ..
         } = self.prepare_periodic_ac(
             netlist,
@@ -218,8 +231,7 @@ impl Engine {
         let mut ports = Vec::with_capacity(rf_ports.len());
         let mut nodes = Vec::with_capacity(rf_ports.len());
         let mut branch_drives = Vec::with_capacity(rf_ports.len());
-        let mut physical_references = Vec::new();
-        let mut authored_references = Vec::new();
+        let mut references = Vec::new();
         let mut termination_noise_temperatures_kelvin = Vec::with_capacity(rf_ports.len());
         let node_row = |name: &str| -> Result<Option<usize>, SimulationError> {
             if netlist.ground_policy().is_ground(name) {
@@ -250,8 +262,18 @@ impl Engine {
                     port.source_name
                 )));
             }
-            let resistance =
-                super::super::sp::termination_impedance(&circuit, &materialized, abort)?;
+            // The waves are referred to the authored impedance at every
+            // sideband, solved or not. A physical termination of another
+            // value (a multiplied port's) carried the steady state; for the
+            // small signal, a noiseless conductance beside it makes up the
+            // difference.
+            let physical = super::super::sp::termination_impedance(&circuit, &materialized, abort)?;
+            if physical != port.z0 {
+                let (positive, negative) =
+                    super::super::sp::termination_nodes(&circuit, &materialized)?;
+                let missing = port.z0.recip() - physical.recip();
+                self.hb_stamp_conductance_pair(&mut solver, positive, negative, 0.0, missing);
+            }
             // The temperature the periodic noise sources are read at.
             termination_noise_temperatures_kelvin.push(
                 super::super::sp::termination_noise_temperature(
@@ -272,21 +294,19 @@ impl Engine {
                 })?;
             nodes.push((node_row(&port.node_pos)?, node_row(&port.node_neg)?));
             branch_drives.push([(branch, Complex64::new(1.0, 0.0))]);
-            physical_references.extend(std::iter::repeat_n(resistance, sidebands));
-            authored_references.extend(std::iter::repeat_n(port.z0, sidebands));
+            references.extend(std::iter::repeat_n(port.z0, sidebands));
             ports.push(materialized.port);
         }
         let frequencies = config
             .try_frequency_points_with_abort(abort)
             .map_err(|error| error.into_simulation_error("Invalid PSP frequency sweep"))?;
-        let noise_sources = if noise {
+        let noise = if noise {
             let channels = ports.len().checked_mul(sidebands).ok_or_else(|| {
                 SimulationError::Circuit(
                     "PSP noise channel dimensions overflow this platform".into(),
                 )
             })?;
-            // Account for scattering plus covariance (two complex sweeps),
-            // and bound the adjoints retained by the joint noise calculation.
+            // Account for scattering plus covariance (two complex sweeps).
             self.ensure_result_values(
                 channels
                     .checked_mul(channels)
@@ -298,39 +318,31 @@ impl Engine {
                         )
                     })?,
             )?;
-            self.ensure_result_values(
-                channels
-                    .checked_mul(lifted_unknowns)
-                    .and_then(|n| n.checked_mul(2))
-                    .ok_or_else(|| {
-                        SimulationError::Circuit(
-                            "PSP noise adjoint dimensions overflow this platform".into(),
-                        )
-                    })?,
-            )?;
-            Some(self.prepare_periodic_noise_sources(
-                &circuit,
-                &mut solver,
-                &state,
-                &excluded_resistors,
-                abort,
-            )?)
+            Some(PreparedNoise {
+                sources: self.prepare_periodic_noise_sources(
+                    &circuit,
+                    &mut solver,
+                    &state,
+                    &excluded_resistors,
+                    abort,
+                )?,
+                edges: conversion_edges(&mut solver, &state, config.reltol, true, "PSP")?,
+            })
         } else {
             None
         };
         Ok(PreparedPsp {
-            noise_limits: self.config.resource_limits,
+            limits: self.config.resource_limits,
             solver,
             state,
             ports,
             nodes,
             branch_drives,
-            physical_references,
-            authored_references,
+            references,
             frequencies,
             config,
-            lifted_unknowns,
-            noise_sources,
+            sweep,
+            noise,
             termination_noise_temperatures_kelvin,
         })
     }
@@ -349,20 +361,35 @@ impl PreparedPsp {
     }
 
     /// Solve every input port/sideband using a shared periodic linearization
-    /// and factorization at each frequency. Only port waves are retained.
+    /// and factorization at each frequency, over a window of sidebands that
+    /// widens until the reported waves settle. Only port waves are retained.
     pub fn run_with_abort(
-        mut self,
+        self,
         abort: &dyn AbortSignal,
     ) -> Result<PspAnalysisResult, SimulationError> {
-        let sidebands = self.config.num_sidebands();
-        let channels = self.physical_references.len(); // checked by preparation's result budget
+        let Self {
+            limits,
+            mut solver,
+            state,
+            ports,
+            nodes,
+            branch_drives,
+            references,
+            frequencies,
+            config,
+            sweep,
+            noise,
+            termination_noise_temperatures_kelvin,
+        } = self;
+        let sidebands = config.num_sidebands();
+        let channels = references.len(); // checked by preparation's result budget
         let mut excitations = Vec::with_capacity(channels);
         let mut branch_voltages: Vec<&[(usize, Complex64)]> = Vec::with_capacity(channels);
-        for drive in &self.branch_drives {
+        for drive in &branch_drives {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            for sideband in self.config.sideband_min..=self.config.sideband_max {
+            for sideband in config.sideband_min..=config.sideband_max {
                 excitations.push(PeriodicAcExcitation {
                     sideband,
                     injections: Vec::new(),
@@ -370,122 +397,127 @@ impl PreparedPsp {
                 branch_voltages.push(drive.as_slice());
             }
         }
-        let mut data = Vec::with_capacity(self.frequencies.len());
-        let mut noise = self
-            .noise_sources
+        let mut data = frequencies
+            .iter()
+            .map(|&frequency| SMatrix::new(frequency, channels))
+            .collect::<Vec<_>>();
+        let mut noise_waves = noise
             .as_ref()
-            .map(|_| Vec::with_capacity(self.frequencies.len()));
+            .map(|_| Vec::<PspNoiseCorrelation>::with_capacity(frequencies.len()));
         let mut voltages = Vec::with_capacity(channels);
         let mut current = PeriodicCurrentTransfer::default();
-        for frequency in self.frequencies {
-            if abort.is_aborted() {
-                return Err(SimulationError::Aborted);
-            }
-            let mut matrix = SMatrix::new(frequency, channels);
-            self.solver
-                .solve_periodic_ac_each_with_branch_voltages(
-                    &self.state,
-                    PeriodicSidebandWindow {
-                        offset_hz: frequency,
-                        sideband_min: self.config.sideband_min,
-                        sideband_max: self.config.sideband_max,
-                    },
-                    &excitations,
-                    &branch_voltages,
-                    abort,
-                    |column, solution| {
-                        if abort.is_aborted() {
-                            return Err(HbError::Aborted);
-                        }
-                        if column >= channels || solution.len() != self.lifted_unknowns {
-                            return Err(HbError::InvalidCircuit(
-                                "PSP periodic solution dimensions differ from the prepared circuit"
-                                    .into(),
-                            ));
-                        }
-                        if solution
-                            .iter()
-                            .any(|v| !v.re.is_finite() || !v.im.is_finite())
-                        {
-                            return Err(HbError::InvalidCircuit(
-                                "PSP periodic solution contains a non-finite value".into(),
-                            ));
-                        }
-                        voltages.clear();
-                        for &(positive, negative) in &self.nodes {
+        let conversion_solve = sweep.run(&limits, &config, |pass| {
+            let lead = pass.reported_lead()?;
+            for (index, matrix) in data.iter_mut().enumerate() {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let window = PeriodicSidebandWindow {
+                    offset_hz: matrix.frequency,
+                    sideband_min: pass.bounds.0,
+                    sideband_max: pass.bounds.1,
+                };
+                solver
+                    .solve_periodic_ac_each_with_branch_voltages(
+                        &state,
+                        window,
+                        &excitations,
+                        &branch_voltages,
+                        abort,
+                        |column, solution| {
                             if abort.is_aborted() {
                                 return Err(HbError::Aborted);
                             }
-                            for band in 0..sidebands {
-                                let voltage = positive
-                                    .map_or(Complex64::ZERO, |n| solution[n * sidebands + band])
-                                    - negative.map_or(Complex64::ZERO, |n| {
-                                        solution[n * sidebands + band]
-                                    });
-                                voltages.push(voltage);
+                            if column >= channels || solution.len() != pass.lifted_unknowns {
+                                return Err(HbError::InvalidCircuit(
+                                    "PSP periodic solution dimensions differ from the prepared circuit"
+                                        .into(),
+                                ));
                             }
-                        }
-                        // Treat each sideband as a wave channel, using the
-                        // same range-safe extraction as ordinary SP. Only the
-                        // excited port AND sideband subtracts the incident wave.
-                        let waves = s_column_from_port_voltages(
-                            &voltages,
-                            column,
-                            &self.physical_references,
-                        )
-                        .map_err(|error| {
-                            HbError::InvalidCircuit(format!("PSP wave extraction failed: {error}"))
-                        })?;
-                        for (row, wave) in waves.into_iter().enumerate() {
-                            if row % 256 == 0 && abort.is_aborted() {
-                                return Err(HbError::Aborted);
+                            if solution
+                                .iter()
+                                .any(|v| !v.re.is_finite() || !v.im.is_finite())
+                            {
+                                return Err(HbError::InvalidCircuit(
+                                    "PSP periodic solution contains a non-finite value".into(),
+                                ));
                             }
-                            matrix.set(row + 1, column + 1, wave);
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(|error| match error {
-                    HbError::Aborted => SimulationError::Aborted,
-                    error => SimulationError::Circuit(format!("PSP solve failed: {error}")),
-                })?;
-            matrix
-                .renormalize_with_abort(&self.physical_references, &self.authored_references, abort)
-                .map_err(|error| match error {
-                    NetworkError::Aborted => SimulationError::Aborted,
-                    error => {
-                        SimulationError::Circuit(format!("PSP wave conversion failed: {error}"))
+                            pass.inspect(&solution);
+                            voltages.clear();
+                            for &(positive, negative) in &nodes {
+                                if abort.is_aborted() {
+                                    return Err(HbError::Aborted);
+                                }
+                                for band in lead..lead + sidebands {
+                                    let at = |node: Option<usize>| {
+                                        node.map_or(Complex64::ZERO, |n| {
+                                            solution[n * pass.count + band]
+                                        })
+                                    };
+                                    voltages.push(at(positive) - at(negative));
+                                }
+                            }
+                            // Treat each sideband as a wave channel, using the
+                            // same range-safe extraction as ordinary SP. Only the
+                            // excited port AND sideband subtracts the incident wave.
+                            let waves =
+                                s_column_from_port_voltages(&voltages, column, &references)
+                                    .map_err(|error| {
+                                        HbError::InvalidCircuit(format!(
+                                            "PSP wave extraction failed: {error}"
+                                        ))
+                                    })?;
+                            for (row, wave) in waves.into_iter().enumerate() {
+                                if row % 256 == 0 && abort.is_aborted() {
+                                    return Err(HbError::Aborted);
+                                }
+                                pass.observe(matrix.get(row + 1, column + 1), wave);
+                                matrix.set(row + 1, column + 1, wave);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map_err(|error| match error {
+                        HbError::Aborted => SimulationError::Aborted,
+                        error => SimulationError::Circuit(format!("PSP solve failed: {error}")),
+                    })?;
+                if let (Some(noise), Some(points)) = (&noise, &mut noise_waves) {
+                    let point = noise::solve_noise_waves(
+                        &mut solver,
+                        &state,
+                        &config,
+                        window,
+                        pass,
+                        &nodes,
+                        &references,
+                        noise,
+                        &mut current,
+                        &limits,
+                        abort,
+                    )?;
+                    if let Some(prior) = points.get_mut(index) {
+                        noise::observe(pass, prior, &point);
+                        *prior = point;
+                    } else {
+                        points.push(point);
                     }
-                })?;
-            if let (Some(sources), Some(points)) = (&self.noise_sources, &mut noise) {
-                points.push(noise::solve_noise_waves(
-                    &mut self.solver,
-                    &self.state,
-                    &self.config,
-                    &matrix,
-                    &self.nodes,
-                    &self.physical_references,
-                    sources,
-                    &mut current,
-                    &self.noise_limits,
-                    abort,
-                    &self.authored_references,
-                )?);
+                }
             }
-            data.push(matrix);
-        }
+            Ok(())
+        })?;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
         Ok(PspAnalysisResult {
-            ports: self.ports,
-            fundamental_freq: self.config.fundamental_freq,
-            sideband_min: self.config.sideband_min,
-            sideband_max: self.config.sideband_max,
+            ports,
+            fundamental_freq: config.fundamental_freq,
+            sideband_min: config.sideband_min,
+            sideband_max: config.sideband_max,
             data,
-            noise,
-            termination_noise_temperatures_kelvin: self.termination_noise_temperatures_kelvin,
+            noise: noise_waves,
+            termination_noise_temperatures_kelvin,
             noise_parameters: None,
+            conversion_solve: Some(conversion_solve),
         })
     }
 }

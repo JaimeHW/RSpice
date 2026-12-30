@@ -568,28 +568,51 @@ pub(super) fn termination_noise_temperature(
     port: &MaterializedRfPort,
     ambient: Value,
 ) -> Result<Value, SimulationError> {
-    let named = |names: &[String]| {
-        names
-            .iter()
-            .position(|name| name.eq_ignore_ascii_case(&port.termination))
-    };
-    let (kelvin, noisy) = if let Some(index) = named(&circuit.resistors.names) {
+    let (kelvin, noisy) = if let Some(index) = named_termination(&circuit.resistors.names, port) {
         (
             circuit.resistor_noise_temperature(index, ambient),
             circuit.resistors.noisy[index],
         )
-    } else if let Some(index) = named(&circuit.resistor_branches.names) {
+    } else if let Some(index) = named_termination(&circuit.resistor_branches.names, port) {
         (
             circuit.resistor_branches.noise_temperature(index, ambient),
             circuit.resistor_branches.noisy[index],
         )
     } else {
-        return Err(SimulationError::Circuit(format!(
-            "SP port '{}' is missing its realized termination '{}'",
-            port.port.source_name, port.termination
-        )));
+        return Err(missing_termination(port));
     };
     Ok(if noisy { kelvin } else { 0.0 })
+}
+
+/// The one-based nodes a port's termination joins, zero for ground.
+pub(super) fn termination_nodes(
+    circuit: &crate::CircuitData,
+    port: &MaterializedRfPort,
+) -> Result<(usize, usize), SimulationError> {
+    if let Some(index) = named_termination(&circuit.resistors.names, port) {
+        let stamp = &circuit.resistors.stamps[index];
+        Ok((stamp.pp.row, stamp.nn.row))
+    } else if let Some(index) = named_termination(&circuit.resistor_branches.names, port) {
+        Ok((
+            circuit.resistor_branches.node_pos[index],
+            circuit.resistor_branches.node_neg[index],
+        ))
+    } else {
+        Err(missing_termination(port))
+    }
+}
+
+fn named_termination(names: &[String], port: &MaterializedRfPort) -> Option<usize> {
+    names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(&port.termination))
+}
+
+fn missing_termination(port: &MaterializedRfPort) -> SimulationError {
+    SimulationError::Circuit(format!(
+        "SP port '{}' is missing its realized termination '{}'",
+        port.port.source_name, port.termination
+    ))
 }
 
 pub(super) fn termination_impedance(
@@ -630,10 +653,7 @@ pub(super) fn termination_impedance(
             return validate(circuit.resistor_branches.small_signal_resistances[index]);
         }
     }
-    Err(SimulationError::Circuit(format!(
-        "SP port '{}' is missing its realized termination '{}'",
-        port.port.source_name, port.termination
-    )))
+    Err(missing_termination(port))
 }
 
 fn map_wave_error(error: NetworkError) -> SimulationError {

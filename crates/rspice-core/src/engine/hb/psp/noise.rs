@@ -1,5 +1,6 @@
 //! Intrinsic periodic noise waves at the authored power-wave references.
 
+use super::super::periodic_ac::ConversionPass;
 use super::*;
 use crate::analysis::harmonic_balance::{PeriodicNoiseOutput, PeriodicNoiseProjection};
 
@@ -13,6 +14,21 @@ pub struct PspNoiseCorrelation {
     pub wave_correlation: Vec<Vec<Complex64>>,
 }
 
+/// Compare two solves' correlations in units of the thermal noise power at
+/// the 290 K reference temperature, where the run's tolerances read them as
+/// they read scattering coefficients.
+pub(super) fn observe(
+    pass: &mut ConversionPass<'_>,
+    prior: &PspNoiseCorrelation,
+    value: &PspNoiseCorrelation,
+) {
+    let thermal = crate::constants::K_BOLTZMANN * 290.0;
+    let entries = prior.wave_correlation.iter().flatten();
+    for (&prior, &value) in entries.zip(value.wave_correlation.iter().flatten()) {
+        pass.observe(prior / thermal, value / thermal);
+    }
+}
+
 // All arguments belong to the already-authenticated PreparedPsp. Keeping the
 // projection here lets the lower solver certify each complete observation.
 #[allow(clippy::too_many_arguments)]
@@ -20,88 +36,63 @@ pub(super) fn solve_noise_waves(
     solver: &mut HbSolver,
     state: &HbSolverState,
     config: &PacConfig,
-    scattering: &SMatrix,
+    window: PeriodicSidebandWindow,
+    pass: &mut ConversionPass<'_>,
     nodes: &[(Option<usize>, Option<usize>)],
-    physical: &[Value],
-    sources: &[PeriodicNoiseSource],
+    references: &[Value],
+    noise: &PreparedNoise,
     current: &mut PeriodicCurrentTransfer,
     limits: &crate::ResourceLimits,
     abort: &dyn AbortSignal,
-    authored: &[Value],
 ) -> Result<PspNoiseCorrelation, SimulationError> {
-    let channels = physical.len();
-    let sidebands = config.num_sidebands();
+    let channels = references.len();
+    // Bound the adjoints retained by the joint noise calculation.
+    crate::ResourceLimitError::ensure(
+        crate::ResourceKind::ResultValues,
+        channels
+            .checked_mul(pass.lifted_unknowns)
+            .and_then(|n| n.checked_mul(2))
+            .ok_or_else(|| {
+                SimulationError::Circuit(
+                    "PSP noise adjoint dimensions overflow this platform".into(),
+                )
+            })?,
+        limits.max_result_values,
+    )?;
+    // Each port is matched at its reference, where the wave leaving it is
+    // V / sqrt(Z0).
     let mut observations = Vec::with_capacity(channels);
-    for row in 0..channels {
+    for (port, &(node_pos, node_neg)) in nodes.iter().enumerate() {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let mut terms = Vec::new();
-        for column in 0..channels {
-            // b = S a + c; a'=A a+B b and b'=B a+A b imply
-            // c'=(A-S'B)c. At the physical matched loads c=V/sqrt(R).
-            // Combine the diagonal as (1-S') and (1+S') to avoid
-            // subtracting two large terms for an ideal open/short.
-            let s = scattering.get(row + 1, column + 1);
-            let root_z = authored[column].sqrt();
-            let weight = if physical[column] == authored[column] {
-                if row == column {
-                    Complex64::new(1.0 / root_z, 0.0)
-                } else {
-                    Complex64::ZERO
-                }
-            } else if row == column {
-                (Complex64::ONE - s) * (0.5 / root_z)
-                    + (Complex64::ONE + s) * (0.5 * root_z / physical[column])
-            } else {
-                s * (0.5 * root_z / physical[column] - 0.5 / root_z)
-            };
-            if !weight.re.is_finite() || !weight.im.is_finite() {
-                return Err(SimulationError::Circuit(format!(
-                    "PSP noise-wave projection overflowed at channel ({}, {})",
-                    row + 1,
-                    column + 1
-                )));
-            }
-            if weight == Complex64::ZERO {
-                continue;
-            }
-            let (node_pos, node_neg) = nodes[column / sidebands];
-            let sideband =
-                i32::try_from(i64::from(config.sideband_min) + (column % sidebands) as i64)
-                    .map_err(|_| {
-                        SimulationError::Circuit("PSP noise output sideband overflowed".into())
-                    })?;
-            terms.push((
-                PeriodicNoiseOutput {
-                    node_pos,
-                    node_neg,
-                    sideband,
-                },
-                weight,
-            ));
+        for sideband in config.sideband_min..=config.sideband_max {
+            let weight = references[port * config.num_sidebands()].sqrt().recip();
+            observations.push(PeriodicNoiseProjection {
+                terms: vec![(
+                    PeriodicNoiseOutput {
+                        node_pos,
+                        node_neg,
+                        sideband,
+                    },
+                    Complex64::new(weight, 0.0),
+                )],
+                phase_response: None,
+            });
         }
-        observations.push(PeriodicNoiseProjection {
-            terms,
-            phase_response: None,
-        });
     }
     let entries = channels.checked_mul(channels).ok_or_else(|| {
         SimulationError::Circuit("PSP covariance dimensions overflow this platform".into())
     })?;
     let mut sums = vec![Complex64::ZERO; entries];
     let mut corrections = vec![Complex64::ZERO; entries];
-    solver
+    let adjoints = solver
         .solve_periodic_noise_projected_correlations_with_adjoints_each(
             state,
-            PeriodicSidebandWindow {
-                offset_hz: scattering.frequency,
-                sideband_min: config.sideband_min,
-                sideband_max: config.sideband_max,
-            },
-            (config.sideband_min, config.sideband_max),
+            window,
+            pass.bounds,
             &observations,
-            sources,
+            &noise.sources,
             current,
             None,
             limits,
@@ -138,6 +129,9 @@ pub(super) fn solve_noise_waves(
             HbError::Aborted => SimulationError::Aborted,
             error => SimulationError::Circuit(format!("PSP correlated noise failed: {error}")),
         })?;
+    for adjoint in adjoints.chunks_exact(pass.lifted_unknowns) {
+        pass.inspect_along(&noise.edges, adjoint);
+    }
     for (sum, correction) in sums.iter_mut().zip(corrections) {
         *sum += correction;
         if !sum.re.is_finite() || !sum.im.is_finite() {
@@ -151,7 +145,7 @@ pub(super) fn solve_noise_waves(
         .map(<[Complex64]>::to_vec)
         .collect();
     Ok(PspNoiseCorrelation {
-        frequency: scattering.frequency,
+        frequency: window.offset_hz,
         wave_correlation,
     })
 }

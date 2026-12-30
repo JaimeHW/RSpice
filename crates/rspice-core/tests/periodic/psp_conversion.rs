@@ -2,8 +2,8 @@
 //! source terminations, and retain conversion between signed sidebands.
 
 use rspice_core::abort_signal::{CountingAbort, NoAbort};
-use rspice_core::analysis::HbConfig;
 use rspice_core::analysis::pac::{PacConfig, PacSweepType};
+use rspice_core::analysis::{HbConfig, PssConfig};
 use rspice_core::engine::{Engine, PspAnalysisResult, SimulationError};
 use rspice_core::{Complex64, Netlist};
 
@@ -135,6 +135,157 @@ C1 out 0 1f
             let a = matched.data[0].get(output, input);
             let b = multiplied.data[0].get(output, input);
             assert!((a - b).norm() < 1e-9, "S[{output},{input}]: {a} != {b}");
+        }
+    }
+}
+
+/// A diode its own port's carrier switches on and off: its conductance
+/// converts across far more sidebands than a run reports.
+const SWITCHED_DIODE: &str = "* switched diode between two ports
+P1 a 0 DC 0 SIN(0 0.8 1meg) portnum=1 z0=50
+D1 a b DM
+R3 b 0 200
+P2 b 0 DC 0 portnum=2 z0=50
+.model DM D(IS=1e-14 RS=5 CJO=2p)
+.end
+";
+
+/// The switched diode's waves and noise waves at sidebands -1 to 1 and at
+/// -12 to 12, around its shooting and its harmonic-balance steady state,
+/// with what `.pac` answers for port 1's source around each.
+fn switched_diode_reports(
+    config: impl Fn(i32) -> PacConfig,
+) -> [([PspAnalysisResult; 2], [Complex64; 2]); 2] {
+    let netlist = Netlist::parse(SWITCHED_DIODE).unwrap();
+    let engine = Engine::default();
+    let pss = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            PssConfig::new(1e6).with_points_per_period(256),
+            &NoAbort,
+        )
+        .unwrap();
+    let hb = engine
+        .run_hb(
+            &netlist,
+            HbConfig::new(1e6).with_harmonics(64).with_oversample(4),
+        )
+        .unwrap()
+        .operating_point;
+    let voltages = |pac: rspice_core::engine::PacAnalysisResult| {
+        let data = pac.result.get_sideband_data(0, 0).unwrap();
+        ["a", "b"].map(|name| {
+            let node = pac
+                .result
+                .node_names
+                .iter()
+                .position(|node| node.eq_ignore_ascii_case(name))
+                .unwrap();
+            data.node_voltages[node]
+        })
+    };
+    let driven = || config(1).with_input_source("P1");
+    [
+        (
+            [1, 12].map(|sidebands| {
+                engine
+                    .prepare_psp_from_pss_with_noise_and_abort(
+                        &netlist,
+                        config(sidebands),
+                        &pss,
+                        true,
+                        &NoAbort,
+                    )
+                    .unwrap()
+                    .run_with_abort(&NoAbort)
+                    .unwrap()
+            }),
+            voltages(
+                engine
+                    .run_pac_from_pss_with_abort(&netlist, driven(), &pss, &NoAbort)
+                    .unwrap(),
+            ),
+        ),
+        (
+            [1, 12].map(|sidebands| {
+                engine
+                    .prepare_psp_from_hb_with_noise_and_abort(
+                        &netlist,
+                        config(sidebands),
+                        &hb,
+                        true,
+                        &NoAbort,
+                    )
+                    .unwrap()
+                    .run_with_abort(&NoAbort)
+                    .unwrap()
+            }),
+            voltages(
+                engine
+                    .run_pac_from_hb_with_abort(&netlist, driven(), &hb, &NoAbort)
+                    .unwrap(),
+            ),
+        ),
+    ]
+}
+
+/// Sidebands are what a run reports, not what it solves: the waves and the
+/// noise waves it reports are the same however many it reports.
+#[test]
+fn the_reported_sidebands_do_not_change_the_waves_or_their_noise() {
+    let config = |sidebands| sweep(sidebands).with_sweep(1e5, 1e5, 1);
+    let (reltol, abstol) = (config(1).reltol, config(1).abstol);
+    let thermal = 1.380649e-23 * 290.0;
+    for ([narrow, wide], _) in switched_diode_reports(config) {
+        let solve = narrow.conversion_solve.unwrap();
+        assert!(
+            solve.sideband_max > 1 && solve.sideband_min < -1,
+            "{solve:?}"
+        );
+        let narrow_noise = &narrow.noise.as_ref().unwrap()[0].wave_correlation;
+        let wide_noise = &wide.noise.as_ref().unwrap()[0].wave_correlation;
+        // Three channels a port against twenty-five, sideband zero in the middle.
+        let channel = |index: usize| (index / 3) * 25 + 11 + index % 3;
+        let close = |a: Complex64, b: Complex64, what: &str| {
+            assert!(
+                (a - b).norm() <= abstol + reltol * a.norm().max(b.norm()),
+                "{what}: {a} at three sidebands, {b} at twenty-five"
+            );
+        };
+        assert_eq!(narrow_noise.len(), 6);
+        for (output, noise) in narrow_noise.iter().enumerate() {
+            for (input, value) in noise.iter().enumerate() {
+                let (row, column) = (channel(output), channel(input));
+                close(
+                    narrow.data[0].get(output + 1, input + 1),
+                    wide.data[0].get(row + 1, column + 1),
+                    &format!("S[{output},{input}]"),
+                );
+                close(
+                    value / thermal,
+                    wide_noise[row][column] / thermal,
+                    &format!("Cw[{output},{input}]"),
+                );
+            }
+        }
+    }
+}
+
+/// A port's reflection and transmission are the voltages its own source
+/// sets up behind its own resistor, which `.pac` reads without any wave.
+#[test]
+fn the_waves_are_the_voltages_the_ports_own_source_sets_up() {
+    let config = |sidebands| {
+        sweep(sidebands)
+            .with_sweep(1e5, 1e5, 1)
+            .with_tolerances(1e-6, 1e-12)
+    };
+    for ([narrow, _], [a, b]) in switched_diode_reports(config) {
+        for (wave, expected) in [
+            (narrow.data[0].get(2, 2), 2.0 * a - 1.0),
+            (narrow.data[0].get(5, 2), 2.0 * b),
+        ] {
+            assert!((wave - expected).norm() < 1e-6, "{wave} against {expected}");
         }
     }
 }

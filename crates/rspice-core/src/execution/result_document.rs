@@ -603,6 +603,7 @@ impl AnalysisResultDocument {
                 ResultPayload::Pac(p) => p.conversion_solve.is_some(),
                 ResultPayload::Pxf(p) => p.conversion_solve.is_some(),
                 ResultPayload::Hbxf(p) => p.result.conversion_solve.is_some(),
+                ResultPayload::Psp(p) | ResultPayload::Hbsp(p) => p.conversion_solve.is_some(),
                 ResultPayload::PortNoise(p) => {
                     p.two_port.iter().any(|v| v.optimum_unavailable.is_some())
                 }

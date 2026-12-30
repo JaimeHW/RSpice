@@ -69,6 +69,10 @@ pub struct PspPayload {
     pub noise_correlations: Option<Vec<Vec<Complex64>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise_parameters: Option<PspNoiseRecord>,
+    /// The sidebands solved to report these, and why no more. Absent on
+    /// older documents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversion_solve: Option<crate::analysis::pac::ConversionSolve>,
 }
 
 impl PspPayload {
@@ -127,6 +131,7 @@ impl PspPayload {
                     reference: noise.reference.clone(),
                     points: noise.points.iter().map(noise_point).collect(),
                 }),
+            conversion_solve: result.conversion_solve,
         }
     }
 
@@ -218,6 +223,9 @@ impl PspPayload {
         }
         if !self.fundamental_hz.is_finite() || self.fundamental_hz <= 0.0 {
             return Err("the fundamental is not a positive frequency".into());
+        }
+        if let Some(solve) = self.conversion_solve {
+            solve.validate(self.sideband_min, self.sideband_max)?;
         }
         if self.ports.is_empty() {
             return Err("no port is reported".into());
