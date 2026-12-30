@@ -430,35 +430,21 @@ fn signal_set_submenu(
         return;
     }
     ui.separator();
-    let rename_id = draft_id(("rename", index));
-    let mut draft = take_draft(ui, rename_id, name);
-    ui.add_space(rspice_ui_kit::widgets::MENU_FIELD_GAP);
-    let field = super::results_runs::refusable_menu_field(ui, rename_id, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut draft)
-                .font(theme::field_sans())
-                .desired_width(160.0),
-        )
-    });
-    let field = field.on_hover_text("Rename: type a name and press Enter");
-    ui.add_space(rspice_ui_kit::widgets::MENU_FIELD_GAP);
-    if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-        match rename_signal_set(state, index, &draft) {
-            Ok(()) => {
-                forget_draft(ui, rename_id);
-                super::results_runs::forget_refusal(ui, rename_id);
-                ui.close();
-                return;
-            }
-            // The name stays in the field, with why under it.
-            Err(error) => super::results_runs::refuse_field(ui, rename_id, draft.clone(), error),
-        }
+    let renamed = super::results_runs::menu_entry(
+        ui,
+        draft_id(("rename", index)),
+        ("Name", "The set's name"),
+        name,
+        160.0,
+        |typed| rename_signal_set(state, index, typed),
+    );
+    if renamed.is_some() {
+        ui.close();
+        return;
     }
-    store_draft(ui, rename_id, draft);
     ui.separator();
     if ui.button("Delete").clicked() {
         delete_signal_set(state, index);
-        forget_draft(ui, rename_id);
         state.workbench.prompt(format!("Deleted the set {name}."));
         ui.close();
     }

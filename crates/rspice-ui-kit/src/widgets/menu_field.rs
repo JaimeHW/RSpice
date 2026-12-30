@@ -5,6 +5,14 @@ use egui::{Response, RichText, Stroke, Ui};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
+/// Why a field on a menu will not take what it holds, under the field.
+pub fn menu_field_reason(ui: &mut Ui, reason: &str) {
+    let reason = RichText::new(reason)
+        .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+        .color(Tokens::get(ui.ctx()).color.err);
+    ui.add(egui::Label::new(reason).wrap());
+}
+
 /// The room above and under a field on a menu. A menu's rows stand without
 /// any, and two fields would touch.
 pub const MENU_FIELD_GAP: f32 = 3.0;
@@ -31,10 +39,7 @@ pub fn menu_field(
         })
         .inner;
     if let Some(reason) = refused {
-        let reason = RichText::new(reason)
-            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-            .color(t.color.err);
-        ui.add(egui::Label::new(reason).wrap());
+        menu_field_reason(ui, reason);
     }
     response
 }

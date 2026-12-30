@@ -8,13 +8,12 @@
 //! resume also offers them to another project.
 
 use egui::Ui;
-use rspice_ui_kit::widgets::MENU_FIELD_GAP;
+use rspice_ui_kit::widgets::{EntryField, MENU_FIELD_GAP};
 
 use crate::io::file_exchange::{self, FileKind};
 use crate::product::DatasetId;
 use crate::simulation::kept_trials;
 use crate::state::{RunRetention, SimulationRun, SimulationState};
-use crate::ui::theme;
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::framework::requests::{StateFile, StateFileAction};
 
@@ -227,36 +226,30 @@ fn item(ui: &mut Ui, label: &str, refusal: Option<&str>) -> bool {
     }
 }
 
-/// A one-line field on the menu that commits on Enter, its draft kept while
-/// the menu stays open.
-fn committed_field(
+/// A one-line field on a menu over a text `current`, named `label`: what is
+/// typed is given to `write` on Enter or when the field is left, by a press
+/// that closes the menu too, and Escape puts `current` back. A text `write`
+/// refuses stays in the field with the reason under it. Returns what `write`
+/// answered once it took one.
+pub(super) fn menu_entry<T>(
     ui: &mut Ui,
     id: egui::Id,
+    (label, hover): (&str, &str),
     current: &str,
-    hint: &str,
-    hover: &str,
-) -> Option<String> {
-    let mut draft = ui
-        .ctx()
-        .data(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| current.to_owned());
+    width: f32,
+    write: impl FnOnce(&str) -> Result<T, String>,
+) -> Option<T> {
     ui.add_space(MENU_FIELD_GAP);
-    let field = refusable_menu_field(ui, id, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut draft)
-                .font(theme::field_sans())
-                .hint_text(hint)
-                .desired_width(FIELD_WIDTH),
-        )
-    })
-    .on_hover_text(hover);
-    ui.add_space(MENU_FIELD_GAP);
-    if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-        ui.ctx().data_mut(|data| data.remove::<String>(id));
-        return Some(draft);
+    let output = EntryField::new(id, label, current, width)
+        .words()
+        .hint(label)
+        .show(ui, write);
+    output.response.on_hover_text(hover);
+    if let Some(reason) = output.refusal {
+        rspice_ui_kit::widgets::menu_field_reason(ui, &reason);
     }
-    ui.ctx().data_mut(|data| data.insert_temp(id, draft));
-    None
+    ui.add_space(MENU_FIELD_GAP);
+    output.entered
 }
 
 /// How wide a field on the run menu is.
@@ -373,40 +366,39 @@ pub fn run_menu(ui: &mut Ui, state: &mut ResultsParts<'_>, dataset: DatasetId) {
         ui.close();
     }
     ui.separator();
-    let field = ui.id().with(("workbench.results.run-name", dataset));
-    if let Some(draft) = committed_field(
+    let field = egui::Id::new(("workbench.results.run-name", dataset));
+    let renamed = menu_entry(
         ui,
         field,
+        ("Name", "The run's name"),
         &name,
-        "Name",
-        "Rename: type a name and press Enter",
-    ) {
-        match rename_run(state, dataset, &draft) {
-            Ok(()) => {
-                said = Some(Ok(format!("Renamed {name} to {}.", draft.trim())));
-                ui.close();
-            }
-            Err(error) => refuse_field(ui, field, draft, error),
-        }
-    }
-    let field = ui.id().with(("workbench.results.run-note", dataset));
-    if let Some(draft) = committed_field(
+        FIELD_WIDTH,
+        |typed| {
+            rename_run(state, dataset, typed)?;
+            Ok(format!("Renamed {name} to {typed}."))
+        },
+    );
+    let field = egui::Id::new(("workbench.results.run-note", dataset));
+    let noted = menu_entry(
         ui,
         field,
+        ("Note", "A note on the run"),
         &note,
-        "Note",
-        "Note: type a note and press Enter; an empty note removes it",
-    ) {
-        match write_run_note(state, dataset, &draft) {
-            Ok(()) => {
-                said = Some(Ok(if draft.trim().is_empty() {
-                    format!("Removed the note on {name}.")
-                } else {
-                    format!("Noted {name}.")
-                }));
-                ui.close();
-            }
-            Err(error) => refuse_field(ui, field, draft, error),
+        FIELD_WIDTH,
+        |typed| {
+            write_run_note(state, dataset, typed)?;
+            Ok(if typed.is_empty() {
+                format!("Removed the note on {name}.")
+            } else {
+                format!("Noted {name}.")
+            })
+        },
+    );
+    if let Some(written) = renamed.or(noted) {
+        said = Some(Ok(written));
+        // A click from one field into the other leaves the menu open.
+        if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            ui.close();
         }
     }
     if item(ui, if pinned { "Unpin" } else { "Pin" }, release) {

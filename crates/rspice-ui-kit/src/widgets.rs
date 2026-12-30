@@ -131,7 +131,7 @@ pub use menu::{
     say_menu_row_reason,
 };
 pub use menu_button::menu_button;
-pub use menu_field::{MENU_FIELD_GAP, menu_field};
+pub use menu_field::{MENU_FIELD_GAP, menu_field, menu_field_reason};
 pub use menu_row::{MenuMark, MenuRow, figure_end, menu_radio_rows};
 pub use ordered_list::{
     OrderedList, OrderedListAction, OrderedListEdit, OrderedListLead, OrderedListTick,

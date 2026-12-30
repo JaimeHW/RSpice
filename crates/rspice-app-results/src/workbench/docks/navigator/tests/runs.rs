@@ -180,3 +180,120 @@ fn a_run_that_kept_its_trials_exports_them_to_the_file_chosen() {
     assert!(samples.iter().all(|y| y == &[0.0, 1.0]), "{samples:?}");
     std::fs::remove_dir_all(&directory).ok();
 }
+
+/// A name typed on a row's menu is the run's when the field is left, however
+/// it is left, and Escape gives the old one back. A name that is refused
+/// stays in the field with the reason, and the run keeps its own.
+#[test]
+fn a_name_on_a_menu_is_kept_on_leaving_and_given_back_on_escape() {
+    use super::super::results_runs::menu_entry;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
+    use rspice_ui_kit::raster::HeadlessContext as _;
+
+    struct Menu {
+        ctx: egui::Context,
+        name: String,
+        field: egui::Rect,
+        described: Option<String>,
+    }
+    impl Menu {
+        fn frame(&mut self, events: Vec<Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(320.0, 200.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let ctx = self.ctx.clone();
+            let output = ctx.run_headless(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let current = self.name.clone();
+                    let id = egui::Id::new("menu-entry-under-test");
+                    let entered =
+                        menu_entry(ui, id, ("Name", "The name"), &current, 200.0, |typed| {
+                            if typed.is_empty() {
+                                return Err("A run needs a name.".to_owned());
+                            }
+                            Ok(typed.to_owned())
+                        });
+                    if let Some(entered) = entered {
+                        self.name = entered;
+                    }
+                });
+            });
+            let update = output.platform_output.accesskit_update;
+            for (_, node) in update.expect("AccessKit tree update").nodes {
+                if node.label() == Some("Name") {
+                    let bounds = node.bounds().expect("the field has bounds");
+                    self.field = egui::Rect::from_min_max(
+                        Pos2::new(bounds.x0 as f32, bounds.y0 as f32),
+                        Pos2::new(bounds.x1 as f32, bounds.y1 as f32),
+                    );
+                    self.described = node.description().map(ToOwned::to_owned);
+                }
+            }
+        }
+
+        fn click(&mut self, at: Pos2) {
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.frame(Vec::new());
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+            self.frame(Vec::new());
+        }
+
+        fn type_over(&mut self, text: &str) {
+            self.click(self.field.center());
+            self.key(Key::A, Modifiers::COMMAND);
+            if text.is_empty() {
+                self.key(Key::Backspace, Modifiers::NONE);
+            } else {
+                self.frame(vec![Event::Text(text.to_owned())]);
+            }
+        }
+    }
+
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut menu = Menu {
+        ctx,
+        name: "Run 1".to_owned(),
+        field: egui::Rect::NOTHING,
+        described: None,
+    };
+    menu.frame(Vec::new());
+    menu.frame(Vec::new());
+    let elsewhere = Pos2::new(300.0, 190.0);
+
+    menu.type_over("Bias sweep");
+    assert_eq!(menu.name, "Run 1", "not before the field is left");
+    menu.click(elsewhere);
+    assert_eq!(menu.name, "Bias sweep");
+
+    menu.type_over("Mistake");
+    menu.key(Key::Escape, Modifiers::NONE);
+    menu.click(elsewhere);
+    assert_eq!(menu.name, "Bias sweep");
+
+    menu.type_over("");
+    menu.click(elsewhere);
+    assert_eq!(menu.name, "Bias sweep");
+    assert_eq!(menu.described.as_deref(), Some("A run needs a name."));
+}

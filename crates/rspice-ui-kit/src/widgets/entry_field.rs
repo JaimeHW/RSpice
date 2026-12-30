@@ -51,6 +51,7 @@ pub struct EntryField<'a> {
     width: f32,
     rows: usize,
     opened: bool,
+    words: bool,
 }
 
 impl<'a> EntryField<'a> {
@@ -66,6 +67,7 @@ impl<'a> EntryField<'a> {
             width,
             rows: 1,
             opened: false,
+            words: false,
         }
     }
 
@@ -79,6 +81,13 @@ impl<'a> EntryField<'a> {
     /// What stands faint in the field while it is empty.
     pub fn hint(mut self, hint: &'a str) -> Self {
         self.hint = hint;
+        self
+    }
+
+    /// Set the text in the face of words, for a name or a note rather than a
+    /// value.
+    pub fn words(mut self) -> Self {
+        self.words = true;
         self
     }
 
@@ -140,7 +149,11 @@ impl<'a> EntryField<'a> {
             TextEdit::singleline(&mut text).vertical_align(Align::Center)
         }
         .id(id)
-        .font(theme::field_mono())
+        .font(if self.words {
+            theme::field_sans()
+        } else {
+            theme::field_mono()
+        })
         .text_color(if held.refused { c.err } else { c.text });
         // An empty hint is laid out too, in a taller face than the field's.
         let field = if self.hint.is_empty() {

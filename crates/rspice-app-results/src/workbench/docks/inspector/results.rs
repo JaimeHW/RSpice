@@ -675,7 +675,10 @@ fn trace_style_rows(
         ui.data_mut(|data| data.remove::<String>(failed_id));
     }
     if field.lost_focus() {
-        if draft.trim() == look.name.as_deref().unwrap_or_default() {
+        // Escape puts back the name the view has.
+        if ui.input(|input| input.key_pressed(egui::Key::Escape))
+            || draft.trim() == look.name.as_deref().unwrap_or_default()
+        {
             ui.data_mut(|data| {
                 data.remove::<String>(draft_id);
                 data.remove::<String>(failed_id);
