@@ -100,11 +100,7 @@ impl TouchstoneExportPolicy {
         };
         let run = run_folder_name(output_stem, run_id);
         let mut file_name = run.clone();
-        file_name.push(format!(
-            "_sp{:02}.s{}p",
-            analysis_idx.max(1),
-            num_ports.max(2)
-        ));
+        file_name.push(format!("_sp{:02}.s{num_ports}p", analysis_idx.max(1),));
         Some(output_directory.join(run).join(file_name))
     }
 
@@ -281,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_export_identity_is_derived_from_the_exact_output_prefix() {
+    fn an_export_is_named_for_the_design_its_run_and_its_ports() {
         let first = TouchstoneExportPolicy::enabled(
             2,
             PathBuf::from("sealed-output-a"),
@@ -295,6 +291,11 @@ mod tests {
         )
         .expect("second output policy");
         assert_ne!(first, second);
+        // A tool takes the number of ports from the file's extension.
+        for (ports, name) in [(1, "amp_run0003_sp02.s1p"), (12, "amp_run0003_sp02.s12p")] {
+            let path = first.output_path(3, 2, ports).expect("it is exported");
+            assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(name)));
+        }
 
         assert!(
             TouchstoneExportPolicy::enabled(
