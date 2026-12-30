@@ -46,6 +46,7 @@ pub(crate) fn printed_card<Name: Into<String>>(
 
 #[cfg(test)]
 mod tests {
+    use crate::noise_contrib::Ranking;
     use rspice_results::noise::{NoiseContributorRow, NoiseSummary};
     use rspice_results::visualization_document::PinnedContributor;
 
@@ -72,8 +73,8 @@ mod tests {
             device: "R2".to_owned(),
             mechanism: "thermal".to_owned(),
         }];
-        let (_, (heads, rows)) =
-            crate::noise_contrib::printed(&summary, 4, &pinned).expect("sources are ranked");
+        let (_, (heads, rows)) = crate::noise_contrib::printed(&summary, Ranking::Run, 4, &pinned)
+            .expect("sources are ranked");
         assert_eq!(heads[1], "Device");
         let named = rows.iter().map(|row| (row[0].as_str(), row[1].as_str()));
         assert_eq!(named.collect::<Vec<_>>(), [("2", "R2"), ("1", "R1")]);

@@ -2,12 +2,15 @@
 
 use egui::Ui;
 use rspice_results::noise::NoiseSummary;
+use rspice_results::noise_reading::NoiseReading;
 use rspice_results::result_presentation::ResultIdentity;
 pub use rspice_results::visualization_document::PinnedContributor;
 use rspice_ui_kit::panels::{section_header, section_header_words};
 use rspice_ui_kit::plot::fmt_column_reading;
 use rspice_ui_kit::widgets::measurement_table;
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
+
+use crate::bode::inspector::NoiseSpan;
 
 mod figure;
 mod table;
@@ -29,14 +32,80 @@ pub enum ContributorEvidence<'a> {
     Unavailable,
 }
 
+/// What the contributor table reads its figures from.
+#[derive(Clone, Copy)]
+pub enum Ranking<'a> {
+    /// The run's own ranking, over its whole sweep.
+    Run,
+    /// The densities the run kept, over the band or at the frequency `asked`
+    /// names; `words` says which.
+    Read {
+        asked: NoiseSpan,
+        words: &'a str,
+        reading: &'a NoiseReading,
+    },
+    /// The densities are being read.
+    UnderWay,
+    /// Why they could not be read.
+    Refused(&'a str),
+}
+
+/// What the table's section says its figures are, the figure column's head and
+/// unit, and what the lines were read at when they are not the run's own.
+fn heads<'a>(
+    summary: &NoiseSummary,
+    ranking: Ranking<'a>,
+) -> (&'a str, (&'static str, &'static str), Option<NoiseSpan>) {
+    let power = ("Power", summary.power_unit());
+    let Ranking::Read { asked, words, .. } = ranking else {
+        return ("band-integrated", power, None);
+    };
+    let density = if summary.is_timing() {
+        "s\u{b2}/Hz"
+    } else {
+        "V\u{b2}/Hz"
+    };
+    let figure = asked.spot.map_or(power, |_| ("Density", density));
+    (words, figure, Some(asked))
+}
+
+/// The sources of `summary` as `ranking` ranks them.
+fn lines(summary: &NoiseSummary, ranking: Ranking<'_>) -> Vec<ContributorLine> {
+    let Ranking::Read { reading, .. } = ranking else {
+        let own = summary.rows.iter().enumerate();
+        return own
+            .map(|(index, row)| ContributorLine {
+                rank: index + 1,
+                device: row.device.clone(),
+                mechanism: row.mechanism.clone(),
+                figure: Some(row.power),
+                figure_absent: None,
+                share_pct: Some(row.share_pct),
+            })
+            .collect();
+    };
+    let absent = "The run kept no density of this source that can be read here.";
+    let read = reading.sources.iter().enumerate();
+    read.map(|(index, source)| ContributorLine {
+        rank: index + 1,
+        device: source.device.clone(),
+        mechanism: source.mechanism.clone(),
+        figure: source.figure,
+        figure_absent: source.figure.is_none().then_some(absent),
+        share_pct: source.share_pct,
+    })
+    .collect()
+}
+
 /// Show contributors for the host-selected analysis and its validated
-/// noise-figure evidence. The reader's `pinned` contributors lead the
-/// table; returns whether the reader changed them and the device they asked
-/// to see on the schematic. `locate` says why a device cannot be shown
-/// there.
+/// noise-figure evidence, by `ranking`. The reader's `pinned` contributors
+/// lead the table; returns whether the reader changed them and the device
+/// they asked to see on the schematic. `locate` says why a device cannot be
+/// shown there.
 pub fn right_panel(
     ui: &mut Ui,
     evidence: ContributorEvidence<'_>,
+    ranking: Ranking<'_>,
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
     pinned: &mut Vec<PinnedContributor>,
@@ -152,29 +221,26 @@ pub fn right_panel(
         );
         return ContributorResponse::default();
     }
-    section_header_words(ui, "Contributors", Some("band-integrated"));
-    let lines = || {
-        summary
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| ContributorLine {
-                rank: index + 1,
-                device: row.device.clone(),
-                mechanism: row.mechanism.clone(),
-                figure: Some(row.power),
-                figure_absent: None,
-                share_pct: Some(row.share_pct),
-            })
-            .collect()
+    let note = match ranking {
+        Ranking::UnderWay => Some("Reading the contributors\u{2026}"),
+        Ranking::Refused(reason) => Some(reason),
+        Ranking::Run | Ranking::Read { .. } => None,
     };
+    if let Some(note) = note {
+        section_header(ui, "Contributors", None);
+        crate::presentation::panel_note(ui, note);
+        return ContributorResponse::default();
+    }
+    let (words, figure, read_at) = heads(summary, ranking);
+    section_header_words(ui, "Contributors", Some(words));
     contributor_table(
         ui,
         &Contributors {
             result,
+            read_at,
             salt: "noise-contributors",
-            figure: ("Power", summary.power_unit()),
-            lines: &lines,
+            figure,
+            lines: &|| lines(summary, ranking),
         },
         digits,
         Some(pinned),
@@ -183,28 +249,18 @@ pub fn right_panel(
 }
 
 /// The contributor table in its words, for a printed page: every source the
-/// run ranked, the `pinned` ones first. `None` where it ranked none.
+/// run ranked, by `ranking`, the `pinned` ones first. `None` where it ranked
+/// none.
 pub fn printed(
     summary: &NoiseSummary,
+    ranking: Ranking<'_>,
     digits: usize,
     pinned: &[PinnedContributor],
 ) -> Option<(String, crate::printed::PrintedTable)> {
-    let lines: Vec<_> = summary
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| ContributorLine {
-            rank: index + 1,
-            device: row.device.as_str().into(),
-            mechanism: row.mechanism.as_str().into(),
-            figure: Some(row.power),
-            figure_absent: None,
-            share_pct: Some(row.share_pct),
-        })
-        .collect();
-    let figure = ("Power", summary.power_unit());
+    let lines = lines(summary, ranking);
+    let (words, figure, _) = heads(summary, ranking);
     (!lines.is_empty()).then(|| {
-        let title = "Contributors \u{b7} band-integrated".to_owned();
+        let title = format!("Contributors \u{b7} {words}");
         (title, printed_contributors(&lines, figure, digits, pinned))
     })
 }

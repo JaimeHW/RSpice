@@ -13,12 +13,13 @@ use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use rspice_results::bode::retained::{self, AcBodeSummary, bode_responses, response_signal};
 use rspice_results::nyquist::{LOOP_GAIN_DECIBELS_TRACE, LOOP_PHASE_TRACE};
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
-use rspice_results::waveform::Fetched;
+use rspice_results::waveform::{Fetched, HeldColumn};
 use rspice_results_ui::bode::inspector::{
     self, BodeInspector, BodeResponse, Conversion, Family, NoiseSpectrumModel, ResponseKind,
 };
 use rspice_results_ui::bode::margins::{self, MarginMarks};
 
+use super::noise_contrib::reading::{self, Progress};
 use super::{AnalysisPresentationKey, BodeDerived, ResultViewer, ResultsParts, ResultsReads};
 
 /// The selected frequency-response signal pair's computed stability numbers.
@@ -415,7 +416,25 @@ fn selected_noise_analysis(state: ResultsReads<'_>) -> Option<(usize, &AnalysisR
     Some((selected, &run.analyses[selected]))
 }
 
-pub(super) fn build_noise_model(state: ResultsReads<'_>) -> Option<NoiseSpectrumModel> {
+/// The noise analysis the sheet reads, and the frequencies its densities are
+/// kept at.
+pub(super) struct SelectedNoise<'a> {
+    pub key: super::AnalysisPresentationKey,
+    pub analysis: &'a AnalysisResult,
+    pub frequency: HeldColumn,
+}
+
+impl SelectedNoise<'_> {
+    /// The lowest frequency and the highest.
+    pub fn sweep(&self) -> (f64, f64) {
+        (
+            self.frequency.first().copied().unwrap_or_default(),
+            self.frequency.last().copied().unwrap_or_default(),
+        )
+    }
+}
+
+pub(super) fn selected_noise(state: ResultsReads<'_>) -> Option<SelectedNoise<'_>> {
     let run = state.model.simulation.active_run()?;
     let (_, analysis) = selected_noise_analysis(state)?;
     let shape = noise_spectrum_shape(state, run.dataset_id, analysis)?;
@@ -427,48 +446,113 @@ pub(super) fn build_noise_model(state: ResultsReads<'_>) -> Option<NoiseSpectrum
         .x
         .fetch_whole()
         .ready()?;
+    Some(SelectedNoise {
+        key: super::AnalysisPresentationKey::new(run.dataset_id, analysis),
+        analysis,
+        frequency,
+    })
+}
+
+/// The noise card's model as the panel shows it, with what the reader asked
+/// for as far as it is read.
+pub(super) fn build_noise_model(state: ResultsReads<'_>) -> Option<NoiseSpectrumModel> {
+    let selected = selected_noise(state)?;
+    let asked = reading::asked(state, &selected);
+    let progress = reading::progress(state, selected.key, asked);
+    Some(noise_model(state, &selected, asked, &progress))
+}
+
+/// The noise card's model with `progress` as what is read over `asked`.
+pub(super) fn noise_model(
+    state: ResultsReads<'_>,
+    selected: &SelectedNoise<'_>,
+    asked: inspector::NoiseSpan,
+    progress: &Progress,
+) -> NoiseSpectrumModel {
+    use rspice_results::noise_spectrum::RetainedNoiseReference;
+    let analysis = selected.analysis;
     let summary = analysis.noise_summary.as_ref();
-    let band = summary.map(|summary| summary.band);
-    let reference = |wanted: rspice_results::noise_spectrum::RetainedNoiseReference| {
+    let reference = |wanted: RetainedNoiseReference| {
         analysis.waveforms.iter().find(|waveform| {
             rspice_results::noise_spectrum::retained_noise_reference(&waveform.name) == Some(wanted)
         })
     };
-    let output = reference(rspice_results::noise_spectrum::RetainedNoiseReference::Output);
-    let input = reference(rspice_results::noise_spectrum::RetainedNoiseReference::Input);
-    // What the run reports integrated, else its retained density integrated
-    // over the analysis band, or over the sweep when it states none.
-    let swept = (
-        frequency.first().copied().unwrap_or_default(),
-        frequency.last().copied().unwrap_or_default(),
-    );
-    let total_rms = summary
-        .and_then(|summary| summary.total_rms)
-        .or_else(|| integrated_rms(output?, band.unwrap_or(swept)));
-    let input_rms = summary
-        .and_then(|summary| summary.input_rms)
-        .or_else(|| integrated_rms(input?, band.unwrap_or(swept)));
+    let output = reference(RetainedNoiseReference::Output);
+    let input = reference(RetainedNoiseReference::Input);
+    let sweep = selected.sweep();
+    let own = summary.map_or(sweep, |summary| summary.band);
+    let read = match progress {
+        Progress::Read(reading) => Some(reading),
+        _ => None,
+    };
+    // Over the reader's band, what was read there. Over the sweep, what the
+    // run reports integrated, else its retained density integrated over the
+    // analysis band, or over the sweep when it states none.
+    let (total_rms, input_rms) = if asked.band.is_some() {
+        let band = read.and_then(|reading| reading.band).unwrap_or_default();
+        (band.output.map(f64::sqrt), band.input.map(f64::sqrt))
+    } else {
+        (
+            summary
+                .and_then(|summary| summary.total_rms)
+                .or_else(|| integrated_rms(output?, own)),
+            summary
+                .and_then(|summary| summary.input_rms)
+                .or_else(|| integrated_rms(input?, own)),
+        )
+    };
     let input_rms_unit = match summary.filter(|summary| summary.input_rms.is_some()) {
         Some(summary) => summary.input_rms_unit(),
         None => rms_unit(input),
     };
     let jitter = summary
         .filter(|summary| summary.is_timing())
-        .map(|summary| edge_jitter(output, summary));
-    let band = super::waves::hertz_range_text(
-        band.unwrap_or(swept),
-        state.model.preferences.quantity_presentation_policy(),
-    );
-    Some(NoiseSpectrumModel {
-        frequency,
+        .map(|summary| {
+            let over_sweep = edge_jitter(output, summary);
+            inspector::EdgeJitter {
+                rms_s: if asked.band.is_some() {
+                    total_rms
+                } else {
+                    over_sweep.rms_s
+                },
+                ..over_sweep
+            }
+        });
+    let quantities = state.model.preferences.quantity_presentation_policy();
+    let unread = match progress {
+        Progress::UnderWay => Some("The densities are being read."),
+        Progress::Refused(_) => Some("The densities could not be read."),
+        Progress::NotAsked | Progress::Read(_) => None,
+    };
+    let density_unit = |rms: &str| format!("{}/\u{221a}Hz", rms.trim_end_matches(" rms"));
+    let spot = asked.spot.map(|hertz| {
+        let figures = read.and_then(|reading| reading.spot).unwrap_or_default();
+        inspector::SpotNoise {
+            at: rspice_results_ui::presentation::frequency_readout(
+                &quantities,
+                hertz,
+                significant_digits(state),
+            ),
+            output: figures.output.map(f64::sqrt),
+            output_unit: if jitter.is_some() {
+                density_unit("s")
+            } else {
+                density_unit(rms_unit(output))
+            },
+            input: figures.input.map(f64::sqrt),
+            input_unit: density_unit(rms_unit(input)),
+        }
+    });
+    NoiseSpectrumModel {
+        frequency: selected.frequency.clone(),
         total_rms,
         total_rms_unit: rms_unit(output),
         total_absent: match output {
             _ if total_rms.is_some() => None,
             None => Some("The run kept no output noise spectrum to integrate."),
-            Some(_) => {
-                Some("The output spectrum holds a sample that is not a density over the band.")
-            }
+            Some(_) => unread.or(Some(
+                "The output spectrum holds a sample that is not a density over the band.",
+            )),
         },
         input_rms,
         input_rms_unit,
@@ -477,13 +561,16 @@ pub(super) fn build_noise_model(state: ResultsReads<'_>) -> Option<NoiseSpectrum
             None => Some(
                 "Input-referred noise needs the gain from the input source to the output, which this run did not keep.",
             ),
-            Some(_) => Some(
+            Some(_) => unread.or(Some(
                 "The input-referred spectrum holds a sample that is not a density over the band.",
-            ),
+            )),
         },
-        band,
+        band: super::waves::hertz_range_text(asked.band.unwrap_or(own), quantities),
+        sweep,
+        asked,
+        spot,
         jitter,
-    })
+    }
 }
 
 /// What a retained density in `V²/Hz` or `A²/Hz` integrates to: `V rms`, or
@@ -756,13 +843,19 @@ fn family_responses(
     Some(Some(held))
 }
 
-pub(super) fn noise_spectrum_right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
-    let model = build_noise_model(state.results_reads());
+/// Show the noise card. The band and the frequency the reader set it to read
+/// at, when they did.
+pub(super) fn noise_spectrum_right_panel(
+    ui: &mut Ui,
+    state: ResultsReads<'_>,
+) -> Option<inspector::NoiseSpan> {
+    let model = build_noise_model(state);
     inspector::noise_spectrum_right_panel(
         ui,
         model.as_ref(),
-        significant_digits(state.results_reads()),
-    );
+        state.model.preferences.quantity_presentation_policy(),
+        significant_digits(state),
+    )
 }
 
 /// What the Bode card's margins mark on one pane of the Bode sheet: the gain

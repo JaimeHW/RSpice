@@ -61,6 +61,7 @@ pub mod monte_carlo_draws;
 pub mod network_matrix;
 #[cfg(feature = "engine-evidence")]
 pub mod noise;
+pub mod noise_reading;
 pub mod noise_spectrum;
 pub mod number_format;
 pub mod nyquist;

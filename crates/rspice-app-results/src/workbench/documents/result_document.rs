@@ -2194,6 +2194,9 @@ pub struct ResultsState {
     pub(crate) placement_pending: Option<StripPlacement>,
     /// The output being computed on the reader's request. Transient.
     pub(crate) output_job: Option<output_job::OutputJob>,
+    /// The noise read over the band, or at the frequency, the reader asked
+    /// for. Transient.
+    pub(crate) noise_reading: noise_contrib::reading::HeldNoise,
     /// Evaluated expression series, keyed by (stable analysis, expression).
     /// Each is evaluated again when something it reads changes, and the one
     /// before is drawn until then.

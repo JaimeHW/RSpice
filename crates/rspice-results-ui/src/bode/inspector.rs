@@ -10,6 +10,7 @@ use rspice_results::engine_evidence::{
     QpacAnalysisResult, QpacOutput, QpxfAnalysisResult, QpxfGroupDelay, QpxfOutput,
 };
 use rspice_results::number_format::grouped_count;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::waveform::HeldColumn;
 use rspice_ui_kit::panels::{panel_inset, section_header};
 use rspice_ui_kit::plot::fmt_column_reading;
@@ -165,9 +166,36 @@ pub struct NoiseSpectrumModel {
     /// The band the figures integrate over, as a range field spells it:
     /// `1 Hz … 10 MHz`.
     pub band: String,
+    /// The frequencies the run's densities reach, lowest then highest.
+    pub sweep: (f64, f64),
+    /// The band and the frequency the reader reads the noise at.
+    pub asked: NoiseSpan,
+    /// The densities at the reader's frequency: its spelling, the output's and
+    /// the input's, each `None` where there is none, and their units.
+    pub spot: Option<SpotNoise>,
     /// An edge's jitter, for a periodic noise run sampled at an edge's
     /// timing: its density is the edge's timing in s²/Hz, not a voltage.
     pub jitter: Option<EdgeJitter>,
+}
+
+/// What part of the sweep the reader reads the noise over: a band, the whole
+/// sweep when `None`, and a frequency when one is given.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NoiseSpan {
+    pub band: Option<(f64, f64)>,
+    pub spot: Option<f64>,
+}
+
+/// The noise densities at one frequency.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpotNoise {
+    /// The frequency as a readout spells it, `1 kHz`.
+    pub at: String,
+    /// In `V/√Hz`, or in the unit beside it.
+    pub output: Option<f64>,
+    pub output_unit: String,
+    pub input: Option<f64>,
+    pub input_unit: String,
 }
 
 /// An edge's jitter from its timing density over the band: the rms of the
@@ -842,22 +870,77 @@ pub fn card_figures(
 }
 
 /// Render the summary of the selected, validated ordinary-noise spectrum,
-/// its readouts at the reader's `significant_digits`.
+/// its readouts at the reader's `significant_digits`, under the band and the
+/// frequency it is read at. What the reader set those to, when they did.
 pub fn noise_spectrum_right_panel(
     ui: &mut Ui,
     model: Option<&NoiseSpectrumModel>,
+    quantities: QuantityPresentationPolicy,
     significant_digits: usize,
-) {
+) -> Option<NoiseSpan> {
     section_header(ui, "Noise spectrum", None);
     let Some(model) = model else {
         crate::presentation::panel_note(ui, "No noise spectrum in this run.");
-        return;
+        return None;
     };
-    crate::presentation::stat_table(ui, &noise_spectrum_rows(model, significant_digits));
+    let mut asked = None;
+    rspice_ui_kit::panels::panel_body(ui, |ui| asked = span_rows(ui, model, quantities));
+    let mut rows = noise_spectrum_rows(model, significant_digits);
+    // The fields above say where the noise is read.
+    rows.retain(|(name, _, _)| !matches!(*name, BAND_ROW | SPOT_ROW));
+    crate::presentation::stat_table(ui, &rows);
     let output_absent = model.total_absent.filter(|_| model.jitter.is_none());
     for why in output_absent.into_iter().chain(model.input_absent) {
         crate::presentation::panel_note(ui, why);
     }
+    asked
+}
+
+/// The fields for the band the noise is integrated over and the frequency it
+/// is read at. What they were set to, when the reader changed one.
+fn span_rows(
+    ui: &mut Ui,
+    model: &NoiseSpectrumModel,
+    quantities: QuantityPresentationPolicy,
+) -> Option<NoiseSpan> {
+    use crate::phase_noise::band_with_edge;
+    use crate::quantity_field::quantity_row;
+    const SHEET: &str = "rspice.results.noise-band";
+    let unit = FieldUnit::shown("Hz", quantities);
+    let (asked, sweep) = (model.asked, model.sweep);
+    let band = asked.band.unwrap_or(sweep);
+    let mut changed = None;
+    for (label, edge, low_edge) in [("From", band.0, true), ("To", band.1, false)] {
+        let with = |typed| band_with_edge(typed, low_edge, band, sweep, &unit);
+        let means = if low_edge {
+            "start of the sweep"
+        } else {
+            "end of the sweep"
+        };
+        let entered = quantity_row(ui, SHEET, label, Some(edge), &unit, Some(means), |typed| {
+            with(typed).map(|_| ())
+        });
+        if let Some(Ok(typed)) = entered.map(with) {
+            changed = Some(NoiseSpan {
+                band: Some(typed).filter(|band| *band != sweep),
+                ..asked
+            });
+        }
+    }
+    let inside = |typed: Option<f64>| match typed {
+        Some(hertz) if hertz < sweep.0 || hertz > sweep.1 => Err(format!(
+            "The frequency has to lie in the sweep, {} to {}.",
+            unit.print(sweep.0),
+            unit.print(sweep.1)
+        )),
+        _ => Ok(()),
+    };
+    let none = Some("none");
+    let entered = quantity_row(ui, SHEET, SPOT_ROW, asked.spot, &unit, none, inside);
+    if let Some(spot) = entered {
+        changed = Some(NoiseSpan { spot, ..asked });
+    }
+    changed
 }
 
 /// The noise card in its words, for a printed page: the band and the totals
@@ -873,8 +956,13 @@ pub fn printed_noise_spectrum(
     )
 }
 
+/// The noise card's rows that say where the noise is read.
+const BAND_ROW: &str = "Band";
+const SPOT_ROW: &str = "Spot frequency";
+
 /// The noise card's rows: the band, the output's total or jitter over it and
-/// the total referred to the input.
+/// the total referred to the input, then the densities at the reader's
+/// frequency.
 fn noise_spectrum_rows(
     model: &NoiseSpectrumModel,
     significant_digits: usize,
@@ -888,7 +976,7 @@ fn noise_spectrum_rows(
             value.is_some(),
         )
     };
-    let mut rows = vec![("Band", model.band.clone(), false)];
+    let mut rows = vec![(BAND_ROW, model.band.clone(), false)];
     match model.jitter {
         Some(jitter) => {
             let (text, strong) = figure(jitter.rms_s, "s rms");
@@ -907,6 +995,13 @@ fn noise_spectrum_rows(
     }
     let (text, strong) = figure(model.input_rms, model.input_rms_unit);
     rows.push(("Input referred", text, strong));
+    if let Some(spot) = &model.spot {
+        rows.push((SPOT_ROW, spot.at.clone(), false));
+        let (text, strong) = figure(spot.output, &spot.output_unit);
+        rows.push(("Spot output", text, strong));
+        let (text, strong) = figure(spot.input, &spot.input_unit);
+        rows.push(("Spot input", text, strong));
+    }
     rows
 }
 

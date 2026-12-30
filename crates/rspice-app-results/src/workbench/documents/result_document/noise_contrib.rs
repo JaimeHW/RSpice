@@ -8,11 +8,14 @@ use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use crate::workbench::documents::result_document::{ResultViewer, ResultsParts, ResultsReads};
 use egui::Ui;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
+use rspice_results_ui::bode::inspector::NoiseSpan;
 use rspice_results_ui::noise_contrib as view;
 use rspice_results_ui::table::SheetPrint;
 
 mod csv;
+pub(crate) mod reading;
 pub(crate) use csv::{export_csv, is_listed};
+use reading::Progress;
 
 fn selected_evidence(
     simulation: &SimulationState,
@@ -37,23 +40,63 @@ fn selected_evidence(
     }
 }
 
-/// The contributors the reader pinned above the rest, as the view keeps
-/// them for the analysis shown.
-fn pinned(state: ResultsReads<'_>) -> Vec<PinnedContributor> {
+/// What the reader set the noise sheet to, as the view keeps it for the
+/// analysis shown: the contributors pinned above the rest, the band the noise
+/// is read over and the frequency it is read at, in hertz.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(super) struct ContributorSettings {
+    pub pinned: Vec<PinnedContributor>,
+    pub band: Option<[f64; 2]>,
+    pub spot: Option<f64>,
+}
+
+fn settings(state: ResultsReads<'_>) -> ContributorSettings {
     match super::sheet_settings::kept(state, ResultViewer::NoiseContrib) {
-        Some(SheetSettingValue::NoiseContributors { pinned }) => pinned,
-        _ => Vec::new(),
+        Some(SheetSettingValue::NoiseContributors { pinned, band, spot }) => {
+            ContributorSettings { pinned, band, spot }
+        }
+        _ => ContributorSettings::default(),
     }
 }
 
-/// Keep the reader's pins in the view, where undo steps them back and the
-/// next run of the plan lists the same sources first.
-fn keep_pinned(state: &mut ResultsParts<'_>, pinned: Vec<PinnedContributor>) {
+/// Keep them in the view, where undo steps them back and the next run of the
+/// plan lists the same sources first over the same band.
+fn keep_settings(state: &mut ResultsParts<'_>, settings: ContributorSettings) {
+    let set = settings != ContributorSettings::default();
+    let ContributorSettings { pinned, band, spot } = settings;
     super::sheet_settings::keep(
         state,
         ResultViewer::NoiseContrib,
-        (!pinned.is_empty()).then_some(SheetSettingValue::NoiseContributors { pinned }),
+        set.then_some(SheetSettingValue::NoiseContributors { pinned, band, spot }),
     );
+}
+
+/// Where the contributor table says its figures were read.
+fn read_words(state: ResultsReads<'_>, asked: NoiseSpan) -> String {
+    let quantities = state.model.preferences.quantity_presentation_policy();
+    match (asked.spot, asked.band) {
+        (Some(spot), _) => {
+            let digits = state.shown_digits();
+            let at = rspice_results_ui::presentation::frequency_readout(&quantities, spot, digits);
+            format!("at {at}")
+        }
+        (None, Some(band)) => super::waves::hertz_range_text(band, quantities),
+        (None, None) => String::new(),
+    }
+}
+
+/// What the contributor table reads its figures from.
+fn ranking<'a>(asked: NoiseSpan, words: &'a str, progress: &'a Progress) -> view::Ranking<'a> {
+    match progress {
+        Progress::NotAsked => view::Ranking::Run,
+        Progress::UnderWay => view::Ranking::UnderWay,
+        Progress::Refused(reason) => view::Ranking::Refused(reason),
+        Progress::Read(reading) => view::Ranking::Read {
+            asked,
+            words,
+            reading,
+        },
+    }
 }
 
 /// What the sheet shows beside its spectrum in its words, for a printed
@@ -73,10 +116,25 @@ pub(super) fn printed(state: ResultsReads<'_>) -> SheetPrint {
     let run = state.model.simulation.active_run();
     let analysis = index.and_then(|index| run?.analyses.get(index));
     let digits = state.shown_digits();
-    let spectrum = bode::build_noise_model(state)
-        .map(|model| rspice_results_ui::bode::inspector::printed_noise_spectrum(&model, digits));
-    let summary = analysis.and_then(|analysis| analysis.noise_summary.as_ref());
-    let ranked = summary.and_then(|summary| view::printed(summary, digits, &pinned(state)));
+    let selected = bode::selected_noise(state);
+    let asked = selected
+        .as_ref()
+        .map(|selected| reading::asked(state, selected))
+        .unwrap_or_default();
+    let progress = selected.as_ref().map_or(Progress::NotAsked, |selected| {
+        reading::printed(state, selected, asked)
+    });
+    let spectrum = selected.map(|selected| {
+        let model = bode::noise_model(state, &selected, asked, &progress);
+        rspice_results_ui::bode::inspector::printed_noise_spectrum(&model, digits)
+    });
+    let words = read_words(state, asked);
+    let ranking = ranking(asked, &words, &progress);
+    let summary = analysis
+        .and_then(|analysis| analysis.noise_summary.as_ref())
+        .filter(|_| !matches!(progress, Progress::Refused(_)));
+    let ranked = summary
+        .and_then(|summary| view::printed(summary, ranking, digits, &settings(state).pinned));
     SheetPrint::tables(
         analysis.map(|analysis| analysis.id),
         spectrum.into_iter().chain(ranked),
@@ -86,7 +144,31 @@ pub(super) fn printed(state: ResultsReads<'_>) -> SheetPrint {
 /// Bind the contributor inspector to the same qualified analysis as the
 /// noise spectrum. A contributor the reader opens is shown on the schematic.
 pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
-    bode::noise_spectrum_right_panel(ui, state);
+    reading::settle(state);
+    if let Some(NoiseSpan { band, spot }) =
+        bode::noise_spectrum_right_panel(ui, state.results_reads())
+    {
+        let set = ContributorSettings {
+            band: band.map(|(low, high)| [low, high]),
+            spot,
+            ..settings(state.results_reads())
+        };
+        keep_settings(state, set);
+        reading::settle(state);
+    }
+    let reads = state.results_reads();
+    let (asked, progress) = match bode::selected_noise(reads) {
+        Some(selected) => {
+            let asked = reading::asked(reads, &selected);
+            (asked, reading::progress(reads, selected.key, asked))
+        }
+        None => (NoiseSpan::default(), Progress::NotAsked),
+    };
+    if matches!(progress, Progress::UnderWay) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(30));
+    }
+    let words = read_words(reads, asked);
     let index = bode::selected_noise_analysis_index(state.results_reads());
     let evidence = selected_evidence(&state.model.simulation, index);
     let quantity_policy = state.model.preferences.quantity_presentation_policy();
@@ -97,12 +179,20 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             .displayed_significant_digits()
             .get(),
     );
-    let mut pins = pinned(state.results_reads());
+    let mut set = settings(state.results_reads());
     let model = &*state.model;
     let locate = |device: &str| contributor_locate_refusal(model, device);
-    let response = view::right_panel(ui, evidence, &quantity_policy, digits, &mut pins, &locate);
+    let response = view::right_panel(
+        ui,
+        evidence,
+        ranking(asked, &words, &progress),
+        &quantity_policy,
+        digits,
+        &mut set.pinned,
+        &locate,
+    );
     if response.pins_changed {
-        keep_pinned(state, pins);
+        keep_settings(state, set);
     }
     if let Some(device) = response.shown {
         show_on_schematic(state, &device);
@@ -140,6 +230,7 @@ pub(super) fn show_on_schematic(state: &mut ResultsParts<'_>, device: &str) {
 mod tests {
     use super::*;
     use crate::state::{AnalysisResult, AnalysisType, NoiseSummary, RetainedTrace, SimulationRun};
+    use rspice_ui_kit::raster::HeadlessContext;
 
     #[test]
     fn hbnoise_csv_separates_decibels_from_density_and_retains_source_reference() {
@@ -338,10 +429,11 @@ mod tests {
         run
     }
 
-    /// The contributors the reader pins are the view's: the next run of the
-    /// plan lists the same sources first, and undo steps a pin back.
+    /// The contributors the reader pins and where the noise is read are the
+    /// view's: the next run of the plan lists the same sources first over the
+    /// same band, and undo steps a change back.
     #[test]
-    fn the_contributors_the_reader_pins_are_kept_by_the_view() {
+    fn the_pins_and_the_band_of_the_noise_sheet_are_kept_by_the_view() {
         use super::super::view_edits;
         let ids = (
             crate::product::SimulationPlanId::new(),
@@ -376,14 +468,21 @@ mod tests {
         assert!(state.model.simulation.select_run(0));
         state.results.results.session.viewer = super::super::ResultViewer::NoiseContrib;
         state.quick_frame();
-        assert!(pinned(state.results_reads()).is_empty());
+        assert_eq!(
+            settings(state.results_reads()),
+            ContributorSettings::default()
+        );
 
         let pin = |device: &str, mechanism: &str| PinnedContributor {
             device: device.into(),
             mechanism: mechanism.into(),
         };
-        let chosen = vec![pin("M1", "thermal"), pin("R1", "thermal")];
-        keep_pinned(&mut state.results_parts(), chosen.clone());
+        let chosen = ContributorSettings {
+            pinned: vec![pin("M1", "thermal"), pin("R1", "thermal")],
+            band: Some([2.0e3, 1.0e5]),
+            spot: Some(1.0e4),
+        };
+        keep_settings(&mut state.results_parts(), chosen.clone());
         state.quick_frame();
 
         // The session forgets them, as a restart does; then the plan runs
@@ -393,15 +492,19 @@ mod tests {
         state.model.simulation.retained.runs.insert(0, run());
         assert!(state.model.simulation.select_run(0));
         state.quick_frame();
-        assert_eq!(pinned(state.results_reads()), chosen);
+        assert_eq!(settings(state.results_reads()), chosen);
 
-        keep_pinned(&mut state.results_parts(), chosen[..1].to_vec());
+        let fewer = ContributorSettings {
+            pinned: chosen.pinned[..1].to_vec(),
+            ..ContributorSettings::default()
+        };
+        keep_settings(&mut state.results_parts(), fewer);
         state.quick_frame();
         let view = state.working_view().expect("the run's view").id();
         view_edits::step(&mut state.results_parts(), view, view_edits::Step::Undo)
-            .expect("the unpin is undone");
+            .expect("the change is undone");
         state.quick_frame();
-        assert_eq!(pinned(state.results_reads()), chosen);
+        assert_eq!(settings(state.results_reads()), chosen);
     }
 
     /// A periodic-noise run referred to the output opens on the Noise sheet:
@@ -464,6 +567,91 @@ mod tests {
         assert_eq!(&model.frequency[..], &[1.0e3, 1.0e4, 1.0e5, 1.0e6]);
         assert_eq!(model.total_rms_unit, "V rms");
         assert_eq!(model.jitter, None);
+    }
+
+    /// Asked for a band, the sheet reads the run's densities over it: the
+    /// totals and the ranking are the band's, at a frequency they are that
+    /// frequency's, and a printed page says the same. Emptied, the run's own
+    /// figures stand again.
+    #[test]
+    fn the_noise_over_a_band_is_read_from_the_densities_the_run_kept() {
+        let frequency = vec![1.0e3, 1.0e4, 1.0e5, 1.0e6];
+        let thermal = vec![4.0e-17; 4];
+        let flicker: Vec<f64> = frequency.iter().map(|f| 1.0e-12 / f).collect();
+        let output = thermal.iter().zip(&flicker).map(|(a, b)| a + b).collect();
+        let row = |device: &str, mechanism: &str, power| crate::state::NoiseContributorRow {
+            device: device.into(),
+            mechanism: mechanism.into(),
+            power,
+            share_pct: 50.0,
+        };
+        let run = stored_periodic_noise_run(
+            frequency,
+            "V²/Hz",
+            vec![
+                ("onoise".to_owned(), output),
+                ("noise(M1 flicker)".to_owned(), flicker),
+                ("noise(R1 thermal)".to_owned(), thermal),
+            ],
+            crate::state::PeriodicNoiseOutputQuantity::OutputNoisePowerSpectralDensity,
+            NoiseSummary {
+                rows: vec![row("R1", "thermal", 4.0e-11), row("M1", "flicker", 6.9e-12)],
+                total_rms: Some(6.9e-6),
+                band: (1.0e3, 1.0e6),
+                ..NoiseSummary::default()
+            },
+        );
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state.quick_frame();
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        let panel = |state: &mut ResultsTestHost| {
+            let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| right_panel(ui, &mut state.results_parts()));
+            });
+        };
+        let read = |state: &mut ResultsTestHost, band, spot| {
+            let set = ContributorSettings {
+                band,
+                spot,
+                ..ContributorSettings::default()
+            };
+            keep_settings(&mut state.results_parts(), set);
+            panel(state);
+            if (band, spot) != (None, None) {
+                state.results.results.noise_reading.wait();
+                panel(state);
+            }
+            let model = bode::build_noise_model(state.results_reads()).expect("the spectrum");
+            let tables = printed(state.results_reads());
+            (model, format!("{tables:?}"))
+        };
+        let first = |printed: &str| {
+            let at = |device: &str| printed.find(device).expect("both sources are listed");
+            if at("M1") < at("R1") { "M1" } else { "R1" }
+        };
+
+        let (model, page) = read(&mut state, Some([1.0e3, 1.0e4]), None);
+        // The power law through 1.04e-15 at 1 kHz and 1.4e-16 at 10 kHz.
+        let slope = (1.4e-16f64 / 1.04e-15).log10();
+        let power = (1.4e-16 * 1.0e4 - 1.04e-15 * 1.0e3) / (slope + 1.0);
+        let rms = model.total_rms.expect("the band's total");
+        assert!((rms * rms / power - 1.0).abs() < 1.0e-9, "{rms}");
+        assert_eq!(first(&page), "M1");
+        assert!(!page.contains("band-integrated"), "{page}");
+
+        let (model, page) = read(&mut state, None, Some(1.0e6));
+        assert_eq!(model.total_rms, Some(6.9e-6), "the run's own total");
+        let spot = model.spot.expect("the noise at 1 MHz").output.unwrap();
+        assert!((spot * spot / 4.1e-17 - 1.0).abs() < 1.0e-9, "{spot}");
+        assert_eq!(first(&page), "R1");
+
+        let (model, page) = read(&mut state, None, None);
+        assert_eq!((model.total_rms, model.spot), (Some(6.9e-6), None));
+        assert!(page.contains("band-integrated"), "{page}");
     }
 
     /// A periodic-noise run referred to the carrier's phase keeps decibels:

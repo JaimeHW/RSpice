@@ -167,6 +167,7 @@ pub fn summary(
                 ui,
                 &Contributors {
                     result,
+                    read_at: None,
                     salt: &format!("qpnoise-contributors-{index}"),
                     figure: ("RMS", unit),
                     lines: &lines,

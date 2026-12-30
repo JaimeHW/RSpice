@@ -145,19 +145,51 @@ pub fn integrate_density(frequency: &[f64], density: &[f64], band: (f64, f64)) -
     total.is_finite().then_some(total)
 }
 
+/// The density at `at` hertz of a one-sided density sampled at ascending
+/// `frequency`, read between samples by the law [`integrate_density`]
+/// integrates. `None` outside the sweep, or where a sample beside it is not a
+/// finite nonnegative density.
+#[must_use]
+pub fn density_at(frequency: &[f64], density: &[f64], at: f64) -> Option<f64> {
+    let n = frequency.len().min(density.len());
+    let valid = |index: usize| {
+        let density = density[index];
+        (density.is_finite() && density >= 0.0).then_some(density)
+    };
+    let above = frequency[..n].partition_point(|sample| *sample < at);
+    if above == n {
+        return None;
+    }
+    if frequency[above] == at {
+        return valid(above);
+    }
+    let below = above.checked_sub(1)?;
+    let (f0, f1) = (frequency[below], frequency[above]);
+    Some(segment_density(f0, valid(below)?, f1, valid(above)?, at))
+}
+
+/// S(f) on one stretch `(f0, s0)..(f1, s1)`: the power law through its ends,
+/// or a straight line when an end is at zero.
+fn segment_density(f0: f64, s0: f64, f1: f64, s1: f64, f: f64) -> f64 {
+    if s0 > 0.0 && s1 > 0.0 && f0 > 0.0 {
+        s0 * (f / f0).powf((s1 / s0).ln() / (f1 / f0).ln())
+    } else {
+        s0 + (s1 - s0) * (f - f0) / (f1 - f0)
+    }
+}
+
 /// ∫ₐᵇ S df on one stretch `(f0, s0)..(f1, s1)`, `f0 <= a < b <= f1`.
 fn segment_integral(f0: f64, s0: f64, f1: f64, s1: f64, a: f64, b: f64) -> f64 {
+    let at = |f: f64| segment_density(f0, s0, f1, s1, f);
     if s0 > 0.0 && s1 > 0.0 && f0 > 0.0 {
         // S(f) = s0 (f / f0)^k.
         let k = (s1 / s0).ln() / (f1 / f0).ln();
-        let at = |f: f64| s0 * (f / f0).powf(k);
         if (k + 1.0).abs() < 1.0e-12 {
             at(a) * a * (b / a).ln()
         } else {
             (at(b) * b - at(a) * a) / (k + 1.0)
         }
     } else {
-        let at = |f: f64| s0 + (s1 - s0) * (f - f0) / (f1 - f0);
         0.5 * (at(a) + at(b)) * (b - a)
     }
 }

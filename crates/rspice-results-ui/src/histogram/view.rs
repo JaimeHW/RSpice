@@ -5,7 +5,7 @@
 
 use super::HistogramState;
 use crate::presentation::{PlotView, well_hint};
-use crate::quantity_field::{QuantityField, RowRefusal};
+use crate::quantity_field::quantity_row;
 use crate::requirement_lines::{self, RequirementLine};
 use crate::strip::{self, LegendChip};
 use egui::Ui;
@@ -16,8 +16,8 @@ use rspice_results::number_format::grouped_count;
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::population::{self, ProbabilityPlot};
 use rspice_results::result_presentation::ResultIdentity;
+use rspice_ui_kit::panels::panel_body;
 use rspice_ui_kit::panels::section_header;
-use rspice_ui_kit::panels::{panel_body, property_row_control};
 use rspice_ui_kit::plot::{
     self, Axis, PlotSpec, XScale, fmt_column_reading, fmt_si_significant, padded_fit,
 };
@@ -928,17 +928,29 @@ pub fn range_controls(
             }
         };
         let (min, max) = (settings.custom_min, settings.custom_max);
-        let typed = quantity_row(ui, "Minimum", Some(min), &unit, None, |typed| {
-            in_order(typed.unwrap_or(min), max)
-        });
+        let typed = quantity_row(
+            ui,
+            "rspice.results.hist",
+            "Minimum",
+            Some(min),
+            &unit,
+            None,
+            |typed| in_order(typed.unwrap_or(min), max),
+        );
         if let Some(Some(min)) = typed {
             settings.custom_min = min;
             range_changed = true;
         }
         let min = settings.custom_min;
-        let typed = quantity_row(ui, "Maximum", Some(max), &unit, None, |typed| {
-            in_order(min, typed.unwrap_or(max))
-        });
+        let typed = quantity_row(
+            ui,
+            "rspice.results.hist",
+            "Maximum",
+            Some(max),
+            &unit,
+            None,
+            |typed| in_order(min, typed.unwrap_or(max)),
+        );
         if let Some(Some(max)) = typed {
             settings.custom_max = max;
             range_changed = true;
@@ -967,32 +979,6 @@ fn rounded_out(min: f64, max: f64) -> (f64, f64) {
     } else {
         (min, max)
     }
-}
-
-/// A property row for a quantity the reader types: `label` in the label
-/// column, the field in the value column, and under them why it was refused.
-/// What was entered; `None` in it is an emptied field, which `means` lets by
-/// and says what it stands for.
-fn quantity_row(
-    ui: &mut Ui,
-    label: &str,
-    value: Option<f64>,
-    unit: &FieldUnit,
-    means: Option<&str>,
-    check: impl FnOnce(Option<f64>) -> Result<(), String>,
-) -> Option<Option<f64>> {
-    let output = property_row_control(ui, label, |ui| {
-        let id = egui::Id::new("rspice.results.hist").with(label);
-        let mut field = QuantityField::new(id, label, value, unit, ui.available_width());
-        if let Some(means) = means {
-            field = field.may_be_empty(means);
-        }
-        field.show(ui, check)
-    });
-    let mut refused = RowRefusal::default();
-    let entered = refused.note(output);
-    refused.in_panel(ui);
-    entered
 }
 
 /// Render descriptive and specification evidence already qualified by the
@@ -1111,15 +1097,27 @@ pub fn right_panel(
         };
         let mut changed = false;
         let none = Some("none");
-        if let Some(typed) = quantity_row(ui, "LSL", lower, &typed_in, none, |typed| {
-            in_order(typed, upper)
-        }) {
+        if let Some(typed) = quantity_row(
+            ui,
+            "rspice.results.hist",
+            "LSL",
+            lower,
+            &typed_in,
+            none,
+            |typed| in_order(typed, upper),
+        ) {
             lower = typed;
             changed = true;
         }
-        if let Some(typed) = quantity_row(ui, "USL", upper, &typed_in, none, |typed| {
-            in_order(lower, typed)
-        }) {
+        if let Some(typed) = quantity_row(
+            ui,
+            "rspice.results.hist",
+            "USL",
+            upper,
+            &typed_in,
+            none,
+            |typed| in_order(lower, typed),
+        ) {
             upper = typed;
             changed = true;
         }

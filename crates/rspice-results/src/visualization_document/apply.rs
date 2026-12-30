@@ -3323,7 +3323,8 @@ fn validate_sheet_setting(setting: &SheetSetting) -> Result<(), VisualizationErr
         SheetSettingValue::PhaseNoise { spots, band, .. } => {
             return validate_phase_noise_setting(spots, *band);
         }
-        SheetSettingValue::NoiseContributors { pinned } => {
+        SheetSettingValue::NoiseContributors { pinned, band, spot } => {
+            validate_noise_span(*band, *spot)?;
             return validate_pinned_contributors(pinned);
         }
     };
@@ -3399,6 +3400,26 @@ fn validate_pinned_contributors(
         }
     }
     Ok(())
+}
+
+/// The noise is read over a band that runs from a finite frequency up to a
+/// higher one, and at a finite frequency.
+fn validate_noise_span(
+    band: Option<[f64; 2]>,
+    spot: Option<f64>,
+) -> Result<(), VisualizationError> {
+    let valid = |hertz: f64| hertz.is_finite() && hertz >= 0.0;
+    let message = match (band, spot) {
+        (Some([low, high]), _) if !(valid(low) && valid(high) && low < high) => {
+            format!("{low} Hz to {high} Hz is not a band")
+        }
+        (_, Some(spot)) if !valid(spot) => format!("the noise cannot be read at {spot} Hz"),
+        _ => return Ok(()),
+    };
+    Err(VisualizationError::InvalidValue {
+        field: "sheet-setting.noise",
+        message,
+    })
 }
 
 /// Phase-noise spots are finite positive offsets, and the band runs from a

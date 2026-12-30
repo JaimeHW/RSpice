@@ -7,6 +7,7 @@
 
 use egui::{Id, Rect, Ui};
 use rspice_results::number_format::typed::FieldUnit;
+use rspice_ui_kit::panels::property_row_control;
 use rspice_ui_kit::widgets::{EntryField, EntryOutput, bar_field_refusal, grid_field_refusal};
 
 /// A field that holds one quantity.
@@ -67,6 +68,33 @@ impl<'a> QuantityField<'a> {
                 check(value).map(|()| value)
             })
     }
+}
+
+/// A property row for a quantity the reader types: `label` in the label
+/// column, the field in the value column, and under them why it was refused.
+/// What was entered; `None` in it is an emptied field, which `means` lets by
+/// and says what it stands for. `sheet` names whose row it is.
+pub(crate) fn quantity_row(
+    ui: &mut Ui,
+    sheet: &str,
+    label: &str,
+    value: Option<f64>,
+    unit: &FieldUnit,
+    means: Option<&str>,
+    check: impl FnOnce(Option<f64>) -> Result<(), String>,
+) -> Option<Option<f64>> {
+    let output = property_row_control(ui, label, |ui| {
+        let id = Id::new(sheet).with(label);
+        let mut field = QuantityField::new(id, label, value, unit, ui.available_width());
+        if let Some(means) = means {
+            field = field.may_be_empty(means);
+        }
+        field.show(ui, check)
+    });
+    let mut refused = RowRefusal::default();
+    let entered = refused.note(output);
+    refused.in_panel(ui);
+    entered
 }
 
 /// A field that holds several values of one unit, which commas or spaces

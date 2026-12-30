@@ -153,7 +153,7 @@ fn spots_field(
 ///
 /// # Errors
 /// Why that is no band to integrate, in a sentence for the reader.
-fn band_with_edge(
+pub(crate) fn band_with_edge(
     typed: Option<f64>,
     low_edge: bool,
     band: (f64, f64),

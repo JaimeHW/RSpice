@@ -1,5 +1,6 @@
 //! Every ranked contributor in a table the reader sorts, selects and pins.
 
+use crate::bode::inspector::NoiseSpan;
 use crate::fft::view::columns::{Fitting, WidestCells, widest_cells};
 use crate::presentation::{table_row_menu, with_table_state};
 use std::sync::Arc;
@@ -41,6 +42,9 @@ impl ContributorLine {
 /// of a result from another.
 pub(crate) struct Contributors<'a> {
     pub result: ResultIdentity,
+    /// The band and the frequency the lines were read at, when they are not
+    /// the run's own ranking.
+    pub read_at: Option<NoiseSpan>,
     /// The table's own name on its sheet.
     pub salt: &'a str,
     /// The figure column's head and the unit it reads in.
@@ -105,9 +109,15 @@ pub(crate) fn contributor_table(
 ) -> ContributorResponse {
     let salt = source.salt;
     let (head, unit) = source.figure;
+    let read_at = source.read_at.map(|asked| {
+        let band = asked
+            .band
+            .map(|(low, high)| (low.to_bits(), high.to_bits()));
+        (band, asked.spot.map(f64::to_bits))
+    });
     let revision = source
         .result
-        .part((salt, head, unit, digits, pinned.as_deref()))
+        .part((salt, head, unit, digits, read_at, pinned.as_deref()))
         .value();
     let listing_id = ui.id().with(("rspice.results.noise.listing", salt));
     let listing = match ui.data(|data| data.get_temp::<(u64, Arc<Listing>)>(listing_id)) {
@@ -337,6 +347,7 @@ mod tests {
         let made = std::cell::Cell::new(0);
         let source = Contributors {
             result: ResultIdentity::fixture(),
+            read_at: None,
             salt: "test",
             figure: ("Power", "V2"),
             lines: &|| {

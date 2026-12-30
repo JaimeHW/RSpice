@@ -1727,8 +1727,14 @@ pub enum SheetSettingValue {
         slopes: bool,
     },
     /// The noise contributors the reader pinned above the rest of the
-    /// contributor table, first pinned first.
-    NoiseContributors { pinned: Vec<PinnedContributor> },
+    /// contributor table, first pinned first, the band the noise is read
+    /// over (the whole sweep when `None`) and the frequency it is read at,
+    /// both in hertz.
+    NoiseContributors {
+        pinned: Vec<PinnedContributor>,
+        band: Option<[f64; 2]>,
+        spot: Option<f64>,
+    },
     /// How the histogram reads one measurement of a population.
     Histogram(HistogramReading),
 }
