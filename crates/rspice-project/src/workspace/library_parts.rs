@@ -5,13 +5,14 @@
 //! sheets and the source bundles move between a store and a file in the form
 //! each already takes in the project file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rspice_design::library::folder::{
     CellFile, CellViewFile, EncodedFile, LibraryFile, LibraryFileError, LibraryManifest,
     encode_library_file,
 };
 use rspice_design::project_sources::ProjectSourceOwner;
+use rspice_design::schematic::owned::Schematic;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_design_model::design_management::SheetCatalog;
 use rspice_project_contract::ProjectLibraries;
@@ -87,29 +88,62 @@ impl ProjectWorkspace {
         name: &str,
         id: Uuid,
     ) -> Option<LibraryImage> {
+        self.library_image_of(libraries, name, id, &mut |_, _| true)
+            .map(|(image, _)| image)
+    }
+
+    /// The parts of `library` as [`Self::library_image`] gives them, those
+    /// cells and cellviews alone that `wanted` asks for, and every file the
+    /// folder holds. `wanted` is told what a file's content beside the
+    /// library's record is known by: the stamp of a cellview's drawing, zero
+    /// where it holds none, and nothing for one with sheets or a source, which
+    /// have no stamp.
+    pub fn library_image_of(
+        &self,
+        libraries: &ProjectLibraries,
+        name: &str,
+        id: Uuid,
+        wanted: &mut dyn FnMut(&LibraryFile, Option<u64>) -> bool,
+    ) -> Option<(LibraryImage, BTreeSet<LibraryFile>)> {
         let library = libraries.get_library(name)?;
+        let mut held = BTreeSet::from([LibraryFile::Manifest]);
         let mut cells = BTreeMap::new();
         let mut cellviews = BTreeMap::new();
+        // The manifest is small, and an image always has one.
+        wanted(&LibraryFile::Manifest, Some(0));
         for cell in library.cells.values() {
-            cells.insert(cell.name.clone(), CellFile::of_cell(cell, 0));
+            let own = LibraryFile::cell(cell.name.as_str());
+            if wanted(&own, Some(0)) {
+                cells.insert(cell.name.clone(), CellFile::of_cell(cell, 0));
+            }
+            held.insert(own);
             for view in cell.views.values() {
                 let reference = CellViewRef::new(name, &cell.name, &view.name);
-                let mut file = CellViewFile::of_view(view, 0);
                 let key = reference.key();
-                file.drawing = self.schematic_buffers.get(&key).cloned();
-                file.sheets = self.design_management.sheet_catalog(&key).cloned();
-                file.source = self
+                let drawing = self.schematic_buffers.get(&key);
+                let sheets = self.design_management.sheet_catalog(&key);
+                let source = self
                     .project_sources
-                    .bundle_for_owner(&ProjectSourceOwner::cell_view(reference))
-                    .cloned();
-                cellviews.insert(LibraryFile::cell_view(&cell.name, view), file);
+                    .bundle_for_owner(&ProjectSourceOwner::cell_view(reference));
+                let known_by = (sheets.is_none() && source.is_none())
+                    .then(|| drawing.map_or(0, Schematic::content_stamp));
+                let own = LibraryFile::cell_view(&cell.name, view);
+                if wanted(&own, known_by) {
+                    let mut file = CellViewFile::of_view(view, 0);
+                    file.drawing = drawing.cloned();
+                    file.sheets = sheets.cloned();
+                    file.source = source.cloned();
+                    cellviews.insert(own.clone(), file);
+                }
+                held.insert(own);
             }
         }
-        Some(LibraryImage {
+        let image = LibraryImage {
             manifest: LibraryManifest::of_library(library, id, 0),
             cells,
             cellviews,
-        })
+        };
+        Some((image, held))
     }
 
     /// Take every part of `library` out of the stores: its drawings, their

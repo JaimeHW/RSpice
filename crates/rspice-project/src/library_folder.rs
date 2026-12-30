@@ -121,11 +121,34 @@ pub fn read_library_folder(folder: &Path) -> Result<FolderRead, FolderProblem> {
         Err(error) => return Err(FolderProblem::Unreadable(error.to_string())),
     };
     files.push((LIBRARY_MANIFEST_FILE.to_owned(), manifest));
-    let cell_folders =
-        sorted_entries(folder).map_err(|error| FolderProblem::Unreadable(error.to_string()))?;
+    let named =
+        cell_file_names(folder).map_err(|error| FolderProblem::Unreadable(error.to_string()))?;
+    for name in named {
+        let bytes = std::fs::read(folder.join(&name)).unwrap_or_default();
+        files.push((name, bytes));
+    }
+    let stamps = |relative: &str| file_stamp(&folder.join(relative));
+    read_library_files_with(files, &stamps)
+}
+
+/// The files the library folder at `folder` holds now, unread. A folder that
+/// cannot be listed names none.
+pub fn list_library_files(folder: &Path) -> Vec<LibraryFile> {
+    cell_file_names(folder)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| name.parse().ok())
+        .collect()
+}
+
+/// The path inside `folder` of each cell's own file and of each file of its
+/// views.
+fn cell_file_names(folder: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    let cell_folders = sorted_entries(folder)?;
     for (cell, cell_path) in cell_folders.into_iter().filter(|(_, path)| path.is_dir()) {
-        if let Ok(bytes) = std::fs::read(cell_path.join(CELL_FILE)) {
-            files.push((format!("{cell}/{CELL_FILE}"), bytes));
+        if cell_path.join(CELL_FILE).is_file() {
+            names.push(format!("{cell}/{CELL_FILE}"));
         }
         let Ok(views) = sorted_entries(&cell_path) else {
             continue;
@@ -136,14 +159,12 @@ pub fn read_library_folder(folder: &Path) -> Result<FolderRead, FolderProblem> {
             };
             for (name, path) in entries {
                 if name.ends_with(".json") && path.is_file() {
-                    let bytes = std::fs::read(&path).unwrap_or_default();
-                    files.push((format!("{cell}/{view}/{name}"), bytes));
+                    names.push(format!("{cell}/{view}/{name}"));
                 }
             }
         }
     }
-    let stamps = |relative: &str| file_stamp(&folder.join(relative));
-    read_library_files_with(files, &stamps)
+    Ok(names)
 }
 
 /// Read a library from its files' bytes, each by its path inside the
@@ -257,6 +278,16 @@ pub fn read_library_file(
 /// One file's size and modification time, when it is there.
 pub fn library_file_stamp(folder: &Path, file: &LibraryFile) -> Option<FileStamp> {
     file_stamp(&folder.join(file.relative_path()))
+}
+
+/// Whether the file is there and may not be written: it is marked read-only,
+/// or its folder gives no right to. Any other failure, as of a share that
+/// cannot be reached, says nothing of that.
+pub fn library_file_refuses_writing(folder: &Path, file: &LibraryFile) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(folder.join(file.relative_path()))
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// The size and modification time of the file at `path`, when it is there.

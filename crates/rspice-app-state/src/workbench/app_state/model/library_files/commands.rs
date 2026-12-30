@@ -284,7 +284,9 @@ impl Model {
         let left_behind = session
             .files
             .iter()
-            .filter(|(_, file)| matches!(file.on_disk, OnDisk::Missing(_) | OnDisk::Unreadable(_)))
+            .filter(|(_, file)| {
+                matches!(file.on_disk, OnDisk::Missing(_) | OnDisk::Unreadable { .. })
+            })
             .map(|(file, _)| file.to_string())
             .collect::<Vec<_>>();
         (!left_behind.is_empty()).then(|| {
@@ -618,8 +620,10 @@ impl Model {
         }
     }
 
-    /// "Keep my version": the next save writes this session's edits over a
-    /// file that changed on disk since editing began.
+    /// "Keep my version": the next save writes this session's edits, made
+    /// already or yet to be, over a file that changed on disk since it was
+    /// loaded, or that cannot be read here. It answers for the version on
+    /// disk now: another one saved before the save is asked about again.
     pub fn keep_my_library_file(
         &mut self,
         library: &str,
@@ -631,12 +635,12 @@ impl Model {
             .library_mut(library)
             .and_then(|session| session.files.get_mut(file))
             .ok_or_else(|| format!("{library}/{file} is not a file this session read."))?;
-        if !(session.edited && matches!(session.on_disk, OnDisk::Changed(_))) {
+        if session.other_version().is_none() {
             return Err(format!(
-                "{library}/{file} has not changed on disk since you started editing it."
+                "{library}/{file} has not changed on disk since it was loaded."
             ));
         }
-        session.keep_mine = true;
+        session.kept_over = Some(session.on_disk.clone());
         Ok(())
     }
 
@@ -676,7 +680,8 @@ impl Model {
                     "{library}/{file}: {}",
                     rspice_design::library::folder::CHANGED_SINCE_EDITING
                 )),
-                Some(session) if matches!(session.on_disk, OnDisk::Changed(_)) => {}
+                Some(session) if matches!(session.on_disk, OnDisk::Changed(_) | OnDisk::New(_)) => {
+                }
                 _ => refused.push(format!("{library}/{file}: not changed on disk")),
             }
         }
@@ -742,12 +747,13 @@ impl Model {
         if let Some(state) = session.files.get(file) {
             match &state.on_disk {
                 OnDisk::AsLoaded => {}
-                OnDisk::Changed(_) => {
+                _ if state.keeps_mine() => {}
+                OnDisk::Changed(_) | OnDisk::New(_) => {
                     return Err(format!(
                         "{library}/{file} changed on disk since it was loaded. Refresh it first."
                     ));
                 }
-                OnDisk::Missing(_) | OnDisk::Unreadable(_) => {
+                OnDisk::Missing(_) | OnDisk::Unreadable { .. } => {
                     return Err(format!("{library}/{file} could not be read."));
                 }
             }
@@ -910,54 +916,6 @@ impl Model {
         }
     }
 
-    /// Mark each file of each read library whose parts here encode to other
-    /// bytes than it loaded as edited, and each part this session made as a
-    /// file to write. Runs on check and on Save; never on a frame.
-    pub fn refresh_library_edits(&mut self) {
-        let names = self
-            .library_files
-            .libraries()
-            .filter(|(_, session)| {
-                matches!(
-                    session.load,
-                    ReferenceLoad::Loaded | ReferenceLoad::ReadForSession(_)
-                )
-            })
-            .map(|(name, _)| name.to_owned())
-            .collect::<Vec<_>>();
-        for name in names {
-            let Some(id) = self
-                .library_manager
-                .reference(&name)
-                .map(|reference| reference.id)
-            else {
-                continue;
-            };
-            let Some(image) =
-                self.workspace
-                    .content
-                    .library_image(&self.library_manager, &name, id)
-            else {
-                continue;
-            };
-            let Some(session) = self.library_files.library_mut(&name) else {
-                continue;
-            };
-            for file in image.files() {
-                session.files.entry(file).or_default();
-            }
-            for (file, state) in &mut session.files {
-                let revision = state.loaded.map_or(0, |loaded| loaded.revision);
-                let now = image
-                    .encode(file, revision)
-                    .and_then(Result::ok)
-                    .map(|encoded| encoded.edit_digest);
-                state.edited = now != state.content;
-                state.encoded = now;
-            }
-        }
-    }
-
     /// Load one file of a referenced library as it is on disk now, over
     /// whatever this session holds of it. Returns whether it was the
     /// drawing in front.
@@ -1036,7 +994,7 @@ impl Model {
             state.stamp = stamp;
             state.on_disk = OnDisk::AsLoaded;
             state.edited = false;
-            state.keep_mine = false;
+            state.kept_over = None;
         }
         self.design_execution_epoch = self.design_execution_epoch.wrapping_add(1);
         self.netlist_artifacts.current_generation_input_digest = None;

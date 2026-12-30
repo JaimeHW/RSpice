@@ -704,6 +704,8 @@ fn changed_words(row: &RefreshRow) -> (&'static str, Problem) {
             rspice_design::library::folder::CHANGED_SINCE_EDITING,
             Problem::Failure,
         )
+    } else if row.loaded.is_none() {
+        ("New on disk", Problem::Warning)
     } else {
         ("Changed", Problem::Warning)
     }
@@ -949,7 +951,7 @@ fn changed_on_disk_dialog(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
             .library_files
             .library(&row.library)
             .and_then(|session| session.files.get(&row.file))
-            .is_some_and(|file| file.keep_mine)
+            .is_some_and(|file| file.keeps_mine())
     };
     let selected_kept = selected.as_ref().is_some_and(&kept);
     let kept_rows = rows.iter().map(kept).collect::<Vec<_>>();

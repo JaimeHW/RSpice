@@ -481,9 +481,9 @@ impl RSpiceApp {
         }
 
         self.poll_code(ctx);
-        // Coming back to the window reads the library folders again:
-        // another writer may have saved a cellview, or taken a lock, while
-        // the reader was away.
+        // Coming back to the window reads the library folders again, beside
+        // its frames: another writer may have saved a cellview, or taken a
+        // lock, while the reader was away.
         #[cfg(not(target_arch = "wasm32"))]
         if ctx.input(|input| {
             input
@@ -492,7 +492,10 @@ impl RSpiceApp {
                 .iter()
                 .any(|event| matches!(event, egui::Event::WindowFocused(true)))
         }) {
-            self.state.model.check_library_files();
+            self.state.model.start_checking_library_files();
+        }
+        if self.state.model.follow_library_files_check() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         // The cellview in front shows who else is editing it before an edit
         // is made, and the first edit here takes its lock.

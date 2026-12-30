@@ -1,4 +1,4 @@
-//! Checking referenced files against disk, and writing them on Save.
+//! Writing referenced files on Save.
 //!
 //! Save writes each changed file of each editable referenced library first,
 //! each atomically on its own, and then the project file, which never names
@@ -10,10 +10,12 @@
 use std::path::Path;
 
 #[cfg(not(target_arch = "wasm32"))]
-use rspice_design::library::folder::{FileRevision, LibraryFile, Missing};
+use rspice_design::library::folder::{FileRevision, LibraryFile};
 use rspice_project::ProjectFile;
 
-use super::{Model, OnDisk, ReferenceLoad};
+#[cfg(not(target_arch = "wasm32"))]
+use super::OnDisk;
+use super::{Model, ReferenceLoad};
 
 /// One file Save writes or removes.
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,90 +27,6 @@ struct PlannedWrite {
 }
 
 impl Model {
-    /// Check every referenced file by size and time, hashing only those that
-    /// moved, and mark each that differs from what was loaded. Returns how
-    /// many differ. Runs on open, on focus and on Save; never on a frame.
-    pub fn check_library_files(&mut self) -> usize {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.check_library_files_on_disk();
-        self.refresh_library_edits();
-        self.hold_library_edit_locks(false);
-        self.library_files
-            .libraries()
-            .flat_map(|(_, session)| session.files.values())
-            .filter(|file| matches!(file.on_disk, OnDisk::Changed(_)))
-            .count()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn check_library_files_on_disk(&mut self) {
-        use rspice_project::library_folder::{library_file_stamp, read_library_file};
-        let names = self
-            .library_files
-            .libraries()
-            .filter(|(_, session)| matches!(session.load, ReferenceLoad::Loaded))
-            .map(|(name, _)| name.to_owned())
-            .collect::<Vec<_>>();
-        for name in names {
-            let Some(folder) = self.library_folder(&name).map(Path::to_path_buf) else {
-                continue;
-            };
-            // A folder gone as a whole reads as the open says it: the folder
-            // is not there, not the first file looked for in it.
-            let gone = (!folder.is_dir())
-                .then(|| self.library_manager.reference(&name))
-                .flatten()
-                .map(super::folders::no_folder);
-            let Some(session) = self.library_files.library_mut(&name) else {
-                continue;
-            };
-            for (file, state) in &mut session.files {
-                if let Some(missing) = &gone {
-                    if state.loaded.is_some() {
-                        state.on_disk = OnDisk::Missing(missing.clone());
-                        state.locked_by = None;
-                    }
-                    continue;
-                }
-                // Who else is editing the file is read on every check: a lock
-                // comes and goes without the file itself moving.
-                state.locked_by =
-                    super::folders::lock_elsewhere(&folder, file, state.lock.as_ref());
-                if state.loaded.is_none() {
-                    continue;
-                }
-                let stamp = library_file_stamp(&folder, file);
-                if stamp.is_some() && stamp == state.stamp {
-                    // Back as it was loaded, after it was found gone.
-                    if matches!(state.on_disk, OnDisk::Missing(_)) {
-                        state.on_disk = OnDisk::AsLoaded;
-                    }
-                    continue;
-                }
-                state.on_disk = match read_library_file(&folder, file) {
-                    Err(rspice_project::library_folder::FileProblem::Missing) => {
-                        OnDisk::Missing(Missing::NoFile(file.relative_path()))
-                    }
-                    Err(rspice_project::library_folder::FileProblem::Unreadable(reason)) => {
-                        OnDisk::Unreadable(reason)
-                    }
-                    Ok((bytes, stamp)) => {
-                        let digest = rspice_design::library::folder::digest_file_bytes(&bytes);
-                        if state.loaded.is_some_and(|loaded| loaded.digest == digest) {
-                            state.stamp = stamp;
-                            OnDisk::AsLoaded
-                        } else {
-                            match file_revision(file, &bytes) {
-                                Ok(revision) => OnDisk::Changed(FileRevision { revision, digest }),
-                                Err(reason) => OnDisk::Unreadable(reason),
-                            }
-                        }
-                    }
-                };
-            }
-        }
-    }
-
     /// Write every changed file of every editable referenced library that
     /// `file` holds, before the project file itself is written, and record
     /// in `file` and in the open project the revision each file now has.
@@ -202,17 +120,16 @@ impl Model {
                     held.push(format!("{shown}: being edited by {}", holder.holder()));
                     continue;
                 }
+                if let Some(met) = state.and_then(super::FileSession::unanswered) {
+                    held.push(format!(
+                        "{shown}: {met}; choose Keep my version or Take the file's version"
+                    ));
+                    continue;
+                }
                 let on_disk = state.and_then(|state| match state.on_disk {
                     OnDisk::Changed(on_disk) => Some(on_disk.revision),
                     _ => None,
                 });
-                if on_disk.is_some() && !state.is_some_and(|state| state.keep_mine) {
-                    held.push(format!(
-                        "{shown}: {}; choose Keep my version or Take the file's version",
-                        rspice_design::library::folder::CHANGED_SINCE_EDITING
-                    ));
-                    continue;
-                }
                 let revision = base.max(on_disk.unwrap_or(0)) + 1;
                 let write = match image.encode(&library_file, revision) {
                     Some(Ok(encoded)) => Some((encoded, revision)),
@@ -253,7 +170,7 @@ impl Model {
                 state.stamp = stamp;
                 state.on_disk = OnDisk::AsLoaded;
                 state.edited = false;
-                state.keep_mine = false;
+                state.kept_over = None;
                 if let (Some(lock), Some(folder)) = (state.lock.take(), folder) {
                     let _ = rspice_project::library_folder::release_library_lock(
                         &folder,
@@ -330,16 +247,4 @@ impl Model {
         }
         Ok(())
     }
-}
-
-/// The revision a file's own record states.
-#[cfg(not(target_arch = "wasm32"))]
-fn file_revision(file: &LibraryFile, bytes: &[u8]) -> Result<u64, String> {
-    use rspice_design::library::folder::{CellFile, CellViewFile, LibraryManifest};
-    match file {
-        LibraryFile::Manifest => LibraryManifest::decode(bytes).map(|record| record.revision),
-        LibraryFile::Cell { .. } => CellFile::decode(bytes).map(|record| record.revision),
-        LibraryFile::CellView { .. } => CellViewFile::decode(bytes).map(|record| record.revision),
-    }
-    .map_err(|error| error.to_string())
 }

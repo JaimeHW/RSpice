@@ -139,7 +139,7 @@ pub(super) fn mark_put_back(read: &mut ReferenceSession, edits: Vec<UnsavedLibra
         state.loaded = edit.loaded;
         state.content = edit.content;
         state.edited = true;
-        state.keep_mine = false;
+        state.kept_over = None;
     }
 }
 

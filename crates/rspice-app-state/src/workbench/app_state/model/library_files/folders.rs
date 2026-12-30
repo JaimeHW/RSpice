@@ -136,7 +136,10 @@ pub(super) fn from_read(
                 ..FileSession::default()
             },
             Err(FileProblem::Unreadable(reason)) => FileSession {
-                on_disk: OnDisk::Unreadable(reason),
+                on_disk: OnDisk::Unreadable {
+                    reason,
+                    digest: None,
+                },
                 ..FileSession::default()
             },
         };

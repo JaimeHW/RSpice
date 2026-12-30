@@ -176,9 +176,15 @@ fn status(app: &RSpiceApp, cell: &str) -> Option<CellViewStatus> {
     app.state.model.library_file_status(LIBRARY, &file(cell))
 }
 
-/// One frame in which the window regains focus.
+/// One frame in which the window regains focus, and the end of the check of
+/// the library folders that it starts beside the frames.
 fn focus(app: &mut RSpiceApp) {
     app_frame(&offscreen(), app, vec![egui::Event::WindowFocused(true)]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while app.state.model.follow_library_files_check() {
+        assert!(std::time::Instant::now() < deadline, "the check ends");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// A press on the table row that `prefix` starts the announcement of.

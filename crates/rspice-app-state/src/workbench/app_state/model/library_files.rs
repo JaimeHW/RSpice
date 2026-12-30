@@ -10,7 +10,8 @@
 //! One status function, [`Model::reference_status`], says where a library
 //! stands, and [`Model::library_file_status`] where one of its files does,
 //! for the rail, the table, the inspector and the Overview alike. A check
-//! reads the folders on open, when the window regains focus and on Save. A
+//! reads the folders on open, on a thread of its own when the window regains
+//! focus, and on Save. A
 //! frame reads one lock at most: that of a cellview just brought to the
 //! front, or of one in front someone else holds, every few seconds; and a
 //! cellview's first edit takes its lock.
@@ -26,6 +27,7 @@ pub use rspice_project::LibraryReference;
 pub use rspice_project::library_folder::FileStamp;
 use rspice_vocabulary::product::ContentDigest;
 
+mod checking;
 mod commands;
 mod folders;
 mod recovery;
@@ -49,6 +51,8 @@ pub struct LibraryFileSession {
     pending: Vec<rspice_project::UnsavedLibraryFile>,
     stamp: u64,
     watch: watch::EditWatch,
+    /// The check under way on a thread of its own, if one is.
+    checking: Option<checking::Checking>,
 }
 
 impl LibraryFileSession {
@@ -129,6 +133,9 @@ pub struct FileSession {
     /// What this session's parts of the file encode to, as the last look
     /// found: other than `content` exactly when the file has edits here.
     pub encoded: Option<ContentDigest>,
+    /// What those parts were when `encoded` was taken, once it has been: they
+    /// are encoded again only when they moved.
+    encoded_at: Option<checking::PartStamp>,
     /// `encoded` as the last check found it, once one has: an edit made
     /// since is the user editing the file, which takes its lock.
     pub checked: Option<Option<ContentDigest>>,
@@ -137,9 +144,39 @@ pub struct FileSession {
     /// Someone else's lock on the file, as the last check found it: the
     /// row reads "Being edited by …" and Break lock… names the holder.
     pub locked_by: Option<LibraryFileLock>,
-    /// The user chose "Keep my version" for a file that changed on disk
-    /// since they started editing: the next save writes over it.
-    pub keep_mine: bool,
+    /// The user chose "Keep my version" over what the file was on disk then:
+    /// the next save writes over that, and over nothing saved since.
+    pub kept_over: Option<OnDisk>,
+}
+
+impl FileSession {
+    /// Whether the user chose to write over the file as it is on disk now.
+    pub fn keeps_mine(&self) -> bool {
+        self.kept_over.as_ref() == Some(&self.on_disk)
+    }
+
+    /// What a save of the edits here meets on disk and the user has not
+    /// answered for: another version, or a file this RSpice cannot read.
+    pub fn unanswered(&self) -> Option<String> {
+        self.edited.then(|| self.other_version()).flatten()
+    }
+
+    /// The version on disk that is not the one loaded here, unless the user
+    /// chose to write over it.
+    fn other_version(&self) -> Option<String> {
+        if self.keeps_mine() {
+            return None;
+        }
+        match &self.on_disk {
+            OnDisk::Changed(_) => {
+                Some(rspice_design::library::folder::CHANGED_SINCE_EDITING.to_owned())
+            }
+            OnDisk::Unreadable { reason, .. } => {
+                Some(format!("the file on disk cannot be read here ({reason})"))
+            }
+            OnDisk::AsLoaded | OnDisk::New(_) | OnDisk::Missing(_) => None,
+        }
+    }
 }
 
 /// What the last read or check found at a file's place.
@@ -150,12 +187,20 @@ pub enum OnDisk {
     AsLoaded,
     /// Another writer saved it since: its revision and digest now.
     Changed(FileRevision),
+    /// Another writer added it: this session has not loaded it.
+    New(FileRevision),
     Missing(Missing),
-    Unreadable(String),
+    /// It is there and cannot be read: why, and the digest of its bytes where
+    /// those could be.
+    Unreadable {
+        reason: String,
+        digest: Option<ContentDigest>,
+    },
 }
 
 /// One row of the Refresh list: a file that changed on disk since this
-/// session loaded it.
+/// session loaded it, or was added there; or one with edits here that cannot
+/// be read there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshRow {
     pub library: String,
@@ -300,7 +345,10 @@ impl Model {
             session
                 .files
                 .values()
-                .filter(|file| file.edited == edited && matches!(file.on_disk, OnDisk::Changed(_)))
+                .filter(|file| {
+                    file.edited == edited
+                        && matches!(file.on_disk, OnDisk::Changed(_) | OnDisk::New(_))
+                })
                 .count()
         };
         let editing = changed(true);
@@ -312,7 +360,7 @@ impl Model {
                 OnDisk::Missing(missing) => {
                     return Some(ReferenceStatus::NotFound(missing.clone()));
                 }
-                OnDisk::Unreadable(reason) => {
+                OnDisk::Unreadable { reason, .. } => {
                     return Some(ReferenceStatus::Unreadable(reason.clone()));
                 }
                 _ => {}
@@ -350,12 +398,12 @@ impl Model {
                 loaded,
                 on_disk: on_disk.revision,
             },
-            OnDisk::Changed(on_disk) => CellViewStatus::Changed {
+            OnDisk::Changed(on_disk) | OnDisk::New(on_disk) => CellViewStatus::Changed {
                 loaded,
                 on_disk: on_disk.revision,
             },
             OnDisk::Missing(missing) => CellViewStatus::NotFound(missing.clone()),
-            OnDisk::Unreadable(reason) => CellViewStatus::Unreadable(reason.clone()),
+            OnDisk::Unreadable { reason, .. } => CellViewStatus::Unreadable(reason.clone()),
         })
     }
 
@@ -467,14 +515,16 @@ impl Model {
             .libraries()
             .flat_map(|(library, session)| {
                 session.files.iter().filter_map(move |(file, state)| {
-                    let OnDisk::Changed(on_disk) = state.on_disk else {
-                        return None;
+                    let on_disk = match &state.on_disk {
+                        OnDisk::Changed(on_disk) | OnDisk::New(on_disk) => Some(on_disk.revision),
+                        OnDisk::Unreadable { .. } if state.edited => None,
+                        _ => return None,
                     };
                     Some(RefreshRow {
                         library: library.to_owned(),
                         file: file.clone(),
                         loaded: state.loaded.map(|loaded| loaded.revision),
-                        on_disk: Some(on_disk.revision),
+                        on_disk,
                         edited: state.edited,
                     })
                 })

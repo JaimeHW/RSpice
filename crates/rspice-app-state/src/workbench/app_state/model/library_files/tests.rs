@@ -369,6 +369,149 @@ fn a_file_changed_on_disk_is_named_never_overwritten_and_refreshed_on_request() 
     assert_eq!(first.check_library_files(), 0);
 }
 
+/// A second project with the library of `folder`, editable.
+fn second_writer(scratch: &Scratch, folder: &Path, name: &str) -> Model {
+    let mut model = project(&scratch.0.join(name).join("design.rspiceproj"));
+    let path = model.library_path_choice(folder).unwrap().stored;
+    model.attach_library(folder, path).unwrap();
+    model
+        .set_library_mode(LIBRARY, LibraryMode::Editable)
+        .unwrap();
+    model
+}
+
+fn write(model: &mut Model) -> Vec<String> {
+    let mut file = working_file(model);
+    model.write_library_files(&mut file)
+}
+
+/// Another writer opens the library, notes `text` on the amplifier and saves.
+fn saved_by_another(scratch: &Scratch, folder: &Path, text: &str) {
+    let mut other = second_writer(scratch, folder, text);
+    annotate(&mut other, text);
+    assert_eq!(write(&mut other), Vec::<String>::new());
+    other.release_library_locks();
+}
+
+/// "Keep my version" answers for the version on disk when it was chosen. A
+/// newer one is asked about again, and so is a file this version of RSpice
+/// cannot read: neither is written over unasked.
+#[test]
+fn keeping_my_version_answers_for_the_version_on_disk_and_no_later_one() {
+    let scratch = Scratch::new("kept-over");
+    let (mut first, folder) = moved_out(&scratch);
+    first.release_library_locks();
+    let path = folder.join(schematic_file().relative_path());
+    annotate(&mut first, "mine");
+    first.release_library_locks();
+    saved_by_another(&scratch, &folder, "theirs");
+    assert_eq!(write(&mut first).len(), 1);
+    first
+        .keep_my_library_file(LIBRARY, &schematic_file())
+        .unwrap();
+
+    first.release_library_locks();
+    saved_by_another(&scratch, &folder, "later");
+    let later = std::fs::read(&path).unwrap();
+    let held = write(&mut first);
+    assert!(
+        held.len() == 1 && held[0].contains("Keep my version"),
+        "{held:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), later);
+    first
+        .keep_my_library_file(LIBRARY, &schematic_file())
+        .unwrap();
+    assert_eq!(write(&mut first), Vec::<String>::new());
+
+    annotate(&mut first, "mine again");
+    std::fs::write(&path, b"{\"format\": \"a later one\"}").unwrap();
+    let unread = std::fs::read(&path).unwrap();
+    let held = write(&mut first);
+    assert!(
+        held.len() == 1 && held[0].contains("cannot be read here"),
+        "{held:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), unread);
+    first
+        .keep_my_library_file(LIBRARY, &schematic_file())
+        .unwrap();
+    assert_eq!(write(&mut first), Vec::<String>::new());
+    assert_ne!(std::fs::read(&path).unwrap(), unread);
+}
+
+/// A cell another writer added to the folder is found by the next check,
+/// listed, and in the catalog once it is refreshed.
+#[test]
+fn a_cell_added_to_the_folder_is_listed_and_loaded_by_a_refresh() {
+    let scratch = Scratch::new("added-cell");
+    let (mut first, folder) = moved_out(&scratch);
+    first.release_library_locks();
+    let mut other = second_writer(&scratch, &folder, "second");
+    let mut cell = Cell::new("bandgap");
+    cell.add_view(View::new("schematic", ViewType::Schematic));
+    other
+        .library_manager
+        .get_library_mut(LIBRARY)
+        .unwrap()
+        .add_cell(cell);
+    other.workspace.content.schematic_buffers.insert(
+        CellViewRef::new(LIBRARY, "bandgap", "schematic").key(),
+        Default::default(),
+    );
+    assert_eq!(write(&mut other), Vec::<String>::new());
+
+    let holds = |model: &Model| {
+        let library = model.library_manager.get_library(LIBRARY).unwrap();
+        library
+            .get_cell("bandgap")
+            .is_some_and(|cell| cell.views.contains_key("schematic"))
+    };
+    assert!(first.check_library_files() > 0);
+    assert!(!holds(&first));
+    let picked = first
+        .refresh_rows()
+        .into_iter()
+        .map(|row| (row.library, row.file))
+        .collect::<Vec<_>>();
+    let _ = first.refresh_library_files(&picked).unwrap();
+    assert!(holds(&first), "refreshed {picked:?}");
+    assert_eq!(first.check_library_files(), 0);
+    assert_eq!(write(&mut first), Vec::<String>::new());
+}
+
+/// The check that runs beside the frames finds what the one a save makes
+/// does, and a cellview that did not change here is not encoded again.
+#[test]
+fn a_check_beside_the_frames_finds_the_same_and_encodes_only_what_changed() {
+    let scratch = Scratch::new("checked-beside");
+    let (mut first, folder) = moved_out(&scratch);
+    first.release_library_locks();
+    saved_by_another(&scratch, &folder, "theirs");
+    let checked = |model: &mut Model| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        model.start_checking_library_files();
+        while model.follow_library_files_check() {
+            assert!(std::time::Instant::now() < deadline, "the check ends");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    checked(&mut first);
+    assert_eq!(first.refresh_rows().len(), 1);
+    let session = first.library_files.library(LIBRARY).unwrap();
+    let nothing = first.edits_to_find(LIBRARY, session);
+    assert!(nothing.is_none(), "nothing changed here since");
+    annotate(&mut first, "mine");
+    checked(&mut first);
+    assert_eq!(
+        first.library_file_status(LIBRARY, &schematic_file()),
+        Some(CellViewStatus::ChangedSinceEditing {
+            loaded: 1,
+            on_disk: 2
+        })
+    );
+}
+
 #[test]
 fn a_file_that_cannot_be_written_is_named_and_the_rest_are_written() {
     let scratch = Scratch::new("unwritable");
