@@ -136,6 +136,10 @@ impl Indentation {
     /// The widest run of spaces read as one step.
     const WIDEST: usize = 8;
 
+    /// The lines of a file read for its step: the first ten thousand say it
+    /// as well as the hundred thousand of a model library do.
+    const LINES_READ: usize = 10_000;
+
     /// The text of one step.
     pub fn text(self) -> &'static str {
         match self {
@@ -162,14 +166,15 @@ impl Indentation {
     /// counted at least half as often. Blank lines, the inside of a block
     /// comment and a line a backslash continues say nothing, as a rise of
     /// one space does (a line lined up under the one it continues). A file
-    /// with no rise takes four spaces.
-    pub fn of_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
+    /// with no rise takes four spaces. Only the first [`Self::LINES_READ`]
+    /// lines are read.
+    pub fn of_lines(lines: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
         let (mut tabs, mut spaced) = (0usize, 0usize);
         let mut rises = [0usize; Self::WIDEST + 1];
         let mut previous = 0usize;
         let (mut in_comment, mut continued) = (false, false);
-        for line in lines {
-            let text = line.trim_end_matches(['\n', '\r']);
+        for line in lines.into_iter().take(Self::LINES_READ) {
+            let text = line.as_ref().trim_end_matches(['\n', '\r']);
             let (was_in_comment, was_continued) = (in_comment, continued);
             in_comment = in_block_comment_after(text, in_comment);
             continued = text.trim_end().ends_with('\\');
@@ -840,6 +845,13 @@ mod tests {
     #[test]
     fn the_indentation_step_is_read_from_the_file() {
         let read = |text: &str| Indentation::of_lines(text.lines());
+        // A long file is read as far as its first ten thousand lines.
+        let mut lines_read = 0;
+        let long = std::iter::repeat_n("  a;", 5)
+            .chain(std::iter::repeat_n("", 100_000))
+            .inspect(|_| lines_read += 1);
+        assert_eq!(Indentation::of_lines(long), Indentation::Spaces(2));
+        assert_eq!(lines_read, 10_000);
         assert_eq!(read(""), Indentation::Spaces(4));
         assert_eq!(
             read("module m;\nreal x;\nendmodule\n"),

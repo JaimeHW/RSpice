@@ -545,15 +545,8 @@ pub fn show_virtual_text_editor(
     if (rebound || source.revision() == settled.revision()) && settled.adopt(source) {
         end_composition(ui, &mut session);
         restart_maximum_column_scan(&mut session);
-        session.indentation = Indentation::of_lines(
-            session
-                .model
-                .line_slices()
-                .map(|line| line.to_string())
-                .collect::<Vec<_>>()
-                .iter()
-                .map(String::as_str),
-        );
+        session.indentation =
+            Indentation::of_lines(session.model.line_slices().map(|line| line.to_string()));
     }
     session.bound_revision = source.revision();
     session.owner_history = style.owner_history;
