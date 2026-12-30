@@ -14,7 +14,7 @@ use crate::workbench::lifecycle::project_lifecycle::{ConflictDifference, SaveCon
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveConflictAnswer {
     /// Keep this window's project as a new project, with a history of its
-    /// own; the saved file stays as the other window left it.
+    /// own; the saved file stays as it is.
     SaveCopy,
     /// Replace the saved file with this window's project.
     SaveOver,
@@ -24,9 +24,10 @@ pub enum SaveConflictAnswer {
     Keep,
 }
 
-/// What each answer but a copy costs, and whose work it is.
-pub const SAVE_CONFLICT_HINT: &str = "Saving over it loses what the other window saved. \
-     Opening the saved project loses the changes in this window.";
+/// What each answer but a copy replaces, and where that stays.
+pub const SAVE_CONFLICT_HINT: &str = "Saving over it replaces the saved version. \
+     Opening the saved project replaces the work in this window. \
+     The version replaced stays on the Recovery page as a checkpoint.";
 
 /// The least width of a document's name in the table.
 const DOCUMENT_MIN_W: f32 = 200.0;
@@ -56,7 +57,9 @@ pub fn save_conflict_dialog(conflict: &SaveConflict, ctx: &Context) -> Option<Sa
                             .color(Tokens::get(ui.ctx()).color.text),
                     );
                 });
-            differences_table(ui, &conflict.differences);
+            if !conflict.differences.is_empty() {
+                differences_table(ui, &conflict.differences);
+            }
         });
     match choice {
         DialogChoice::None => None,

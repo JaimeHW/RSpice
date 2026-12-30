@@ -611,7 +611,12 @@ fn a_file_rewritten_with_the_same_documents_is_saved_without_a_question() {
     place_part(&mut app, 2);
     let met = app.state.save_project_scope(SaveScope::AllDocuments);
     assert!(matches!(met, SaveRequestOutcome::Failed(_)), "{met:?}");
-    assert!(app.state.platform.project_lifecycle.save_conflict.is_some());
+    let conflict = app.state.platform.project_lifecycle.save_conflict.as_ref();
+    let asked = conflict.expect("the save asks").sentence();
+    assert!(
+        asked.contains("A newer version of RSpice wrote it"),
+        "{asked}"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), newer, "nothing was written");
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -648,7 +653,7 @@ fn a_save_that_meets_the_file_saved_elsewhere_shows_what_differs_and_saves_over_
     let text = painted(&asked);
     assert!(text.contains("The saved project changed"), "{text}");
     assert!(
-        text.contains("was saved from another window after this one opened it"),
+        text.contains("changed on disk after this window opened it"),
         "{text}"
     );
     assert!(text.contains("Changed in"), "{text}");

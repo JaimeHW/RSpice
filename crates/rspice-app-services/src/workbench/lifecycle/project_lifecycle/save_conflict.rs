@@ -122,8 +122,14 @@ impl SaveConflict {
         let who = self.holder.as_ref().map_or_else(String::new, |holder| {
             format!(" {} has it open.", sentence_case(&holder.display_name()))
         });
+        let newer = if self.saved.project.file.version.is_newer() {
+            " A newer version of RSpice wrote it, and saving over it drops the settings \
+             this version does not know."
+        } else {
+            ""
+        };
         format!(
-            "\u{201c}{}\u{201d} was saved from another window after this one opened it.{who}",
+            "The file of \u{201c}{}\u{201d} changed on disk after this window opened it.{who}{newer}",
             self.project_name
         )
     }
