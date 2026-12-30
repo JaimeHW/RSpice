@@ -19,6 +19,8 @@
 //! ([`super::kept_runs`]) before anything is written.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rspice_app_state::state::notices::NoticeOffer;
@@ -27,19 +29,111 @@ use rspice_project::lifecycle::DirtyComparison;
 use rspice_project::persistence::PersistenceError;
 
 use super::{
-    AfterResultsKept, DestinationAuthority, LifecycleHost, LifecycleParts, LifecycleSource,
-    LifecycleSourceMut, LifecycleView, PlatformState, ProjectLifecycleError, SaveScope,
-    WorkingStamp, accepted_generation, begin_results_save, canonical_native_path, dirty_answer,
-    save_native, take_finished_results_save, working_stamp,
+    AfterResultsKept, CanonicalSave, DestinationAuthority, LifecycleHost, LifecycleParts,
+    LifecycleSource, LifecycleSourceMut, LifecycleView, PlatformState, ProjectLifecycleError,
+    PublishedSave, ResultsSave, ResultsSaveStep, SaveScope, TransactionId, WorkingStamp,
+    accepted_generation, begin_results_save, canonical_native_path, dirty_answer, save_native,
+    take_finished_results_save, working_stamp,
 };
 
 /// How long the result history stands unchanged before it is written: a
 /// plot zoomed or a cursor dragged writes once, when the reader stops.
 const SETTLED: Duration = Duration::from_millis(500);
 
-/// How long leaving the project waits for a write placing results off the
-/// frame to stop, before it writes them itself.
+/// How long leaving the project waits for a write off the frame to stop or
+/// end, before it writes the results itself.
 const STOP_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The project file being written with the latest results, on a thread of its
+/// own: the reader works on, and a later frame takes in what was written.
+#[derive(Clone)]
+pub struct ResultsFileWrite {
+    shared: Arc<FileWriteShared>,
+    /// The project and accepted version it was made from.
+    from: (u64, u64),
+    /// The working state it was made from.
+    stamp: WorkingStamp,
+}
+
+/// What the thread hands back: the file as written, or `None` when it was
+/// stopped before it wrote.
+type FileWritten = Result<Option<PublishedSave>, ProjectLifecycleError>;
+
+#[derive(Default)]
+struct FileWriteShared {
+    cancel: AtomicBool,
+    written: Mutex<Option<FileWritten>>,
+    ended: Condvar,
+}
+
+impl FileWriteShared {
+    fn end(&self, written: FileWritten) {
+        *self.written.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
+        self.ended.notify_all();
+    }
+}
+
+impl std::fmt::Debug for ResultsFileWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResultsFileWrite")
+            .field("from", &self.from)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ResultsFileWrite {
+    /// Write what `save` holds. One that could not be captured, and one no
+    /// thread could be started for, has ended with that failure already.
+    fn start(
+        save: Result<CanonicalSave, ProjectLifecycleError>,
+        from: (u64, u64),
+        stamp: WorkingStamp,
+    ) -> Self {
+        let shared = Arc::new(FileWriteShared::default());
+        let worker = Arc::clone(&shared);
+        let started = save.and_then(|save| {
+            std::thread::Builder::new()
+                .name("rspice-write-results".to_owned())
+                .spawn(move || {
+                    let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        save.publish(|| worker.cancel.load(Ordering::Relaxed))
+                    }));
+                    worker.end(written.unwrap_or_else(|_| Err(not_written("writing them failed"))));
+                })
+                .map_err(|error| not_written(&error.to_string()))
+        });
+        if let Err(error) = started {
+            shared.end(Err(error));
+        }
+        Self {
+            shared,
+            from,
+            stamp,
+        }
+    }
+
+    /// Ask the write to stop, which it does only while the file is not
+    /// replaced yet, and wait at most `patience` for its thread to end.
+    /// Returns whether it ended.
+    fn stop_and_wait(&self, patience: Duration) -> bool {
+        self.shared.cancel.store(true, Ordering::Relaxed);
+        let written = self
+            .shared
+            .written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (written, _) = self
+            .shared
+            .ended
+            .wait_timeout_while(written, patience, |written| written.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        written.is_some()
+    }
+}
+
+fn not_written(why: &str) -> ProjectLifecycleError {
+    ProjectLifecycleError::Persistence(PersistenceError::Platform(why.to_owned()))
+}
 
 /// What the result history's writes keep between frames.
 #[derive(Debug, Clone, Default)]
@@ -176,6 +270,66 @@ pub fn write_results(
     written
 }
 
+/// Write the result history to the open project's file at `path` on a thread
+/// of its own, the results it names kept beside the file already. A later
+/// frame takes in how it ended ([`take_finished_results_write`]), a write
+/// that could not start included.
+pub fn start_results_write(state: &mut dyn LifecycleHost, path: &Path) {
+    let save = CanonicalSave::capture_results(state, path);
+    let stamp = working_stamp(state);
+    let platform = state.lifecycle_parts().platform;
+    let write = ResultsFileWrite::start(save, version(platform), stamp);
+    platform.results_save = Some(ResultsSave {
+        transaction: TransactionId::new(),
+        then: own_write(path),
+        step: ResultsSaveStep::Writing(write),
+    });
+}
+
+/// Take in the results' own write once its thread has ended: what the file
+/// now holds is what the project was last saved with, and what changed since
+/// waits for the next write. A failure is said as [`write_results`] says it.
+/// Nothing is taken in for a project that has gone since, or when the write
+/// was stopped before the file was replaced.
+pub fn take_finished_results_write(
+    state: &mut dyn LifecycleHost,
+) -> Option<(TransactionId, Result<(), ProjectLifecycleError>)> {
+    let platform = state.lifecycle_parts().platform;
+    let ResultsSaveStep::Writing(write) = &platform.results_save.as_ref()?.step else {
+        return None;
+    };
+    let write = write.clone();
+    let written = write
+        .shared
+        .written
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()?;
+    let save = platform.results_save.take()?;
+    if write.from != version(platform) {
+        return Some((save.transaction, Ok(())));
+    }
+    let taken = written.map(|published| {
+        if let Some(published) = published {
+            published.adopt(state, &write.stamp);
+        }
+    });
+    if let Err(error) = &taken {
+        results_write_failed(state, error);
+    }
+    Some((save.transaction, taken))
+}
+
+/// What the results' own write to `path` is, among the saves.
+fn own_write(path: &Path) -> AfterResultsKept {
+    AfterResultsKept::Save {
+        scope: SaveScope::Results,
+        path: path.to_path_buf(),
+        authority: DestinationAuthority::Canonical,
+        over: None,
+    }
+}
+
 /// Say why the results' own write failed, and hold the next one back: until
 /// the project moves, or, for a file changed on disk since this window
 /// wrote it, until a save settles which version the file holds.
@@ -210,11 +364,11 @@ pub fn results_write_failed(state: &mut dyn LifecycleSourceMut, error: &ProjectL
 
 /// Write the result history now, on this thread, when it differs from the
 /// one the project file holds: before the project closes, another replaces
-/// it, or RSpice quits. A write still placing its results off the frame is
-/// stopped first and made here. Returns whether it wrote.
+/// it, or RSpice quits. A write off the frame is stopped first and made here,
+/// or taken in when it has replaced the file. Returns whether it wrote.
 pub fn keep_results_now(state: &mut dyn LifecycleHost) -> Result<bool, ProjectLifecycleError> {
-    // A write that would not stop is still placing its results, and the
-    // project has no destination for this one.
+    // A write that would not stop is still at work, and the project has no
+    // destination for this one.
     let _ = stop_results_write(state);
     let Some(path) = destination(state) else {
         return Ok(false);
@@ -244,15 +398,15 @@ pub fn keep_results_before_leaving(
     }
 }
 
-/// Stop the results' own write placing its results off the frame, waiting
-/// for the thread to take back what it placed, so another write can be made
-/// at once: this one, or a save's, which writes the results with the rest.
-/// A write that does not stop in time leaves the project busy.
+/// Stop the results' own write off the frame, so another write can be made
+/// at once: this one, or a save's, which writes the results with the rest. A
+/// thread placing results takes back what it placed. One that has begun to
+/// replace the file finishes, and what it wrote is taken in. A write that
+/// does not end in time leaves the project busy.
 pub(super) fn stop_results_write(
-    state: &mut dyn LifecycleSourceMut,
+    state: &mut dyn LifecycleHost,
 ) -> Result<(), ProjectLifecycleError> {
-    let parts = state.lifecycle_parts();
-    let Some(save) = &parts.platform.results_save else {
+    let Some(save) = state.lifecycle_parts().platform.results_save.clone() else {
         return Ok(());
     };
     if !matches!(
@@ -264,10 +418,18 @@ pub(super) fn stop_results_write(
     ) {
         return Ok(());
     }
-    if !save.placement.cancel_and_wait(STOP_PATIENCE) {
+    let ended = match &save.step {
+        ResultsSaveStep::Placing(placement) => placement.cancel_and_wait(STOP_PATIENCE),
+        ResultsSaveStep::Writing(write) => write.stop_and_wait(STOP_PATIENCE),
+    };
+    if !ended {
         return Err(ProjectLifecycleError::TransactionInProgress);
     }
-    let _ = take_finished_results_save(parts.platform);
+    if save.placement().is_some() {
+        let _ = take_finished_results_save(state.lifecycle_parts().platform);
+    } else {
+        let _ = take_finished_results_write(state);
+    }
     Ok(())
 }
 
@@ -275,7 +437,7 @@ pub(super) fn stop_results_write(
 /// it has stood unchanged for half a second with no pointer button held.
 /// Until then, asks for the frame that writes it. The results it names are
 /// kept beside the file off the frame when they are not there yet, and the
-/// file is written once they are ([`take_finished_results_save`]).
+/// file is written off the frame once they are ([`start_results_write`]).
 pub fn write_results_when_settled(
     state: &mut dyn LifecycleHost,
     ctx: &egui::Context,
@@ -327,17 +489,10 @@ pub fn write_results_when_settled(
         }
         writes.changed = None;
     }
-    let then = AfterResultsKept::Save {
-        scope: SaveScope::Results,
-        path: path.clone(),
-        authority: DestinationAuthority::Canonical,
-        over: None,
-    };
-    match begin_results_save(state, &path, then) {
-        Ok(Some(_)) => ctx.request_repaint_after(Duration::from_millis(100)),
-        Ok(None) => {
-            let _ = write_results(state, &path, DestinationAuthority::Canonical);
-        }
-        Err(error) => results_write_failed(state, &error),
+    match begin_results_save(state, &path, own_write(&path)) {
+        Ok(Some(_)) => {}
+        Ok(None) => start_results_write(state, &path),
+        Err(error) => return results_write_failed(state, &error),
     }
+    ctx.request_repaint_after(Duration::from_millis(100));
 }

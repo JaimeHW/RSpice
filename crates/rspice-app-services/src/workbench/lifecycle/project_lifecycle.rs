@@ -33,8 +33,9 @@ pub(crate) use persistence::{start_browser_checkpoint_prune, start_browser_check
 use results_writes::results_held_back;
 #[cfg(not(target_arch = "wasm32"))]
 pub use results_writes::{
-    ResultsWrites, keep_results_before_leaving, keep_results_now, results_unsaved,
-    results_write_failed, write_results, write_results_when_settled,
+    ResultsFileWrite, ResultsWrites, keep_results_before_leaving, keep_results_now,
+    results_unsaved, results_write_failed, start_results_write, take_finished_results_write,
+    write_results, write_results_when_settled,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use rspice_project::persistence::native::DestinationAuthority;
@@ -1495,17 +1496,38 @@ pub enum AfterResultsKept {
     SaveCopy { path: PathBuf },
 }
 
-/// A save in its first phase: the results it names being kept beside its file, on a thread of
-/// their own. A save the reader asked for holds the lifecycle's transaction, so no other save,
-/// open or close starts meanwhile, and the project stays as unsaved as it was until the file is
-/// written. The results' own write holds none: the reader goes on working while it places them,
-/// and a save, close or quit stops it first.
+/// A save under way on a thread of its own: the results it names being kept beside its file, or
+/// the results' own write of the file. A save the reader asked for holds the lifecycle's
+/// transaction, so no other save, open or close starts meanwhile, and the project stays as
+/// unsaved as it was until the file is written. The results' own write holds none: the reader
+/// goes on working while it runs, and a save, close or quit stops it or takes it in first.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct ResultsSave {
     pub transaction: TransactionId,
     pub then: AfterResultsKept,
-    pub placement: crate::io::result_segments::SegmentPlacement,
+    pub step: ResultsSaveStep,
+}
+
+/// How far a [`ResultsSave`] is.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub enum ResultsSaveStep {
+    /// The results it names are being kept beside its file.
+    Placing(crate::io::result_segments::SegmentPlacement),
+    /// The results' own write is writing the file.
+    Writing(ResultsFileWrite),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ResultsSave {
+    /// The results being kept beside the file, while they are.
+    pub const fn placement(&self) -> Option<&crate::io::result_segments::SegmentPlacement> {
+        match &self.step {
+            ResultsSaveStep::Placing(placement) => Some(placement),
+            ResultsSaveStep::Writing(_) => None,
+        }
+    }
 }
 
 /// Start a save to `path` by keeping, off the interface's thread, the results it names that its
@@ -1554,16 +1576,16 @@ pub fn begin_results_save(
     state.platform.results_save = Some(ResultsSave {
         transaction,
         then,
-        placement: crate::io::result_segments::SegmentPlacement::start(
+        step: ResultsSaveStep::Placing(crate::io::result_segments::SegmentPlacement::start(
             plan,
             crate::io::result_segments::place_ways(),
-        ),
+        )),
     });
     Ok(Some(transaction))
 }
 
-/// The save whose results have finished being kept, with how that went, once one has. Its
-/// transaction is let go for the save itself to take.
+/// The save whose results have finished being kept, with how that went, once one has. It still
+/// holds its transaction, which whoever goes on with it lets go or takes over.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn take_finished_results_save(
     platform: &mut PlatformState,
@@ -1571,10 +1593,8 @@ pub fn take_finished_results_save(
     ResultsSave,
     Result<(), rspice_results::store_reader::PlaceError>,
 )> {
-    let outcome = platform.results_save.as_ref()?.placement.outcome()?;
-    let save = platform.results_save.take()?;
-    cancel_transaction_if(platform, save.transaction);
-    Some((save, outcome))
+    let outcome = platform.results_save.as_ref()?.placement()?.outcome()?;
+    Some((platform.results_save.take()?, outcome))
 }
 
 /// Take out of the open project what its tests name and it no longer holds,

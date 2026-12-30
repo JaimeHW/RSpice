@@ -1036,8 +1036,8 @@ fn platform_cell<'a>(_: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<
 fn results_save_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let save = app.state.platform.results_save.as_ref()?;
-        let (kept, total) = save.placement.copy_progress()?;
+        let placement = app.state.platform.results_save.as_ref()?.placement()?;
+        let (kept, total) = placement.copy_progress()?;
         Some(StatusText {
             text: Cow::Owned(format!("Saving results {} · Cancel", saved_of(kept, total))),
             mark: StatusMark::None,
@@ -1045,7 +1045,7 @@ fn results_save_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<Statu
             hover: Some(Cow::Owned(format!(
                 "Copying the results to {}. Cancel leaves the project file as it was, and the \
                  project keeps its unsaved changes.",
-                save.placement.volume()
+                placement.volume()
             ))),
             short: None,
         })

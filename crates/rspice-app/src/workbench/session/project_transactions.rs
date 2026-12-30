@@ -1542,6 +1542,14 @@ impl AppState {
         ctx: &egui::Context,
     ) -> Option<SaveContinuationEvent> {
         self.platform.results_save.as_ref()?;
+        // The results' own write says nothing when it works, and a failure
+        // once, as its own.
+        if let Some((transaction, written)) = project_lifecycle::take_finished_results_write(self) {
+            return Some(match written {
+                Ok(()) => SaveContinuationEvent::Saved(transaction),
+                Err(error) => SaveContinuationEvent::Failed(transaction, error.to_string()),
+            });
+        }
         let Some((save, outcome)) =
             project_lifecycle::take_finished_results_save(&mut self.platform)
         else {
@@ -1549,12 +1557,9 @@ impl AppState {
             return None;
         };
         let transaction = save.transaction;
-        // The results' own write says nothing when it works, and a failure
-        // once, as its own.
         if let AfterResultsKept::Save {
             scope: SaveScope::Results,
             path,
-            authority,
             ..
         } = &save.then
         {
@@ -1572,12 +1577,34 @@ impl AppState {
                     project_lifecycle::results_write_failed(self, &error);
                     SaveContinuationEvent::Failed(transaction, message)
                 }
-                Ok(()) => match project_lifecycle::write_results(self, path, *authority) {
-                    Ok(()) => SaveContinuationEvent::Saved(transaction),
-                    Err(error) => SaveContinuationEvent::Failed(transaction, error.to_string()),
-                },
+                Ok(()) => {
+                    project_lifecycle::start_results_write(self, path);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return None;
+                }
             });
         }
+        // A save to the project's own file is written off the frame too, under
+        // the transaction it holds.
+        if outcome.is_ok()
+            && let AfterResultsKept::Save {
+                scope,
+                path,
+                authority,
+                over,
+            } = &save.then
+            && writes_off_the_frame(*scope, *authority)
+        {
+            match self.start_project_save(path, over.as_ref(), Some(transaction)) {
+                Some(SaveRequestOutcome::CanonicalPending(_)) => return None,
+                Some(SaveRequestOutcome::Failed(why)) => {
+                    project_lifecycle::cancel_transaction_if(&mut self.platform, transaction);
+                    return Some(SaveContinuationEvent::Failed(transaction, why));
+                }
+                _ => {}
+            }
+        }
+        project_lifecycle::cancel_transaction_if(&mut self.platform, transaction);
         Some(match outcome {
             Err(rspice_results::store_reader::PlaceError::Cancelled) => {
                 self.record(
@@ -1627,8 +1654,13 @@ impl AppState {
         if let Some(save) = &self.shell.project_save {
             save.cancel();
         }
-        if let Some(save) = &self.platform.results_save {
-            save.placement.cancel();
+        if let Some(placement) = self
+            .platform
+            .results_save
+            .as_ref()
+            .and_then(|save| save.placement())
+        {
+            placement.cancel();
         }
     }
 }
@@ -1833,9 +1865,7 @@ fn save_scope_at(
     authority: DestinationAuthority,
     over: Option<SavedVersion>,
 ) -> SaveRequestOutcome {
-    let canonical_worker = scope == SaveScope::AllDocuments
-        && authority == DestinationAuthority::Canonical
-        && rspice_app_code::workbench::documents::deck_files::reads_decks_away();
+    let canonical_worker = writes_off_the_frame(scope, authority);
     // A project without results has no segments to place. Leave even the
     // file-presence and read-only checks to the worker in that case. Never
     // bypass an outstanding result write or a possible sidecar placement.
@@ -1865,7 +1895,8 @@ fn save_scope_at(
             }
         }
     }
-    if canonical_worker && let Some(outcome) = state.start_project_save(&path, over.as_ref()) {
+    if canonical_worker && let Some(outcome) = state.start_project_save(&path, over.as_ref(), None)
+    {
         return outcome;
     }
     save_native_scope(state, scope, &path, authority, over.as_ref())
@@ -1878,6 +1909,15 @@ fn save_scope_at(
 fn save_scope_for_platform(state: &mut AppState, scope: SaveScope) -> SaveRequestOutcome {
     let _ = scope;
     project_workflow::save_project_in_browser(save_parts(state))
+}
+
+/// Whether a save of `scope` under `authority` writes the project's own file
+/// on a thread of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn writes_off_the_frame(scope: SaveScope, authority: DestinationAuthority) -> bool {
+    scope == SaveScope::AllDocuments
+        && authority == DestinationAuthority::Canonical
+        && rspice_app_code::workbench::documents::deck_files::reads_decks_away()
 }
 
 /// The desktop save once its file is settled: the inspector's pending inline
@@ -2329,7 +2369,7 @@ mod tests {
         assert_runs_in_order(
             "save_scope_at",
             &[
-                "state.start_project_save(&path, over.as_ref())",
+                "state.start_project_save(&path, over.as_ref(), None)",
                 "save_native_scope(state, scope, &path, authority, over.as_ref())",
             ],
         );

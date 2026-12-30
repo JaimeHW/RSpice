@@ -34,10 +34,14 @@ impl Drop for PendingProjectSave {
 }
 
 impl AppState {
+    /// Write the project to its own file at `path` on a thread of its own,
+    /// under the transaction `held` when the save has one already. `None`
+    /// for a project that is saved on the frame.
     pub(super) fn start_project_save(
         &mut self,
         path: &Path,
         over: Option<&SavedVersion>,
+        held: Option<TransactionId>,
     ) -> Option<SaveRequestOutcome> {
         let task = match CanonicalSave::capture(self, path, over) {
             Ok(task) => task?,
@@ -47,7 +51,11 @@ impl AppState {
                 return Some(SaveRequestOutcome::Failed(message));
             }
         };
-        let id = match self.platform.project_lifecycle.authority.begin_save() {
+        let begun = held.map_or_else(
+            || self.platform.project_lifecycle.authority.begin_save(),
+            Ok,
+        );
+        let id = match begun {
             Ok(id) => id,
             Err(error) => {
                 let message = error.to_string();

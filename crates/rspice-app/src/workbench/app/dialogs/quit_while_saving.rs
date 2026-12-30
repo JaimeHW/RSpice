@@ -19,7 +19,8 @@ impl AppState {
             self.platform
                 .results_save
                 .as_ref()
-                .is_some_and(|save| save.placement.copy_progress().is_some())
+                .and_then(|save| save.placement()?.copy_progress())
+                .is_some()
         }
         #[cfg(target_arch = "wasm32")]
         false
@@ -39,15 +40,17 @@ impl RSpiceApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             // A save that ended while the question was open leaves nothing to wait for.
-            let Some(save) = self.state.platform.results_save.as_ref() else {
+            let Some((transaction, placement)) = self
+                .state
+                .platform
+                .results_save
+                .as_ref()
+                .and_then(|save| Some((save.transaction, save.placement()?)))
+            else {
                 self.state.shell.quit_while_saving = false;
                 return;
             };
-            let transaction = save.transaction;
-            let title = format!(
-                "Results are still being saved to {}",
-                save.placement.volume()
-            );
+            let title = format!("Results are still being saved to {}", placement.volume());
             let sentence = "RSpice quits once the save has written the project. Quitting now \
                             cancels the save: the project file stays as it was, and its unsaved \
                             changes are lost.";
@@ -140,10 +143,16 @@ impl RSpiceApp {
     /// as it was, then quit as "Don't save" does.
     #[cfg(not(target_arch = "wasm32"))]
     fn quit_without_saving_results(&mut self) {
-        if let Some(save) = self.state.platform.results_save.take() {
+        if let Some(save) = self
+            .state
+            .platform
+            .results_save
+            .take_if(|save| save.placement().is_some())
+        {
             // The copy stops between blocks and deletes what it wrote.
-            save.placement
-                .cancel_and_wait(std::time::Duration::from_secs(5));
+            if let Some(placement) = save.placement() {
+                placement.cancel_and_wait(std::time::Duration::from_secs(5));
+            }
             rspice_app_services::workbench::lifecycle::project_lifecycle::cancel_transaction_if(
                 &mut self.state.platform,
                 save.transaction,

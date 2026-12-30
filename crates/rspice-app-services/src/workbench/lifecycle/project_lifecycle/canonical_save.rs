@@ -1,5 +1,6 @@
-//! A Save All to the open project's existing file. A change of location,
-//! a sidecar source or a library transaction still uses save_native.
+//! A write to the open project's existing file that needs no frame: a Save
+//! All, or the results' own write. A change of location, a sidecar source or
+//! a library transaction still uses save_native.
 
 use super::*;
 use rspice_project::registry::{DocumentRegistry, document_fingerprints};
@@ -7,6 +8,7 @@ use rspice_project::registry::{DocumentRegistry, document_fingerprints};
 /// A worker owns only the exact inputs of one request. No live editor
 /// state, locks on the working set, or mutable model cross the boundary.
 pub struct CanonicalSave {
+    scope: SaveScope,
     candidate: ProjectSnapshot,
     current: rspice_project::ProjectFile,
     previous: ProjectSnapshot,
@@ -80,6 +82,7 @@ impl CanonicalSave {
             return Ok(None);
         }
         Ok(Some(Self {
+            scope: SaveScope::AllDocuments,
             candidate,
             current: capture_snapshot(state, SnapshotContent::Current)?.file,
             previous,
@@ -90,12 +93,51 @@ impl CanonicalSave {
         }))
     }
 
+    /// The results' own write to the open project's file at `path`, the
+    /// results it names placed beside it already: the accepted project with
+    /// the working result history, whatever the reader has not saved.
+    pub(super) fn capture_results(
+        state: &mut dyn LifecycleHost,
+        path: &Path,
+    ) -> Result<Self, ProjectLifecycleError> {
+        let view = state.lifecycle_view();
+        require_open_project(view.platform)?;
+        require_project_writable(view.model)?;
+        let lifecycle = &view.platform.project_lifecycle;
+        let binding = lifecycle
+            .binding()
+            .filter(|binding| binding.canonical_path == path)
+            .cloned()
+            .ok_or(ProjectLifecycleError::NoAcceptedBaseline)?;
+        let previous = lifecycle.accepted_snapshot()?;
+        kept_runs::keep_runs_of_file(&mut state.lifecycle_parts());
+        let working = snapshot(state)?;
+        let candidate = state
+            .lifecycle_view()
+            .platform
+            .project_lifecycle
+            .accepted_results_candidate(&working)?;
+        let mut current = capture_snapshot(state, SnapshotContent::Current)?.file;
+        current.workspace.project.path = candidate.file.workspace.project.path.clone();
+        Ok(Self {
+            scope: SaveScope::Results,
+            candidate,
+            current,
+            previous,
+            binding,
+            over: None,
+            autosaves: None,
+            budget: 0,
+        })
+    }
+
     /// The durable compare-and-exchange is the point of no cancellation.
     /// Once it succeeds, always return the binding for the bytes published.
     pub fn publish(
         self,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<PublishedSave>, ProjectLifecycleError> {
+        let _save = crate::io::durable_file::OneSave::begin();
         let path = &self.binding.canonical_path;
         let authority = DestinationAuthority::Canonical;
         require_file_in_place(path, authority)?;
@@ -127,15 +169,21 @@ impl CanonicalSave {
             None => (self.binding.accepted_digest != published.binding.accepted_digest)
                 .then_some(&self.previous),
         };
-        let checkpoint_error = project_checkpoint::after_save(
-            &published.candidate.workspace.project.id().to_string(),
-            Some(path),
-            Some(path),
-            replaced,
-            self.autosaves,
-            self.budget,
-        )
-        .err();
+        // The version the results' own write replaces differs from it only in
+        // its results, and is not kept.
+        let checkpoint_error = (self.scope == SaveScope::AllDocuments)
+            .then(|| {
+                project_checkpoint::after_save(
+                    &published.candidate.workspace.project.id().to_string(),
+                    Some(path),
+                    Some(path),
+                    replaced,
+                    self.autosaves,
+                    self.budget,
+                )
+                .err()
+            })
+            .flatten();
         Ok(Some(PublishedSave {
             saved: ProjectSnapshot {
                 file: published.candidate,
@@ -143,9 +191,15 @@ impl CanonicalSave {
             },
             binding: published.binding,
             comparison: published.registry,
-            scope: SaveScope::AllDocuments,
+            scope: self.scope,
             checkpoint_error,
-            may_hold_unread: !self.previous.file.simulation_results.stored_segments().is_empty(),
+            may_hold_unread: self.scope == SaveScope::Results
+                || !self
+                    .previous
+                    .file
+                    .simulation_results
+                    .stored_segments()
+                    .is_empty(),
             refused_runs: published.refused_runs,
             off_frame: true,
         }))
@@ -157,7 +211,8 @@ impl PublishedSave {
     /// Compare it directly rather than projecting the saved descriptor onto it.
     /// Even if that comparison fails the new disk binding must be adopted.
     pub fn adopt(mut self, state: &mut dyn LifecycleHost, before: &WorkingStamp) -> bool {
-        if working_stamp(state) != *before {
+        let moved = working_stamp(state) != *before;
+        if moved {
             let comparison = capture_snapshot(state, SnapshotContent::Current).and_then(|now| {
                 let view = state.lifecycle_view();
                 let authority = &view.platform.project_lifecycle.authority;
@@ -177,8 +232,15 @@ impl PublishedSave {
                 );
             }
         }
-        let newer =
-            self.off_frame && (self.comparison.any_dirty() || self.comparison.comparison_failed());
+        // The results' own write leaves what the reader has not saved unsaved,
+        // so what is newer than it is whatever changed since.
+        let newer = self.off_frame
+            && match self.scope {
+                SaveScope::AllDocuments => {
+                    self.comparison.any_dirty() || self.comparison.comparison_failed()
+                }
+                SaveScope::Results => moved,
+            };
         // Never collect a segment from underneath a newer edit or before
         // its old checkpoint has been made durable.
         if !newer && self.may_hold_unread && self.checkpoint_error.is_none() {

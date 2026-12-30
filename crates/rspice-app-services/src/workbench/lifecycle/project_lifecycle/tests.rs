@@ -773,6 +773,111 @@ fn every_edited_part_of_the_project_stays_unsaved_until_a_save_writes_it() {
     remove_project_artifacts(&path);
 }
 
+/// How the results' write under way ends, waited for at most a minute.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_ends(state: &mut ServicesHost) -> Result<(), ProjectLifecycleError> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some((_, written)) = take_finished_results_write(state) {
+            return written;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the results' write did not end"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// A write of the results that cannot start ends as one that failed: a run
+/// that does not say where it is from cannot be put in the file, which stays
+/// as it was, and the results wait for a save.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_results_write_that_cannot_start_ends_as_a_failure() {
+    let path = unique_path("results-not-started");
+    let mut state = ServicesHost::default();
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("save the project");
+    let before = std::fs::read(&path).expect("the file reads");
+    let own = canonical_native_path(&state.platform).expect("the project has a file");
+    let run = state.model.simulation.start_run();
+    run.mark_running().expect("the run starts");
+    run.finish_lifecycle(crate::state::SimulationRunLifecycle::Completed)
+        .expect("the run ends");
+
+    start_results_write(&mut state, &own);
+    assert!(write_ends(&mut state).is_err());
+    assert!(state.platform.results_save.is_none());
+    assert_eq!(std::fs::read(&path).expect("the file reads"), before);
+    assert!(!nothing_to_save(&state), "a save has the run to write");
+    remove_project_artifacts(&path);
+}
+
+/// What changes while the results are written to the file waits for the next
+/// write: an edit stays unsaved, and a run deleted meanwhile leaves the file
+/// with the next one, which stops the one before it or takes it in.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn what_changes_while_the_results_are_written_waits_for_the_next_write() {
+    use crate::state::{SimulationRunLifecycle, SimulationRunProvenance};
+
+    let path = unique_path("results-off-frame");
+    let mut state = ServicesHost::default();
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("save the project");
+    let own = canonical_native_path(&state.platform).expect("the project has a file");
+    let [first, second] = [(), ()].map(|()| {
+        let run = state.model.simulation.start_run();
+        run.mark_running().expect("the run starts");
+        run.finish_lifecycle(SimulationRunLifecycle::Completed)
+            .expect("the run ends");
+        run.restore_provenance(SimulationRunProvenance::LegacyUnattributed)
+            .expect("the run says where it is from");
+        run.run_id
+    });
+    let in_file = || {
+        let saved = crate::io::load_project_file(&path).expect("the file reads");
+        let runs = &saved.file.simulation_results.runs;
+        runs.iter().filter_map(|run| run.run_id).collect::<Vec<_>>()
+    };
+    let results_wait = |state: &ServicesHost| {
+        dirty_answer::fresh(&state.lifecycle_view(), DirtyComparison::results_unsaved)
+    };
+
+    start_results_write(&mut state, &own);
+    state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(40, 40));
+    state
+        .model
+        .simulation
+        .delete_runs(|run| run.run_id != first);
+    write_ends(&mut state).expect("the results are written");
+    assert_eq!(in_file(), [second, first], "the newest first");
+    assert!(results_wait(&state), "the deletion is not in the file");
+    assert!(has_unsaved_changes_fresh(&state), "nor is the part");
+
+    start_results_write(&mut state, &own);
+    keep_results_now(&mut state).expect("the results are kept");
+    assert!(state.platform.results_save.is_none());
+    assert_eq!(in_file(), [second]);
+    assert!(!results_wait(&state));
+    assert!(has_unsaved_changes_fresh(&state), "the part is not saved");
+    remove_project_artifacts(&path);
+}
+
 /// A test that names an analysis it no longer has, and a reference run the
 /// project no longer holds, keep no save from being made: both are taken out
 /// of the test, the reader is told, and the file opens as it was saved.
