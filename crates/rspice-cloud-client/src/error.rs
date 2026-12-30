@@ -80,8 +80,6 @@ pub enum ProtocolFailure {
     InvalidJson,
     /// A valid success body violated an operation-specific security invariant.
     InvalidSuccessResponse,
-    /// A returned bearer capability had too little lifetime left for safe use.
-    CapabilityExpired,
     /// An RFC 9457 response was malformed or disagreed with its HTTP status.
     InvalidProblem,
     /// A body was returned for a response that must be empty.

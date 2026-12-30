@@ -35,8 +35,7 @@ use crate::{
     },
     identity::{valid_build_info, valid_current_principal, valid_entitlements},
     live_sessions::{
-        LiveSessionTicketFailure, joined_session_is_coherent, valid_join_code, valid_live_session,
-        validate_live_session_ticket,
+        joined_session_is_coherent, valid_join_code, valid_live_session, valid_live_session_ticket,
     },
     pagination::valid_page_shape,
     publications::{
@@ -535,13 +534,13 @@ impl CloudClient {
                 metadata: response.metadata,
             });
         }
-        if let Err(failure) = validate_live_session_ticket(
+        if !valid_live_session_ticket(
             &response.body.ticket,
             response.body.session.id,
             client_instance_id,
         ) {
             return Err(CloudError::Protocol {
-                failure: live_session_ticket_protocol_failure(failure),
+                failure: ProtocolFailure::InvalidSuccessResponse,
                 status: Some(StatusCode::CREATED.as_u16()),
                 metadata: response.metadata,
             });
@@ -577,11 +576,10 @@ impl CloudClient {
             });
         }
         if let Some(ticket) = &response.body.ticket
-            && let Err(failure) =
-                validate_live_session_ticket(ticket, response.body.session.id, client_instance_id)
+            && !valid_live_session_ticket(ticket, response.body.session.id, client_instance_id)
         {
             return Err(CloudError::Protocol {
-                failure: live_session_ticket_protocol_failure(failure),
+                failure: ProtocolFailure::InvalidSuccessResponse,
                 status: Some(StatusCode::OK.as_u16()),
                 metadata: response.metadata,
             });
@@ -612,11 +610,9 @@ impl CloudClient {
         let response: CloudResponse<LiveSessionTicketProtocol> = self
             .mutation_json(Method::POST, url, token, &request, &[StatusCode::CREATED])
             .await?;
-        if let Err(failure) =
-            validate_live_session_ticket(&response.body, session_id, client_instance_id)
-        {
+        if !valid_live_session_ticket(&response.body, session_id, client_instance_id) {
             return Err(CloudError::Protocol {
-                failure: live_session_ticket_protocol_failure(failure),
+                failure: ProtocolFailure::InvalidSuccessResponse,
                 status: Some(StatusCode::CREATED.as_u16()),
                 metadata: response.metadata,
             });
@@ -1445,13 +1441,6 @@ pub(super) fn parse_metadata(
         idempotency_replayed,
         location,
     })
-}
-
-fn live_session_ticket_protocol_failure(failure: LiveSessionTicketFailure) -> ProtocolFailure {
-    match failure {
-        LiveSessionTicketFailure::Invalid => ProtocolFailure::InvalidSuccessResponse,
-        LiveSessionTicketFailure::CapabilityExpired => ProtocolFailure::CapabilityExpired,
-    }
 }
 
 fn single_header(

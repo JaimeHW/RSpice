@@ -516,7 +516,7 @@ application.
 | Crate | Purpose |
 | :--- | :--- |
 | [`rspice-engine-adapter`](crates/rspice-engine-adapter) | Engine executor for the cloud worker protocol |
-| [`rspice-cloud-domain`](crates/rspice-cloud-domain), [`rspice-cloud-contract`](crates/rspice-cloud-contract), [`rspice-cloud-client`](crates/rspice-cloud-client) | The RSpice Cloud client, vendored from its own repository |
+| [`rspice-cloud-domain`](crates/rspice-cloud-domain), [`rspice-cloud-contract`](crates/rspice-cloud-contract), [`rspice-cloud-client`](crates/rspice-cloud-client), [`rspice-cloud-live`](crates/rspice-cloud-live) | The RSpice Cloud client and both sides of a live session, vendored from their own repository |
 | [`rspice-publication`](crates/rspice-publication) | The published circuit: what RSpice uploads, and the web page that shows it |
 
 **Tools**: [`rspice-conformance`](tools/rspice-conformance) runs the

@@ -38,6 +38,7 @@ VENDORED_CRATES = (
     "rspice-cloud-domain",
     "rspice-cloud-contract",
     "rspice-cloud-client",
+    "rspice-cloud-live",
 )
 
 SOURCE_REPOSITORY = "JaimeHW/RSpice-Cloud"

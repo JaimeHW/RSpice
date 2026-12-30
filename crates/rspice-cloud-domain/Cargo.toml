@@ -1,4 +1,4 @@
-# VENDORED from JaimeHW/RSpice-Cloud@17fd3245d51edddc9b6ecc5ba1f7053fd0b8e65c — do not edit.
+# VENDORED from JaimeHW/RSpice-Cloud@202b0732fe9eaa74e357e57973e274f8144627b6 — do not edit.
 # Re-sync with: python tools/cloud/sync_vendored_client.py --source <checkout>
 # The client's native dev-dependency section is stripped: its integration
 # tests stay in RSpice-Cloud, where they run against the real API handlers.

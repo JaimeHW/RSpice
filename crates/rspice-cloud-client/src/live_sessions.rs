@@ -1,77 +1,40 @@
-//! Live-session response validation.
+//! Checks of what the server says about live sessions.
 //!
-//! The relay connect credential is a bearer capability: these checks pin the
-//! exact session-bound endpoint, the canonical ticket protocol, and the
-//! caller's client-instance echo before the credential is ever offered to a
-//! WebSocket.
+//! A ticket opens a connection. Before the app offers one anywhere, it must be
+//! for this session and this window, and lead to the server that issued it.
 
 use rspice_cloud_contract::{
     CAPABILITY_TOKEN_LENGTH, JoinedLiveSession, LIVE_SESSION_PROTOCOL,
     LIVE_SESSION_TICKET_PROTOCOL_PREFIX, LiveSession, LiveSessionAdmission,
     LiveSessionTicketProtocol, Uuid, is_canonical_capability_token,
 };
-use time::{Duration, OffsetDateTime};
 
-use crate::{clock::current_time_utc, validation::parse_timestamp_text};
-
-const MINIMUM_TICKET_START_WINDOW: Duration = Duration::seconds(5);
+use crate::validation::parse_timestamp_text;
 
 /// Crockford base-32 alphabet, matching the service's join-code generator.
 const JOIN_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// Join codes display as `XXXXX-XXXXX`: ten alphabet characters and a dash.
 const JOIN_CODE_DISPLAY_LENGTH: usize = 11;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LiveSessionTicketFailure {
-    Invalid,
-    CapabilityExpired,
-}
-
-pub(crate) fn validate_live_session_ticket(
+/// The ticket's time limit is the server's business. The clock of this computer
+/// may be minutes off, and must not keep anybody out of a session.
+pub(crate) fn valid_live_session_ticket(
     ticket: &LiveSessionTicketProtocol,
     session_id: Uuid,
     client_instance_id: Uuid,
-) -> Result<(), LiveSessionTicketFailure> {
-    let expires_at = validated_ticket_expiry(ticket, session_id, client_instance_id)?;
-    let now = current_time_utc().ok_or(LiveSessionTicketFailure::CapabilityExpired)?;
-    require_fresh_ticket(expires_at, now)
-}
-
-fn validated_ticket_expiry(
-    ticket: &LiveSessionTicketProtocol,
-    session_id: Uuid,
-    client_instance_id: Uuid,
-) -> Result<OffsetDateTime, LiveSessionTicketFailure> {
-    if ticket.protocol != LIVE_SESSION_PROTOCOL
-        || session_id.is_nil()
-        || client_instance_id.is_nil()
-        || ticket.client_instance_id != client_instance_id
-        || ticket.websocket_endpoint != format!("/api/v1/live-sessions/{session_id}/connect")
-    {
-        return Err(LiveSessionTicketFailure::Invalid);
-    }
-
-    let valid_credential = ticket
-        .ticket_protocol
-        .strip_prefix(LIVE_SESSION_TICKET_PROTOCOL_PREFIX)
-        .is_some_and(|token| {
-            token.len() == CAPABILITY_TOKEN_LENGTH && is_canonical_capability_token(token)
-        });
-    if !valid_credential {
-        return Err(LiveSessionTicketFailure::Invalid);
-    }
-    parse_timestamp_text(&ticket.expires_at).ok_or(LiveSessionTicketFailure::Invalid)
-}
-
-fn require_fresh_ticket(
-    expires_at: OffsetDateTime,
-    now: OffsetDateTime,
-) -> Result<(), LiveSessionTicketFailure> {
-    if expires_at >= now.saturating_add(MINIMUM_TICKET_START_WINDOW) {
-        Ok(())
-    } else {
-        Err(LiveSessionTicketFailure::CapabilityExpired)
-    }
+) -> bool {
+    ticket.protocol == LIVE_SESSION_PROTOCOL
+        && !session_id.is_nil()
+        && !client_instance_id.is_nil()
+        && ticket.client_instance_id == client_instance_id
+        && ticket.websocket_endpoint == format!("/api/v1/live-sessions/{session_id}/connect")
+        && ticket
+            .ticket_protocol
+            .strip_prefix(LIVE_SESSION_TICKET_PROTOCOL_PREFIX)
+            .is_some_and(|token| {
+                token.len() == CAPABILITY_TOKEN_LENGTH && is_canonical_capability_token(token)
+            })
+        && parse_timestamp_text(&ticket.expires_at).is_some()
 }
 
 /// A session response is structurally sound when it names itself and its
@@ -150,66 +113,26 @@ mod tests {
     }
 
     #[test]
-    fn tickets_are_exact_session_bound_and_use_only_canonical_protocol_credentials() {
-        let session_id = Uuid::from_u128(1);
-        let client_instance_id = Uuid::from_u128(2);
-        let now = OffsetDateTime::parse(
-            "2026-07-19T00:00:00Z",
-            &time::format_description::well_known::Rfc3339,
-        )
-        .expect("test time");
-        let mut response = ticket(session_id, client_instance_id);
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id)
-                .and_then(|expires_at| require_fresh_ticket(expires_at, now)),
-            Ok(())
-        );
-
-        response.expires_at = "2026-07-19T00:00:04Z".to_owned();
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id)
-                .and_then(|expires_at| require_fresh_ticket(expires_at, now)),
-            Err(LiveSessionTicketFailure::CapabilityExpired)
-        );
-
-        response = ticket(session_id, client_instance_id);
-        response.expires_at = "not-a-timestamp".to_owned();
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id),
-            Err(LiveSessionTicketFailure::Invalid)
-        );
-
-        response = ticket(session_id, client_instance_id);
-        response.websocket_endpoint =
-            format!("/api/v1/live-sessions/{}/connect", Uuid::from_u128(4));
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id),
-            Err(LiveSessionTicketFailure::Invalid)
-        );
-
-        response = ticket(session_id, client_instance_id);
-        response.protocol = "rspice.live-session.v1".to_owned();
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id),
-            Err(LiveSessionTicketFailure::Invalid)
-        );
-
-        response = ticket(session_id, client_instance_id);
-        response.ticket_protocol = format!(
-            "{LIVE_SESSION_TICKET_PROTOCOL_PREFIX}{}",
-            "!".repeat(CAPABILITY_TOKEN_LENGTH)
-        );
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id),
-            Err(LiveSessionTicketFailure::Invalid)
-        );
-
-        response = ticket(session_id, Uuid::from_u128(9));
-        assert_eq!(
-            validated_ticket_expiry(&response, session_id, client_instance_id),
-            Err(LiveSessionTicketFailure::Invalid),
-            "client-instance echo is exact"
-        );
+    fn a_ticket_is_for_one_session_and_one_window() {
+        let (session_id, window) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let good = ticket(session_id, window);
+        assert!(valid_live_session_ticket(&good, session_id, window));
+        let refused = |change: fn(&mut LiveSessionTicketProtocol)| {
+            let mut ticket = ticket(session_id, window);
+            change(&mut ticket);
+            !valid_live_session_ticket(&ticket, session_id, window)
+        };
+        assert!(refused(|it| it.expires_at = "not a time".to_owned()));
+        assert!(refused(|it| it.protocol = "rspice.live.v0".to_owned()));
+        assert!(refused(|it| it.client_instance_id = Uuid::from_u128(9)));
+        assert!(refused(|it| {
+            let other = Uuid::from_u128(4);
+            it.websocket_endpoint = format!("/api/v1/live-sessions/{other}/connect");
+        }));
+        assert!(refused(|it| {
+            let garbage = "!".repeat(CAPABILITY_TOKEN_LENGTH);
+            it.ticket_protocol = format!("{LIVE_SESSION_TICKET_PROTOCOL_PREFIX}{garbage}");
+        }));
     }
 
     #[test]

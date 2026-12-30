@@ -10,8 +10,9 @@ It adds no machinery: no HTTP client, database, async runtime or credential
 handling.
 
 A live session runs over a WebSocket with the `LIVE_SESSION_PROTOCOL`
-subprotocol. Every frame starts with a `LiveSessionFrameClass` byte. The server
-decides by that byte alone what a viewer may send; it never reads the rest.
+subprotocol. The first byte of a message is a `LiveFrameClass`. By that byte
+alone the server decides who may send the message and who gets it. It never
+reads the content, which `rspice-cloud-live` describes.
 
 ```text
 cargo test -p rspice-cloud-contract

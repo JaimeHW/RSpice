@@ -6,7 +6,14 @@
 //! types. This crate deliberately contains no HTTP client, database, async
 //! runtime, platform bindings, credentials, or secret storage.
 
+mod live;
+
 use std::collections::BTreeMap;
+
+pub use live::{
+    DeliveredLiveFrame, LIVE_CLOSE_LEFT, LIVE_SESSION_PROTOCOL,
+    LIVE_SESSION_TICKET_PROTOCOL_PREFIX, LiveArrival, LiveFrameClass, LiveRole, SentLiveFrame,
+};
 
 pub use rspice_cloud_domain::{
     CURRENT_SIMULATION_EXECUTION_MANIFEST_VERSION, CURRENT_SIMULATION_REQUEST_DIGEST_VERSION,
@@ -23,39 +30,6 @@ pub use uuid::Uuid;
 
 pub const API_VERSION: &str = "v1";
 pub const SERVICE_NAME: &str = "rspice-cloud-api";
-/// Prefix for the client-offered, never-selected live-session ticket protocol.
-pub const LIVE_SESSION_TICKET_PROTOCOL_PREFIX: &str = "rspice.ticket.";
-/// Selected WebSocket subprotocol for ephemeral live-session relays.
-pub const LIVE_SESSION_PROTOCOL: &str = "rspice.live-session.v2";
-
-/// Class byte prefixing every live-session relay frame. The relay enforces
-/// participant capability by class alone and never interprets payload bytes:
-/// viewers send presence and cursor frames, editors add document and
-/// run-request frames, and run-status frames are host-only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum LiveSessionFrameClass {
-    Presence = 0,
-    Cursor = 1,
-    Document = 2,
-    RunRequest = 3,
-    RunStatus = 4,
-}
-
-impl LiveSessionFrameClass {
-    /// Decode a frame's leading class byte.
-    #[must_use]
-    pub const fn from_byte(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Presence),
-            1 => Some(Self::Cursor),
-            2 => Some(Self::Document),
-            3 => Some(Self::RunRequest),
-            4 => Some(Self::RunStatus),
-            _ => None,
-        }
-    }
-}
 /// Random bytes represented by every RSpice capability token.
 pub const CAPABILITY_TOKEN_BYTES: usize = 32;
 /// Canonical unpadded base64url length of a 256-bit capability token.

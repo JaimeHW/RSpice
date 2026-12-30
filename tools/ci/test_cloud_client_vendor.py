@@ -55,6 +55,7 @@ class CloudClientVendorTests(unittest.TestCase):
                 "rspice-cloud-domain",
                 "rspice-cloud-contract",
                 "rspice-cloud-client",
+                "rspice-cloud-live",
             ],
         )
 

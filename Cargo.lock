@@ -5566,6 +5566,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rspice-cloud-live"
+version = "0.1.0"
+dependencies = [
+ "rspice-cloud-contract",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "rspice-conformance"
 version = "0.1.0"
 dependencies = [
