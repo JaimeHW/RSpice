@@ -148,10 +148,11 @@ pub fn value_and_parameters(component: &Component) -> String {
 }
 
 /// The value an instance of an authored cell symbol shows: the Touchstone
-/// file it runs from, or its own value, else the cell it places.
+/// file it runs from, or its own value, else the cell it places. A long file
+/// name is shortened, so that it ends before the part beside the instance.
 pub fn cell_instance_value(component: &Component) -> Cow<'_, str> {
     if let Some(file) = super::nport_catalog::placed_file_name(component) {
-        return Cow::Owned(file);
+        return Cow::Owned(short_file_name(file));
     }
     if !component.value.is_empty() {
         return Cow::Borrowed(component.value.as_str());
@@ -162,6 +163,21 @@ pub fn cell_instance_value(component: &Component) -> Cow<'_, str> {
             .as_ref()
             .map_or("", |binding| binding.cell.as_str()),
     )
+}
+
+/// `name` in no more than sixteen letters, with its middle left out: its
+/// beginning says what was measured, and its end tells the files of one
+/// series apart, `BFP420…2.5mA.s2p`.
+fn short_file_name(name: String) -> String {
+    const HEAD: usize = 6;
+    const TAIL: usize = 9;
+    let count = name.chars().count();
+    if count <= HEAD + 1 + TAIL {
+        return name;
+    }
+    let head = name.chars().take(HEAD).collect::<String>();
+    let tail = name.chars().skip(count - TAIL).collect::<String>();
+    format!("{head}\u{2026}{tail}")
 }
 
 fn format_source_label(component: &Component) -> String {
@@ -914,6 +930,23 @@ mod tests {
             !label.contains("AC:"),
             "an AC default written with its unit must not earn a line: {label}"
         );
+    }
+
+    /// The sheet writes a long file name of an S-parameter block with its
+    /// middle left out, and a short one whole.
+    #[test]
+    fn a_long_s_parameter_file_name_is_shortened_in_its_middle() {
+        let shown = |file: &str| {
+            let mut block = Component::new(1, ComponentType::CellInstance, Point::origin())
+                .with_library_cell(crate::schematic::nport_catalog::nport_file_binding(file, 2));
+            block.params = format!("file=\"{file}\"");
+            super::cell_instance_value(&block).into_owned()
+        };
+        assert_eq!(
+            shown("data/BFP420_VCE_2.0V_IC_2.5mA.s2p"),
+            "BFP420\u{2026}2.5mA.s2p"
+        );
+        assert_eq!(shown("data/amplifier_01.s2p"), "amplifier_01.s2p");
     }
 
     /// The other half of the same decision: an AC magnitude that is not the
