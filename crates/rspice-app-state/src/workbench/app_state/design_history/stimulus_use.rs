@@ -283,7 +283,8 @@ impl Model {
     /// it drives (its type, level or shape) makes it a local copy in the same
     /// step, and the second value is the sentence that says so: the edit is
     /// what the reader asked for, and silently dropping it, or writing it where
-    /// the line never reads it, would both lie.
+    /// the line never reads it, would both lie. It is refused where only the
+    /// stimulus holds the data the source would still read.
     pub fn edit_shown_component(
         &mut self,
         shown: &crate::state::Component,
@@ -305,6 +306,14 @@ impl Model {
             );
         }
         let stopped = library.settle_edit(&mut candidate);
+        // An edit that names another file, or no file, lets go of nothing.
+        let reads = crate::simulation::stimulus_realize::data_file_reference;
+        if stopped.is_some()
+            && reads(&candidate) == reads(shown)
+            && let Some(refusal) = self.local_copy_refusal(&placed)
+        {
+            return Err(refusal);
+        }
         let reference = candidate.spice_instance_name();
         let committed = self.edit_component_transaction(&placed, candidate, description)?;
         Ok((

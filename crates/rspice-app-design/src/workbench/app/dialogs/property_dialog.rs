@@ -151,7 +151,7 @@ impl PropertyDialog<'_> {
                 locale: number_locale,
             };
             let edited_from = self.dialog.draft.edited_from(&driven);
-            let mut candidate = match reader.edited(self.model, &edited_from, &edits) {
+            let candidate = match reader.edited(self.model, &edited_from, &edits) {
                 Ok(candidate) => candidate,
                 Err(refusal) => {
                     self.dialog.open = true;
@@ -182,30 +182,22 @@ impl PropertyDialog<'_> {
                     Some(format!("The interface contract was not changed: {error}."));
                 return ComponentPropertyDialogResult::None;
             }
-            let expected = component.clone();
+            let expected = driven.into_owned();
             // An edit that leaves a follower's drive as its stimulus has it
             // keeps it following; one that changes the drive or the Function
             // makes it a local copy holding the edit, in this same step.
-            let stopped_following = self
-                .model
-                .workspace
-                .content
-                .stimulus_library
-                .settle_edit(&mut candidate);
-            let reference = candidate.spice_instance_name();
-            if let Err(error) =
-                self.model
-                    .edit_component_transaction(&expected, candidate, "edit properties")
-            {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error =
-                    Some(format!("The component was not changed: {error}"));
-                return ComponentPropertyDialogResult::None;
-            }
-            if let Some(stimulus) = stopped_following {
-                self.workbench.prompt(format!(
-                    "{reference} no longer follows {stimulus}: it holds its own values now."
-                ));
+            match (self.model).edit_shown_component(&expected, candidate, "edit properties") {
+                Ok((_, stopped_following)) => {
+                    if let Some(line) = stopped_following {
+                        self.workbench.prompt(line);
+                    }
+                }
+                Err(error) => {
+                    self.dialog.open = true;
+                    self.dialog.draft.commit_error =
+                        Some(format!("The component was not changed: {error}"));
+                    return ComponentPropertyDialogResult::None;
+                }
             }
             // The project takes the change now, not on the next frame: the
             // editor stays open on the source read below, which has to hold.

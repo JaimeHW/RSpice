@@ -1190,6 +1190,82 @@ impl Editor {
     }
 }
 
+/// A source that follows a file stimulus whose file is not on disk has its
+/// data from the stimulus alone. An edit in Properties or the inspector that
+/// would leave it its own copy, still reading that file, is refused with the
+/// reason; one of its own fields is taken, and it still follows.
+#[test]
+fn an_edit_does_not_take_a_source_from_the_only_copy_of_its_data() {
+    use rspice_app_state::state::stimulus_library::definition::{
+        StimulusDefinition, StimulusFamily, StimulusKind, StoredDataFile,
+    };
+
+    let mut state = AppState::default();
+    let library = &mut state.model.workspace.content.stimulus_library;
+    let held = library
+        .new_definition(StimulusFamily::PwlFile, StimulusKind::Voltage)
+        .expect("a File stimulus")
+        .id();
+    let held = library.get_mut(held).expect("the stimulus just made");
+    let file = "no-such-folder/take.csv";
+    held.value = file.to_owned();
+    held.params = "td=1u".to_owned();
+    held.data_file = Some(StoredDataFile::new(file, b"0 0\n1e-3 1\n".to_vec()));
+    let held: StimulusDefinition = held.clone();
+    let id = state
+        .model
+        .schematic
+        .add_component(held.component_type(), Point::origin());
+    let source = &mut state.model.schematic.document_mut_for_test().components[0];
+    held.use_on(source).expect("follows");
+    let follows = source.follows;
+    state.model.schematic.clear_undo_history();
+    let _ = state.model.sync_active_schematic_for_frame();
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let press_ok = |state: &mut AppState, field: &str, value: &str| {
+        state.open_property_editor(id);
+        let draft = &mut state.design.tabbed_property_dialog.draft;
+        draft.set_value(field, PropertyValue::Expression(value.to_owned()));
+        for events in [Vec::new(), vec![key_event(egui::Key::Enter)]] {
+            let _ = ctx.run_headless(dialog_input(events), |ctx| {
+                render_property_dialog(ctx, state);
+            });
+        }
+        let dialog = &mut state.design.tabbed_property_dialog;
+        let said = dialog.draft.commit_error.clone();
+        dialog.close();
+        said
+    };
+    let why = "its data file 'no-such-folder/take.csv' is not on disk";
+    let said = press_ok(&mut state, "td", "7u").expect("refused");
+    assert!(said.contains(why), "{said}");
+    let part = |state: &AppState| state.model.schematic.document().components[0].clone();
+    assert_eq!(part(&state).follows, follows);
+    assert!(!state.model.schematic.can_undo());
+    assert_eq!(press_ok(&mut state, "rs", "5"), None);
+    assert_eq!(part(&state).follows, follows);
+    assert!(part(&state).params.contains("rs=5"), "{:?}", part(&state));
+
+    let library = &state.model.workspace.content.stimulus_library;
+    let shown = library.driven(&part(&state)).into_owned();
+    let mut later = shown.clone();
+    later.params = later.params.replace("td=1u", "td=7u");
+    assert_ne!(later.params, shown.params);
+    let mut elsewhere = shown.clone();
+    elsewhere.value = "other.csv".to_owned();
+    let refused = (state.model)
+        .edit_shown_component(&shown, later, "Edit td")
+        .expect_err("the inspector refuses it too");
+    assert!(refused.contains(why), "{refused}");
+    let (committed, said) = (state.model)
+        .edit_shown_component(&shown, elsewhere, "Edit file")
+        .expect("another file is another source of data");
+    assert!(committed && said.is_some());
+    assert_eq!(part(&state).follows, None);
+}
+
 /// A source's function chosen in its Properties dialog is a draft, as every
 /// other field there is: the part stays a DC source until OK, then becomes a
 /// sine source on the same wire with the values both functions take, and
