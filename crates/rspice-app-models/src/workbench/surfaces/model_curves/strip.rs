@@ -1,12 +1,12 @@
-//! The bias strip: each bias of the chosen bench by name, its value in a
-//! well as wide as the value, its unit after it, as Results' instrument bar
-//! sets its controls. A value is taken when the reader leaves its well or
-//! presses Enter.
+//! The bias strip: a transistor's size, then each bias of the chosen bench by
+//! name, its value in a well as wide as the value, its unit after it, as
+//! Results' instrument bar sets its controls. A value is taken when the
+//! reader leaves its well or presses Enter.
 
 use egui::{Rect, RichText, Sense, Ui, UiBuilder, pos2, vec2};
 use rspice_simulation::model_curves::{BiasKind, BiasValue, Biases, CurveDevice, Fixture};
 
-use super::BenchOf;
+use super::{BenchOf, DeviceSize};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 
@@ -181,6 +181,9 @@ fn well_width(ui: &Ui, text: &str) -> f32 {
 pub(super) struct Drafts {
     filled_for: Option<BenchOf>,
     filled_from: Option<Biases>,
+    filled_size: Option<DeviceSize>,
+    /// A transistor's width and length, for a model of a size.
+    size: Vec<String>,
     temperatures: String,
     wells: Vec<String>,
     /// The well whose text is not a number, and what it says.
@@ -188,6 +191,14 @@ pub(super) struct Drafts {
 }
 
 impl Drafts {
+    /// Refill the wells of a transistor's size from `size`.
+    fn fill_size(&mut self, size: Option<DeviceSize>) {
+        self.filled_size = size;
+        self.size = size.map_or_else(Vec::new, |size| {
+            vec![number(size.width), number(size.length)]
+        });
+    }
+
     /// Refill every well from `biases`, the model and bench they are for.
     pub(super) fn fill(&mut self, bench: BenchOf, fixture: Fixture, biases: Option<&Biases>) {
         self.filled_for = Some(bench);
@@ -215,15 +226,42 @@ impl Drafts {
         };
     }
 
-    /// The text of every well of `fixture`'s strip, the temperatures' first
-    /// where the bench draws a family at several.
+    /// The text of every well of `fixture`'s strip: a transistor's size
+    /// first, then the temperatures' where the bench draws a family at
+    /// several.
     fn texts(&mut self, fixture: Fixture) -> Vec<&mut String> {
-        (fixture
+        let temperatures = fixture
             .temperature_family()
-            .then_some(&mut self.temperatures))
-        .into_iter()
-        .chain(&mut self.wells)
-        .collect()
+            .then_some(&mut self.temperatures);
+        self.size
+            .iter_mut()
+            .chain(temperatures)
+            .chain(&mut self.wells)
+            .collect()
+    }
+
+    /// The size the wells say, or what is wrong with it.
+    fn read_size(&self) -> Result<Option<DeviceSize>, String> {
+        let (Some(filled), [width, length]) = (self.filled_size, self.size.as_slice()) else {
+            return Ok(None);
+        };
+        let positive = |text: &str, what: &str| {
+            parse(text).and_then(|value| {
+                (value > 0.0)
+                    .then_some(value)
+                    .ok_or_else(|| format!("{what} is more than zero."))
+            })
+        };
+        let of = if filled.fins {
+            "The number of fins"
+        } else {
+            "The width"
+        };
+        Ok(Some(DeviceSize {
+            width: positive(width, of)?,
+            length: positive(length, "The length")?,
+            ..filled
+        }))
     }
 
     /// Type `text` into the well at `index`, as a reader would.
@@ -331,9 +369,17 @@ fn well_id(well: usize) -> egui::Id {
     egui::Id::new(("workbench.models.curves.bias", well))
 }
 
-/// The strip for `fixture`'s biases, as `shown` holds them, each named as
-/// `device`'s bench names it, measured before anything of it is laid out so
-/// that the band above can give it room beside the bench choice.
+/// What the reader has just set in the strip.
+#[derive(Debug, Default)]
+pub(super) struct Set {
+    pub(super) size: Option<DeviceSize>,
+    pub(super) biases: Option<Biases>,
+}
+
+/// The strip for a transistor's `size` and `fixture`'s biases, as `shown`
+/// holds them, each named as `device`'s bench names it, measured before
+/// anything of it is laid out so that the band above can give it room beside
+/// the bench choice.
 ///
 /// Each bias is its name, then each value in a well as wide as the value,
 /// its unit after it, a range's two joined by "to", in the words and wells
@@ -342,6 +388,7 @@ fn well_id(well: usize) -> egui::Id {
 pub(super) struct BiasStrip<'d> {
     drafts: &'d mut Drafts,
     fixture: Fixture,
+    size: Option<DeviceSize>,
     shown: Option<&'d Biases>,
     biases: Vec<Bias>,
     /// Each bias's name width and the width of what follows its name.
@@ -349,27 +396,31 @@ pub(super) struct BiasStrip<'d> {
 }
 
 impl<'d> BiasStrip<'d> {
-    /// `None` for a bench with no bias to set.
+    /// `None` for a model of no size on a bench with no bias to set.
     pub(super) fn of(
         ui: &Ui,
         drafts: &'d mut Drafts,
         bench: BenchOf,
         device: CurveDevice,
         fixture: Fixture,
+        size: Option<DeviceSize>,
         shown: Option<&'d Biases>,
     ) -> Option<Self> {
         // A well being typed in keeps its text; focus anywhere else, as in the
         // text of the model beside the strip, leaves the wells to follow.
+        let wells = drafts.texts(fixture).len();
         let editing = drafts.filled_for == Some(bench)
             && ui.ctx().memory(|memory| {
-                memory.focused().is_some_and(|focused| {
-                    (0..=drafts.wells.len()).any(|well| focused == well_id(well))
-                })
+                memory
+                    .focused()
+                    .is_some_and(|focused| (0..wells).any(|well| focused == well_id(well)))
             });
-        if drafts.filled_for != Some(bench) || (!editing && drafts.filled_from.as_ref() != shown) {
+        let stands = drafts.filled_from.as_ref() == shown && drafts.filled_size == size;
+        if drafts.filled_for != Some(bench) || (!editing && !stands) {
+            drafts.fill_size(size);
             drafts.fill(bench, fixture, shown);
         }
-        let biases = biases_of(device, fixture);
+        let biases = biases_of(device, fixture, size);
         if biases.is_empty() {
             return None;
         }
@@ -396,6 +447,7 @@ impl<'d> BiasStrip<'d> {
         Some(Self {
             drafts,
             fixture,
+            size,
             shown,
             biases,
             measured,
@@ -421,12 +473,13 @@ impl<'d> BiasStrip<'d> {
     /// Draw the biases: the first of them `beside` the bench choice on the
     /// band above, and the others on rows of their own under it, one row
     /// where it holds them, or a grid of as few rows as hold them, its
-    /// columns lined up. Returns the biases the reader has just set, when
-    /// they differ from those shown.
-    pub(super) fn show(self, ui: &mut Ui, beside: Option<Beside>) -> Option<Biases> {
+    /// columns lined up. Returns the size and the biases the reader has just
+    /// set, each when it differs from what is shown.
+    pub(super) fn show(self, ui: &mut Ui, beside: Option<Beside>) -> Set {
         let Self {
             drafts,
             fixture,
+            size,
             shown,
             biases,
             measured,
@@ -463,11 +516,14 @@ impl<'d> BiasStrip<'d> {
             .widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Bench biases")
             });
+        let clip = band.intersect(ui.clip_rect());
         let mut content = ui.new_child(UiBuilder::new().max_rect(band));
-        content.set_clip_rect(band.intersect(ui.clip_rect()));
-        if shown.is_none() {
-            content.disable();
-        }
+        content.set_clip_rect(clip);
+        // The biases a bench starts at may come with its first answer, and
+        // nothing can be set in their place until then. The size stands.
+        let mut waiting = ui.new_child(UiBuilder::new().max_rect(band));
+        waiting.set_clip_rect(clip);
+        waiting.disable();
         // Where each bias stands: its left, the top of its row, and the room
         // its name takes.
         let mut spots = Vec::with_capacity(biases.len());
@@ -485,7 +541,12 @@ impl<'d> BiasStrip<'d> {
         let mut committed = false;
         let mut texts = drafts.texts(fixture);
         for (bias, (left, top, name)) in biases.iter().zip(spots) {
-            let mut row = WellRow::new(&mut content, left, top + (row_h - 1.0) * 0.5);
+            let ui = if bias.sizes || shown.is_some() {
+                &mut content
+            } else {
+                &mut waiting
+            };
+            let mut row = WellRow::new(ui, left, top + (row_h - 1.0) * 0.5);
             row.name(&bias.name);
             // The wells of a column start after its widest name.
             row.x = left + name + NAME_GAP;
@@ -519,35 +580,61 @@ impl<'d> BiasStrip<'d> {
             );
         }
         if !committed {
-            return None;
+            return Set::default();
         }
-        match drafts.read(fixture) {
-            Ok(biases) => {
+        let read = drafts.read_size().and_then(|size| {
+            let biases = shown.map(|_| drafts.read(fixture)).transpose()?;
+            Ok((size, biases))
+        });
+        match read {
+            Ok((read, biases)) => {
                 drafts.refused = None;
-                (Some(&biases) != shown).then_some(biases)
+                Set {
+                    size: read.filter(|_| read != size),
+                    biases: biases.filter(|biases| Some(biases) != shown),
+                }
             }
             Err(refusal) => {
                 drafts.refused = Some(refusal);
-                None
+                Set::default()
             }
         }
     }
 }
 
-/// Every bias of `fixture`, its wells by their places among the strip's
-/// texts ([`Drafts::texts`]): the temperatures first, where the bench draws
-/// a family at several.
-fn biases_of(device: CurveDevice, fixture: Fixture) -> Vec<Bias> {
+/// What `fixture`'s strip sets, its wells by their places among the strip's
+/// texts ([`Drafts::texts`]): the width and the length of a transistor of a
+/// `size`, then the temperatures, where the bench draws a family at several,
+/// then the bench's own biases.
+fn biases_of(device: CurveDevice, fixture: Fixture, size: Option<DeviceSize>) -> Vec<Bias> {
     let mut biases = Vec::new();
     let mut wells = 0;
+    if let Some(size) = size {
+        let width = if size.fins {
+            ("NFIN", "", "Number of fins")
+        } else {
+            ("W", "m", "Channel width")
+        };
+        for (name, unit, label) in [width, ("L", "m", "Channel length")] {
+            biases.push(Bias {
+                name: name.into(),
+                unit,
+                label: label.into(),
+                wells: wells..wells + 1,
+                sizes: true,
+            });
+            wells += 1;
+        }
+    }
     if fixture.temperature_family() {
         biases.push(Bias {
             name: "T".into(),
             unit: "\u{b0}C",
             label: "Temperatures".into(),
-            wells: 0..1,
+            wells: wells..wells + 1,
+            sizes: false,
         });
-        wells = 1;
+        wells += 1;
     }
     for field in fixture.fields() {
         let first = wells;
@@ -561,6 +648,7 @@ fn biases_of(device: CurveDevice, fixture: Fixture) -> Vec<Bias> {
             name,
             unit: field.unit,
             wells: first..wells,
+            sizes: false,
         });
     }
     biases
@@ -575,13 +663,15 @@ pub(super) struct Beside {
     pub(super) gap: f32,
 }
 
-/// One bias of the strip: its name, its unit, the name its wells are read
-/// out by, and its wells, by their places among the strip's texts.
+/// One bias of the strip, or one dimension of a transistor: its name, its
+/// unit, the name its wells are read out by, its wells, by their places among
+/// the strip's texts, and which of the two it is.
 struct Bias {
     name: std::borrow::Cow<'static, str>,
     unit: &'static str,
     label: std::borrow::Cow<'static, str>,
     wells: std::ops::Range<usize>,
+    sizes: bool,
 }
 
 /// Where each bias of the strip stands.

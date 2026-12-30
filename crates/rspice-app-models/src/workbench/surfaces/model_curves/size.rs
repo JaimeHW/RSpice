@@ -1,8 +1,10 @@
 //! The size a transistor's curves are measured at.
 //!
 //! A card says how a transistor of any size behaves, so its curves are those
-//! of one size: the size of a part of the design that runs the card, else the
-//! least the card is for, else the one an instance that names none has.
+//! of one size, which the strip above them names and the reader sets there.
+//! Until they do it is the size of a part of the design that runs the card,
+//! else the least the card is for, else the one an instance that names none
+//! has.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -64,6 +66,11 @@ impl DeviceSize {
     pub(super) fn on_instance(self) -> String {
         let width = if self.fins { "NFIN" } else { "W" };
         format!("{width}={:e} L={:e}", self.width, self.length)
+    }
+
+    /// The size in bits, for a key that moves when it does.
+    pub(super) fn bits(self) -> [u64; 2] {
+        [self.width, self.length].map(f64::to_bits)
     }
 }
 

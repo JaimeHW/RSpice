@@ -6,6 +6,8 @@ use rspice_app_state::state::{Component, ComponentType, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_simulation::model_curves::CurveModel;
 
+use egui::accesskit::Role;
+
 use crate::feature_tests::replay::Replay;
 
 /// A transistor in two size bins, and one of a single card.
@@ -107,4 +109,46 @@ fn a_transistors_curves_are_those_of_the_size_the_design_gives_it() {
     };
     assert!((same / least - 1.0).abs() < 1e-6, "{peaks:?}");
     assert!((most / least - 5.0 / 3.0).abs() < 1e-6, "{peaks:?}");
+}
+
+/// The strip above the curves names the size and takes another, which is
+/// kept as the reader moves between parts until they restore the defaults;
+/// one no bin is for says so in place of the curves, and can still be
+/// changed. Each number is an ordinary one or has a scale letter.
+#[test]
+fn the_size_is_set_above_the_curves() {
+    let (mut replay, library) = models_page();
+    measured(&mut replay, &library, "nb");
+    let type_size = |replay: &mut Replay, well: &str, size: &str| {
+        replay.click(well, Role::TextInput);
+        replay.key(egui::Key::A, egui::Modifiers::COMMAND);
+        replay.type_text(size);
+        replay.key(egui::Key::Enter, egui::Modifiers::NONE);
+        replay.frames(Vec::new());
+    };
+    let size = |replay: &mut Replay, part: &str| {
+        let (_, width, length) = placed(measured(replay, &library, part));
+        (width, length)
+    };
+    type_size(&mut replay, "Channel width", "0.01m");
+    type_size(&mut replay, "Channel length", "2.5u");
+    assert_eq!(size(&mut replay, "nb"), (10.0, 2.5));
+    assert_eq!(size(&mut replay, "nlone"), (100.0, 100.0));
+    assert_eq!(size(&mut replay, "nb"), (10.0, 2.5));
+
+    type_size(&mut replay, "Channel length", "9u");
+    assert_eq!(size(&mut replay, "nb"), (10.0, 9.0));
+    let answers = replay.app.state.models.curve_answers();
+    let refused = answers.iter().filter(|answer| {
+        answer.as_ref().map_or(true, |set| {
+            let mut curves = set.panes.iter().flat_map(|pane| &pane.curves);
+            curves.any(|curve| curve.outcome.is_err())
+        })
+    });
+    assert_eq!(refused.count(), 1, "no bin of it is 9 \u{b5}m long");
+    type_size(&mut replay, "Channel length", "3u");
+    assert_eq!(size(&mut replay, "nb"), (10.0, 3.0));
+
+    replay.click("Restore defaults", Role::Button);
+    assert_eq!(size(&mut replay, "nb"), (1.0, 1.0));
 }
